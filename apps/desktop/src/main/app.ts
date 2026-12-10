@@ -93,6 +93,9 @@ export class PurrlorApp {
       createReader: () => this.createXReader(),
       createWindow: (url, size) => this.createXWindow(url, size),
       onChange: (state) => this.postEvent('xPosts', state),
+      // Inert until Task 4 wires the extension server and the source setting.
+      source: () => 'window',
+      extension: { online: () => false, send: () => false, openExternal: () => undefined },
     });
 
     this.state = {

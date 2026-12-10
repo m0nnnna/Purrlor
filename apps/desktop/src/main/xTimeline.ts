@@ -5,8 +5,13 @@
  * replying and posting happen in visible x.com windows the user drives themselves, with no script
  * of ours in them. Everything Electron-specific comes in through `deps`, so app.ts does the wiring
  * and this stays testable.
+ *
+ * The other source is the Chrome extension (`deps.source() === 'extension'`): it reads x.com in the
+ * user's own browser and sends the same reads through `receiveExtension`; commands go back to it
+ * through `deps.extension.send`, and nothing here opens a window or touches persist:x's cookies.
  */
 import { actionUrl, isXUrl, parseXPosts, X_PARTITION, type XActionKind, type XPost, type XStatus } from '../shared/x';
+import type { ExtCommand } from '../shared/xExtension';
 
 export const X_HOME = 'https://x.com/home';
 export const X_LOGIN = 'https://x.com/i/flow/login';
@@ -14,6 +19,8 @@ const REFRESH_MS = 5 * 60_000;
 /** X's page can look unreadable until its single-page app has rendered. */
 const UNREADABLE_GRACE_MS = 12_000;
 const MAX_POSTS = 50;
+/** How often the extension's online state is looked at again. */
+const ONLINE_CHECK_MS = 10_000;
 const LOGIN_SIZE = { width: 480, height: 720 };
 const ACTION_SIZE = { width: 520, height: 700 };
 
@@ -52,6 +59,14 @@ export type XTimelineDeps = {
   createReader: () => ReaderHandle;
   createWindow: (url: string, size: { width: number; height: number }) => WindowHandle;
   onChange: (state: XState) => void;
+  /** Which source reads the timeline; read live on every call, so restart() picks up a change. */
+  source: () => 'window' | 'extension';
+  extension: {
+    online(): boolean;
+    /** False when the command could not be queued (the extension is offline). */
+    send(cmd: ExtCommand): boolean;
+    openExternal(url: string): void;
+  };
 };
 
 export class XTimeline {
@@ -71,6 +86,12 @@ export class XTimeline {
   /** Bumped by disable(), so an enable() that was waiting on a lookup opens nothing afterwards. */
   private generation = 0;
   private disabling: Promise<void> | null = null;
+  /** Non-zero while started with the extension as source; a new value for each start. */
+  private extRun = 0;
+  private extRuns = 0;
+  private onlineTimer: ReturnType<typeof setInterval> | null = null;
+  /** A read came from the extension since the last online check, so it is there whatever online() says. */
+  private readSinceCheck = false;
 
   constructor(private readonly deps: XTimelineDeps) {}
 
@@ -78,8 +99,17 @@ export class XTimeline {
     return { status: this.status, posts: this.posts };
   }
 
+  /** Started in either mode. */
+  private get started(): boolean {
+    return this.reader !== null || this.extRun !== 0;
+  }
+
   start(): void {
-    if (this.reader) return;
+    if (this.started) return;
+    if (this.deps.source() === 'extension') {
+      this.startExtension();
+      return;
+    }
     const reader = this.deps.createReader();
     this.reader = reader;
     reader.onFinishLoad(() => {
@@ -103,10 +133,51 @@ export class XTimeline {
     this.load();
   }
 
+  private startExtension(): void {
+    this.extRun = ++this.extRuns;
+    this.readSinceCheck = false;
+    this.deps.extension.send({ type: 'start' });
+    this.onlineTimer = setInterval(() => this.checkOnline(), ONLINE_CHECK_MS);
+    this.beginLoad();
+    // The extension's reads have no page-finished event, so the grace runs from start().
+    this.finishedAt = Date.now();
+    this.set(this.deps.extension.online() ? 'loading' : 'extensionOffline', this.posts);
+  }
+
+  /** Every 10 s: an extension that stopped polling (and sent no read since) is shown as offline. */
+  private checkOnline(): void {
+    if (!this.extRun) return;
+    const fresh = this.readSinceCheck;
+    this.readSinceCheck = false;
+    if (this.deps.extension.online()) {
+      if (this.status === 'extensionOffline') {
+        this.lastRead = null;
+        this.finishedAt = Date.now();
+        this.startGrace();
+        this.set('loading', this.posts);
+      }
+    } else if (!fresh) {
+      this.set('extensionOffline', this.posts);
+    }
+  }
+
+  /** Stops, then starts again if it was started, so a change of source takes effect. */
+  restart(): void {
+    const was = this.started;
+    this.stop();
+    if (was) this.start();
+  }
+
   stop(): void {
     if (this.refreshTimer) clearInterval(this.refreshTimer);
     this.refreshTimer = null;
+    if (this.onlineTimer) clearInterval(this.onlineTimer);
+    this.onlineTimer = null;
     this.clearGrace();
+    if (this.extRun) {
+      this.extRun = 0;
+      this.deps.extension.send({ type: 'stop' });
+    }
     const reader = this.reader;
     this.reader = null;
     this.finishedAt = null;
@@ -116,13 +187,29 @@ export class XTimeline {
 
   refresh(): void {
     if (this.reader) this.load();
+    else if (this.extRun) {
+      this.beginLoad();
+      this.finishedAt = Date.now();
+      this.deps.extension.send({ type: 'refresh' });
+    }
   }
 
   /** A message on `x:read`: accepted only from the reader's own page, and only while that page is on X. */
   receive(sender: unknown, frameUrl: string | undefined, payload: unknown): void {
     if (!this.reader || sender !== this.reader.sender || !frameUrl || !isXUrl(frameUrl)) return;
+    this.applyRead(payload);
+  }
+
+  /** A read from the extension (already authenticated by the local server): only while started on it. */
+  receiveExtension(payload: unknown): void {
+    if (!this.extRun) return;
+    if (this.applyRead(payload)) this.readSinceCheck = true;
+  }
+
+  /** A `{status, posts}` read from either source; false when it was not one. */
+  private applyRead(payload: unknown): boolean {
     const p = payload !== null && typeof payload === 'object' ? (payload as Record<string, unknown>) : null;
-    if (!p) return;
+    if (!p) return false;
     const status = p.status;
     if (status === 'ok') {
       this.lastRead = 'ok';
@@ -135,11 +222,14 @@ export class XTimeline {
       this.lastRead = 'unreadable';
       const settled = this.finishedAt !== null && Date.now() - this.finishedAt >= UNREADABLE_GRACE_MS;
       this.set(settled ? 'unreadable' : 'loading', this.posts);
-    }
+    } else return false;
+    return true;
   }
 
   /** Turning the timeline on: asks the user to sign in to X unless the partition already has. */
   async enable(): Promise<void> {
+    // The extension uses the browser's own X sign-in.
+    if (this.deps.source() === 'extension') return;
     // A disable() still clearing the partition would otherwise show the old sign-in.
     while (this.disabling) await this.disabling;
     const generation = this.generation;
@@ -158,6 +248,10 @@ export class XTimeline {
    * /home), otherwise X's home in a normal window the user closes, as after an action.
    */
   async openLogin(): Promise<void> {
+    if (this.deps.source() === 'extension') {
+      this.openViaExtension(X_HOME, 'open');
+      return;
+    }
     if (this.login) {
       this.login.focus();
       return;
@@ -199,6 +293,10 @@ export class XTimeline {
   openAction(kind: XActionKind, id?: string | null): boolean {
     const url = actionUrl(kind, id ?? undefined);
     if (!url) return false;
+    if (this.deps.source() === 'extension') {
+      this.openViaExtension(url, kind);
+      return true;
+    }
     const previous = this.action;
     this.action = null;
     previous?.close();
@@ -212,10 +310,18 @@ export class XTimeline {
     return true;
   }
 
+  /** In the user's browser: a window the extension opens, or the default browser when it is offline. */
+  private openViaExtension(url: string, kind: XActionKind): void {
+    if (!this.deps.extension.send({ type: 'openWindow', url, kind })) this.deps.extension.openExternal(url);
+  }
+
   /** Turning the timeline off: everything closes and X's session is wiped. */
   async disable(): Promise<void> {
     this.generation++;
+    const wasExtension = this.extRun !== 0;
     this.stop();
+    // Tell the extension even if it was never started here (it may still be reading from before).
+    if (!wasExtension && this.deps.source() === 'extension') this.deps.extension.send({ type: 'stop' });
     this.closeWindows();
     this.set('off', []);
     const s = this.deps.session(X_PARTITION);
@@ -244,23 +350,31 @@ export class XTimeline {
   }
 
   private load(): void {
+    this.beginLoad();
+    this.reader?.load(X_HOME);
+  }
+
+  /** A new page load, in either source: its reads merge afresh, ahead of the posts shown so far. */
+  private beginLoad(): void {
     this.finishedAt = null;
     this.lastRead = null;
     this.loadPosts = [];
     this.earlier = this.posts;
     // A load that never finishes, or a page that never sends a read, must not stay 'loading'.
     this.startGrace();
-    this.reader?.load(X_HOME);
   }
 
   /** After the grace period, a load with no read or only unreadable reads reports unreadable. */
   private startGrace(): void {
     const reader = this.reader;
+    const run = this.extRun;
     this.clearGrace();
-    if (!reader) return;
+    if (!reader && !run) return;
     this.graceTimer = setTimeout(() => {
       this.graceTimer = null;
-      if (this.reader !== reader) return;
+      if (this.reader !== reader || this.extRun !== run) return;
+      // An offline extension stays 'extensionOffline'; the grace starts again when it comes back.
+      if (run && this.status === 'extensionOffline') return;
       if (this.lastRead === null || this.lastRead === 'unreadable') {
         this.lastRead = 'unreadable';
         this.set('unreadable', this.posts);

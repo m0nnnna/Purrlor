@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { X_PARTITION, type XPost, type XStatus } from '../src/shared/x';
 import { XTimeline, type ReaderHandle, type WindowHandle, type XSession } from '../src/main/xTimeline';
+import type { ExtCommand } from '../src/shared/xExtension';
 
 type FakeReader = ReaderHandle & { loads: string[]; destroyed: boolean; finish(): void; navigated(url: string): void; fail(code: number): void };
 type FakeWindow = WindowHandle & { url: string; size: { width: number; height: number }; closed: boolean; navigate(url: string): void; userClose(): void };
@@ -17,7 +18,12 @@ const raw = (id: string, text = `post ${id}`) => ({
 
 const HOME = 'https://x.com/home';
 
-function setup(cookies: { name: string }[] = [], cookiesGet?: () => Promise<{ name: string }[]>) {
+type SetupOpts = {
+  source?: () => 'window' | 'extension';
+  extension?: { online(): boolean; send(cmd: ExtCommand): boolean; openExternal(url: string): void };
+};
+
+function setup(cookies: { name: string }[] = [], cookiesGet?: () => Promise<{ name: string }[]>, opts: SetupOpts = {}) {
   const readers: FakeReader[] = [];
   const windows: FakeWindow[] = [];
   const changes: { status: XStatus; posts: XPost[] }[] = [];
@@ -98,8 +104,25 @@ function setup(cookies: { name: string }[] = [], cookiesGet?: () => Promise<{ na
       return w;
     },
     onChange: (state) => changes.push(state),
+    source: opts.source ?? (() => 'window'),
+    extension: opts.extension ?? { online: () => false, send: () => false, openExternal: () => undefined },
   });
   return { timeline, readers, windows, changes, session, partitions };
+}
+
+function setupExt(initial: { online?: boolean; sendOk?: boolean; source?: 'window' | 'extension' } = {}) {
+  const ext = {
+    isOnline: initial.online ?? true,
+    sendOk: initial.sendOk ?? true,
+    source: initial.source ?? ('extension' as 'window' | 'extension'),
+  };
+  const send = vi.fn((_cmd: ExtCommand) => ext.sendOk);
+  const openExternal = vi.fn((_url: string) => undefined);
+  const t = setup([], undefined, {
+    source: () => ext.source,
+    extension: { online: () => ext.isOnline, send, openExternal },
+  });
+  return { ...t, ext, send, openExternal, sent: () => send.mock.calls.map((c) => c[0]) };
 }
 
 describe('XTimeline', () => {
@@ -401,5 +424,184 @@ describe('XTimeline', () => {
     timeline.receive(sender, HOME, { status: 'ok', posts: [raw('2')] });
     vi.advanceTimersByTime(20 * 60_000);
     expect(changes.length).toBe(count);
+  });
+});
+
+describe('XTimeline with the extension as source', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it('start() creates no reader and sends start', () => {
+    const { timeline, readers, windows, sent } = setupExt();
+    timeline.start();
+    timeline.start();
+    expect(readers).toHaveLength(0);
+    expect(windows).toHaveLength(0);
+    expect(sent()).toEqual([{ type: 'start' }]);
+  });
+
+  it('starts as extensionOffline when the extension is offline, loading when online', () => {
+    const off = setupExt({ online: false });
+    off.timeline.start();
+    expect(off.timeline.state().status).toBe('extensionOffline');
+    const on = setupExt({ online: true });
+    on.timeline.start();
+    expect(on.timeline.state().status).toBe('loading');
+  });
+
+  it('shows an ok read and merges reads by id', () => {
+    const { timeline, changes } = setupExt();
+    timeline.start();
+    timeline.receiveExtension({ status: 'ok', posts: ['1', '2', '3', '4'].map((id) => raw(id)) });
+    expect(changes.at(-1)!.status).toBe('ok');
+    timeline.receiveExtension({ status: 'ok', posts: ['3', '4', '5', '6'].map((id) => raw(id)) });
+    expect(timeline.state().status).toBe('ok');
+    expect(timeline.state().posts.map((p) => p.id)).toEqual(['1', '2', '3', '4', '5', '6']);
+  });
+
+  it('runs forged posts through parseXPosts and ignores non-object payloads', () => {
+    const { timeline } = setupExt();
+    timeline.start();
+    timeline.receiveExtension({ status: 'ok', posts: [raw('12/3'), raw('7', 'x'.repeat(5000))] });
+    const posts = timeline.state().posts;
+    expect(posts.map((p) => p.id)).toEqual(['7']);
+    expect(posts[0].text.length).toBeLessThanOrEqual(1000);
+    expect(() => timeline.receiveExtension(null)).not.toThrow();
+    expect(() => timeline.receiveExtension('ok')).not.toThrow();
+    expect(() => timeline.receiveExtension({ status: 'ok', posts: 'nope' })).not.toThrow();
+    expect(() => timeline.receiveExtension({ status: 'ok', posts: [null, 5, { id: {} }] })).not.toThrow();
+  });
+
+  it('ignores reads before start() and after stop()', () => {
+    const { timeline, changes, sent } = setupExt();
+    timeline.receiveExtension({ status: 'ok', posts: [raw('1')] });
+    expect(changes).toEqual([]);
+    timeline.start();
+    timeline.stop();
+    expect(sent()).toEqual([{ type: 'start' }, { type: 'stop' }]);
+    const count = changes.length;
+    timeline.receiveExtension({ status: 'ok', posts: [raw('2')] });
+    expect(changes.length).toBe(count);
+    expect(timeline.state().posts).toEqual([]);
+  });
+
+  it('turns ok into extensionOffline after an offline tick, keeping posts, and a later read brings ok back', () => {
+    const { timeline, ext } = setupExt();
+    timeline.start();
+    timeline.receiveExtension({ status: 'ok', posts: [raw('1')] });
+    ext.isOnline = false;
+    vi.advanceTimersByTime(10_000);
+    vi.advanceTimersByTime(10_000);
+    expect(timeline.state().status).toBe('extensionOffline');
+    expect(timeline.state().posts.map((p) => p.id)).toEqual(['1']);
+    timeline.receiveExtension({ status: 'ok', posts: [raw('2')] });
+    expect(timeline.state().status).toBe('ok');
+    expect(timeline.state().posts.map((p) => p.id)).toEqual(['1', '2']);
+  });
+
+  it('goes from extensionOffline to loading when the extension comes online with no read', () => {
+    const { timeline, ext } = setupExt({ online: false });
+    timeline.start();
+    vi.advanceTimersByTime(20_000);
+    expect(timeline.state().status).toBe('extensionOffline');
+    ext.isOnline = true;
+    vi.advanceTimersByTime(10_000);
+    expect(timeline.state().status).toBe('loading');
+  });
+
+  it('keeps posts on a signedOut read', () => {
+    const { timeline } = setupExt();
+    timeline.start();
+    timeline.receiveExtension({ status: 'ok', posts: [raw('1')] });
+    timeline.receiveExtension({ status: 'signedOut', posts: [] });
+    expect(timeline.state().status).toBe('signedOut');
+    expect(timeline.state().posts.map((p) => p.id)).toEqual(['1']);
+  });
+
+  it('shows an unreadable read as loading until 12 s after start, then unreadable', () => {
+    const { timeline } = setupExt();
+    timeline.start();
+    timeline.receiveExtension({ status: 'unreadable', posts: [] });
+    expect(timeline.state().status).toBe('loading');
+    vi.advanceTimersByTime(11_000);
+    timeline.receiveExtension({ status: 'unreadable', posts: [] });
+    expect(timeline.state().status).toBe('loading');
+    vi.advanceTimersByTime(1_000);
+    expect(timeline.state().status).toBe('unreadable');
+  });
+
+  it('refresh() sends refresh', () => {
+    const { timeline, sent } = setupExt();
+    timeline.start();
+    timeline.refresh();
+    expect(sent()).toEqual([{ type: 'start' }, { type: 'refresh' }]);
+  });
+
+  it('openAction() sends openWindow, or opens the URL externally when the extension cannot take it', () => {
+    const t = setupExt();
+    expect(t.timeline.openAction('like', '123')).toBe(true);
+    expect(t.sent()).toEqual([{ type: 'openWindow', url: 'https://x.com/i/web/status/123', kind: 'like' }]);
+    expect(t.openExternal).not.toHaveBeenCalled();
+    expect(t.windows).toHaveLength(0);
+    const offline = setupExt({ sendOk: false });
+    expect(offline.timeline.openAction('like', '123')).toBe(true);
+    expect(offline.openExternal).toHaveBeenCalledWith('https://x.com/i/web/status/123');
+    expect(offline.windows).toHaveLength(0);
+  });
+
+  it('openAction() with a bad id returns false and sends nothing', () => {
+    const { timeline, send, openExternal } = setupExt();
+    expect(timeline.openAction('like', '1/../x')).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+    expect(openExternal).not.toHaveBeenCalled();
+  });
+
+  it('openLogin() sends openWindow for X home and opens no window or cookie lookup', async () => {
+    const { timeline, sent, windows, session } = setupExt();
+    await timeline.openLogin();
+    expect(sent()).toEqual([{ type: 'openWindow', url: 'https://x.com/home', kind: 'open' }]);
+    expect(windows).toHaveLength(0);
+    expect(session.cookies.get).not.toHaveBeenCalled();
+  });
+
+  it('enable() does nothing', async () => {
+    const { timeline, windows, send, session } = setupExt();
+    await timeline.enable();
+    expect(windows).toHaveLength(0);
+    expect(send).not.toHaveBeenCalled();
+    expect(session.cookies.get).not.toHaveBeenCalled();
+  });
+
+  it('disable() sends stop, wipes the X partition, and no onChange follows later ticks', async () => {
+    const { timeline, sent, changes, session, ext } = setupExt();
+    timeline.start();
+    timeline.receiveExtension({ status: 'ok', posts: [raw('1')] });
+    await timeline.disable();
+    expect(sent().at(-1)).toEqual({ type: 'stop' });
+    expect(session.clearStorageData).toHaveBeenCalledTimes(1);
+    expect(timeline.state()).toEqual({ status: 'off', posts: [] });
+    const count = changes.length;
+    ext.isOnline = false;
+    vi.advanceTimersByTime(60_000);
+    timeline.receiveExtension({ status: 'ok', posts: [raw('2')] });
+    expect(changes.length).toBe(count);
+  });
+
+  it('restart() after the source flips from window to extension destroys the reader and sends start', () => {
+    const { timeline, readers, sent, ext } = setupExt({ source: 'window' });
+    timeline.start();
+    expect(readers).toHaveLength(1);
+    ext.source = 'extension';
+    timeline.restart();
+    expect(readers[0].destroyed).toBe(true);
+    expect(readers).toHaveLength(1);
+    expect(sent()).toEqual([{ type: 'start' }]);
+  });
+
+  it('restart() does nothing when not started', () => {
+    const { timeline, send, readers } = setupExt();
+    timeline.restart();
+    expect(send).not.toHaveBeenCalled();
+    expect(readers).toHaveLength(0);
   });
 });
