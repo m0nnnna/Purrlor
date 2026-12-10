@@ -81,6 +81,30 @@ describe('XTimelineView', () => {
     expect(x.refresh).toHaveBeenCalledTimes(1);
   });
 
+  it('shows cached posts, not skeletons, while loading', () => {
+    x.state = { status: 'loading', posts: [post] };
+    const { container } = render(<XTimelineView hidden={false} />);
+    expect(screen.getByText('a post on X')).toBeInTheDocument();
+    expect(container.querySelector('[data-nu-role="post-skeletons"]')).toBeNull();
+  });
+
+  it('shows the notice above the posts it still has when X could not be read', () => {
+    x.state = { status: 'unreadable', posts: [post] };
+    const { container } = render(<XTimelineView hidden={false} />);
+    const notice = container.querySelector('[data-nu-role="x-unreadable"]')!;
+    const card = screen.getByText('a post on X');
+    expect(notice).not.toBeNull();
+    expect(notice.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(container.querySelector('[data-nu-role="post-skeletons"]')).toBeNull();
+  });
+
+  it('shows the posts it still has when signed out, under the log in notice', () => {
+    x.state = { status: 'signedOut', posts: [post] };
+    render(<XTimelineView hidden={false} />);
+    expect(screen.getByText('Log in to X to see your timeline')).toBeInTheDocument();
+    expect(screen.getByText('a post on X')).toBeInTheDocument();
+  });
+
   it('runs the reader only while on screen', () => {
     const { rerender } = render(<XTimelineView hidden={false} />);
     expect(x.enabledCalls[x.enabledCalls.length - 1]).toBe(true);

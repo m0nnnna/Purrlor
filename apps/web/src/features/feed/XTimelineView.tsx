@@ -32,8 +32,6 @@ export function XTimelineView({ hidden }: { hidden: boolean }) {
         </button>
       </div>
 
-      {x.status === 'loading' && <PostSkeletons />}
-
       {x.status === 'signedOut' && (
         <div className="nu-x-timeline__notice" data-nu-role="x-signed-out">
           <p className="nu-feed__status">Log in to X to see your timeline</p>
@@ -58,7 +56,12 @@ export function XTimelineView({ hidden }: { hidden: boolean }) {
         </p>
       )}
 
-      {x.status === 'ok' && x.posts.map((post) => <XPostCard key={post.id} post={post} onAction={x.openAction} />)}
+      {/* Skeletons only with nothing to show yet; the posts seen last stay up while X is read again. */}
+      {x.status === 'loading' && x.posts.length === 0 && <PostSkeletons />}
+
+      {x.posts.map((post) => (
+        <XPostCard key={post.id} post={post} onAction={x.openAction} />
+      ))}
     </>
   );
 }

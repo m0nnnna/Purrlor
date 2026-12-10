@@ -93,7 +93,7 @@ export function SocialNav() {
   const setSearch = useSetAtom(feedSearchAtom);
   const requestComposerFocus = useSetAtom(composerFocusAtom);
   const xEnabled = useXEnabled();
-  const views = xEnabled ? [...VIEWS, X_VIEW] : VIEWS;
+  const views = xEnabled === true ? [...VIEWS, X_VIEW] : VIEWS;
   // A profile or a post's page sits over the timeline; the row for what's underneath isn't where you are.
   const onPage = !profileUserId && !postOpen;
 

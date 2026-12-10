@@ -53,8 +53,8 @@ export function XPostCard({ post, onAction }: { post: XPost; onAction(kind: XAct
         {post.text && <div className="nu-post__text">{post.text}</div>}
         {post.images.length > 0 && (
           <div className={`nu-x-post__images nu-x-post__images--${post.images.length}`} data-nu-role="x-post-images">
-            {post.images.map((src) => (
-              <img key={src} className="nu-x-post__image" src={src} alt="" loading="lazy" referrerPolicy="no-referrer" />
+            {post.images.map((src, i) => (
+              <img key={`${i}`} className="nu-x-post__image" src={src} alt="" loading="lazy" referrerPolicy="no-referrer" />
             ))}
           </div>
         )}

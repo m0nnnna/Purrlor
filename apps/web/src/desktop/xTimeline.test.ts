@@ -63,6 +63,26 @@ describe('readXPosts', () => {
     expect(out[0]!.time).toBeNull();
     expect(readXPosts('x')).toEqual([]);
   });
+  it('nulls an overlong time', () => {
+    const long = `Dec 1 2026 (${'a'.repeat(100)})`;
+    expect(Number.isFinite(Date.parse(long))).toBe(true);
+    expect(readXPosts([{ ...rawPost, time: long }])[0]!.time).toBeNull();
+  });
+  it('keeps at most 4 images and drops urls over 2048 characters', () => {
+    const images = Array.from({ length: 6 }, (_, i) => `https://a.example/${i}.png`);
+    expect(readXPosts([{ ...rawPost, images }])[0]!.images).toEqual(images.slice(0, 4));
+    const long = 'https://a.example/' + 'a'.repeat(2048);
+    const [p] = readXPosts([{ ...rawPost, images: [long], author: { avatar: long } }]);
+    expect(p!.images).toEqual([]);
+    expect(p!.author.avatar).toBeNull();
+  });
+  it('caps the name and handle and keeps only an https avatar', () => {
+    const [p] = readXPosts([{ ...rawPost, author: { name: 'n'.repeat(300), handle: '@' + 'h'.repeat(300), avatar: 'http://a/x.png' } }]);
+    expect(p!.author.name).toHaveLength(100);
+    expect(p!.author.handle).toHaveLength(50);
+    expect(p!.author.avatar).toBeNull();
+    expect(readXPosts([{ ...rawPost, author: { avatar: 'https://a/x.png' } }])[0]!.author.avatar).toBe('https://a/x.png');
+  });
 });
 
 describe('useXTimeline', () => {
@@ -144,6 +164,12 @@ describe('useXTimeline', () => {
 describe('useXEnabled', () => {
   it('is false without a bridge', () => {
     expect(renderHook(() => useXEnabled()).result.current).toBe(false);
+  });
+  it('is null until getInfo answers', async () => {
+    fakeBridge({ settings: { xTimeline: false } });
+    const { result } = renderHook(() => useXEnabled());
+    expect(result.current).toBeNull();
+    await waitFor(() => expect(result.current).toBe(false));
   });
   it('reads getInfo and follows settings events', async () => {
     fakeBridge({ settings: { xTimeline: true } });

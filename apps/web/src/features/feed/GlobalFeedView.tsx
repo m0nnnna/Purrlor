@@ -60,9 +60,10 @@ export function GlobalFeedView({ hidden = false }: { hidden?: boolean }) {
   const setGlobalFeedOpen = useSetAtom(globalFeedOpenAtom);
   const view = useAtomValue(socialViewAtom);
   // The X tab is the desktop app's, with its setting on; anywhere else an X view left over (from
-  // Back, or the setting turned off) is Everyone, and the effect below makes that so.
+  // Back, or the setting turned off) is Everyone, and the effect below makes that so. While the
+  // setting is still unknown (null) Everyone shows, but the X selection is kept.
   const xEnabled = useXEnabled();
-  const tab: SocialView = view === 'x' && !xEnabled ? 'everyone' : view;
+  const tab: SocialView = view === 'x' && xEnabled !== true ? 'everyone' : view;
   const feedBackground = useFeedBackground();
   const feedBackgroundSrc = useMediaUrl(feedBackground?.url);
   const openSocial = useOpenSocial();
@@ -84,7 +85,7 @@ export function GlobalFeedView({ hidden = false }: { hidden?: boolean }) {
 
   const setView = useSetAtom(socialViewAtom);
   useEffect(() => {
-    if (view === 'x' && !xEnabled) setView('everyone');
+    if (view === 'x' && xEnabled === false) setView('everyone');
   }, [view, xEnabled, setView]);
 
   // A tag tapped anywhere lands here with the search already set; Notifications and X have no posts to search.
@@ -216,7 +217,7 @@ export function GlobalFeedView({ hidden = false }: { hidden?: boolean }) {
                 <span className="nu-feed__tab-dot" data-nu-role="global-feed-notifications-dot" aria-label="New notifications" />
               )
             )}
-            {xEnabled && tabButton('x', 'X')}
+            {xEnabled === true && tabButton('x', 'X')}
           </div>
           {tab !== 'notifications' && tab !== 'x' && (
             <button
