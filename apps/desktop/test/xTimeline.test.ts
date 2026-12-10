@@ -604,4 +604,102 @@ describe('XTimeline with the extension as source', () => {
     expect(send).not.toHaveBeenCalled();
     expect(readers).toHaveLength(0);
   });
+
+  it('re-sends start once when the extension comes online after an offline start', () => {
+    const { timeline, ext, sent } = setupExt({ online: false });
+    timeline.start();
+    vi.advanceTimersByTime(20_000);
+    expect(sent()).toEqual([{ type: 'start' }]);
+    ext.isOnline = true;
+    vi.advanceTimersByTime(10_000);
+    expect(sent()).toEqual([{ type: 'start' }, { type: 'start' }]);
+    vi.advanceTimersByTime(60_000);
+    expect(sent()).toEqual([{ type: 'start' }, { type: 'start' }]);
+  });
+
+  it('sends no extra start while the extension stays online', () => {
+    const { timeline, sent } = setupExt();
+    timeline.start();
+    vi.advanceTimersByTime(4 * 60_000);
+    expect(sent()).toEqual([{ type: 'start' }]);
+  });
+
+  it('extensionHello() re-sends start only while started in extension mode', () => {
+    const t = setupExt();
+    t.timeline.extensionHello();
+    expect(t.send).not.toHaveBeenCalled();
+    t.timeline.start();
+    t.timeline.extensionHello();
+    expect(t.sent()).toEqual([{ type: 'start' }, { type: 'start' }]);
+    t.timeline.stop();
+    t.send.mockClear();
+    t.timeline.extensionHello();
+    expect(t.send).not.toHaveBeenCalled();
+    const w = setupExt({ source: 'window' });
+    w.timeline.start();
+    w.timeline.extensionHello();
+    expect(w.send).not.toHaveBeenCalled();
+  });
+
+  it('sends refresh every 5 minutes while started, and none after stop()', () => {
+    const { timeline, sent } = setupExt();
+    timeline.start();
+    const refreshes = () => sent().filter((c) => c.type === 'refresh').length;
+    vi.advanceTimersByTime(5 * 60_000 - 1);
+    expect(refreshes()).toBe(0);
+    vi.advanceTimersByTime(1);
+    expect(refreshes()).toBe(1);
+    vi.advanceTimersByTime(5 * 60_000);
+    expect(refreshes()).toBe(2);
+    timeline.stop();
+    vi.advanceTimersByTime(20 * 60_000);
+    expect(refreshes()).toBe(2);
+  });
+
+  it('sends no refresh after disable() or dispose()', async () => {
+    const a = setupExt();
+    a.timeline.start();
+    await a.timeline.disable();
+    a.send.mockClear();
+    vi.advanceTimersByTime(20 * 60_000);
+    expect(a.send).not.toHaveBeenCalled();
+    const b = setupExt();
+    b.timeline.start();
+    b.timeline.dispose();
+    b.send.mockClear();
+    vi.advanceTimersByTime(20 * 60_000);
+    expect(b.send).not.toHaveBeenCalled();
+  });
+
+  it('restart() after the source flips from extension to window sends stop and creates the reader', () => {
+    const { timeline, readers, sent, ext } = setupExt();
+    timeline.start();
+    ext.source = 'window';
+    timeline.restart();
+    expect(sent()).toEqual([{ type: 'start' }, { type: 'stop' }]);
+    expect(readers).toHaveLength(1);
+    expect(readers[0].destroyed).toBe(false);
+    expect(readers[0].loads).toEqual(['https://x.com/home']);
+  });
+
+  it('dispose() clears the online timer: no ticks change anything afterwards', () => {
+    const { timeline, ext, changes, send } = setupExt();
+    timeline.start();
+    timeline.receiveExtension({ status: 'ok', posts: [raw('1')] });
+    timeline.dispose();
+    const count = changes.length;
+    send.mockClear();
+    ext.isOnline = false;
+    vi.advanceTimersByTime(30_000);
+    ext.isOnline = true;
+    vi.advanceTimersByTime(30_000);
+    expect(changes.length).toBe(count);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('disable() sends stop even when never started in extension mode', async () => {
+    const { timeline, sent } = setupExt();
+    await timeline.disable();
+    expect(sent()).toEqual([{ type: 'stop' }]);
+  });
 });

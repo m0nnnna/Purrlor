@@ -92,6 +92,8 @@ export class XTimeline {
   private onlineTimer: ReturnType<typeof setInterval> | null = null;
   /** A read came from the extension since the last online check, so it is there whatever online() says. */
   private readSinceCheck = false;
+  /** online() at the last check, to re-send `start` when the extension comes back. */
+  private wasOnline = false;
 
   constructor(private readonly deps: XTimelineDeps) {}
 
@@ -136,12 +138,24 @@ export class XTimeline {
   private startExtension(): void {
     this.extRun = ++this.extRuns;
     this.readSinceCheck = false;
+    // Dropped by the queue while offline; checkOnline() and extensionHello() send it again.
     this.deps.extension.send({ type: 'start' });
     this.onlineTimer = setInterval(() => this.checkOnline(), ONLINE_CHECK_MS);
+    // Its own re-reads don't reload the page, and X adds no new posts to a loaded home page.
+    this.refreshTimer = setInterval(() => this.refresh(), REFRESH_MS);
     this.beginLoad();
     // The extension's reads have no page-finished event, so the grace runs from start().
     this.finishedAt = Date.now();
-    this.set(this.deps.extension.online() ? 'loading' : 'extensionOffline', this.posts);
+    this.wasOnline = this.deps.extension.online();
+    this.set(this.wasOnline ? 'loading' : 'extensionOffline', this.posts);
+  }
+
+  /**
+   * The extension said hello (its worker started, perhaps with Chrome restarting inside the online
+   * window): it reads only after a `start`, so send one again while started on it.
+   */
+  extensionHello(): void {
+    if (this.extRun) this.deps.extension.send({ type: 'start' });
   }
 
   /** Every 10 s: an extension that stopped polling (and sent no read since) is shown as offline. */
@@ -149,7 +163,11 @@ export class XTimeline {
     if (!this.extRun) return;
     const fresh = this.readSinceCheck;
     this.readSinceCheck = false;
-    if (this.deps.extension.online()) {
+    const online = this.deps.extension.online();
+    const cameBack = online && !this.wasOnline;
+    this.wasOnline = online;
+    if (cameBack) this.deps.extension.send({ type: 'start' });
+    if (online) {
       if (this.status === 'extensionOffline') {
         this.lastRead = null;
         this.finishedAt = Date.now();
