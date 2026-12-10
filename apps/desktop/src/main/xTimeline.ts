@@ -23,6 +23,8 @@ export type ReaderHandle = {
   load(url: string): void;
   destroy(): void;
   onFinishLoad(cb: () => void): void;
+  /** Every main-frame navigation the reader's page completed. */
+  onNavigated(cb: (url: string) => void): void;
 };
 
 /** A visible x.com window (login or an action). */
@@ -60,6 +62,9 @@ export class XTimeline {
   private action: WindowHandle | null = null;
   private status: XStatus = 'off';
   private posts: XPost[] = [];
+  /** Bumped by disable(), so an enable() that was waiting on a lookup opens nothing afterwards. */
+  private generation = 0;
+  private disabling: Promise<void> | null = null;
 
   constructor(private readonly deps: XTimelineDeps) {}
 
@@ -79,6 +84,11 @@ export class XTimeline {
         this.graceTimer = null;
         if (this.reader === reader && this.lastRead === 'unreadable') this.set('unreadable', this.posts);
       }, UNREADABLE_GRACE_MS);
+    });
+    reader.onNavigated((url) => {
+      if (this.reader !== reader || isXUrl(url)) return;
+      this.lastRead = 'unreadable';
+      this.set('unreadable', this.posts);
     });
     this.refreshTimer = setInterval(() => this.refresh(), REFRESH_MS);
     this.set('loading', this.posts);
@@ -100,9 +110,9 @@ export class XTimeline {
     if (this.reader) this.load();
   }
 
-  /** A message on `x:read`: accepted only from the reader's own page. */
-  receive(sender: unknown, payload: unknown): void {
-    if (!this.reader || sender !== this.reader.sender) return;
+  /** A message on `x:read`: accepted only from the reader's own page, and only while that page is on X. */
+  receive(sender: unknown, frameUrl: string | undefined, payload: unknown): void {
+    if (!this.reader || sender !== this.reader.sender || !frameUrl || !isXUrl(frameUrl)) return;
     const p = payload !== null && typeof payload === 'object' ? (payload as Record<string, unknown>) : null;
     if (!p) return;
     const status = p.status;
@@ -121,7 +131,12 @@ export class XTimeline {
 
   /** Turning the timeline on: asks the user to sign in to X unless the partition already has. */
   async enable(): Promise<void> {
-    if (!(await this.signedIn())) this.openLogin();
+    // A disable() still clearing the partition would otherwise show the old sign-in.
+    while (this.disabling) await this.disabling;
+    const generation = this.generation;
+    const signedIn = await this.signedIn();
+    if (generation !== this.generation) return;
+    if (!signedIn) this.openLogin();
   }
 
   async signedIn(): Promise<boolean> {
@@ -164,14 +179,22 @@ export class XTimeline {
 
   /** Turning the timeline off: everything closes and X's session is wiped. */
   async disable(): Promise<void> {
+    this.generation++;
     this.stop();
     this.closeWindows();
     this.set('off', []);
     const s = this.deps.session(X_PARTITION);
-    await Promise.all([s.clearStorageData(), s.clearCache()]);
+    const clearing = Promise.all([s.clearStorageData(), s.clearCache()]).then(() => undefined);
+    this.disabling = clearing;
+    try {
+      await clearing;
+    } finally {
+      if (this.disabling === clearing) this.disabling = null;
+    }
   }
 
   dispose(): void {
+    this.generation++;
     this.stop();
     this.closeWindows();
   }

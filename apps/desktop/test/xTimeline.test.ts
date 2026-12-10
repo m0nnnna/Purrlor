@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { X_PARTITION, type XPost, type XStatus } from '../src/shared/x';
 import { XTimeline, type ReaderHandle, type WindowHandle, type XSession } from '../src/main/xTimeline';
 
-type FakeReader = ReaderHandle & { loads: string[]; destroyed: boolean; finish(): void };
+type FakeReader = ReaderHandle & { loads: string[]; destroyed: boolean; finish(): void; navigated(url: string): void };
 type FakeWindow = WindowHandle & { url: string; size: { width: number; height: number }; closed: boolean; navigate(url: string): void; userClose(): void };
 
 const raw = (id: string, text = `post ${id}`) => ({
@@ -15,14 +15,16 @@ const raw = (id: string, text = `post ${id}`) => ({
   promoted: false,
 });
 
-function setup(cookies: { name: string }[] = []) {
+const HOME = 'https://x.com/home';
+
+function setup(cookies: { name: string }[] = [], cookiesGet?: () => Promise<{ name: string }[]>) {
   const readers: FakeReader[] = [];
   const windows: FakeWindow[] = [];
   const changes: { status: XStatus; posts: XPost[] }[] = [];
   const session: XSession & { clearStorageData: ReturnType<typeof vi.fn>; clearCache: ReturnType<typeof vi.fn>; partition?: string } = {
     clearStorageData: vi.fn(async () => undefined),
     clearCache: vi.fn(async () => undefined),
-    cookies: { get: vi.fn(async () => cookies) },
+    cookies: { get: vi.fn(cookiesGet ?? (async () => cookies)) },
   };
   const partitions: string[] = [];
   const timeline = new XTimeline({
@@ -32,6 +34,7 @@ function setup(cookies: { name: string }[] = []) {
     },
     createReader: () => {
       let onFinish = () => {};
+      let onNavigated = (_url: string) => {};
       const r: FakeReader = {
         sender: {},
         loads: [],
@@ -45,8 +48,14 @@ function setup(cookies: { name: string }[] = []) {
         onFinishLoad(cb) {
           onFinish = cb;
         },
+        onNavigated(cb) {
+          onNavigated = cb;
+        },
         finish() {
           onFinish();
+        },
+        navigated(url) {
+          onNavigated(url);
         },
       };
       readers.push(r);
@@ -114,15 +123,37 @@ describe('XTimeline', () => {
     const { timeline, changes } = setup();
     timeline.start();
     changes.length = 0;
-    timeline.receive({}, { status: 'ok', posts: [raw('1')] });
+    timeline.receive({}, HOME, { status: 'ok', posts: [raw('1')] });
     expect(changes).toEqual([]);
     expect(timeline.state().posts).toEqual([]);
+  });
+
+  it('ignores a read from a frame that is not on X', () => {
+    const { timeline, readers, changes } = setup();
+    timeline.start();
+    changes.length = 0;
+    timeline.receive(readers[0].sender, 'https://evil.example/home', { status: 'ok', posts: [raw('1')] });
+    timeline.receive(readers[0].sender, undefined, { status: 'ok', posts: [raw('1')] });
+    expect(changes).toEqual([]);
+  });
+
+  it('reports unreadable when the reader ends up off X, and reads nothing there', () => {
+    const { timeline, readers } = setup();
+    timeline.start();
+    const r = readers[0];
+    timeline.receive(r.sender, HOME, { status: 'ok', posts: [raw('1')] });
+    r.navigated('https://evil.example/');
+    expect(timeline.state().status).toBe('unreadable');
+    timeline.receive(r.sender, 'https://evil.example/', { status: 'ok', posts: [raw('2')] });
+    expect(timeline.state().posts.map((p) => p.id)).toEqual(['1']);
+    r.navigated(HOME);
+    expect(timeline.state().status).toBe('unreadable');
   });
 
   it('drops posts with a bad id before onChange', () => {
     const { timeline, readers, changes } = setup();
     timeline.start();
-    timeline.receive(readers[0].sender, { status: 'ok', posts: [raw('1'), raw('12/../x'), raw('abc')] });
+    timeline.receive(readers[0].sender, HOME, { status: 'ok', posts: [raw('1'), raw('12/../x'), raw('abc')] });
     const last = changes.at(-1)!;
     expect(last.status).toBe('ok');
     expect(last.posts.map((p) => p.id)).toEqual(['1']);
@@ -132,16 +163,16 @@ describe('XTimeline', () => {
     const { timeline, readers, changes } = setup();
     timeline.start();
     const before = changes.length;
-    timeline.receive(readers[0].sender, { status: 'ok', posts: [raw('1')] });
-    timeline.receive(readers[0].sender, { status: 'ok', posts: [raw('1')] });
+    timeline.receive(readers[0].sender, HOME, { status: 'ok', posts: [raw('1')] });
+    timeline.receive(readers[0].sender, HOME, { status: 'ok', posts: [raw('1')] });
     expect(changes.length).toBe(before + 1);
   });
 
   it('keeps the previous posts when signed out', () => {
     const { timeline, readers } = setup();
     timeline.start();
-    timeline.receive(readers[0].sender, { status: 'ok', posts: [raw('1')] });
-    timeline.receive(readers[0].sender, { status: 'signedOut', posts: [] });
+    timeline.receive(readers[0].sender, HOME, { status: 'ok', posts: [raw('1')] });
+    timeline.receive(readers[0].sender, HOME, { status: 'signedOut', posts: [] });
     expect(timeline.state().status).toBe('signedOut');
     expect(timeline.state().posts.map((p) => p.id)).toEqual(['1']);
   });
@@ -150,13 +181,13 @@ describe('XTimeline', () => {
     const { timeline, readers } = setup();
     timeline.start();
     const s = readers[0].sender;
-    timeline.receive(s, { status: 'ok', posts: [raw('1'), raw('2'), raw('3')] });
-    timeline.receive(s, { status: 'ok', posts: [raw('3', 'edited'), raw('4')] });
+    timeline.receive(s, HOME, { status: 'ok', posts: [raw('1'), raw('2'), raw('3')] });
+    timeline.receive(s, HOME, { status: 'ok', posts: [raw('3', 'edited'), raw('4')] });
     const posts = timeline.state().posts;
     expect(posts.map((p) => p.id)).toEqual(['3', '4', '1', '2']);
     expect(posts[0].text).toBe('edited');
     const many = Array.from({ length: 50 }, (_, i) => raw(String(100 + i)));
-    timeline.receive(s, { status: 'ok', posts: many });
+    timeline.receive(s, HOME, { status: 'ok', posts: many });
     expect(timeline.state().posts).toHaveLength(50);
     expect(timeline.state().posts[0].id).toBe('100');
   });
@@ -165,7 +196,7 @@ describe('XTimeline', () => {
     const { timeline, readers } = setup();
     timeline.start();
     const r = readers[0];
-    timeline.receive(r.sender, { status: 'unreadable', posts: [] });
+    timeline.receive(r.sender, HOME, { status: 'unreadable', posts: [] });
     expect(timeline.state().status).toBe('loading');
     r.finish();
     vi.advanceTimersByTime(11_000);
@@ -179,8 +210,8 @@ describe('XTimeline', () => {
     timeline.start();
     const r = readers[0];
     r.finish();
-    timeline.receive(r.sender, { status: 'unreadable', posts: [] });
-    timeline.receive(r.sender, { status: 'ok', posts: [raw('1')] });
+    timeline.receive(r.sender, HOME, { status: 'unreadable', posts: [] });
+    timeline.receive(r.sender, HOME, { status: 'ok', posts: [raw('1')] });
     vi.advanceTimersByTime(20_000);
     expect(timeline.state().status).toBe('ok');
     expect(changes.some((c) => c.status === 'unreadable')).toBe(false);
@@ -190,11 +221,11 @@ describe('XTimeline', () => {
     const { timeline, readers } = setup();
     timeline.start();
     const r = readers[0];
-    timeline.receive(r.sender, { status: 'signedOut', posts: [] });
+    timeline.receive(r.sender, HOME, { status: 'signedOut', posts: [] });
     expect(timeline.state().status).toBe('signedOut');
     r.finish();
     vi.advanceTimersByTime(13_000);
-    timeline.receive(r.sender, { status: 'unreadable', posts: [] });
+    timeline.receive(r.sender, HOME, { status: 'unreadable', posts: [] });
     expect(timeline.state().status).toBe('unreadable');
   });
 
@@ -256,11 +287,44 @@ describe('XTimeline', () => {
     expect(signedIn.windows).toHaveLength(0);
   });
 
+  it('enable() opens no window when disable() ran while the cookie lookup was pending', async () => {
+    let resolve: (v: { name: string }[]) => void = () => {};
+    const { timeline, windows } = setup([], () => new Promise((r) => (resolve = r)));
+    const enabling = timeline.enable();
+    await timeline.disable();
+    resolve([]);
+    await enabling;
+    expect(windows).toHaveLength(0);
+  });
+
+  it('enable() waits for a disable() still clearing the partition', async () => {
+    let finishClear: () => void = () => {};
+    let cleared = false;
+    const t = setup([{ name: 'auth_token' }], async () => (cleared ? [] : [{ name: 'auth_token' }]));
+    t.session.clearStorageData.mockImplementation(
+      () =>
+        new Promise<void>((r) => {
+          finishClear = () => {
+            cleared = true;
+            r();
+          };
+        })
+    );
+    const disabling = t.timeline.disable();
+    const enabling = t.timeline.enable();
+    await Promise.resolve();
+    expect(t.session.cookies.get).not.toHaveBeenCalled();
+    finishClear();
+    await disabling;
+    await enabling;
+    expect(t.windows).toHaveLength(1);
+  });
+
   it('disable() closes everything, clears the X partition and ignores late reads', async () => {
     const { timeline, readers, windows, changes, session, partitions } = setup();
     timeline.start();
     const sender = readers[0].sender;
-    timeline.receive(sender, { status: 'ok', posts: [raw('1')] });
+    timeline.receive(sender, HOME, { status: 'ok', posts: [raw('1')] });
     timeline.openLogin();
     timeline.openAction('like', '1');
     await timeline.disable();
@@ -273,7 +337,7 @@ describe('XTimeline', () => {
     expect(session.clearCache).toHaveBeenCalledTimes(1);
     expect(timeline.state()).toEqual({ status: 'off', posts: [] });
     const count = changes.length;
-    timeline.receive(sender, { status: 'ok', posts: [raw('2')] });
+    timeline.receive(sender, HOME, { status: 'ok', posts: [raw('2')] });
     vi.advanceTimersByTime(20 * 60_000);
     expect(changes.length).toBe(count);
   });

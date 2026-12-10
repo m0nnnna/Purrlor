@@ -478,8 +478,9 @@ export class PurrlorApp {
     });
     // The hidden X reader's reads; XTimeline accepts them only from its own reader's contents.
     ipcMain.on('x:read', (e, payload: unknown) => {
-      if (e.senderFrame?.parent !== null) return;
-      this.xTimeline.receive(e.sender, payload);
+      const frame = e.senderFrame;
+      if (!frame || frame.parent !== null) return;
+      this.xTimeline.receive(e.sender, frame.url, payload);
     });
   }
 
@@ -586,12 +587,24 @@ export class PurrlorApp {
     s.setPermissionCheckHandler(() => false);
   }
 
-  /** Only x.com addresses load in X's pages; other links go to the browser (never from the hidden reader). */
+  /**
+   * Only x.com addresses load in X's pages; other links go to the browser (never from the hidden
+   * reader). will-navigate only sees the page's own navigations, so server redirects are checked
+   * too, and any other main-frame navigation off X is stopped.
+   */
   private guardXContents(contents: Electron.WebContents, external: boolean): void {
     contents.on('will-navigate', (e, url) => {
       if (isXUrl(url)) return;
       e.preventDefault();
       if (external) this.openExternal(url);
+    });
+    contents.on('will-redirect', (details) => {
+      if (!details.isMainFrame || isXUrl(details.url)) return;
+      details.preventDefault();
+      if (external) this.openExternal(details.url);
+    });
+    contents.on('did-start-navigation', (details) => {
+      if (details.isMainFrame && !details.isSameDocument && !isXUrl(details.url) && details.url !== 'about:blank') contents.stop();
     });
     contents.setWindowOpenHandler(({ url }) => {
       if (!external) return { action: 'deny' };
@@ -629,6 +642,7 @@ export class PurrlorApp {
         if (!win.isDestroyed()) win.destroy();
       },
       onFinishLoad: (cb) => contents.on('did-finish-load', cb),
+      onNavigated: (cb) => contents.on('did-navigate', (_e, url) => cb(url)),
     };
   }
 
