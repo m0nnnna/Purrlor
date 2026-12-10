@@ -1,0 +1,280 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { X_PARTITION, type XPost, type XStatus } from '../src/shared/x';
+import { XTimeline, type ReaderHandle, type WindowHandle, type XSession } from '../src/main/xTimeline';
+
+type FakeReader = ReaderHandle & { loads: string[]; destroyed: boolean; finish(): void };
+type FakeWindow = WindowHandle & { url: string; size: { width: number; height: number }; closed: boolean; navigate(url: string): void; userClose(): void };
+
+const raw = (id: string, text = `post ${id}`) => ({
+  id,
+  time: '2026-12-01T10:00:00Z',
+  text,
+  author: { name: 'Ann', handle: 'ann', avatar: null },
+  images: [],
+  counts: { replies: 0, reposts: 0, likes: 0 },
+  promoted: false,
+});
+
+function setup(cookies: { name: string }[] = []) {
+  const readers: FakeReader[] = [];
+  const windows: FakeWindow[] = [];
+  const changes: { status: XStatus; posts: XPost[] }[] = [];
+  const session: XSession & { clearStorageData: ReturnType<typeof vi.fn>; clearCache: ReturnType<typeof vi.fn>; partition?: string } = {
+    clearStorageData: vi.fn(async () => undefined),
+    clearCache: vi.fn(async () => undefined),
+    cookies: { get: vi.fn(async () => cookies) },
+  };
+  const partitions: string[] = [];
+  const timeline = new XTimeline({
+    session: (partition) => {
+      partitions.push(partition);
+      return session;
+    },
+    createReader: () => {
+      let onFinish = () => {};
+      const r: FakeReader = {
+        sender: {},
+        loads: [],
+        destroyed: false,
+        load(url) {
+          r.loads.push(url);
+        },
+        destroy() {
+          r.destroyed = true;
+        },
+        onFinishLoad(cb) {
+          onFinish = cb;
+        },
+        finish() {
+          onFinish();
+        },
+      };
+      readers.push(r);
+      return r;
+    },
+    createWindow: (url, size) => {
+      let onClosed = () => {};
+      let onNavigate = (_url: string) => {};
+      const w: FakeWindow = {
+        url,
+        size,
+        closed: false,
+        close() {
+          if (w.closed) return;
+          w.closed = true;
+          onClosed();
+        },
+        focus() {},
+        onClosed(cb) {
+          onClosed = cb;
+        },
+        onNavigate(cb) {
+          onNavigate = cb;
+        },
+        navigate(to) {
+          onNavigate(to);
+        },
+        userClose() {
+          w.close();
+        },
+      };
+      windows.push(w);
+      return w;
+    },
+    onChange: (state) => changes.push(state),
+  });
+  return { timeline, readers, windows, changes, session, partitions };
+}
+
+describe('XTimeline', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it('builds one reader when started twice, loading the home timeline', () => {
+    const { timeline, readers } = setup();
+    timeline.start();
+    timeline.start();
+    expect(readers).toHaveLength(1);
+    expect(readers[0].loads).toEqual(['https://x.com/home']);
+    expect(timeline.state().status).toBe('loading');
+  });
+
+  it('refreshes every 5 minutes while started, and stops with stop()', () => {
+    const { timeline, readers } = setup();
+    timeline.start();
+    vi.advanceTimersByTime(5 * 60_000);
+    expect(readers[0].loads).toHaveLength(2);
+    timeline.stop();
+    expect(readers[0].destroyed).toBe(true);
+    vi.advanceTimersByTime(15 * 60_000);
+    expect(readers[0].loads).toHaveLength(2);
+  });
+
+  it('ignores a read from a different sender', () => {
+    const { timeline, changes } = setup();
+    timeline.start();
+    changes.length = 0;
+    timeline.receive({}, { status: 'ok', posts: [raw('1')] });
+    expect(changes).toEqual([]);
+    expect(timeline.state().posts).toEqual([]);
+  });
+
+  it('drops posts with a bad id before onChange', () => {
+    const { timeline, readers, changes } = setup();
+    timeline.start();
+    timeline.receive(readers[0].sender, { status: 'ok', posts: [raw('1'), raw('12/../x'), raw('abc')] });
+    const last = changes.at(-1)!;
+    expect(last.status).toBe('ok');
+    expect(last.posts.map((p) => p.id)).toEqual(['1']);
+  });
+
+  it('fires onChange only when status or posts changed', () => {
+    const { timeline, readers, changes } = setup();
+    timeline.start();
+    const before = changes.length;
+    timeline.receive(readers[0].sender, { status: 'ok', posts: [raw('1')] });
+    timeline.receive(readers[0].sender, { status: 'ok', posts: [raw('1')] });
+    expect(changes.length).toBe(before + 1);
+  });
+
+  it('keeps the previous posts when signed out', () => {
+    const { timeline, readers } = setup();
+    timeline.start();
+    timeline.receive(readers[0].sender, { status: 'ok', posts: [raw('1')] });
+    timeline.receive(readers[0].sender, { status: 'signedOut', posts: [] });
+    expect(timeline.state().status).toBe('signedOut');
+    expect(timeline.state().posts.map((p) => p.id)).toEqual(['1']);
+  });
+
+  it('merges reads by id: the new read first, earlier posts after, capped at 50', () => {
+    const { timeline, readers } = setup();
+    timeline.start();
+    const s = readers[0].sender;
+    timeline.receive(s, { status: 'ok', posts: [raw('1'), raw('2'), raw('3')] });
+    timeline.receive(s, { status: 'ok', posts: [raw('3', 'edited'), raw('4')] });
+    const posts = timeline.state().posts;
+    expect(posts.map((p) => p.id)).toEqual(['3', '4', '1', '2']);
+    expect(posts[0].text).toBe('edited');
+    const many = Array.from({ length: 50 }, (_, i) => raw(String(100 + i)));
+    timeline.receive(s, { status: 'ok', posts: many });
+    expect(timeline.state().posts).toHaveLength(50);
+    expect(timeline.state().posts[0].id).toBe('100');
+  });
+
+  it('reports loading, not unreadable, until 12 s after the page finished loading', () => {
+    const { timeline, readers } = setup();
+    timeline.start();
+    const r = readers[0];
+    timeline.receive(r.sender, { status: 'unreadable', posts: [] });
+    expect(timeline.state().status).toBe('loading');
+    r.finish();
+    vi.advanceTimersByTime(11_000);
+    expect(timeline.state().status).toBe('loading');
+    vi.advanceTimersByTime(1_000);
+    expect(timeline.state().status).toBe('unreadable');
+  });
+
+  it('does not report a transient unreadable that an ok replaced', () => {
+    const { timeline, readers, changes } = setup();
+    timeline.start();
+    const r = readers[0];
+    r.finish();
+    timeline.receive(r.sender, { status: 'unreadable', posts: [] });
+    timeline.receive(r.sender, { status: 'ok', posts: [raw('1')] });
+    vi.advanceTimersByTime(20_000);
+    expect(timeline.state().status).toBe('ok');
+    expect(changes.some((c) => c.status === 'unreadable')).toBe(false);
+  });
+
+  it('reports unreadable at once when it comes after the grace period, and signedOut at once', () => {
+    const { timeline, readers } = setup();
+    timeline.start();
+    const r = readers[0];
+    timeline.receive(r.sender, { status: 'signedOut', posts: [] });
+    expect(timeline.state().status).toBe('signedOut');
+    r.finish();
+    vi.advanceTimersByTime(13_000);
+    timeline.receive(r.sender, { status: 'unreadable', posts: [] });
+    expect(timeline.state().status).toBe('unreadable');
+  });
+
+  it('refuses a bad action id and opens no window', () => {
+    const { timeline, windows } = setup();
+    expect(timeline.openAction('like', '123/../x')).toBe(false);
+    expect(windows).toHaveLength(0);
+  });
+
+  it('opens an action on the status page in a 520x700 window', () => {
+    const { timeline, windows } = setup();
+    expect(timeline.openAction('like', '123')).toBe(true);
+    expect(windows).toHaveLength(1);
+    expect(windows[0].url).toBe('https://x.com/i/web/status/123');
+    expect(windows[0].size).toEqual({ width: 520, height: 700 });
+  });
+
+  it('closes the first action window when a second opens', () => {
+    const { timeline, windows } = setup();
+    timeline.openAction('like', '1');
+    timeline.openAction('compose');
+    expect(windows).toHaveLength(2);
+    expect(windows[0].closed).toBe(true);
+    expect(windows[1].closed).toBe(false);
+    expect(windows[1].url).toBe('https://x.com/compose/post');
+  });
+
+  it('refreshes the reader when an action window closes', () => {
+    const { timeline, windows, readers } = setup();
+    timeline.start();
+    timeline.openAction('reply', '5');
+    expect(readers[0].loads).toHaveLength(1);
+    windows[0].userClose();
+    expect(readers[0].loads).toHaveLength(2);
+  });
+
+  it('opens the login window and closes it on /home, then refreshes', () => {
+    const { timeline, windows, readers } = setup();
+    timeline.start();
+    timeline.openLogin();
+    timeline.openLogin();
+    expect(windows).toHaveLength(1);
+    expect(windows[0].url).toBe('https://x.com/i/flow/login');
+    expect(windows[0].size).toEqual({ width: 480, height: 720 });
+    windows[0].navigate('https://x.com/i/flow/login?step=2');
+    expect(windows[0].closed).toBe(false);
+    windows[0].navigate('https://x.com/home');
+    expect(windows[0].closed).toBe(true);
+    expect(readers[0].loads).toHaveLength(2);
+  });
+
+  it('enable() opens login only without an auth_token cookie', async () => {
+    const without = setup();
+    await without.timeline.enable();
+    expect(without.windows).toHaveLength(1);
+    expect(without.session.cookies.get).toHaveBeenCalledWith({ domain: '.x.com', name: 'auth_token' });
+    const signedIn = setup([{ name: 'auth_token' }]);
+    await signedIn.timeline.enable();
+    expect(signedIn.windows).toHaveLength(0);
+  });
+
+  it('disable() closes everything, clears the X partition and ignores late reads', async () => {
+    const { timeline, readers, windows, changes, session, partitions } = setup();
+    timeline.start();
+    const sender = readers[0].sender;
+    timeline.receive(sender, { status: 'ok', posts: [raw('1')] });
+    timeline.openLogin();
+    timeline.openAction('like', '1');
+    await timeline.disable();
+    expect(readers[0].destroyed).toBe(true);
+    expect(windows.every((w) => w.closed)).toBe(true);
+    expect(readers[0].loads).toHaveLength(1);
+    expect(partitions).toContain(X_PARTITION);
+    expect(partitions.every((p) => p === X_PARTITION)).toBe(true);
+    expect(session.clearStorageData).toHaveBeenCalledTimes(1);
+    expect(session.clearCache).toHaveBeenCalledTimes(1);
+    expect(timeline.state()).toEqual({ status: 'off', posts: [] });
+    const count = changes.length;
+    timeline.receive(sender, { status: 'ok', posts: [raw('2')] });
+    vi.advanceTimersByTime(20 * 60_000);
+    expect(changes.length).toBe(count);
+  });
+});

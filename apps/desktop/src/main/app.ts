@@ -25,7 +25,9 @@ import type { Bounds, SettingsStore } from './settings';
 import { setStartOnLogin } from './autostart';
 import { AppTray } from './tray';
 import { Updater, type UpdateStatus } from './updater';
+import { X_HOME, XTimeline, type ReaderHandle, type WindowHandle } from './xTimeline';
 import type { Modal, ProbeResult, ShellState } from '../shared/types';
+import { isXUrl, X_PARTITION } from '../shared/x';
 
 const TITLE_BAR_HEIGHT = 36;
 const MIN_WIDTH = 900;
@@ -61,6 +63,7 @@ export class PurrlorApp {
   private readonly updater: Updater;
   private readonly hotkeys: GlobalHotkeys;
   private readonly idle: IdleWatch;
+  private readonly xTimeline: XTimeline;
   private state: ShellState;
   private server: string | null;
   private allowQuit = false;
@@ -85,6 +88,12 @@ export class PurrlorApp {
     this.updater = new Updater((status) => this.onUpdateStatus(status));
     this.hotkeys = new GlobalHotkeys((id, down) => this.postEvent('hotkey', { id, down }), !isWayland);
     this.idle = new IdleWatch((idle) => this.postEvent('idle', { idle }));
+    this.xTimeline = new XTimeline({
+      session: (partition) => session.fromPartition(partition),
+      createReader: () => this.createXReader(),
+      createWindow: (url, size) => this.createXWindow(url, size),
+      onChange: (state) => this.postEvent('xPosts', state),
+    });
 
     this.state = {
       platform: process.platform,
@@ -104,6 +113,7 @@ export class PurrlorApp {
 
     // Before the page exists, so it starts with the session's user agent and handlers.
     this.configureSession();
+    this.configureXSession();
     this.win = this.createWindow();
     this.page = this.createPage();
     this.win.contentView.addChildView(this.page);
@@ -231,6 +241,8 @@ export class PurrlorApp {
         this.loadFailed = false;
         this.hotkeys.clear();
         this.idle.watch(0);
+        // The new page asks for the timeline again (xStart) if it shows it.
+        this.xTimeline.stop();
       }
     });
     contents.on('did-finish-load', () => {
@@ -464,6 +476,11 @@ export class PurrlorApp {
     ipcMain.on('page:focus', (e) => {
       if (e.sender === this.page.webContents) this.show();
     });
+    // The hidden X reader's reads; XTimeline accepts them only from its own reader's contents.
+    ipcMain.on('x:read', (e, payload: unknown) => {
+      if (e.senderFrame?.parent !== null) return;
+      this.xTimeline.receive(e.sender, payload);
+    });
   }
 
   private bridgeHost(): BridgeHost {
@@ -473,6 +490,7 @@ export class PurrlorApp {
       settings: () => this.bridgeSettings(),
       setSetting: (name, value) => {
         if (name === 'startWithWindows') this.setStartOnLogin(value);
+        else if (name === 'xTimeline') this.setXTimeline(value);
         else if (name === 'closeToTray') this.settings.update({ closeToTray: value });
         else if (name === 'autoUpdate') {
           this.settings.update({ autoUpdate: value });
@@ -486,13 +504,21 @@ export class PurrlorApp {
       checkForUpdates: () => void this.updater.check(),
       installUpdate: () => setImmediate(() => void this.installUpdate(true)),
       changeServer: () => setImmediate(() => this.changeServer()),
-      // Temporary stubs; the X timeline host replaces them.
-      xState: () => ({ enabled: this.settings.get().xTimeline, status: 'off', posts: [] }),
-      xStart: () => {},
-      xStop: () => {},
-      xRefresh: () => {},
-      xOpenLogin: () => {},
-      xOpenAction: () => false,
+      xState: () => {
+        const enabled = this.settings.get().xTimeline;
+        return { enabled, ...(enabled ? this.xTimeline.state() : { status: 'off' as const, posts: [] }) };
+      },
+      xStart: () => {
+        if (this.settings.get().xTimeline) this.xTimeline.start();
+      },
+      xStop: () => this.xTimeline.stop(),
+      xRefresh: () => {
+        if (this.settings.get().xTimeline) this.xTimeline.refresh();
+      },
+      xOpenLogin: () => {
+        if (this.settings.get().xTimeline) this.xTimeline.openLogin();
+      },
+      xOpenAction: (kind, id) => this.settings.get().xTimeline && this.xTimeline.openAction(kind, id),
     };
   }
 
@@ -540,6 +566,100 @@ export class PurrlorApp {
     setStartOnLogin(on);
     this.refreshTray();
     this.postEvent('settings', this.bridgeSettings());
+  }
+
+  private setXTimeline(on: boolean): void {
+    if (this.settings.get().xTimeline === on) return;
+    this.settings.update({ xTimeline: on });
+    this.postEvent('settings', this.bridgeSettings());
+    if (on) this.xTimeline.enable().catch((err) => logError('x timeline', err));
+    else this.xTimeline.disable().catch((err) => logError('x timeline', err));
+  }
+
+  // ---- The X timeline's windows -----------------------------------------------------------------
+
+  /** X's own session: nothing of Purrlor's in it, no permissions, and a plain Chrome user agent. */
+  private configureXSession(): void {
+    const s = session.fromPartition(X_PARTITION);
+    s.setUserAgent(s.getUserAgent().replace(/\s(Electron|Purrlor|purrlor-desktop)\/\S+/gi, ''));
+    s.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+    s.setPermissionCheckHandler(() => false);
+  }
+
+  /** Only x.com addresses load in X's pages; other links go to the browser (never from the hidden reader). */
+  private guardXContents(contents: Electron.WebContents, external: boolean): void {
+    contents.on('will-navigate', (e, url) => {
+      if (isXUrl(url)) return;
+      e.preventDefault();
+      if (external) this.openExternal(url);
+    });
+    contents.setWindowOpenHandler(({ url }) => {
+      if (!external) return { action: 'deny' };
+      if (isXUrl(url)) contents.loadURL(url).catch(() => undefined);
+      else this.openExternal(url);
+      return { action: 'deny' };
+    });
+  }
+
+  private createXReader(): ReaderHandle {
+    const win = new BrowserWindow({
+      show: false,
+      width: 700,
+      height: 1600,
+      skipTaskbar: true,
+      webPreferences: {
+        preload: join(__dirname, 'preload-x.js'),
+        partition: X_PARTITION,
+        sandbox: true,
+        contextIsolation: true,
+        spellcheck: false,
+        backgroundThrottling: false,
+      },
+    });
+    win.setMenu(null);
+    const contents = win.webContents;
+    contents.setAudioMuted(true);
+    this.guardXContents(contents, false);
+    return {
+      sender: contents,
+      load: (url) => {
+        if (!win.isDestroyed()) contents.loadURL(url).catch(() => undefined);
+      },
+      destroy: () => {
+        if (!win.isDestroyed()) win.destroy();
+      },
+      onFinishLoad: (cb) => contents.on('did-finish-load', cb),
+    };
+  }
+
+  /** A visible x.com window the user drives (sign-in, like, reply…). No preload: nothing of ours runs in it. */
+  private createXWindow(url: string, size: { width: number; height: number }): WindowHandle {
+    const win = new BrowserWindow({
+      ...size,
+      title: 'X',
+      backgroundColor: '#000000',
+      autoHideMenuBar: true,
+      icon: isLinux ? join(__dirname, 'icon.png') : undefined,
+      webPreferences: { partition: X_PARTITION, sandbox: true, contextIsolation: true, spellcheck: true },
+    });
+    win.setMenu(null);
+    const contents = win.webContents;
+    this.guardXContents(contents, true);
+    attachContextMenu(contents, { openExternal: (link) => this.openExternal(link), beforeSaveAs: () => undefined });
+    contents.loadURL(isXUrl(url) ? url : X_HOME).catch(() => undefined);
+    return {
+      close: () => {
+        if (!win.isDestroyed()) win.close();
+      },
+      focus: () => {
+        if (!win.isDestroyed()) win.focus();
+      },
+      onClosed: (cb) => win.on('closed', cb),
+      onNavigate: (cb) => {
+        contents.on('did-navigate', (_e, to) => cb(to));
+        contents.on('did-navigate-in-page', (_e, to, isMainFrame) => isMainFrame && cb(to));
+      },
+    };
   }
 
   private setBadge(count: number): void {
@@ -736,6 +856,7 @@ export class PurrlorApp {
     this.hotkeys.dispose();
     this.idle.dispose();
     this.updater.dispose();
+    this.xTimeline.dispose();
     this.tray.destroy();
   }
 }
