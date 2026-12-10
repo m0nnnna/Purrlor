@@ -17,17 +17,21 @@ function setup(over: Partial<ReaderDeps> = {}) {
   const sent: Sent[] = [];
   const scrolls: number[] = [];
   let active = true;
+  let ticks = 0;
   const deps: ReaderDeps = {
     doc: load('x-home.html'),
     loc: { pathname: '/home', href: 'https://x.com/home' },
     scrollBy: (y) => scrolls.push(y),
     innerHeight: 800,
     send: (msg) => sent.push(msg),
-    isActive: () => active,
+    isActive: () => {
+      ticks++;
+      return active;
+    },
     ...over,
   };
   const reader = createReader(deps);
-  return { reader, sent, scrolls, deps, setActive: (on: boolean) => (active = on) };
+  return { reader, sent, scrolls, deps, setActive: (on: boolean) => (active = on), ticks: () => ticks };
 }
 
 /** A home timeline with `n` distinct posts, built from the fixture's first post. */
@@ -44,7 +48,10 @@ function bigTimeline(n: number): Document {
   return doc;
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
 
 describe('createReader', () => {
   it('sends one ok read with the fixture posts and scrolls once', () => {
@@ -146,4 +153,56 @@ describe('createReader', () => {
     expect(click).not.toHaveBeenCalled();
     expect(dispatch).not.toHaveBeenCalled();
   });
+
+  it('only reads the home timeline: other X pages send nothing and never scroll', () => {
+    for (const path of ['/alice', '/search', '/alice/status/1001', '/explore', '/notifications', '/homepage']) {
+      const { reader, sent, scrolls } = setup({ loc: { pathname: path, href: `https://x.com${path}?q=cats` } });
+      reader.tick();
+      reader.reread();
+      expect(sent, path).toEqual([]);
+      expect(scrolls, path).toEqual([]);
+    }
+  });
+
+  it('still reads /home and the signed-out paths', () => {
+    const home = setup();
+    home.reader.tick();
+    expect(home.sent[0].status).toBe('ok');
+    expect(home.scrolls).toEqual([800]);
+    for (const path of ['/i/flow/login', '/login', '/i/flow/signup']) {
+      const { reader, sent } = setup({ doc: load('x-login.html'), loc: { pathname: path, href: `https://x.com${path}` } });
+      reader.tick();
+      expect(sent, path).toEqual([{ type: 'read', status: 'signedOut', posts: [] }]);
+    }
+  });
 });
+
+describe('reader cadence', () => {
+  it('ticks every 2 s for 15 s after start, then every 60 s', () => {
+    vi.useFakeTimers();
+    const { reader, ticks } = setup();
+    reader.start();
+    expect(ticks()).toBe(1);
+    vi.advanceTimersByTime(15_000);
+    expect(ticks()).toBe(1 + 7);
+    vi.advanceTimersByTime(44_000);
+    expect(ticks()).toBe(8);
+    vi.advanceTimersByTime(16_000);
+    expect(ticks()).toBe(9);
+  });
+
+  it('restarts the fast window on reread', () => {
+    vi.useFakeTimers();
+    const { reader, ticks } = setup();
+    reader.start();
+    vi.advanceTimersByTime(20_000);
+    const before = ticks();
+    reader.reread();
+    expect(ticks()).toBe(before + 1);
+    vi.advanceTimersByTime(15_000);
+    expect(ticks()).toBe(before + 1 + 7);
+    vi.advanceTimersByTime(30_000);
+    expect(ticks()).toBe(before + 8);
+  });
+});
+

@@ -20,6 +20,11 @@ export type TimelineRead = { status: 'ok' | 'signedOut' | 'unreadable'; posts: u
 
 const SIGNED_OUT_PATHS = ['/i/flow/login', '/login', '/i/flow/signup'];
 
+/** The login and signup pages, which readTimeline reports as signed out. */
+export function isSignedOutPath(pathname: string): boolean {
+  return SIGNED_OUT_PATHS.some((p) => pathname.startsWith(p));
+}
+
 function statusId(href: string | null): string | null {
   const m = href ? /\/status\/(\d+)/.exec(href) : null;
   return m ? m[1] : null;
@@ -89,7 +94,7 @@ function readArticle(article: Element): Record<string, unknown> | null {
 
 /** Reads the timeline out of X's DOM. Read-only: never clicks or dispatches anything. */
 export function readTimeline(doc: Document, loc: { pathname: string }): TimelineRead {
-  if (SIGNED_OUT_PATHS.some((p) => loc.pathname.startsWith(p))) return { status: 'signedOut', posts: [] };
+  if (isSignedOutPath(loc.pathname)) return { status: 'signedOut', posts: [] };
   const column = doc.querySelector(SELECTORS.primaryColumn);
   if (!column) {
     return doc.querySelector(SELECTORS.loginLink)
