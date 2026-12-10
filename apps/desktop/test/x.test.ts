@@ -1,0 +1,101 @@
+import { describe, expect, it } from 'vitest';
+import { actionUrl, isStatusId, isXUrl, parseXPosts, X_PARTITION } from '../src/shared/x';
+
+const post = (over: Record<string, unknown> = {}) => ({
+  id: '123',
+  url: 'https://evil.example/',
+  time: '2026-12-01T10:00:00Z',
+  text: 'hello',
+  author: { name: 'Ann', handle: '@ann', avatar: 'https://pbs.twimg.com/a.jpg' },
+  images: [],
+  counts: { replies: 1, reposts: 2, likes: 3 },
+  promoted: false,
+  ...over,
+});
+
+describe('parseXPosts', () => {
+  it('keeps a valid post and rebuilds its url', () => {
+    const [p] = parseXPosts([post()]);
+    expect(p.url).toBe('https://x.com/i/web/status/123');
+    expect(p.author.handle).toBe('ann');
+    expect(p.counts).toEqual({ replies: 1, reposts: 2, likes: 3 });
+    expect(p.time).toBe('2026-12-01T10:00:00Z');
+  });
+
+  it('drops entries with a bad id or that are not objects', () => {
+    expect(parseXPosts([post({ id: '12a' }), null, 5, 'x', post({ id: '9' })]).map((p) => p.id)).toEqual(['9']);
+  });
+
+  it('only keeps https images', () => {
+    const [p] = parseXPosts([post({ images: ['javascript:alert(1)', 'http://a.example/i.png', 'https://a.example/i.png'] })]);
+    expect(p.images).toEqual(['https://a.example/i.png']);
+  });
+
+  it('truncates text and caps the number of posts', () => {
+    expect(parseXPosts([post({ text: 'a'.repeat(5000) })])[0].text).toHaveLength(1000);
+    const many = Array.from({ length: 80 }, (_, i) => post({ id: String(i) }));
+    expect(parseXPosts(many)).toHaveLength(50);
+  });
+
+  it('coerces counts and promoted', () => {
+    const [p] = parseXPosts([post({ counts: { replies: 1, reposts: 2, likes: -3 }, promoted: 'yes' })]);
+    expect(p.counts.likes).toBe(0);
+    expect(p.promoted).toBe(false);
+    expect(parseXPosts([post({ counts: { likes: '7' } })])[0].counts.likes).toBe(0);
+    expect(parseXPosts([post({ promoted: true })])[0].promoted).toBe(true);
+  });
+
+  it('nulls a bad time', () => {
+    expect(parseXPosts([post({ time: 'nope' })])[0].time).toBeNull();
+  });
+
+  it('returns [] for non-arrays', () => {
+    expect(parseXPosts({ id: '1' })).toEqual([]);
+    expect(parseXPosts(null)).toEqual([]);
+  });
+
+  it('does not pollute prototypes', () => {
+    const raw = JSON.parse('[{"id":"1","__proto__":{"polluted":true},"counts":{"__proto__":{"polluted":true}}}]');
+    const out = parseXPosts(raw);
+    expect(out).toHaveLength(1);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect((out[0] as unknown as Record<string, unknown>).polluted).toBeUndefined();
+  });
+});
+
+describe('isStatusId', () => {
+  it('accepts digits only', () => {
+    expect(isStatusId('123')).toBe(true);
+    expect(isStatusId('12a')).toBe(false);
+    expect(isStatusId(123)).toBe(false);
+    expect(isStatusId('1'.repeat(26))).toBe(false);
+  });
+});
+
+describe('isXUrl', () => {
+  it('accepts X hosts over https', () => {
+    expect(isXUrl('https://x.com/home')).toBe(true);
+    expect(isXUrl('https://twitter.com/x')).toBe(true);
+    expect(isXUrl('https://www.x.com/')).toBe(true);
+  });
+  it('rejects everything else', () => {
+    for (const u of ['http://x.com/', 'https://x.com.evil.com/', 'https://evil.com/x.com', '//x.com', 'javascript:1']) {
+      expect(isXUrl(u)).toBe(false);
+    }
+  });
+});
+
+describe('actionUrl', () => {
+  it('builds status and compose urls', () => {
+    expect(actionUrl('like', '123')).toBe('https://x.com/i/web/status/123');
+    expect(actionUrl('compose')).toBe('https://x.com/compose/post');
+  });
+  it('refuses bad input', () => {
+    expect(actionUrl('like', '123/../../logout')).toBeNull();
+    expect(actionUrl('reply')).toBeNull();
+    expect(actionUrl('bogus' as never, '1')).toBeNull();
+  });
+  it('exports the partition', () => {
+    expect(X_PARTITION).toBe('persist:x');
+  });
+});
