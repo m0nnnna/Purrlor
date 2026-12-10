@@ -236,4 +236,20 @@ describe('extensionOffline and pairing', () => {
     await waitFor(() => expect(result.current).toBe('extension'));
     expect(state.bridge!.request).toHaveBeenCalledTimes(1);
   });
+
+  it('useXSource falls back to the window source when the read fails or the reply is not an object', async () => {
+    fakeBridge();
+    let fail!: (e: Error) => void;
+    state.bridge!.request = vi.fn(() => new Promise((_, reject) => (fail = reject)));
+    const { result } = renderHook(() => useXSource());
+    // Still unknown while the request is out.
+    expect(result.current).toBeNull();
+    fail(new Error('Unknown method'));
+    await waitFor(() => expect(result.current).toBe('window'));
+
+    fakeBridge();
+    state.bridge!.request = vi.fn(async () => 'nope');
+    const second = renderHook(() => useXSource());
+    await waitFor(() => expect(second.result.current).toBe('window'));
+  });
 });

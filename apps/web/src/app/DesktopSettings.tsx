@@ -98,9 +98,8 @@ export function DesktopSettings() {
               />
               Show my X timeline in the Feed
             </label>
-            <span className="nu-field__hint">
-              Purrlor opens x.com in a hidden window on this PC with your own X login and shows the posts here. Nothing goes to
-              Purrlor’s servers. Turning it off signs this out of X in Purrlor.
+            <span className="nu-field__hint" data-nu-role="desktop-x-timeline-hint">
+              Your own X timeline, read on this PC with your own X login. Nothing goes to Purrlor’s servers.
             </span>
             {info.settings.xTimeline === true && <XSourceSettings bridge={bridge} />}
           </div>
@@ -234,6 +233,11 @@ function XSourceSettings({ bridge }: { bridge: DesktopBridge }) {
         />
         Built-in window (username and password only)
       </label>
+      <span className="nu-field__hint" data-nu-role="desktop-x-source-hint">
+        {pairing.source === 'extension'
+          ? 'Purrlor reads your X timeline through the Chrome extension in your browser. Nothing is stored on Purrlor’s servers.'
+          : 'Purrlor opens x.com in a hidden window on this PC with your own X login and shows the posts here. Nothing goes to Purrlor’s servers. Turning it off signs this out of X in Purrlor.'}
+      </span>
       {pairing.source === 'extension' && (
         <>
           {pairing.portBusy ? (

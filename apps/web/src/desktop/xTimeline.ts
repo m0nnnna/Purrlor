@@ -195,7 +195,11 @@ export function useXEnabled(): boolean | null {
   return bridge ? on : false;
 }
 
-/** Where the timeline comes from, asked of the app once: null while unknown (and in a browser). */
+/**
+ * Where the timeline comes from, asked of the app once: null while the answer is out (and in a
+ * browser). A failed read or a reply that isn't an object counts as the built-in window, the only
+ * source of a desktop app too old to answer, so the signed-out notice is not hidden for good.
+ */
 export function useXSource(): XSource | null {
   const bridge = desktopBridge();
   const [source, setSource] = useState<XSource | null>(null);
@@ -204,11 +208,13 @@ export function useXSource(): XSource | null {
     let live = true;
     bridge
       .request<unknown>('xGetPairing')
-      .then((raw) => {
-        const p = readXPairing(raw);
-        if (live && p) setSource(p.source);
-      })
-      .catch(() => undefined);
+      .then(
+        (raw) => readXPairing(raw)?.source ?? 'window',
+        () => 'window' as const
+      )
+      .then((next) => {
+        if (live) setSource(next);
+      });
     return () => {
       live = false;
     };

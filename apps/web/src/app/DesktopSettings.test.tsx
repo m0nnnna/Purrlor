@@ -74,6 +74,14 @@ describe('DesktopSettings X timeline', () => {
     expect(state.clearXCache).not.toHaveBeenCalled();
   });
 
+  it('the checkbox hint names no source; it says nothing goes to the servers', async () => {
+    fakeBridge({ startWithWindows: false, closeToTray: true, xTimeline: false });
+    await box();
+    const hint = document.querySelector('[data-nu-role="desktop-x-timeline-hint"]')!;
+    expect(hint.textContent).toContain('Nothing goes to Purrlor’s servers');
+    expect(hint.textContent).not.toMatch(/hidden window|signs this out/);
+  });
+
   it('renders nothing without a bridge', () => {
     const { container } = render(<DesktopSettings />);
     expect(container.innerHTML).toBe('');
@@ -146,6 +154,19 @@ describe('DesktopSettings X source and pairing', () => {
     expect(role('desktop-x-connected')!.textContent).toBe('Not connected');
     expect(screen.getByText('Chrome extension (use your normal browser, works with passkeys)')).toBeInTheDocument();
     expect(screen.getByText('Built-in window (username and password only)')).toBeInTheDocument();
+  });
+
+  it('describes the chosen source: the extension, or the built-in window and its sign-out', async () => {
+    bridgeWith(on);
+    await screen.findByDisplayValue(CODE);
+    expect(role('desktop-x-source-hint')!.textContent).toBe(
+      'Purrlor reads your X timeline through the Chrome extension in your browser. Nothing is stored on Purrlor’s servers.'
+    );
+    fireEvent.click(role('desktop-x-source-window')!);
+    await waitFor(() => expect(role('desktop-x-source-hint')!.textContent).toContain('hidden window'));
+    expect(role('desktop-x-source-hint')!.textContent).toBe(
+      'Purrlor opens x.com in a hidden window on this PC with your own X login and shows the posts here. Nothing goes to Purrlor’s servers. Turning it off signs this out of X in Purrlor.'
+    );
   });
 
   it('choosing the built-in window sends xSetSource and hides and forgets the code', async () => {
