@@ -1,0 +1,64 @@
+import { PostSkeletons } from '../../components/Skeleton';
+import { Icon } from '../../components/Icon';
+import { useXTimeline } from '../../desktop/xTimeline';
+import { XPostCard } from './XPostCard';
+import './XTimeline.css';
+
+/**
+ * The Feed's X tab: your own X home timeline, read by the desktop app (desktop/xTimeline.ts).
+ * GlobalFeedView mounts it only while the X tab is the page showing, and `hidden` says when the
+ * feed itself is behind a chat, so the desktop app's reader runs only while you can see it.
+ */
+export function XTimelineView({ hidden }: { hidden: boolean }) {
+  const x = useXTimeline(!hidden);
+
+  return (
+    <>
+      <div className="nu-x-timeline__bar" data-nu-role="x-timeline-bar">
+        <span className="nu-x-timeline__label">Your X timeline</span>
+        <button
+          type="button"
+          className="nu-main-pane__header-action"
+          data-nu-role="x-refresh"
+          title="Refresh X"
+          aria-label="Refresh X"
+          onClick={x.refresh}
+        >
+          <Icon name="refresh" size={17} />
+        </button>
+        <button type="button" className="nu-button nu-button--primary" data-nu-role="x-new-post" onClick={() => x.openAction('compose')}>
+          <Icon name="pencil" size={15} />
+          New post
+        </button>
+      </div>
+
+      {x.status === 'loading' && <PostSkeletons />}
+
+      {x.status === 'signedOut' && (
+        <div className="nu-x-timeline__notice" data-nu-role="x-signed-out">
+          <p className="nu-feed__status">Log in to X to see your timeline</p>
+          <button type="button" className="nu-button nu-button--primary" onClick={x.openLogin}>
+            Log in
+          </button>
+        </div>
+      )}
+
+      {x.status === 'unreadable' && (
+        <div className="nu-x-timeline__notice" data-nu-role="x-unreadable">
+          <p className="nu-feed__status">Couldn’t read X, open it to check</p>
+          <button type="button" className="nu-button nu-button--secondary" onClick={x.openLogin}>
+            Open X
+          </button>
+        </div>
+      )}
+
+      {x.status === 'ok' && x.posts.length === 0 && (
+        <p className="nu-feed__status" data-nu-role="x-empty">
+          Nothing on your X timeline yet
+        </p>
+      )}
+
+      {x.status === 'ok' && x.posts.map((post) => <XPostCard key={post.id} post={post} onAction={x.openAction} />)}
+    </>
+  );
+}

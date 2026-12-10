@@ -1,0 +1,90 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import type { XPost, XStatus } from '../../desktop/xTimeline';
+import { XTimelineView } from './XTimelineView';
+
+const x = vi.hoisted(() => ({
+  state: { status: 'loading' as XStatus, posts: [] as XPost[] },
+  enabledCalls: [] as boolean[],
+  refresh: vi.fn(),
+  openAction: vi.fn(),
+  openLogin: vi.fn(),
+}));
+
+vi.mock('../../desktop/xTimeline', () => ({
+  useXTimeline: (enabled: boolean) => {
+    x.enabledCalls.push(enabled);
+    return { ...x.state, refresh: x.refresh, openAction: x.openAction, openLogin: x.openLogin };
+  },
+}));
+
+beforeEach(() => {
+  x.state = { status: 'loading', posts: [] };
+  x.enabledCalls = [];
+  vi.clearAllMocks();
+});
+afterEach(cleanup);
+
+const post: XPost = {
+  id: '42',
+  url: 'https://x.com/i/web/status/42',
+  time: null,
+  text: 'a post on X',
+  author: { name: 'Luna', handle: 'luna', avatar: null },
+  images: [],
+  counts: { replies: 0, reposts: 0, likes: 0 },
+  promoted: false,
+};
+
+describe('XTimelineView', () => {
+  it('shows skeletons while loading', () => {
+    const { container } = render(<XTimelineView hidden={false} />);
+    expect(container.querySelector('[data-nu-role="post-skeletons"]')).not.toBeNull();
+  });
+
+  it('asks to log in when signed out, and Log in opens the login window', () => {
+    x.state = { status: 'signedOut', posts: [] };
+    render(<XTimelineView hidden={false} />);
+    expect(screen.getByText('Log in to X to see your timeline')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Log in' }));
+    expect(x.openLogin).toHaveBeenCalledTimes(1);
+  });
+
+  it('says when X could not be read, and Open X opens it', () => {
+    x.state = { status: 'unreadable', posts: [] };
+    render(<XTimelineView hidden={false} />);
+    expect(screen.getByText('Couldn’t read X, open it to check')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Open X' }));
+    expect(x.openLogin).toHaveBeenCalledTimes(1);
+  });
+
+  it('says when the timeline is empty', () => {
+    x.state = { status: 'ok', posts: [] };
+    render(<XTimelineView hidden={false} />);
+    expect(screen.getByText('Nothing on your X timeline yet')).toBeInTheDocument();
+  });
+
+  it('lists posts and passes card actions to openAction', () => {
+    x.state = { status: 'ok', posts: [post] };
+    const { container } = render(<XTimelineView hidden={false} />);
+    expect(screen.getByText('a post on X')).toBeInTheDocument();
+    fireEvent.click(container.querySelector('[data-nu-role="x-like"]')!);
+    expect(x.openAction).toHaveBeenCalledWith('like', '42');
+  });
+
+  it('New post opens the compose window, and Refresh refreshes', () => {
+    x.state = { status: 'ok', posts: [] };
+    render(<XTimelineView hidden={false} />);
+    fireEvent.click(screen.getByRole('button', { name: 'New post' }));
+    expect(x.openAction).toHaveBeenCalledWith('compose');
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh X' }));
+    expect(x.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs the reader only while on screen', () => {
+    const { rerender } = render(<XTimelineView hidden={false} />);
+    expect(x.enabledCalls[x.enabledCalls.length - 1]).toBe(true);
+    rerender(<XTimelineView hidden />);
+    expect(x.enabledCalls[x.enabledCalls.length - 1]).toBe(false);
+  });
+});

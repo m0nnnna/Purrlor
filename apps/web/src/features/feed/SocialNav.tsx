@@ -8,6 +8,7 @@ import { Icon, type IconName } from '../../components/Icon';
 import { UnreadBadge } from '../../components/UnreadBadge';
 import { useHasNewPosts } from '../../matrix/hooks/useHasNewPosts';
 import { useSpaces } from '../../matrix/hooks/useSpaces';
+import { useXEnabled } from '../../desktop/xTimeline';
 import { useOpenSocial, useOpenSocialSpace } from './useOpenSocial';
 
 function NavRow({
@@ -73,6 +74,9 @@ const VIEWS: { view: SocialView; label: string; icon: IconName }[] = [
   { view: 'following', label: 'Following', icon: 'users' },
 ];
 
+/** Only in the desktop app, with its X timeline setting on. */
+const X_VIEW: { view: SocialView; label: string; icon: IconName } = { view: 'x', label: 'X', icon: 'globe' };
+
 /**
  * The channel list's column while the social side is open: its own places (the two timelines,
  * Notifications, your profile) and each of your Spaces' Posts, in place of a Direct messages list
@@ -88,6 +92,8 @@ export function SocialNav() {
   const openSocial = useOpenSocial();
   const setSearch = useSetAtom(feedSearchAtom);
   const requestComposerFocus = useSetAtom(composerFocusAtom);
+  const xEnabled = useXEnabled();
+  const views = xEnabled ? [...VIEWS, X_VIEW] : VIEWS;
   // A profile or a post's page sits over the timeline; the row for what's underneath isn't where you are.
   const onPage = !profileUserId && !postOpen;
 
@@ -103,7 +109,7 @@ export function SocialNav() {
           aria-label="New post"
           onClick={() => {
             // Same as the N shortcut: to the timeline, out of any search, composer focused.
-            openSocial(view === 'notifications' ? 'everyone' : view);
+            openSocial(view === 'notifications' || view === 'x' ? 'everyone' : view);
             setSearch('');
             requestComposerFocus((n) => n + 1);
           }}
@@ -112,14 +118,18 @@ export function SocialNav() {
         </button>
       </div>
       <div className="nu-channel-list__body" data-nu-role="social-nav">
-        {VIEWS.map((item) => (
+        {views.map((item) => (
           <NavRow
             key={item.view}
             active={onPage && !socialSpaceId && view === item.view}
             role={`social-nav-${item.view}`}
             icon={<Icon name={item.icon} size={18} />}
             label={item.label}
-            onSelect={() => openSocial(item.view)}
+            onSelect={() => {
+              openSocial(item.view);
+              // A search would send the X tab straight back to Everyone (GlobalFeedView).
+              if (item.view === 'x') setSearch('');
+            }}
           />
         ))}
         {spaces.length > 0 && (
