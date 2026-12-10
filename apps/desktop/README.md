@@ -106,7 +106,7 @@ else. Every message is JSON tagged `"purrlor": 1`:
 | `xRefresh` | | nothing; reloads the X page |
 | `xOpenLogin` | | nothing; opens the small X login window, or X's home when already signed in |
 | `xOpenAction` | `{ kind, id }` (`like`, `reply`, `repost`, `open` or `compose`; `id` a status id, `null` for `compose`) | `{ opened }`; opens a small X window on that post |
-| `xGetPairing` | | `{ source, code, connected, portBusy }`: `source` is `extension` or `window` (the `xSource` setting); `code` is the `purrlor-pair:<port>:<token>` text while the extension source's local server runs, else `null`; `connected` is true while the extension polled within 60 s; `portBusy` is true when no port in 47819..47828 could be bound |
+| `xGetPairing` | | `{ source, code, connected, portBusy }`: `source` is `extension` or `window` (the `xSource` setting); `code` is the `purrlor-pair:<port>:<token>` text while the extension source's local server runs, else `null`; `connected` is true while the extension polled within 60 s; `portBusy` is true when no port could be bound (the saved port, kept only while it lies in 47819..47828, then the nine above it, then 47819..47828; so at most 47837) |
 | `xSetSource` | `{ source }` (`extension` or `window`) | the same as `xGetPairing`; stops the old source and starts the new one |
 | `xResetPairing` | | the same as `xGetPairing`; makes a new token, forgets the pinned extension and shows `connected: false` at once |
 

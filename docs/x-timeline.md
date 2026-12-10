@@ -134,7 +134,9 @@ commands) within the last 60 s.
 Commands the desktop sends: `start`, `stop`, `refresh`, and `openWindow { url, kind }` (`kind` as in
 `xOpenAction`; the url must be a checked X https url). Commands can only be queued while the
 extension is online, at most 20 are kept, and Like, Reply and the other actions fall back to the
-default browser when it is not (the "isn't connected" state, status `extensionOffline`).
+default browser when it is not (the "isn't connected" state, status `extensionOffline`). An
+`openWindow` the extension has not picked up within 30 s is dropped, so a popup never appears long
+after the press. The online window and the command ages use a monotonic clock.
 
 **Pairing code.** `purrlor-pair:<port>:<token>`, e.g. port 47819 and 64 hex characters. The token is
 made by the desktop (32 random bytes) and shown in Settings with a Copy button; pasting it into the
@@ -144,14 +146,20 @@ pasted. The settings keys are `xExtensionToken`, `xExtensionPort` and `xExtensio
 
 **What the extension never does.** It never clicks, types, dispatches events or calls X's API; it
 only reads the DOM and scrolls the page. It reads only `/home` and the login pages, never another X
-page. It talks to nothing but the desktop on 127.0.0.1. Its permissions are exactly `storage`,
-`alarms` and `tabs` (plus hosts for x.com, twitter.com and 127.0.0.1). Like, Reply and the rest
+page. It talks to nothing but the desktop on 127.0.0.1. Its permissions are exactly `storage` and
+`alarms` (plus hosts for x.com, twitter.com and 127.0.0.1); it needs no `tabs` permission, since the
+x.com and twitter.com host permissions expose the url of exactly the tabs it looks at. Like, Reply and the rest
 still open X's own page in a small popup that you press yourself.
 
 **Lifecycle.** The extension's service worker long-polls `/v1/commands`. On `start` it switches its
 content script on and finds an `x.com/home` tab, or opens a minimized window of its own on it. On
-`stop` it switches off and closes only a window it opened itself, never one of your tabs. A reload
-(`refresh`) reloads only a window the extension owns. The content script reads every 2 s for the
+`stop` it closes only the tab it opened itself (never its whole window, so tabs you added there
+stay, and never one of your tabs); a new worker run also closes such a tab left over from the last
+run. A reload (`refresh`) reloads only the tab the extension owns, and when that tab is not on
+`/home` (left on the login page, or moved to a profile) both `start` and `refresh` send it back to
+`x.com/home` instead. Your own tabs are never reloaded, navigated or closed; one stops being read
+once it leaves `/home`. When a popup the extension opened (for example "Log in") is closed, the
+worker refreshes at once, so a sign-in done there shows up without waiting for the 5-minute reload. The content script reads every 2 s for the
 first 15 s after load, then once a minute, and scrolls up to 3 times to load more posts. An
 unreachable server, a time-out or a non-200 is treated like `stop` and retried quietly (2 s, up to
 10 s apart). A 401 or 403 clears the extension's pairing.
@@ -204,9 +212,16 @@ Then the extension source:
    Confirm a minimized or hidden X tab is not throttled so posts still load; if it is, note what
    asking you to keep an X tab open should look like instead.
 6. Like on a card opens a small Chrome popup on that post.
-7. Kill the extension (disable it): within a minute the X tab says it isn't connected, and Like
+7. Kill the extension (disable it): within about 70 seconds (the 60 s online window plus the 10 s
+   check) the X tab says it isn't connected, and Like
    falls back to the default browser.
 8. Press "Reset pairing": connected shows false at once and the old code is refused; paste the new
    code to reconnect.
 9. Switch to the built-in window and back: each switch stops the other source cleanly.
-10. Close Purrlor's X tab: the extension's own window closes and your own tabs stay.
+10. Close Purrlor's X tab: the extension's own tab closes (and its window with it when that was the
+    last tab), and your own tabs stay, including a tab you opened in the extension's window.
+11. Without the `tabs` permission: with your own x.com/home tab already open, confirm the worker
+    still finds and reuses it (no minimized window of its own appears).
+12. With no x.com/home tab open and signed out, press "Log in" in the Feed and sign in in the popup,
+    then close it: the extension's own tab goes back to `x.com/home` and the timeline fills at once
+    (not after 5 minutes).
