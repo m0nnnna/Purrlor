@@ -46,6 +46,8 @@ export type DesktopSettings = {
   closeToTray: boolean;
   /** Desktop 1.2.0 on: download updates by itself. */
   autoUpdate?: boolean;
+  /** Show your own X timeline in Purrlor (desktop only). */
+  xTimeline?: boolean;
 };
 
 type Reply = { purrlor: 1; id: number; result?: unknown; error?: string };

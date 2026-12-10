@@ -1,0 +1,155 @@
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { StrictMode } from 'react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+type Listener = (data: unknown) => void;
+const state = vi.hoisted(() => ({
+  bridge: null as null | {
+    request: ReturnType<typeof vi.fn>;
+    on: ReturnType<typeof vi.fn>;
+  },
+  listeners: new Map<string, Set<(d: unknown) => void>>(),
+}));
+
+vi.mock('./desktopBridge', () => ({ desktopBridge: () => state.bridge }));
+
+import { clearXCache, readXPosts, useXEnabled, useXTimeline } from './xTimeline';
+
+function fakeBridge(info: unknown = { settings: { xTimeline: true } }, xState: unknown = { enabled: true, status: 'loading', posts: [] }) {
+  state.listeners = new Map();
+  state.bridge = {
+    request: vi.fn(async (method: string) => {
+      if (method === 'xGetState') return xState;
+      if (method === 'getInfo') return info;
+      return null;
+    }),
+    on: vi.fn((event: string, l: Listener) => {
+      let set = state.listeners.get(event);
+      if (!set) state.listeners.set(event, (set = new Set()));
+      set.add(l);
+      return () => set.delete(l);
+    }),
+  };
+}
+function emit(event: string, data: unknown) {
+  state.listeners.get(event)?.forEach((l) => l(data));
+}
+function calls(method: string) {
+  return state.bridge!.request.mock.calls.filter((c) => c[0] === method).length;
+}
+
+const rawPost = { id: '123', url: 'https://evil.example/x', text: 'hi', time: '2026-01-01T00:00:00Z', images: ['http://a/1.png', 'https://a/2.png'] };
+
+beforeEach(() => {
+  state.bridge = null;
+  clearXCache();
+});
+
+describe('readXPosts', () => {
+  it('drops http images and bad ids and rebuilds the url', () => {
+    const out = readXPosts([rawPost, { ...rawPost, id: 'abc' }, 5, null]);
+    expect(out).toHaveLength(1);
+    expect(out[0]!.url).toBe('https://x.com/i/web/status/123');
+    expect(out[0]!.images).toEqual(['https://a/2.png']);
+    expect(out[0]!.time).toBe('2026-01-01T00:00:00Z');
+  });
+  it('caps, cleans and defaults', () => {
+    const many = Array.from({ length: 80 }, (_, i) => ({ id: String(i), text: 'x'.repeat(2000), author: { handle: '@me' }, counts: { likes: -3, reposts: 2.7 }, time: 'nope' }));
+    const out = readXPosts(many);
+    expect(out).toHaveLength(50);
+    expect(out[0]!.text).toHaveLength(1000);
+    expect(out[0]!.author.handle).toBe('me');
+    expect(out[0]!.counts).toEqual({ replies: 0, reposts: 2, likes: 0 });
+    expect(out[0]!.time).toBeNull();
+    expect(readXPosts('x')).toEqual([]);
+  });
+});
+
+describe('useXTimeline', () => {
+  it('does nothing without a bridge', () => {
+    const { result } = renderHook(() => useXTimeline(true));
+    expect(result.current.status).toBe('off');
+    expect(result.current.posts).toEqual([]);
+    act(() => result.current.refresh());
+  });
+
+  it('does nothing when disabled', () => {
+    fakeBridge();
+    const { result } = renderHook(() => useXTimeline(false));
+    expect(result.current.status).toBe('off');
+    expect(state.bridge!.request).not.toHaveBeenCalled();
+  });
+
+  it('sends xStart once on mount and xStop on unmount', async () => {
+    fakeBridge();
+    const { unmount } = renderHook(() => useXTimeline(true));
+    await waitFor(() => expect(calls('xGetState')).toBe(1));
+    expect(calls('xStart')).toBe(1);
+    expect(calls('xStop')).toBe(0);
+    unmount();
+    expect(calls('xStop')).toBe(1);
+  });
+
+  it('keeps start and stop paired under StrictMode', async () => {
+    fakeBridge();
+    const { unmount } = renderHook(() => useXTimeline(true), { wrapper: StrictMode });
+    await waitFor(() => expect(calls('xStart')).toBe(2));
+    expect(calls('xStop')).toBe(1);
+    unmount();
+    expect(calls('xStop')).toBe(2);
+  });
+
+  it('updates from xPosts events and the state', async () => {
+    fakeBridge(undefined, { enabled: true, status: 'ok', posts: [rawPost] });
+    const { result } = renderHook(() => useXTimeline(true));
+    await waitFor(() => expect(result.current.status).toBe('ok'));
+    expect(result.current.posts).toHaveLength(1);
+    act(() => emit('xPosts', { status: 'ok', posts: [rawPost, { ...rawPost, id: '9' }] }));
+    expect(result.current.posts.map((p) => p.id)).toEqual(['123', '9']);
+    act(() => emit('xPosts', { status: 'signedOut', posts: [] }));
+    expect(result.current.status).toBe('signedOut');
+  });
+
+  it('sends actions', async () => {
+    fakeBridge();
+    const { result } = renderHook(() => useXTimeline(true));
+    await waitFor(() => expect(calls('xGetState')).toBe(1));
+    act(() => {
+      result.current.refresh();
+      result.current.openLogin();
+      result.current.openAction('like', '5');
+      result.current.openAction('compose');
+    });
+    expect(calls('xRefresh')).toBe(1);
+    expect(calls('xOpenLogin')).toBe(1);
+    expect(state.bridge!.request).toHaveBeenCalledWith('xOpenAction', { kind: 'like', id: '5' });
+    expect(state.bridge!.request).toHaveBeenCalledWith('xOpenAction', { kind: 'compose', id: null });
+  });
+
+  it('shows cached posts on remount and clearXCache empties them', async () => {
+    fakeBridge(undefined, { enabled: true, status: 'ok', posts: [rawPost] });
+    const first = renderHook(() => useXTimeline(true));
+    await waitFor(() => expect(first.result.current.posts).toHaveLength(1));
+    first.unmount();
+    fakeBridge(undefined, { enabled: true, status: 'loading', posts: [] });
+    const second = renderHook(() => useXTimeline(true));
+    expect(second.result.current.posts).toHaveLength(1);
+    second.unmount();
+    clearXCache();
+    const third = renderHook(() => useXTimeline(true));
+    expect(third.result.current.posts).toEqual([]);
+  });
+});
+
+describe('useXEnabled', () => {
+  it('is false without a bridge', () => {
+    expect(renderHook(() => useXEnabled()).result.current).toBe(false);
+  });
+  it('reads getInfo and follows settings events', async () => {
+    fakeBridge({ settings: { xTimeline: true } });
+    const { result } = renderHook(() => useXEnabled());
+    await waitFor(() => expect(result.current).toBe(true));
+    act(() => emit('settings', { xTimeline: false }));
+    expect(result.current).toBe(false);
+  });
+});

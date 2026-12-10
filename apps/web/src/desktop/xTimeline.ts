@@ -1,0 +1,175 @@
+import { useCallback, useEffect, useState } from 'react';
+import { desktopBridge, type DesktopInfo, type DesktopSettings } from './desktopBridge';
+
+/**
+ * Your own X timeline, read by the desktop app (apps/desktop, src/shared/x.ts) and handed over the
+ * bridge. Web and desktop share no code, so the types and the checks of `parseXPosts` are repeated
+ * here: whatever the bridge sends is checked again before it is shown.
+ */
+
+export type XPost = {
+  id: string;
+  url: string;
+  time: string | null;
+  text: string;
+  author: { name: string; handle: string; avatar: string | null };
+  images: string[];
+  counts: { replies: number; reposts: number; likes: number };
+  promoted: boolean;
+};
+
+export type XStatus = 'off' | 'loading' | 'ok' | 'signedOut' | 'unreadable';
+
+export type XActionKind = 'like' | 'reply' | 'repost' | 'open' | 'compose';
+
+const MAX_POSTS = 50;
+const MAX_TEXT = 1000;
+const MAX_IMAGES = 4;
+const MAX_URL = 2048;
+const STATUSES: readonly XStatus[] = ['off', 'loading', 'ok', 'signedOut', 'unreadable'];
+
+function obj(v: unknown): Record<string, unknown> | null {
+  return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+}
+
+function str(v: unknown, max: number): string {
+  return typeof v === 'string' ? v.slice(0, max) : '';
+}
+
+function count(v: unknown): number {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
+}
+
+function httpsUrl(v: unknown): string | null {
+  if (typeof v !== 'string' || v.length > MAX_URL) return null;
+  try {
+    return new URL(v).protocol === 'https:' ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+export function readXPosts(raw: unknown): XPost[] {
+  if (!Array.isArray(raw)) return [];
+  const out: XPost[] = [];
+  for (const entry of raw) {
+    if (out.length >= MAX_POSTS) break;
+    const e = obj(entry);
+    if (!e || typeof e.id !== 'string' || !/^\d{1,25}$/.test(e.id)) continue;
+    const author = obj(e.author);
+    const counts = obj(e.counts);
+    const images: string[] = [];
+    if (Array.isArray(e.images)) {
+      for (const img of e.images) {
+        if (images.length >= MAX_IMAGES) break;
+        const ok = httpsUrl(img);
+        if (ok) images.push(ok);
+      }
+    }
+    const time = typeof e.time === 'string' && Number.isFinite(Date.parse(e.time)) ? e.time : null;
+    out.push({
+      id: e.id,
+      url: `https://x.com/i/web/status/${e.id}`,
+      time,
+      text: str(e.text, MAX_TEXT),
+      author: {
+        name: str(author?.name, 100),
+        handle: str(author?.handle, 51).replace(/^@/, '').slice(0, 50),
+        avatar: httpsUrl(author?.avatar),
+      },
+      images,
+      counts: { replies: count(counts?.replies), reposts: count(counts?.reposts), likes: count(counts?.likes) },
+      promoted: e.promoted === true,
+    });
+  }
+  return out;
+}
+
+function readStatus(v: unknown): XStatus | null {
+  return typeof v === 'string' && (STATUSES as readonly string[]).includes(v) ? (v as XStatus) : null;
+}
+
+/** The last posts and status seen this session. In memory only, never in localStorage. */
+let cache: { status: XStatus; posts: XPost[] } | null = null;
+
+export function clearXCache(): void {
+  cache = null;
+}
+
+export function useXTimeline(enabled: boolean): {
+  status: XStatus;
+  posts: XPost[];
+  refresh(): void;
+  openAction(kind: XActionKind, id?: string): void;
+  openLogin(): void;
+} {
+  const bridge = desktopBridge();
+  const active = bridge !== null && enabled;
+  const [seen, setSeen] = useState<{ status: XStatus; posts: XPost[] }>(() => cache ?? { status: 'loading', posts: [] });
+
+  useEffect(() => {
+    if (!bridge || !enabled) return;
+    let live = true;
+    const apply = (status: unknown, posts: unknown) => {
+      if (!live) return;
+      const next = { status: readStatus(status) ?? 'unreadable', posts: readXPosts(posts) };
+      cache = next;
+      setSeen(next);
+    };
+    const off = bridge.on('xPosts', (data) => {
+      const d = obj(data);
+      if (d) apply(d.status, d.posts);
+    });
+    bridge.request('xStart').catch(() => undefined);
+    bridge
+      .request<unknown>('xGetState')
+      .then((data) => {
+        const d = obj(data);
+        if (d) apply(d.status, d.posts);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+      off();
+      bridge.request('xStop').catch(() => undefined);
+    };
+  }, [bridge, enabled]);
+
+  const refresh = useCallback(() => {
+    if (active) bridge.request('xRefresh').catch(() => undefined);
+  }, [active, bridge]);
+  const openAction = useCallback(
+    (kind: XActionKind, id?: string) => {
+      if (active) bridge.request('xOpenAction', { kind, id: id ?? null }).catch(() => undefined);
+    },
+    [active, bridge]
+  );
+  const openLogin = useCallback(() => {
+    if (active) bridge.request('xOpenLogin').catch(() => undefined);
+  }, [active, bridge]);
+
+  if (!active) return { status: 'off', posts: [], refresh, openAction, openLogin };
+  return { status: seen.status, posts: seen.posts, refresh, openAction, openLogin };
+}
+
+/** Whether the desktop app's "X timeline" setting is on. False in a browser. */
+export function useXEnabled(): boolean {
+  const bridge = desktopBridge();
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    if (!bridge) return;
+    let live = true;
+    bridge
+      .request<DesktopInfo>('getInfo')
+      .then((info) => {
+        if (live) setOn(info.settings.xTimeline === true);
+      })
+      .catch(() => undefined);
+    const off = bridge.on('settings', (data) => setOn((data as DesktopSettings | null)?.xTimeline === true));
+    return () => {
+      live = false;
+      off();
+    };
+  }, [bridge]);
+  return bridge ? on : false;
+}
