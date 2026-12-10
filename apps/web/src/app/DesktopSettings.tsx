@@ -1,6 +1,14 @@
 import { useEffect, useState } from 'react';
-import { desktopBridge, type DesktopInfo, type DesktopSettings as Settings, type DesktopUpdate } from '../desktop/desktopBridge';
-import { clearXCache } from '../desktop/xTimeline';
+import {
+  desktopBridge,
+  type DesktopBridge,
+  type DesktopInfo,
+  type DesktopSettings as Settings,
+  type DesktopUpdate,
+  type XPairing,
+  type XSource,
+} from '../desktop/desktopBridge';
+import { clearXCache, readXPairing } from '../desktop/xTimeline';
 import './VoiceSettings.css';
 
 /**
@@ -94,6 +102,7 @@ export function DesktopSettings() {
               Purrlor opens x.com in a hidden window on this PC with your own X login and shows the posts here. Nothing goes to
               Purrlor’s servers. Turning it off signs this out of X in Purrlor.
             </span>
+            {info.settings.xTimeline === true && <XSourceSettings bridge={bridge} />}
           </div>
           <div className="nu-field">
             <div>
@@ -116,6 +125,159 @@ export function DesktopSettings() {
         </>
       )}
       {error && <p className="nu-field__error">{error}</p>}
+    </div>
+  );
+}
+
+const POLL_MS = 3000;
+
+/**
+ * Under the X timeline checkbox: where the timeline comes from, and for the Chrome extension its
+ * pairing. The code is a credential for the local feed channel: it lives only in this component's
+ * state (gone when the setting goes off or the source changes), is shown only in the read-only field
+ * and goes nowhere but the clipboard when you press Copy.
+ */
+function XSourceSettings({ bridge }: { bridge: DesktopBridge }) {
+  const [pairing, setPairing] = useState<XPairing | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [problem, setProblem] = useState<string>();
+  const source = pairing?.source ?? null;
+
+  const apply = (raw: unknown) => {
+    const next = readXPairing(raw);
+    // A reply that isn't for the extension never carries a code into state.
+    if (next) setPairing(next.source === 'extension' ? next : { ...next, code: null });
+  };
+
+  useEffect(() => {
+    let live = true;
+    bridge
+      .request<unknown>('xGetPairing')
+      .then((raw) => live && apply(raw))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [bridge]);
+
+  useEffect(() => {
+    if (source !== 'extension') return;
+    let live = true;
+    const id = setInterval(() => {
+      bridge
+        .request<unknown>('xGetPairing')
+        .then((raw) => live && apply(raw))
+        .catch(() => undefined);
+    }, POLL_MS);
+    return () => {
+      live = false;
+      clearInterval(id);
+    };
+  }, [bridge, source]);
+
+  const choose = async (next: XSource) => {
+    setProblem(undefined);
+    setConfirmReset(false);
+    if (next === 'window') setPairing((p) => (p ? { ...p, source: 'window', code: null } : p));
+    try {
+      apply(await bridge.request('xSetSource', { source: next }));
+    } catch (err) {
+      setProblem(err instanceof Error ? err.message : 'Couldn’t change that');
+    }
+  };
+
+  const reset = async () => {
+    if (!confirmReset) {
+      setConfirmReset(true);
+      return;
+    }
+    setConfirmReset(false);
+    try {
+      apply(await bridge.request('xResetPairing'));
+    } catch (err) {
+      setProblem(err instanceof Error ? err.message : 'Couldn’t reset the pairing');
+    }
+  };
+
+  const copy = () => {
+    const code = pairing?.code;
+    if (!code) return;
+    void navigator.clipboard
+      ?.writeText(code)
+      .then(() => setCopied(true))
+      .catch(() => undefined);
+  };
+
+  if (!pairing) return null;
+  return (
+    <div className="nu-field" data-nu-role="desktop-x-source">
+      <label className="nu-field__checkbox-row">
+        <input
+          type="radio"
+          name="desktop-x-source"
+          data-nu-role="desktop-x-source-extension"
+          checked={pairing.source === 'extension'}
+          onChange={() => void choose('extension')}
+        />
+        Chrome extension (use your normal browser, works with passkeys)
+      </label>
+      <label className="nu-field__checkbox-row">
+        <input
+          type="radio"
+          name="desktop-x-source"
+          data-nu-role="desktop-x-source-window"
+          checked={pairing.source === 'window'}
+          onChange={() => void choose('window')}
+        />
+        Built-in window (username and password only)
+      </label>
+      {pairing.source === 'extension' && (
+        <>
+          {pairing.portBusy ? (
+            <p className="nu-field__error">
+              Purrlor couldn’t open its local port; close the program using ports 47819 to 47837 and try again.
+            </p>
+          ) : (
+            pairing.code && (
+              <div>
+                <input
+                  type="text"
+                  readOnly
+                  className="nu-input"
+                  aria-label="Pairing code"
+                  data-nu-role="desktop-x-pairing-code"
+                  value={pairing.code}
+                  onFocus={(e) => e.currentTarget.select()}
+                />{' '}
+                <button type="button" className="nu-button nu-button--secondary" onClick={copy}>
+                  {copied ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+            )
+          )}
+          <span className="nu-field__hint" data-nu-role="desktop-x-connected">
+            {pairing.connected ? 'Connected' : 'Not connected'}
+          </span>
+          <ol className="nu-field__hint">
+            <li>Install the extension from apps/extension/dist: open chrome://extensions, turn on Developer mode and press “Load unpacked”.</li>
+            <li>Open the extension’s options page.</li>
+            <li>Paste the pairing code above.</li>
+            <li>Open the Feed’s X tab.</li>
+          </ol>
+          <div>
+            <button
+              type="button"
+              className="nu-button nu-button--secondary"
+              data-nu-role="desktop-x-reset-pairing"
+              onClick={() => void reset()}
+            >
+              {confirmReset ? 'Click again to reset pairing' : 'Reset pairing'}
+            </button>
+          </div>
+        </>
+      )}
+      {problem && <p className="nu-field__error">{problem}</p>}
     </div>
   );
 }

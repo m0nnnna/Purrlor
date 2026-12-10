@@ -13,7 +13,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock('./desktopBridge', () => ({ desktopBridge: () => state.bridge }));
 
-import { clearXCache, readXPosts, useXEnabled, useXTimeline } from './xTimeline';
+import { clearXCache, readXPairing, readXPosts, useXEnabled, useXSource, useXTimeline } from './xTimeline';
 
 function fakeBridge(info: unknown = { settings: { xTimeline: true } }, xState: unknown = { enabled: true, status: 'loading', posts: [] }) {
   state.listeners = new Map();
@@ -177,5 +177,47 @@ describe('useXEnabled', () => {
     await waitFor(() => expect(result.current).toBe(true));
     act(() => emit('settings', { xTimeline: false }));
     expect(result.current).toBe(false);
+  });
+});
+
+describe('extensionOffline and pairing', () => {
+  it('accepts the extensionOffline status', async () => {
+    fakeBridge(undefined, { status: 'extensionOffline', posts: [] });
+    const { result } = renderHook(() => useXTimeline(true));
+    await waitFor(() => expect(result.current.status).toBe('extensionOffline'));
+  });
+
+  it('still maps unknown statuses to unreadable', async () => {
+    fakeBridge(undefined, { status: 'bogus', posts: [] });
+    const { result } = renderHook(() => useXTimeline(true));
+    await waitFor(() => expect(result.current.status).toBe('unreadable'));
+  });
+
+  it('readXPairing checks the shape and falls back safely', () => {
+    expect(readXPairing(null)).toBeNull();
+    expect(readXPairing([])).toBeNull();
+    expect(readXPairing({ source: 'extension', code: 'ABCD', connected: true, portBusy: false })).toEqual({
+      source: 'extension',
+      code: 'ABCD',
+      connected: true,
+      portBusy: false,
+    });
+    expect(readXPairing({ source: 'weird', code: 5, connected: 'yes', portBusy: 1 })).toEqual({
+      source: 'window',
+      code: null,
+      connected: false,
+      portBusy: false,
+    });
+  });
+
+  it('useXSource reads the source once, null until known and in a browser', async () => {
+    state.bridge = null;
+    expect(renderHook(() => useXSource()).result.current).toBeNull();
+    fakeBridge();
+    state.bridge!.request = vi.fn(async () => ({ source: 'extension', code: 'X', connected: false, portBusy: false }));
+    const { result } = renderHook(() => useXSource());
+    expect(result.current).toBeNull();
+    await waitFor(() => expect(result.current).toBe('extension'));
+    expect(state.bridge!.request).toHaveBeenCalledTimes(1);
   });
 });

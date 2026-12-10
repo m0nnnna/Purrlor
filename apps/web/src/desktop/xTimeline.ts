@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { desktopBridge, type DesktopInfo, type DesktopSettings } from './desktopBridge';
+import { desktopBridge, type DesktopInfo, type DesktopSettings, type XPairing, type XSource } from './desktopBridge';
 
 /**
  * Your own X timeline, read by the desktop app (apps/desktop, src/shared/x.ts) and handed over the
@@ -18,7 +18,7 @@ export type XPost = {
   promoted: boolean;
 };
 
-export type XStatus = 'off' | 'loading' | 'ok' | 'signedOut' | 'unreadable';
+export type XStatus = 'off' | 'loading' | 'ok' | 'signedOut' | 'unreadable' | 'extensionOffline';
 
 export type XActionKind = 'like' | 'reply' | 'repost' | 'open' | 'compose';
 
@@ -28,7 +28,7 @@ const MAX_IMAGES = 4;
 const MAX_URL = 2048;
 /** An ISO timestamp is about 24 characters; anything longer is not parsed at all. */
 const MAX_TIME = 64;
-const STATUSES: readonly XStatus[] = ['off', 'loading', 'ok', 'signedOut', 'unreadable'];
+const STATUSES: readonly XStatus[] = ['off', 'loading', 'ok', 'signedOut', 'unreadable', 'extensionOffline'];
 
 function obj(v: unknown): Record<string, unknown> | null {
   return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
@@ -89,6 +89,19 @@ export function readXPosts(raw: unknown): XPost[] {
 
 function readStatus(v: unknown): XStatus | null {
   return typeof v === 'string' && (STATUSES as readonly string[]).includes(v) ? (v as XStatus) : null;
+}
+
+/** Checks the reply to `xGetPairing`; null when it isn't an object. Unknown values fall back safely. */
+export function readXPairing(raw: unknown): XPairing | null {
+  const d = obj(raw);
+  if (!d) return null;
+  const code = typeof d.code === 'string' && d.code.length > 0 && d.code.length <= 64 ? d.code : null;
+  return {
+    source: d.source === 'extension' ? 'extension' : 'window',
+    code,
+    connected: d.connected === true,
+    portBusy: d.portBusy === true,
+  };
 }
 
 /** The last posts and status seen this session. In memory only, never in localStorage. */
@@ -177,4 +190,25 @@ export function useXEnabled(): boolean | null {
     };
   }, [bridge]);
   return bridge ? on : false;
+}
+
+/** Where the timeline comes from, asked of the app once: null while unknown (and in a browser). */
+export function useXSource(): XSource | null {
+  const bridge = desktopBridge();
+  const [source, setSource] = useState<XSource | null>(null);
+  useEffect(() => {
+    if (!bridge) return;
+    let live = true;
+    bridge
+      .request<unknown>('xGetPairing')
+      .then((raw) => {
+        const p = readXPairing(raw);
+        if (live && p) setSource(p.source);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [bridge]);
+  return bridge ? source : null;
 }

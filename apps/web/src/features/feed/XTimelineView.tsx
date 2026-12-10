@@ -1,6 +1,6 @@
 import { PostSkeletons } from '../../components/Skeleton';
 import { Icon } from '../../components/Icon';
-import { useXTimeline } from '../../desktop/xTimeline';
+import { useXSource, useXTimeline } from '../../desktop/xTimeline';
 import { XPostCard } from './XPostCard';
 import './XTimeline.css';
 
@@ -11,6 +11,7 @@ import './XTimeline.css';
  */
 export function XTimelineView({ hidden }: { hidden: boolean }) {
   const x = useXTimeline(!hidden);
+  const source = useXSource();
 
   return (
     <>
@@ -34,10 +35,20 @@ export function XTimelineView({ hidden }: { hidden: boolean }) {
 
       {x.status === 'signedOut' && (
         <div className="nu-x-timeline__notice" data-nu-role="x-signed-out">
-          <p className="nu-feed__status">Log in to X to see your timeline</p>
+          <p className="nu-feed__status">{source === 'extension' ? 'Log in to X in Chrome' : 'Log in to X to see your timeline'}</p>
           <button type="button" className="nu-button nu-button--primary" onClick={x.openLogin}>
             Log in
           </button>
+        </div>
+      )}
+
+      {x.status === 'extensionOffline' && (
+        <div className="nu-x-timeline__notice" data-nu-role="x-extension-offline">
+          <p className="nu-feed__status">The Chrome extension isn't connected</p>
+          <p className="nu-field__hint">
+            Open Chrome with the Purrlor extension installed and check the pairing code in Settings. Open Settings → Desktop to
+            pair it, or switch to the built-in window.
+          </p>
         </div>
       )}
 

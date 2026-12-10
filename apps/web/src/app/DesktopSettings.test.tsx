@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
@@ -7,7 +8,10 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock('../desktop/desktopBridge', () => ({ desktopBridge: () => state.bridge }));
-vi.mock('../desktop/xTimeline', () => ({ clearXCache: state.clearXCache }));
+vi.mock('../desktop/xTimeline', async (orig) => ({
+  ...(await orig<typeof import('../desktop/xTimeline')>()),
+  clearXCache: state.clearXCache,
+}));
 
 import { DesktopSettings } from './DesktopSettings';
 
@@ -73,5 +77,139 @@ describe('DesktopSettings X timeline', () => {
   it('renders nothing without a bridge', () => {
     const { container } = render(<DesktopSettings />);
     expect(container.innerHTML).toBe('');
+  });
+});
+
+describe('DesktopSettings X source and pairing', () => {
+  const pairing = (over: Record<string, unknown> = {}) => ({
+    source: 'extension',
+    code: 'K7QX-93MA',
+    connected: false,
+    portBusy: false,
+    ...over,
+  });
+  let current: Record<string, unknown>;
+  const on = { startWithWindows: false, closeToTray: true, xTimeline: true };
+
+  function bridgeWith(settings: Record<string, unknown>, startPairing = pairing()) {
+    current = startPairing;
+    state.bridge = {
+      request: vi.fn(async (method: string, params?: { source?: string }) => {
+        if (method === 'getInfo') return { version: '1.0.0', platform: 'win32', settings };
+        if (method === 'xGetPairing') return current;
+        if (method === 'xSetSource') {
+          current = { ...current, source: params?.source };
+          return current;
+        }
+        if (method === 'xResetPairing') {
+          current = { ...current, code: 'NEW0-CODE', connected: false };
+          return current;
+        }
+        return null;
+      }),
+      on: vi.fn(() => () => undefined),
+    };
+    return render(<DesktopSettings />);
+  }
+  const role = (r: string) => document.querySelector(`[data-nu-role="${r}"]`) as HTMLElement | null;
+  const pairingCalls = () => state.bridge!.request.mock.calls.filter((c) => c[0] === 'xGetPairing').length;
+
+  afterEach(() => {
+    vi.useRealTimers();
+    cleanup();
+  });
+  beforeEach(() => {
+    state.bridge = null;
+  });
+
+  it('hides the source choice and pairing while the checkbox is off', async () => {
+    bridgeWith({ ...on, xTimeline: false });
+    await box();
+    expect(role('desktop-x-source-extension')).toBeNull();
+    expect(role('desktop-x-pairing-code')).toBeNull();
+    expect(pairingCalls()).toBe(0);
+  });
+
+  it('shows the radios, the code in a read-only field and Not connected when on', async () => {
+    bridgeWith(on);
+    await screen.findByDisplayValue('K7QX-93MA');
+    const code = role('desktop-x-pairing-code') as HTMLInputElement;
+    expect(code.readOnly).toBe(true);
+    expect((role('desktop-x-source-extension') as HTMLInputElement).checked).toBe(true);
+    expect((role('desktop-x-source-window') as HTMLInputElement).checked).toBe(false);
+    expect(role('desktop-x-connected')!.textContent).toBe('Not connected');
+    expect(screen.getByText('Chrome extension (use your normal browser, works with passkeys)')).toBeInTheDocument();
+    expect(screen.getByText('Built-in window (username and password only)')).toBeInTheDocument();
+  });
+
+  it('choosing the built-in window sends xSetSource and hides and forgets the code', async () => {
+    bridgeWith(on);
+    await screen.findByDisplayValue('K7QX-93MA');
+    fireEvent.click(role('desktop-x-source-window')!);
+    await waitFor(() => expect(state.bridge!.request).toHaveBeenCalledWith('xSetSource', { source: 'window' }));
+    await waitFor(() => expect(role('desktop-x-pairing-code')).toBeNull());
+    expect(document.body.innerHTML).not.toContain('K7QX-93MA');
+  });
+
+  it('Copy writes the code to the clipboard', async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    bridgeWith(on);
+    await screen.findByDisplayValue('K7QX-93MA');
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('K7QX-93MA'));
+  });
+
+  it('Reset pairing needs a second click, then sends xResetPairing and shows the new code', async () => {
+    bridgeWith(on);
+    await screen.findByDisplayValue('K7QX-93MA');
+    fireEvent.click(role('desktop-x-reset-pairing')!);
+    expect(state.bridge!.request).not.toHaveBeenCalledWith('xResetPairing');
+    fireEvent.click(role('desktop-x-reset-pairing')!);
+    await waitFor(() => expect(state.bridge!.request).toHaveBeenCalledWith('xResetPairing'));
+    await screen.findByDisplayValue('NEW0-CODE');
+  });
+
+  it('says so instead of a code when the local port is busy', async () => {
+    bridgeWith(on, pairing({ code: null, portBusy: true }));
+    await screen.findByText(/couldn.t open its local port/);
+    expect(screen.getByText(/ports 47819 to 47837/)).toBeInTheDocument();
+    expect(role('desktop-x-pairing-code')).toBeNull();
+  });
+
+  it('follows connected while polling every 3 s and stops after unmount', async () => {
+    vi.useFakeTimers();
+    const view = bridgeWith(on);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(role('desktop-x-connected')!.textContent).toBe('Not connected');
+    const before = pairingCalls();
+    current = { ...current, connected: true };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(pairingCalls()).toBe(before + 1);
+    expect(role('desktop-x-connected')!.textContent).toBe('Connected');
+    view.unmount();
+    const after = pairingCalls();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10000);
+    });
+    expect(pairingCalls()).toBe(after);
+  });
+
+  it('does not poll with the window source', async () => {
+    vi.useFakeTimers();
+    bridgeWith(on, pairing({ source: 'window', code: null }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const before = pairingCalls();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9000);
+    });
+    expect(pairingCalls()).toBe(before);
+    expect(role('desktop-x-pairing-code')).toBeNull();
   });
 });

@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import type { XSource } from '../../desktop/desktopBridge';
 import type { XPost, XStatus } from '../../desktop/xTimeline';
 import { XTimelineView } from './XTimelineView';
 
 const x = vi.hoisted(() => ({
   state: { status: 'loading' as XStatus, posts: [] as XPost[] },
+  source: null as XSource | null,
   enabledCalls: [] as boolean[],
   refresh: vi.fn(),
   openAction: vi.fn(),
@@ -12,6 +14,7 @@ const x = vi.hoisted(() => ({
 }));
 
 vi.mock('../../desktop/xTimeline', () => ({
+  useXSource: () => x.source,
   useXTimeline: (enabled: boolean) => {
     x.enabledCalls.push(enabled);
     return { ...x.state, refresh: x.refresh, openAction: x.openAction, openLogin: x.openLogin };
@@ -21,6 +24,7 @@ vi.mock('../../desktop/xTimeline', () => ({
 beforeEach(() => {
   x.state = { status: 'loading', posts: [] };
   x.enabledCalls = [];
+  x.source = null;
   vi.clearAllMocks();
 });
 afterEach(cleanup);
@@ -48,6 +52,28 @@ describe('XTimelineView', () => {
     expect(screen.getByText('Log in to X to see your timeline')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Log in' }));
     expect(x.openLogin).toHaveBeenCalledTimes(1);
+  });
+
+  it('says Chrome for the signed-out notice with the extension source only', () => {
+    x.state = { status: 'signedOut', posts: [] };
+    x.source = 'extension';
+    render(<XTimelineView hidden={false} />);
+    expect(screen.getByText('Log in to X in Chrome')).toBeInTheDocument();
+    expect(screen.queryByText('Log in to X to see your timeline')).toBeNull();
+  });
+
+  it('shows the extension-offline notice and keeps cached posts below it', () => {
+    x.state = { status: 'extensionOffline', posts: [post] };
+    x.source = 'extension';
+    const { container } = render(<XTimelineView hidden={false} />);
+    const notice = container.querySelector('[data-nu-role="x-extension-offline"]')!;
+    expect(notice).not.toBeNull();
+    expect(notice.textContent).toContain("The Chrome extension isn't connected");
+    expect(notice.textContent).toContain('Open Settings → Desktop to pair it, or switch to the built-in window.');
+    expect(notice.textContent).toContain('Open Chrome with the Purrlor extension installed');
+    expect(notice.textContent).toContain('check the pairing code in Settings');
+    expect(screen.getByText('a post on X')).toBeInTheDocument();
+    expect(container.querySelector('[data-nu-role="post-skeletons"]')).toBeNull();
   });
 
   it('says when X could not be read, and Open X opens it', () => {
