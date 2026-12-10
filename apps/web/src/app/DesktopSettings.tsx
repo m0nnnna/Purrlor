@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { desktopBridge, type DesktopInfo, type DesktopSettings as Settings, type DesktopUpdate } from '../desktop/desktopBridge';
+import { clearXCache } from '../desktop/xTimeline';
 import './VoiceSettings.css';
 
 /**
@@ -33,15 +34,17 @@ export function DesktopSettings() {
 
   if (!bridge) return null;
 
-  const set = async <K extends keyof Settings>(name: K, value: Settings[K]) => {
-    if (!info) return;
+  const set = async <K extends keyof Settings>(name: K, value: Settings[K]): Promise<boolean> => {
+    if (!info) return false;
     const before = info;
     setInfo({ ...info, settings: { ...info.settings, [name]: value } });
     try {
       await bridge.request('setSetting', { name, value });
+      return true;
     } catch (err) {
       setInfo(before);
       setError(err instanceof Error ? err.message : 'Couldn’t change that');
+      return false;
     }
   };
 
@@ -70,6 +73,26 @@ export function DesktopSettings() {
             </label>
             <span className="nu-field__hint">
               So you keep getting notifications and stay in voice. Off, the close button quits Purrlor.
+            </span>
+          </div>
+          <div className="nu-field">
+            <label className="nu-field__checkbox-row">
+              <input
+                type="checkbox"
+                data-nu-role="desktop-x-timeline"
+                checked={info.settings.xTimeline ?? false}
+                onChange={(e) => {
+                  const on = e.target.checked;
+                  void set('xTimeline', on).then((ok) => {
+                    if (ok && !on) clearXCache();
+                  });
+                }}
+              />
+              Show my X timeline in the Feed
+            </label>
+            <span className="nu-field__hint">
+              Purrlor opens x.com in a hidden window on this PC with your own X login and shows the posts here. Nothing goes to
+              Purrlor’s servers. Turning it off signs this out of X in Purrlor.
             </span>
           </div>
           <div className="nu-field">
