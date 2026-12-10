@@ -168,7 +168,34 @@ describe('actionUrl', () => {
   });
 });
 
+describe('actionUrl code points', () => {
+  const noLone = (u: string) => expect(u).not.toMatch(/%ED%[AB]/i);
+  it('never splits a surrogate pair at the cap', () => {
+    for (const n of [999, 1000]) {
+      const url = actionUrl('compose', undefined, 'a'.repeat(n) + '\u{1F600}')!;
+      noLone(url);
+      expect(new URL(url).searchParams.get('text')).toBe('a'.repeat(n) + (n === 999 ? '\u{1F600}' : ''));
+    }
+  });
+  it('round-trips an emoji in a short draft', () => {
+    const url = actionUrl('compose', undefined, 'hi \u{1F600} there')!;
+    expect(new URL(url).searchParams.get('text')).toBe('hi \u{1F600} there');
+  });
+  it('does not throw on a lone surrogate', () => {
+    const url = actionUrl('compose', undefined, 'a\uD83D b')!;
+    noLone(url);
+    expect(new URL(url).searchParams.get('text')).toBe('a\uFFFD b');
+  });
+  it('cuts CJK text at 1000 code points', () => {
+    const url = actionUrl('compose', undefined, '\u4E2D'.repeat(1500))!;
+    expect(Array.from(new URL(url).searchParams.get('text')!)).toHaveLength(X_DRAFT_MAX);
+  });
+});
+
 describe('intentDone', () => {
+  it('never closes a compose draft', () => {
+    expect(intentDone('https://x.com/intent/post?text=hi', 'https://x.com/home')).toBe(false);
+  });
   const start = 'https://x.com/intent/like?tweet_id=1';
   it('is true once an intent window lands on another X page', () => {
     expect(intentDone(start, 'https://x.com/home')).toBe(true);

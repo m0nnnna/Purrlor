@@ -53,7 +53,8 @@ const SIGN_IN_PREFIXES = ['/i/flow', '/login', '/account', '/logout'];
  */
 export function intentDone(startUrl: string, toUrl: string): boolean {
   if (!isAllowedXUrl(startUrl) || !isAllowedXUrl(toUrl)) return false;
-  if (!new URL(startUrl).pathname.startsWith('/intent/')) return false;
+  const start = new URL(startUrl);
+  if (!start.pathname.startsWith('/intent/') || start.searchParams.has('text')) return false;
   const to = new URL(toUrl).pathname;
   return !to.startsWith('/intent/') && !SIGN_IN_PREFIXES.some((p) => to === p || to.startsWith(`${p}/`));
 }

@@ -13,7 +13,7 @@ export type XStatus = 'off' | 'loading' | 'ok' | 'signedOut' | 'unreadable' | 'e
 
 export type XActionKind = 'like' | 'reply' | 'repost' | 'open' | 'compose' | 'notifications';
 
-/** The most draft text put into a compose link; X's own limit is lower for most accounts. */
+/** The most draft text, in code points, put into a compose link; X's own limit is lower for most accounts. */
 export const X_DRAFT_MAX = 1000;
 
 export const X_PARTITION = 'persist:x';
@@ -39,6 +39,11 @@ export function isXUrl(url: string): boolean {
   }
 }
 
+/** Lone surrogates become U+FFFD so `encodeURIComponent` can never throw. */
+function wellFormed(s: string): string {
+  return s.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD');
+}
+
 /**
  * X's web intent pages: one confirm button for the action, no timeline around it. The user still
  * presses X's own button; Purrlor only opens the page. `open` keeps the full post.
@@ -46,7 +51,7 @@ export function isXUrl(url: string): boolean {
 export function actionUrl(kind: XActionKind, id?: string, text?: string): string | null {
   if (kind === 'compose') {
     if (typeof text === 'string' && text.trim() !== '') {
-      return `https://x.com/intent/post?text=${encodeURIComponent(text.slice(0, X_DRAFT_MAX))}`;
+      return `https://x.com/intent/post?text=${encodeURIComponent(wellFormed(Array.from(text).slice(0, X_DRAFT_MAX).join('')))}`;
     }
     return 'https://x.com/compose/post';
   }
@@ -76,7 +81,8 @@ const SIGN_IN_PREFIXES = ['/i/flow', '/login', '/account', '/logout'];
  */
 export function intentDone(startUrl: string, toUrl: string): boolean {
   if (!isXUrl(startUrl) || !isXUrl(toUrl)) return false;
-  if (!new URL(startUrl).pathname.startsWith('/intent/')) return false;
+  const start = new URL(startUrl);
+  if (!start.pathname.startsWith('/intent/') || start.searchParams.has('text')) return false;
   const to = new URL(toUrl).pathname;
   return !to.startsWith('/intent/') && !SIGN_IN_PREFIXES.some((p) => to === p || to.startsWith(`${p}/`));
 }

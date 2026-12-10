@@ -118,7 +118,7 @@ export function handleRequest(host: BridgeHost, method: unknown, params: unknown
       const valid = typeof kind === 'string' && X_ACTIONS.has(kind) && (isStatusId(id) || ((kind === 'compose' || kind === 'notifications') && id === null));
       const text = p?.text;
       if (!valid || (text !== undefined && (typeof text !== 'string' || text.length > X_TEXT_MAX))) {
-        throw new BridgeError('xOpenAction takes a kind and an id.');
+        throw new BridgeError('xOpenAction takes a kind, an id and optional text.');
       }
       return { opened: host.xOpenAction(kind as XActionKind, id, kind === 'compose' ? (text as string | undefined) : undefined) };
     }

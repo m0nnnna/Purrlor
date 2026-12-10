@@ -344,6 +344,19 @@ describe('XTimeline', () => {
     }
   });
 
+  it('never auto-closes a compose draft opened with text', () => {
+    vi.useFakeTimers();
+    try {
+      const { timeline, windows } = setup();
+      timeline.openAction('compose', null, 'hi');
+      windows[0].navigate('https://x.com/home');
+      vi.advanceTimersByTime(5000);
+      expect(windows[0].closed).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('never auto-closes compose or an open-post window', () => {
     vi.useFakeTimers();
     try {

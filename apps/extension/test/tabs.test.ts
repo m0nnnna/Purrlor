@@ -198,6 +198,12 @@ describe('intent popups', () => {
     await expect(f.t.popupNavigated(100, 'https://x.com/home')).resolves.toBeNull();
   });
 
+  it('never reports a compose draft with text', async () => {
+    const f = fake();
+    await f.t.openPopup('https://x.com/intent/post?text=hi');
+    await expect(f.t.popupNavigated(100, 'https://x.com/home')).resolves.toBeNull();
+  });
+
   it('never reports compose, post or other windows, nor a missing url', async () => {
     const f = fake();
     await f.t.openPopup('https://x.com/compose/post');

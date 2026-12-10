@@ -232,8 +232,8 @@ describe('bridge: X timeline', () => {
 
   it('checks xOpenAction', () => {
     const host = fakeHost();
-    expect(() => handleRequest(host, 'xOpenAction', { kind: 'like', id: '12/3' })).toThrow('xOpenAction takes a kind and an id.');
-    expect(() => handleRequest(host, 'xOpenAction', { kind: 'nuke', id: '1' })).toThrow('xOpenAction takes a kind and an id.');
+    expect(() => handleRequest(host, 'xOpenAction', { kind: 'like', id: '12/3' })).toThrow('xOpenAction takes a kind, an id and optional text.');
+    expect(() => handleRequest(host, 'xOpenAction', { kind: 'nuke', id: '1' })).toThrow('xOpenAction takes a kind, an id and optional text.');
     expect(() => handleRequest(host, 'xOpenAction', { kind: 'like' })).toThrow();
     expect(handleRequest(host, 'xOpenAction', { kind: 'compose' })).toEqual({ opened: true });
     expect(handleRequest(host, 'xOpenAction', { kind: 'like', id: '123' })).toEqual({ opened: true });

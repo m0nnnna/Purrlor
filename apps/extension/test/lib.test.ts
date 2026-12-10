@@ -44,6 +44,13 @@ describe('isAllowedXUrl', () => {
   });
 });
 
+describe('intentDone drafts', () => {
+  it('never closes a compose draft', () => {
+    expect(intentDone('https://x.com/intent/post?text=hi', 'https://x.com/home')).toBe(false);
+    expect(intentDone('https://x.com/intent/post?in_reply_to=1', 'https://x.com/home')).toBe(true);
+  });
+});
+
 describe('readCommands', () => {
   it('keeps a notifications openWindow', () => {
     const open = { type: 'openWindow', url: 'https://x.com/notifications', kind: 'notifications' };
