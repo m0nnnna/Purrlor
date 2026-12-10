@@ -174,7 +174,7 @@ describe('requests', () => {
     const c = s.calls[0];
     expect(c.url).toBe('http://127.0.0.1:47819/v1/commands');
     expect(c.init.method).toBe('GET');
-    expect(headers(c)).toEqual({ authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' });
+    expect(headers(c)).toEqual({ authorization: `Bearer ${TOKEN}` });
     expect(c.init.credentials).toBe('omit');
     expect(c.init.signal).toBeInstanceOf(AbortSignal);
   });
@@ -185,7 +185,7 @@ describe('requests', () => {
     const c = s.calls[0];
     expect(c.url).toBe('http://127.0.0.1:47819/v1/read');
     expect(c.init.method).toBe('POST');
-    expect(headers(c).authorization).toBe(`Bearer ${TOKEN}`);
+    expect(headers(c)).toEqual({ authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' });
     expect(c.init.credentials).toBe('omit');
     expect(JSON.parse(String(c.init.body))).toEqual({ status: 'ok', posts: [{ id: '1' }] });
   });
@@ -302,6 +302,29 @@ describe('run loop', () => {
     expect(s.calls.filter((c) => c.url.endsWith('/v1/hello'))).toHaveLength(1);
   });
 
+  it('start closes the window again when the pairing changed while the tab was being opened', async () => {
+    let worker: ReturnType<typeof createWorker> | null = null;
+    const s = setup({
+      answers: [json({ commands: [{ type: 'start' }] })],
+      over: {
+        ensureTab: async () => {
+          s.log.push('ensureTab');
+          await worker!.pairingChanged();
+        },
+      },
+    });
+    worker = s.worker;
+    await expect(s.worker.pollOnce()).resolves.toBe('stale');
+    expect(s.log).toEqual([
+      'setActive(true)',
+      'ensureTab',
+      'setActive(false)',
+      'closeOwnedTab',
+      'setActive(false)',
+      'closeOwnedTab',
+    ]);
+  });
+
   it('stops on a pairing change and drops the answer of a poll made with the old pairing', async () => {
     let release: (r: Response) => void = () => {};
     const s = setup({
@@ -315,6 +338,67 @@ describe('run loop', () => {
     release(json({ commands: [{ type: 'start' }] }));
     await expect(pending).resolves.toBe('stale');
     expect(s.log).toEqual(['setActive(false)', 'closeOwnedTab']);
+  });
+});
+
+describe('needs hello', () => {
+  const path = (c: Call) => c.url.replace('http://127.0.0.1:47819', '');
+
+  /** Answers for one more loop run: `n` empty polls, then a poll that removes the pairing so `run` ends. */
+  function finish(s: ReturnType<typeof setup>, before: Answer[] = []) {
+    s.answers.push(...before, () => {
+      s.setPairing(null);
+      return json({ commands: [] });
+    });
+  }
+
+  async function started() {
+    const s = setup({ answers: [json({ ok: true }), json({ commands: [{ type: 'start' }] })] });
+    await s.worker.hello();
+    await s.worker.pollOnce();
+    return s;
+  }
+
+  it('says hello before the next poll after a failed read, even though a poll succeeded since', async () => {
+    const s = await started();
+    s.answers.push(new TypeError('reset'));
+    await s.worker.forwardRead({ status: 'ok', posts: [] });
+    s.answers.push(json({ commands: [] }));
+    await s.worker.pollOnce();
+    expect(s.worker.status().connected).toBe(true);
+    s.calls.length = 0;
+    finish(s, [json({ ok: true })]);
+    await s.worker.run();
+    expect(s.calls.map(path)).toEqual(['/v1/hello', '/v1/commands']);
+  });
+
+  it('a timed-out or failed read with a non-200 also needs a hello', async () => {
+    const s = await started();
+    s.answers.push(json({ error: 'internal' }, 500));
+    await s.worker.forwardRead({ status: 'ok', posts: [] });
+    s.calls.length = 0;
+    finish(s, [json({ ok: true })]);
+    await s.worker.run();
+    expect(s.calls.map(path)[0]).toBe('/v1/hello');
+  });
+
+  it('a stop command does not lead to a hello', async () => {
+    const s = await started();
+    s.answers.push(json({ commands: [{ type: 'stop' }] }));
+    await s.worker.pollOnce();
+    s.calls.length = 0;
+    finish(s);
+    await s.worker.run();
+    expect(s.calls.map(path)).toEqual(['/v1/commands']);
+  });
+
+  it('a successful hello clears the need, so there is only one hello', async () => {
+    const s = setup({ answers: [new TypeError('refused')] });
+    await s.worker.pollOnce();
+    s.calls.length = 0;
+    finish(s, [json({ ok: true }), json({ commands: [] }), json({ commands: [] })]);
+    await s.worker.run();
+    expect(s.calls.map(path)).toEqual(['/v1/hello', '/v1/commands', '/v1/commands', '/v1/commands']);
   });
 });
 

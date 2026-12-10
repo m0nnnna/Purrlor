@@ -23,7 +23,10 @@ describe('options page', () => {
   });
 
   it('asks for a new code after Purrlor refused the old one', () => {
-    expect(describeState({ pairing: null, rejected: true, connected: false }).notice).toMatch(/paste a new code/i);
+    const notice = describeState({ pairing: null, rejected: true, connected: false }).notice;
+    expect(notice).toMatch(/reset the pairing code in Purrlor/i);
+    expect(notice).toMatch(/Settings/);
+    expect(notice).toMatch(/paste the new code/i);
   });
 
   it('accepts only a valid pairing code', () => {

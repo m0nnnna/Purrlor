@@ -71,7 +71,14 @@ export function createWorker(env: WorkerEnv): Worker {
   let active = false;
   /** True once the timeline has been switched off, so a run of errors stops only once. */
   let stopped = false;
+  /** The last request reached the desktop (shown on the options page). */
   let online = false;
+  /**
+   * Set whenever the extension switched itself off for an error, a rejection or a new pairing, and
+   * cleared only by a successful hello: the hello is what makes the desktop send `start` again. It is
+   * kept apart from `online` because a poll running alongside a failed read can still succeed.
+   */
+  let needsHello = true;
   let running = false;
   let generation = 0;
   const inflight = new Set<AbortController>();
@@ -93,6 +100,7 @@ export function createWorker(env: WorkerEnv): Worker {
 
   async function wentAway(): Promise<void> {
     online = false;
+    needsHello = true;
     if (!stopped) await switchOff();
   }
 
@@ -107,7 +115,10 @@ export function createWorker(env: WorkerEnv): Worker {
     try {
       res = await env.fetch(`http://127.0.0.1:${pairing.port}${path}`, {
         method,
-        headers: { Authorization: `Bearer ${pairing.token}`, 'Content-Type': 'application/json' },
+        headers:
+          method === 'POST'
+            ? { Authorization: `Bearer ${pairing.token}`, 'Content-Type': 'application/json' }
+            : { Authorization: `Bearer ${pairing.token}` },
         body: body === undefined ? undefined : JSON.stringify(body),
         credentials: 'omit',
         cache: 'no-store',
@@ -125,6 +136,7 @@ export function createWorker(env: WorkerEnv): Worker {
     if (gen !== generation) return { kind: 'stale' };
     if (res.status === 401 || res.status === 403) {
       online = false;
+      needsHello = true;
       if (!stopped) await switchOff();
       await quietly(() => env.clearPairing());
       return { kind: 'rejected' };
@@ -139,13 +151,20 @@ export function createWorker(env: WorkerEnv): Worker {
 
   async function runCommand(cmd: Command): Promise<void> {
     switch (cmd.type) {
-      case 'start':
+      case 'start': {
+        const gen = generation;
         active = true;
         stopped = false;
         await env.setActive(true);
         await env.ensureTab();
+        // Disconnected or re-paired while the tab was opening: don't leave a stray window behind.
+        if (gen !== generation) {
+          await switchOff();
+          return;
+        }
         await env.rereadTab();
         return;
+      }
       case 'stop':
         await switchOff();
         return;
@@ -182,6 +201,7 @@ export function createWorker(env: WorkerEnv): Worker {
 
   async function hello(): Promise<Outcome> {
     const r = await call('POST', '/v1/hello', { version: EXT_VERSION }, REQUEST_TIMEOUT_MS);
+    if (r.kind === 'ok') needsHello = false;
     return r.kind;
   }
 
@@ -197,7 +217,7 @@ export function createWorker(env: WorkerEnv): Worker {
     try {
       for (;;) {
         const started = env.now();
-        let r: Outcome = online ? 'ok' : await hello();
+        let r: Outcome = needsHello ? await hello() : 'ok';
         if (r === 'ok') r = await pollOnce();
         if (r === 'unpaired' || r === 'rejected') return;
         if (r === 'error') {
@@ -229,6 +249,7 @@ export function createWorker(env: WorkerEnv): Worker {
   async function pairingChanged(): Promise<void> {
     generation++;
     online = false;
+    needsHello = true;
     for (const ctl of inflight) ctl.abort();
     inflight.clear();
     await switchOff();

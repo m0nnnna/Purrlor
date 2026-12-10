@@ -12,7 +12,11 @@ type Pairing = { port: number; token: string };
 export type OptionsState = { pairing: Pairing | null; rejected: boolean; connected: boolean };
 
 export function describeState(s: OptionsState): { state: string; connection: string; notice: string } {
-  const notice = s.rejected ? 'Purrlor no longer accepts the saved code. Paste a new code from Purrlor.' : '';
+  // A 403 usually means Purrlor is pinned to another copy of this extension (for example one loaded
+  // from another folder), so pasting the same code again would be refused again: a reset is needed.
+  const notice = s.rejected
+    ? 'Purrlor no longer accepts the saved code. Reset the pairing code in Purrlor (Settings → Desktop → Show my X timeline → Chrome extension) and paste the new code here.'
+    : '';
   if (!s.pairing) return { state: 'Not paired', connection: '', notice };
   const { port } = s.pairing;
   return {
