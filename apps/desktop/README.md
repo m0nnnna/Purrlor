@@ -106,6 +106,9 @@ else. Every message is JSON tagged `"purrlor": 1`:
 | `xRefresh` | | nothing; reloads the X page |
 | `xOpenLogin` | | nothing; opens the small X login window, or X's home when already signed in |
 | `xOpenAction` | `{ kind, id }` (`like`, `reply`, `repost`, `open` or `compose`; `id` a status id, `null` for `compose`) | `{ opened }`; opens a small X window on that post |
+| `xGetPairing` | | `{ source, code, connected, portBusy }`: `source` is `extension` or `window` (the `xSource` setting); `code` is the `purrlor-pair:<port>:<token>` text while the extension source's local server runs, else `null`; `connected` is true while the extension polled within 60 s; `portBusy` is true when no port in 47819..47828 could be bound |
+| `xSetSource` | `{ source }` (`extension` or `window`) | the same as `xGetPairing`; stops the old source and starts the new one |
+| `xResetPairing` | | the same as `xGetPairing`; makes a new token, forgets the pinned extension and shows `connected: false` at once |
 
 `startWithWindows` means start on sign-in on Linux too (the name is the 1.x one); `platform`
 (2.0 on) is Node's `process.platform`. A request is `{ purrlor: 1, id, method, params }` and its

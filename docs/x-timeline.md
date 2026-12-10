@@ -5,7 +5,8 @@ and entirely client-side: the app reads x.com's page on your machine, with your 
 shows what it finds. **Nothing about X is sent to the homeserver, the token server or other users.**
 The posts live in the desktop process and the page's memory; they are never stored by Purrlor.
 
-The desktop side is `apps/desktop/src/main/xTimeline.ts` (the state machine), `shared/x.ts` (post
+There are two sources for the posts: a hidden window of the app (this document up to "Extension
+source") and a Chrome extension (that section). The desktop side is `apps/desktop/src/main/xTimeline.ts` (the state machine), `shared/x.ts` (post
 shape, validation, allowed hosts), `shared/xDom.ts` (reading X's DOM) and `preload/xReader.ts` (the
 reader's preload). The web side is `apps/web/src/desktop/xTimeline.ts` (the bridge hook),
 `features/feed/XTimelineView.tsx` and `XPostCard.tsx`, and the switch in `app/DesktopSettings.tsx`.
@@ -97,9 +98,89 @@ open x.com/home in a browser, inspect the post, update the selector, adjust the 
   login window closing by itself have only been tested with fakes in unit tests. They need a hand
   check with a real X login and a display (below).
 
+## Extension source
+
+The second source is the Chrome extension in `apps/extension` (see its README for building and
+installing it). It lets you sign in to X in your normal browser, passkeys included, which the
+built-in window cannot do. The extension reads x.com/home in that browser and sends the posts to the
+desktop app over a local HTTP server. Everything else (validation by `parseXPosts`, the cards, the
+posts staying out of the homeserver) is as above.
+
+**The two sources and the default.** `xSource` in the desktop settings is `extension` or `window`.
+It is chosen in Settings → Desktop → Show my X timeline → "Chrome extension" or the built-in
+window (`xSetSource`). A new install uses `extension`; a settings file from before the extension
+existed that already has the timeline on keeps `window`. Switching stops the old source and starts
+the new one. The local server runs exactly while the timeline is on with `extension` as its source.
+
+**Local server** (`apps/desktop/src/main/xExtensionServer.ts`, rules in
+`shared/xExtension.ts`). It binds `127.0.0.1` only and never sends CORS headers. Default port
+47819; if it is taken the server tries the next 9 (47819 to 47828). A saved port is tried first
+while it lies in 47819 to 47828, so the bound port is at most 47837; anything else saved is
+ignored. If none can be bound, `portBusy` is true and the settings say so.
+
+| Route | Method | Meaning |
+|---|---|---|
+| `/v1/hello` | POST | `{ version }`; the extension says it is there. Counts as a poll. Answers `{ ok: true }` |
+| `/v1/read` | POST | `{ status, posts }`, one read of the timeline, validated like the window's |
+| `/v1/commands` | GET | long-poll: answers `{ commands }` as soon as there are any, else empty after 25 s |
+
+Every request must carry: `Host: 127.0.0.1:<the bound port>`; `Authorization: Bearer <token>` (64
+lowercase hex characters, compared in constant time, else 401); and an `Origin` of the form
+`chrome-extension://<32 letters a to p>` (else 403). The first request that passes pins its origin;
+any other origin gets 403 afterwards. A wrong host is 403, an unknown path 404, a wrong method 405,
+bad JSON 400 and a body over 1 MB 413. The extension counts as online if it polled (hello or
+commands) within the last 60 s.
+
+Commands the desktop sends: `start`, `stop`, `refresh`, and `openWindow { url, kind }` (`kind` as in
+`xOpenAction`; the url must be a checked X https url). Commands can only be queued while the
+extension is online, at most 20 are kept, and Like, Reply and the other actions fall back to the
+default browser when it is not (the "isn't connected" state, status `extensionOffline`).
+
+**Pairing code.** `purrlor-pair:<port>:<token>`, e.g. port 47819 and 64 hex characters. The token is
+made by the desktop (32 random bytes) and shown in Settings with a Copy button; pasting it into the
+extension's options page pairs them. "Reset pairing" makes a new token, forgets the pinned origin
+and shows "not connected" at once, so the old extension's requests get 401 until the new code is
+pasted. The settings keys are `xExtensionToken`, `xExtensionPort` and `xExtensionOrigin`.
+
+**What the extension never does.** It never clicks, types, dispatches events or calls X's API; it
+only reads the DOM and scrolls the page. It reads only `/home` and the login pages, never another X
+page. It talks to nothing but the desktop on 127.0.0.1. Its permissions are exactly `storage`,
+`alarms` and `tabs` (plus hosts for x.com, twitter.com and 127.0.0.1). Like, Reply and the rest
+still open X's own page in a small popup that you press yourself.
+
+**Lifecycle.** The extension's service worker long-polls `/v1/commands`. On `start` it switches its
+content script on and finds an `x.com/home` tab, or opens a minimized window of its own on it. On
+`stop` it switches off and closes only a window it opened itself, never one of your tabs. A reload
+(`refresh`) reloads only a window the extension owns. The content script reads every 2 s for the
+first 15 s after load, then once a minute, and scrolls up to 3 times to load more posts. An
+unreachable server, a time-out or a non-200 is treated like `stop` and retried quietly (2 s, up to
+10 s apart). A 401 or 403 clears the extension's pairing.
+
+### Limits of the extension source
+
+- **Not verified in a real Chrome yet.** The extension and the server are covered by unit tests
+  with fakes only; see the hands-on check below.
+- **Hidden tabs may be throttled.** The extension's own window is minimized; Chrome may slow a
+  hidden page so X stops loading more posts. This is unconfirmed (check below).
+- **Other /home tabs are touched too.** The content script runs in every open x.com/home tab while
+  the timeline is on, so your other /home tabs can be scrolled up to 3 times per load. Only the
+  chosen tab's data is used. (Known limit.)
+- **Any local program that holds the token can inject posts.** The token is the only secret, and
+  it is stored in the desktop settings file in plain text. What gets in is bounded by `parseXPosts`
+  (shape, https urls, lengths, 50 posts), and the page draws it as plain text.
+- **Service-worker restarts.** Chrome can stop the extension's worker; it comes back on the next
+  hello, and the 1-minute alarm bounds the gap.
+- **The pairing code can't be recovered from the extension** after saving (it shows
+  `purrlor-pair:<port>:••••`): press Disconnect and paste it again. If the extension is reinstalled
+  from another folder it gets a new id and the desktop answers 403 until you press "Reset pairing"
+  in Purrlor and paste the new code.
+- **Unpacked install only.** No Web Store listing. Chrome, Edge and Brave only.
+- **X's terms.** Reading x.com this way may be against X's terms, as for the built-in window.
+
 ## Hands-on check (not yet done)
 
-With a real X account, on a machine with a display:
+With a real X account, on a machine with a display. First the built-in window source
+(Settings → choose the built-in window):
 
 1. Tick "Show my X timeline": the X login window opens; log in.
 2. After signing in, the login window closes by itself and the X tab fills with your timeline.
@@ -109,3 +190,23 @@ With a real X account, on a machine with a display:
 6. Log out of X and back in: the login window doesn't get stuck.
 7. Switch the setting off: the X tab goes away, and a re-tick asks for login again.
 8. Leave the X tab: the hidden reader stops.
+
+Then the extension source:
+
+1. Build the extension, install it with Load unpacked from `apps/extension/dist`, choose "Chrome
+   extension" in Settings and confirm the pairing code is shown and Copy copies it.
+2. Paste the code on the extension's options page: Purrlor shows connected.
+3. Sign in to x.com in Chrome with a passkey, then open the X tab in Purrlor: the timeline fills.
+4. Confirm Chrome sends the `Origin` header on the worker's GET /v1/commands. If it does not, the
+   desktop answers 403 and the pairing is cleared right after the first hello.
+5. With no x.com/home tab open, confirm the extension's minimized window appears minimized
+   (`state: 'minimized'` honored on your OS; otherwise a window shows) and keeps loading posts.
+   Confirm a minimized or hidden X tab is not throttled so posts still load; if it is, note what
+   asking you to keep an X tab open should look like instead.
+6. Like on a card opens a small Chrome popup on that post.
+7. Kill the extension (disable it): within a minute the X tab says it isn't connected, and Like
+   falls back to the default browser.
+8. Press "Reset pairing": connected shows false at once and the old code is refused; paste the new
+   code to reconnect.
+9. Switch to the built-in window and back: each switch stops the other source cleanly.
+10. Close Purrlor's X tab: the extension's own window closes and your own tabs stay.
