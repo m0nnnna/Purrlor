@@ -24,18 +24,26 @@ reader's preload). The web side is `apps/web/src/desktop/xTimeline.ts` (the brid
   window on that post (or the compose page). You press X's own buttons there; Purrlor never clicks
   for you and has no script in those windows. When one closes, the timeline refreshes.
 - **Lifecycle.** The reader exists only while the X tab is open (`xStart` on open, `xStop` on
-  leaving). After a page load the status stays `loading` for a 12 s grace before it says
-  `unreadable`, since X's app needs time to render. The page is reloaded every 5 minutes and when a
-  login or action window closes. Each read is merged by post id, newest read first, capped at 50,
-  because X drops posts from the DOM as it scrolls.
+  leaving). After a page load starts, and again once it finishes, the status stays `loading` for a
+  12 s grace before it says `unreadable` (also when no read arrives at all), since X's app needs
+  time to render; a load that fails outright is `unreadable` at once. The page is reloaded every 5
+  minutes and when a login or action window closes. It keeps reloading every 5 minutes while the X
+  tab is selected, even with Purrlor's window hidden to the tray. The reads of one page load are
+  merged by post id in order of first appearance (X drops scrolled-away posts from the DOM, so each
+  read overlaps the last one further down); that load's posts come first, then posts from earlier
+  loads it didn't see, capped at 50.
+- **Open X.** The "Couldn't read X" notice's Open X button opens X's home in a normal X window when
+  the session is signed in (it stays open until you close it, then the timeline refreshes), and
+  the login flow otherwise.
 - **Allowed hosts.** `x.com`, `www.x.com`, `twitter.com`, `www.twitter.com`, https only. The reader
   and the windows block navigation, redirects and new windows to anything else; a reader that ends
   up elsewhere reports `unreadable`.
 
 ## Bridge
 
-Methods (desktop bridge, see `apps/desktop/README.md`); all except `xGetState` do nothing unless
-the setting is on:
+Methods (desktop bridge, see `apps/desktop/README.md`); all except `xGetState` and `xStop` do
+nothing unless the setting is on. With the setting off, `xGetState` answers status `off` with no
+posts:
 
 | Method | Takes | Answers |
 |---|---|---|
@@ -82,6 +90,21 @@ open x.com/home in a browser, inspect the post, update the selector, adjust the 
   to support them is a pending decision.
 - **Avatars aren't shown yet**; the card draws the author's initial. (`avatar` is in the post shape
   for later; showing it would make a request to X's servers per post.)
+- **Promoted posts** are recognised by having no timestamp, or by X's English "Ad"/"Promoted"
+  label; if X changes either, ads may show up unmarked.
 - **Not checked in a real Electron yet.** The hidden reader rendering X, the redirect guards and the
   login window closing by itself have only been tested with fakes in unit tests. They need a hand
-  check with a real X login and a display (see the hands-on checklist in the task report).
+  check with a real X login and a display (below).
+
+## Hands-on check (not yet done)
+
+With a real X account, on a machine with a display:
+
+1. Tick "Show my X timeline": the X login window opens; log in.
+2. After signing in, the login window closes by itself and the X tab fills with your timeline.
+3. Like on a card opens a small X window on that post; after you close it, the card's counts refresh.
+4. New post opens X's compose page.
+5. A t.co link opened in an action window stays on X.
+6. Log out of X and back in: the login window doesn't get stuck.
+7. Switch the setting off: the X tab goes away, and a re-tick asks for login again.
+8. Leave the X tab: the hidden reader stops.
