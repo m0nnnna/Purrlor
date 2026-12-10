@@ -1,0 +1,149 @@
+// @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createReader, type ReaderDeps } from '../src/content';
+
+const fixtures = join(dirname(fileURLToPath(import.meta.url)), '../../desktop/test/fixtures');
+
+function load(name: string): Document {
+  return new DOMParser().parseFromString(readFileSync(join(fixtures, name), 'utf8'), 'text/html');
+}
+
+type Sent = { type: 'read'; status: string; posts: unknown[] };
+
+function setup(over: Partial<ReaderDeps> = {}) {
+  const sent: Sent[] = [];
+  const scrolls: number[] = [];
+  let active = true;
+  const deps: ReaderDeps = {
+    doc: load('x-home.html'),
+    loc: { pathname: '/home', href: 'https://x.com/home' },
+    scrollBy: (y) => scrolls.push(y),
+    innerHeight: 800,
+    send: (msg) => sent.push(msg),
+    isActive: () => active,
+    ...over,
+  };
+  const reader = createReader(deps);
+  return { reader, sent, scrolls, deps, setActive: (on: boolean) => (active = on) };
+}
+
+/** A home timeline with `n` distinct posts, built from the fixture's first post. */
+function bigTimeline(n: number): Document {
+  const doc = load('x-home.html');
+  const section = doc.querySelector('section')!;
+  const first = section.querySelector('article')!;
+  section.replaceChildren();
+  for (let i = 0; i < n; i++) {
+    const a = first.cloneNode(true) as Element;
+    a.querySelector('a[href*="/status/"]')!.setAttribute('href', `/alice/status/${5000 + i}`);
+    section.append(a);
+  }
+  return doc;
+}
+
+afterEach(() => vi.restoreAllMocks());
+
+describe('createReader', () => {
+  it('sends one ok read with the fixture posts and scrolls once', () => {
+    const { reader, sent, scrolls } = setup();
+    reader.tick();
+    expect(sent).toHaveLength(1);
+    expect(sent[0].type).toBe('read');
+    expect(sent[0].status).toBe('ok');
+    expect(sent[0].posts).toHaveLength(3);
+    expect(scrolls).toEqual([800]);
+  });
+
+  it('sends nothing for an identical second tick', () => {
+    const { reader, sent } = setup();
+    reader.tick();
+    reader.tick();
+    expect(sent).toHaveLength(1);
+  });
+
+  it('sends the same DOM again after reread()', () => {
+    const { reader, sent } = setup();
+    reader.tick();
+    reader.tick();
+    expect(sent).toHaveLength(1);
+    reader.reread();
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toEqual(sent[0]);
+    reader.tick();
+    expect(sent).toHaveLength(2);
+  });
+
+  it('stops scrolling after 3 scrolls', () => {
+    const { reader, scrolls } = setup();
+    for (let i = 0; i < 6; i++) reader.tick();
+    expect(scrolls).toHaveLength(3);
+    reader.reread();
+    expect(scrolls).toHaveLength(3);
+  });
+
+  it('reports signedOut on the login page and never scrolls', () => {
+    const { reader, sent, scrolls } = setup({
+      doc: load('x-login.html'),
+      loc: { pathname: '/i/flow/login', href: 'https://x.com/i/flow/login' },
+    });
+    reader.tick();
+    reader.tick();
+    expect(sent).toEqual([{ type: 'read', status: 'signedOut', posts: [] }]);
+    expect(scrolls).toEqual([]);
+  });
+
+  it('does nothing while not active', () => {
+    const { reader, sent, scrolls, setActive } = setup();
+    setActive(false);
+    reader.tick();
+    reader.reread();
+    expect(sent).toEqual([]);
+    expect(scrolls).toEqual([]);
+    setActive(true);
+    reader.tick();
+    expect(sent).toHaveLength(1);
+  });
+
+  it('never sends from a page that is not an allowed X url', () => {
+    const { reader, sent, scrolls } = setup({ loc: { pathname: '/home', href: 'https://x.com.evil.com/home' } });
+    reader.tick();
+    reader.reread();
+    expect(sent).toEqual([]);
+    expect(scrolls).toEqual([]);
+  });
+
+  it('sends at most 50 posts, the first ones on the page', () => {
+    const { reader, sent } = setup({ doc: bigTimeline(60) });
+    reader.tick();
+    expect(sent[0].posts).toHaveLength(50);
+    expect((sent[0].posts[0] as { id: string }).id).toBe('5000');
+    expect((sent[0].posts[49] as { id: string }).id).toBe('5049');
+  });
+
+  it('swallows an error inside readTimeline and works on the next tick', () => {
+    const doc = load('x-home.html');
+    const spy = vi.spyOn(doc, 'querySelector').mockImplementationOnce(() => {
+      throw new Error('markup changed');
+    });
+    const { reader, sent } = setup({ doc });
+    expect(() => reader.tick()).not.toThrow();
+    expect(sent).toEqual([]);
+    spy.mockRestore();
+    reader.tick();
+    expect(sent).toHaveLength(1);
+    expect(sent[0].status).toBe('ok');
+  });
+
+  it('never clicks or dispatches events', () => {
+    const click = vi.spyOn(HTMLElement.prototype, 'click');
+    const dispatch = vi.spyOn(EventTarget.prototype, 'dispatchEvent');
+    const { reader } = setup();
+    for (let i = 0; i < 5; i++) reader.tick();
+    reader.reread();
+    expect(click).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+});

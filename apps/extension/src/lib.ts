@@ -1,0 +1,66 @@
+/**
+ * Pure helpers shared by the extension's worker, content script and options page. No `chrome`
+ * usage, so everything here is unit-tested. The pairing format, the X host rule and the command
+ * union mirror apps/desktop/src/shared/xExtension.ts and x.ts; they are copied rather than imported
+ * because those modules pull in Node APIs, and the tests pin both to the same examples.
+ */
+
+export const EXT_VERSION = '0.1.0';
+
+/** The content script reads every 2 s for the first 15 s after load, then once a minute. */
+export const CONTENT_WINDOW_MS = 15_000;
+export const CONTENT_INTERVAL_MS = 2_000;
+export const CONTENT_MAX_SCROLLS = 3;
+export const RECHECK_MS = 60_000;
+
+/** The desktop drops anything past its first 50 posts; never send more than that. */
+export const MAX_SEND_POSTS = 50;
+
+const X_HOSTS = new Set(['x.com', 'www.x.com', 'twitter.com', 'www.twitter.com']);
+
+export type XActionKind = 'like' | 'reply' | 'repost' | 'open' | 'compose';
+const ACTION_KINDS = new Set<string>(['like', 'reply', 'repost', 'open', 'compose']);
+
+export type Command =
+  | { type: 'start' }
+  | { type: 'stop' }
+  | { type: 'refresh' }
+  | { type: 'openWindow'; url: string; kind: XActionKind };
+
+export function parsePairing(text: string): { port: number; token: string } | null {
+  const m = /^purrlor-pair:(\d{1,5}):([0-9a-f]{64})$/.exec(text.trim());
+  if (!m) return null;
+  const port = Number(m[1]);
+  if (port < 1024 || port > 65535) return null;
+  return { port, token: m[2] };
+}
+
+export function isAllowedXUrl(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'https:' && X_HOSTS.has(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** Keeps only well-formed commands, rebuilt without extra fields. */
+export function readCommands(json: unknown): Command[] {
+  if (!Array.isArray(json)) return [];
+  const out: Command[] = [];
+  for (const c of json) {
+    if (c === null || typeof c !== 'object' || Array.isArray(c)) continue;
+    const { type, url, kind } = c as Record<string, unknown>;
+    if (type === 'start' || type === 'stop' || type === 'refresh') out.push({ type });
+    else if (
+      type === 'openWindow' &&
+      typeof url === 'string' &&
+      isAllowedXUrl(url) &&
+      typeof kind === 'string' &&
+      ACTION_KINDS.has(kind)
+    ) {
+      out.push({ type, url, kind: kind as XActionKind });
+    }
+  }
+  return out;
+}
