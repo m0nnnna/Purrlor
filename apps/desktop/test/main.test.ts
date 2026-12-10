@@ -37,7 +37,13 @@ describe('settings', () => {
       autoUpdate: false,
       trayHintShown: true,
       migrationNoticePending: true,
+      xTimeline: false,
     });
+  });
+
+  it('keeps the X timeline off until asked', () => {
+    expect(defaults.xTimeline).toBe(false);
+    expect(parseSettings(JSON.stringify({ version: 2, xTimeline: true })).xTimeline).toBe(true);
   });
 
   it('reads its own file back', () => {
@@ -80,7 +86,7 @@ describe('server address', () => {
 
 function fakeHost(): BridgeHost & { calls: string[] } {
   const calls: string[] = [];
-  let settings = { startWithWindows: false, closeToTray: true, autoUpdate: true };
+  let settings = { startWithWindows: false, closeToTray: true, autoUpdate: true, xTimeline: false };
   return {
     calls,
     version: '2.0.0',
@@ -97,6 +103,15 @@ function fakeHost(): BridgeHost & { calls: string[] } {
     checkForUpdates: () => calls.push('check'),
     installUpdate: () => calls.push('install'),
     changeServer: () => calls.push('change'),
+    xState: () => ({ enabled: true, status: 'ok', posts: [] }),
+    xStart: () => calls.push('xStart'),
+    xStop: () => calls.push('xStop'),
+    xRefresh: () => calls.push('xRefresh'),
+    xOpenLogin: () => calls.push('xOpenLogin'),
+    xOpenAction: (kind, id) => {
+      calls.push(`xOpenAction ${kind} ${id}`);
+      return true;
+    },
   };
 }
 
@@ -128,6 +143,30 @@ describe('bridge', () => {
     const onError = vi.fn();
     expect(answer(broken, JSON.stringify({ purrlor: 1, id: 10, method: 'watchIdle', params: { minutes: 5 } }), onError)).toEqual({ purrlor: 1, id: 10, error: 'The desktop app couldn’t do that.' });
     expect(onError).toHaveBeenCalled();
+  });
+});
+
+describe('bridge: X timeline', () => {
+  it('lets the page flip the setting', () => {
+    const host = fakeHost();
+    expect(handleRequest(host, 'setSetting', { name: 'xTimeline', value: true })).toMatchObject({ xTimeline: true });
+  });
+
+  it('returns the host’s state and runs start, stop, refresh and login', () => {
+    const host = fakeHost();
+    expect(handleRequest(host, 'xGetState', undefined)).toEqual({ enabled: true, status: 'ok', posts: [] });
+    for (const m of ['xStart', 'xStop', 'xRefresh', 'xOpenLogin']) expect(handleRequest(host, m, undefined)).toBeNull();
+    expect(host.calls).toEqual(['xStart', 'xStop', 'xRefresh', 'xOpenLogin']);
+  });
+
+  it('checks xOpenAction', () => {
+    const host = fakeHost();
+    expect(() => handleRequest(host, 'xOpenAction', { kind: 'like', id: '12/3' })).toThrow('xOpenAction takes a kind and an id.');
+    expect(() => handleRequest(host, 'xOpenAction', { kind: 'nuke', id: '1' })).toThrow('xOpenAction takes a kind and an id.');
+    expect(() => handleRequest(host, 'xOpenAction', { kind: 'like' })).toThrow();
+    expect(handleRequest(host, 'xOpenAction', { kind: 'compose' })).toEqual({ opened: true });
+    expect(handleRequest(host, 'xOpenAction', { kind: 'like', id: '123' })).toEqual({ opened: true });
+    expect(host.calls).toEqual(['xOpenAction compose null', 'xOpenAction like 123']);
   });
 });
 

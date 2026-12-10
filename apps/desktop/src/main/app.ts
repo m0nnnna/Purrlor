@@ -486,12 +486,19 @@ export class PurrlorApp {
       checkForUpdates: () => void this.updater.check(),
       installUpdate: () => setImmediate(() => void this.installUpdate(true)),
       changeServer: () => setImmediate(() => this.changeServer()),
+      // Temporary stubs; the X timeline host replaces them.
+      xState: () => ({ enabled: this.settings.get().xTimeline, status: 'off', posts: [] }),
+      xStart: () => {},
+      xStop: () => {},
+      xRefresh: () => {},
+      xOpenLogin: () => {},
+      xOpenAction: () => false,
     };
   }
 
   private bridgeSettings() {
     const s = this.settings.get();
-    return { startWithWindows: s.startOnLogin, closeToTray: s.closeToTray, autoUpdate: s.autoUpdate };
+    return { startWithWindows: s.startOnLogin, closeToTray: s.closeToTray, autoUpdate: s.autoUpdate, xTimeline: s.xTimeline };
   }
 
   private postEvent(name: string, data: unknown): void {

@@ -7,9 +7,10 @@
  *                { purrlor: 1, event, data }
  */
 import type { WantedBinding } from './hotkeys';
+import { isStatusId, type XActionKind, type XPost, type XStatus } from '../shared/x';
 import type { UpdateStatus } from './updater';
 
-export type BridgeSettings = { startWithWindows: boolean; closeToTray: boolean; autoUpdate: boolean };
+export type BridgeSettings = { startWithWindows: boolean; closeToTray: boolean; autoUpdate: boolean; xTimeline: boolean };
 
 export type BridgeHost = {
   version: string;
@@ -23,11 +24,18 @@ export type BridgeHost = {
   checkForUpdates(): void;
   installUpdate(): void;
   changeServer(): void;
+  xState(): { enabled: boolean; status: XStatus; posts: XPost[] };
+  xStart(): void;
+  xStop(): void;
+  xRefresh(): void;
+  xOpenLogin(): void;
+  xOpenAction(kind: XActionKind, id: string | null): boolean;
 };
 
 export class BridgeError extends Error {}
 
-const SETTINGS = new Set(['startWithWindows', 'closeToTray', 'autoUpdate']);
+const SETTINGS = new Set(['startWithWindows', 'closeToTray', 'autoUpdate', 'xTimeline']);
+const X_ACTIONS = new Set<string>(['like', 'reply', 'repost', 'open', 'compose']);
 
 function object(v: unknown): Record<string, unknown> | null {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
@@ -80,6 +88,27 @@ export function handleRequest(host: BridgeHost, method: unknown, params: unknown
     case 'changeServer':
       host.changeServer();
       return null;
+    case 'xGetState':
+      return host.xState();
+    case 'xStart':
+      host.xStart();
+      return null;
+    case 'xStop':
+      host.xStop();
+      return null;
+    case 'xRefresh':
+      host.xRefresh();
+      return null;
+    case 'xOpenLogin':
+      host.xOpenLogin();
+      return null;
+    case 'xOpenAction': {
+      const kind = p?.kind;
+      const id = p?.id ?? null;
+      const valid = typeof kind === 'string' && X_ACTIONS.has(kind) && (isStatusId(id) || (kind === 'compose' && id === null));
+      if (!valid) throw new BridgeError('xOpenAction takes a kind and an id.');
+      return { opened: host.xOpenAction(kind as XActionKind, id) };
+    }
     default:
       throw new BridgeError(`The desktop app doesn’t know ${String(method)}.`);
   }

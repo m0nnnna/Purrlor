@@ -15,6 +15,8 @@ export type Settings = {
   trayHintShown: boolean;
   /** Came from the 1.x app, whose sign-ins stayed in WebView2: say so once. */
   migrationNoticePending: boolean;
+  /** Show the user's own X timeline in the feed (off until they turn it on). */
+  xTimeline: boolean;
 };
 
 export const defaults: Settings = {
@@ -26,6 +28,7 @@ export const defaults: Settings = {
   autoUpdate: true,
   trayHintShown: false,
   migrationNoticePending: false,
+  xTimeline: false,
 };
 
 const bool = (v: unknown, fallback: boolean) => (typeof v === 'boolean' ? v : fallback);
@@ -66,6 +69,7 @@ export function parseSettings(text: string | null): Settings {
     autoUpdate: bool(get('autoUpdate', 'AutoUpdate'), defaults.autoUpdate),
     trayHintShown: bool(get('trayHintShown', 'TrayHintShown'), defaults.trayHintShown),
     migrationNoticePending: legacy ? true : bool(raw.migrationNoticePending, false),
+    xTimeline: bool(get('xTimeline', 'XTimeline'), defaults.xTimeline),
   };
 }
 
