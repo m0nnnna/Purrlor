@@ -86,7 +86,7 @@
 - Consumes: `XPost`, `XStatus`, `parseXPosts` from Task 1.
 - Produces:
   - `readTimeline(doc: Document, loc: { pathname: string }): { status: 'ok' | 'signedOut' | 'unreadable'; posts: unknown[] }` in `xDom.ts`. `signedOut` when `loc.pathname` starts with `/i/flow/login`, `/login` or `/i/flow/signup`, or the page has no `[data-testid="primaryColumn"]` and a login link; `unreadable` when `primaryColumn` exists but zero `article[data-testid="tweet"]` parse; otherwise `ok`. All selectors live in one exported `SELECTORS` constant (tweet `article[data-testid="tweet"]`, text `[data-testid="tweetText"]`, name block `[data-testid="User-Name"]`, avatar `[data-testid="Tweet-User-Avatar"] img`, photos `[data-testid="tweetPhoto"] img`, counts `[data-testid="reply"]`, `[data-testid="retweet"]`, `[data-testid="like"]` (read the number from the `aria-label`), id from the `time` element's parent `a[href*="/status/"]`). A post is `promoted` when a leaf `span` inside the article has text exactly `Ad` or `Promoted`; a promoted article takes its id from any `/status/<digits>` link inside it and is dropped if it has none (ids must be digits).
-  - `xReader.ts` (sandboxed preload, `ipcRenderer` only): after `DOMContentLoaded` and then every 2 s up to 15 s, runs `readTimeline` and sends `x:read` `{ status, posts }` whenever the result changes; scrolls the window by one viewport height at most 3 times per load to pull in more posts; listens for `x:scroll-more` to scroll once more; never clicks or dispatches events on page elements.
+  - `xReader.ts` (sandboxed preload, `ipcRenderer` only): after `DOMContentLoaded` and then every 2 s up to 15 s, runs `readTimeline` and sends `x:read` `{ status, posts }` whenever the result changes; scrolls the window by one viewport height at most 3 times per load to pull in more posts; never clicks or dispatches events on page elements.
 - Build: add an esbuild entry for `src/preload/xReader.ts` to `dist/preload-x.js` (`external: ['electron']`) in `build.mjs`.
 
 - [ ] **Step 1:** Create the two fixtures: `x-home.html` with a `primaryColumn` and three articles (a normal post with text and one photo and counts, a post with no text and two photos, a promoted one with an `Ad` span and a status link); `x-login.html` with a login form and no `primaryColumn`.
@@ -104,7 +104,7 @@
 - Test: `apps/desktop/test/xTimeline.test.ts` for the pure parts
 
 **Interfaces:**
-- Consumes: Task 1 (`X_PARTITION`, `actionUrl`, `isXUrl`, `parseXPosts`), Task 3 (`dist/preload-x.js`, `x:read`, `x:scroll-more`), Task 2 (`BridgeHost` x methods).
+- Consumes: Task 1 (`X_PARTITION`, `actionUrl`, `isXUrl`, `parseXPosts`), Task 3 (`dist/preload-x.js`, `x:read`), Task 2 (`BridgeHost` x methods).
 - Produces: `class XTimeline` with constructor `(deps: { session: (partition: string) => Electron.Session; createReader: () => ReaderHandle; createWindow: (url: string, size: { width: number; height: number }) => WindowHandle; onChange: (state: { status: XStatus; posts: XPost[] }) => void })`, so the lifecycle can be tested with fakes. Methods: `start()`, `stop()`, `refresh()`, `openLogin()`, `openAction(kind, id): boolean`, `disable(): Promise<void>`, `state(): { status: XStatus; posts: XPost[] }`, `dispose()`.
 - Behaviour:
   - `start()` creates the reader (a hidden `WebContentsView`/offscreen window with `preload: preload-x.js`, `partition: X_PARTITION`, `sandbox: true`, `contextIsolation: true`, muted audio) loading `https://x.com/home`, status `loading`; refreshes every 5 minutes while started. `stop()` destroys it and cancels the timer. Starting twice creates one reader.
@@ -130,7 +130,7 @@
 **Interfaces:**
 - Consumes: bridge methods and `xPosts` event from Tasks 2 and 4.
 - Produces (same shapes as Task 1, redeclared here because web and desktop share no code): `type XPost`, `type XStatus`, `type XActionKind`; `readXPosts(raw: unknown): XPost[]` with the same rules as `parseXPosts` (≤ 50 posts, text ≤ 1000, `https:` images only, `url` rebuilt as `https://x.com/i/web/status/<id>`); `useXTimeline(enabled: boolean): { status: XStatus; posts: XPost[]; refresh(): void; openAction(kind: XActionKind, id?: string): void; openLogin(): void }`, which does nothing and returns `{ status: 'off', posts: [] }` when `desktopBridge()` is null or `enabled` is false; otherwise sends `xStart` on mount and `xStop` on unmount, loads `xGetState`, subscribes to `xPosts`, and caches posts for the session in a module variable (not `localStorage`).
-- Also export `clearXCache(): void`, called when the switch goes off.
+- Also export `useXEnabled(): boolean` (false with no bridge; otherwise the `xTimeline` value from `getInfo`, kept current by the `settings` event) and `clearXCache(): void`, called when the switch goes off.
 
 - [ ] **Step 1: Write failing tests** (vitest, a fake bridge injected by mocking `./desktopBridge`): `readXPosts` drops `http:` images and bad ids and rebuilds the url; the hook sends `xStart` once on mount and `xStop` on unmount; with no bridge it never calls anything and reports `off`; an `xPosts` event updates the posts; `clearXCache()` empties the cache.
 - [ ] **Step 2:** Run `cd apps/web && npx vitest run src/desktop/xTimeline.test.ts`. Expected: FAIL.
