@@ -37,7 +37,8 @@ extension id after that. The code cannot be read back from the extension (it sho
 Sign in to x.com in that browser as usual. While the X tab is open in Purrlor the extension reads
 `x.com/home` from an existing tab, or from a tab in a minimized window of its own. When the timeline
 is switched off it closes only that tab of its own (any tab you opened in that window stays); it
-never reloads, navigates or closes a tab you opened.
+never reloads, navigates or closes a tab you opened. If you move its tab to another window or to a
+non-X site, the tab becomes yours: the extension lets it go and never touches it again.
 
 ## Permissions
 

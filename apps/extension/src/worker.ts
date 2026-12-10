@@ -84,40 +84,52 @@ const core = createWorker({
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 });
 
+/**
+ * Boot, once per worker start: switch off until the desktop says start (it re-sends start after a
+ * hello) and close an owned tab left over from an earlier run (the next start opens a new one).
+ * Every listener below waits for it, and the loop starts only after it, so the leftover close can
+ * never interleave with a start and close the tab that start just chose. Listeners are still added
+ * synchronously, as Manifest V3 requires.
+ */
+const booted: Promise<void> = (async () => {
+  await chrome.storage.local.set({ active: false }).catch(() => {});
+  await tabs.closeOwnedTab().catch(() => {});
+  await chrome.alarms.create(ALARM, { periodInMinutes: 1 }).catch(() => {});
+})();
+
+/** Runs `fn` once the boot is done. */
+function afterBoot(fn: () => unknown): void {
+  void booted.then(fn);
+}
+
 chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id) return;
   if (msg !== null && typeof msg === 'object' && (msg as { type?: unknown }).type === 'status') {
+    // A read-only answer for the options page; it needs no boot.
     if (sender.url?.startsWith(chrome.runtime.getURL('options.html'))) sendResponse(core.status());
     return;
   }
-  void core.handleMessage(msg, sender);
+  afterBoot(() => core.handleMessage(msg, sender));
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local' || !('pairing' in changes)) return;
-  void core.pairingChanged().then(() => core.run());
+  afterBoot(() => core.pairingChanged().then(() => core.run()));
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-  void tabs.tabRemoved(tabId);
+  afterBoot(() => tabs.tabRemoved(tabId));
 });
 
 // A popup we opened was closed: the user may have just signed in there, so look again now.
 chrome.windows.onRemoved.addListener((windowId) => {
-  void tabs.windowRemoved(windowId).then((popup) => (popup ? core.refresh() : undefined));
+  afterBoot(() => tabs.windowRemoved(windowId).then((popup) => (popup ? core.refresh() : undefined)));
 });
 
 // The worker restarts often; each restart keeps the alarm and the loop going.
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name !== ALARM) return;
-  void core.hello().then(() => core.run());
+  afterBoot(() => core.hello().then(() => core.run()));
 });
 
-void (async () => {
-  // Off until the desktop says start (it re-sends start after a hello).
-  // An owned tab left over from an earlier run is closed too; the next start opens a new one.
-  await chrome.storage.local.set({ active: false }).catch(() => {});
-  await tabs.closeOwnedTab().catch(() => {});
-  await chrome.alarms.create(ALARM, { periodInMinutes: 1 });
-  void core.run();
-})();
+afterBoot(() => core.run());

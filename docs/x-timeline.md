@@ -157,8 +157,10 @@ content script on and finds an `x.com/home` tab, or opens a minimized window of 
 stay, and never one of your tabs); a new worker run also closes such a tab left over from the last
 run. A reload (`refresh`) reloads only the tab the extension owns, and when that tab is not on
 `/home` (left on the login page, or moved to a profile) both `start` and `refresh` send it back to
-`x.com/home` instead. Your own tabs are never reloaded, navigated or closed; one stops being read
-once it leaves `/home`. When a popup the extension opened (for example "Log in") is closed, the
+`x.com/home` instead. The extension's tab stays its own only while it is still in the window made
+for it and shows an X page; once you move it to another window or off X it is released: forgotten,
+never reloaded, navigated or closed, and a new minimized window is opened when one is needed. Your
+own tabs are never reloaded, navigated or closed; one stops being read once it leaves `/home`. When a popup the extension opened (for example "Log in") is closed, the
 worker refreshes at once, so a sign-in done there shows up without waiting for the 5-minute reload. The content script reads every 2 s for the
 first 15 s after load, then once a minute, and scrolls up to 3 times to load more posts. An
 unreachable server, a time-out or a non-200 is treated like `stop` and retried quietly (2 s, up to

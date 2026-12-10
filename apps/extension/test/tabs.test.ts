@@ -14,7 +14,7 @@ function fake(opts: { tabs?: TabInfo[]; chosen?: { tabId: number; windowId: numb
     queryTabs: async () => [...tabs.values()],
     createWindow: async (o) => {
       const id = nextWindow++;
-      const tab = { id: nextTab++, url: o.url as string };
+      const tab = { id: nextTab++, url: o.url as string, windowId: id };
       tabs.set(tab.id, tab);
       log.push(`createWindow(${o.type ?? 'normal'},${o.url})`);
       return { id, tabs: [tab] };
@@ -48,14 +48,14 @@ const USERS = { tabId: 2, windowId: null };
 
 describe('the tab the worker created', () => {
   it('on start, an owned tab left on the login page is sent back to /home, not reloaded', async () => {
-    const f = fake({ tabs: [{ id: 1, url: 'https://x.com/i/flow/login' }], chosen: OWNED });
+    const f = fake({ tabs: [{ id: 1, url: 'https://x.com/i/flow/login', windowId: 9 }], chosen: OWNED });
     await expect(f.t.ensureTab()).resolves.toBe(true);
     expect(f.log).toEqual([`navigate(1,${HOME_URL})`]);
   });
 
   it('on refresh, an owned tab on the login page or a profile page is sent back to /home', async () => {
     for (const url of ['https://x.com/i/flow/login', 'https://twitter.com/someone']) {
-      const f = fake({ tabs: [{ id: 1, url: 'https://x.com/home' }], chosen: OWNED });
+      const f = fake({ tabs: [{ id: 1, url: 'https://x.com/home', windowId: 9 }], chosen: OWNED });
       await f.t.ensureTab();
       f.tabs.get(1)!.url = url;
       await f.t.reloadTab();
@@ -64,14 +64,14 @@ describe('the tab the worker created', () => {
   });
 
   it('on refresh, an owned tab already on /home is reloaded', async () => {
-    const f = fake({ tabs: [{ id: 1, url: 'https://x.com/home' }], chosen: OWNED });
+    const f = fake({ tabs: [{ id: 1, url: 'https://x.com/home', windowId: 9 }], chosen: OWNED });
     await expect(f.t.ensureTab()).resolves.toBe(false);
     await f.t.reloadTab();
     expect(f.log).toEqual(['reload(1)']);
   });
 
   it('stop closes only the owned tab, never its window', async () => {
-    const f = fake({ tabs: [{ id: 1, url: 'https://x.com/home' }, { id: 3, url: 'https://example.com/' }], chosen: OWNED });
+    const f = fake({ tabs: [{ id: 1, url: 'https://x.com/home', windowId: 9 }, { id: 3, url: 'https://example.com/' }], chosen: OWNED });
     await f.t.closeOwnedTab();
     expect(f.log).toEqual(['removeTab(1)']);
     expect(f.tabs.has(3)).toBe(true);
@@ -92,9 +92,49 @@ describe('the tab the worker created', () => {
   });
 
   it('forgets the owned tab once it is closed', async () => {
-    const f = fake({ tabs: [{ id: 1, url: 'https://x.com/home' }], chosen: OWNED });
+    const f = fake({ tabs: [{ id: 1, url: 'https://x.com/home', windowId: 9 }], chosen: OWNED });
     await f.t.tabRemoved(1);
     await expect(f.t.chosenTabId()).resolves.toBeNull();
+  });
+});
+
+describe('an owned tab the user adopted is released, never touched', () => {
+  const adopted = [
+    ['navigated to another site (no url without the tabs permission)', { id: 1, windowId: 9 }],
+    ['navigated to a non-X url', { id: 1, url: 'https://example.com/', windowId: 9 }],
+    ['moved to another window, on a profile', { id: 1, url: 'https://x.com/someone', windowId: 4 }],
+    ['moved to another window on the login page', { id: 1, url: 'https://x.com/i/flow/login', windowId: 4 }],
+  ] as const;
+
+  it.each(adopted)('on start: %s => released, and a new window is opened', async (_, tab) => {
+    const f = fake({ tabs: [{ ...tab }], chosen: OWNED });
+    await expect(f.t.ensureTab()).resolves.toBe(true);
+    expect(f.log).toEqual([`createWindow(normal,${HOME_URL})`]);
+    await expect(f.t.chosenTabId()).resolves.toBe(500);
+    expect(f.tabs.get(1)).toEqual(tab);
+  });
+
+  it.each(adopted)('on refresh: %s => released, not reloaded or navigated', async (_, tab) => {
+    const f = fake({ tabs: [{ ...tab }], chosen: OWNED });
+    await f.t.reloadTab();
+    expect(f.log).toEqual([]);
+    await expect(f.t.chosenTabId()).resolves.toBeNull();
+  });
+
+  it.each(adopted)('on stop or boot: %s => forgotten, not closed', async (_, tab) => {
+    const f = fake({ tabs: [{ ...tab }], chosen: OWNED });
+    await f.t.closeOwnedTab();
+    expect(f.log).toEqual([]);
+    expect(f.tabs.has(1)).toBe(true);
+    await expect(f.t.chosenTabId()).resolves.toBeNull();
+  });
+
+  it('a released tab on /home in another window is then reused as a user tab, never closed', async () => {
+    const f = fake({ tabs: [{ id: 1, url: 'https://x.com/home', windowId: 4 }], chosen: OWNED });
+    await expect(f.t.ensureTab()).resolves.toBe(false);
+    await expect(f.t.ownsTab()).resolves.toBe(false);
+    await f.t.closeOwnedTab();
+    expect(f.log).toEqual([]);
   });
 });
 

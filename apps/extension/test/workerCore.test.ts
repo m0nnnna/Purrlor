@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { EXT_VERSION } from '../src/lib';
 import {
   createWorker,
@@ -356,6 +356,94 @@ describe('run loop', () => {
     release(json({ commands: [{ type: 'start' }] }));
     await expect(pending).resolves.toBe('stale');
     expect(s.log).toEqual(['setActive(false)', 'closeOwnedTab']);
+  });
+});
+
+describe('serialized tab work', () => {
+  function deferred() {
+    let release!: () => void;
+    const p = new Promise<void>((r) => (release = r));
+    return { p, release };
+  }
+
+  it('a popup-close refresh and a refresh command never run ensureTab at the same time', async () => {
+    let running = 0;
+    let most = 0;
+    const gates: ReturnType<typeof deferred>[] = [];
+    const s = setup({
+      owns: true,
+      answers: [json({ commands: [{ type: 'start' }] }), json({ commands: [{ type: 'refresh' }] })],
+      over: {
+        ensureTab: async () => {
+          running++;
+          most = Math.max(most, running);
+          const g = deferred();
+          gates.push(g);
+          await g.p;
+          running--;
+          return false;
+        },
+      },
+    });
+    const start = s.worker.pollOnce();
+    await vi.waitFor(() => expect(gates).toHaveLength(1));
+    gates[0].release();
+    await start;
+    const a = s.worker.refresh();
+    const b = s.worker.pollOnce();
+    await vi.waitFor(() => expect(gates).toHaveLength(2));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(gates).toHaveLength(2);
+    gates[1].release();
+    await vi.waitFor(() => expect(gates).toHaveLength(3));
+    gates[2].release();
+    await Promise.all([a, b]);
+    expect(most).toBe(1);
+  });
+
+  it('a start whose tab opened after the timeline went off (server gone) closes that tab again', async () => {
+    const gate = deferred();
+    const s = setup({
+      answers: [json({ commands: [{ type: 'start' }] }), new TypeError('gone')],
+      over: {
+        ensureTab: async () => {
+          s.log.push('ensureTab');
+          await gate.p;
+          return true;
+        },
+      },
+    });
+    const start = s.worker.pollOnce();
+    await vi.waitFor(() => expect(s.log).toContain('ensureTab'));
+    await s.worker.forwardRead({ status: 'ok', posts: [] });
+    gate.release();
+    await start;
+    expect(s.log).toEqual(['setActive(true)', 'ensureTab', 'setActive(false)', 'closeOwnedTab', 'setActive(false)', 'closeOwnedTab']);
+  });
+
+  it('a popup-close refresh whose tab opened after a stop closes it again', async () => {
+    const gate = deferred();
+    let hold = false;
+    const s = setup({
+      answers: [json({ commands: [{ type: 'start' }] }), new TypeError('gone')],
+      over: {
+        ensureTab: async () => {
+          s.log.push('ensureTab');
+          if (hold) await gate.p;
+          return true;
+        },
+      },
+    });
+    await s.worker.pollOnce();
+    hold = true;
+    s.log.length = 0;
+    const r = s.worker.refresh();
+    await vi.waitFor(() => expect(s.log).toContain('ensureTab'));
+    await s.worker.pollOnce();
+    gate.release();
+    await r;
+    expect(s.log).toEqual(['ensureTab', 'setActive(false)', 'closeOwnedTab', 'setActive(false)', 'closeOwnedTab']);
+    expect(s.log).not.toContain('rereadTab');
   });
 });
 

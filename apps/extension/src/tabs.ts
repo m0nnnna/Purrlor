@@ -6,9 +6,11 @@ import { isAllowedXUrl } from './lib';
  *
  * Rules: a tab the user opened is never reloaded, navigated or closed; it is read only while it
  * shows /home. A tab the worker created (in its own minimized window) is marked by `windowId`, and
- * only that tab is ever reloaded, sent back to /home or closed. Only the tab is closed, never its
- * window, so tabs the user opened next to it survive (Chrome closes a window when its last tab goes),
- * and a tab the user dragged to another window is still found by its id.
+ * only that tab is ever reloaded, sent back to /home or closed, and only while it is still the
+ * worker's: it exists, it is still in that window, and it shows an X page (any path). Once the user
+ * moves it to another window or off X it is released: forgotten, never navigated, reloaded or closed.
+ * Only the tab is closed, never its window, so tabs the user opened next to it survive (Chrome closes
+ * a window when its last tab goes).
  *
  * Needs no `tabs` permission: the host permissions expose `url` for x.com and twitter.com tabs, the
  * only tabs whose url is ever looked at.
@@ -18,7 +20,7 @@ export const HOME_URL = 'https://x.com/home';
 /** How many popup window ids are remembered; older ones are forgotten. */
 export const MAX_POPUPS = 20;
 
-export type TabInfo = { id?: number; url?: string };
+export type TabInfo = { id?: number; url?: string; windowId?: number };
 
 /** `windowId` is set only for a tab in a minimized window the worker created itself. */
 export type Chosen = { tabId: number; windowId: number | null };
@@ -75,6 +77,11 @@ export function createTabs(api: TabsApi) {
     return Array.isArray(p) ? p.filter((n): n is number => typeof n === 'number') : [];
   }
 
+  /** The worker may still act on its tab: it exists, is in the window made for it, and shows an X page. */
+  function stillOwned(cur: Chosen, tab: TabInfo | null): boolean {
+    return cur.windowId !== null && !!tab && tab.windowId === cur.windowId && !!tab.url && isAllowedXUrl(tab.url);
+  }
+
   /** Sends the worker's own tab to x.com/home (never called for a user's tab). */
   async function goHome(tabId: number): Promise<void> {
     const loaded = api.waitLoaded(tabId, true);
@@ -91,16 +98,16 @@ export function createTabs(api: TabsApi) {
     const cur = await getChosen();
     if (cur) {
       const tab = await api.getTab(cur.tabId);
-      if (tab && cur.windowId !== null) {
-        if (!isHomeUrl(tab.url)) {
+      if (stillOwned(cur, tab)) {
+        if (!isHomeUrl(tab!.url)) {
           await goHome(cur.tabId);
           return true;
         }
         await api.waitLoaded(cur.tabId, false);
         return false;
       }
-      // A user's tab is kept only while it shows /home.
-      if (tab && chooseTab([tab]) !== null) {
+      // A user's tab is kept only while it shows /home; an owned tab the user adopted is released.
+      if (cur.windowId === null && tab && chooseTab([tab]) !== null) {
         await api.waitLoaded(cur.tabId, false);
         return false;
       }
@@ -125,8 +132,11 @@ export function createTabs(api: TabsApi) {
     const cur = await getChosen();
     if (!cur || cur.windowId === null) return;
     const tab = await api.getTab(cur.tabId);
-    if (!tab) return;
-    if (!isHomeUrl(tab.url)) {
+    if (!stillOwned(cur, tab)) {
+      await setChosen(null);
+      return;
+    }
+    if (!isHomeUrl(tab!.url)) {
       await goHome(cur.tabId);
       return;
     }
@@ -135,11 +145,13 @@ export function createTabs(api: TabsApi) {
     await loaded;
   }
 
-  /** Closes the tab the worker created (only that tab, never a user's) and forgets the chosen tab. */
+  /** Closes the tab the worker created while it is still the worker's (never a user's) and forgets the chosen tab. */
   async function closeOwnedTab(): Promise<void> {
     const cur = await getChosen();
     await setChosen(null);
-    if (cur && cur.windowId !== null) await api.removeTab(cur.tabId).catch(() => {});
+    if (!cur || cur.windowId === null) return;
+    const tab = await api.getTab(cur.tabId);
+    if (stillOwned(cur, tab)) await api.removeTab(cur.tabId).catch(() => {});
   }
 
   async function rereadTab(): Promise<void> {

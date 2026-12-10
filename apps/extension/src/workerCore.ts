@@ -91,6 +91,8 @@ export function createWorker(env: WorkerEnv): Worker {
   let running = false;
   let generation = 0;
   const inflight = new Set<AbortController>();
+  /** Commands and popup-close refreshes run one at a time, in order, on this chain. */
+  let chain: Promise<void> = Promise.resolve();
 
   async function quietly(fn: () => Promise<unknown>): Promise<void> {
     try {
@@ -98,6 +100,12 @@ export function createWorker(env: WorkerEnv): Worker {
     } catch {
       // A closed window or a missing tab must not break the loop.
     }
+  }
+
+  function serial(fn: () => Promise<unknown>): Promise<void> {
+    const next = chain.then(() => quietly(fn));
+    chain = next;
+    return next;
   }
 
   async function switchOff(): Promise<void> {
@@ -166,8 +174,8 @@ export function createWorker(env: WorkerEnv): Worker {
         stopped = false;
         await env.setActive(true);
         await env.ensureTab();
-        // Disconnected or re-paired while the tab was opening: don't leave a stray window behind.
-        if (gen !== generation) {
+        // Disconnected, stopped or re-paired while the tab was opening: don't leave a stray tab behind.
+        if (gen !== generation || !active) {
           await switchOff();
           return;
         }
@@ -177,11 +185,18 @@ export function createWorker(env: WorkerEnv): Worker {
       case 'stop':
         await switchOff();
         return;
-      case 'refresh':
+      case 'refresh': {
         if (!active) return;
-        if (!(await env.ensureTab()) && (await env.ownsTab())) await env.reloadTab();
+        const gen = generation;
+        const fresh = await env.ensureTab();
+        if (gen !== generation || !active) {
+          await switchOff();
+          return;
+        }
+        if (!fresh && (await env.ownsTab())) await env.reloadTab();
         await env.rereadTab();
         return;
+      }
       case 'openWindow':
         // readCommands already checked the url; check again right before it is opened.
         if (isAllowedXUrl(cmd.url)) await env.openPopup(cmd.url);
@@ -201,7 +216,7 @@ export function createWorker(env: WorkerEnv): Worker {
     const commands = json !== null && typeof json === 'object' ? (json as { commands?: unknown }).commands : undefined;
     for (const cmd of readCommands(commands)) {
       const gen = generation;
-      await quietly(() => runCommand(cmd));
+      await serial(() => runCommand(cmd));
       if (gen !== generation) return 'stale';
     }
     return 'ok';
@@ -270,7 +285,7 @@ export function createWorker(env: WorkerEnv): Worker {
     run,
     handleMessage,
     pairingChanged,
-    refresh: () => quietly(() => runCommand({ type: 'refresh' })),
+    refresh: () => serial(() => runCommand({ type: 'refresh' })),
     status: () => ({ connected: online }),
   };
 }
