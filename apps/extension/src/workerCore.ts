@@ -31,14 +31,21 @@ export type WorkerEnv = {
   clearPairing(): Promise<void>;
   /** The content script's on/off flag (chrome.storage.local `active`). */
   setActive(on: boolean): Promise<void>;
-  /** Makes sure there is an X home tab to read: the remembered one, a user's x.com/home tab, or a new minimized window. */
-  ensureTab(): Promise<void>;
+  /**
+   * Makes sure there is an X home tab to read: the remembered one, a user's x.com/home tab, or a new
+   * minimized window. True when the tab has just been loaded (opened, or the extension's own tab sent
+   * back to /home), so a refresh need not reload it again.
+   */
+  ensureTab(): Promise<boolean>;
   /** True when the chosen tab is in a window the extension opened itself. */
   ownsTab(): Promise<boolean>;
   chosenTabId(): Promise<number | null>;
-  /** Closes the window the extension opened (never a user's tab) and forgets the chosen tab. */
+  /** Closes the tab the extension opened (never a user's tab, never a whole window) and forgets the chosen tab. */
   closeOwnedTab(): Promise<void>;
-  /** Reloads the chosen tab if the extension owns it, and waits until it has loaded. */
+  /**
+   * If the extension owns the chosen tab: reloads it when it shows /home, otherwise sends it back to
+   * x.com/home; then waits until it has loaded. Never touches a user's tab.
+   */
   reloadTab(): Promise<void>;
   /** Asks the chosen tab's content script to send its read again now. */
   rereadTab(): Promise<void>;
@@ -62,6 +69,8 @@ export type Worker = {
   handleMessage(msg: unknown, sender: MessageSender): Promise<void>;
   /** The stored pairing changed (saved or removed): switch off and drop answers to old requests. */
   pairingChanged(): Promise<void>;
+  /** Same as a `refresh` command; used when a popup the extension opened (maybe a sign-in) is closed. */
+  refresh(): Promise<void>;
   status(): { connected: boolean };
 };
 
@@ -170,8 +179,7 @@ export function createWorker(env: WorkerEnv): Worker {
         return;
       case 'refresh':
         if (!active) return;
-        await env.ensureTab();
-        if (await env.ownsTab()) await env.reloadTab();
+        if (!(await env.ensureTab()) && (await env.ownsTab())) await env.reloadTab();
         await env.rereadTab();
         return;
       case 'openWindow':
@@ -262,15 +270,7 @@ export function createWorker(env: WorkerEnv): Worker {
     run,
     handleMessage,
     pairingChanged,
+    refresh: () => quietly(() => runCommand({ type: 'refresh' })),
     status: () => ({ connected: online }),
   };
-}
-
-/** The id of a tab showing the X home timeline (https, x.com or twitter.com, path /home), if any. */
-export function chooseTab(tabs: { id?: number; url?: string }[]): number | null {
-  for (const tab of tabs) {
-    if (typeof tab.id !== 'number' || typeof tab.url !== 'string' || !isAllowedXUrl(tab.url)) continue;
-    if (new URL(tab.url).pathname === '/home') return tab.id;
-  }
-  return null;
 }

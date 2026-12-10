@@ -1,8 +1,8 @@
 // Bundles the extension into dist/: the service worker (ESM), the content script and the options
 // page script (IIFE, one file each, no imports at runtime), plus manifest.json and options.html.
-// Entries that don't exist yet are skipped.
+// A missing entry fails the build.
 import { build } from 'esbuild';
-import { cpSync, existsSync, mkdirSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -19,10 +19,8 @@ const entries = [
 ];
 
 await Promise.all(
-  entries
-    .filter(([src]) => existsSync(join(root, src)))
-    .map(([src, file, format]) => build({ ...common, format, entryPoints: [join(root, src)], outfile: join(out, file) })),
+  entries.map(([src, file, format]) => build({ ...common, format, entryPoints: [join(root, src)], outfile: join(out, file) })),
 );
 
 cpSync(join(root, 'manifest.json'), join(out, 'manifest.json'));
-if (existsSync(join(root, 'src/options.html'))) cpSync(join(root, 'src/options.html'), join(out, 'options.html'));
+cpSync(join(root, 'src/options.html'), join(out, 'options.html'));

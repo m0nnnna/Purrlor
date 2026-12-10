@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { EXT_VERSION } from '../src/lib';
 import {
-  chooseTab,
   createWorker,
   ERROR_PAUSE_MS,
   MAX_ERROR_PAUSE_MS,
@@ -21,7 +20,7 @@ function json(body: unknown, status = 200): Response {
 }
 
 function setup(
-  opts: { pairing?: Pairing | null; owns?: boolean; chosen?: number | null; answers?: Answer[]; over?: Partial<WorkerEnv> } = {},
+  opts: { pairing?: Pairing | null; owns?: boolean; fresh?: boolean; chosen?: number | null; answers?: Answer[]; over?: Partial<WorkerEnv> } = {},
 ) {
   const log: string[] = [];
   const calls: Call[] = [];
@@ -48,6 +47,7 @@ function setup(
     },
     ensureTab: async () => {
       log.push('ensureTab');
+      return opts.fresh ?? false;
     },
     ownsTab: async () => opts.owns ?? false,
     chosenTabId: async () => (opts.chosen === undefined ? 7 : opts.chosen),
@@ -112,6 +112,23 @@ describe('pollOnce: commands', () => {
     await s.worker.pollOnce();
     expect(s.log).not.toContain('reloadTab');
     expect(s.log.slice(-2)).toEqual(['ensureTab', 'rereadTab']);
+  });
+
+  it('refresh does not reload a tab that was just opened or sent back to /home', async () => {
+    const s = setup({ owns: true, fresh: true, answers: [json({ commands: [{ type: 'start' }, { type: 'refresh' }] })] });
+    await s.worker.pollOnce();
+    expect(s.log).not.toContain('reloadTab');
+    expect(s.log.slice(-2)).toEqual(['ensureTab', 'rereadTab']);
+  });
+
+  it('refresh() (a closed popup) does what a refresh command does', async () => {
+    const s = setup({ owns: true, answers: [json({ commands: [{ type: 'start' }] })] });
+    await s.worker.refresh();
+    expect(s.log).toEqual([]);
+    await s.worker.pollOnce();
+    s.log.length = 0;
+    await s.worker.refresh();
+    expect(s.log).toEqual(['ensureTab', 'reloadTab', 'rereadTab']);
   });
 
   it('refresh does nothing while the timeline is not switched on', async () => {
@@ -310,6 +327,7 @@ describe('run loop', () => {
         ensureTab: async () => {
           s.log.push('ensureTab');
           await worker!.pairingChanged();
+          return false;
         },
       },
     });
@@ -446,16 +464,5 @@ describe('handleMessage: reads from the chosen tab only', () => {
     const posts = Array.from({ length: 60 }, (_, i) => ({ id: String(i) }));
     await s.worker.handleMessage({ type: 'read', status: 'ok', posts }, { id: SELF, tab: xTab });
     expect(JSON.parse(String(s.calls[0].init.body)).posts).toHaveLength(50);
-  });
-});
-
-describe('chooseTab', () => {
-  it('picks an X home tab and nothing else', () => {
-    expect(chooseTab([{ id: 1, url: 'https://x.com/elonmusk' }, { id: 2, url: 'https://x.com/home' }])).toBe(2);
-    expect(chooseTab([{ id: 3, url: 'https://x.com/home?foo=1' }])).toBe(3);
-    expect(chooseTab([{ id: 4, url: 'https://x.com/homework' }])).toBeNull();
-    expect(chooseTab([{ id: 5, url: 'https://evil.com/home' }, { url: 'https://x.com/home' }])).toBeNull();
-    expect(chooseTab([{ id: 6, url: 'http://x.com/home' }])).toBeNull();
-    expect(chooseTab([])).toBeNull();
   });
 });

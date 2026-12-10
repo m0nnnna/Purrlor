@@ -35,8 +35,9 @@ extension id after that. The code cannot be read back from the extension (it sho
 "Reset pairing" in Purrlor, the old code stops working and the new one must be pasted.
 
 Sign in to x.com in that browser as usual. While the X tab is open in Purrlor the extension reads
-`x.com/home` from an existing tab, or from a minimized window of its own that it closes again when
-the timeline is switched off.
+`x.com/home` from an existing tab, or from a tab in a minimized window of its own. When the timeline
+is switched off it closes only that tab of its own (any tab you opened in that window stays); it
+never reloads, navigates or closes a tab you opened.
 
 ## Permissions
 
@@ -44,11 +45,12 @@ the timeline is switched off.
 |---|---|
 | `storage` | keeps the pairing, and a flag telling the page script whether to read |
 | `alarms` | a 1-minute alarm that wakes the service worker if Chrome stopped it, so it says hello to Purrlor again |
-| `tabs` | finds the open `x.com/home` tab and opens and closes the extension's own minimized window and the small popup windows for Like, Reply and so on |
 | host `https://x.com/*`, `https://twitter.com/*` | where the page script runs |
 | host `http://127.0.0.1/*` | talking to the Purrlor desktop app on this PC |
 
-No other permission is requested.
+No other permission is requested, not even `tabs`: the x.com and twitter.com host permissions
+already let the worker see the url of an open `x.com/home` tab, and opening, reloading and closing
+its own windows and tabs needs no permission.
 
 ## What it does and does not do
 

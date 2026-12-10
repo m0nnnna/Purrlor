@@ -97,7 +97,7 @@ describe('manifest.json', () => {
   it('asks for exactly the planned permissions and nothing more', () => {
     expect(manifest.manifest_version).toBe(3);
     expect(manifest.version).toBe(EXT_VERSION);
-    expect(manifest.permissions).toEqual(['storage', 'alarms', 'tabs']);
+    expect(manifest.permissions).toEqual(['storage', 'alarms']);
     expect(manifest.host_permissions).toEqual(['https://x.com/*', 'https://twitter.com/*', 'http://127.0.0.1/*']);
     expect(manifest.optional_permissions).toBeUndefined();
     expect(manifest.optional_host_permissions).toBeUndefined();
