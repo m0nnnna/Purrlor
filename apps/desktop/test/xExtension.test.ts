@@ -52,6 +52,15 @@ describe('authorize', () => {
     expect(authorize(input({ authorization: 'Bearer short' }), state())).toEqual({ ok: false, status: 401 });
   });
 
+  it('refuses an empty or malformed stored token with 401', () => {
+    const empty = { token: '', port: 47819, pinnedOrigin: null };
+    expect(authorize(input({ authorization: undefined }), empty)).toEqual({ ok: false, status: 401 });
+    expect(authorize(input({ authorization: 'Bearer ' }), empty)).toEqual({ ok: false, status: 401 });
+    const short = { token: 'abcdef0123', port: 47819, pinnedOrigin: null };
+    expect(authorize(input({ authorization: 'Bearer abcdef0123' }), short)).toEqual({ ok: false, status: 401 });
+    expect(authorize(input({ host: 'localhost:1', authorization: undefined }), empty)).toEqual({ ok: false, status: 403 });
+  });
+
   it('checks the host before the token', () => {
     expect(authorize(input({ host: 'localhost:1', authorization: 'Bearer nope' }), state())).toEqual({ ok: false, status: 403 });
   });

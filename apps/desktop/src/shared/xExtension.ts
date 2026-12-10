@@ -7,6 +7,7 @@ export const EXT_MAX_BODY = 1_000_000;
 
 const MAX_QUEUE = 20;
 const PAIR_PREFIX = 'purrlor-pair:';
+const TOKEN_RE = /^[0-9a-f]{64}$/;
 const ORIGIN_RE = /^chrome-extension:\/\/[a-p]{32}$/;
 
 export type ExtCommand =
@@ -38,7 +39,10 @@ export function authorize(
   state: { token: string; port: number; pinnedOrigin: string | null },
 ): { ok: true; origin: string } | { ok: false; status: 401 | 403 } {
   if (input.host !== `127.0.0.1:${state.port}`) return { ok: false, status: 403 };
-  const given = Buffer.from(input.authorization?.startsWith('Bearer ') ? input.authorization.slice(7) : '');
+  if (!TOKEN_RE.test(state.token)) return { ok: false, status: 401 };
+  const presented = input.authorization?.startsWith('Bearer ') ? input.authorization.slice(7) : '';
+  if (!TOKEN_RE.test(presented)) return { ok: false, status: 401 };
+  const given = Buffer.from(presented);
   const want = Buffer.from(state.token);
   if (given.length !== want.length || !timingSafeEqual(given, want)) return { ok: false, status: 401 };
   const origin = input.origin;
