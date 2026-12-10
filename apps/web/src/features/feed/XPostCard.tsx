@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { nameHue } from '../../components/Avatar';
 import { Icon, type IconName } from '../../components/Icon';
 import type { XActionKind, XPost } from '../../desktop/xTimeline';
@@ -11,12 +12,42 @@ const ACTIONS: { kind: Exclude<XActionKind, 'compose'>; label: string; icon: Ico
   { kind: 'open', label: 'Open', icon: 'link' },
 ];
 
+/**
+ * The author's X picture (a checked https URL, drawn with no referrer, like the post's images), or
+ * their initial when there is none or it doesn't load.
+ */
+function XAvatar({ name, src }: { name: string; src: string | null }) {
+  const [failed, setFailed] = useState<string | null>(null);
+  if (src && failed !== src) {
+    return (
+      <img
+        className="nu-avatar nu-x-post__avatar"
+        data-nu-role="x-post-avatar"
+        src={src}
+        alt=""
+        loading="lazy"
+        referrerPolicy="no-referrer"
+        onError={() => setFailed(src)}
+      />
+    );
+  }
+  return (
+    <div
+      className="nu-avatar nu-avatar--fallback nu-x-post__avatar"
+      aria-hidden="true"
+      style={{ ['--nu-avatar-hue' as string]: nameHue(name) }}
+    >
+      {name.trim().slice(0, 1).toUpperCase()}
+    </div>
+  );
+}
+
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /**
  * One post from your X timeline, drawn as a Purrlor card. Everything in it came from X's page
  * through the desktop app, so it is shown the way docs/embeds.md rule 4 asks: the text as plain
- * text, images only from the post's checked https URLs, never any of X's HTML. Every button only
+ * text, images (and the author's picture) only from checked https URLs, never any of X's HTML. Every button only
  * asks for a small X window (`onAction`); Purrlor itself never does anything on X.
  */
 export function XPostCard({ post, onAction }: { post: XPost; onAction(kind: XActionKind, id: string): void }) {
@@ -27,14 +58,7 @@ export function XPostCard({ post, onAction }: { post: XPost; onAction(kind: XAct
 
   return (
     <article className="nu-post nu-x-post" data-nu-role="x-post">
-      {/* Only the initial: an X avatar would be one more request to X's servers for every post. */}
-      <div
-        className="nu-avatar nu-avatar--fallback nu-x-post__avatar"
-        aria-hidden="true"
-        style={{ ['--nu-avatar-hue' as string]: nameHue(name) }}
-      >
-        {name.trim().slice(0, 1).toUpperCase()}
-      </div>
+      <XAvatar name={name} src={post.author.avatar} />
       <div className="nu-post__body">
         <header className="nu-post__meta">
           <span className="nu-post__author">{name}</span>

@@ -88,8 +88,9 @@ open x.com/home in a browser, inspect the post, update the selector, adjust the 
   own machine, but the risk is yours.
 - **Google and Apple sign-in don't work** in the login window; use username and password. Whether
   to support them is a pending decision.
-- **Avatars aren't shown yet**; the card draws the author's initial. (`avatar` is in the post shape
-  for later; showing it would make a request to X's servers per post.)
+- **Avatars come from X's image servers.** Each card loads the author's picture (a checked https
+  URL, no referrer, lazy), like a post's images do, so X's servers see those requests from this PC.
+  A missing or broken picture falls back to the author's initial.
 - **Promoted posts** are recognised by having no timestamp, or by X's English "Ad"/"Promoted"
   label; if X changes either, ads may show up unmarked.
 - **Not checked in a real Electron yet.** The hidden reader rendering X, the redirect guards and the

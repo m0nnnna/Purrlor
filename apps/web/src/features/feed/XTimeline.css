@@ -33,6 +33,8 @@
   width: 40px;
   height: 40px;
   font-size: 17px;
+  border-radius: 50%;
+  object-fit: cover;
 }
 
 .nu-x-post__handle {

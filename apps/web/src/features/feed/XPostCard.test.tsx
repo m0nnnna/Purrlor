@@ -33,6 +33,34 @@ describe('XPostCard', () => {
     expect(container.querySelector('img')).toBeNull();
   });
 
+  it('shows the author’s picture without a referrer, apart from the post’s images', () => {
+    const avatar = 'https://pbs.twimg.com/profile_images/1/luna_400x400.jpg';
+    const { container } = render(
+      <XPostCard post={post({ author: { name: 'Luna', handle: 'luna', avatar }, images: ['https://pbs.twimg.com/a.jpg'] })} onAction={() => undefined} />
+    );
+    const picture = container.querySelector('img[data-nu-role="x-post-avatar"]');
+    expect(picture?.getAttribute('src')).toBe(avatar);
+    expect(picture?.getAttribute('referrerpolicy')).toBe('no-referrer');
+    expect(picture?.getAttribute('loading')).toBe('lazy');
+    expect(container.querySelector('[data-nu-role="x-post-images"]')?.querySelectorAll('img')).toHaveLength(1);
+    expect(container.querySelector('.nu-avatar--fallback')).toBeNull();
+  });
+
+  it('falls back to the initial when there is no picture or it fails to load', () => {
+    const { container, rerender } = render(<XPostCard post={post()} onAction={() => undefined} />);
+    expect(container.querySelector('img[data-nu-role="x-post-avatar"]')).toBeNull();
+    expect(container.querySelector('.nu-avatar--fallback')?.textContent).toBe('L');
+
+    rerender(
+      <XPostCard post={post({ author: { name: 'Luna', handle: 'luna', avatar: 'https://pbs.twimg.com/broken.jpg' } })} onAction={() => undefined} />
+    );
+    const picture = container.querySelector('img[data-nu-role="x-post-avatar"]');
+    expect(picture).not.toBeNull();
+    fireEvent.error(picture as Element);
+    expect(container.querySelector('img[data-nu-role="x-post-avatar"]')).toBeNull();
+    expect(container.querySelector('.nu-avatar--fallback')?.textContent).toBe('L');
+  });
+
   it('draws up to four images, lazily and without a referrer', () => {
     const images = ['https://pbs.twimg.com/a.jpg', 'https://pbs.twimg.com/b.jpg'];
     const { container } = render(<XPostCard post={post({ images })} onAction={() => undefined} />);
