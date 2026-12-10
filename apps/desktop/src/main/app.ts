@@ -106,6 +106,7 @@ export class PurrlorApp {
       createReader: () => this.createXReader(),
       createWindow: (url, size) => this.createXWindow(url, size),
       onChange: (state) => this.postEvent('xPosts', state),
+      onNotifications: (state) => this.postEvent('xNotifications', state),
       source: () => this.settings.get().xSource,
       extension: {
         online: () => this.xQueue.online(),
@@ -550,12 +551,20 @@ export class PurrlorApp {
       changeServer: () => setImmediate(() => this.changeServer()),
       xState: () => {
         const enabled = this.settings.get().xTimeline;
-        return { enabled, ...(enabled ? this.xTimeline.state() : { status: 'off' as const, posts: [] }) };
+        return { enabled, ...(enabled ? this.xTimeline.state() : { status: 'off' as const, posts: [], unread: 0 }) };
       },
       xStart: () => {
         if (this.settings.get().xTimeline) this.xTimeline.start();
       },
       xStop: () => this.xTimeline.stop(),
+      xGetNotifications: () => {
+        const state = this.xTimeline.notificationsState();
+        return this.settings.get().xTimeline ? state : { ...state, status: 'off' as const, items: [] };
+      },
+      xStartNotifications: () => {
+        if (this.settings.get().xTimeline) this.xTimeline.startNotifications();
+      },
+      xStopNotifications: () => this.xTimeline.stopNotifications(),
       xRefresh: () => {
         if (this.settings.get().xTimeline) this.xTimeline.refresh();
       },

@@ -10,7 +10,18 @@
  * user's own browser and sends the same reads through `receiveExtension`; commands go back to it
  * through `deps.extension.send`, and nothing here opens a window or touches persist:x's cookies.
  */
-import { actionUrl, intentDone, isXUrl, parseXPosts, X_PARTITION, type XActionKind, type XPost, type XStatus } from '../shared/x';
+import {
+  actionUrl,
+  intentDone,
+  isXUrl,
+  parseXNotifications,
+  parseXPosts,
+  X_PARTITION,
+  type XActionKind,
+  type XNotification,
+  type XPost,
+  type XStatus,
+} from '../shared/x';
 import type { ExtCommand } from '../shared/xExtension';
 
 export const X_HOME = 'https://x.com/home';
@@ -54,13 +65,24 @@ export type XSession = {
   cookies: { get(filter: { domain?: string; name?: string }): Promise<{ name: string }[]> };
 };
 
-export type XState = { status: XStatus; posts: XPost[] };
+/** `unread` is X's notification badge, 0 to 999; 0 when off or unknown. */
+export type XState = { status: XStatus; posts: XPost[]; unread: number };
+
+export type XNotificationsState = { supported: boolean; status: XStatus; items: XNotification[] };
+
+const MAX_UNREAD = 999;
+
+/** The badge count from a timeline read: a finite number, floored and clamped; anything else is 0. */
+function clampUnread(v: unknown): number {
+  return typeof v === 'number' && Number.isFinite(v) ? Math.min(MAX_UNREAD, Math.max(0, Math.floor(v))) : 0;
+}
 
 export type XTimelineDeps = {
   session: (partition: string) => XSession;
   createReader: () => ReaderHandle;
   createWindow: (url: string, size: { width: number; height: number }) => WindowHandle;
   onChange: (state: XState) => void;
+  onNotifications: (state: XNotificationsState) => void;
   /** Which source reads the timeline; read live on every call, so restart() picks up a change. */
   source: () => 'window' | 'extension';
   extension: {
@@ -96,11 +118,37 @@ export class XTimeline {
   private readSinceCheck = false;
   /** online() at the last check, to re-send `start` when the extension comes back. */
   private wasOnline = false;
+  private unread = 0;
+  /** The notifications page is being read by the extension (only ever true while extRun is non-zero). */
+  private notifStarted = false;
+  private notifStatus: XStatus = 'off';
+  private notifItems: XNotification[] = [];
 
   constructor(private readonly deps: XTimelineDeps) {}
 
   state(): XState {
-    return { status: this.status, posts: this.posts };
+    return { status: this.status, posts: this.posts, unread: this.unread };
+  }
+
+  notificationsState(): XNotificationsState {
+    return { supported: this.deps.source() === 'extension', status: this.notifStatus, items: this.notifItems };
+  }
+
+  /** Asks the extension to read the notifications page; only while the timeline runs on the extension. */
+  startNotifications(): void {
+    if (this.deps.source() !== 'extension' || !this.extRun || this.notifStarted) return;
+    this.notifStarted = true;
+    // Dropped by the queue while offline; checkOnline() and extensionHello() send it again.
+    this.deps.extension.send({ type: 'startNotifications' });
+    this.setNotifications(this.deps.extension.online() ? 'loading' : 'extensionOffline', this.notifItems);
+  }
+
+  /** Stops reading them but keeps the last items. */
+  stopNotifications(): void {
+    if (!this.notifStarted) return;
+    this.notifStarted = false;
+    this.deps.extension.send({ type: 'stopNotifications' });
+    this.setNotifications('off', this.notifItems);
   }
 
   /** Started in either mode. */
@@ -157,7 +205,9 @@ export class XTimeline {
    * window): it reads only after a `start`, so send one again while started on it.
    */
   extensionHello(): void {
-    if (this.extRun) this.deps.extension.send({ type: 'start' });
+    if (!this.extRun) return;
+    this.deps.extension.send({ type: 'start' });
+    if (this.notifStarted) this.deps.extension.send({ type: 'startNotifications' });
   }
 
   /** Every 10 s: an extension that stopped polling (and sent no read since) is shown as offline. */
@@ -168,7 +218,10 @@ export class XTimeline {
     const online = this.deps.extension.online();
     const cameBack = online && !this.wasOnline;
     this.wasOnline = online;
-    if (cameBack) this.deps.extension.send({ type: 'start' });
+    if (cameBack) {
+      this.deps.extension.send({ type: 'start' });
+      if (this.notifStarted) this.deps.extension.send({ type: 'startNotifications' });
+    }
     if (online) {
       if (this.status === 'extensionOffline') {
         this.lastRead = null;
@@ -197,7 +250,10 @@ export class XTimeline {
     if (this.extRun) {
       this.extRun = 0;
       this.deps.extension.send({ type: 'stop' });
+      if (this.notifStarted) this.deps.extension.send({ type: 'stopNotifications' });
     }
+    this.notifStarted = false;
+    this.setNotifications('off', []);
     const reader = this.reader;
     this.reader = null;
     this.finishedAt = null;
@@ -223,7 +279,23 @@ export class XTimeline {
   /** A read from the extension (already authenticated by the local server): only while started on it. */
   receiveExtension(payload: unknown): void {
     if (!this.extRun) return;
-    if (this.applyRead(payload)) this.readSinceCheck = true;
+    const kind = payload !== null && typeof payload === 'object' ? (payload as Record<string, unknown>).kind : undefined;
+    if (kind === 'notifications') {
+      if (this.applyNotifications(payload as Record<string, unknown>)) this.readSinceCheck = true;
+    } else if (kind === undefined && this.applyRead(payload)) this.readSinceCheck = true;
+  }
+
+  /** A notifications read: only while they are started; false when it was not a valid one. */
+  private applyNotifications(p: Record<string, unknown>): boolean {
+    if (!this.notifStarted) return false;
+    if (p.status === 'ok') {
+      const items = parseXNotifications(p.items);
+      if (items.length > 0) this.setNotifications('ok', items);
+      else this.setNotifications('unreadable', this.notifItems);
+    } else if (p.status === 'signedOut' || p.status === 'unreadable') {
+      this.setNotifications(p.status, this.notifItems);
+    } else return false;
+    return true;
   }
 
   /** A `{status, posts}` read from either source; false when it was not one. */
@@ -234,7 +306,7 @@ export class XTimeline {
     if (status === 'ok') {
       this.lastRead = 'ok';
       this.loadPosts = merge(this.loadPosts, parseXPosts(p.posts));
-      this.set('ok', shown(this.loadPosts, this.earlier));
+      this.set('ok', shown(this.loadPosts, this.earlier), clampUnread(p.notificationCount));
     } else if (status === 'signedOut') {
       this.lastRead = 'signedOut';
       this.set('signedOut', this.posts);
@@ -350,7 +422,7 @@ export class XTimeline {
     // Tell the extension even if it was never started here (it may still be reading from before).
     if (!wasExtension && this.deps.source() === 'extension') this.deps.extension.send({ type: 'stop' });
     this.closeWindows();
-    this.set('off', []);
+    this.set('off', [], 0);
     const s = this.deps.session(X_PARTITION);
     const clearing = Promise.all([s.clearStorageData(), s.clearCache()]).then(() => undefined);
     this.disabling = clearing;
@@ -414,11 +486,19 @@ export class XTimeline {
     this.graceTimer = null;
   }
 
-  private set(status: XStatus, posts: XPost[]): void {
-    const changed = status !== this.status || JSON.stringify(posts) !== JSON.stringify(this.posts);
+  private set(status: XStatus, posts: XPost[], unread = this.unread): void {
+    const changed = status !== this.status || unread !== this.unread || JSON.stringify(posts) !== JSON.stringify(this.posts);
     this.status = status;
     this.posts = posts;
+    this.unread = unread;
     if (changed) this.deps.onChange(this.state());
+  }
+
+  private setNotifications(status: XStatus, items: XNotification[]): void {
+    const changed = status !== this.notifStatus || JSON.stringify(items) !== JSON.stringify(this.notifItems);
+    this.notifStatus = status;
+    this.notifItems = items;
+    if (changed) this.deps.onNotifications(this.notificationsState());
   }
 }
 

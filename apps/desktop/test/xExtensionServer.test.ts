@@ -115,6 +115,17 @@ describe('ExtensionServer', () => {
     expect(onRead).toHaveBeenCalledWith(body);
   });
 
+  it('passes a notifications body to onRead unchanged', async () => {
+    await boot();
+    const body = { kind: 'notifications', status: 'ok', items: [{ id: 'a', actors: [] }] };
+    const r = await request(port, { method: 'POST', path: '/v1/read', headers: headers(), body: JSON.stringify(body) });
+    expect(r.status).toBe(200);
+    expect(onRead).toHaveBeenCalledWith(body);
+    const bad = await request(port, { method: 'POST', path: '/v1/read', headers: headers(), body: JSON.stringify([body]) });
+    expect(bad.status).toBe(400);
+    expect(onRead).toHaveBeenCalledTimes(1);
+  });
+
   it('hello answers ok, calls onHello and counts as a poll', async () => {
     await boot();
     expect(queue.online()).toBe(false);

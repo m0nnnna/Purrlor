@@ -168,7 +168,10 @@ function fakeHost(): BridgeHost & { calls: string[] } {
     checkForUpdates: () => calls.push('check'),
     installUpdate: () => calls.push('install'),
     changeServer: () => calls.push('change'),
-    xState: () => ({ enabled: true, status: 'ok', posts: [] }),
+    xState: () => ({ enabled: true, status: 'ok', posts: [], unread: 3 }),
+    xGetNotifications: () => ({ supported: true, status: 'ok', items: [] }),
+    xStartNotifications: () => calls.push('xStartNotifications'),
+    xStopNotifications: () => calls.push('xStopNotifications'),
     xStart: () => calls.push('xStart'),
     xStop: () => calls.push('xStop'),
     xRefresh: () => calls.push('xRefresh'),
@@ -225,9 +228,17 @@ describe('bridge: X timeline', () => {
 
   it('returns the host’s state and runs start, stop, refresh and login', () => {
     const host = fakeHost();
-    expect(handleRequest(host, 'xGetState', undefined)).toEqual({ enabled: true, status: 'ok', posts: [] });
+    expect(handleRequest(host, 'xGetState', undefined)).toEqual({ enabled: true, status: 'ok', posts: [], unread: 3 });
     for (const m of ['xStart', 'xStop', 'xRefresh', 'xOpenLogin']) expect(handleRequest(host, m, undefined)).toBeNull();
     expect(host.calls).toEqual(['xStart', 'xStop', 'xRefresh', 'xOpenLogin']);
+  });
+
+  it('routes the notification methods and ignores params', () => {
+    const host = fakeHost();
+    expect(handleRequest(host, 'xGetNotifications', { junk: 1 })).toEqual({ supported: true, status: 'ok', items: [] });
+    expect(handleRequest(host, 'xStartNotifications', { junk: 1 })).toBeNull();
+    expect(handleRequest(host, 'xStopNotifications', 'junk')).toBeNull();
+    expect(host.calls).toEqual(['xStartNotifications', 'xStopNotifications']);
   });
 
   it('checks xOpenAction', () => {

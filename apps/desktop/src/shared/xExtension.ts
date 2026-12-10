@@ -16,6 +16,8 @@ export type ExtCommand =
   | { type: 'start' }
   | { type: 'stop' }
   | { type: 'refresh' }
+  | { type: 'startNotifications' }
+  | { type: 'stopNotifications' }
   | { type: 'openWindow'; url: string; kind: XActionKind };
 
 export function makeToken(): string {

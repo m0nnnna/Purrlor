@@ -9,6 +9,7 @@
 import type { WantedBinding } from './hotkeys';
 import { isStatusId, type XActionKind, type XPost, type XStatus } from '../shared/x';
 import type { UpdateStatus } from './updater';
+import type { XNotificationsState } from './xTimeline';
 
 export type BridgeSettings = { startWithWindows: boolean; closeToTray: boolean; autoUpdate: boolean; xTimeline: boolean };
 
@@ -24,7 +25,10 @@ export type BridgeHost = {
   checkForUpdates(): void;
   installUpdate(): void;
   changeServer(): void;
-  xState(): { enabled: boolean; status: XStatus; posts: XPost[] };
+  xState(): { enabled: boolean; status: XStatus; posts: XPost[]; unread: number };
+  xGetNotifications(): XNotificationsState;
+  xStartNotifications(): void;
+  xStopNotifications(): void;
   xStart(): void;
   xStop(): void;
   xRefresh(): void;
@@ -105,6 +109,14 @@ export function handleRequest(host: BridgeHost, method: unknown, params: unknown
       return null;
     case 'xStop':
       host.xStop();
+      return null;
+    case 'xGetNotifications':
+      return host.xGetNotifications();
+    case 'xStartNotifications':
+      host.xStartNotifications();
+      return null;
+    case 'xStopNotifications':
+      host.xStopNotifications();
       return null;
     case 'xRefresh':
       host.xRefresh();

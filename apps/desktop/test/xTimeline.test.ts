@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { X_PARTITION, type XPost, type XStatus } from '../src/shared/x';
+import { X_PARTITION } from '../src/shared/x';
+import type { XNotificationsState, XState } from '../src/main/xTimeline';
 import { XTimeline, type ReaderHandle, type WindowHandle, type XSession } from '../src/main/xTimeline';
 import type { ExtCommand } from '../src/shared/xExtension';
 
@@ -26,7 +27,8 @@ type SetupOpts = {
 function setup(cookies: { name: string }[] = [], cookiesGet?: () => Promise<{ name: string }[]>, opts: SetupOpts = {}) {
   const readers: FakeReader[] = [];
   const windows: FakeWindow[] = [];
-  const changes: { status: XStatus; posts: XPost[] }[] = [];
+  const changes: XState[] = [];
+  const notifChanges: XNotificationsState[] = [];
   const session: XSession & { clearStorageData: ReturnType<typeof vi.fn>; clearCache: ReturnType<typeof vi.fn>; partition?: string } = {
     clearStorageData: vi.fn(async () => undefined),
     clearCache: vi.fn(async () => undefined),
@@ -104,10 +106,11 @@ function setup(cookies: { name: string }[] = [], cookiesGet?: () => Promise<{ na
       return w;
     },
     onChange: (state) => changes.push(state),
+    onNotifications: (state) => notifChanges.push(state),
     source: opts.source ?? (() => 'window'),
     extension: opts.extension ?? { online: () => false, send: () => false, openExternal: () => undefined },
   });
-  return { timeline, readers, windows, changes, session, partitions };
+  return { timeline, readers, windows, changes, notifChanges, session, partitions };
 }
 
 function setupExt(initial: { online?: boolean; sendOk?: boolean; source?: 'window' | 'extension' } = {}) {
@@ -469,7 +472,7 @@ describe('XTimeline', () => {
     expect(partitions.every((p) => p === X_PARTITION)).toBe(true);
     expect(session.clearStorageData).toHaveBeenCalledTimes(1);
     expect(session.clearCache).toHaveBeenCalledTimes(1);
-    expect(timeline.state()).toEqual({ status: 'off', posts: [] });
+    expect(timeline.state()).toEqual({ status: 'off', posts: [], unread: 0 });
     const count = changes.length;
     timeline.receive(sender, HOME, { status: 'ok', posts: [raw('2')] });
     vi.advanceTimersByTime(20 * 60_000);
@@ -640,7 +643,7 @@ describe('XTimeline with the extension as source', () => {
     await timeline.disable();
     expect(sent().at(-1)).toEqual({ type: 'stop' });
     expect(session.clearStorageData).toHaveBeenCalledTimes(1);
-    expect(timeline.state()).toEqual({ status: 'off', posts: [] });
+    expect(timeline.state()).toEqual({ status: 'off', posts: [], unread: 0 });
     const count = changes.length;
     ext.isOnline = false;
     vi.advanceTimersByTime(60_000);
@@ -762,5 +765,235 @@ describe('XTimeline with the extension as source', () => {
     const { timeline, sent } = setupExt();
     await timeline.disable();
     expect(sent()).toEqual([{ type: 'stop' }]);
+  });
+});
+
+const rawNote = (id: string, extra: Record<string, unknown> = {}) => ({
+  id,
+  kind: 'like',
+  text: 'liked your post',
+  actors: [{ name: 'Ann', handle: 'ann', avatar: null }],
+  time: '2026-12-01T10:00:00Z',
+  postId: '123',
+  ...extra,
+});
+
+describe('XTimeline: unread count', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it('sets unread from notificationCount on ok reads, floored and clamped to 0..999', () => {
+    const { timeline, changes } = setupExt();
+    timeline.start();
+    expect(timeline.state().unread).toBe(0);
+    timeline.receiveExtension({ status: 'ok', posts: [raw('1')], notificationCount: 7 });
+    expect(timeline.state().unread).toBe(7);
+    expect(changes.at(-1)?.unread).toBe(7);
+    timeline.receiveExtension({ status: 'ok', posts: [raw('1')], notificationCount: 5000 });
+    expect(timeline.state().unread).toBe(999);
+    timeline.receiveExtension({ status: 'ok', posts: [raw('1')], notificationCount: 3.9 });
+    expect(timeline.state().unread).toBe(3);
+    for (const bad of [-3, 'x', Number.NaN, Infinity, null]) {
+      timeline.receiveExtension({ status: 'ok', posts: [raw('1')], notificationCount: 4 });
+      timeline.receiveExtension({ status: 'ok', posts: [raw('1')], notificationCount: bad });
+      expect(timeline.state().unread).toBe(0);
+    }
+    timeline.receiveExtension({ status: 'ok', posts: [raw('1')], notificationCount: 4 });
+    timeline.receiveExtension({ status: 'ok', posts: [raw('1')] });
+    expect(timeline.state().unread).toBe(0);
+  });
+
+  it('only an ok read updates it, and disable() resets it', async () => {
+    const { timeline } = setupExt();
+    timeline.start();
+    timeline.receiveExtension({ status: 'ok', posts: [raw('1')], notificationCount: 7 });
+    timeline.receiveExtension({ status: 'signedOut', posts: [], notificationCount: 2 });
+    expect(timeline.state().unread).toBe(7);
+    await timeline.disable();
+    expect(timeline.state().unread).toBe(0);
+  });
+});
+
+describe('XTimeline: notifications', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  const started = (opts: Parameters<typeof setupExt>[0] = {}) => {
+    const t = setupExt(opts);
+    t.timeline.start();
+    t.send.mockClear();
+    return t;
+  };
+
+  it('starts off, supported only on the extension source', () => {
+    const t = setupExt();
+    expect(t.timeline.notificationsState()).toEqual({ supported: true, status: 'off', items: [] });
+    t.ext.source = 'window';
+    expect(t.timeline.notificationsState().supported).toBe(false);
+  });
+
+  it('startNotifications sends the command and goes loading, or extensionOffline when offline', () => {
+    const on = started();
+    on.timeline.startNotifications();
+    expect(on.sent()).toEqual([{ type: 'startNotifications' }]);
+    expect(on.timeline.notificationsState().status).toBe('loading');
+    expect(on.notifChanges.at(-1)?.status).toBe('loading');
+    on.timeline.startNotifications();
+    expect(on.sent()).toHaveLength(1);
+    const off = started({ online: false });
+    off.timeline.startNotifications();
+    expect(off.timeline.notificationsState().status).toBe('extensionOffline');
+  });
+
+  it('startNotifications does nothing on the window source or before the timeline started', () => {
+    const w = setupExt({ source: 'window' });
+    w.timeline.start();
+    w.timeline.startNotifications();
+    expect(w.send).not.toHaveBeenCalled();
+    expect(w.timeline.notificationsState()).toEqual({ supported: false, status: 'off', items: [] });
+    const n = setupExt();
+    n.timeline.startNotifications();
+    expect(n.send).not.toHaveBeenCalled();
+    expect(n.notifChanges).toEqual([]);
+  });
+
+  it('an ok notifications body replaces the items and calls onNotifications', () => {
+    const t = started();
+    t.timeline.startNotifications();
+    t.timeline.receiveExtension({ kind: 'notifications', status: 'ok', items: [rawNote('a'), rawNote('b')] });
+    const s = t.timeline.notificationsState();
+    expect(s.status).toBe('ok');
+    expect(s.items.map((i) => i.id)).toEqual(['a', 'b']);
+    expect(t.notifChanges.at(-1)).toEqual(s);
+    t.timeline.receiveExtension({ kind: 'notifications', status: 'ok', items: [rawNote('c')] });
+    expect(t.timeline.notificationsState().items.map((i) => i.id)).toEqual(['c']);
+  });
+
+  it('never treats a notifications body as a timeline read', () => {
+    const t = started();
+    t.timeline.startNotifications();
+    const before = t.timeline.state();
+    t.timeline.receiveExtension({ kind: 'notifications', status: 'ok', items: [rawNote('a')], posts: [raw('1')], notificationCount: 9 });
+    expect(t.timeline.state()).toEqual(before);
+  });
+
+  it('keeps only the valid, bounded entries of a hostile body and never throws', () => {
+    const t = started();
+    t.timeline.startNotifications();
+    const hostile: unknown[] = [null, 5, 'x', [], { id: 1 }, { id: '../x' }];
+    for (let i = 0; i < 60; i++) hostile.push(rawNote(`n${i}`, { text: 'y'.repeat(5000) }));
+    expect(() => t.timeline.receiveExtension({ kind: 'notifications', status: 'ok', items: hostile })).not.toThrow();
+    const items = t.timeline.notificationsState().items;
+    expect(items).toHaveLength(50);
+    expect(items.every((i) => i.text.length <= 500)).toBe(true);
+    expect(() => t.timeline.receiveExtension({ kind: 'notifications', status: 'ok', items: { length: 3 } })).not.toThrow();
+  });
+
+  it('an ok with no valid entries is unreadable and keeps the previous items', () => {
+    const t = started();
+    t.timeline.startNotifications();
+    t.timeline.receiveExtension({ kind: 'notifications', status: 'ok', items: [rawNote('a')] });
+    t.timeline.receiveExtension({ kind: 'notifications', status: 'ok', items: [{ id: '!' }] });
+    const s = t.timeline.notificationsState();
+    expect(s.status).toBe('unreadable');
+    expect(s.items.map((i) => i.id)).toEqual(['a']);
+  });
+
+  it('signedOut and unreadable keep the old items; an unknown status is ignored', () => {
+    const t = started();
+    t.timeline.startNotifications();
+    t.timeline.receiveExtension({ kind: 'notifications', status: 'ok', items: [rawNote('a')] });
+    t.timeline.receiveExtension({ kind: 'notifications', status: 'signedOut', items: [] });
+    expect(t.timeline.notificationsState()).toMatchObject({ status: 'signedOut', items: [{ id: 'a' }] });
+    t.timeline.receiveExtension({ kind: 'notifications', status: 'unreadable' });
+    expect(t.timeline.notificationsState()).toMatchObject({ status: 'unreadable', items: [{ id: 'a' }] });
+    const count = t.notifChanges.length;
+    t.timeline.receiveExtension({ kind: 'notifications', status: 'weird', items: [rawNote('z')] });
+    expect(t.notifChanges).toHaveLength(count);
+    expect(t.timeline.notificationsState().status).toBe('unreadable');
+  });
+
+  it('ignores notifications bodies unless the timeline and notifications are started on the extension', () => {
+    const body = { kind: 'notifications', status: 'ok', items: [rawNote('a')] };
+    const a = setupExt();
+    a.timeline.receiveExtension(body);
+    expect(a.notifChanges).toEqual([]);
+    const b = started();
+    b.timeline.receiveExtension(body);
+    expect(b.timeline.notificationsState().items).toEqual([]);
+    expect(b.notifChanges).toEqual([]);
+    const w = setupExt({ source: 'window' });
+    w.timeline.start();
+    w.timeline.receiveExtension(body);
+    expect(w.notifChanges).toEqual([]);
+  });
+
+  it('a notifications body counts as a read for the online check', () => {
+    const t = started();
+    t.timeline.startNotifications();
+    t.timeline.receiveExtension({ status: 'ok', posts: [raw('1')] });
+    t.timeline.receiveExtension({ kind: 'notifications', status: 'ok', items: [rawNote('a')] });
+    vi.advanceTimersByTime(10_000);
+    t.ext.isOnline = false;
+    t.timeline.receiveExtension({ kind: 'notifications', status: 'ok', items: [rawNote('a')] });
+    vi.advanceTimersByTime(10_000);
+    expect(t.timeline.state().status).toBe('ok');
+  });
+
+  it('stopNotifications sends the command and keeps the items', () => {
+    const t = started();
+    t.timeline.startNotifications();
+    t.timeline.receiveExtension({ kind: 'notifications', status: 'ok', items: [rawNote('a')] });
+    t.send.mockClear();
+    t.timeline.stopNotifications();
+    expect(t.sent()).toEqual([{ type: 'stopNotifications' }]);
+    expect(t.timeline.notificationsState().items).toHaveLength(1);
+    t.timeline.receiveExtension({ kind: 'notifications', status: 'ok', items: [rawNote('b')] });
+    expect(t.timeline.notificationsState().items.map((i) => i.id)).toEqual(['a']);
+  });
+
+  it('re-sends startNotifications when the extension comes back or says hello, only while started', () => {
+    const t = setupExt({ online: false });
+    t.timeline.start();
+    t.timeline.startNotifications();
+    t.send.mockClear();
+    t.ext.isOnline = true;
+    vi.advanceTimersByTime(10_000);
+    expect(t.sent()).toEqual([{ type: 'start' }, { type: 'startNotifications' }]);
+    t.send.mockClear();
+    t.timeline.extensionHello();
+    expect(t.sent()).toEqual([{ type: 'start' }, { type: 'startNotifications' }]);
+    t.timeline.stopNotifications();
+    t.send.mockClear();
+    t.timeline.extensionHello();
+    expect(t.sent()).toEqual([{ type: 'start' }]);
+  });
+
+  it('stop() sends stopNotifications once, after stop, and clears the items', () => {
+    const t = started();
+    t.timeline.startNotifications();
+    t.timeline.receiveExtension({ kind: 'notifications', status: 'ok', items: [rawNote('a')] });
+    t.send.mockClear();
+    t.timeline.stop();
+    t.timeline.stop();
+    expect(t.sent()).toEqual([{ type: 'stop' }, { type: 'stopNotifications' }]);
+    expect(t.timeline.notificationsState()).toMatchObject({ status: 'off', items: [] });
+    expect(t.notifChanges.at(-1)).toMatchObject({ status: 'off', items: [] });
+  });
+
+  it('stop() sends no stopNotifications when they were never started', () => {
+    const t = started();
+    t.timeline.stop();
+    expect(t.sent()).toEqual([{ type: 'stop' }]);
+  });
+
+  it('disable() sends stopNotifications and clears the items', async () => {
+    const t = started();
+    t.timeline.startNotifications();
+    t.timeline.receiveExtension({ kind: 'notifications', status: 'ok', items: [rawNote('a')] });
+    t.send.mockClear();
+    await t.timeline.disable();
+    expect(t.sent()).toEqual([{ type: 'stop' }, { type: 'stopNotifications' }]);
+    expect(t.timeline.notificationsState().items).toEqual([]);
   });
 });

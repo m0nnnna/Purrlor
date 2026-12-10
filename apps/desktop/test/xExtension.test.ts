@@ -114,6 +114,15 @@ describe('CommandQueue', () => {
     expect(q.push({ type: 'stop' })).toBe(false);
   });
 
+  it('queues the notification commands like any other', () => {
+    const q = new CommandQueue(() => 0);
+    expect(q.push({ type: 'startNotifications' })).toBe(false);
+    q.markPoll();
+    expect(q.push({ type: 'startNotifications' })).toBe(true);
+    expect(q.push({ type: 'stopNotifications' })).toBe(true);
+    expect(q.take()).toEqual([{ type: 'startNotifications' }, { type: 'stopNotifications' }]);
+  });
+
   it('drains in order', () => {
     const q = new CommandQueue(() => 0);
     q.markPoll();
