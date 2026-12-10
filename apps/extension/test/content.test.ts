@@ -11,7 +11,7 @@ function load(name: string): Document {
   return new DOMParser().parseFromString(readFileSync(join(fixtures, name), 'utf8'), 'text/html');
 }
 
-type Sent = { type: 'read'; status: string; posts: unknown[] };
+type Sent = { type: 'read'; kind?: string; status: string; posts?: unknown[]; items?: unknown[]; notificationCount?: number };
 
 function setup(over: Partial<ReaderDeps> = {}) {
   const sent: Sent[] = [];
@@ -47,6 +47,20 @@ function bigTimeline(n: number): Document {
   }
   return doc;
 }
+
+const NOTIFICATION = (i: number) => `<article data-testid="notification">
+    <a href="/bob"><img src="https://pbs.twimg.com/profile_images/b.jpg" alt="Bob"></a>
+    <div><a href="/bob"><span>Bob</span></a> <span>liked your post</span></div>
+    <a href="/me/status/${900 + i}"><time datetime="2026-12-01T10:00:00.000Z">Dec 1</time></a>
+  </article>`;
+
+/** A notifications page with `n` distinct notifications. */
+function notificationsPage(n: number): Document {
+  const body = `<div data-testid="primaryColumn">${Array.from({ length: n }, (_, i) => NOTIFICATION(i)).join('')}</div>`;
+  return new DOMParser().parseFromString(body, 'text/html');
+}
+
+const NOTIF_LOC = { pathname: '/notifications', href: 'https://x.com/notifications' };
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -126,8 +140,8 @@ describe('createReader', () => {
     const { reader, sent } = setup({ doc: bigTimeline(60) });
     reader.tick();
     expect(sent[0].posts).toHaveLength(50);
-    expect((sent[0].posts[0] as { id: string }).id).toBe('5000');
-    expect((sent[0].posts[49] as { id: string }).id).toBe('5049');
+    expect((sent[0].posts![0] as { id: string }).id).toBe('5000');
+    expect((sent[0].posts![49] as { id: string }).id).toBe('5049');
   });
 
   it('swallows an error inside readTimeline and works on the next tick', () => {
@@ -155,7 +169,7 @@ describe('createReader', () => {
   });
 
   it('only reads the home timeline: other X pages send nothing and never scroll', () => {
-    for (const path of ['/alice', '/search', '/alice/status/1001', '/explore', '/notifications', '/homepage']) {
+    for (const path of ['/alice', '/search', '/alice/status/1001', '/explore', '/homepage', '/i/bookmarks', '/notificationsfoo']) {
       const { reader, sent, scrolls } = setup({ loc: { pathname: path, href: `https://x.com${path}?q=cats` } });
       reader.tick();
       reader.reread();
@@ -174,6 +188,66 @@ describe('createReader', () => {
       reader.tick();
       expect(sent, path).toEqual([{ type: 'read', status: 'signedOut', posts: [] }]);
     }
+  });
+});
+
+describe('notifications page', () => {
+  it('sends one notifications read, once for the same page, and scrolls', () => {
+    const { reader, sent, scrolls } = setup({ doc: notificationsPage(3), loc: NOTIF_LOC });
+    reader.tick();
+    reader.tick();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ type: 'read', kind: 'notifications', status: 'ok' });
+    expect(sent[0].items).toHaveLength(3);
+    expect(sent[0].posts).toBeUndefined();
+    expect(scrolls).toEqual([800, 800]);
+  });
+
+  it('reads the /notifications sub-tabs too', () => {
+    for (const path of ['/notifications/mentions', '/notifications/verified']) {
+      const { reader, sent } = setup({ doc: notificationsPage(2), loc: { pathname: path, href: `https://x.com${path}` } });
+      reader.tick();
+      expect(sent, path).toHaveLength(1);
+      expect(sent[0].kind, path).toBe('notifications');
+    }
+  });
+
+  it('sends at most 50 notifications', () => {
+    const { reader, sent } = setup({ doc: notificationsPage(60), loc: NOTIF_LOC });
+    reader.tick();
+    expect(sent[0].items).toHaveLength(50);
+  });
+
+  it('never scrolls more than 3 times', () => {
+    const { reader, scrolls } = setup({ doc: notificationsPage(3), loc: NOTIF_LOC });
+    for (let i = 0; i < 6; i++) reader.tick();
+    reader.reread();
+    expect(scrolls).toHaveLength(3);
+  });
+
+  it('sends nothing while not active or off X', () => {
+    const off = setup({ doc: notificationsPage(3), loc: NOTIF_LOC });
+    off.setActive(false);
+    off.reader.tick();
+    const evil = setup({ doc: notificationsPage(3), loc: { pathname: '/notifications', href: 'https://evil.com/notifications' } });
+    evil.reader.tick();
+    expect(off.sent).toEqual([]);
+    expect(evil.sent).toEqual([]);
+  });
+
+  it('the timeline read on /home carries the unread notification count', () => {
+    const doc = load('x-home.html');
+    const link = doc.createElement('a');
+    link.setAttribute('data-testid', 'AppTabBar_Notifications_Link');
+    link.setAttribute('aria-label', 'Notifications (3 unread items)');
+    doc.body.append(link);
+    const { reader, sent } = setup({ doc });
+    reader.tick();
+    expect(sent[0]).toMatchObject({ type: 'read', status: 'ok', notificationCount: 3 });
+    expect(sent[0].kind).toBeUndefined();
+    const plain = setup();
+    plain.reader.tick();
+    expect(plain.sent[0].notificationCount).toBe(0);
   });
 });
 

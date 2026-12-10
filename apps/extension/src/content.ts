@@ -1,10 +1,12 @@
-import { isSignedOutPath, readTimeline } from '../../desktop/src/shared/xDom';
+import { isSignedOutPath, readNotifications, readTimeline } from '../../desktop/src/shared/xDom';
 import {
   CONTENT_INTERVAL_MS,
   CONTENT_MAX_SCROLLS,
   CONTENT_WINDOW_MS,
   isAllowedXUrl,
+  isNotificationsPath,
   MAX_SEND_POSTS,
+  type ReadMessage,
   RECHECK_MS,
 } from './lib';
 
@@ -14,16 +16,19 @@ import {
  * sends the result to the worker, which forwards it to Purrlor. It only reads the DOM and calls
  * window.scrollBy: it never clicks, types, dispatches events or calls X's API.
  *
- * Only the home timeline (/home) and the login/signup pages are read; on any other X page (a
- * profile, a search, a post) it does nothing at all, so it never reports someone else's posts as
- * the timeline and never scrolls a page the user is reading.
+ * Only the home timeline (/home), the notifications page (/notifications and its sub-tabs such as
+ * /notifications/mentions) and the login/signup pages are read; on any other X page (a profile, a
+ * search, a post) it does nothing at all, so it never reports someone else's posts as the timeline
+ * and never scrolls a page the user is reading. The timeline read carries the unread count from the
+ * sidebar's Notifications badge; the notifications page is sent as `kind: 'notifications'`, which
+ * the worker forwards only from the notifications tab it opened itself.
  *
  * The manifest matches https://x.com/* and https://twitter.com/* only. www.x.com and
  * www.twitter.com are deliberately absent because X redirects them to the bare host;
  * isAllowedXUrl still accepts them (it mirrors the desktop's rule).
  */
 
-export type ReadMessage = { type: 'read'; status: string; posts: unknown[] };
+export type { ReadMessage };
 
 export type ReaderDeps = {
   doc: Document;
@@ -46,16 +51,28 @@ export function createReader(deps: ReaderDeps): Reader {
 
   function tick(): void {
     if (!deps.isActive() || !isAllowedXUrl(deps.loc.href)) return;
-    if (deps.loc.pathname !== '/home' && !isSignedOutPath(deps.loc.pathname)) return;
+    const path = deps.loc.pathname;
+    const notifications = isNotificationsPath(path);
+    if (path !== '/home' && !notifications && !isSignedOutPath(path)) return;
     try {
-      const result = readTimeline(deps.doc, deps.loc);
-      const msg: ReadMessage = { type: 'read', status: result.status, posts: result.posts.slice(0, MAX_SEND_POSTS) };
+      let msg: ReadMessage;
+      let status: string;
+      if (notifications) {
+        const result = readNotifications(deps.doc, deps.loc);
+        status = result.status;
+        msg = { type: 'read', kind: 'notifications', status, items: result.items.slice(0, MAX_SEND_POSTS) };
+      } else {
+        const result = readTimeline(deps.doc, deps.loc);
+        status = result.status;
+        msg = { type: 'read', status, posts: result.posts.slice(0, MAX_SEND_POSTS) };
+        if (result.notificationCount !== undefined) msg.notificationCount = result.notificationCount;
+      }
       const key = JSON.stringify(msg);
       if (key !== last) {
         last = key;
         deps.send(msg);
       }
-      if (result.status === 'ok' && scrolls < CONTENT_MAX_SCROLLS) {
+      if (status === 'ok' && scrolls < CONTENT_MAX_SCROLLS) {
         scrolls++;
         deps.scrollBy(deps.innerHeight);
       }
@@ -89,7 +106,7 @@ export function createReader(deps: ReaderDeps): Reader {
     },
     /**
      * Sends the current read now even if it hasn't changed (after a start or refresh), and
-     * restarts the fast window so a later navigation to /home is read promptly.
+     * restarts the fast window so a later navigation to /home or /notifications is read promptly.
      */
     reread(): void {
       last = '';

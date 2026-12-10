@@ -25,7 +25,23 @@ export type Command =
   | { type: 'start' }
   | { type: 'stop' }
   | { type: 'refresh' }
+  | { type: 'startNotifications' }
+  | { type: 'stopNotifications' }
   | { type: 'openWindow'; url: string; kind: XActionKind };
+
+/** A read of the home timeline (or a sign-in page), from the content script to the worker. */
+export type TimelineMessage = { type: 'read'; status: string; posts: unknown[]; notificationCount?: number };
+/** A read of the notifications page, from the content script to the worker. */
+export type NotificationsMessage = { type: 'read'; kind: 'notifications'; status: string; items: unknown[] };
+export type ReadMessage = TimelineMessage | NotificationsMessage;
+
+/** The unread badge is capped like the desktop's. */
+export const MAX_NOTIFICATION_COUNT = 999;
+
+/** X's notifications page and its sub-tabs (/notifications/mentions, ...), and nothing else. */
+export function isNotificationsPath(pathname: string): boolean {
+  return pathname === '/notifications' || pathname.startsWith('/notifications/');
+}
 
 export function parsePairing(text: string): { port: number; token: string } | null {
   const m = /^purrlor-pair:(\d{1,5}):([0-9a-f]{64})$/.exec(text.trim());
@@ -46,6 +62,11 @@ export function isAllowedXUrl(url: string): boolean {
 
 const SIGN_IN_PREFIXES = ['/i/flow', '/login', '/account', '/logout'];
 
+/** X's sign-in, sign-up, account and logout flows. */
+export function isSignInPath(pathname: string): boolean {
+  return SIGN_IN_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`));
+}
+
 /**
  * True once an action popup that opened on an intent page has navigated somewhere that means the
  * user acted: another X page that is neither the intent flow nor a sign-in page. Mirrors
@@ -56,7 +77,7 @@ export function intentDone(startUrl: string, toUrl: string): boolean {
   const start = new URL(startUrl);
   if (!start.pathname.startsWith('/intent/') || start.searchParams.has('text')) return false;
   const to = new URL(toUrl).pathname;
-  return !to.startsWith('/intent/') && !SIGN_IN_PREFIXES.some((p) => to === p || to.startsWith(`${p}/`));
+  return !to.startsWith('/intent/') && !isSignInPath(to);
 }
 
 /** Keeps only well-formed commands, rebuilt without extra fields. */
@@ -66,8 +87,15 @@ export function readCommands(json: unknown): Command[] {
   for (const c of json) {
     if (c === null || typeof c !== 'object' || Array.isArray(c)) continue;
     const { type, url, kind } = c as Record<string, unknown>;
-    if (type === 'start' || type === 'stop' || type === 'refresh') out.push({ type });
-    else if (
+    if (
+      type === 'start' ||
+      type === 'stop' ||
+      type === 'refresh' ||
+      type === 'startNotifications' ||
+      type === 'stopNotifications'
+    ) {
+      out.push({ type });
+    } else if (
       type === 'openWindow' &&
       typeof url === 'string' &&
       isAllowedXUrl(url) &&

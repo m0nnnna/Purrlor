@@ -1,12 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import { chooseTab, createTabs, HOME_URL, MAX_POPUPS, type TabInfo, type TabsApi } from '../src/tabs';
+import { chooseTab, createTabs, HOME_URL, MAX_POPUPS, NOTIFICATIONS_URL, type TabInfo, type TabsApi } from '../src/tabs';
 
 /** A fake browser: tabs by id, session storage, and a log of every call that changes a tab or window. */
-function fake(opts: { tabs?: TabInfo[]; chosen?: { tabId: number; windowId: number | null } } = {}) {
+function fake(
+  opts: {
+    tabs?: TabInfo[];
+    chosen?: { tabId: number; windowId: number | null };
+    notifications?: { tabId: number; windowId: number };
+    windows?: number[];
+    store?: Map<string, unknown>;
+  } = {},
+) {
   const tabs = new Map<number, TabInfo>((opts.tabs ?? []).map((t) => [t.id!, { ...t }]));
-  const store = new Map<string, unknown>();
+  const tabWindows = [...tabs.values()].map((t) => t.windowId).filter((w): w is number => w !== undefined);
+  const windows = new Set<number>([...(opts.windows ?? []), ...tabWindows]);
+  const store = opts.store ?? new Map<string, unknown>();
   if (opts.chosen) store.set('chosen', opts.chosen);
+  if (opts.notifications) store.set('notificationsTab', opts.notifications);
   const log: string[] = [];
+  const windowOpts: chrome.windows.CreateData[] = [];
   let nextWindow = 100;
   let nextTab = 500;
   const api: TabsApi = {
@@ -14,10 +26,19 @@ function fake(opts: { tabs?: TabInfo[]; chosen?: { tabId: number; windowId: numb
     queryTabs: async () => [...tabs.values()],
     createWindow: async (o) => {
       const id = nextWindow++;
+      windows.add(id);
       const tab = { id: nextTab++, url: o.url as string, windowId: id };
       tabs.set(tab.id, tab);
+      windowOpts.push(o);
       log.push(`createWindow(${o.type ?? 'normal'},${o.url})`);
-      return { id, tabs: [tab] };
+      return { id, tabs: [{ ...tab }] };
+    },
+    createTab: async (o) => {
+      log.push(`createTab(${o.windowId},${o.url})`);
+      if (!windows.has(o.windowId)) throw new Error('No window with id');
+      const tab = { id: nextTab++, url: o.url, windowId: o.windowId };
+      tabs.set(tab.id, tab);
+      return { ...tab };
     },
     reload: async (id) => {
       log.push(`reload(${id})`);
@@ -40,7 +61,7 @@ function fake(opts: { tabs?: TabInfo[]; chosen?: { tabId: number; windowId: numb
       else store.set(k, v);
     },
   };
-  return { api, log, tabs, store, t: createTabs(api) };
+  return { api, log, tabs, store, windows, windowOpts, t: createTabs(api) };
 }
 
 const OWNED = { tabId: 1, windowId: 9 };
@@ -234,5 +255,222 @@ describe('chooseTab', () => {
     expect(chooseTab([{ id: 6, url: 'http://x.com/home' }])).toBeNull();
     expect(chooseTab([{ id: 7 }])).toBeNull();
     expect(chooseTab([])).toBeNull();
+  });
+});
+
+describe('the notifications tab', () => {
+  const OWNED_HOME = { id: 1, url: 'https://x.com/home', windowId: 9 };
+
+  it("is created in the worker's own window, next to its timeline tab", async () => {
+    const f = fake({ tabs: [OWNED_HOME], chosen: OWNED });
+    await f.t.ensureNotificationsTab();
+    expect(f.log).toEqual([`createTab(9,${NOTIFICATIONS_URL})`]);
+    await expect(f.t.notificationsTabId()).resolves.toBe(500);
+    expect(f.tabs.get(500)).toEqual({ id: 500, url: NOTIFICATIONS_URL, windowId: 9 });
+  });
+
+  it("gets its own minimized, unfocused window when the timeline tab is the user's", async () => {
+    const f = fake({ tabs: [{ id: 2, url: 'https://x.com/home', windowId: 3 }], chosen: USERS });
+    await f.t.ensureNotificationsTab();
+    expect(f.log).toEqual([`createWindow(normal,${NOTIFICATIONS_URL})`]);
+    expect(f.windowOpts).toEqual([{ url: NOTIFICATIONS_URL, state: 'minimized', focused: false }]);
+    await expect(f.t.notificationsTabId()).resolves.toBe(500);
+  });
+
+  it('gets its own minimized window when there is no timeline tab', async () => {
+    const f = fake();
+    await f.t.ensureNotificationsTab();
+    expect(f.windowOpts).toEqual([{ url: NOTIFICATIONS_URL, state: 'minimized', focused: false }]);
+  });
+
+  it('gets its own window when the owned timeline tab was adopted by the user', async () => {
+    const f = fake({ tabs: [{ id: 1, url: 'https://x.com/home', windowId: 4 }], windows: [9], chosen: OWNED });
+    await f.t.ensureNotificationsTab();
+    expect(f.log).toEqual([`createWindow(normal,${NOTIFICATIONS_URL})`]);
+  });
+
+  it("falls back to a new minimized window when the owned window is gone", async () => {
+    const f = fake({ tabs: [OWNED_HOME], chosen: OWNED });
+    f.windows.delete(9);
+    await f.t.ensureNotificationsTab();
+    expect(f.log).toEqual([`createTab(9,${NOTIFICATIONS_URL})`, `createWindow(normal,${NOTIFICATIONS_URL})`]);
+    await expect(f.t.notificationsTabId()).resolves.toBe(500);
+  });
+
+  it("never reuses a user's tab that shows x.com/notifications", async () => {
+    const users = [
+      { id: 2, url: 'https://x.com/notifications', windowId: 3 },
+      { id: 4, url: 'https://x.com/notifications', windowId: 9 },
+    ];
+    const f = fake({ tabs: [OWNED_HOME, ...users], chosen: OWNED });
+    await f.t.ensureNotificationsTab();
+    await expect(f.t.notificationsTabId()).resolves.toBe(500);
+    expect(f.log).toEqual([`createTab(9,${NOTIFICATIONS_URL})`]);
+    await f.t.reloadNotificationsTab();
+    await f.t.closeNotificationsTab();
+    expect(f.log).toEqual([`createTab(9,${NOTIFICATIONS_URL})`, 'reload(500)', 'removeTab(500)']);
+    expect(f.tabs.get(2)).toEqual(users[0]);
+    expect(f.tabs.get(4)).toEqual(users[1]);
+  });
+
+  it('a second ensure keeps the same tab', async () => {
+    const f = fake({ tabs: [OWNED_HOME], chosen: OWNED });
+    await f.t.ensureNotificationsTab();
+    await f.t.ensureNotificationsTab();
+    expect(f.log).toEqual([`createTab(9,${NOTIFICATIONS_URL})`]);
+  });
+
+  it('an owned notifications tab that wandered elsewhere on X is sent back to /notifications', async () => {
+    const f = fake({ tabs: [{ id: 6, url: 'https://x.com/home', windowId: 9 }], notifications: { tabId: 6, windowId: 9 } });
+    await f.t.ensureNotificationsTab();
+    expect(f.log).toEqual([`navigate(6,${NOTIFICATIONS_URL})`]);
+    f.log.length = 0;
+    f.tabs.get(6)!.url = 'https://x.com/someone';
+    await f.t.reloadNotificationsTab();
+    expect(f.log).toEqual([`navigate(6,${NOTIFICATIONS_URL})`]);
+  });
+
+  it('a notifications sub-tab is left where it is', async () => {
+    const f = fake({
+      tabs: [{ id: 6, url: 'https://x.com/notifications/mentions', windowId: 9 }],
+      notifications: { tabId: 6, windowId: 9 },
+    });
+    await f.t.ensureNotificationsTab();
+    expect(f.log).toEqual([]);
+  });
+
+  it('an owned notifications tab on a sign-in page is never navigated', async () => {
+    const f = fake({
+      tabs: [{ id: 6, url: 'https://x.com/i/flow/login', windowId: 9 }],
+      notifications: { tabId: 6, windowId: 9 },
+    });
+    await f.t.ensureNotificationsTab();
+    expect(f.log).toEqual([]);
+    await expect(f.t.notificationsTabId()).resolves.toBe(6);
+  });
+
+  const adopted = [
+    ['moved to another window', { id: 6, url: 'https://x.com/notifications', windowId: 4 }],
+    ['navigated off X', { id: 6, url: 'https://example.com/', windowId: 9 }],
+    ['navigated to a page whose url is hidden', { id: 6, windowId: 9 }],
+  ] as const;
+
+  it.each(adopted)('%s => released: never navigated, reloaded, closed or messaged', async (_, tab) => {
+    for (const act of ['ensure', 'reload', 'close', 'reread'] as const) {
+      const f = fake({ tabs: [{ ...tab }], notifications: { tabId: 6, windowId: 9 }, windows: [9] });
+      if (act === 'ensure') await f.t.ensureNotificationsTab();
+      if (act === 'reload') await f.t.reloadNotificationsTab();
+      if (act === 'close') await f.t.closeNotificationsTab();
+      if (act === 'reread') await f.t.rereadNotifications();
+      expect(f.log.filter((l) => /^(navigate|reload|removeTab|sendMessage)\(6/.test(l)), act).toEqual([]);
+      expect(f.tabs.get(6), act).toEqual(tab);
+      if (act !== 'ensure') await expect(f.t.notificationsTabId(), act).resolves.toBeNull();
+      else await expect(f.t.notificationsTabId(), act).resolves.not.toBe(6);
+    }
+  });
+
+  it('closeNotificationsTab removes only that tab, never the timeline tab or a user tab in its window', async () => {
+    const f = fake({ tabs: [OWNED_HOME, { id: 3, url: 'https://example.com/', windowId: 9 }], chosen: OWNED });
+    await f.t.ensureNotificationsTab();
+    f.log.length = 0;
+    await f.t.closeNotificationsTab();
+    expect(f.log).toEqual(['removeTab(500)']);
+    expect(f.tabs.has(1)).toBe(true);
+    expect(f.tabs.has(3)).toBe(true);
+    await expect(f.t.notificationsTabId()).resolves.toBeNull();
+    await expect(f.t.chosenTabId()).resolves.toBe(1);
+  });
+
+  it('closing a notifications tab that is already gone does not throw', async () => {
+    const f = fake({ notifications: { tabId: 6, windowId: 9 } });
+    await expect(f.t.closeNotificationsTab()).resolves.toBeUndefined();
+    await expect(f.t.notificationsTabId()).resolves.toBeNull();
+  });
+
+  it('rereadNotifications messages only the owned notifications tab', async () => {
+    const f = fake({ tabs: [OWNED_HOME], chosen: OWNED });
+    await f.t.rereadNotifications();
+    expect(f.log).toEqual([]);
+    await f.t.ensureNotificationsTab();
+    await f.t.rereadNotifications();
+    expect(f.log).toEqual([`createTab(9,${NOTIFICATIONS_URL})`, 'sendMessage(500)']);
+  });
+
+  it('reloadNotificationsTab does nothing when there is none', async () => {
+    const f = fake({ tabs: [OWNED_HOME], chosen: OWNED });
+    await f.t.reloadNotificationsTab();
+    expect(f.log).toEqual([]);
+  });
+
+  it('is forgotten once it is closed, and the timeline tab is kept', async () => {
+    const f = fake({ tabs: [OWNED_HOME], chosen: OWNED });
+    await f.t.ensureNotificationsTab();
+    await f.t.tabRemoved(500);
+    await expect(f.t.notificationsTabId()).resolves.toBeNull();
+    await expect(f.t.chosenTabId()).resolves.toBe(1);
+  });
+
+  it('the ids survive a new createTabs over the same storage (a worker restart)', async () => {
+    const f = fake({ tabs: [OWNED_HOME], chosen: OWNED });
+    await f.t.ensureNotificationsTab();
+    const again = createTabs(f.api);
+    await expect(again.notificationsTabId()).resolves.toBe(500);
+    await again.closeNotificationsTab();
+    expect(f.log).toEqual([`createTab(9,${NOTIFICATIONS_URL})`, 'removeTab(500)']);
+  });
+
+  /** Holds the first getTab of tab `id` until `release()`. */
+  function holdFirstGetTab(f: ReturnType<typeof fake>, id: number) {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const getTab = f.api.getTab;
+    let first = true;
+    f.api.getTab = async (tabId) => {
+      if (first && tabId === id) {
+        first = false;
+        await gate;
+      }
+      return getTab(tabId);
+    };
+    return release;
+  }
+
+  it('a slow ownership check never forgets a newer notifications tab opened meanwhile', async () => {
+    const f = fake({
+      tabs: [{ id: 6, url: 'https://x.com/notifications', windowId: 4 }],
+      notifications: { tabId: 6, windowId: 9 },
+      windows: [9],
+    });
+    const release = holdFirstGetTab(f, 6);
+    const check = f.t.notificationsTabId();
+    await f.t.ensureNotificationsTab();
+    release();
+    await expect(check).resolves.toBeNull();
+    await expect(f.t.notificationsTabId()).resolves.toBe(500);
+  });
+
+  it('a slow close never forgets a newer notifications tab opened meanwhile', async () => {
+    const f = fake({
+      tabs: [{ id: 6, url: 'https://x.com/notifications', windowId: 9 }],
+      notifications: { tabId: 6, windowId: 9 },
+    });
+    await expect(f.t.notificationsTabId()).resolves.toBe(6);
+    f.tabs.get(6)!.windowId = 4; // the user moved it away
+    const release = holdFirstGetTab(f, 6);
+    const close = f.t.closeNotificationsTab();
+    await new Promise((r) => setTimeout(r, 0)); // close is now waiting on its getTab
+    await f.t.ensureNotificationsTab();
+    release();
+    await close;
+    await expect(f.t.notificationsTabId()).resolves.toBe(500);
+    await f.t.closeNotificationsTab();
+    expect(f.log).toEqual([`createWindow(normal,${NOTIFICATIONS_URL})`, 'removeTab(500)']);
+  });
+
+  it('the timeline never picks the notifications tab as a user tab, even when it shows /home', async () => {
+    const f = fake({ tabs: [{ id: 6, url: 'https://x.com/home', windowId: 4 }], notifications: { tabId: 6, windowId: 4 } });
+    await f.t.ensureTab();
+    await expect(f.t.chosenTabId()).resolves.toBe(500);
+    expect(f.log).toEqual([`createWindow(normal,${HOME_URL})`]);
   });
 });

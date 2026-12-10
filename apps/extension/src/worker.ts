@@ -6,8 +6,9 @@ import { createWorker, type Pairing } from './workerCore';
  *
  * Storage: chrome.storage.local holds `pairing` ({port, token}, written by the options page),
  * `pairingRejected` (set when Purrlor answered 401/403) and `active` (the content script's on/off
- * flag). The tab the worker reads from, whether it created that tab itself, and the popups it opened
- * live in chrome.storage.session, which content scripts cannot see (see tabs.ts for the tab rules).
+ * flag). The tab the worker reads from, whether it created that tab itself, its notifications tab
+ * and the popups it opened live in chrome.storage.session, which content scripts cannot see (see
+ * tabs.ts for the tab rules).
  */
 
 const ALARM = 'purrlor-x';
@@ -42,6 +43,8 @@ const tabs = createTabs({
   getTab: (tabId) => chrome.tabs.get(tabId).catch(() => null),
   queryTabs: () => chrome.tabs.query({}),
   createWindow: (opts) => chrome.windows.create(opts),
+  // A background tab in the worker's own window; needs no extra permission.
+  createTab: ({ windowId, url }) => chrome.tabs.create({ windowId, url, active: false }),
   reload: (tabId) => chrome.tabs.reload(tabId),
   navigate: async (tabId, url) => {
     await chrome.tabs.update(tabId, { url });
@@ -80,13 +83,20 @@ const core = createWorker({
   reloadTab: tabs.reloadTab,
   rereadTab: tabs.rereadTab,
   openPopup: tabs.openPopup,
+  ensureNotificationsTab: tabs.ensureNotificationsTab,
+  closeNotificationsTab: tabs.closeNotificationsTab,
+  notificationsTabId: tabs.notificationsTabId,
+  rereadNotifications: tabs.rereadNotifications,
+  reloadNotificationsTab: tabs.reloadNotificationsTab,
   now: () => Date.now(),
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 });
 
 /**
  * Boot, once per worker start: switch off until the desktop says start (it re-sends start after a
- * hello) and close an owned tab left over from an earlier run (the next start opens a new one).
+ * hello) and close the owned timeline and notifications tabs left over from an earlier run (the next
+ * start opens new ones; a `stopNotifications` may have been dropped while the desktop thought the
+ * extension was offline).
  * Every listener below waits for it, and the loop starts only after it, so the leftover close can
  * never interleave with a start and close the tab that start just chose. Listeners are still added
  * synchronously, as Manifest V3 requires.
@@ -94,6 +104,7 @@ const core = createWorker({
 const booted: Promise<void> = (async () => {
   await chrome.storage.local.set({ active: false }).catch(() => {});
   await tabs.closeOwnedTab().catch(() => {});
+  await tabs.closeNotificationsTab().catch(() => {});
   await chrome.alarms.create(ALARM, { periodInMinutes: 1 }).catch(() => {});
 })();
 

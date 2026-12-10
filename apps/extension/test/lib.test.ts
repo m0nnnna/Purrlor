@@ -6,6 +6,8 @@ import {
   CONTENT_WINDOW_MS,
   EXT_VERSION,
   intentDone,
+  isNotificationsPath,
+  isSignInPath,
   isAllowedXUrl,
   parsePairing,
   readCommands,
@@ -83,6 +85,13 @@ describe('readCommands', () => {
     ).toEqual([{ type: 'start' }]);
   });
 
+  it('keeps startNotifications and stopNotifications, without extra fields', () => {
+    expect(readCommands([{ type: 'startNotifications', x: 1 }, { type: 'stopNotifications' }])).toEqual([
+      { type: 'startNotifications' },
+      { type: 'stopNotifications' },
+    ]);
+  });
+
   it('strips extra fields', () => {
     expect(readCommands([{ type: 'start', extra: 1 }])).toEqual([{ type: 'start' }]);
   });
@@ -91,6 +100,24 @@ describe('readCommands', () => {
     for (const v of [null, undefined, {}, 'start', 1, { commands: [{ type: 'start' }] }]) {
       expect(readCommands(v)).toEqual([]);
     }
+  });
+});
+
+describe('isNotificationsPath', () => {
+  it('is /notifications and its sub-tabs only', () => {
+    expect(isNotificationsPath('/notifications')).toBe(true);
+    expect(isNotificationsPath('/notifications/mentions')).toBe(true);
+    expect(isNotificationsPath('/notifications/verified')).toBe(true);
+    for (const p of ['/notificationsfoo', '/home', '/i/bookmarks', '/alice/notifications', '/', '']) {
+      expect(isNotificationsPath(p), p).toBe(false);
+    }
+  });
+});
+
+describe('isSignInPath', () => {
+  it('is the login, signup, account and logout flows', () => {
+    for (const p of ['/i/flow/login', '/i/flow/signup', '/login', '/account/access', '/logout']) expect(isSignInPath(p), p).toBe(true);
+    for (const p of ['/notifications', '/home', '/loginx', '/i/bookmarks']) expect(isSignInPath(p), p).toBe(false);
   });
 });
 

@@ -1,4 +1,4 @@
-import { intentDone, isAllowedXUrl } from './lib';
+import { intentDone, isAllowedXUrl, isNotificationsPath, isSignInPath } from './lib';
 
 /**
  * The X tab the worker reads from, and the popups it opens, with every `chrome` call injected
@@ -12,11 +12,20 @@ import { intentDone, isAllowedXUrl } from './lib';
  * Only the tab is closed, never its window, so tabs the user opened next to it survive (Chrome closes
  * a window when its last tab goes).
  *
+ * The notifications tab is a second tab, always the worker's own: never a user's tab, never reused
+ * from one (even one showing x.com/notifications). It is created in the worker's own window next to
+ * its timeline tab while that tab is still the worker's, else in a new minimized, unfocused window.
+ * It follows the same ownership rule (exists, still in that window, shows an X page); once it fails
+ * it, it is forgotten and never navigated, reloaded, closed or messaged again. While owned it is sent
+ * back to /notifications when it wandered elsewhere on X, except from a sign-in page, which is left
+ * for the user (the content script reports `signedOut` from there). The timeline never picks it.
+ *
  * Needs no `tabs` permission: the host permissions expose `url` for x.com and twitter.com tabs, the
  * only tabs whose url is ever looked at.
  */
 
 export const HOME_URL = 'https://x.com/home';
+export const NOTIFICATIONS_URL = 'https://x.com/notifications';
 /** How many popup window ids are remembered; older ones are forgotten. */
 export const MAX_POPUPS = 20;
 
@@ -30,6 +39,8 @@ export type TabsApi = {
   getTab(tabId: number): Promise<TabInfo | null>;
   queryTabs(): Promise<TabInfo[]>;
   createWindow(opts: chrome.windows.CreateData): Promise<{ id?: number; tabs?: TabInfo[] } | undefined>;
+  /** Opens a background tab in a window the worker created; rejects when the window is gone. */
+  createTab(opts: { windowId: number; url: string }): Promise<TabInfo | undefined>;
   reload(tabId: number): Promise<void>;
   /** Navigates a tab; only ever called on a tab the worker created. */
   navigate(tabId: number, url: string): Promise<void>;
@@ -43,6 +54,8 @@ export type TabsApi = {
 };
 
 const CHOSEN_KEY = 'chosen';
+/** The notifications tab: always one the worker created, so its windowId is always set. */
+const NOTIFICATIONS_KEY = 'notificationsTab';
 const POPUPS_KEY = 'popups';
 /** windowId -> the intent url a popup opened on, for popups that close themselves after the action. */
 const INTENTS_KEY = 'popupIntents';
@@ -52,15 +65,33 @@ export function isHomeUrl(url: string | undefined): boolean {
 }
 
 /** The id of a tab showing the X home timeline (https, x.com or twitter.com, path /home), if any. */
-export function chooseTab(tabs: TabInfo[]): number | null {
+export function chooseTab(tabs: TabInfo[], except: number | null = null): number | null {
   for (const tab of tabs) {
-    if (typeof tab.id === 'number' && isHomeUrl(tab.url)) return tab.id;
+    if (typeof tab.id === 'number' && tab.id !== except && isHomeUrl(tab.url)) return tab.id;
   }
   return null;
 }
 
+type Owned = { tabId: number; windowId: number };
+
 export function createTabs(api: TabsApi) {
   let chosenCache: Chosen | null | undefined;
+  let notifCache: Owned | null | undefined;
+
+  async function getNotif(): Promise<Owned | null> {
+    if (notifCache !== undefined) return notifCache;
+    const n = (await api.load(NOTIFICATIONS_KEY)) as Owned | undefined;
+    // Set meanwhile (by a call that started after this one): that value is newer than the stored one.
+    if (notifCache !== undefined) return notifCache;
+    const valid = n && typeof n.tabId === 'number' && typeof n.windowId === 'number';
+    notifCache = valid ? { tabId: n.tabId, windowId: n.windowId } : null;
+    return notifCache;
+  }
+
+  async function setNotif(n: Owned | null): Promise<void> {
+    notifCache = n;
+    await api.save(NOTIFICATIONS_KEY, n);
+  }
 
   async function getChosen(): Promise<Chosen | null> {
     if (chosenCache !== undefined) return chosenCache;
@@ -115,7 +146,8 @@ export function createTabs(api: TabsApi) {
       }
       await setChosen(null);
     }
-    const reuse = chooseTab(await api.queryTabs());
+    // Never the notifications tab, even if it shows /home: it is not a user's tab.
+    const reuse = chooseTab(await api.queryTabs(), (await getNotif())?.tabId ?? null);
     if (reuse !== null) {
       await setChosen({ tabId: reuse, windowId: null });
       await api.waitLoaded(reuse, false);
@@ -161,6 +193,94 @@ export function createTabs(api: TabsApi) {
     if (cur) await api.sendMessage(cur.tabId, { type: 'reread' }).catch(() => {});
   }
 
+  /**
+   * The notifications tab, while it is still the worker's: it exists, is in its window and shows an
+   * X page. Otherwise it is forgotten (never touched again) and null is returned.
+   */
+  async function ownedNotif(): Promise<{ cur: Owned; url: string } | null> {
+    const cur = await getNotif();
+    if (!cur) return null;
+    const tab = await api.getTab(cur.tabId);
+    if (!notifStillOwned(cur, tab)) {
+      // Forget only this tab: a newer one may have been opened while getTab was out.
+      if ((await getNotif()) === cur) await setNotif(null);
+      return null;
+    }
+    return { cur, url: tab!.url! };
+  }
+
+  /** Same rule as `stillOwned`: it exists, is in the window it was made in, and shows an X page. */
+  function notifStillOwned(cur: Owned, tab: TabInfo | null): boolean {
+    return !!tab && tab.windowId === cur.windowId && !!tab.url && isAllowedXUrl(tab.url);
+  }
+
+  /** The owned notifications tab is somewhere else on X (not a sign-in page): send it back. */
+  function wandered(url: string): boolean {
+    const path = new URL(url).pathname;
+    return !isNotificationsPath(path) && !isSignInPath(path);
+  }
+
+  async function goNotifications(tabId: number): Promise<void> {
+    const loaded = api.waitLoaded(tabId, true);
+    await api.navigate(tabId, NOTIFICATIONS_URL);
+    await loaded;
+  }
+
+  /** A new notifications tab: next to the worker's own timeline tab, else in a new minimized window. */
+  async function openNotifications(): Promise<Owned | null> {
+    const chosen = await getChosen();
+    if (chosen && chosen.windowId !== null && stillOwned(chosen, await api.getTab(chosen.tabId))) {
+      const tab = await api.createTab({ windowId: chosen.windowId, url: NOTIFICATIONS_URL }).catch(() => undefined);
+      // The window may have gone since: then createTab rejects and a new window is opened instead.
+      if (tab && typeof tab.id === 'number') return { tabId: tab.id, windowId: tab.windowId ?? chosen.windowId };
+    }
+    const win = await api.createWindow({ url: NOTIFICATIONS_URL, state: 'minimized', focused: false });
+    const tabId = win?.tabs?.[0]?.id;
+    if (!win || win.id === undefined || tabId === undefined) return null;
+    return { tabId, windowId: win.id };
+  }
+
+  /** Makes sure the worker's own notifications tab is open and loaded. */
+  async function ensureNotificationsTab(): Promise<void> {
+    const owned = await ownedNotif();
+    if (owned) {
+      if (wandered(owned.url)) await goNotifications(owned.cur.tabId);
+      else await api.waitLoaded(owned.cur.tabId, false);
+      return;
+    }
+    const opened = await openNotifications();
+    if (!opened) return;
+    await setNotif(opened);
+    await api.waitLoaded(opened.tabId, false);
+  }
+
+  /** Reloads the owned notifications tab, or sends it back to /notifications if it wandered off. */
+  async function reloadNotificationsTab(): Promise<void> {
+    const owned = await ownedNotif();
+    if (!owned) return;
+    if (wandered(owned.url)) {
+      await goNotifications(owned.cur.tabId);
+      return;
+    }
+    const loaded = api.waitLoaded(owned.cur.tabId, true);
+    await api.reload(owned.cur.tabId);
+    await loaded;
+  }
+
+  /** Closes the notifications tab while it is still the worker's (only that tab) and forgets it. */
+  async function closeNotificationsTab(): Promise<void> {
+    // Forget it first, as closeOwnedTab does, so a tab opened while getTab is out is never forgotten.
+    const cur = await getNotif();
+    await setNotif(null);
+    if (!cur) return;
+    if (notifStillOwned(cur, await api.getTab(cur.tabId))) await api.removeTab(cur.tabId).catch(() => {});
+  }
+
+  async function rereadNotifications(): Promise<void> {
+    const owned = await ownedNotif();
+    if (owned) await api.sendMessage(owned.cur.tabId, { type: 'reread' }).catch(() => {});
+  }
+
   async function getIntents(): Promise<Record<string, string>> {
     const raw = await api.load(INTENTS_KEY);
     const out: Record<string, string> = {};
@@ -196,9 +316,10 @@ export function createTabs(api: TabsApi) {
     return windowId;
   }
 
-  /** A tab closed: forget it if it was the chosen one. */
+  /** A tab closed: forget it if it was the chosen one or the notifications tab. */
   async function tabRemoved(tabId: number): Promise<void> {
     if ((await getChosen())?.tabId === tabId) await setChosen(null);
+    if ((await getNotif())?.tabId === tabId) await setNotif(null);
   }
 
   /** A window closed: true when it was a popup the worker opened (the user may have signed in there). */
@@ -228,5 +349,11 @@ export function createTabs(api: TabsApi) {
     windowRemoved,
     ownsTab: async () => (await getChosen())?.windowId != null,
     chosenTabId: async () => (await getChosen())?.tabId ?? null,
+    ensureNotificationsTab,
+    reloadNotificationsTab,
+    closeNotificationsTab,
+    rereadNotifications,
+    /** The notifications tab's id while it is still the worker's, else null. */
+    notificationsTabId: async () => (await ownedNotif())?.cur.tabId ?? null,
   };
 }

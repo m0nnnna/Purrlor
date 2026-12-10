@@ -20,7 +20,15 @@ function json(body: unknown, status = 200): Response {
 }
 
 function setup(
-  opts: { pairing?: Pairing | null; owns?: boolean; fresh?: boolean; chosen?: number | null; answers?: Answer[]; over?: Partial<WorkerEnv> } = {},
+  opts: {
+    pairing?: Pairing | null;
+    owns?: boolean;
+    fresh?: boolean;
+    chosen?: number | null;
+    notif?: number | null;
+    answers?: Answer[];
+    over?: Partial<WorkerEnv>;
+  } = {},
 ) {
   const log: string[] = [];
   const calls: Call[] = [];
@@ -28,6 +36,7 @@ function setup(
   const answers: Answer[] = [...(opts.answers ?? [])];
   let pairing: Pairing | null = opts.pairing === undefined ? PAIRING : opts.pairing;
   let t = 0;
+  let notif: number | null = opts.notif ?? null;
   const fetchFake = (async (input: RequestInfo | URL, init?: RequestInit) => {
     calls.push({ url: String(input), init: init ?? {} });
     const a = answers.shift() ?? json({ commands: [] });
@@ -62,6 +71,21 @@ function setup(
     },
     openPopup: async (url) => {
       log.push(`openPopup(${url})`);
+    },
+    ensureNotificationsTab: async () => {
+      log.push('ensureNotificationsTab');
+      notif = 9;
+    },
+    closeNotificationsTab: async () => {
+      log.push('closeNotificationsTab');
+      notif = null;
+    },
+    notificationsTabId: async () => notif,
+    rereadNotifications: async () => {
+      log.push('rereadNotifications');
+    },
+    reloadNotificationsTab: async () => {
+      log.push('reloadNotificationsTab');
     },
     now: () => t,
     sleep: async (ms) => {
@@ -98,7 +122,7 @@ describe('pollOnce: commands', () => {
   it('stop clears active, then closes only the window the extension opened', async () => {
     const s = setup({ answers: [json({ commands: [{ type: 'stop' }] })] });
     await s.worker.pollOnce();
-    expect(s.log).toEqual(['setActive(false)', 'closeOwnedTab']);
+    expect(s.log).toEqual(['setActive(false)', 'closeOwnedTab', 'closeNotificationsTab']);
   });
 
   it('refresh reloads a tab the extension owns, then rereads', async () => {
@@ -179,7 +203,7 @@ describe('pollOnce: commands', () => {
       },
     });
     await expect(s.worker.pollOnce()).resolves.toBe('ok');
-    expect(s.log).toEqual(['setActive(true)', 'setActive(false)', 'closeOwnedTab']);
+    expect(s.log).toEqual(['setActive(true)', 'setActive(false)', 'closeOwnedTab', 'closeNotificationsTab']);
   });
 });
 
@@ -231,7 +255,7 @@ describe('errors', () => {
     await s.worker.pollOnce();
     s.log.length = 0;
     await expect(s.worker.pollOnce()).resolves.toBe('error');
-    expect(s.log).toEqual(['setActive(false)', 'closeOwnedTab']);
+    expect(s.log).toEqual(['setActive(false)', 'closeOwnedTab', 'closeNotificationsTab']);
     expect(s.worker.status().connected).toBe(false);
   });
 
@@ -240,7 +264,7 @@ describe('errors', () => {
     await s.worker.pollOnce();
     await s.worker.pollOnce();
     await s.worker.pollOnce();
-    expect(s.log).toEqual(['setActive(false)', 'closeOwnedTab']);
+    expect(s.log).toEqual(['setActive(false)', 'closeOwnedTab', 'closeNotificationsTab']);
   });
 
   it('a non-200 answer is an error, not a crash', async () => {
@@ -253,7 +277,7 @@ describe('errors', () => {
     await s.worker.pollOnce();
     s.log.length = 0;
     await expect(s.worker.pollOnce()).resolves.toBe('rejected');
-    expect(s.log).toEqual(['setActive(false)', 'closeOwnedTab', 'clearPairing']);
+    expect(s.log).toEqual(['setActive(false)', 'closeOwnedTab', 'closeNotificationsTab', 'clearPairing']);
     const before = s.calls.length;
     await s.worker.run();
     await s.worker.hello();
@@ -338,8 +362,10 @@ describe('run loop', () => {
       'ensureTab',
       'setActive(false)',
       'closeOwnedTab',
+      'closeNotificationsTab',
       'setActive(false)',
       'closeOwnedTab',
+      'closeNotificationsTab',
     ]);
   });
 
@@ -355,7 +381,7 @@ describe('run loop', () => {
     await s.worker.pairingChanged();
     release(json({ commands: [{ type: 'start' }] }));
     await expect(pending).resolves.toBe('stale');
-    expect(s.log).toEqual(['setActive(false)', 'closeOwnedTab']);
+    expect(s.log).toEqual(['setActive(false)', 'closeOwnedTab', 'closeNotificationsTab']);
   });
 });
 
@@ -418,7 +444,16 @@ describe('serialized tab work', () => {
     await s.worker.forwardRead({ status: 'ok', posts: [] });
     gate.release();
     await start;
-    expect(s.log).toEqual(['setActive(true)', 'ensureTab', 'setActive(false)', 'closeOwnedTab', 'setActive(false)', 'closeOwnedTab']);
+    expect(s.log).toEqual([
+      'setActive(true)',
+      'ensureTab',
+      'setActive(false)',
+      'closeOwnedTab',
+      'closeNotificationsTab',
+      'setActive(false)',
+      'closeOwnedTab',
+      'closeNotificationsTab',
+    ]);
   });
 
   it('a popup-close refresh whose tab opened after a stop closes it again', async () => {
@@ -442,7 +477,15 @@ describe('serialized tab work', () => {
     await s.worker.pollOnce();
     gate.release();
     await r;
-    expect(s.log).toEqual(['ensureTab', 'setActive(false)', 'closeOwnedTab', 'setActive(false)', 'closeOwnedTab']);
+    expect(s.log).toEqual([
+      'ensureTab',
+      'setActive(false)',
+      'closeOwnedTab',
+      'closeNotificationsTab',
+      'setActive(false)',
+      'closeOwnedTab',
+      'closeNotificationsTab',
+    ]);
     expect(s.log).not.toContain('rereadTab');
   });
 });
@@ -552,5 +595,170 @@ describe('handleMessage: reads from the chosen tab only', () => {
     const posts = Array.from({ length: 60 }, (_, i) => ({ id: String(i) }));
     await s.worker.handleMessage({ type: 'read', status: 'ok', posts }, { id: SELF, tab: xTab });
     expect(JSON.parse(String(s.calls[0].init.body)).posts).toHaveLength(50);
+  });
+});
+
+describe('the notifications tab', () => {
+  const start = () => json({ commands: [{ type: 'start' }] });
+  const notifTab = { id: 9, url: 'https://x.com/notifications' };
+  const notes = { type: 'read', kind: 'notifications', status: 'ok', items: [{ id: 'n1' }] };
+
+  async function active(opts: Parameters<typeof setup>[0] = {}) {
+    const s = setup({ ...opts, answers: [start, ...(opts.answers ?? [])] });
+    await s.worker.pollOnce();
+    s.calls.length = 0;
+    s.log.length = 0;
+    return s;
+  }
+
+  it('startNotifications does nothing while the timeline is off', async () => {
+    const s = setup({ answers: [json({ commands: [{ type: 'startNotifications' }] })] });
+    await s.worker.pollOnce();
+    expect(s.log).toEqual([]);
+  });
+
+  it('startNotifications while on makes sure there is a tab, then asks it to reread', async () => {
+    const s = await active({ answers: [json({ commands: [{ type: 'startNotifications' }] })] });
+    await s.worker.pollOnce();
+    expect(s.log).toEqual(['ensureNotificationsTab', 'rereadNotifications']);
+  });
+
+  it('stopNotifications closes it and nothing else', async () => {
+    const s = await active({ answers: [json({ commands: [{ type: 'stopNotifications' }] })] });
+    await s.worker.pollOnce();
+    expect(s.log).toEqual(['closeNotificationsTab']);
+  });
+
+  it('stop closes it with the timeline tab', async () => {
+    const s = await active({ notif: 9, answers: [json({ commands: [{ type: 'stop' }] })] });
+    await s.worker.pollOnce();
+    expect(s.log).toEqual(['setActive(false)', 'closeOwnedTab', 'closeNotificationsTab']);
+  });
+
+  it('refresh reloads and rereads it only when one is open', async () => {
+    const none = await active({ owns: true, answers: [json({ commands: [{ type: 'refresh' }] })] });
+    await none.worker.pollOnce();
+    expect(none.log).toEqual(['ensureTab', 'reloadTab', 'rereadTab']);
+    const open = await active({ owns: true, notif: 9, answers: [json({ commands: [{ type: 'refresh' }] })] });
+    await open.worker.pollOnce();
+    expect(open.log).toEqual(['ensureTab', 'reloadTab', 'rereadTab', 'reloadNotificationsTab', 'rereadNotifications']);
+  });
+
+  it('startNotifications closes the tab again when the pairing changed while it was opening', async () => {
+    let worker: ReturnType<typeof createWorker> | null = null;
+    const s = await active({
+      answers: [json({ commands: [{ type: 'startNotifications' }] })],
+      over: {
+        ensureNotificationsTab: async () => {
+          s.log.push('ensureNotificationsTab');
+          await worker!.pairingChanged();
+        },
+      },
+    });
+    worker = s.worker;
+    await expect(s.worker.pollOnce()).resolves.toBe('stale');
+    expect(s.log).toEqual([
+      'ensureNotificationsTab',
+      'setActive(false)',
+      'closeOwnedTab',
+      'closeNotificationsTab',
+      'setActive(false)',
+      'closeOwnedTab',
+      'closeNotificationsTab',
+    ]);
+    expect(s.log).not.toContain('rereadNotifications');
+  });
+
+  it('startNotifications closes the tab again when the timeline went off while it was opening', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const s = await active({
+      answers: [json({ commands: [{ type: 'startNotifications' }] }), new TypeError('gone')],
+      over: {
+        ensureNotificationsTab: async () => {
+          s.log.push('ensureNotificationsTab');
+          await gate;
+        },
+      },
+    });
+    const p = s.worker.pollOnce();
+    await vi.waitFor(() => expect(s.log).toContain('ensureNotificationsTab'));
+    await s.worker.forwardRead({ status: 'ok', posts: [] });
+    release();
+    await p;
+    expect(s.log.slice(-3)).toEqual(['setActive(false)', 'closeOwnedTab', 'closeNotificationsTab']);
+    expect(s.log).not.toContain('rereadNotifications');
+  });
+
+  it('forwards a notifications read from the notifications tab as {kind, status, items}, items capped at 50', async () => {
+    const s = await active({ notif: 9 });
+    await s.worker.handleMessage(notes, { id: SELF, tab: notifTab });
+    expect(s.calls).toHaveLength(1);
+    expect(s.calls[0].url).toBe('http://127.0.0.1:47819/v1/read');
+    expect(JSON.parse(String(s.calls[0].init.body))).toEqual({ kind: 'notifications', status: 'ok', items: [{ id: 'n1' }] });
+    const items = Array.from({ length: 60 }, (_, i) => ({ id: String(i) }));
+    await s.worker.handleMessage({ ...notes, items }, { id: SELF, tab: notifTab });
+    expect(JSON.parse(String(s.calls[1].init.body)).items).toHaveLength(50);
+  });
+
+  it('drops a notifications read from the timeline tab, an unknown tab, a non-X url, or while off', async () => {
+    const s = await active({ notif: 9 });
+    await s.worker.handleMessage(notes, { id: SELF, tab: xTab });
+    await s.worker.handleMessage(notes, { id: SELF, tab: { id: 8, url: 'https://x.com/notifications' } });
+    await s.worker.handleMessage(notes, { id: SELF, tab: { id: 9, url: 'https://evil.com/notifications' } });
+    await s.worker.handleMessage(notes, { id: 'other', tab: notifTab });
+    await s.worker.handleMessage({ ...notes, items: 'x' }, { id: SELF, tab: notifTab });
+    const none = await active({ notif: null });
+    await none.worker.handleMessage(notes, { id: SELF, tab: notifTab });
+    const off = setup({ notif: 9 });
+    await off.worker.handleMessage(notes, { id: SELF, tab: notifTab });
+    expect(s.calls).toEqual([]);
+    expect(none.calls).toEqual([]);
+    expect(off.calls).toEqual([]);
+  });
+
+  it('drops a timeline read from the notifications tab, but passes on a signed-out page as a notifications read', async () => {
+    const s = await active({ notif: 9 });
+    const home = { id: 9, url: 'https://x.com/home' };
+    await s.worker.handleMessage({ type: 'read', status: 'ok', posts: [{ id: '1' }] }, { id: SELF, tab: home });
+    expect(s.calls).toEqual([]);
+    const login = { id: 9, url: 'https://x.com/i/flow/login' };
+    await s.worker.handleMessage({ type: 'read', status: 'signedOut', posts: [] }, { id: SELF, tab: login });
+    expect(s.calls).toHaveLength(1);
+    expect(JSON.parse(String(s.calls[0].init.body))).toEqual({ kind: 'notifications', status: 'signedOut', items: [] });
+  });
+
+  it('a timeline read from the chosen tab still forwards, even with the notifications tab open', async () => {
+    const s = await active({ notif: 9 });
+    await s.worker.handleMessage({ type: 'read', status: 'ok', posts: [{ id: '1' }] }, { id: SELF, tab: xTab });
+    expect(JSON.parse(String(s.calls[0].init.body))).toEqual({ status: 'ok', posts: [{ id: '1' }] });
+  });
+
+  it('passes the unread count on with a timeline read, clamped to 0..999, and leaves out anything else', async () => {
+    const s = await active();
+    const cases: [unknown, number | undefined][] = [
+      [3, 3],
+      [2.7, 2],
+      [-4, 0],
+      [5000, 999],
+      [Number.NaN, undefined],
+      [Number.POSITIVE_INFINITY, undefined],
+      ['7', undefined],
+      [undefined, undefined],
+    ];
+    for (const [n, want] of cases) {
+      s.calls.length = 0;
+      await s.worker.handleMessage({ type: 'read', status: 'ok', posts: [], notificationCount: n }, { id: SELF, tab: xTab });
+      expect(JSON.parse(String(s.calls[0].init.body)), String(n)).toEqual(
+        want === undefined ? { status: 'ok', posts: [] } : { status: 'ok', posts: [], notificationCount: want },
+      );
+    }
+  });
+
+  it('drops a read with an unknown kind', async () => {
+    const s = await active({ notif: 9 });
+    await s.worker.handleMessage({ type: 'read', kind: 'dms', status: 'ok', posts: [], items: [] }, { id: SELF, tab: xTab });
+    await s.worker.handleMessage({ type: 'read', kind: 'dms', status: 'ok', posts: [], items: [] }, { id: SELF, tab: notifTab });
+    expect(s.calls).toEqual([]);
   });
 });

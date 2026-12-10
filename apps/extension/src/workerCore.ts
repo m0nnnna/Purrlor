@@ -1,11 +1,13 @@
-import { type Command, EXT_VERSION, isAllowedXUrl, MAX_SEND_POSTS, readCommands } from './lib';
+import { type Command, EXT_VERSION, isAllowedXUrl, MAX_NOTIFICATION_COUNT, MAX_SEND_POSTS, readCommands } from './lib';
 
 /**
  * The service worker's decisions, with every browser API injected through `env` so it is
  * unit-tested with fakes; worker.ts only wires the real `chrome` APIs in.
  *
  * It talks to the Purrlor desktop on http://127.0.0.1:<port> (apps/desktop/src/shared/xExtension.ts):
- * POST /v1/hello, POST /v1/read, and GET /v1/commands, a long-poll the desktop answers within 25 s.
+ * POST /v1/hello, POST /v1/read (`{status, posts, notificationCount?}` for the timeline,
+ * `{kind: 'notifications', status, items}` for the notifications page), and GET /v1/commands, a
+ * long-poll the desktop answers within 25 s.
  * A 401 (token no longer valid) or 403 (origin/host refused) clears the pairing, so nothing is sent
  * again until the user pastes a new code. An unreachable server, a non-200 or a time-out counts as
  * the desktop going away: the timeline is switched off as on a `stop`, and the loop retries quietly,
@@ -50,6 +52,19 @@ export type WorkerEnv = {
   /** Asks the chosen tab's content script to send its read again now. */
   rereadTab(): Promise<void>;
   openPopup(url: string): Promise<void>;
+  /**
+   * Makes sure the extension's own notifications tab is open: next to its timeline tab when it owns
+   * that one, else in a new minimized window. Never a user's tab.
+   */
+  ensureNotificationsTab(): Promise<void>;
+  /** Closes the notifications tab while it is still the extension's (only that tab) and forgets it. */
+  closeNotificationsTab(): Promise<void>;
+  /** The notifications tab's id while it is still the extension's, else null. */
+  notificationsTabId(): Promise<number | null>;
+  /** Asks the notifications tab's content script to send its read again now. */
+  rereadNotifications(): Promise<void>;
+  /** Reloads the notifications tab (or sends it back to /notifications) while it is still the extension's. */
+  reloadNotificationsTab(): Promise<void>;
   now(): number;
   sleep(ms: number): Promise<void>;
 };
@@ -61,11 +76,14 @@ export type MessageSender = { id?: string; tab?: { id?: number; url?: string } }
 
 export type Worker = {
   pollOnce(): Promise<Outcome>;
-  forwardRead(msg: { status: string; posts: unknown[] }): Promise<Outcome>;
+  forwardRead(msg: { status: string; posts: unknown[]; notificationCount?: unknown }): Promise<Outcome>;
   hello(): Promise<Outcome>;
   /** Hello, then long-polls until the pairing is gone or rejected. Only one loop runs at a time. */
   run(): Promise<void>;
-  /** A `{type:'read'}` from a content script: forwarded only from the chosen X tab while switched on. */
+  /**
+   * A `{type:'read'}` from a content script, forwarded only while switched on: a timeline read only
+   * from the chosen X tab, a `kind: 'notifications'` read only from the notifications tab.
+   */
   handleMessage(msg: unknown, sender: MessageSender): Promise<void>;
   /** The stored pairing changed (saved or removed): switch off and drop answers to old requests. */
   pairingChanged(): Promise<void>;
@@ -113,6 +131,7 @@ export function createWorker(env: WorkerEnv): Worker {
     stopped = true;
     await quietly(() => env.setActive(false));
     await quietly(() => env.closeOwnedTab());
+    await quietly(() => env.closeNotificationsTab());
   }
 
   async function wentAway(): Promise<void> {
@@ -195,8 +214,28 @@ export function createWorker(env: WorkerEnv): Worker {
         }
         if (!fresh && (await env.ownsTab())) await env.reloadTab();
         await env.rereadTab();
+        // Only a notifications tab that is open (and still the extension's) is reloaded.
+        if ((await env.notificationsTabId()) !== null) {
+          await env.reloadNotificationsTab();
+          await env.rereadNotifications();
+        }
         return;
       }
+      case 'startNotifications': {
+        if (!active) return;
+        const gen = generation;
+        await env.ensureNotificationsTab();
+        // Disconnected, stopped or re-paired while the tab was opening: don't leave a stray tab behind.
+        if (gen !== generation || !active) {
+          await switchOff();
+          return;
+        }
+        await env.rereadNotifications();
+        return;
+      }
+      case 'stopNotifications':
+        await env.closeNotificationsTab();
+        return;
       case 'openWindow':
         // readCommands already checked the url; check again right before it is opened.
         if (isAllowedXUrl(cmd.url)) await env.openPopup(cmd.url);
@@ -228,8 +267,25 @@ export function createWorker(env: WorkerEnv): Worker {
     return r.kind;
   }
 
-  async function forwardRead(msg: { status: string; posts: unknown[] }): Promise<Outcome> {
-    const r = await call('POST', '/v1/read', { status: msg.status, posts: msg.posts }, REQUEST_TIMEOUT_MS);
+  /** The unread badge as the desktop takes it: a whole number 0..999, or undefined to leave it out. */
+  function unreadCount(n: unknown): number | undefined {
+    if (typeof n !== 'number' || !Number.isFinite(n)) return undefined;
+    return Math.min(Math.max(Math.floor(n), 0), MAX_NOTIFICATION_COUNT);
+  }
+
+  async function forwardRead(msg: { status: string; posts: unknown[]; notificationCount?: unknown }): Promise<Outcome> {
+    const count = unreadCount(msg.notificationCount);
+    const body =
+      count === undefined
+        ? { status: msg.status, posts: msg.posts }
+        : { status: msg.status, posts: msg.posts, notificationCount: count };
+    const r = await call('POST', '/v1/read', body, REQUEST_TIMEOUT_MS);
+    return r.kind;
+  }
+
+  async function forwardNotifications(msg: { status: string; items: unknown[] }): Promise<Outcome> {
+    const body = { kind: 'notifications', status: msg.status, items: msg.items };
+    const r = await call('POST', '/v1/read', body, REQUEST_TIMEOUT_MS);
     return r.kind;
   }
 
@@ -259,14 +315,29 @@ export function createWorker(env: WorkerEnv): Worker {
   async function handleMessage(msg: unknown, sender: MessageSender): Promise<void> {
     if (sender.id !== env.extensionId) return;
     if (msg === null || typeof msg !== 'object') return;
-    const { type, status, posts } = msg as Record<string, unknown>;
-    if (type !== 'read' || typeof status !== 'string' || !Array.isArray(posts)) return;
+    const { type, kind, status, posts, items, notificationCount } = msg as Record<string, unknown>;
+    if (type !== 'read' || typeof status !== 'string') return;
+    if (kind !== undefined && kind !== 'notifications') return;
+    if (kind === 'notifications' ? !Array.isArray(items) : !Array.isArray(posts)) return;
     const tab = sender.tab;
     if (!tab || typeof tab.id !== 'number' || typeof tab.url !== 'string' || !isAllowedXUrl(tab.url)) return;
     if (!active) return;
+    const notifTab = await env.notificationsTabId();
+    const fromNotifTab = notifTab !== null && tab.id === notifTab;
+    if (kind === 'notifications') {
+      if (!fromNotifTab) return;
+      await forwardNotifications({ status, items: (items as unknown[]).slice(0, MAX_SEND_POSTS) });
+      return;
+    }
+    if (fromNotifTab) {
+      // The notifications tab landed on a sign-in page, where the reader can only send a timeline
+      // read: pass the sign-out on as a notifications read. Any other timeline read from it is dropped.
+      if (status === 'signedOut') await forwardNotifications({ status, items: [] });
+      return;
+    }
     const chosen = await env.chosenTabId();
     if (chosen === null || tab.id !== chosen) return;
-    await forwardRead({ status, posts: posts.slice(0, MAX_SEND_POSTS) });
+    await forwardRead({ status, posts: (posts as unknown[]).slice(0, MAX_SEND_POSTS), notificationCount });
   }
 
   async function pairingChanged(): Promise<void> {
