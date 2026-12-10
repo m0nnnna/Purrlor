@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   desktopBridge,
   type DesktopBridge,
@@ -140,48 +140,51 @@ const POLL_MS = 3000;
 function XSourceSettings({ bridge }: { bridge: DesktopBridge }) {
   const [pairing, setPairing] = useState<XPairing | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copy, setCopy] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [problem, setProblem] = useState<string>();
   const source = pairing?.source ?? null;
+  const code = pairing?.code ?? null;
+  // Only the newest request's reply counts: a poll in flight before a Reset or a choice is dropped.
+  const seq = useRef(0);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  useEffect(() => setCopy('idle'), [code]);
 
-  const apply = (raw: unknown) => {
+  const ask = async (method: string, params?: unknown): Promise<void> => {
+    const n = ++seq.current;
+    const raw = await (params === undefined ? bridge.request<unknown>(method) : bridge.request<unknown>(method, params));
+    if (!mounted.current || n !== seq.current) return;
     const next = readXPairing(raw);
+    if (!next) return;
     // A reply that isn't for the extension never carries a code into state.
-    if (next) setPairing(next.source === 'extension' ? next : { ...next, code: null });
+    setPairing(next.source === 'extension' ? next : { ...next, code: null });
+    setProblem(undefined);
   };
 
   useEffect(() => {
-    let live = true;
-    bridge
-      .request<unknown>('xGetPairing')
-      .then((raw) => live && apply(raw))
-      .catch(() => undefined);
-    return () => {
-      live = false;
-    };
+    ask('xGetPairing').catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bridge]);
 
   useEffect(() => {
     if (source !== 'extension') return;
-    let live = true;
-    const id = setInterval(() => {
-      bridge
-        .request<unknown>('xGetPairing')
-        .then((raw) => live && apply(raw))
-        .catch(() => undefined);
-    }, POLL_MS);
-    return () => {
-      live = false;
-      clearInterval(id);
-    };
+    const id = setInterval(() => ask('xGetPairing').catch(() => undefined), POLL_MS);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bridge, source]);
 
   const choose = async (next: XSource) => {
     setProblem(undefined);
     setConfirmReset(false);
-    if (next === 'window') setPairing((p) => (p ? { ...p, source: 'window', code: null } : p));
+    // The code goes at once; the source changes only when the app says so.
+    if (next === 'window') setPairing((p) => (p ? { ...p, code: null } : p));
     try {
-      apply(await bridge.request('xSetSource', { source: next }));
+      await ask('xSetSource', { source: next });
     } catch (err) {
       setProblem(err instanceof Error ? err.message : 'Couldn’t change that');
     }
@@ -193,20 +196,19 @@ function XSourceSettings({ bridge }: { bridge: DesktopBridge }) {
       return;
     }
     setConfirmReset(false);
+    setCopy('idle');
     try {
-      apply(await bridge.request('xResetPairing'));
+      await ask('xResetPairing');
     } catch (err) {
       setProblem(err instanceof Error ? err.message : 'Couldn’t reset the pairing');
     }
   };
 
-  const copy = () => {
-    const code = pairing?.code;
+  const copyCode = () => {
     if (!code) return;
-    void navigator.clipboard
-      ?.writeText(code)
-      .then(() => setCopied(true))
-      .catch(() => undefined);
+    const write = navigator.clipboard?.writeText?.(code);
+    if (!write) return setCopy('failed');
+    write.then(() => setCopy('copied')).catch(() => setCopy('failed'));
   };
 
   if (!pairing) return null;
@@ -250,9 +252,10 @@ function XSourceSettings({ bridge }: { bridge: DesktopBridge }) {
                   value={pairing.code}
                   onFocus={(e) => e.currentTarget.select()}
                 />{' '}
-                <button type="button" className="nu-button nu-button--secondary" onClick={copy}>
-                  {copied ? 'Copied' : 'Copy'}
+                <button type="button" className="nu-button nu-button--secondary" onClick={copyCode}>
+                  {copy === 'copied' ? 'Copied' : 'Copy'}
                 </button>
+                {copy === 'failed' && <p className="nu-field__error">Couldn’t copy; select the code and copy it by hand</p>}
               </div>
             )
           )}

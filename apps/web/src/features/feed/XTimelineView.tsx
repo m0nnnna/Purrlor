@@ -33,7 +33,7 @@ export function XTimelineView({ hidden }: { hidden: boolean }) {
         </button>
       </div>
 
-      {x.status === 'signedOut' && (
+      {x.status === 'signedOut' && source !== null && (
         <div className="nu-x-timeline__notice" data-nu-role="x-signed-out">
           <p className="nu-feed__status">{source === 'extension' ? 'Log in to X in Chrome' : 'Log in to X to see your timeline'}</p>
           <button type="button" className="nu-button nu-button--primary" onClick={x.openLogin}>

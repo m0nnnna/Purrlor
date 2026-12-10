@@ -48,6 +48,7 @@ describe('XTimelineView', () => {
 
   it('asks to log in when signed out, and Log in opens the login window', () => {
     x.state = { status: 'signedOut', posts: [] };
+    x.source = 'window';
     render(<XTimelineView hidden={false} />);
     expect(screen.getByText('Log in to X to see your timeline')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Log in' }));
@@ -60,6 +61,14 @@ describe('XTimelineView', () => {
     render(<XTimelineView hidden={false} />);
     expect(screen.getByText('Log in to X in Chrome')).toBeInTheDocument();
     expect(screen.queryByText('Log in to X to see your timeline')).toBeNull();
+  });
+
+  it('shows no signed-out copy or login button while the source is unknown', () => {
+    x.state = { status: 'signedOut', posts: [] };
+    x.source = null;
+    const { container } = render(<XTimelineView hidden={false} />);
+    expect(container.querySelector('[data-nu-role="x-signed-out"]')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Log in' })).toBeNull();
   });
 
   it('shows the extension-offline notice and keeps cached posts below it', () => {
@@ -126,6 +135,7 @@ describe('XTimelineView', () => {
 
   it('shows the posts it still has when signed out, under the log in notice', () => {
     x.state = { status: 'signedOut', posts: [post] };
+    x.source = 'window';
     render(<XTimelineView hidden={false} />);
     expect(screen.getByText('Log in to X to see your timeline')).toBeInTheDocument();
     expect(screen.getByText('a post on X')).toBeInTheDocument();

@@ -91,11 +91,14 @@ function readStatus(v: unknown): XStatus | null {
   return typeof v === 'string' && (STATUSES as readonly string[]).includes(v) ? (v as XStatus) : null;
 }
 
+/** What the desktop app's formatPairing makes: the local port and a 256-bit token in lowercase hex. */
+const PAIRING_CODE = /^purrlor-pair:\d{1,5}:[0-9a-f]{64}$/;
+
 /** Checks the reply to `xGetPairing`; null when it isn't an object. Unknown values fall back safely. */
 export function readXPairing(raw: unknown): XPairing | null {
   const d = obj(raw);
   if (!d) return null;
-  const code = typeof d.code === 'string' && d.code.length > 0 && d.code.length <= 64 ? d.code : null;
+  const code = typeof d.code === 'string' && PAIRING_CODE.test(d.code) ? d.code : null;
   return {
     source: d.source === 'extension' ? 'extension' : 'window',
     code,

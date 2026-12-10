@@ -180,6 +180,8 @@ describe('useXEnabled', () => {
   });
 });
 
+const realCode = (port = 47819, token = 'ab'.repeat(32)) => `purrlor-pair:${port}:${token}`;
+
 describe('extensionOffline and pairing', () => {
   it('accepts the extensionOffline status', async () => {
     fakeBridge(undefined, { status: 'extensionOffline', posts: [] });
@@ -196,9 +198,9 @@ describe('extensionOffline and pairing', () => {
   it('readXPairing checks the shape and falls back safely', () => {
     expect(readXPairing(null)).toBeNull();
     expect(readXPairing([])).toBeNull();
-    expect(readXPairing({ source: 'extension', code: 'ABCD', connected: true, portBusy: false })).toEqual({
+    expect(readXPairing({ source: 'extension', code: realCode(), connected: true, portBusy: false })).toEqual({
       source: 'extension',
-      code: 'ABCD',
+      code: realCode(),
       connected: true,
       portBusy: false,
     });
@@ -210,11 +212,25 @@ describe('extensionOffline and pairing', () => {
     });
   });
 
+  it('readXPairing keeps only a code in the real format', () => {
+    const code = (c: unknown) => readXPairing({ source: 'extension', code: c, connected: false, portBusy: false })!.code;
+    expect(code(realCode())).toBe(realCode());
+    expect(code(realCode(1))).toBe(realCode(1));
+    expect(code('K7QX-93MA')).toBeNull();
+    expect(code(realCode(47819, 'ab'.repeat(31)))).toBeNull();
+    expect(code(realCode(47819, 'ab'.repeat(33)))).toBeNull();
+    expect(code(realCode(47819, 'AB'.repeat(32)))).toBeNull();
+    expect(code(realCode() + 'x')).toBeNull();
+    expect(code(realCode() + '\n')).toBeNull();
+    expect(code(realCode(123456))).toBeNull();
+    expect(code('x' + realCode())).toBeNull();
+  });
+
   it('useXSource reads the source once, null until known and in a browser', async () => {
     state.bridge = null;
     expect(renderHook(() => useXSource()).result.current).toBeNull();
     fakeBridge();
-    state.bridge!.request = vi.fn(async () => ({ source: 'extension', code: 'X', connected: false, portBusy: false }));
+    state.bridge!.request = vi.fn(async () => ({ source: 'extension', code: realCode(), connected: false, portBusy: false }));
     const { result } = renderHook(() => useXSource());
     expect(result.current).toBeNull();
     await waitFor(() => expect(result.current).toBe('extension'));

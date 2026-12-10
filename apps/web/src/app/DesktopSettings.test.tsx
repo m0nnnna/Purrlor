@@ -80,10 +80,13 @@ describe('DesktopSettings X timeline', () => {
   });
 });
 
+const CODE = `purrlor-pair:47819:${'ab'.repeat(32)}`;
+const NEW_CODE = `purrlor-pair:47819:${'cd'.repeat(32)}`;
+
 describe('DesktopSettings X source and pairing', () => {
   const pairing = (over: Record<string, unknown> = {}) => ({
     source: 'extension',
-    code: 'K7QX-93MA',
+    code: CODE,
     connected: false,
     portBusy: false,
     ...over,
@@ -102,7 +105,7 @@ describe('DesktopSettings X source and pairing', () => {
           return current;
         }
         if (method === 'xResetPairing') {
-          current = { ...current, code: 'NEW0-CODE', connected: false };
+          current = { ...current, code: NEW_CODE, connected: false };
           return current;
         }
         return null;
@@ -114,7 +117,10 @@ describe('DesktopSettings X source and pairing', () => {
   const role = (r: string) => document.querySelector(`[data-nu-role="${r}"]`) as HTMLElement | null;
   const pairingCalls = () => state.bridge!.request.mock.calls.filter((c) => c[0] === 'xGetPairing').length;
 
+  const realClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
   afterEach(() => {
+    if (realClipboard) Object.defineProperty(navigator, 'clipboard', realClipboard);
+    else delete (navigator as unknown as Record<string, unknown>).clipboard;
     vi.useRealTimers();
     cleanup();
   });
@@ -132,7 +138,7 @@ describe('DesktopSettings X source and pairing', () => {
 
   it('shows the radios, the code in a read-only field and Not connected when on', async () => {
     bridgeWith(on);
-    await screen.findByDisplayValue('K7QX-93MA');
+    await screen.findByDisplayValue(CODE);
     const code = role('desktop-x-pairing-code') as HTMLInputElement;
     expect(code.readOnly).toBe(true);
     expect((role('desktop-x-source-extension') as HTMLInputElement).checked).toBe(true);
@@ -144,30 +150,30 @@ describe('DesktopSettings X source and pairing', () => {
 
   it('choosing the built-in window sends xSetSource and hides and forgets the code', async () => {
     bridgeWith(on);
-    await screen.findByDisplayValue('K7QX-93MA');
+    await screen.findByDisplayValue(CODE);
     fireEvent.click(role('desktop-x-source-window')!);
     await waitFor(() => expect(state.bridge!.request).toHaveBeenCalledWith('xSetSource', { source: 'window' }));
     await waitFor(() => expect(role('desktop-x-pairing-code')).toBeNull());
-    expect(document.body.innerHTML).not.toContain('K7QX-93MA');
+    expect(document.body.innerHTML).not.toContain(CODE);
   });
 
   it('Copy writes the code to the clipboard', async () => {
     const writeText = vi.fn(async () => undefined);
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
     bridgeWith(on);
-    await screen.findByDisplayValue('K7QX-93MA');
+    await screen.findByDisplayValue(CODE);
     fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith('K7QX-93MA'));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(CODE));
   });
 
   it('Reset pairing needs a second click, then sends xResetPairing and shows the new code', async () => {
     bridgeWith(on);
-    await screen.findByDisplayValue('K7QX-93MA');
+    await screen.findByDisplayValue(CODE);
     fireEvent.click(role('desktop-x-reset-pairing')!);
     expect(state.bridge!.request).not.toHaveBeenCalledWith('xResetPairing');
     fireEvent.click(role('desktop-x-reset-pairing')!);
     await waitFor(() => expect(state.bridge!.request).toHaveBeenCalledWith('xResetPairing'));
-    await screen.findByDisplayValue('NEW0-CODE');
+    await screen.findByDisplayValue(NEW_CODE);
   });
 
   it('says so instead of a code when the local port is busy', async () => {
@@ -211,5 +217,90 @@ describe('DesktopSettings X source and pairing', () => {
     });
     expect(pairingCalls()).toBe(before);
     expect(role('desktop-x-pairing-code')).toBeNull();
+  });
+
+  it('keeps the old source, shows the error and keeps polling when xSetSource fails', async () => {
+    vi.useFakeTimers();
+    bridgeWith(on);
+    const base = state.bridge!.request.getMockImplementation()!;
+    state.bridge!.request.mockImplementation(async (method: string, params?: unknown) => {
+      if (method === 'xSetSource') throw new Error('no switch');
+      return base(method, params);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    fireEvent.click(role('desktop-x-source-window')!);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByText('no switch')).toBeInTheDocument();
+    expect((role('desktop-x-source-extension') as HTMLInputElement).checked).toBe(true);
+    expect((role('desktop-x-source-window') as HTMLInputElement).checked).toBe(false);
+    const before = pairingCalls();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(pairingCalls()).toBe(before + 1);
+    // a later successful poll clears the error
+    expect(screen.queryByText('no switch')).toBeNull();
+    expect(role('desktop-x-pairing-code')).not.toBeNull();
+  });
+
+  it('shows a fallback when the clipboard is missing or rejects, and Copied resets when the code changes', async () => {
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+    bridgeWith(on);
+    await screen.findByDisplayValue(CODE);
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+    await screen.findByText('Couldn’t copy; select the code and copy it by hand');
+    const writeText = vi.fn(async () => {
+      throw new Error('denied');
+    });
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalled());
+    await screen.findByText('Couldn’t copy; select the code and copy it by hand');
+    const ok = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: ok }, configurable: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+    await screen.findByRole('button', { name: 'Copied' });
+    fireEvent.click(role('desktop-x-reset-pairing')!);
+    fireEvent.click(role('desktop-x-reset-pairing')!);
+    await screen.findByDisplayValue(NEW_CODE);
+    expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument();
+  });
+
+  it('a poll in flight before Reset cannot overwrite the later reply', async () => {
+    vi.useFakeTimers();
+    bridgeWith(on);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    let release!: (v: unknown) => void;
+    const stale = new Promise((r) => (release = r));
+    const base = state.bridge!.request.getMockImplementation()!;
+    let held = false;
+    state.bridge!.request.mockImplementation(async (method: string, params?: unknown) => {
+      if (method === 'xGetPairing' && !held) {
+        held = true;
+        return stale;
+      }
+      return base(method, params);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(held).toBe(true);
+    fireEvent.click(role('desktop-x-reset-pairing')!);
+    fireEvent.click(role('desktop-x-reset-pairing')!);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect((role('desktop-x-pairing-code') as HTMLInputElement).value).toBe(NEW_CODE);
+    await act(async () => {
+      release(pairing());
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect((role('desktop-x-pairing-code') as HTMLInputElement).value).toBe(NEW_CODE);
   });
 });
