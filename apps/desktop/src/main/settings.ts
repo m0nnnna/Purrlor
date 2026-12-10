@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { EXT_DEFAULT_PORT } from '../shared/xExtension';
 
@@ -122,9 +122,11 @@ export class SettingsStore {
   save(): void {
     try {
       mkdirSync(dirname(this.file), { recursive: true });
-      // Written beside and renamed over, so a crash mid-write can't leave half a file.
+      // Written beside and renamed over, so a crash mid-write can't leave half a file. Owner-only
+      // (0600): it holds the extension's pairing token. The chmod covers a temp file left by a crash.
       const temp = `${this.file}.tmp`;
-      writeFileSync(temp, JSON.stringify({ version: 2, ...this.value }, null, 2));
+      writeFileSync(temp, JSON.stringify({ version: 2, ...this.value }, null, 2), { mode: 0o600 });
+      chmodSync(temp, 0o600);
       renameSync(temp, this.file);
     } catch {
       // A read-only profile: settings just don't stick.

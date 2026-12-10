@@ -1,5 +1,5 @@
 import { generateKeyPairSync, sign } from 'node:crypto';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -7,12 +7,25 @@ import { answer, handleRequest, type BridgeHost } from '../src/main/bridge';
 import { linuxAutostartEntry } from '../src/main/autostart';
 import { GlobalHotkeys } from '../src/main/hotkeys';
 import { keyCodeFor, MOUSE4, MOUSE5, mouseCodeFor } from '../src/main/keycodes';
-import { defaults, parseSettings } from '../src/main/settings';
+import { defaults, parseSettings, SettingsStore } from '../src/main/settings';
 import { EXT_DEFAULT_PORT } from '../src/shared/xExtension';
 import { displayName, isSameOrigin, normalizeServer, probeServer } from '../src/main/serverAddress';
 import { compareVersions, loadPublicKey, parseVersion, signedMessage, verifyFile, verifySignature } from '../src/main/updateSignature';
 
 describe('settings', () => {
+  it.skipIf(process.platform === 'win32')('saves the file (which holds the pairing token) readable by the owner only', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'purrlor-settings-'));
+    const file = join(dir, 'settings.json');
+    // A loose temp file left by an earlier crash must not pass its mode on.
+    writeFileSync(`${file}.tmp`, '{}', { mode: 0o644 });
+    const store = new SettingsStore(file);
+    store.update({ xExtensionToken: 'b'.repeat(64) });
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(readFileSync(file, 'utf8')).xExtensionToken).toBe('b'.repeat(64));
+    store.update({ xTimeline: true });
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+  });
+
   it('starts from the defaults', () => {
     expect(parseSettings(null)).toEqual(defaults);
     expect(parseSettings('not json')).toEqual(defaults);

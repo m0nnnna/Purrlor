@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { authorize, CommandQueue, formatPairing, makeToken, parsePairing } from '../src/shared/xExtension';
+import { authorize, CommandQueue, EXT_OPEN_WINDOW_MAX_AGE_MS, formatPairing, makeToken, parsePairing } from '../src/shared/xExtension';
 
 const ID1 = 'a'.repeat(32);
 const ID2 = 'b'.repeat(32);
@@ -137,6 +137,46 @@ describe('CommandQueue', () => {
     expect(cb).toHaveBeenCalledTimes(1);
     q.clear();
     expect(q.take()).toEqual([]);
+  });
+
+  it('drops openWindow commands older than 30 s when taken, but keeps the others', () => {
+    const c = clock();
+    const q = new CommandQueue(c.now);
+    q.markPoll();
+    q.push({ type: 'openWindow', url: 'https://x.com/old', kind: 'like' });
+    q.push({ type: 'refresh' });
+    c.advance(EXT_OPEN_WINDOW_MAX_AGE_MS);
+    q.push({ type: 'openWindow', url: 'https://x.com/new', kind: 'like' });
+    c.advance(1);
+    expect(q.take()).toEqual([{ type: 'refresh' }, { type: 'openWindow', url: 'https://x.com/new', kind: 'like' }]);
+  });
+
+  it('keeps an openWindow command exactly 30 s old', () => {
+    const c = clock();
+    const q = new CommandQueue(c.now);
+    q.markPoll();
+    q.push({ type: 'openWindow', url: 'https://x.com/a', kind: 'open' });
+    c.advance(30_000);
+    expect(q.take()).toHaveLength(1);
+  });
+
+  it('uses a monotonic clock by default, so a wall-clock change cannot keep it online', () => {
+    const q = new CommandQueue();
+    q.markPoll();
+    const spy = vi.spyOn(Date, 'now').mockReturnValue(0);
+    try {
+      expect(q.online()).toBe(true);
+      spy.mockReturnValue(Number.MAX_SAFE_INTEGER);
+      expect(q.online()).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+    const perf = vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 61_000);
+    try {
+      expect(q.online()).toBe(false);
+    } finally {
+      perf.mockRestore();
+    }
   });
 
   it('forget() empties the queue and makes it offline until the next poll', () => {

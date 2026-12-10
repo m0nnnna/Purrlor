@@ -4,6 +4,8 @@ import { isXUrl, type XActionKind } from './x';
 export const EXT_DEFAULT_PORT = 47819;
 export const EXT_ONLINE_MS = 60_000;
 export const EXT_MAX_BODY = 1_000_000;
+/** An openWindow (a Like, a Reply…) not picked up within this long is dropped rather than popped up late. */
+export const EXT_OPEN_WINDOW_MAX_AGE_MS = 30_000;
 
 const MAX_QUEUE = 20;
 const PAIR_PREFIX = 'purrlor-pair:';
@@ -52,11 +54,13 @@ export function authorize(
 }
 
 export class CommandQueue {
-  private cmds: ExtCommand[] = [];
+  /** Each command with the time it was pushed. */
+  private cmds: { cmd: ExtCommand; at: number }[] = [];
   private lastPoll: number | null = null;
   private listener: (() => void) | null = null;
 
-  constructor(private readonly now: () => number = Date.now) {}
+  /** A monotonic clock by default, so a wall-clock change can neither keep the extension online nor age commands. */
+  constructor(private readonly now: () => number = () => performance.now()) {}
 
   markPoll(): void {
     this.lastPoll = this.now();
@@ -69,14 +73,16 @@ export class CommandQueue {
   push(cmd: ExtCommand): boolean {
     if (!this.online()) return false;
     if (cmd.type === 'openWindow' && !isXUrl(cmd.url)) return false;
-    this.cmds.push(cmd);
+    this.cmds.push({ cmd, at: this.now() });
     if (this.cmds.length > MAX_QUEUE) this.cmds.splice(0, this.cmds.length - MAX_QUEUE);
     this.listener?.();
     return true;
   }
 
+  /** Drains the queue, dropping openWindow commands that waited more than 30 s. */
   take(): ExtCommand[] {
-    const out = this.cmds;
+    const now = this.now();
+    const out = this.cmds.filter((c) => c.cmd.type !== 'openWindow' || now - c.at <= EXT_OPEN_WINDOW_MAX_AGE_MS).map((c) => c.cmd);
     this.cmds = [];
     return out;
   }
