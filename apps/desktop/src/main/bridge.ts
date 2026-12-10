@@ -37,7 +37,8 @@ export type BridgeHost = {
 };
 
 export type XSource = 'extension' | 'window';
-export type XPairing = { source: XSource; code: string | null; connected: boolean };
+/** `portBusy`: the last start of the local server found no free port (false while it listens). */
+export type XPairing = { source: XSource; code: string | null; connected: boolean; portBusy: boolean };
 
 export class BridgeError extends Error {}
 

@@ -29,7 +29,10 @@ import { ExtensionServer } from './xExtensionServer';
 import { X_HOME, XTimeline, type ReaderHandle, type WindowHandle } from './xTimeline';
 import type { Modal, ProbeResult, ShellState } from '../shared/types';
 import { isXUrl, X_PARTITION } from '../shared/x';
-import { CommandQueue, formatPairing, makeToken } from '../shared/xExtension';
+import { CommandQueue, EXT_DEFAULT_PORT, formatPairing, makeToken } from '../shared/xExtension';
+
+/** ExtensionServer.start(port) tries this many ports from `port` up. */
+const EXT_PORT_TRIES = 10;
 
 const TITLE_BAR_HEIGHT = 36;
 const MIN_WIDTH = 900;
@@ -71,6 +74,8 @@ export class PurrlorApp {
   private readonly xServer: ExtensionServer;
   /** Starts and stops of the extension server, one after another. */
   private xServerSync: Promise<void> = Promise.resolve();
+  /** The last start of the extension server found no free port. */
+  private xPortBusy = false;
   private disposed = false;
   private state: ShellState;
   private server: string | null;
@@ -625,7 +630,12 @@ export class PurrlorApp {
   private xPairing(): XPairing {
     const s = this.settings.get();
     const code = s.xSource === 'extension' && this.xServer.listening ? formatPairing(s.xExtensionPort, s.xExtensionToken) : null;
-    return { source: s.xSource, code, connected: this.xQueue.online() };
+    return {
+      source: s.xSource,
+      code,
+      connected: this.xServer.listening && this.xQueue.online(),
+      portBusy: !this.xServer.listening && this.xPortBusy,
+    };
   }
 
   private setXSource(source: XSource): void {
@@ -638,9 +648,29 @@ export class PurrlorApp {
 
   /** A new secret and no pinned extension: the old extension's requests get 401 from now on. */
   private resetXPairing(): void {
-    this.xQueue.clear();
+    this.xQueue.forget();
     this.settings.update({ xExtensionToken: makeToken(), xExtensionOrigin: null });
     this.syncXServer(true);
+    // The old extension is gone: a started timeline shows extensionOffline until the new one polls.
+    this.xTimeline.restart();
+  }
+
+  /**
+   * Tries the saved port first (keeping the extension's pairing), then the default range
+   * EXT_DEFAULT_PORT..+9. A saved port is only used as the base while it lies in that default
+   * range, so the bound port is at most EXT_DEFAULT_PORT + 18 and can't drift up run after run;
+   * one outside it (a hand-edited file) is ignored and the default range is used.
+   */
+  private async startXServer(saved: number): Promise<number> {
+    const inRange = saved >= EXT_DEFAULT_PORT && saved < EXT_DEFAULT_PORT + EXT_PORT_TRIES;
+    if (inRange && saved !== EXT_DEFAULT_PORT) {
+      try {
+        return await this.xServer.start(saved);
+      } catch {
+        // Every port from the saved one up is taken: fall back to the default range.
+      }
+    }
+    return this.xServer.start(EXT_DEFAULT_PORT);
   }
 
   /** The server runs exactly while the timeline is on with the extension as its source. */
@@ -650,13 +680,30 @@ export class PurrlorApp {
         const s = this.settings.get();
         return !this.disposed && s.xTimeline && s.xSource === 'extension';
       };
-      if (restart || !wanted()) await this.xServer.stop();
-      if (!wanted() || this.xServer.listening) return;
+      if (!wanted()) {
+        this.xPortBusy = false;
+        // No server, so no extension: it must not count as online for its last poll's 60 s.
+        this.xQueue.forget();
+        await this.xServer.stop();
+        return;
+      }
+      if (restart) await this.xServer.stop();
+      if (this.xServer.listening) return;
       if (!/^[0-9a-f]{64}$/.test(this.settings.get().xExtensionToken)) this.settings.update({ xExtensionToken: makeToken() });
-      const port = await this.xServer.start(this.settings.get().xExtensionPort);
+      let port: number;
+      try {
+        port = await this.startXServer(this.settings.get().xExtensionPort);
+      } catch (err) {
+        this.xPortBusy = true;
+        throw err;
+      }
+      this.xPortBusy = false;
       if (port !== this.settings.get().xExtensionPort) this.settings.update({ xExtensionPort: port });
       // Turned off, or disposed, while it was starting.
-      if (!wanted()) await this.xServer.stop();
+      if (!wanted()) {
+        this.xQueue.forget();
+        await this.xServer.stop();
+      }
     };
     this.xServerSync = this.xServerSync.then(run).catch((err) => logError('x extension server', err));
   }

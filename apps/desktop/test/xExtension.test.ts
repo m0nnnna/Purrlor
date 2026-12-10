@@ -138,4 +138,19 @@ describe('CommandQueue', () => {
     q.clear();
     expect(q.take()).toEqual([]);
   });
+
+  it('forget() empties the queue and makes it offline until the next poll', () => {
+    const q = new CommandQueue(() => 0);
+    q.markPoll();
+    q.push({ type: 'start' });
+    expect(q.online()).toBe(true);
+    q.forget();
+    expect(q.online()).toBe(false);
+    expect(q.take()).toEqual([]);
+    expect(q.push({ type: 'refresh' })).toBe(false);
+    expect(q.take()).toEqual([]);
+    q.markPoll();
+    expect(q.online()).toBe(true);
+    expect(q.push({ type: 'refresh' })).toBe(true);
+  });
 });

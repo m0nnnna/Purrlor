@@ -73,6 +73,16 @@ describe('settings', () => {
     expect(parseSettings(JSON.stringify({ version: 2, xTimeline: true, xSource: 'chrome' })).xSource).toBe('window');
   });
 
+  it('accepts only a well-formed X extension token and origin', () => {
+    const read = (v: object) => parseSettings(JSON.stringify({ version: 2, ...v }));
+    for (const token of ['abc', 'A'.repeat(64), 'g'.repeat(64), 'a'.repeat(63), 'a'.repeat(65), ` ${'a'.repeat(64)}`])
+      expect(read({ xExtensionToken: token }).xExtensionToken).toBe('');
+    expect(read({ xExtensionToken: '0f'.repeat(32) }).xExtensionToken).toBe('0f'.repeat(32));
+    for (const origin of ['https://evil.example', `chrome-extension://${'q'.repeat(32)}`, `chrome-extension://${'a'.repeat(31)}`, `chrome-extension://${'a'.repeat(32)}/`, ''])
+      expect(read({ xExtensionOrigin: origin }).xExtensionOrigin).toBeNull();
+    expect(read({ xExtensionOrigin: `chrome-extension://${'p'.repeat(32)}` }).xExtensionOrigin).toBe(`chrome-extension://${'p'.repeat(32)}`);
+  });
+
   it('reads the X extension settings back', () => {
     const saved = {
       version: 2,
@@ -154,7 +164,7 @@ function fakeHost(): BridgeHost & { calls: string[] } {
       calls.push(`xOpenAction ${kind} ${id}`);
       return true;
     },
-    xPairing: () => ({ source, code: source === 'extension' ? 'purrlor-pair:47819:' + 'f'.repeat(64) : null, connected: false }),
+    xPairing: () => ({ source, code: source === 'extension' ? 'purrlor-pair:47819:' + 'f'.repeat(64) : null, connected: false, portBusy: false }),
     xSetSource: (s) => {
       calls.push(`xSetSource ${s}`);
       source = s;
@@ -219,7 +229,7 @@ describe('bridge: X timeline', () => {
 
   it('returns the host’s pairing', () => {
     const host = fakeHost();
-    expect(handleRequest(host, 'xGetPairing', undefined)).toEqual({ source: 'extension', code: 'purrlor-pair:47819:' + 'f'.repeat(64), connected: false });
+    expect(handleRequest(host, 'xGetPairing', undefined)).toEqual({ source: 'extension', code: 'purrlor-pair:47819:' + 'f'.repeat(64), connected: false, portBusy: false });
   });
 
   it('checks xSetSource and passes a valid source through', () => {
@@ -227,7 +237,7 @@ describe('bridge: X timeline', () => {
     for (const params of [{ source: 'chrome' }, { source: 1 }, {}, undefined, 'window'])
       expect(() => handleRequest(host, 'xSetSource', params)).toThrow('xSetSource takes "extension" or "window".');
     expect(host.calls).toEqual([]);
-    expect(handleRequest(host, 'xSetSource', { source: 'window' })).toEqual({ source: 'window', code: null, connected: false });
+    expect(handleRequest(host, 'xSetSource', { source: 'window' })).toEqual({ source: 'window', code: null, connected: false, portBusy: false });
     expect(handleRequest(host, 'xSetSource', { source: 'extension' })).toMatchObject({ source: 'extension' });
     expect(host.calls).toEqual(['xSetSource window', 'xSetSource extension']);
   });

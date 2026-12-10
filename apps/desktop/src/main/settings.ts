@@ -45,6 +45,8 @@ export const defaults: Settings = {
 };
 
 const bool = (v: unknown, fallback: boolean) => (typeof v === 'boolean' ? v : fallback);
+const TOKEN_RE = /^[0-9a-f]{64}$/;
+const ORIGIN_RE = /^chrome-extension:\/\/[a-p]{32}$/;
 const port = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v >= 1024 && v <= 65535 ? v : EXT_DEFAULT_PORT);
 
 function bounds(v: unknown): Bounds | null {
@@ -88,9 +90,9 @@ export function parseSettings(text: string | null): Settings {
     migrationNoticePending: legacy ? true : bool(raw.migrationNoticePending, false),
     xTimeline,
     xSource,
-    xExtensionToken: typeof raw.xExtensionToken === 'string' ? raw.xExtensionToken : defaults.xExtensionToken,
+    xExtensionToken: typeof raw.xExtensionToken === 'string' && TOKEN_RE.test(raw.xExtensionToken) ? raw.xExtensionToken : defaults.xExtensionToken,
     xExtensionPort: port(raw.xExtensionPort),
-    xExtensionOrigin: typeof raw.xExtensionOrigin === 'string' && raw.xExtensionOrigin ? raw.xExtensionOrigin : null,
+    xExtensionOrigin: typeof raw.xExtensionOrigin === 'string' && ORIGIN_RE.test(raw.xExtensionOrigin) ? raw.xExtensionOrigin : null,
   };
 }
 

@@ -85,6 +85,12 @@ export class CommandQueue {
     this.cmds = [];
   }
 
+  /** Empties the queue and treats the extension as offline until it polls again (after a re-pair or a stop). */
+  forget(): void {
+    this.cmds = [];
+    this.lastPoll = null;
+  }
+
   onPush(cb: () => void): void {
     this.listener = cb;
   }
