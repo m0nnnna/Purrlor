@@ -15,7 +15,7 @@ import {
 } from 'electron';
 import { existsSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
-import { answer, event as bridgeEvent, type BridgeHost } from './bridge';
+import { answer, event as bridgeEvent, type BridgeHost, type XPairing, type XSource } from './bridge';
 import { attachContextMenu } from './contextMenu';
 import { GlobalHotkeys } from './hotkeys';
 import { IdleWatch } from './idle';
@@ -25,9 +25,11 @@ import type { Bounds, SettingsStore } from './settings';
 import { setStartOnLogin } from './autostart';
 import { AppTray } from './tray';
 import { Updater, type UpdateStatus } from './updater';
+import { ExtensionServer } from './xExtensionServer';
 import { X_HOME, XTimeline, type ReaderHandle, type WindowHandle } from './xTimeline';
 import type { Modal, ProbeResult, ShellState } from '../shared/types';
 import { isXUrl, X_PARTITION } from '../shared/x';
+import { CommandQueue, formatPairing, makeToken } from '../shared/xExtension';
 
 const TITLE_BAR_HEIGHT = 36;
 const MIN_WIDTH = 900;
@@ -64,6 +66,12 @@ export class PurrlorApp {
   private readonly hotkeys: GlobalHotkeys;
   private readonly idle: IdleWatch;
   private readonly xTimeline: XTimeline;
+  /** Commands for the X Chrome extension, and the local server it polls them from. */
+  private readonly xQueue = new CommandQueue();
+  private readonly xServer: ExtensionServer;
+  /** Starts and stops of the extension server, one after another. */
+  private xServerSync: Promise<void> = Promise.resolve();
+  private disposed = false;
   private state: ShellState;
   private server: string | null;
   private allowQuit = false;
@@ -93,10 +101,37 @@ export class PurrlorApp {
       createReader: () => this.createXReader(),
       createWindow: (url, size) => this.createXWindow(url, size),
       onChange: (state) => this.postEvent('xPosts', state),
-      // Inert until Task 4 wires the extension server and the source setting.
-      source: () => 'window',
-      extension: { online: () => false, send: () => false, openExternal: () => undefined },
+      source: () => this.settings.get().xSource,
+      extension: {
+        online: () => this.xQueue.online(),
+        send: (command) => this.xQueue.push(command),
+        openExternal: (url) => this.openExternal(url),
+      },
     });
+    this.xServer = new ExtensionServer({
+      state: () => {
+        const s = this.settings.get();
+        return { token: s.xExtensionToken, port: s.xExtensionPort, pinnedOrigin: s.xExtensionOrigin };
+      },
+      // Saved before returning: the server reads pinnedOrigin straight back on the next request.
+      pin: (origin) => void this.settings.update({ xExtensionOrigin: origin }),
+      onRead: (payload) => {
+        try {
+          this.xTimeline.receiveExtension(payload);
+        } catch (err) {
+          logError('x extension read', err);
+        }
+      },
+      onHello: () => {
+        try {
+          this.xTimeline.extensionHello();
+        } catch (err) {
+          logError('x extension hello', err);
+        }
+      },
+      queue: this.xQueue,
+    });
+    this.syncXServer();
 
     this.state = {
       platform: process.platform,
@@ -523,6 +558,9 @@ export class PurrlorApp {
         if (this.settings.get().xTimeline) this.xTimeline.openLogin().catch((err) => logError('x timeline', err));
       },
       xOpenAction: (kind, id) => this.settings.get().xTimeline && this.xTimeline.openAction(kind, id),
+      xPairing: () => this.xPairing(),
+      xSetSource: (source) => this.setXSource(source),
+      xResetPairing: () => this.resetXPairing(),
     };
   }
 
@@ -577,7 +615,50 @@ export class PurrlorApp {
     this.settings.update({ xTimeline: on });
     this.postEvent('settings', this.bridgeSettings());
     if (on) this.xTimeline.enable().catch((err) => logError('x timeline', err));
+    // disable() queues `stop` for the extension first; the server hands it to a waiting poll.
     else this.xTimeline.disable().catch((err) => logError('x timeline', err));
+    this.syncXServer();
+  }
+
+  // ---- The X Chrome extension's pairing and local server ----------------------------------------
+
+  private xPairing(): XPairing {
+    const s = this.settings.get();
+    const code = s.xSource === 'extension' && this.xServer.listening ? formatPairing(s.xExtensionPort, s.xExtensionToken) : null;
+    return { source: s.xSource, code, connected: this.xQueue.online() };
+  }
+
+  private setXSource(source: XSource): void {
+    if (this.settings.get().xSource === source) return;
+    this.settings.update({ xSource: source });
+    // Stops the old source (telling the extension, while its server still runs) and starts the new one.
+    this.xTimeline.restart();
+    this.syncXServer();
+  }
+
+  /** A new secret and no pinned extension: the old extension's requests get 401 from now on. */
+  private resetXPairing(): void {
+    this.xQueue.clear();
+    this.settings.update({ xExtensionToken: makeToken(), xExtensionOrigin: null });
+    this.syncXServer(true);
+  }
+
+  /** The server runs exactly while the timeline is on with the extension as its source. */
+  private syncXServer(restart = false): void {
+    const run = async () => {
+      const wanted = () => {
+        const s = this.settings.get();
+        return !this.disposed && s.xTimeline && s.xSource === 'extension';
+      };
+      if (restart || !wanted()) await this.xServer.stop();
+      if (!wanted() || this.xServer.listening) return;
+      if (!/^[0-9a-f]{64}$/.test(this.settings.get().xExtensionToken)) this.settings.update({ xExtensionToken: makeToken() });
+      const port = await this.xServer.start(this.settings.get().xExtensionPort);
+      if (port !== this.settings.get().xExtensionPort) this.settings.update({ xExtensionPort: port });
+      // Turned off, or disposed, while it was starting.
+      if (!wanted()) await this.xServer.stop();
+    };
+    this.xServerSync = this.xServerSync.then(run).catch((err) => logError('x extension server', err));
   }
 
   // ---- The X timeline's windows -----------------------------------------------------------------
@@ -877,7 +958,9 @@ export class PurrlorApp {
     this.hotkeys.dispose();
     this.idle.dispose();
     this.updater.dispose();
+    this.disposed = true;
     this.xTimeline.dispose();
+    void this.xServer.stop();
     this.tray.destroy();
   }
 }

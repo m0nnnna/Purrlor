@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { EXT_DEFAULT_PORT } from '../shared/xExtension';
 
 export type Bounds = { x: number; y: number; width: number; height: number };
 
@@ -17,6 +18,14 @@ export type Settings = {
   migrationNoticePending: boolean;
   /** Show the user's own X timeline in the feed (off until they turn it on). */
   xTimeline: boolean;
+  /** Where the X timeline is read: the Chrome extension, or Purrlor's own X window. */
+  xSource: 'extension' | 'window';
+  /** The extension's pairing secret; made the first time the local server starts. */
+  xExtensionToken: string;
+  /** The local server's port (moves up from EXT_DEFAULT_PORT when that one is taken). */
+  xExtensionPort: number;
+  /** The extension's chrome-extension:// origin, pinned on its first good request. */
+  xExtensionOrigin: string | null;
 };
 
 export const defaults: Settings = {
@@ -29,9 +38,14 @@ export const defaults: Settings = {
   trayHintShown: false,
   migrationNoticePending: false,
   xTimeline: false,
+  xSource: 'extension',
+  xExtensionToken: '',
+  xExtensionPort: EXT_DEFAULT_PORT,
+  xExtensionOrigin: null,
 };
 
 const bool = (v: unknown, fallback: boolean) => (typeof v === 'boolean' ? v : fallback);
+const port = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v >= 1024 && v <= 65535 ? v : EXT_DEFAULT_PORT);
 
 function bounds(v: unknown): Bounds | null {
   if (!v || typeof v !== 'object') return null;
@@ -60,6 +74,9 @@ export function parseSettings(text: string | null): Settings {
   const legacy = !('version' in raw) && ('ServerUrl' in raw || 'CloseToTray' in raw || 'StartWithWindows' in raw);
   const get = (camel: string, pascal: string) => (camel in raw ? raw[camel] : raw[pascal]);
   const server = get('serverUrl', 'ServerUrl');
+  const xTimeline = bool(get('xTimeline', 'XTimeline'), defaults.xTimeline);
+  // Anyone who turned the timeline on before the extension existed keeps the window they had.
+  const xSource = raw.xSource === 'extension' || raw.xSource === 'window' ? raw.xSource : xTimeline ? 'window' : 'extension';
   return {
     serverUrl: typeof server === 'string' && server ? server : null,
     bounds: bounds(get('bounds', 'Bounds')),
@@ -69,7 +86,11 @@ export function parseSettings(text: string | null): Settings {
     autoUpdate: bool(get('autoUpdate', 'AutoUpdate'), defaults.autoUpdate),
     trayHintShown: bool(get('trayHintShown', 'TrayHintShown'), defaults.trayHintShown),
     migrationNoticePending: legacy ? true : bool(raw.migrationNoticePending, false),
-    xTimeline: bool(get('xTimeline', 'XTimeline'), defaults.xTimeline),
+    xTimeline,
+    xSource,
+    xExtensionToken: typeof raw.xExtensionToken === 'string' ? raw.xExtensionToken : defaults.xExtensionToken,
+    xExtensionPort: port(raw.xExtensionPort),
+    xExtensionOrigin: typeof raw.xExtensionOrigin === 'string' && raw.xExtensionOrigin ? raw.xExtensionOrigin : null,
   };
 }
 

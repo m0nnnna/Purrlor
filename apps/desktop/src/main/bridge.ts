@@ -30,7 +30,14 @@ export type BridgeHost = {
   xRefresh(): void;
   xOpenLogin(): void;
   xOpenAction(kind: XActionKind, id: string | null): boolean;
+  /** `code` is null for the window source or while the local server isn't listening. */
+  xPairing(): XPairing;
+  xSetSource(source: XSource): void;
+  xResetPairing(): void;
 };
+
+export type XSource = 'extension' | 'window';
+export type XPairing = { source: XSource; code: string | null; connected: boolean };
 
 export class BridgeError extends Error {}
 
@@ -109,6 +116,17 @@ export function handleRequest(host: BridgeHost, method: unknown, params: unknown
       if (!valid) throw new BridgeError('xOpenAction takes a kind and an id.');
       return { opened: host.xOpenAction(kind as XActionKind, id) };
     }
+    case 'xGetPairing':
+      return host.xPairing();
+    case 'xSetSource': {
+      const source = p?.source;
+      if (source !== 'extension' && source !== 'window') throw new BridgeError('xSetSource takes "extension" or "window".');
+      host.xSetSource(source);
+      return host.xPairing();
+    }
+    case 'xResetPairing':
+      host.xResetPairing();
+      return host.xPairing();
     default:
       throw new BridgeError(`The desktop app doesn’t know ${String(method)}.`);
   }
