@@ -93,23 +93,28 @@ else. Every message is JSON tagged `"purrlor": 1`:
 
 | Page asks (`method`) | Takes (`params`) | Answers (`result`) |
 |---|---|---|
-| `getInfo` | | `{ version, platform, settings: { startWithWindows, closeToTray, autoUpdate }, update }` |
-| `setSetting` | `{ name, value }` (`startWithWindows`, `closeToTray` or `autoUpdate`, true/false) | the settings |
+| `getInfo` | | `{ version, platform, settings: { startWithWindows, closeToTray, autoUpdate, xTimeline }, update }` |
+| `setSetting` | `{ name, value }` (`startWithWindows`, `closeToTray`, `autoUpdate` or `xTimeline`, true/false) | the settings |
 | `setHotkeys` | `{ bindings: [{ id, code, ctrl, alt, shift }] }` (`code` is a `KeyboardEvent.code`, or `Mouse4`/`Mouse5`; `[]` stops watching) | `{ unknown: [ids it can't watch] }` |
 | `setBadge` | `{ count }` | nothing |
 | `watchIdle` | `{ minutes }` (0 stops) | nothing; `idle` events follow |
 | `checkForUpdates` | | the update state (below); `update` events follow |
 | `installUpdate` | | nothing; the app restarts into the new version |
 | `changeServer` | | nothing; the app opens its change-server screen |
+| `xGetState` | | `{ enabled, status, posts }` (the X timeline, see `docs/x-timeline.md`) |
+| `xStart` / `xStop` | | nothing; `xStart` starts the hidden X reader and `xPosts` events follow (only with the `xTimeline` setting on) |
+| `xRefresh` | | nothing; reloads the X page |
+| `xOpenLogin` | | nothing; opens the small X login window |
+| `xOpenAction` | `{ kind, id }` (`like`, `reply`, `repost`, `open` or `compose`; `id` a status id, `null` for `compose`) | `{ opened }`; opens a small X window on that post |
 
 `startWithWindows` means start on sign-in on Linux too (the name is the 1.x one); `platform`
 (2.0 on) is Node's `process.platform`. A request is `{ purrlor: 1, id, method, params }` and its
 answer `{ purrlor: 1, id, result }` or `{ purrlor: 1, id, error }`. The app also sends events unasked,
 `{ purrlor: 1, event, data }`: `settings` when the tray menu changes one, `hotkey` (`{ id, down }`)
 when a bound key goes down or up, `update` (`{ state, version, error, releaseUrl, automatic }`, also
-in `getInfo`) as an update is checked for, downloaded and ready, and `idle` (`{ idle }`) when you
-leave the computer or come back. The system's idle timer only says when the last input was, never
-what it was. Desktop 1.0.0 has no bridge, so the page treats silence as "update the app".
+in `getInfo`) as an update is checked for, downloaded and ready, `idle` (`{ idle }`) when you
+leave the computer or come back (the system's idle timer only says when the last input was, never
+what it was), and `xPosts` (`{ status, posts }`) when the X timeline changes. Desktop 1.0.0 has no bridge, so the page treats silence as "update the app".
 
 ## Keybinds and privacy
 The keybinds work outside Purrlor because the app watches input system-wide through libuiohook
