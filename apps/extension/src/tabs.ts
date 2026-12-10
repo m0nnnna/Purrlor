@@ -1,4 +1,4 @@
-import { isAllowedXUrl } from './lib';
+import { intentDone, isAllowedXUrl } from './lib';
 
 /**
  * The X tab the worker reads from, and the popups it opens, with every `chrome` call injected
@@ -44,6 +44,8 @@ export type TabsApi = {
 
 const CHOSEN_KEY = 'chosen';
 const POPUPS_KEY = 'popups';
+/** windowId -> the intent url a popup opened on, for popups that close themselves after the action. */
+const INTENTS_KEY = 'popupIntents';
 
 export function isHomeUrl(url: string | undefined): boolean {
   return !!url && isAllowedXUrl(url) && new URL(url).pathname === '/home';
@@ -159,11 +161,39 @@ export function createTabs(api: TabsApi) {
     if (cur) await api.sendMessage(cur.tabId, { type: 'reread' }).catch(() => {});
   }
 
+  async function getIntents(): Promise<Record<string, string>> {
+    const raw = await api.load(INTENTS_KEY);
+    const out: Record<string, string> = {};
+    if (raw !== null && typeof raw === 'object' && !Array.isArray(raw)) {
+      for (const [k, v] of Object.entries(raw)) if (typeof v === 'string') out[k] = v;
+    }
+    return out;
+  }
+
   async function openPopup(url: string): Promise<void> {
     const win = await api.createWindow({ url, type: 'popup', width: 520, height: 700 });
     if (win?.id === undefined) return;
     const popups = [...(await getPopups()), win.id].slice(-MAX_POPUPS);
     await api.save(POPUPS_KEY, popups);
+    // Only a popup that opened on an intent page may close itself, and only its own window.
+    const intents = Object.fromEntries(Object.entries(await getIntents()).filter(([id]) => popups.includes(Number(id))));
+    if (isAllowedXUrl(url) && new URL(url).pathname.startsWith('/intent/')) intents[String(win.id)] = url;
+    await api.save(INTENTS_KEY, intents);
+  }
+
+  /**
+   * A tab in a window navigated. Returns the window to close when it is a popup the worker opened on
+   * an intent page and it has now left the intent flow for an X page that is not a sign-in page (the
+   * user acted); null otherwise. The window is forgotten as an intent popup so it is only closed once.
+   */
+  async function popupNavigated(windowId: number, url: string | undefined): Promise<number | null> {
+    if (!url) return null;
+    const intents = await getIntents();
+    const start = intents[String(windowId)];
+    if (!start || !(await getPopups()).includes(windowId) || !intentDone(start, url)) return null;
+    delete intents[String(windowId)];
+    await api.save(INTENTS_KEY, intents);
+    return windowId;
   }
 
   /** A tab closed: forget it if it was the chosen one. */
@@ -179,6 +209,11 @@ export function createTabs(api: TabsApi) {
       POPUPS_KEY,
       popups.filter((id) => id !== windowId),
     );
+    const intents = await getIntents();
+    if (String(windowId) in intents) {
+      delete intents[String(windowId)];
+      await api.save(INTENTS_KEY, intents);
+    }
     return true;
   }
 
@@ -188,6 +223,7 @@ export function createTabs(api: TabsApi) {
     closeOwnedTab,
     rereadTab,
     openPopup,
+    popupNavigated,
     tabRemoved,
     windowRemoved,
     ownsTab: async () => (await getChosen())?.windowId != null,

@@ -10,7 +10,7 @@
  * user's own browser and sends the same reads through `receiveExtension`; commands go back to it
  * through `deps.extension.send`, and nothing here opens a window or touches persist:x's cookies.
  */
-import { actionUrl, isXUrl, parseXPosts, X_PARTITION, type XActionKind, type XPost, type XStatus } from '../shared/x';
+import { actionUrl, intentDone, isXUrl, parseXPosts, X_PARTITION, type XActionKind, type XPost, type XStatus } from '../shared/x';
 import type { ExtCommand } from '../shared/xExtension';
 
 export const X_HOME = 'https://x.com/home';
@@ -23,6 +23,8 @@ const MAX_POSTS = 50;
 const ONLINE_CHECK_MS = 10_000;
 const LOGIN_SIZE = { width: 480, height: 720 };
 const ACTION_SIZE = { width: 520, height: 700 };
+/** How long an intent window stays after the action before it closes itself. */
+const ACTION_CLOSE_DELAY_MS = 1200;
 
 /** The hidden reader page. `sender` is compared with the IPC sender to accept only its messages. */
 export type ReaderHandle = {
@@ -320,6 +322,13 @@ export class XTimeline {
     previous?.close();
     const win = this.deps.createWindow(url, ACTION_SIZE);
     this.action = win;
+    // An intent window closes itself shortly after the user's action takes it off the intent page.
+    let closing = false;
+    win.onNavigate((to) => {
+      if (closing || !intentDone(url, to)) return;
+      closing = true;
+      setTimeout(() => win.close(), ACTION_CLOSE_DELAY_MS);
+    });
     win.onClosed(() => {
       if (this.action !== win) return;
       this.action = null;

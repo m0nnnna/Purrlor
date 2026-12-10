@@ -22,8 +22,10 @@ reader's preload). The web side is `apps/web/src/desktop/xTimeline.ts` (the brid
   DOM (`SELECTORS`) and sends `x:read`; it never clicks or types. The main process accepts a read
   only from that window and only while it is on an X host.
 - **Actions are X's own.** Like, reply, repost, open and New post each open a small visible X
-  window on that post (or the compose page). You press X's own buttons there; Purrlor never clicks
-  for you and has no script in those windows. When one closes, the timeline refreshes.
+  window: like, repost and reply open X's web intent page for that post (one confirm button), open shows
+  the post, New post shows the compose page. You press X's own buttons there; Purrlor never clicks
+  for you and has no script in those windows. An intent window closes itself shortly after your action
+  takes it off the intent page; when any of them closes, the timeline refreshes.
 - **Lifecycle.** The reader exists only while the X tab is open (`xStart` on open, `xStop` on
   leaving). After a page load starts, and again once it finishes, the status stays `loading` for a
   12 s grace before it says `unreadable` (also when no read arrives at all), since X's app needs
@@ -151,7 +153,13 @@ only reads the DOM and scrolls the page. It reads only `/home` and the login pag
 page. It talks to nothing but the desktop on 127.0.0.1. Its permissions are exactly `storage` and
 `alarms` (plus hosts for x.com, twitter.com and 127.0.0.1); it needs no `tabs` permission, since the
 x.com and twitter.com host permissions expose the url of exactly the tabs it looks at. Like, Reply and the rest
-still open X's own page in a small popup that you press yourself.
+still open X's own page in a small popup that you press yourself. Like, Repost and Reply open X's web
+intent pages (`x.com/intent/like?tweet_id=<id>`, `/intent/retweet?tweet_id=<id>`,
+`/intent/post?in_reply_to=<id>`): one confirm button, no timeline around it. When the popup then
+navigates to an X page that is not the intent flow or a sign-in page, the extension closes that window
+about a second later (the existing close hook refreshes the Feed). Popups for New post and Open are
+never closed this way, and a popup that stays on the intent page is left for you to close. The
+built-in window source does the same for its own action window.
 
 **Lifecycle.** The extension's service worker long-polls `/v1/commands`. On `start` it switches its
 content script on and finds an `x.com/home` tab, or opens a minimized window of its own on it. On
@@ -217,7 +225,11 @@ Then the extension source:
    (`state: 'minimized'` honored on your OS; otherwise a window shows) and keeps loading posts.
    Confirm a minimized or hidden X tab is not throttled so posts still load; if it is, note what
    asking you to keep an X tab open should look like instead.
-6. Like on a card opens a small Chrome popup on that post.
+6. Like on a card opens a small Chrome popup on X's like page for that post (a single confirm
+   button). Press it: confirm the like lands on X, the popup closes by itself and the card's count
+   updates. If X no longer serves `/intent/like`, or the popup stays open after the like, note what the
+   page does (its final url) so the close rule can be adjusted; closing it by hand still refreshes the
+   Feed. Try Repost and Reply the same way (`/intent/retweet`, `/intent/post?in_reply_to=`).
 7. Kill the extension (disable it): within about 70 seconds (the 60 s online window plus the 10 s
    check) the X tab says it isn't connected, and Like
    falls back to the default browser.

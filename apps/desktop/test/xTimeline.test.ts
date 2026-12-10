@@ -306,11 +306,11 @@ describe('XTimeline', () => {
     expect(windows).toHaveLength(0);
   });
 
-  it('opens an action on the status page in a 520x700 window', () => {
+  it('opens an action on its intent page in a 520x700 window', () => {
     const { timeline, windows } = setup();
     expect(timeline.openAction('like', '123')).toBe(true);
     expect(windows).toHaveLength(1);
-    expect(windows[0].url).toBe('https://x.com/i/web/status/123');
+    expect(windows[0].url).toBe('https://x.com/intent/like?tweet_id=123');
     expect(windows[0].size).toEqual({ width: 520, height: 700 });
   });
 
@@ -322,6 +322,43 @@ describe('XTimeline', () => {
     expect(windows[0].closed).toBe(true);
     expect(windows[1].closed).toBe(false);
     expect(windows[1].url).toBe('https://x.com/compose/post');
+  });
+
+  it('closes an intent window by itself a moment after the action leaves the intent page', () => {
+    vi.useFakeTimers();
+    try {
+      const { timeline, windows, readers } = setup();
+      timeline.start();
+      timeline.openAction('like', '5');
+      windows[0].navigate('https://x.com/intent/like?tweet_id=5');
+      windows[0].navigate('https://x.com/i/flow/login');
+      vi.advanceTimersByTime(5000);
+      expect(windows[0].closed).toBe(false);
+      windows[0].navigate('https://x.com/home');
+      expect(windows[0].closed).toBe(false);
+      vi.advanceTimersByTime(2000);
+      expect(windows[0].closed).toBe(true);
+      expect(readers[0].loads).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('never auto-closes compose or an open-post window', () => {
+    vi.useFakeTimers();
+    try {
+      const { timeline, windows } = setup();
+      timeline.openAction('compose');
+      windows[0].navigate('https://x.com/home');
+      vi.advanceTimersByTime(5000);
+      expect(windows[0].closed).toBe(false);
+      timeline.openAction('open', '7');
+      windows[1].navigate('https://x.com/home');
+      vi.advanceTimersByTime(5000);
+      expect(windows[1].closed).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('refreshes the reader when an action window closes', () => {
@@ -540,12 +577,12 @@ describe('XTimeline with the extension as source', () => {
   it('openAction() sends openWindow, or opens the URL externally when the extension cannot take it', () => {
     const t = setupExt();
     expect(t.timeline.openAction('like', '123')).toBe(true);
-    expect(t.sent()).toEqual([{ type: 'openWindow', url: 'https://x.com/i/web/status/123', kind: 'like' }]);
+    expect(t.sent()).toEqual([{ type: 'openWindow', url: 'https://x.com/intent/like?tweet_id=123', kind: 'like' }]);
     expect(t.openExternal).not.toHaveBeenCalled();
     expect(t.windows).toHaveLength(0);
     const offline = setupExt({ sendOk: false });
     expect(offline.timeline.openAction('like', '123')).toBe(true);
-    expect(offline.openExternal).toHaveBeenCalledWith('https://x.com/i/web/status/123');
+    expect(offline.openExternal).toHaveBeenCalledWith('https://x.com/intent/like?tweet_id=123');
     expect(offline.windows).toHaveLength(0);
   });
 

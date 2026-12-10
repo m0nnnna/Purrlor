@@ -5,6 +5,7 @@ import {
   CONTENT_MAX_SCROLLS,
   CONTENT_WINDOW_MS,
   EXT_VERSION,
+  intentDone,
   isAllowedXUrl,
   parsePairing,
   readCommands,
@@ -119,5 +120,29 @@ describe('manifest.json', () => {
     for (const bad of ['<all_urls>', '*://*', 'webRequest', 'cookies', 'unsafe-eval', 'scripting', 'debugger']) {
       expect(text).not.toContain(bad);
     }
+  });
+});
+
+describe('intentDone', () => {
+  const start = 'https://x.com/intent/like?tweet_id=1';
+  it('is true once an intent popup lands on another X page', () => {
+    expect(intentDone(start, 'https://x.com/home')).toBe(true);
+    expect(intentDone(start, 'https://x.com/someone/status/1')).toBe(true);
+    expect(intentDone('https://x.com/intent/post?in_reply_to=1', 'https://x.com/i/web/status/1')).toBe(true);
+  });
+  it('is false while in the intent flow or signing in', () => {
+    expect(intentDone(start, 'https://x.com/intent/like?tweet_id=1')).toBe(false);
+    expect(intentDone(start, 'https://x.com/intent/like/success')).toBe(false);
+    expect(intentDone(start, 'https://x.com/i/flow/login?redirect_after_login=x')).toBe(false);
+    expect(intentDone(start, 'https://x.com/login')).toBe(false);
+    expect(intentDone(start, 'https://x.com/account/access')).toBe(false);
+    expect(intentDone(start, 'https://x.com/logout')).toBe(false);
+  });
+  it('is false off X, and for popups that did not start on an intent page', () => {
+    expect(intentDone(start, 'https://evil.example/home')).toBe(false);
+    expect(intentDone(start, 'about:blank')).toBe(false);
+    expect(intentDone('https://x.com/compose/post', 'https://x.com/home')).toBe(false);
+    expect(intentDone('https://x.com/i/web/status/1', 'https://x.com/home')).toBe(false);
+    expect(intentDone('https://evil.example/intent/like', 'https://x.com/home')).toBe(false);
   });
 });

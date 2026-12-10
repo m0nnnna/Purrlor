@@ -121,6 +121,19 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   afterBoot(() => tabs.tabRemoved(tabId));
 });
 
+// An intent popup (like, repost, reply) closes itself a moment after the user's action takes it off
+// the intent page; closing it fires the onRemoved refresh below. Compose and post popups never do.
+chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
+  if (!changeInfo.url || tab.windowId === undefined) return;
+  const windowId = tab.windowId;
+  afterBoot(async () => {
+    const close = await tabs.popupNavigated(windowId, changeInfo.url);
+    if (close === null) return;
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    await chrome.windows.remove(close).catch(() => {});
+  });
+});
+
 // A popup we opened was closed: the user may have just signed in there, so look again now.
 chrome.windows.onRemoved.addListener((windowId) => {
   afterBoot(() => tabs.windowRemoved(windowId).then((popup) => (popup ? core.refresh() : undefined)));

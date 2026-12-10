@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { actionUrl, isStatusId, isXUrl, parseXPosts, X_PARTITION } from '../src/shared/x';
+import { actionUrl, intentDone, isStatusId, isXUrl, parseXPosts, X_PARTITION } from '../src/shared/x';
 
 const post = (over: Record<string, unknown> = {}) => ({
   id: '123',
@@ -119,16 +119,48 @@ describe('isXUrl', () => {
 });
 
 describe('actionUrl', () => {
-  it('builds status and compose urls', () => {
-    expect(actionUrl('like', '123')).toBe('https://x.com/i/web/status/123');
+  it('builds intent urls for like, repost and reply, the post for open, and compose', () => {
+    expect(actionUrl('like', '123')).toBe('https://x.com/intent/like?tweet_id=123');
+    expect(actionUrl('repost', '123')).toBe('https://x.com/intent/retweet?tweet_id=123');
+    expect(actionUrl('reply', '123')).toBe('https://x.com/intent/post?in_reply_to=123');
+    expect(actionUrl('open', '123')).toBe('https://x.com/i/web/status/123');
     expect(actionUrl('compose')).toBe('https://x.com/compose/post');
+  });
+  it('every action url is an X url', () => {
+    for (const k of ['like', 'repost', 'reply', 'open'] as const) expect(isXUrl(actionUrl(k, '9')!)).toBe(true);
   });
   it('refuses bad input', () => {
     expect(actionUrl('like', '123/../../logout')).toBeNull();
+    expect(actionUrl('repost', '1&x=2')).toBeNull();
+    expect(actionUrl('reply', '1#frag')).toBeNull();
     expect(actionUrl('reply')).toBeNull();
     expect(actionUrl('bogus' as never, '1')).toBeNull();
   });
   it('exports the partition', () => {
     expect(X_PARTITION).toBe('persist:x');
+  });
+});
+
+describe('intentDone', () => {
+  const start = 'https://x.com/intent/like?tweet_id=1';
+  it('is true once an intent window lands on another X page', () => {
+    expect(intentDone(start, 'https://x.com/home')).toBe(true);
+    expect(intentDone(start, 'https://x.com/someone/status/1')).toBe(true);
+    expect(intentDone('https://x.com/intent/post?in_reply_to=1', 'https://x.com/i/web/status/1')).toBe(true);
+  });
+  it('is false while still in the intent flow or signing in', () => {
+    expect(intentDone(start, 'https://x.com/intent/like?tweet_id=1')).toBe(false);
+    expect(intentDone(start, 'https://x.com/intent/like/success')).toBe(false);
+    expect(intentDone(start, 'https://x.com/i/flow/login?redirect_after_login=x')).toBe(false);
+    expect(intentDone(start, 'https://x.com/login')).toBe(false);
+    expect(intentDone(start, 'https://x.com/account/access')).toBe(false);
+    expect(intentDone(start, 'https://x.com/logout')).toBe(false);
+  });
+  it('is false off X, and for windows that did not start on an intent page', () => {
+    expect(intentDone(start, 'https://evil.example/home')).toBe(false);
+    expect(intentDone(start, 'about:blank')).toBe(false);
+    expect(intentDone('https://x.com/compose/post', 'https://x.com/home')).toBe(false);
+    expect(intentDone('https://x.com/i/web/status/1', 'https://x.com/home')).toBe(false);
+    expect(intentDone('https://evil.example/intent/like', 'https://x.com/home')).toBe(false);
   });
 });

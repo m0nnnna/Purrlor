@@ -186,6 +186,39 @@ describe('popups', () => {
   });
 });
 
+describe('intent popups', () => {
+  const LIKE = 'https://x.com/intent/like?tweet_id=1';
+
+  it('reports the window once the popup leaves the intent page for another X page', async () => {
+    const f = fake();
+    await f.t.openPopup(LIKE);
+    await expect(f.t.popupNavigated(100, 'https://x.com/intent/like?tweet_id=1')).resolves.toBeNull();
+    await expect(f.t.popupNavigated(100, 'https://x.com/i/flow/login')).resolves.toBeNull();
+    await expect(f.t.popupNavigated(100, 'https://x.com/home')).resolves.toBe(100);
+    await expect(f.t.popupNavigated(100, 'https://x.com/home')).resolves.toBeNull();
+  });
+
+  it('never reports compose, post or other windows, nor a missing url', async () => {
+    const f = fake();
+    await f.t.openPopup('https://x.com/compose/post');
+    await f.t.openPopup('https://x.com/i/web/status/1');
+    await expect(f.t.popupNavigated(100, 'https://x.com/home')).resolves.toBeNull();
+    await expect(f.t.popupNavigated(101, 'https://x.com/home')).resolves.toBeNull();
+    await expect(f.t.popupNavigated(999, 'https://x.com/home')).resolves.toBeNull();
+    await f.t.openPopup(LIKE);
+    await expect(f.t.popupNavigated(102, undefined)).resolves.toBeNull();
+    await expect(f.t.popupNavigated(102, 'https://evil.example/home')).resolves.toBeNull();
+  });
+
+  it('forgets an intent popup the user closed first', async () => {
+    const f = fake();
+    await f.t.openPopup(LIKE);
+    await f.t.windowRemoved(100);
+    expect(f.store.get('popupIntents')).toEqual({});
+    await expect(f.t.popupNavigated(100, 'https://x.com/home')).resolves.toBeNull();
+  });
+});
+
 describe('chooseTab', () => {
   it('picks an X home tab and nothing else', () => {
     expect(chooseTab([{ id: 1, url: 'https://x.com/elonmusk' }, { id: 2, url: 'https://x.com/home' }])).toBe(2);

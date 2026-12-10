@@ -36,12 +36,40 @@ export function isXUrl(url: string): boolean {
   }
 }
 
+/**
+ * X's web intent pages: one confirm button for the action, no timeline around it. The user still
+ * presses X's own button; Purrlor only opens the page. `open` keeps the full post.
+ */
 export function actionUrl(kind: XActionKind, id?: string): string | null {
   if (kind === 'compose') return 'https://x.com/compose/post';
-  if (kind === 'like' || kind === 'reply' || kind === 'repost' || kind === 'open') {
-    return isStatusId(id) ? `https://x.com/i/web/status/${id}` : null;
+  if (!isStatusId(id)) return null;
+  switch (kind) {
+    case 'like':
+      return `https://x.com/intent/like?tweet_id=${id}`;
+    case 'repost':
+      return `https://x.com/intent/retweet?tweet_id=${id}`;
+    case 'reply':
+      return `https://x.com/intent/post?in_reply_to=${id}`;
+    case 'open':
+      return `https://x.com/i/web/status/${id}`;
+    default:
+      return null;
   }
-  return null;
+}
+
+/** Pages a sign-in can pass through; leaving the intent page for these is not "the action is done". */
+const SIGN_IN_PREFIXES = ['/i/flow', '/login', '/account', '/logout'];
+
+/**
+ * True once an action window that opened on an intent page has navigated somewhere that means the
+ * user acted: another X page that is neither the intent flow nor a sign-in page. Windows opened on
+ * anything else (compose, a post) are never closed this way.
+ */
+export function intentDone(startUrl: string, toUrl: string): boolean {
+  if (!isXUrl(startUrl) || !isXUrl(toUrl)) return false;
+  if (!new URL(startUrl).pathname.startsWith('/intent/')) return false;
+  const to = new URL(toUrl).pathname;
+  return !to.startsWith('/intent/') && !SIGN_IN_PREFIXES.some((p) => to === p || to.startsWith(`${p}/`));
 }
 
 function obj(v: unknown): Record<string, unknown> | null {

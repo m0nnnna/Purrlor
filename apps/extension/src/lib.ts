@@ -44,6 +44,20 @@ export function isAllowedXUrl(url: string): boolean {
   }
 }
 
+const SIGN_IN_PREFIXES = ['/i/flow', '/login', '/account', '/logout'];
+
+/**
+ * True once an action popup that opened on an intent page has navigated somewhere that means the
+ * user acted: another X page that is neither the intent flow nor a sign-in page. Mirrors
+ * `intentDone` in apps/desktop/src/shared/x.ts, and the tests pin both to the same examples.
+ */
+export function intentDone(startUrl: string, toUrl: string): boolean {
+  if (!isAllowedXUrl(startUrl) || !isAllowedXUrl(toUrl)) return false;
+  if (!new URL(startUrl).pathname.startsWith('/intent/')) return false;
+  const to = new URL(toUrl).pathname;
+  return !to.startsWith('/intent/') && !SIGN_IN_PREFIXES.some((p) => to === p || to.startsWith(`${p}/`));
+}
+
 /** Keeps only well-formed commands, rebuilt without extra fields. */
 export function readCommands(json: unknown): Command[] {
   if (!Array.isArray(json)) return [];
