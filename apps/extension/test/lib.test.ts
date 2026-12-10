@@ -45,6 +45,11 @@ describe('isAllowedXUrl', () => {
 });
 
 describe('readCommands', () => {
+  it('keeps a notifications openWindow', () => {
+    const open = { type: 'openWindow', url: 'https://x.com/notifications', kind: 'notifications' };
+    expect(readCommands([open])).toEqual([open]);
+  });
+
   it('keeps well-formed commands', () => {
     const open = { type: 'openWindow', url: 'https://x.com/i/web/status/1', kind: 'like' };
     expect(readCommands([{ type: 'start' }, { type: 'stop' }, { type: 'refresh' }, open])).toEqual([

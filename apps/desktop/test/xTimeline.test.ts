@@ -586,6 +586,17 @@ describe('XTimeline with the extension as source', () => {
     expect(offline.windows).toHaveLength(0);
   });
 
+  it('openAction() carries draft text to the intent page, in the extension and in a window', () => {
+    const ext = setupExt();
+    expect(ext.timeline.openAction('compose', null, 'hi')).toBe(true);
+    expect(ext.sent()).toEqual([{ type: 'openWindow', url: 'https://x.com/intent/post?text=hi', kind: 'compose' }]);
+    const win = setup();
+    expect(win.timeline.openAction('compose', null, 'hi')).toBe(true);
+    expect(win.windows[0].url).toBe('https://x.com/intent/post?text=hi');
+    expect(win.timeline.openAction('notifications')).toBe(true);
+    expect(win.windows[1].url).toBe('https://x.com/notifications');
+  });
+
   it('openAction() with a bad id returns false and sends nothing', () => {
     const { timeline, send, openExternal } = setupExt();
     expect(timeline.openAction('like', '1/../x')).toBe(false);

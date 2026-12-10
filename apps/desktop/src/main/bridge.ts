@@ -29,7 +29,7 @@ export type BridgeHost = {
   xStop(): void;
   xRefresh(): void;
   xOpenLogin(): void;
-  xOpenAction(kind: XActionKind, id: string | null): boolean;
+  xOpenAction(kind: XActionKind, id: string | null, text?: string): boolean;
   /** `code` is null for the window source or while the local server isn't listening. */
   xPairing(): XPairing;
   xSetSource(source: XSource): void;
@@ -43,7 +43,9 @@ export type XPairing = { source: XSource; code: string | null; connected: boolea
 export class BridgeError extends Error {}
 
 const SETTINGS = new Set(['startWithWindows', 'closeToTray', 'autoUpdate', 'xTimeline']);
-const X_ACTIONS = new Set<string>(['like', 'reply', 'repost', 'open', 'compose']);
+/** The longest draft text the bridge accepts; the link cuts it shorter. */
+const X_TEXT_MAX = 5000;
+const X_ACTIONS = new Set<string>(['like', 'reply', 'repost', 'open', 'compose', 'notifications']);
 
 function object(v: unknown): Record<string, unknown> | null {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
@@ -113,9 +115,12 @@ export function handleRequest(host: BridgeHost, method: unknown, params: unknown
     case 'xOpenAction': {
       const kind = p?.kind;
       const id = p?.id ?? null;
-      const valid = typeof kind === 'string' && X_ACTIONS.has(kind) && (isStatusId(id) || (kind === 'compose' && id === null));
-      if (!valid) throw new BridgeError('xOpenAction takes a kind and an id.');
-      return { opened: host.xOpenAction(kind as XActionKind, id) };
+      const valid = typeof kind === 'string' && X_ACTIONS.has(kind) && (isStatusId(id) || ((kind === 'compose' || kind === 'notifications') && id === null));
+      const text = p?.text;
+      if (!valid || (text !== undefined && (typeof text !== 'string' || text.length > X_TEXT_MAX))) {
+        throw new BridgeError('xOpenAction takes a kind and an id.');
+      }
+      return { opened: host.xOpenAction(kind as XActionKind, id, kind === 'compose' ? (text as string | undefined) : undefined) };
     }
     case 'xGetPairing':
       return host.xPairing();

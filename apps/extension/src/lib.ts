@@ -18,8 +18,8 @@ export const MAX_SEND_POSTS = 50;
 
 const X_HOSTS = new Set(['x.com', 'www.x.com', 'twitter.com', 'www.twitter.com']);
 
-export type XActionKind = 'like' | 'reply' | 'repost' | 'open' | 'compose';
-const ACTION_KINDS = new Set<string>(['like', 'reply', 'repost', 'open', 'compose']);
+export type XActionKind = 'like' | 'reply' | 'repost' | 'open' | 'compose' | 'notifications';
+const ACTION_KINDS = new Set<string>(['like', 'reply', 'repost', 'open', 'compose', 'notifications']);
 
 export type Command =
   | { type: 'start' }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { actionUrl, intentDone, isStatusId, isXUrl, parseXPosts, X_PARTITION } from '../src/shared/x';
+import { actionUrl, intentDone, isStatusId, isXUrl, parseXPosts, X_DRAFT_MAX, X_PARTITION } from '../src/shared/x';
 
 const post = (over: Record<string, unknown> = {}) => ({
   id: '123',
@@ -115,6 +115,33 @@ describe('isXUrl', () => {
     for (const u of ['http://x.com/', 'https://x.com.evil.com/', 'https://evil.com/x.com', '//x.com', 'javascript:1']) {
       expect(isXUrl(u)).toBe(false);
     }
+  });
+});
+
+describe('actionUrl drafts and notifications', () => {
+  it('puts compose text into the intent page, encoded', () => {
+    expect(actionUrl('compose', undefined, 'a&b #c 100%\nnew')).toBe('https://x.com/intent/post?text=a%26b%20%23c%20100%25%0Anew');
+  });
+  it('keeps the plain compose page for blank or missing text', () => {
+    expect(actionUrl('compose', undefined, '   ')).toBe('https://x.com/compose/post');
+    expect(actionUrl('compose')).toBe('https://x.com/compose/post');
+  });
+  it('cuts the text to X_DRAFT_MAX before encoding', () => {
+    expect(actionUrl('compose', undefined, 'a'.repeat(1500))).toBe(`https://x.com/intent/post?text=${'a'.repeat(X_DRAFT_MAX)}`);
+  });
+  it('ignores text for every other kind', () => {
+    expect(actionUrl('like', '1', 'ignored')).toBe('https://x.com/intent/like?tweet_id=1');
+    expect(actionUrl('reply', '1', 'ignored')).toBe('https://x.com/intent/post?in_reply_to=1');
+  });
+  it('opens the notifications page without an id', () => {
+    expect(actionUrl('notifications')).toBe('https://x.com/notifications');
+  });
+  it('always yields an X url whose only parameter is text', () => {
+    const url = actionUrl('compose', undefined, 'hi &x=1 #tag')!;
+    expect(isXUrl(url)).toBe(true);
+    expect([...new URL(url).searchParams.keys()]).toEqual(['text']);
+    expect(new URL(url).searchParams.get('text')).toBe('hi &x=1 #tag');
+    expect(isXUrl(actionUrl('notifications')!)).toBe(true);
   });
 });
 

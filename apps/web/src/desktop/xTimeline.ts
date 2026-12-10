@@ -20,7 +20,7 @@ export type XPost = {
 
 export type XStatus = 'off' | 'loading' | 'ok' | 'signedOut' | 'unreadable' | 'extensionOffline';
 
-export type XActionKind = 'like' | 'reply' | 'repost' | 'open' | 'compose';
+export type XActionKind = 'like' | 'reply' | 'repost' | 'open' | 'compose' | 'notifications';
 
 const MAX_POSTS = 50;
 const MAX_TEXT = 1000;
@@ -118,7 +118,7 @@ export function useXTimeline(enabled: boolean): {
   status: XStatus;
   posts: XPost[];
   refresh(): void;
-  openAction(kind: XActionKind, id?: string): void;
+  openAction(kind: XActionKind, id?: string, text?: string): void;
   openLogin(): void;
 } {
   const bridge = desktopBridge();
@@ -157,8 +157,8 @@ export function useXTimeline(enabled: boolean): {
     if (active) bridge.request('xRefresh').catch(() => undefined);
   }, [active, bridge]);
   const openAction = useCallback(
-    (kind: XActionKind, id?: string) => {
-      if (active) bridge.request('xOpenAction', { kind, id: id ?? null }).catch(() => undefined);
+    (kind: XActionKind, id?: string, text?: string) => {
+      if (active) bridge.request('xOpenAction', { kind, id: id ?? null, ...(typeof text === 'string' ? { text } : {}) }).catch(() => undefined);
     },
     [active, bridge]
   );
@@ -168,6 +168,18 @@ export function useXTimeline(enabled: boolean): {
 
   if (!active) return { status: 'off', posts: [], refresh, openAction, openLogin };
   return { status: seen.status, posts: seen.posts, refresh, openAction, openLogin };
+}
+
+/** Ask the desktop app to open an X compose draft with this text. True only when it opened one. */
+export async function openXDraft(text: string): Promise<boolean> {
+  const bridge = desktopBridge();
+  if (!bridge) return false;
+  try {
+    const res = await bridge.request<{ opened?: boolean } | null>('xOpenAction', { kind: 'compose', id: null, text });
+    return res?.opened === true;
+  } catch {
+    return false;
+  }
 }
 
 /**

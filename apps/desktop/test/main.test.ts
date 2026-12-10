@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { answer, handleRequest, type BridgeHost } from '../src/main/bridge';
+import { answer, BridgeError, handleRequest, type BridgeHost } from '../src/main/bridge';
 import { linuxAutostartEntry } from '../src/main/autostart';
 import { GlobalHotkeys } from '../src/main/hotkeys';
 import { keyCodeFor, MOUSE4, MOUSE5, mouseCodeFor } from '../src/main/keycodes';
@@ -173,8 +173,8 @@ function fakeHost(): BridgeHost & { calls: string[] } {
     xStop: () => calls.push('xStop'),
     xRefresh: () => calls.push('xRefresh'),
     xOpenLogin: () => calls.push('xOpenLogin'),
-    xOpenAction: (kind, id) => {
-      calls.push(`xOpenAction ${kind} ${id}`);
+    xOpenAction: (kind, id, text) => {
+      calls.push(`xOpenAction ${kind} ${id}${text === undefined ? '' : ` ${text}`}`);
       return true;
     },
     xPairing: () => ({ source, code: source === 'extension' ? 'purrlor-pair:47819:' + 'f'.repeat(64) : null, connected: false, portBusy: false }),
@@ -238,6 +238,18 @@ describe('bridge: X timeline', () => {
     expect(handleRequest(host, 'xOpenAction', { kind: 'compose' })).toEqual({ opened: true });
     expect(handleRequest(host, 'xOpenAction', { kind: 'like', id: '123' })).toEqual({ opened: true });
     expect(host.calls).toEqual(['xOpenAction compose null', 'xOpenAction like 123']);
+  });
+
+  it('passes xOpenAction draft text only for compose, and checks it', () => {
+    const host = fakeHost();
+    expect(handleRequest(host, 'xOpenAction', { kind: 'compose', id: null, text: 'hi' })).toEqual({ opened: true });
+    expect(handleRequest(host, 'xOpenAction', { kind: 'compose', id: null, text: 'a'.repeat(5000) })).toEqual({ opened: true });
+    expect(handleRequest(host, 'xOpenAction', { kind: 'like', id: '123', text: 'dropped' })).toEqual({ opened: true });
+    expect(handleRequest(host, 'xOpenAction', { kind: 'notifications', id: null })).toEqual({ opened: true });
+    expect(host.calls).toEqual(['xOpenAction compose null hi', `xOpenAction compose null ${'a'.repeat(5000)}`, 'xOpenAction like 123', 'xOpenAction notifications null']);
+    expect(() => handleRequest(host, 'xOpenAction', { kind: 'compose', id: null, text: 5 })).toThrow(BridgeError);
+    expect(() => handleRequest(host, 'xOpenAction', { kind: 'compose', id: null, text: 'a'.repeat(5001) })).toThrow(BridgeError);
+    expect(() => handleRequest(host, 'xOpenAction', { kind: 'like', id: null })).toThrow(BridgeError);
   });
 
   it('returns the host’s pairing', () => {

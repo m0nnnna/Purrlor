@@ -13,7 +13,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock('./desktopBridge', () => ({ desktopBridge: () => state.bridge }));
 
-import { clearXCache, readXPairing, readXPosts, useXEnabled, useXSource, useXTimeline } from './xTimeline';
+import { clearXCache, openXDraft, readXPairing, readXPosts, useXEnabled, useXSource, useXTimeline } from './xTimeline';
 
 function fakeBridge(info: unknown = { settings: { xTimeline: true } }, xState: unknown = { enabled: true, status: 'loading', posts: [] }) {
   state.listeners = new Map();
@@ -144,6 +144,31 @@ describe('useXTimeline', () => {
     expect(calls('xOpenLogin')).toBe(1);
     expect(state.bridge!.request).toHaveBeenCalledWith('xOpenAction', { kind: 'like', id: '5' });
     expect(state.bridge!.request).toHaveBeenCalledWith('xOpenAction', { kind: 'compose', id: null });
+  });
+
+  it('sends draft text only when it is a string', async () => {
+    fakeBridge();
+    const { result } = renderHook(() => useXTimeline(true));
+    await waitFor(() => expect(calls('xGetState')).toBe(1));
+    act(() => {
+      result.current.openAction('compose', undefined, 'hello');
+      result.current.openAction('notifications');
+    });
+    expect(state.bridge!.request).toHaveBeenCalledWith('xOpenAction', { kind: 'compose', id: null, text: 'hello' });
+    expect(state.bridge!.request).toHaveBeenCalledWith('xOpenAction', { kind: 'notifications', id: null });
+  });
+
+  it('openXDraft resolves from the bridge answer, and false without a bridge or on error', async () => {
+    fakeBridge();
+    state.bridge!.request.mockResolvedValueOnce({ opened: true });
+    await expect(openXDraft('hi')).resolves.toBe(true);
+    expect(state.bridge!.request).toHaveBeenCalledWith('xOpenAction', { kind: 'compose', id: null, text: 'hi' });
+    state.bridge!.request.mockResolvedValueOnce({ opened: false });
+    await expect(openXDraft('hi')).resolves.toBe(false);
+    state.bridge!.request.mockRejectedValueOnce(new Error('x'));
+    await expect(openXDraft('hi')).resolves.toBe(false);
+    state.bridge = null;
+    await expect(openXDraft('hi')).resolves.toBe(false);
   });
 
   it('shows cached posts on remount and clearXCache empties them', async () => {

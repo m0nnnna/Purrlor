@@ -310,8 +310,8 @@ export class XTimeline {
     });
   }
 
-  openAction(kind: XActionKind, id?: string | null): boolean {
-    const url = actionUrl(kind, id ?? undefined);
+  openAction(kind: XActionKind, id?: string | null, text?: string): boolean {
+    const url = actionUrl(kind, id ?? undefined, text);
     if (!url) return false;
     if (this.deps.source() === 'extension') {
       this.openViaExtension(url, kind);

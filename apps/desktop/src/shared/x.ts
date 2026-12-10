@@ -11,7 +11,10 @@ export type XPost = {
 
 export type XStatus = 'off' | 'loading' | 'ok' | 'signedOut' | 'unreadable' | 'extensionOffline';
 
-export type XActionKind = 'like' | 'reply' | 'repost' | 'open' | 'compose';
+export type XActionKind = 'like' | 'reply' | 'repost' | 'open' | 'compose' | 'notifications';
+
+/** The most draft text put into a compose link; X's own limit is lower for most accounts. */
+export const X_DRAFT_MAX = 1000;
 
 export const X_PARTITION = 'persist:x';
 
@@ -40,8 +43,14 @@ export function isXUrl(url: string): boolean {
  * X's web intent pages: one confirm button for the action, no timeline around it. The user still
  * presses X's own button; Purrlor only opens the page. `open` keeps the full post.
  */
-export function actionUrl(kind: XActionKind, id?: string): string | null {
-  if (kind === 'compose') return 'https://x.com/compose/post';
+export function actionUrl(kind: XActionKind, id?: string, text?: string): string | null {
+  if (kind === 'compose') {
+    if (typeof text === 'string' && text.trim() !== '') {
+      return `https://x.com/intent/post?text=${encodeURIComponent(text.slice(0, X_DRAFT_MAX))}`;
+    }
+    return 'https://x.com/compose/post';
+  }
+  if (kind === 'notifications') return 'https://x.com/notifications';
   if (!isStatusId(id)) return null;
   switch (kind) {
     case 'like':

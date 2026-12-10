@@ -562,7 +562,7 @@ export class PurrlorApp {
       xOpenLogin: () => {
         if (this.settings.get().xTimeline) this.xTimeline.openLogin().catch((err) => logError('x timeline', err));
       },
-      xOpenAction: (kind, id) => this.settings.get().xTimeline && this.xTimeline.openAction(kind, id),
+      xOpenAction: (kind, id, text) => this.settings.get().xTimeline && this.xTimeline.openAction(kind, id, text),
       xPairing: () => this.xPairing(),
       xSetSource: (source) => this.setXSource(source),
       xResetPairing: () => this.resetXPairing(),
