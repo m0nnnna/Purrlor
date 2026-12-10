@@ -2,8 +2,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { parseXPosts } from '../src/shared/x';
-import { readTimeline } from '../src/shared/xDom';
+import { parseXNotifications, parseXPosts } from '../src/shared/x';
+import { readNotificationCount, readNotifications, readTimeline } from '../src/shared/xDom';
 
 function load(name: string): Document {
   const html = readFileSync(join(__dirname, 'fixtures', name), 'utf8');
@@ -83,5 +83,87 @@ describe('readTimeline', () => {
       'text/html',
     );
     expect(readTimeline(doc, { pathname: '/home' })).toEqual({ status: 'unreadable', posts: [] });
+  });
+});
+
+const html = (body: string): Document => new DOMParser().parseFromString(body, 'text/html');
+
+const NOTIFICATIONS = `<div data-testid="primaryColumn">
+  <article data-testid="notification">
+    <a href="/bob"><img src="https://pbs.twimg.com/profile_images/b.jpg" alt="Bob"></a>
+    <div><a href="/bob"><span>Bob</span></a> <span>liked your post</span></div>
+    <div data-testid="tweetText"><span>my cat replied to your post</span></div>
+    <a href="/me/status/555"><time datetime="2026-12-01T10:00:00.000Z">Dec 1</time></a>
+  </article>
+  <article data-testid="notification">
+    <a href="/cy"><img src="https://pbs.twimg.com/profile_images/c.jpg" alt="Cy"></a>
+    <div><a href="/cy"><span>Cy</span></a> <span>followed you</span></div>
+    <time datetime="2026-12-02T10:00:00.000Z">Dec 2</time>
+  </article>
+  <article data-testid="notification">
+    <a href="/dee"><img src="https://pbs.twimg.com/profile_images/d.jpg" alt="Dee"></a>
+    <div><a href="/dee"><span>Dee</span></a> <span>replied to your post</span></div>
+    <a href="/dee/status/777"><time datetime="2026-12-03T10:00:00.000Z">Dec 3</time></a>
+  </article>
+</div>`;
+
+describe('readNotifications', () => {
+  it('reads like, follow and reply notifications', () => {
+    const r = readNotifications(html(NOTIFICATIONS), { pathname: '/notifications' });
+    expect(r.status).toBe('ok');
+    const items = parseXNotifications(r.items);
+    expect(items.map((n) => n.kind)).toEqual(['like', 'follow', 'reply']);
+    expect(items.map((n) => n.postId)).toEqual(['555', null, '777']);
+    expect(items.map((n) => n.actors[0].handle)).toEqual(['bob', 'cy', 'dee']);
+    expect(items[0].actors).toEqual([{ name: 'Bob', handle: 'bob', avatar: 'https://pbs.twimg.com/profile_images/b.jpg' }]);
+    expect(items[0].time).toBe('2026-12-01T10:00:00.000Z');
+    expect(items[1].url).toBe('https://x.com/cy');
+    expect(new Set(items.map((n) => n.id)).size).toBe(3);
+  });
+
+  it('infers the kind from the summary, not from the quoted post text', () => {
+    const [n] = parseXNotifications(readNotifications(html(NOTIFICATIONS), { pathname: '/notifications' }).items);
+    expect(n.kind).toBe('like');
+  });
+
+  it('gives the same id on a second read', () => {
+    const a = readNotifications(html(NOTIFICATIONS), { pathname: '/notifications' }).items;
+    const b = readNotifications(html(NOTIFICATIONS), { pathname: '/notifications' }).items;
+    expect(a).toEqual(b);
+  });
+
+  it('is unreadable without notifications or without the column', () => {
+    expect(readNotifications(html('<div data-testid="primaryColumn"><p>Nothing</p></div>'), { pathname: '/notifications' })).toEqual({
+      status: 'unreadable',
+      items: [],
+    });
+    expect(readNotifications(html('<p>hi</p>'), { pathname: '/notifications' }).status).toBe('unreadable');
+  });
+
+  it('is signed out on the login path or with a login link', () => {
+    expect(readNotifications(html(''), { pathname: '/i/flow/login' })).toEqual({ status: 'signedOut', items: [] });
+    expect(readNotifications(html('<a href="/login">Log in</a>'), { pathname: '/notifications' }).status).toBe('signedOut');
+  });
+});
+
+describe('readNotificationCount', () => {
+  const link = (inner: string) => `<a data-testid="AppTabBar_Notifications_Link" href="/notifications">${inner}</a>`;
+  it('reads the unread badge', () => {
+    expect(readNotificationCount(html(link('<div aria-label="3 unread items">3</div>')))).toBe(3);
+    expect(readNotificationCount(html(link('<div aria-label="99+ unread items">99+</div>')))).toBe(99);
+    expect(readNotificationCount(html(`<a data-testid="AppTabBar_Notifications_Link" aria-label="3 unread items"></a>`))).toBe(3);
+  });
+  it('is 0 without a badge or link, and capped at 999', () => {
+    expect(readNotificationCount(html(link('<span>Notifications</span>')))).toBe(0);
+    expect(readNotificationCount(html('<p>x</p>'))).toBe(0);
+    expect(readNotificationCount(html(link('<div aria-label="5000 unread items"></div>')))).toBe(999);
+  });
+  it('rides along on a timeline read', () => {
+    const doc = load('x-home.html');
+    expect(readTimeline(doc, { pathname: '/home' }).notificationCount).toBe(0);
+    const badge = doc.createElement('div');
+    badge.innerHTML = link('<div aria-label="7 unread items">7</div>');
+    doc.body.appendChild(badge);
+    expect(readTimeline(doc, { pathname: '/home' }).notificationCount).toBe(7);
   });
 });

@@ -1,6 +1,10 @@
-import { parseXPosts } from './x';
+import { parseXNotifications, parseXPosts } from './x';
 
-/** Every selector the reader depends on, in one place so a change in X's markup is a one-file fix. */
+/**
+ * Every selector the reader depends on, in one place so a change in X's markup is a one-file fix.
+ * `notification` and `notificationsLink` are a best guess at X's current markup: nobody has seen the
+ * real notifications page yet, so correct them here from a real page dump.
+ */
 export const SELECTORS = {
   primaryColumn: '[data-testid="primaryColumn"]',
   tweet: 'article[data-testid="tweet"]',
@@ -13,10 +17,12 @@ export const SELECTORS = {
   like: '[data-testid="like"]',
   time: 'time',
   statusLink: 'a[href*="/status/"]',
+  notification: 'article[data-testid="notification"]',
+  notificationsLink: 'a[data-testid="AppTabBar_Notifications_Link"]',
   loginLink: 'a[href*="/login"], a[href*="/i/flow/login"]',
 } as const;
 
-export type TimelineRead = { status: 'ok' | 'signedOut' | 'unreadable'; posts: unknown[] };
+export type TimelineRead = { status: 'ok' | 'signedOut' | 'unreadable'; posts: unknown[]; notificationCount?: number };
 
 const SIGNED_OUT_PATHS = ['/i/flow/login', '/login', '/i/flow/signup'];
 
@@ -107,5 +113,101 @@ export function readTimeline(doc: Document, loc: { pathname: string }): Timeline
     if (p) posts.push(p);
   }
   if (parseXPosts(posts).length === 0) return { status: 'unreadable', posts: [] };
-  return { status: 'ok', posts };
+  return { status: 'ok', posts, notificationCount: readNotificationCount(doc) };
+}
+
+const MAX_BADGE = 999;
+
+/** The unread badge on the sidebar's Notifications link: 0 to 999, 0 when absent or unreadable. */
+export function readNotificationCount(doc: Document): number {
+  const link = doc.querySelector(SELECTORS.notificationsLink);
+  if (!link) return 0;
+  const labelled = [link, ...link.querySelectorAll('[aria-label]')];
+  for (const el of labelled) {
+    const m = /(\d[\d,]*)/.exec(el.getAttribute('aria-label') ?? '');
+    if (!m) continue;
+    const n = Number(m[1].replace(/,/g, ''));
+    if (Number.isFinite(n)) return Math.min(Math.max(Math.floor(n), 0), MAX_BADGE);
+  }
+  return 0;
+}
+
+const KIND_PATTERNS: [string, RegExp][] = [
+  ['follow', /\bfollowed you\b/i],
+  ['quote', /\bquoted\b/i],
+  ['repost', /\b(reposted|retweeted)\b/i],
+  ['like', /\bliked\b/i],
+  ['mention', /\bmentioned you\b/i],
+  ['reply', /\breplied\b/i],
+];
+
+function collapse(s: string | null | undefined): string {
+  return (s ?? '').replace(/\s+/g, ' ').trim();
+}
+
+/** A short stable hash (FNV-1a) for notifications that carry neither a post nor a time. */
+function shortHash(s: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(36);
+}
+
+function readNotification(article: Element): Record<string, unknown> | null {
+  // The summary line is everything except the quoted post, so a post saying "liked" doesn't decide the kind.
+  const clone = article.cloneNode(true) as Element;
+  for (const t of clone.querySelectorAll(SELECTORS.text)) t.remove();
+  const summary = collapse(clone.textContent);
+  const quoted = collapse(article.querySelector(SELECTORS.text)?.textContent);
+  const text = collapse(`${summary} ${quoted}`);
+  if (!text) return null;
+  const kind = KIND_PATTERNS.find(([, re]) => re.test(summary))?.[0] ?? 'other';
+
+  const actors: { name: string; handle: string; avatar: string | null }[] = [];
+  for (const a of article.querySelectorAll('a[href^="/"]')) {
+    const m = /^\/([A-Za-z0-9_]{1,15})\/?$/.exec(a.getAttribute('href') ?? '');
+    if (!m) continue;
+    let actor = actors.find((x) => x.handle === m[1]);
+    if (!actor) {
+      if (actors.length >= 5) continue;
+      actor = { name: '', handle: m[1], avatar: null };
+      actors.push(actor);
+    }
+    const img = a.querySelector('img');
+    if (img && !actor.avatar) actor.avatar = img.getAttribute('src');
+    if (!actor.name) actor.name = collapse(a.textContent) || collapse(img?.getAttribute('alt'));
+  }
+
+  let postId: string | null = null;
+  for (const a of article.querySelectorAll(SELECTORS.statusLink)) {
+    postId = statusId(a.getAttribute('href'));
+    if (postId) break;
+  }
+  const time = article.querySelector(SELECTORS.time)?.getAttribute('datetime') ?? null;
+  const ms = time ? Date.parse(time) : NaN;
+  const parts = postId || Number.isFinite(ms) ? [postId, kind, Number.isFinite(ms) ? String(ms) : null] : [];
+  const id = parts.length ? parts.filter(Boolean).join('-') : `h${shortHash(text)}`;
+  return { id, kind, text, actors, time, postId };
+}
+
+/** Reads the notifications page out of X's DOM. Read-only: never clicks or dispatches anything. */
+export function readNotifications(
+  doc: Document,
+  loc: { pathname: string },
+): { status: 'ok' | 'signedOut' | 'unreadable'; items: unknown[] } {
+  if (isSignedOutPath(loc.pathname)) return { status: 'signedOut', items: [] };
+  if (!doc.querySelector(SELECTORS.primaryColumn)) {
+    return doc.querySelector(SELECTORS.loginLink)
+      ? { status: 'signedOut', items: [] }
+      : { status: 'unreadable', items: [] };
+  }
+  const items: unknown[] = [];
+  for (const article of doc.querySelectorAll(SELECTORS.notification)) {
+    const n = readNotification(article);
+    if (n) items.push(n);
+  }
+  if (parseXNotifications(items).length === 0) return { status: 'unreadable', items: [] };
+  return { status: 'ok', items };
 }

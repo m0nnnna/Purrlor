@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { actionUrl, intentDone, isStatusId, isXUrl, parseXPosts, X_DRAFT_MAX, X_PARTITION } from '../src/shared/x';
+import {
+  actionUrl,
+  intentDone,
+  isStatusId,
+  isXUrl,
+  MAX_ACTORS,
+  MAX_NOTIFICATIONS,
+  parseXNotifications,
+  parseXPosts,
+  X_DRAFT_MAX,
+  X_PARTITION,
+} from '../src/shared/x';
 
 const post = (over: Record<string, unknown> = {}) => ({
   id: '123',
@@ -216,5 +227,82 @@ describe('intentDone', () => {
     expect(intentDone('https://x.com/compose/post', 'https://x.com/home')).toBe(false);
     expect(intentDone('https://x.com/i/web/status/1', 'https://x.com/home')).toBe(false);
     expect(intentDone('https://evil.example/intent/like', 'https://x.com/home')).toBe(false);
+  });
+});
+
+const notif = (over: Record<string, unknown> = {}) => ({
+  id: 'n-1',
+  kind: 'like',
+  text: 'Bob liked your post',
+  actors: [{ name: 'Bob', handle: '@bob', avatar: 'https://pbs.twimg.com/b.jpg' }],
+  time: '2026-12-01T10:00:00Z',
+  postId: '555',
+  url: 'https://evil.example/',
+  ...over,
+});
+
+describe('parseXNotifications', () => {
+  it('keeps a valid entry and rebuilds its url', () => {
+    expect(parseXNotifications([notif()])).toEqual([
+      {
+        id: 'n-1',
+        kind: 'like',
+        text: 'Bob liked your post',
+        actors: [{ name: 'Bob', handle: 'bob', avatar: 'https://pbs.twimg.com/b.jpg' }],
+        time: '2026-12-01T10:00:00Z',
+        postId: '555',
+        url: 'https://x.com/i/web/status/555',
+      },
+    ]);
+  });
+
+  it('drops entries with a bad id', () => {
+    const bad = ['', 'a b', 'a'.repeat(65), 7].map((id) => notif({ id }));
+    expect(parseXNotifications([...bad, notif({ id: 'a'.repeat(64) })]).map((n) => n.id)).toEqual(['a'.repeat(64)]);
+  });
+
+  it('turns an unknown kind into other', () => {
+    expect(parseXNotifications([notif({ kind: 'poke' }), notif({ id: 'x', kind: 5 })]).map((n) => n.kind)).toEqual(['other', 'other']);
+  });
+
+  it('bounds text, actors, names and handles', () => {
+    const actors = Array.from({ length: 6 }, (_, i) => ({ name: 'n'.repeat(300), handle: `@${'h'.repeat(80)}${i}`, avatar: null }));
+    const [n] = parseXNotifications([notif({ text: 't'.repeat(900), actors })]);
+    expect(n.text).toHaveLength(500);
+    expect(n.actors).toHaveLength(MAX_ACTORS);
+    expect(n.actors[0].name).toHaveLength(100);
+    expect(n.actors[0].handle).toHaveLength(50);
+  });
+
+  it('only keeps https avatars', () => {
+    const [n] = parseXNotifications([notif({ actors: [{ name: 'B', handle: 'bob', avatar: 'javascript:alert(1)' }] })]);
+    expect(n.actors[0].avatar).toBeNull();
+  });
+
+  it('keeps only a parseable, short time', () => {
+    expect(parseXNotifications([notif({ time: 'yesterday' })])[0].time).toBeNull();
+    expect(parseXNotifications([notif({ time: '2026-12-01T10:00:00Z' + ' '.repeat(80) })])[0].time).toBeNull();
+    expect(parseXNotifications([notif({ time: 5 })])[0].time).toBeNull();
+  });
+
+  it('falls back from post url to profile to the notifications page', () => {
+    expect(parseXNotifications([notif({ postId: '1/../x' })])[0]).toMatchObject({ postId: null, url: 'https://x.com/bob' });
+    expect(
+      parseXNotifications([notif({ postId: null, actors: [{ name: 'E', handle: '../evil', avatar: null }] })])[0].url,
+    ).toBe('https://x.com/notifications');
+    expect(parseXNotifications([notif({ postId: null, actors: [] })])[0].url).toBe('https://x.com/notifications');
+  });
+
+  it('caps the number of notifications', () => {
+    const many = Array.from({ length: 60 }, (_, i) => notif({ id: `n${i}` }));
+    expect(parseXNotifications(many)).toHaveLength(MAX_NOTIFICATIONS);
+    expect(MAX_NOTIFICATIONS).toBe(50);
+  });
+
+  it('never throws on junk', () => {
+    expect(parseXNotifications('x')).toEqual([]);
+    expect(parseXNotifications(null)).toEqual([]);
+    expect(parseXNotifications([{}])).toEqual([]);
+    expect(parseXNotifications([notif({ actors: 'nope' })])[0].actors).toEqual([]);
   });
 });

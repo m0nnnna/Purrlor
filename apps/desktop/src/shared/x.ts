@@ -143,3 +143,62 @@ export function parseXPosts(raw: unknown): XPost[] {
   }
   return out;
 }
+
+export type XNotificationKind = 'like' | 'repost' | 'reply' | 'mention' | 'follow' | 'quote' | 'other';
+
+export type XNotification = {
+  id: string;
+  kind: XNotificationKind;
+  text: string;
+  actors: { name: string; handle: string; avatar: string | null }[];
+  time: string | null;
+  postId: string | null;
+  url: string;
+};
+
+export const MAX_NOTIFICATIONS = 50;
+export const MAX_ACTORS = 5;
+const MAX_NOTIFICATION_TEXT = 500;
+const NOTIFICATION_KINDS: readonly string[] = ['like', 'repost', 'reply', 'mention', 'follow', 'quote', 'other'];
+
+/** Everything here came from X's page, so it is bounded and rebuilt rather than trusted. Never throws. */
+export function parseXNotifications(raw: unknown): XNotification[] {
+  if (!Array.isArray(raw)) return [];
+  const out: XNotification[] = [];
+  for (const entry of raw) {
+    if (out.length >= MAX_NOTIFICATIONS) break;
+    const e = obj(entry);
+    if (!e || typeof e.id !== 'string' || !/^[\w-]{1,64}$/.test(e.id)) continue;
+    const actors: XNotification['actors'] = [];
+    if (Array.isArray(e.actors)) {
+      for (const a of e.actors) {
+        if (actors.length >= MAX_ACTORS) break;
+        const o = obj(a);
+        if (!o) continue;
+        actors.push({
+          name: str(o.name, 100),
+          handle: str(o.handle, 51).replace(/^@/, '').slice(0, 50),
+          avatar: httpsUrl(o.avatar),
+        });
+      }
+    }
+    const time = typeof e.time === 'string' && e.time.length <= MAX_TIME && Number.isFinite(Date.parse(e.time)) ? e.time : null;
+    const postId = isStatusId(e.postId) ? e.postId : null;
+    const handle = actors[0]?.handle ?? '';
+    const url = postId
+      ? `https://x.com/i/web/status/${postId}`
+      : /^[A-Za-z0-9_]{1,15}$/.test(handle)
+        ? `https://x.com/${handle}`
+        : 'https://x.com/notifications';
+    out.push({
+      id: e.id,
+      kind: typeof e.kind === 'string' && NOTIFICATION_KINDS.includes(e.kind) ? (e.kind as XNotificationKind) : 'other',
+      text: str(e.text, MAX_NOTIFICATION_TEXT),
+      actors,
+      time,
+      postId,
+      url,
+    });
+  }
+  return out;
+}
