@@ -49,6 +49,39 @@ describe('parseXPosts', () => {
     expect(parseXPosts([post({ time: 'nope' })])[0].time).toBeNull();
   });
 
+  it('nulls an overlong time', () => {
+    // V8 skips a parenthesised comment, so this parses unless the string is bounded first.
+    const long = `Dec 1 2026 (${'a'.repeat(100)})`;
+    expect(Number.isFinite(Date.parse(long))).toBe(true);
+    expect(parseXPosts([post({ time: long })])[0].time).toBeNull();
+  });
+
+  it('keeps at most 4 images', () => {
+    const images = Array.from({ length: 6 }, (_, i) => `https://a.example/${i}.png`);
+    expect(parseXPosts([post({ images })])[0].images).toEqual(images.slice(0, 4));
+  });
+
+  it('drops urls longer than 2048 characters', () => {
+    const long = 'https://a.example/' + 'a'.repeat(2048);
+    const [p] = parseXPosts([post({ images: [long], author: { name: 'Ann', handle: 'ann', avatar: long } })]);
+    expect(p.images).toEqual([]);
+    expect(p.author.avatar).toBeNull();
+  });
+
+  it('caps the name and handle', () => {
+    const [p] = parseXPosts([post({ author: { name: 'n'.repeat(300), handle: '@' + 'h'.repeat(300), avatar: null } })]);
+    expect(p.author.name).toHaveLength(100);
+    expect(p.author.handle).toHaveLength(50);
+    expect(p.author.handle.startsWith('@')).toBe(false);
+  });
+
+  it('only keeps an https avatar', () => {
+    const avatar = (a: unknown) => parseXPosts([post({ author: { name: 'Ann', handle: 'ann', avatar: a } })])[0].author.avatar;
+    expect(avatar('http://pbs.twimg.com/a.jpg')).toBeNull();
+    expect(avatar('javascript:alert(1)')).toBeNull();
+    expect(avatar('https://pbs.twimg.com/a.jpg')).toBe('https://pbs.twimg.com/a.jpg');
+  });
+
   it('returns [] for non-arrays', () => {
     expect(parseXPosts({ id: '1' })).toEqual([]);
     expect(parseXPosts(null)).toEqual([]);

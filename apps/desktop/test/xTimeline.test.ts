@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { X_PARTITION, type XPost, type XStatus } from '../src/shared/x';
 import { XTimeline, type ReaderHandle, type WindowHandle, type XSession } from '../src/main/xTimeline';
 
-type FakeReader = ReaderHandle & { loads: string[]; destroyed: boolean; finish(): void; navigated(url: string): void };
+type FakeReader = ReaderHandle & { loads: string[]; destroyed: boolean; finish(): void; navigated(url: string): void; fail(code: number): void };
 type FakeWindow = WindowHandle & { url: string; size: { width: number; height: number }; closed: boolean; navigate(url: string): void; userClose(): void };
 
 const raw = (id: string, text = `post ${id}`) => ({
@@ -35,6 +35,7 @@ function setup(cookies: { name: string }[] = [], cookiesGet?: () => Promise<{ na
     createReader: () => {
       let onFinish = () => {};
       let onNavigated = (_url: string) => {};
+      let onFailed = (_code: number) => {};
       const r: FakeReader = {
         sender: {},
         loads: [],
@@ -50,6 +51,12 @@ function setup(cookies: { name: string }[] = [], cookiesGet?: () => Promise<{ na
         },
         onNavigated(cb) {
           onNavigated = cb;
+        },
+        onFailed(cb) {
+          onFailed = cb;
+        },
+        fail(code) {
+          onFailed(code);
         },
         finish() {
           onFinish();
@@ -177,19 +184,60 @@ describe('XTimeline', () => {
     expect(timeline.state().posts.map((p) => p.id)).toEqual(['1']);
   });
 
-  it('merges reads by id: the new read first, earlier posts after, capped at 50', () => {
+  it('merges reads of one load by id in order of first appearance, capped at 50', () => {
     const { timeline, readers } = setup();
     timeline.start();
     const s = readers[0].sender;
     timeline.receive(s, HOME, { status: 'ok', posts: [raw('1'), raw('2'), raw('3')] });
     timeline.receive(s, HOME, { status: 'ok', posts: [raw('3', 'edited'), raw('4')] });
     const posts = timeline.state().posts;
-    expect(posts.map((p) => p.id)).toEqual(['3', '4', '1', '2']);
-    expect(posts[0].text).toBe('edited');
+    expect(posts.map((p) => p.id)).toEqual(['1', '2', '3', '4']);
+    expect(posts[2].text).toBe('edited');
     const many = Array.from({ length: 50 }, (_, i) => raw(String(100 + i)));
     timeline.receive(s, HOME, { status: 'ok', posts: many });
     expect(timeline.state().posts).toHaveLength(50);
-    expect(timeline.state().posts[0].id).toBe('100');
+    expect(timeline.state().posts[0].id).toBe('1');
+  });
+
+  it('keeps the newest first when a later read of the same load has scrolled', () => {
+    const { timeline, readers } = setup();
+    timeline.start();
+    const s = readers[0].sender;
+    timeline.receive(s, HOME, { status: 'ok', posts: ['1', '2', '3', '4'].map((id) => raw(id)) });
+    timeline.receive(s, HOME, { status: 'ok', posts: ['3', '4', '5', '6'].map((id) => raw(id)) });
+    expect(timeline.state().posts.map((p) => p.id)).toEqual(['1', '2', '3', '4', '5', '6']);
+  });
+
+  it('puts a fresh load first and the previous loads after it', () => {
+    const { timeline, readers } = setup();
+    timeline.start();
+    const s = readers[0].sender;
+    timeline.receive(s, HOME, { status: 'ok', posts: [raw('1'), raw('2')] });
+    timeline.refresh();
+    timeline.receive(s, HOME, { status: 'ok', posts: [raw('3'), raw('1', 'new')] });
+    const posts = timeline.state().posts;
+    expect(posts.map((p) => p.id)).toEqual(['3', '1', '2']);
+    expect(posts[1].text).toBe('new');
+    timeline.receive(s, HOME, { status: 'ok', posts: [raw('1', 'new'), raw('4')] });
+    expect(timeline.state().posts.map((p) => p.id)).toEqual(['3', '1', '4', '2']);
+  });
+
+  it('reports unreadable 12 s after a load that never finished or sent a read', () => {
+    const { timeline } = setup();
+    timeline.start();
+    vi.advanceTimersByTime(11_000);
+    expect(timeline.state().status).toBe('loading');
+    vi.advanceTimersByTime(1_000);
+    expect(timeline.state().status).toBe('unreadable');
+  });
+
+  it('reports unreadable at once when the reader page fails to load, but not on ERR_ABORTED', () => {
+    const { timeline, readers } = setup();
+    timeline.start();
+    readers[0].fail(-3);
+    expect(timeline.state().status).toBe('loading');
+    readers[0].fail(-106);
+    expect(timeline.state().status).toBe('unreadable');
   });
 
   it('reports loading, not unreadable, until 12 s after the page finished loading', () => {
@@ -262,11 +310,11 @@ describe('XTimeline', () => {
     expect(readers[0].loads).toHaveLength(2);
   });
 
-  it('opens the login window and closes it on /home, then refreshes', () => {
+  it('opens the login window when signed out and closes it on /home, then refreshes', async () => {
     const { timeline, windows, readers } = setup();
     timeline.start();
-    timeline.openLogin();
-    timeline.openLogin();
+    await timeline.openLogin();
+    await timeline.openLogin();
     expect(windows).toHaveLength(1);
     expect(windows[0].url).toBe('https://x.com/i/flow/login');
     expect(windows[0].size).toEqual({ width: 480, height: 720 });
@@ -274,6 +322,19 @@ describe('XTimeline', () => {
     expect(windows[0].closed).toBe(false);
     windows[0].navigate('https://x.com/home');
     expect(windows[0].closed).toBe(true);
+    expect(readers[0].loads).toHaveLength(2);
+  });
+
+  it('opens X home without closing it on /home when already signed in, and refreshes when it closes', async () => {
+    const { timeline, windows, readers } = setup([{ name: 'auth_token' }]);
+    timeline.start();
+    await timeline.openLogin();
+    expect(windows).toHaveLength(1);
+    expect(windows[0].url).toBe('https://x.com/home');
+    windows[0].navigate('https://x.com/home');
+    expect(windows[0].closed).toBe(false);
+    expect(readers[0].loads).toHaveLength(1);
+    windows[0].userClose();
     expect(readers[0].loads).toHaveLength(2);
   });
 
@@ -325,7 +386,7 @@ describe('XTimeline', () => {
     timeline.start();
     const sender = readers[0].sender;
     timeline.receive(sender, HOME, { status: 'ok', posts: [raw('1')] });
-    timeline.openLogin();
+    await timeline.openLogin();
     timeline.openAction('like', '1');
     await timeline.disable();
     expect(readers[0].destroyed).toBe(true);

@@ -33,9 +33,14 @@ function countFrom(el: Element | null): number {
   return Number.isFinite(n) ? n : 0;
 }
 
+/**
+ * Promoted posts carry no timestamp, whatever the language; the English label is a second sign.
+ * Spans inside the post's own text don't count, so a post that just says "Ad" isn't one.
+ */
 function isPromoted(article: Element): boolean {
+  if (!article.querySelector(SELECTORS.time)) return true;
   for (const span of article.querySelectorAll('span')) {
-    if (span.children.length > 0) continue;
+    if (span.children.length > 0 || span.closest(SELECTORS.text)) continue;
     const t = span.textContent?.trim();
     if (t === 'Ad' || t === 'Promoted') return true;
   }

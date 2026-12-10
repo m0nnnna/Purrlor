@@ -102,9 +102,9 @@ else. Every message is JSON tagged `"purrlor": 1`:
 | `installUpdate` | | nothing; the app restarts into the new version |
 | `changeServer` | | nothing; the app opens its change-server screen |
 | `xGetState` | | `{ enabled, status, posts }` (the X timeline, see `docs/x-timeline.md`) |
-| `xStart` / `xStop` | | nothing; `xStart` starts the hidden X reader and `xPosts` events follow (only with the `xTimeline` setting on) |
+| `xStart` / `xStop` | | nothing; `xStart` starts the hidden X reader and `xPosts` events follow (only with the `xTimeline` setting on); `xStop` stops it whatever the setting |
 | `xRefresh` | | nothing; reloads the X page |
-| `xOpenLogin` | | nothing; opens the small X login window |
+| `xOpenLogin` | | nothing; opens the small X login window, or X's home when already signed in |
 | `xOpenAction` | `{ kind, id }` (`like`, `reply`, `repost`, `open` or `compose`; `id` a status id, `null` for `compose`) | `{ opened }`; opens a small X window on that post |
 
 `startWithWindows` means start on sign-in on Linux too (the name is the 1.x one); `platform`

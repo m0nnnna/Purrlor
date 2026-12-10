@@ -25,6 +25,8 @@ export type ReaderHandle = {
   onFinishLoad(cb: () => void): void;
   /** Every main-frame navigation the reader's page completed. */
   onNavigated(cb: (url: string) => void): void;
+  /** A main-frame load that failed, with Chromium's error code (-3 is ERR_ABORTED). */
+  onFailed(cb: (code: number) => void): void;
 };
 
 /** A visible x.com window (login or an action). */
@@ -62,6 +64,10 @@ export class XTimeline {
   private action: WindowHandle | null = null;
   private status: XStatus = 'off';
   private posts: XPost[] = [];
+  /** This page load's posts, in order of first appearance across its reads. */
+  private loadPosts: XPost[] = [];
+  /** The posts shown when this page load began; they follow this load's posts. */
+  private earlier: XPost[] = [];
   /** Bumped by disable(), so an enable() that was waiting on a lookup opens nothing afterwards. */
   private generation = 0;
   private disabling: Promise<void> | null = null;
@@ -79,11 +85,13 @@ export class XTimeline {
     reader.onFinishLoad(() => {
       if (this.reader !== reader) return;
       this.finishedAt = Date.now();
+      this.startGrace();
+    });
+    reader.onFailed((code) => {
+      if (this.reader !== reader || code === -3) return;
       this.clearGrace();
-      this.graceTimer = setTimeout(() => {
-        this.graceTimer = null;
-        if (this.reader === reader && this.lastRead === 'unreadable') this.set('unreadable', this.posts);
-      }, UNREADABLE_GRACE_MS);
+      this.lastRead = 'unreadable';
+      this.set('unreadable', this.posts);
     });
     reader.onNavigated((url) => {
       if (this.reader !== reader || isXUrl(url)) return;
@@ -118,7 +126,8 @@ export class XTimeline {
     const status = p.status;
     if (status === 'ok') {
       this.lastRead = 'ok';
-      this.set('ok', merge(parseXPosts(p.posts), this.posts));
+      this.loadPosts = merge(this.loadPosts, parseXPosts(p.posts));
+      this.set('ok', shown(this.loadPosts, this.earlier));
     } else if (status === 'signedOut') {
       this.lastRead = 'signedOut';
       this.set('signedOut', this.posts);
@@ -136,7 +145,7 @@ export class XTimeline {
     const generation = this.generation;
     const signedIn = await this.signedIn();
     if (generation !== this.generation) return;
-    if (!signedIn) this.openLogin();
+    if (!signedIn) this.openLoginFlow();
   }
 
   async signedIn(): Promise<boolean> {
@@ -144,7 +153,33 @@ export class XTimeline {
     return cookies.some((c) => c.name === 'auth_token');
   }
 
-  openLogin(): void {
+  /**
+   * "Open X": the sign-in flow when the partition isn't signed in (closing itself once X reaches
+   * /home), otherwise X's home in a normal window the user closes, as after an action.
+   */
+  async openLogin(): Promise<void> {
+    if (this.login) {
+      this.login.focus();
+      return;
+    }
+    const generation = this.generation;
+    const signedIn = await this.signedIn();
+    if (generation !== this.generation || this.login) return;
+    if (signedIn) this.openHome();
+    else this.openLoginFlow();
+  }
+
+  private openHome(): void {
+    const win = this.deps.createWindow(X_HOME, LOGIN_SIZE);
+    this.login = win;
+    win.onClosed(() => {
+      if (this.login !== win) return;
+      this.login = null;
+      this.refresh();
+    });
+  }
+
+  private openLoginFlow(): void {
     if (this.login) {
       this.login.focus();
       return;
@@ -211,8 +246,26 @@ export class XTimeline {
   private load(): void {
     this.finishedAt = null;
     this.lastRead = null;
-    this.clearGrace();
+    this.loadPosts = [];
+    this.earlier = this.posts;
+    // A load that never finishes, or a page that never sends a read, must not stay 'loading'.
+    this.startGrace();
     this.reader?.load(X_HOME);
+  }
+
+  /** After the grace period, a load with no read or only unreadable reads reports unreadable. */
+  private startGrace(): void {
+    const reader = this.reader;
+    this.clearGrace();
+    if (!reader) return;
+    this.graceTimer = setTimeout(() => {
+      this.graceTimer = null;
+      if (this.reader !== reader) return;
+      if (this.lastRead === null || this.lastRead === 'unreadable') {
+        this.lastRead = 'unreadable';
+        this.set('unreadable', this.posts);
+      }
+    }, UNREADABLE_GRACE_MS);
   }
 
   private clearGrace(): void {
@@ -228,17 +281,29 @@ export class XTimeline {
   }
 }
 
-/** X drops posts from the DOM as it scrolls: the new read comes first, earlier posts follow. */
-function merge(incoming: XPost[], previous: XPost[]): XPost[] {
-  const seen = new Set<string>();
-  const out: XPost[] = [];
-  for (const p of [...incoming, ...previous]) {
-    if (out.length >= MAX_POSTS) break;
-    if (seen.has(p.id)) continue;
-    seen.add(p.id);
-    out.push(p);
+/**
+ * One page load's reads, merged: X drops scrolled-away posts from the DOM, so each read overlaps
+ * the last one further down. Posts keep the place they first appeared at (with the newest data),
+ * and posts not seen before go after them.
+ */
+function merge(current: XPost[], incoming: XPost[]): XPost[] {
+  const out = [...current];
+  const index = new Map(out.map((p, i) => [p.id, i]));
+  for (const p of incoming) {
+    const i = index.get(p.id);
+    if (i !== undefined) out[i] = p;
+    else if (out.length < MAX_POSTS) {
+      index.set(p.id, out.length);
+      out.push(p);
+    }
   }
   return out;
+}
+
+/** What is shown: this load's posts, then those of previous loads it didn't see, capped. */
+function shown(load: XPost[], earlier: XPost[]): XPost[] {
+  const ids = new Set(load.map((p) => p.id));
+  return [...load, ...earlier.filter((p) => !ids.has(p.id))].slice(0, MAX_POSTS);
 }
 
 function isHome(url: string): boolean {

@@ -58,4 +58,30 @@ describe('readTimeline', () => {
     );
     expect(readTimeline(doc, { pathname: '/home' })).toEqual({ status: 'unreadable', posts: [] });
   });
+
+  it('does not label a post whose text is exactly "Ad" as promoted', () => {
+    const doc = new DOMParser().parseFromString(
+      '<div data-testid="primaryColumn"><article data-testid="tweet"><a href="/x/status/8"><time datetime="2026-12-01T10:00:00Z"></time></a><div data-testid="tweetText"><span>Ad</span></div></article></div>',
+      'text/html',
+    );
+    const [p] = parseXPosts(readTimeline(doc, { pathname: '/home' }).posts);
+    expect(p).toMatchObject({ id: '8', text: 'Ad', promoted: false });
+  });
+
+  it('treats an article without a timestamp as promoted in any language, with the id from its status link', () => {
+    const doc = new DOMParser().parseFromString(
+      '<div data-testid="primaryColumn"><article data-testid="tweet"><div data-testid="tweetText"><span>Kauf was</span></div><div><span>Anzeige</span></div><a href="/brand/status/9">x</a></article></div>',
+      'text/html',
+    );
+    const [p] = parseXPosts(readTimeline(doc, { pathname: '/home' }).posts);
+    expect(p).toMatchObject({ id: '9', promoted: true, time: null });
+  });
+
+  it('drops an article without a timestamp or status link', () => {
+    const doc = new DOMParser().parseFromString(
+      '<div data-testid="primaryColumn"><article data-testid="tweet"><span>Anzeige</span><a href="/brand">x</a></article></div>',
+      'text/html',
+    );
+    expect(readTimeline(doc, { pathname: '/home' })).toEqual({ status: 'unreadable', posts: [] });
+  });
 });

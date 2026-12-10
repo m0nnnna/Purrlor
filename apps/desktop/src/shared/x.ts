@@ -20,6 +20,8 @@ const MAX_POSTS = 50;
 const MAX_TEXT = 1000;
 const MAX_IMAGES = 4;
 const MAX_URL = 2048;
+/** An ISO timestamp is about 24 characters; anything longer is not parsed at all. */
+const MAX_TIME = 64;
 
 export function isStatusId(v: unknown): v is string {
   return typeof v === 'string' && /^\d{1,25}$/.test(v);
@@ -80,7 +82,7 @@ export function parseXPosts(raw: unknown): XPost[] {
         if (ok) images.push(ok);
       }
     }
-    const time = typeof e.time === 'string' && Number.isFinite(Date.parse(e.time)) ? e.time : null;
+    const time = typeof e.time === 'string' && e.time.length <= MAX_TIME && Number.isFinite(Date.parse(e.time)) ? e.time : null;
     out.push({
       id: e.id,
       url: `https://x.com/i/web/status/${e.id}`,

@@ -517,7 +517,7 @@ export class PurrlorApp {
         if (this.settings.get().xTimeline) this.xTimeline.refresh();
       },
       xOpenLogin: () => {
-        if (this.settings.get().xTimeline) this.xTimeline.openLogin();
+        if (this.settings.get().xTimeline) this.xTimeline.openLogin().catch((err) => logError('x timeline', err));
       },
       xOpenAction: (kind, id) => this.settings.get().xTimeline && this.xTimeline.openAction(kind, id),
     };
@@ -643,6 +643,10 @@ export class PurrlorApp {
       },
       onFinishLoad: (cb) => contents.on('did-finish-load', cb),
       onNavigated: (cb) => contents.on('did-navigate', (_e, url) => cb(url)),
+      onFailed: (cb) =>
+        contents.on('did-fail-load', (_e, code, _description, _url, isMainFrame) => {
+          if (isMainFrame) cb(code);
+        }),
     };
   }
 
