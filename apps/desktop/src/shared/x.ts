@@ -9,7 +9,7 @@ export type XPost = {
   promoted: boolean;
 };
 
-export type XStatus = 'off' | 'loading' | 'ok' | 'signedOut' | 'unreadable';
+export type XStatus = 'off' | 'loading' | 'ok' | 'signedOut' | 'unreadable' | 'extensionOffline';
 
 export type XActionKind = 'like' | 'reply' | 'repost' | 'open' | 'compose';
 
