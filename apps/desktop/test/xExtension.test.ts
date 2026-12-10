@@ -71,6 +71,22 @@ describe('authorize', () => {
     expect(authorize(input({ origin: undefined }), state())).toEqual({ ok: false, status: 403 });
   });
 
+  it('lets a pinned extension poll with a GET that has no Origin (Chrome omits it there)', () => {
+    const pinned = state(`chrome-extension://${ID1}`);
+    expect(authorize(input({ origin: undefined, method: 'GET' }), pinned)).toEqual({ ok: true, origin: `chrome-extension://${ID1}` });
+  });
+
+  it('still refuses a missing Origin before pinning, on a POST, or with a bad host or token', () => {
+    expect(authorize(input({ origin: undefined, method: 'GET' }), state())).toEqual({ ok: false, status: 403 });
+    const pinned = state(`chrome-extension://${ID1}`);
+    expect(authorize(input({ origin: undefined, method: 'POST' }), pinned)).toEqual({ ok: false, status: 403 });
+    expect(authorize(input({ origin: undefined }), pinned)).toEqual({ ok: false, status: 403 });
+    expect(authorize(input({ origin: undefined, method: 'GET', host: 'localhost:47819' }), pinned)).toEqual({ ok: false, status: 403 });
+    expect(authorize(input({ origin: undefined, method: 'GET', authorization: `Bearer ${'cd'.repeat(32)}` }), pinned)).toEqual({ ok: false, status: 401 });
+    expect(authorize(input({ origin: 'null', method: 'GET' }), pinned)).toEqual({ ok: false, status: 403 });
+    expect(authorize(input({ origin: '', method: 'GET' }), pinned)).toEqual({ ok: false, status: 403 });
+  });
+
   it('refuses a second extension once one is pinned', () => {
     const pinned = state(`chrome-extension://${ID1}`);
     expect(authorize(input(), pinned)).toEqual({ ok: true, origin: `chrome-extension://${ID1}` });

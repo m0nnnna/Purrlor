@@ -116,7 +116,7 @@ export class ExtensionServer {
     if (req.method !== method) return send(res, 405, { error: 'method not allowed' });
 
     const auth = authorize(
-      { authorization: req.headers.authorization, host: req.headers.host, origin: req.headers.origin },
+      { authorization: req.headers.authorization, host: req.headers.host, origin: req.headers.origin, method: req.method },
       { ...this.deps.state(), port: this.boundPort },
     );
     if (!auth.ok) return fail(req, res, auth.status, auth.status === 401 ? 'unauthorized' : 'forbidden');

@@ -127,7 +127,9 @@ ignored. If none can be bound, `portBusy` is true and the settings say so.
 Every request must carry: `Host: 127.0.0.1:<the bound port>`; `Authorization: Bearer <token>` (64
 lowercase hex characters, compared in constant time, else 401); and an `Origin` of the form
 `chrome-extension://<32 letters a to p>` (else 403). The first request that passes pins its origin;
-any other origin gets 403 afterwards. A wrong host is 403, an unknown path 404, a wrong method 405,
+any other origin gets 403 afterwards. Chrome sends `Origin` on the extension's POSTs but not on its
+GET poll, so once an origin is pinned a GET without any `Origin` is accepted with the right host and
+token; a POST without one, or any GET before the hello has pinned the origin, is 403. A wrong host is 403, an unknown path 404, a wrong method 405,
 bad JSON 400 and a body over 1 MB 413. The extension counts as online if it polled (hello or
 commands) within the last 60 s.
 
@@ -207,8 +209,10 @@ Then the extension source:
    extension" in Settings and confirm the pairing code is shown and Copy copies it.
 2. Paste the code on the extension's options page: Purrlor shows connected.
 3. Sign in to x.com in Chrome with a passkey, then open the X tab in Purrlor: the timeline fills.
-4. Confirm Chrome sends the `Origin` header on the worker's GET /v1/commands. If it does not, the
-   desktop answers 403 and the pairing is cleared right after the first hello.
+4. (Found by hand, now handled.) Chrome sends the `Origin` header on the worker's POSTs but not on
+   its GET /v1/commands; the server accepts that GET once the origin is pinned. If pairing is
+   rejected right after the first hello, check the service worker's Network tab for the status
+   of /v1/commands.
 5. With no x.com/home tab open, confirm the extension's minimized window appears minimized
    (`state: 'minimized'` honored on your OS; otherwise a window shows) and keeps loading posts.
    Confirm a minimized or hidden X tab is not throttled so posts still load; if it is, note what

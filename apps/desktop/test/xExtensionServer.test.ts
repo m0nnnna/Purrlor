@@ -180,6 +180,27 @@ describe('ExtensionServer', () => {
     expect(onRead).toHaveBeenCalledTimes(2);
   });
 
+  it('Chrome sends no Origin on the poll: a pinned extension may GET /v1/commands without one', async () => {
+    await boot();
+    const noOrigin = (): Record<string, string> => {
+      const h = headers();
+      delete h.Origin;
+      return h;
+    };
+    // Nothing pinned yet: the missing Origin is refused.
+    expect((await request(port, { path: '/v1/commands', headers: noOrigin() })).status).toBe(403);
+    // The hello (a POST, which carries Origin) pins the extension; then the bare poll works.
+    expect((await request(port, { method: 'POST', path: '/v1/hello', headers: headers(), body: '{"version":"1"}' })).status).toBe(200);
+    const r = await request(port, { path: '/v1/commands', headers: noOrigin() });
+    expect(r.status).toBe(200);
+    expect(JSON.parse(r.body)).toEqual({ commands: [] });
+    expect(queue.online()).toBe(true);
+    // A POST without Origin, or a bare GET with the wrong token, is still refused.
+    expect((await request(port, { method: 'POST', path: '/v1/read', headers: noOrigin(), body: '{"status":"ok","posts":[]}' })).status).toBe(403);
+    expect((await request(port, { path: '/v1/commands', headers: { ...noOrigin(), Authorization: `Bearer ${'cd'.repeat(32)}` } })).status).toBe(401);
+    expect(onRead).not.toHaveBeenCalled();
+  });
+
   it('never sends CORS headers, and OPTIONS is 405', async () => {
     await boot();
     const replies = await Promise.all([

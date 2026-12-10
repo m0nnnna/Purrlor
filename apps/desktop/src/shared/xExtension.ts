@@ -34,7 +34,13 @@ export function parsePairing(text: string): { port: number; token: string } | nu
   return { port, token: m[2] };
 }
 
-export type AuthInput = { authorization: string | undefined; host: string | undefined; origin: string | undefined };
+export type AuthInput = {
+  authorization: string | undefined;
+  host: string | undefined;
+  origin: string | undefined;
+  /** The request method; a GET may omit Origin once the extension is pinned (see authorize). */
+  method?: string;
+};
 
 export function authorize(
   input: AuthInput,
@@ -48,7 +54,15 @@ export function authorize(
   const want = Buffer.from(state.token);
   if (given.length !== want.length || !timingSafeEqual(given, want)) return { ok: false, status: 401 };
   const origin = input.origin;
-  if (!origin || !ORIGIN_RE.test(origin)) return { ok: false, status: 403 };
+  // Chrome sends no Origin on the extension's own GET /v1/commands (it does on every POST, so the
+  // hello pins the origin first). Without one, only a GET from the already pinned extension is let
+  // through, and only with the right Host and token: a web page can't send that token without a
+  // preflight, and the server answers every OPTIONS with 405.
+  if (origin === undefined) {
+    if (input.method === 'GET' && state.pinnedOrigin !== null) return { ok: true, origin: state.pinnedOrigin };
+    return { ok: false, status: 403 };
+  }
+  if (!ORIGIN_RE.test(origin)) return { ok: false, status: 403 };
   if (state.pinnedOrigin !== null && origin !== state.pinnedOrigin) return { ok: false, status: 403 };
   return { ok: true, origin };
 }
