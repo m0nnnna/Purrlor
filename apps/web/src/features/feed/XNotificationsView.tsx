@@ -1,6 +1,7 @@
 import { Icon } from '../../components/Icon';
 import { useXNotifications, type XActionKind } from '../../desktop/xTimeline';
 import { XNotificationCard } from './XNotificationCard';
+import { XSignedOutNotice } from './XSignedOutNotice';
 import './XTimeline.css';
 
 /**
@@ -8,7 +9,15 @@ import './XTimeline.css';
  * it only while its Notifications view is selected, so leaving the view stops the extension's second
  * tab; `hidden` (the feed is behind a chat) stops it too.
  */
-export function XNotificationsView({ hidden, onOpenAction }: { hidden: boolean; onOpenAction(kind: XActionKind): void }) {
+export function XNotificationsView({
+  hidden,
+  onOpenAction,
+  onLogin,
+}: {
+  hidden: boolean;
+  onOpenAction(kind: XActionKind): void;
+  onLogin(): void;
+}) {
   const n = useXNotifications(!hidden);
 
   if (!n.supported) {
@@ -36,11 +45,7 @@ export function XNotificationsView({ hidden, onOpenAction }: { hidden: boolean; 
         </button>
       </div>
 
-      {n.status === 'signedOut' && (
-        <p className="nu-feed__status" data-nu-role="x-notifications-signed-out">
-          Sign in to X in your browser to see notifications.
-        </p>
-      )}
+      {n.status === 'signedOut' && <XSignedOutNotice message="Sign in to X in your browser to see notifications." onLogin={onLogin} />}
 
       {failed && (
         <div className="nu-x-timeline__notice" data-nu-role="x-notifications-unreadable">

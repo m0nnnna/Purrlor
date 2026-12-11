@@ -35,16 +35,19 @@ export function XNotificationCard({ item, onOpen }: { item: XNotification; onOpe
   const names = item.actors.map((a) => a.name || a.handle).filter(Boolean);
   const who = joinNames(names);
   const first = item.actors[0];
+  // X's summary line usually starts with the names already; show ours only when it does not carry them.
+  const lead = first?.name || first?.handle || '';
+  const showNames = who !== '' && !(lead !== '' && item.text.toLowerCase().includes(lead.toLowerCase()));
   const avatarName = first?.name || first?.handle || 'X';
 
   return (
     <article className="nu-x-notification" data-nu-role="x-notification" data-nu-kind={item.kind}>
       <button type="button" className="nu-x-notification__main" onClick={() => onOpen(item)}>
-        <XAvatar name={avatarName} src={httpsOnly(first?.avatar)} className="nu-x-notification__avatar" />
+        <XAvatar name={avatarName} src={httpsOnly(first?.avatar)} className="nu-x-notification__avatar" role="x-notification-avatar" />
         <span className="nu-x-notification__body">
           <span className="nu-x-notification__line">
-            {who && <strong className="nu-x-notification__who">{who}</strong>}
-            {who && item.text ? ' ' : ''}
+            {showNames && <strong className="nu-x-notification__who">{who}</strong>}
+            {showNames && item.text ? ' ' : ''}
             {item.text || (!who ? KIND_LABEL[item.kind] : '')}
           </span>
           {time && (

@@ -111,10 +111,12 @@ export type XNotificationsState = { supported: boolean; status: XStatus; items: 
 export function readXNotifications(raw: unknown): XNotification[] {
   if (!Array.isArray(raw)) return [];
   const out: XNotification[] = [];
+  const seen = new Set<string>();
   for (const entry of raw) {
     if (out.length >= MAX_NOTIFICATIONS) break;
     const e = obj(entry);
-    if (!e || typeof e.id !== 'string' || !/^[\w-]{1,64}$/.test(e.id)) continue;
+    if (!e || typeof e.id !== 'string' || !/^[\w-]{1,64}$/.test(e.id) || seen.has(e.id)) continue;
+    seen.add(e.id);
     const actors: XNotification['actors'] = [];
     if (Array.isArray(e.actors)) {
       for (const a of e.actors) {
@@ -224,8 +226,7 @@ export function useXTimeline(enabled: boolean): {
   }, [active, bridge]);
   const openAction = useCallback(
     (kind: XActionKind, id?: string, text?: string) => {
-      if (active)
-        bridge.request('xOpenAction', { kind, id: id ?? null, ...(typeof text === 'string' ? { text } : {}) }).catch(() => undefined);
+      if (active) bridge.request('xOpenAction', { kind, id: id ?? null, ...(typeof text === 'string' ? { text } : {}) }).catch(() => undefined);
     },
     [active, bridge]
   );

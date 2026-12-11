@@ -4,6 +4,7 @@ import { Icon } from '../../components/Icon';
 import { useXSource, useXTimeline } from '../../desktop/xTimeline';
 import { XNotificationsView } from './XNotificationsView';
 import { XPostCard } from './XPostCard';
+import { XSignedOutNotice } from './XSignedOutNotice';
 import './XTimeline.css';
 
 /**
@@ -21,11 +22,10 @@ export function XTimelineView({ hidden }: { hidden: boolean }) {
   return (
     <>
       <div className="nu-x-timeline__bar" data-nu-role="x-timeline-bar">
-        <div className="nu-x-timeline__switch" role="tablist" aria-label="X view" data-nu-role="x-view-switch">
+        <div className="nu-x-timeline__switch" role="group" aria-label="X view" data-nu-role="x-view-switch">
           <button
             type="button"
-            role="tab"
-            aria-selected={timeline}
+            aria-pressed={timeline}
             className={timeline ? 'nu-x-timeline__tab nu-x-timeline__tab--active' : 'nu-x-timeline__tab'}
             data-nu-role="x-view-timeline"
             onClick={() => setView('timeline')}
@@ -34,8 +34,8 @@ export function XTimelineView({ hidden }: { hidden: boolean }) {
           </button>
           <button
             type="button"
-            role="tab"
-            aria-selected={!timeline}
+            aria-pressed={!timeline}
+            aria-label={x.unread > 0 ? `Notifications, ${x.unread} unread` : 'Notifications'}
             className={!timeline ? 'nu-x-timeline__tab nu-x-timeline__tab--active' : 'nu-x-timeline__tab'}
             data-nu-role="x-view-notifications"
             onClick={() => setView('notifications')}
@@ -67,17 +67,15 @@ export function XTimelineView({ hidden }: { hidden: boolean }) {
         </button>
       </div>
 
-      {!timeline && <XNotificationsView hidden={hidden} onOpenAction={(kind) => x.openAction(kind)} />}
+      {!timeline && <XNotificationsView hidden={hidden} onOpenAction={(kind) => x.openAction(kind)} onLogin={x.openLogin} />}
 
       {timeline && (
         <>
           {x.status === 'signedOut' && source !== null && (
-            <div className="nu-x-timeline__notice" data-nu-role="x-signed-out">
-              <p className="nu-feed__status">{source === 'extension' ? 'Log in to X in Chrome' : 'Log in to X to see your timeline'}</p>
-              <button type="button" className="nu-button nu-button--primary" onClick={x.openLogin}>
-                Log in
-              </button>
-            </div>
+            <XSignedOutNotice
+              message={source === 'extension' ? 'Log in to X in Chrome' : 'Log in to X to see your timeline'}
+              onLogin={x.openLogin}
+            />
           )}
 
           {x.status === 'extensionOffline' && (

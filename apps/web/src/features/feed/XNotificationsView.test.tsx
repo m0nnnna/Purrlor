@@ -8,6 +8,7 @@ const x = vi.hoisted(() => ({
   refresh: vi.fn(),
   openItem: vi.fn(),
   openAction: vi.fn(),
+  openLogin: vi.fn(),
 }));
 
 vi.mock('../../desktop/xTimeline', () => ({
@@ -37,7 +38,7 @@ const note = (over: Partial<XNotification> = {}): XNotification => ({
   ...over,
 });
 
-const view = (hidden = false) => render(<XNotificationsView hidden={hidden} onOpenAction={x.openAction} />);
+const view = (hidden = false) => render(<XNotificationsView hidden={hidden} onOpenAction={x.openAction} onLogin={x.openLogin} />);
 
 describe('XNotificationsView', () => {
   it('runs the read while shown and not while hidden', () => {
@@ -58,6 +59,8 @@ describe('XNotificationsView', () => {
     x.notes = { supported: true, status: 'signedOut', items: [] };
     view();
     expect(screen.getByText('Sign in to X in your browser to see notifications.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Log in' }));
+    expect(x.openLogin).toHaveBeenCalledTimes(1);
   });
 
   it.each(['extensionOffline', 'unreadable'] as const)(
@@ -97,6 +100,7 @@ describe('XNotificationsView', () => {
     expect(cards).toHaveLength(2);
     expect(cards[0]!.textContent).toContain('Luna');
     expect(cards[0]!.textContent).toContain('liked your post');
+    expect(cards[0]!.querySelector('[data-nu-role="x-post-avatar"]')).toBeNull();
     fireEvent.click(cards[0]!.querySelector('button')!);
     expect(x.openItem).toHaveBeenCalledWith(item);
   });
@@ -137,6 +141,33 @@ describe('XNotificationsView', () => {
     const img = second.container.querySelector('img')!;
     expect(img.getAttribute('src')).toBe('https://pbs.example/a.png');
     expect(img.getAttribute('referrerpolicy')).toBe('no-referrer');
+  });
+
+  it('does not repeat the actors when the X summary line already starts with them', () => {
+    x.notes = {
+      supported: true,
+      status: 'ok',
+      items: [
+        note({
+          text: 'LUNA and Mo liked your post',
+          actors: [
+            { name: 'Luna', handle: 'l', avatar: null },
+            { name: 'Mo', handle: 'm', avatar: null },
+          ],
+        }),
+      ],
+    };
+    const { container } = view();
+    const card = container.querySelector('[data-nu-role="x-notification"]')!;
+    expect(card.textContent).toContain('LUNA and Mo liked your post');
+    expect(card.querySelector('strong')).toBeNull();
+    expect(card.textContent!.match(/luna/gi)).toHaveLength(1);
+  });
+
+  it('keys by id, so two items with the same text both render', () => {
+    x.notes = { supported: true, status: 'ok', items: [note({ id: 'a' }), note({ id: 'b' })] };
+    const { container } = view();
+    expect(container.querySelectorAll('[data-nu-role="x-notification"]')).toHaveLength(2);
   });
 
   it('shows the actors joined and the time with the post card helper', () => {

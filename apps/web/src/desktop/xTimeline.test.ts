@@ -48,13 +48,7 @@ function calls(method: string) {
   return state.bridge!.request.mock.calls.filter((c) => c[0] === method).length;
 }
 
-const rawPost = {
-  id: '123',
-  url: 'https://evil.example/x',
-  text: 'hi',
-  time: '2026-01-01T00:00:00Z',
-  images: ['http://a/1.png', 'https://a/2.png'],
-};
+const rawPost = { id: '123', url: 'https://evil.example/x', text: 'hi', time: '2026-01-01T00:00:00Z', images: ['http://a/1.png', 'https://a/2.png'] };
 
 afterEach(cleanup);
 beforeEach(() => {
@@ -71,13 +65,7 @@ describe('readXPosts', () => {
     expect(out[0]!.time).toBe('2026-01-01T00:00:00Z');
   });
   it('caps, cleans and defaults', () => {
-    const many = Array.from({ length: 80 }, (_, i) => ({
-      id: String(i),
-      text: 'x'.repeat(2000),
-      author: { handle: '@me' },
-      counts: { likes: -3, reposts: 2.7 },
-      time: 'nope',
-    }));
+    const many = Array.from({ length: 80 }, (_, i) => ({ id: String(i), text: 'x'.repeat(2000), author: { handle: '@me' }, counts: { likes: -3, reposts: 2.7 }, time: 'nope' }));
     const out = readXPosts(many);
     expect(out).toHaveLength(50);
     expect(out[0]!.text).toHaveLength(1000);
@@ -326,6 +314,11 @@ describe('readXNotifications', () => {
     expect(out[1]).toMatchObject({ kind: 'other', postId: null, url: 'https://x.com/notifications' });
     expect(out[1]!.actors).toEqual([{ name: 'A', handle: '', avatar: null }]);
   });
+  it('keeps the first of duplicate ids', () => {
+    const out = readXNotifications([rawNote, { ...rawNote, text: 'second' }, { ...rawNote, id: 'n-9' }]);
+    expect(out.map((n) => n.id)).toEqual(['n-1', 'n-9']);
+    expect(out[0]!.text).toBe('liked your post');
+  });
   it('caps counts and lengths, and non-arrays give []', () => {
     const many = Array.from({ length: 60 }, (_, i) => ({
       id: `n${i}`,
@@ -376,7 +369,7 @@ describe('useXNotifications', () => {
       return null;
     });
   }
-  it('is unsupported and sends nothing in a browser', () => {
+  it('is unsupported in a browser and openItem does not throw', () => {
     state.bridge = null;
     const { result } = renderHook(() => useXNotifications(true));
     expect(result.current).toMatchObject({ supported: false, status: 'off', items: [] });
@@ -409,7 +402,7 @@ describe('useXNotifications', () => {
     rerender({ on: true });
     expect(calls('xStartNotifications')).toBe(2);
   });
-  it('ignores a late reply after unmount and bad payloads', async () => {
+  it('maps a bad payload to unreadable with no items, and removes its listeners on unmount', async () => {
     notifBridge();
     const { result, unmount } = renderHook(() => useXNotifications(true));
     act(() => emit('xNotifications', { supported: true, status: 'bogus', items: 'nope' }));

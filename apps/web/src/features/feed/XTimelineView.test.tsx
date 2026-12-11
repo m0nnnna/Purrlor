@@ -162,7 +162,7 @@ describe('XTimelineView', () => {
     it('shows Timeline by default and mounts no notifications view', () => {
       const { container } = render(<XTimelineView hidden={false} />);
       expect(container.querySelector('[data-nu-role="x-view-switch"]')).not.toBeNull();
-      expect(screen.getByRole('tab', { name: /Timeline/ })).toHaveAttribute('aria-selected', 'true');
+      expect(screen.getByRole('button', { name: /^Timeline/ })).toHaveAttribute('aria-pressed', 'true');
       expect(container.querySelector('[data-nu-role="x-notifications"]')).toBeNull();
       expect(x.notesEnabled).toEqual([]);
     });
@@ -171,11 +171,11 @@ describe('XTimelineView', () => {
       x.state = { status: 'ok', posts: [post], unread: 0 };
       x.notes = { supported: true, status: 'ok', items: [] };
       const { container } = render(<XTimelineView hidden={false} />);
-      fireEvent.click(screen.getByRole('tab', { name: /Notifications/ }));
+      fireEvent.click(screen.getByRole('button', { name: /^Notifications/ }));
       expect(container.querySelector('[data-nu-role="x-notifications"]')).not.toBeNull();
       expect(x.notesEnabled[x.notesEnabled.length - 1]).toBe(true);
       expect(screen.queryByText('a post on X')).toBeNull();
-      fireEvent.click(screen.getByRole('tab', { name: /Timeline/ }));
+      fireEvent.click(screen.getByRole('button', { name: /^Timeline/ }));
       expect(container.querySelector('[data-nu-role="x-notifications"]')).toBeNull();
       expect(screen.getByText('a post on X')).toBeInTheDocument();
     });
@@ -199,9 +199,16 @@ describe('XTimelineView', () => {
       expect(badge(d.container)?.textContent).toBe('99+');
     });
 
+    it('names the badge for screen readers and the switch as pressed buttons', () => {
+      x.state = { status: 'ok', posts: [], unread: 3 };
+      render(<XTimelineView hidden={false} />);
+      expect(screen.getByRole('button', { name: 'Notifications, 3 unread' })).toHaveAttribute('aria-pressed', 'false');
+      expect(screen.getByRole('button', { name: 'Timeline' })).toHaveAttribute('aria-pressed', 'true');
+    });
+
     it('does not run the notifications read while hidden behind a chat', () => {
       const { rerender } = render(<XTimelineView hidden={false} />);
-      fireEvent.click(screen.getByRole('tab', { name: /Notifications/ }));
+      fireEvent.click(screen.getByRole('button', { name: /^Notifications/ }));
       rerender(<XTimelineView hidden />);
       expect(x.notesEnabled[x.notesEnabled.length - 1]).toBe(false);
     });
