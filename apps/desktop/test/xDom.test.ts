@@ -126,6 +126,18 @@ describe('readNotifications', () => {
     expect(n.kind).toBe('like');
   });
 
+  it('never counts a handle mentioned in the quoted post text as an actor', () => {
+    const doc = html(`<div data-testid="primaryColumn"><article data-testid="notification">
+      <a href="/bob"><img src="https://pbs.twimg.com/profile_images/b.jpg" alt="Bob"></a>
+      <div><a href="/bob"><span>Bob</span></a> <span>liked your post</span></div>
+      <div data-testid="tweetText">thanks <a href="/mallory">@mallory</a> and <a href="/eve/">@eve</a></div>
+      <a href="/me/status/555"><time datetime="2026-12-01T10:00:00.000Z">Dec 1</time></a>
+    </article></div>`);
+    const [n] = parseXNotifications(readNotifications(doc, { pathname: '/notifications' }).items);
+    expect(n.actors.map((a) => a.handle)).toEqual(['bob']);
+    expect(n.text).toContain('@mallory');
+  });
+
   it('gives the same id on a second read', () => {
     const a = readNotifications(html(NOTIFICATIONS), { pathname: '/notifications' }).items;
     const b = readNotifications(html(NOTIFICATIONS), { pathname: '/notifications' }).items;

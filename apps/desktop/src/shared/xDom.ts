@@ -167,6 +167,8 @@ function readNotification(article: Element): Record<string, unknown> | null {
 
   const actors: { name: string; handle: string; avatar: string | null }[] = [];
   for (const a of article.querySelectorAll('a[href^="/"]')) {
+    // A handle mentioned in the quoted post's text is not someone who acted.
+    if (a.closest(SELECTORS.text)) continue;
     const m = /^\/([A-Za-z0-9_]{1,15})\/?$/.exec(a.getAttribute('href') ?? '');
     if (!m) continue;
     let actor = actors.find((x) => x.handle === m[1]);
