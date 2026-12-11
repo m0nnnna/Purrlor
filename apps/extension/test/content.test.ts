@@ -192,15 +192,48 @@ describe('createReader', () => {
 });
 
 describe('notifications page', () => {
-  it('sends one notifications read, once for the same page, and scrolls', () => {
+  it('sends one notifications read, once for the same page, and never scrolls without the worker\'s reread', () => {
     const { reader, sent, scrolls } = setup({ doc: notificationsPage(3), loc: NOTIF_LOC });
+    reader.tick();
     reader.tick();
     reader.tick();
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({ type: 'read', kind: 'notifications', status: 'ok' });
     expect(sent[0].items).toHaveLength(3);
     expect(sent[0].posts).toBeUndefined();
+    expect(scrolls).toEqual([]);
+  });
+
+  it('a plain reread (sent to the timeline tab) does not allow scrolling the notifications page', () => {
+    const { reader, scrolls } = setup({ doc: notificationsPage(3), loc: NOTIF_LOC });
+    reader.reread();
+    reader.tick();
+    expect(scrolls).toEqual([]);
+  });
+
+  it('scrolls the notifications page once the worker sent it its notifications reread', () => {
+    const { reader, sent, scrolls } = setup({ doc: notificationsPage(3), loc: NOTIF_LOC });
+    reader.tick();
+    expect(scrolls).toEqual([]);
+    reader.reread({ notifications: true });
+    expect(sent).toHaveLength(2);
+    expect(scrolls).toEqual([800]);
+    reader.tick();
     expect(scrolls).toEqual([800, 800]);
+  });
+
+  it('forgets the notifications reread once the page leaves /notifications', () => {
+    const loc = { ...NOTIF_LOC };
+    const { reader, scrolls } = setup({ doc: notificationsPage(3), loc });
+    reader.reread({ notifications: true });
+    expect(scrolls).toHaveLength(1);
+    loc.pathname = '/settings';
+    loc.href = 'https://x.com/settings';
+    reader.tick();
+    loc.pathname = '/notifications';
+    loc.href = 'https://x.com/notifications';
+    reader.tick();
+    expect(scrolls).toHaveLength(1);
   });
 
   it('reads the /notifications sub-tabs too', () => {
@@ -220,8 +253,9 @@ describe('notifications page', () => {
 
   it('never scrolls more than 3 times', () => {
     const { reader, scrolls } = setup({ doc: notificationsPage(3), loc: NOTIF_LOC });
+    reader.reread({ notifications: true });
     for (let i = 0; i < 6; i++) reader.tick();
-    reader.reread();
+    reader.reread({ notifications: true });
     expect(scrolls).toHaveLength(3);
   });
 

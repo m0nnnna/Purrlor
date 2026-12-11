@@ -21,6 +21,7 @@ function fake(
   if (opts.chosen) store.set('chosen', opts.chosen);
   if (opts.notifications) store.set('notificationsTab', opts.notifications);
   const log: string[] = [];
+  const messages: { id: number; msg: unknown }[] = [];
   const windowOpts: chrome.windows.CreateData[] = [];
   let nextWindow = 100;
   let nextTab = 500;
@@ -59,8 +60,9 @@ function fake(
       log.push(`removeTab(${id})`);
       if (!tabs.delete(id)) throw new Error('No tab with id');
     },
-    sendMessage: async (id) => {
+    sendMessage: async (id, msg) => {
       log.push(`sendMessage(${id})`);
+      messages.push({ id, msg });
     },
     waitLoaded: async () => {},
     load: async (k) => store.get(k),
@@ -69,7 +71,7 @@ function fake(
       else store.set(k, v);
     },
   };
-  return { api, log, tabs, store, windows, windowOpts, t: createTabs(api) };
+  return { api, log, messages, tabs, store, windows, windowOpts, t: createTabs(api) };
 }
 
 const OWNED = { tabId: 1, windowId: 9 };
@@ -441,6 +443,17 @@ describe('the notifications tab', () => {
     await f.t.ensureNotificationsTab();
     await f.t.rereadNotifications();
     expect(f.log).toEqual([`createTab(9,${NOTIFICATIONS_URL})`, 'sendMessage(500)']);
+  });
+
+  it('only the notifications reread lets a page scroll /notifications; the timeline reread does not', async () => {
+    const f = fake({ tabs: [OWNED_HOME], chosen: OWNED });
+    await f.t.ensureNotificationsTab();
+    await f.t.rereadNotifications();
+    await f.t.rereadTab();
+    expect(f.messages).toEqual([
+      { id: 500, msg: { type: 'reread', notifications: true } },
+      { id: OWNED.tabId, msg: { type: 'reread' } },
+    ]);
   });
 
   it('reloadNotificationsTab does nothing when there is none', async () => {

@@ -14,7 +14,10 @@ import {
  * Runs on x.com / twitter.com. While the desktop has the X timeline switched on (the `active` flag
  * in chrome.storage.local), it reads the timeline from the DOM with the desktop's own reader and
  * sends the result to the worker, which forwards it to Purrlor. It only reads the DOM and calls
- * window.scrollBy: it never clicks, types, dispatches events or calls X's API.
+ * window.scrollBy: it never clicks, types, dispatches events or calls X's API. The notifications
+ * page is scrolled only after the worker's notifications reread, which goes only to the tab the
+ * worker opened itself; anyone else's /notifications page is read (the worker drops that read) and
+ * never scrolled.
  *
  * Only the home timeline (/home), the notifications page (/notifications and its sub-tabs such as
  * /notifications/mentions) and the login/signup pages are read; on any other X page (a profile, a
@@ -39,12 +42,19 @@ export type ReaderDeps = {
   isActive(): boolean;
 };
 
-export type Reader = { tick(): void; reread(): void; start(): void };
+export type Reader = { tick(): void; reread(opts?: { notifications?: boolean }): void; start(): void };
 
 export function createReader(deps: ReaderDeps): Reader {
   let last = '';
   let scrolls = 0;
   let started = false;
+  /**
+   * The worker sent this page its notifications reread, which it sends only to the notifications tab
+   * it opened itself: only then is /notifications scrolled. A user's own notifications tab (or an
+   * "Open X" popup that went there) is read but never scrolled. Forgotten once the page leaves
+   * /notifications.
+   */
+  let notifOwned = false;
   let fast: ReturnType<typeof setInterval> | null = null;
   let slow: ReturnType<typeof setInterval> | null = null;
   let windowEnd: ReturnType<typeof setTimeout> | null = null;
@@ -53,6 +63,7 @@ export function createReader(deps: ReaderDeps): Reader {
     if (!deps.isActive() || !isAllowedXUrl(deps.loc.href)) return;
     const path = deps.loc.pathname;
     const notifications = isNotificationsPath(path);
+    if (!notifications) notifOwned = false;
     if (path !== '/home' && !notifications && !isSignedOutPath(path)) return;
     try {
       let msg: ReadMessage;
@@ -72,7 +83,7 @@ export function createReader(deps: ReaderDeps): Reader {
         last = key;
         deps.send(msg);
       }
-      if (status === 'ok' && scrolls < CONTENT_MAX_SCROLLS) {
+      if (status === 'ok' && scrolls < CONTENT_MAX_SCROLLS && (!notifications || notifOwned)) {
         scrolls++;
         deps.scrollBy(deps.innerHeight);
       }
@@ -108,7 +119,8 @@ export function createReader(deps: ReaderDeps): Reader {
      * Sends the current read now even if it hasn't changed (after a start or refresh), and
      * restarts the fast window so a later navigation to /home or /notifications is read promptly.
      */
-    reread(): void {
+    reread(opts?: { notifications?: boolean }): void {
+      if (opts?.notifications === true && isNotificationsPath(deps.loc.pathname)) notifOwned = true;
       last = '';
       tick();
       if (started) schedule();
@@ -147,7 +159,9 @@ function wire(): void {
   });
   chrome.runtime.onMessage.addListener((msg: unknown, sender) => {
     if (sender.id !== chrome.runtime.id) return;
-    if (msg !== null && typeof msg === 'object' && (msg as { type?: unknown }).type === 'reread') reader.reread();
+    if (msg === null || typeof msg !== 'object') return;
+    const m = msg as { type?: unknown; notifications?: unknown };
+    if (m.type === 'reread') reader.reread({ notifications: m.notifications === true });
   });
 
   reader.start();

@@ -294,7 +294,8 @@ export function createTabs(api: TabsApi) {
 
   async function rereadNotifications(): Promise<void> {
     const owned = await ownedNotif();
-    if (owned) await api.sendMessage(owned.cur.tabId, { type: 'reread' }).catch(() => {});
+    // `notifications: true` lets that page's content script scroll /notifications (only this tab's).
+    if (owned) await api.sendMessage(owned.cur.tabId, { type: 'reread', notifications: true }).catch(() => {});
   }
 
   async function getIntents(): Promise<Record<string, string>> {
