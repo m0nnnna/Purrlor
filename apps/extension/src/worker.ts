@@ -43,6 +43,7 @@ const tabs = createTabs({
   getTab: (tabId) => chrome.tabs.get(tabId).catch(() => null),
   queryTabs: () => chrome.tabs.query({}),
   createWindow: (opts) => chrome.windows.create(opts),
+  windowStyle: async () => ((await chrome.storage.local.get('windowStyle')).windowStyle === 'minimized' ? 'minimized' : 'small'),
   minimizeWindow: async (id) => {
     await chrome.windows.update(id, { state: 'minimized' });
   },

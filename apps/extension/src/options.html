@@ -31,6 +31,12 @@
       </form>
       <p id="error" class="error" role="alert"></p>
       <button id="disconnect" type="button" hidden>Disconnect</button>
+      <label for="window-style">Helper window</label>
+      <select id="window-style">
+        <option value="small">Small window in the corner (reliable)</option>
+        <option value="minimized">Minimized (hidden, but X may not load)</option>
+      </select>
+      <p class="muted">Purrlor opens this only when you have no X tab it can read. It never touches your own tabs.</p>
     </main>
     <script src="options.js"></script>
   </body>

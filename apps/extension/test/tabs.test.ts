@@ -24,6 +24,7 @@ function fake(
   const messages: { id: number; msg: unknown }[] = [];
   const windowOpts: chrome.windows.CreateData[] = [];
   const minimized: number[] = [];
+  let style: 'minimized' | 'small' = 'minimized';
   let nextWindow = 100;
   let nextTab = 500;
   const api: TabsApi = {
@@ -41,6 +42,7 @@ function fake(
       log.push(`createWindow(${o.type ?? 'normal'},${o.url})`);
       return { id, tabs: [{ ...tab }] };
     },
+    windowStyle: async () => style,
     minimizeWindow: async (id) => {
       minimized.push(id);
     },
@@ -75,7 +77,7 @@ function fake(
       else store.set(k, v);
     },
   };
-  return { api, log, messages, tabs, store, windows, windowOpts, minimized, t: createTabs(api) };
+  return { api, log, messages, tabs, store, windows, windowOpts, minimized, setStyle: (v: 'minimized' | 'small') => (style = v), t: createTabs(api) };
 }
 
 const OWNED = { tabId: 1, windowId: 9 };
@@ -295,6 +297,31 @@ describe('the notifications tab', () => {
     const f = fake();
     await f.t.ensureNotificationsTab();
     expect(f.minimized).toEqual([100]);
+  });
+
+  it('opens a small unfocused popup, and does not minimize it, when the user chose the small window', async () => {
+    const f = fake();
+    f.setStyle('small');
+    await f.t.ensureNotificationsTab();
+    expect(f.windowOpts).toEqual([{ url: NOTIFICATIONS_URL, type: 'popup', width: 420, height: 320, focused: false }]);
+    expect(f.minimized).toEqual([]);
+    await expect(f.t.notificationsTabId()).resolves.toBe(500);
+  });
+
+  it('uses the small window for the timeline window too', async () => {
+    const f = fake();
+    f.setStyle('small');
+    await f.t.ensureTab();
+    expect(f.windowOpts[0]).toMatchObject({ url: HOME_URL, type: 'popup', focused: false });
+  });
+
+  it('falls back to the small window when the style cannot be read', async () => {
+    const f = fake();
+    f.api.windowStyle = async () => {
+      throw new Error('storage');
+    };
+    await f.t.ensureNotificationsTab();
+    expect(f.windowOpts[0]).toMatchObject({ type: 'popup', focused: false });
   });
 
   it('never minimizes anything when it opens its tab in its own window', async () => {

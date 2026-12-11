@@ -99,6 +99,14 @@ function wire(): void {
     }
   });
 
+  const style = el('window-style') as HTMLSelectElement;
+  void chrome.storage.local.get('windowStyle').then((r) => {
+    style.value = r.windowStyle === 'minimized' ? 'minimized' : 'small';
+  });
+  style.addEventListener('change', () => {
+    void chrome.storage.local.set({ windowStyle: style.value === 'minimized' ? 'minimized' : 'small' });
+  });
+
   void load();
   askStatus();
   setInterval(askStatus, 2_000);

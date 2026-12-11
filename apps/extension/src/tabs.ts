@@ -60,6 +60,8 @@ export type TabsApi = {
   createWindow(opts: chrome.windows.CreateData): Promise<{ id?: number; tabs?: TabInfo[] } | undefined>;
   /** Minimizes a window the worker created; some window managers ignore `state: 'minimized'` at creation. */
   minimizeWindow(windowId: number): Promise<void>;
+  /** How the worker's own windows look: out of sight in the taskbar, or small and unfocused in a corner. */
+  windowStyle(): Promise<'minimized' | 'small'>;
   /** Opens a background tab in a window the worker created; rejects when the window is gone. */
   createTab(opts: { windowId: number; url: string }): Promise<TabInfo | undefined>;
   reload(tabId: number): Promise<void>;
@@ -95,7 +97,22 @@ export function chooseTab(tabs: TabInfo[], except: number | null = null): number
 
 type Owned = { tabId: number; windowId: number };
 
+const SMALL_WINDOW = { type: 'popup', width: 420, height: 320, focused: false } as const;
+
 export function createTabs(api: TabsApi) {
+  /**
+   * A window of the worker's own. A minimized page may never render on some systems (X then loads
+   * nothing), so the user can choose a small unfocused window instead; it is never one of theirs.
+   */
+  async function openHelperWindow(url: string) {
+    const style = await api.windowStyle().catch(() => 'small' as const);
+    if (style === 'small') return api.createWindow({ url, ...SMALL_WINDOW });
+    const win = await api.createWindow({ url, state: 'minimized', focused: false });
+    // Some window managers ignore the creation state.
+    if (win?.id !== undefined) await api.minimizeWindow(win.id).catch(() => undefined);
+    return win;
+  }
+
   let chosenCache: Chosen | null | undefined;
   let notifCache: Owned | null | undefined;
 
@@ -174,10 +191,9 @@ export function createTabs(api: TabsApi) {
       await api.waitLoaded(reuse, false);
       return false;
     }
-    const win = await api.createWindow({ url: HOME_URL, state: 'minimized', focused: false });
+    const win = await openHelperWindow(HOME_URL);
     const tabId = win?.tabs?.[0]?.id;
     if (!win || win.id === undefined || tabId === undefined) return false;
-    await api.minimizeWindow(win.id).catch(() => undefined);
     await setChosen({ tabId, windowId: win.id });
     await api.waitLoaded(tabId, false);
     return true;
@@ -253,10 +269,9 @@ export function createTabs(api: TabsApi) {
       // The window may have gone since: then createTab rejects and a new window is opened instead.
       if (tab && typeof tab.id === 'number') return { tabId: tab.id, windowId: tab.windowId ?? chosen.windowId };
     }
-    const win = await api.createWindow({ url: NOTIFICATIONS_URL, state: 'minimized', focused: false });
+    const win = await openHelperWindow(NOTIFICATIONS_URL);
     const tabId = win?.tabs?.[0]?.id;
     if (!win || win.id === undefined || tabId === undefined) return null;
-    await api.minimizeWindow(win.id).catch(() => undefined);
     return { tabId, windowId: win.id };
   }
 
