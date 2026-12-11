@@ -16,12 +16,12 @@ const ACTIONS: { kind: Exclude<XActionKind, 'compose'>; label: string; icon: Ico
  * The author's X picture (a checked https URL, drawn with no referrer, like the post's images), or
  * their initial when there is none or it doesn't load.
  */
-function XAvatar({ name, src }: { name: string; src: string | null }) {
+export function XAvatar({ name, src, className = 'nu-x-post__avatar' }: { name: string; src: string | null; className?: string }) {
   const [failed, setFailed] = useState<string | null>(null);
   if (src && failed !== src) {
     return (
       <img
-        className="nu-avatar nu-x-post__avatar"
+        className={`nu-avatar ${className}`}
         data-nu-role="x-post-avatar"
         src={src}
         alt=""
@@ -33,7 +33,7 @@ function XAvatar({ name, src }: { name: string; src: string | null }) {
   }
   return (
     <div
-      className="nu-avatar nu-avatar--fallback nu-x-post__avatar"
+      className={`nu-avatar nu-avatar--fallback ${className}`}
       aria-hidden="true"
       style={{ ['--nu-avatar-hue' as string]: nameHue(name) }}
     >

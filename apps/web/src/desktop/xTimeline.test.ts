@@ -1,6 +1,6 @@
-import { act, renderHook, waitFor } from '@testing-library/react';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { StrictMode } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type Listener = (data: unknown) => void;
 const state = vi.hoisted(() => ({
@@ -13,7 +13,17 @@ const state = vi.hoisted(() => ({
 
 vi.mock('./desktopBridge', () => ({ desktopBridge: () => state.bridge }));
 
-import { clearXCache, openXDraft, readXPairing, readXPosts, useXEnabled, useXSource, useXTimeline } from './xTimeline';
+import {
+  clearXCache,
+  openXDraft,
+  readXNotifications,
+  readXPairing,
+  readXPosts,
+  useXEnabled,
+  useXNotifications,
+  useXSource,
+  useXTimeline,
+} from './xTimeline';
 
 function fakeBridge(info: unknown = { settings: { xTimeline: true } }, xState: unknown = { enabled: true, status: 'loading', posts: [] }) {
   state.listeners = new Map();
@@ -38,8 +48,15 @@ function calls(method: string) {
   return state.bridge!.request.mock.calls.filter((c) => c[0] === method).length;
 }
 
-const rawPost = { id: '123', url: 'https://evil.example/x', text: 'hi', time: '2026-01-01T00:00:00Z', images: ['http://a/1.png', 'https://a/2.png'] };
+const rawPost = {
+  id: '123',
+  url: 'https://evil.example/x',
+  text: 'hi',
+  time: '2026-01-01T00:00:00Z',
+  images: ['http://a/1.png', 'https://a/2.png'],
+};
 
+afterEach(cleanup);
 beforeEach(() => {
   state.bridge = null;
   clearXCache();
@@ -54,7 +71,13 @@ describe('readXPosts', () => {
     expect(out[0]!.time).toBe('2026-01-01T00:00:00Z');
   });
   it('caps, cleans and defaults', () => {
-    const many = Array.from({ length: 80 }, (_, i) => ({ id: String(i), text: 'x'.repeat(2000), author: { handle: '@me' }, counts: { likes: -3, reposts: 2.7 }, time: 'nope' }));
+    const many = Array.from({ length: 80 }, (_, i) => ({
+      id: String(i),
+      text: 'x'.repeat(2000),
+      author: { handle: '@me' },
+      counts: { likes: -3, reposts: 2.7 },
+      time: 'nope',
+    }));
     const out = readXPosts(many);
     expect(out).toHaveLength(50);
     expect(out[0]!.text).toHaveLength(1000);
@@ -276,5 +299,159 @@ describe('extensionOffline and pairing', () => {
     state.bridge!.request = vi.fn(async () => 'nope');
     const second = renderHook(() => useXSource());
     await waitFor(() => expect(second.result.current).toBe('window'));
+  });
+});
+
+const rawNote = {
+  id: 'n-1',
+  kind: 'like',
+  text: 'liked your post',
+  actors: [{ name: 'Luna', handle: '@luna', avatar: 'https://a/1.png' }],
+  time: '2026-01-01T00:00:00Z',
+  postId: '77',
+};
+
+describe('readXNotifications', () => {
+  it('rebuilds items and drops hostile entries', () => {
+    const out = readXNotifications([
+      rawNote,
+      { ...rawNote, id: 'bad id!' },
+      { ...rawNote, id: 'n-2', postId: 'abc', kind: 'weird', actors: [{ name: 'A', avatar: 'http://a/1.png' }, 5, null] },
+      5,
+      null,
+    ]);
+    expect(out).toHaveLength(2);
+    expect(out[0]).toMatchObject({ id: 'n-1', kind: 'like', postId: '77', url: 'https://x.com/i/web/status/77' });
+    expect(out[0]!.actors[0]).toEqual({ name: 'Luna', handle: 'luna', avatar: 'https://a/1.png' });
+    expect(out[1]).toMatchObject({ kind: 'other', postId: null, url: 'https://x.com/notifications' });
+    expect(out[1]!.actors).toEqual([{ name: 'A', handle: '', avatar: null }]);
+  });
+  it('caps counts and lengths, and non-arrays give []', () => {
+    const many = Array.from({ length: 60 }, (_, i) => ({
+      id: `n${i}`,
+      text: 'x'.repeat(2000),
+      time: 'nope',
+      actors: Array.from({ length: 9 }, () => ({ name: 'n'.repeat(300) })),
+    }));
+    const out = readXNotifications(many);
+    expect(out).toHaveLength(50);
+    expect(out[0]!.text).toHaveLength(500);
+    expect(out[0]!.actors).toHaveLength(5);
+    expect(out[0]!.actors[0]!.name).toHaveLength(100);
+    expect(out[0]!.time).toBeNull();
+    expect(readXNotifications('x')).toEqual([]);
+    expect(readXNotifications({})).toEqual([]);
+  });
+});
+
+describe('useXTimeline unread', () => {
+  it('comes from the state and the events, clamped to 0..999', async () => {
+    fakeBridge(undefined, { enabled: true, status: 'ok', posts: [], unread: 3 });
+    const { result } = renderHook(() => useXTimeline(true));
+    await waitFor(() => expect(result.current.unread).toBe(3));
+    act(() => emit('xPosts', { status: 'ok', posts: [], unread: 1e9 }));
+    expect(result.current.unread).toBe(999);
+    for (const bad of ['5', -4, Number.NaN, null, undefined]) {
+      act(() => emit('xPosts', { status: 'ok', posts: [], unread: bad }));
+      expect(result.current.unread).toBe(0);
+    }
+    act(() => emit('xPosts', { status: 'ok', posts: [], unread: 7.9 }));
+    expect(result.current.unread).toBe(7);
+  });
+  it('is 0 in a browser', () => {
+    state.bridge = null;
+    expect(renderHook(() => useXTimeline(true)).result.current.unread).toBe(0);
+  });
+});
+
+describe('useXNotifications', () => {
+  function notifBridge(
+    timeline: unknown = { status: 'ok', posts: [], unread: 0 },
+    notes: unknown = { supported: true, status: 'loading', items: [] }
+  ) {
+    fakeBridge();
+    state.bridge!.request = vi.fn(async (method: string) => {
+      if (method === 'xGetNotifications') return notes;
+      if (method === 'xGetState') return timeline;
+      return null;
+    });
+  }
+  it('is unsupported and sends nothing in a browser', () => {
+    state.bridge = null;
+    const { result } = renderHook(() => useXNotifications(true));
+    expect(result.current).toMatchObject({ supported: false, status: 'off', items: [] });
+    result.current.openItem({ id: 'a', kind: 'like', text: '', actors: [], time: null, postId: null, url: '' });
+  });
+  it('sends nothing while disabled', async () => {
+    notifBridge();
+    const { result } = renderHook(() => useXNotifications(false));
+    expect(result.current.status).toBe('off');
+    expect(calls('xStartNotifications')).toBe(0);
+    expect(calls('xGetNotifications')).toBe(0);
+  });
+  it('starts on mount, reads state and events, and stops on unmount', async () => {
+    notifBridge(undefined, { supported: true, status: 'ok', items: [rawNote] });
+    const { result, unmount } = renderHook(() => useXNotifications(true));
+    expect(calls('xStartNotifications')).toBe(1);
+    await waitFor(() => expect(result.current.items).toHaveLength(1));
+    expect(result.current.status).toBe('ok');
+    act(() => emit('xNotifications', { supported: true, status: 'signedOut', items: [] }));
+    expect(result.current.status).toBe('signedOut');
+    expect(result.current.items).toEqual([]);
+    unmount();
+    expect(calls('xStopNotifications')).toBe(1);
+  });
+  it('stops when enabled flips false and starts again when it flips true', async () => {
+    notifBridge();
+    const { rerender } = renderHook(({ on }) => useXNotifications(on), { initialProps: { on: true } });
+    rerender({ on: false });
+    expect(calls('xStopNotifications')).toBe(1);
+    rerender({ on: true });
+    expect(calls('xStartNotifications')).toBe(2);
+  });
+  it('ignores a late reply after unmount and bad payloads', async () => {
+    notifBridge();
+    const { result, unmount } = renderHook(() => useXNotifications(true));
+    act(() => emit('xNotifications', { supported: true, status: 'bogus', items: 'nope' }));
+    expect(result.current.status).toBe('unreadable');
+    expect(result.current.items).toEqual([]);
+    unmount();
+    expect(state.listeners.get('xNotifications')?.size ?? 0).toBe(0);
+  });
+  it('restarts once after an off event while the timeline is not off, never in a loop', async () => {
+    notifBridge({ status: 'ok', posts: [], unread: 0 });
+    renderHook(() => useXNotifications(true));
+    await waitFor(() => expect(calls('xGetState')).toBe(1));
+    await act(async () => undefined);
+    act(() => emit('xNotifications', { supported: true, status: 'off', items: [] }));
+    expect(calls('xStartNotifications')).toBe(2);
+    act(() => emit('xNotifications', { supported: true, status: 'off', items: [] }));
+    expect(calls('xStartNotifications')).toBe(2);
+    act(() => emit('xNotifications', { supported: true, status: 'loading', items: [] }));
+    act(() => emit('xNotifications', { supported: true, status: 'off', items: [] }));
+    expect(calls('xStartNotifications')).toBe(3);
+  });
+  it('does not restart when the timeline itself is off', async () => {
+    notifBridge({ status: 'off', posts: [], unread: 0 });
+    renderHook(() => useXNotifications(true));
+    await waitFor(() => expect(calls('xGetState')).toBe(1));
+    await act(async () => undefined);
+    act(() => emit('xNotifications', { supported: true, status: 'off', items: [] }));
+    expect(calls('xStartNotifications')).toBe(1);
+    act(() => emit('xPosts', { status: 'loading', posts: [], unread: 0 }));
+    act(() => emit('xNotifications', { supported: true, status: 'off', items: [] }));
+    expect(calls('xStartNotifications')).toBe(2);
+  });
+  it('sends the right request for a post item, a follow item and refresh', async () => {
+    notifBridge();
+    const { result } = renderHook(() => useXNotifications(true));
+    const base = { id: 'a', kind: 'like' as const, text: '', actors: [], time: null, url: '' };
+    result.current.openItem({ ...base, postId: '77' });
+    result.current.openItem({ ...base, kind: 'follow', postId: null });
+    result.current.refresh();
+    const sent = state.bridge!.request.mock.calls;
+    expect(sent).toContainEqual(['xOpenAction', { kind: 'open', id: '77' }]);
+    expect(sent).toContainEqual(['xOpenAction', { kind: 'notifications', id: null }]);
+    expect(calls('xRefresh')).toBe(1);
   });
 });

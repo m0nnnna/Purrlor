@@ -79,3 +79,77 @@
   color: var(--nu-color-text-muted);
   font-size: var(--nu-font-size-xs);
 }
+
+/* The Timeline | Notifications switch of the X tab, and the unread badge on it. */
+.nu-x-timeline__switch {
+  display: inline-flex;
+  gap: var(--nu-space-1);
+}
+
+.nu-x-timeline__tab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nu-space-1);
+  padding: var(--nu-space-1) var(--nu-space-3);
+  border: 0;
+  border-radius: var(--nu-radius-md);
+  background: transparent;
+  color: var(--nu-color-text-muted);
+  font: inherit;
+  font-size: var(--nu-font-size-sm);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.nu-x-timeline__tab--active {
+  background: var(--nu-color-bg-tertiary);
+  color: var(--nu-color-text);
+}
+
+.nu-x-timeline__badge {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--nu-color-accent);
+  color: var(--nu-color-on-accent, #fff);
+  font-size: var(--nu-font-size-xs);
+  line-height: 18px;
+  text-align: center;
+}
+
+/* One X notification: a single button, so the whole card is the click target. */
+.nu-x-notification__main {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--nu-space-3);
+  width: 100%;
+  padding: var(--nu-space-3);
+  border: 0;
+  border-bottom: 1px solid var(--nu-color-border);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.nu-x-notification__main:hover {
+  background: var(--nu-color-bg-tertiary);
+}
+
+.nu-x-notification__avatar {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  font-size: 15px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.nu-x-notification__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nu-space-1);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

@@ -28,6 +28,11 @@ const MAX_IMAGES = 4;
 const MAX_URL = 2048;
 /** An ISO timestamp is about 24 characters; anything longer is not parsed at all. */
 const MAX_TIME = 64;
+const MAX_NOTIFICATIONS = 50;
+const MAX_ACTORS = 5;
+const MAX_NOTIFICATION_TEXT = 500;
+const MAX_UNREAD = 999;
+const NOTIFICATION_KINDS: readonly string[] = ['like', 'repost', 'reply', 'mention', 'follow', 'quote', 'other'];
 const STATUSES: readonly XStatus[] = ['off', 'loading', 'ok', 'signedOut', 'unreadable', 'extensionOffline'];
 
 function obj(v: unknown): Record<string, unknown> | null {
@@ -87,6 +92,64 @@ export function readXPosts(raw: unknown): XPost[] {
   return out;
 }
 
+export type XNotificationKind = 'like' | 'repost' | 'reply' | 'mention' | 'follow' | 'quote' | 'other';
+
+/** One item of X's notifications page. Plain text only; `postId` is a checked status id or null. */
+export type XNotification = {
+  id: string;
+  kind: XNotificationKind;
+  text: string;
+  actors: { name: string; handle: string; avatar: string | null }[];
+  time: string | null;
+  postId: string | null;
+  url: string;
+};
+
+export type XNotificationsState = { supported: boolean; status: XStatus; items: XNotification[] };
+
+/** The same bounds and checks as the desktop's parseXNotifications; never throws. */
+export function readXNotifications(raw: unknown): XNotification[] {
+  if (!Array.isArray(raw)) return [];
+  const out: XNotification[] = [];
+  for (const entry of raw) {
+    if (out.length >= MAX_NOTIFICATIONS) break;
+    const e = obj(entry);
+    if (!e || typeof e.id !== 'string' || !/^[\w-]{1,64}$/.test(e.id)) continue;
+    const actors: XNotification['actors'] = [];
+    if (Array.isArray(e.actors)) {
+      for (const a of e.actors) {
+        if (actors.length >= MAX_ACTORS) break;
+        const o = obj(a);
+        if (!o) continue;
+        actors.push({ name: str(o.name, 100), handle: str(o.handle, 51).replace(/^@/, '').slice(0, 50), avatar: httpsUrl(o.avatar) });
+      }
+    }
+    const time = typeof e.time === 'string' && e.time.length <= MAX_TIME && Number.isFinite(Date.parse(e.time)) ? e.time : null;
+    const postId = typeof e.postId === 'string' && /^\d{1,25}$/.test(e.postId) ? e.postId : null;
+    const handle = actors[0]?.handle ?? '';
+    const url = postId
+      ? `https://x.com/i/web/status/${postId}`
+      : /^[A-Za-z0-9_]{1,15}$/.test(handle)
+        ? `https://x.com/${handle}`
+        : 'https://x.com/notifications';
+    out.push({
+      id: e.id,
+      kind: typeof e.kind === 'string' && NOTIFICATION_KINDS.includes(e.kind) ? (e.kind as XNotificationKind) : 'other',
+      text: str(e.text, MAX_NOTIFICATION_TEXT),
+      actors,
+      time,
+      postId,
+      url,
+    });
+  }
+  return out;
+}
+
+/** The unread badge: a finite number, floored into 0..999; anything else is 0. */
+function readUnread(v: unknown): number {
+  return typeof v === 'number' && Number.isFinite(v) ? Math.min(MAX_UNREAD, Math.max(0, Math.floor(v))) : 0;
+}
+
 function readStatus(v: unknown): XStatus | null {
   return typeof v === 'string' && (STATUSES as readonly string[]).includes(v) ? (v as XStatus) : null;
 }
@@ -108,7 +171,7 @@ export function readXPairing(raw: unknown): XPairing | null {
 }
 
 /** The last posts and status seen this session. In memory only, never in localStorage. */
-let cache: { status: XStatus; posts: XPost[] } | null = null;
+let cache: { status: XStatus; posts: XPost[]; unread: number } | null = null;
 
 export function clearXCache(): void {
   cache = null;
@@ -117,33 +180,36 @@ export function clearXCache(): void {
 export function useXTimeline(enabled: boolean): {
   status: XStatus;
   posts: XPost[];
+  unread: number;
   refresh(): void;
   openAction(kind: XActionKind, id?: string, text?: string): void;
   openLogin(): void;
 } {
   const bridge = desktopBridge();
   const active = bridge !== null && enabled;
-  const [seen, setSeen] = useState<{ status: XStatus; posts: XPost[] }>(() => cache ?? { status: 'loading', posts: [] });
+  const [seen, setSeen] = useState<{ status: XStatus; posts: XPost[]; unread: number }>(
+    () => cache ?? { status: 'loading', posts: [], unread: 0 }
+  );
 
   useEffect(() => {
     if (!bridge || !enabled) return;
     let live = true;
-    const apply = (status: unknown, posts: unknown) => {
+    const apply = (status: unknown, posts: unknown, unread: unknown) => {
       if (!live) return;
-      const next = { status: readStatus(status) ?? 'unreadable', posts: readXPosts(posts) };
+      const next = { status: readStatus(status) ?? 'unreadable', posts: readXPosts(posts), unread: readUnread(unread) };
       cache = next;
       setSeen(next);
     };
     const off = bridge.on('xPosts', (data) => {
       const d = obj(data);
-      if (d) apply(d.status, d.posts);
+      if (d) apply(d.status, d.posts, d.unread);
     });
     bridge.request('xStart').catch(() => undefined);
     bridge
       .request<unknown>('xGetState')
       .then((data) => {
         const d = obj(data);
-        if (d) apply(d.status, d.posts);
+        if (d) apply(d.status, d.posts, d.unread);
       })
       .catch(() => undefined);
     return () => {
@@ -158,7 +224,8 @@ export function useXTimeline(enabled: boolean): {
   }, [active, bridge]);
   const openAction = useCallback(
     (kind: XActionKind, id?: string, text?: string) => {
-      if (active) bridge.request('xOpenAction', { kind, id: id ?? null, ...(typeof text === 'string' ? { text } : {}) }).catch(() => undefined);
+      if (active)
+        bridge.request('xOpenAction', { kind, id: id ?? null, ...(typeof text === 'string' ? { text } : {}) }).catch(() => undefined);
     },
     [active, bridge]
   );
@@ -166,8 +233,96 @@ export function useXTimeline(enabled: boolean): {
     if (active) bridge.request('xOpenLogin').catch(() => undefined);
   }, [active, bridge]);
 
-  if (!active) return { status: 'off', posts: [], refresh, openAction, openLogin };
-  return { status: seen.status, posts: seen.posts, refresh, openAction, openLogin };
+  if (!active) return { status: 'off', posts: [], unread: 0, refresh, openAction, openLogin };
+  return { status: seen.status, posts: seen.posts, unread: seen.unread, refresh, openAction, openLogin };
+}
+
+function readNotificationsState(raw: unknown): XNotificationsState | null {
+  const d = obj(raw);
+  if (!d) return null;
+  return { supported: d.supported === true, status: readStatus(d.status) ?? 'unreadable', items: readXNotifications(d.items) };
+}
+
+/**
+ * X's notifications, read by the desktop app through the Chrome extension's second tab. It runs only
+ * while `enabled` (the view is showing), so leaving the view stops that tab. In a browser, or on the
+ * built-in window source, `supported` is false.
+ */
+export function useXNotifications(enabled: boolean): {
+  supported: boolean;
+  status: XStatus;
+  items: XNotification[];
+  refresh(): void;
+  openItem(item: XNotification): void;
+} {
+  const bridge = desktopBridge();
+  const active = bridge !== null && enabled;
+  const [seen, setSeen] = useState<XNotificationsState>({ supported: true, status: 'loading', items: [] });
+
+  useEffect(() => {
+    if (!bridge || !enabled) return;
+    let live = true;
+    // The timeline's own status, to tell "the desktop cleared the state on a restart" from "the timeline is off".
+    let timelineOff = false;
+    // One restart per run of `off` events, so a persistent `off` can never loop.
+    let restarted = false;
+    const start = () => bridge.request('xStartNotifications').catch(() => undefined);
+    const apply = (raw: unknown) => {
+      if (!live) return;
+      const next = readNotificationsState(raw);
+      if (!next) return;
+      setSeen(next);
+      if (next.status !== 'off') {
+        restarted = false;
+      } else if (next.supported && !timelineOff && !restarted) {
+        restarted = true;
+        start();
+      }
+    };
+    const offNotes = bridge.on('xNotifications', apply);
+    const offPosts = bridge.on('xPosts', (data) => {
+      const d = obj(data);
+      if (d) timelineOff = readStatus(d.status) === 'off';
+    });
+    start();
+    bridge
+      .request<unknown>('xGetNotifications')
+      .then((raw) => {
+        if (!live) return;
+        const next = readNotificationsState(raw);
+        if (next) setSeen(next);
+      })
+      .catch(() => undefined);
+    bridge
+      .request<unknown>('xGetState')
+      .then((raw) => {
+        const d = obj(raw);
+        if (live && d) timelineOff = readStatus(d.status) === 'off';
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+      offNotes();
+      offPosts();
+      bridge.request('xStopNotifications').catch(() => undefined);
+    };
+  }, [bridge, enabled]);
+
+  const refresh = useCallback(() => {
+    if (active) bridge.request('xRefresh').catch(() => undefined);
+  }, [active, bridge]);
+  const openItem = useCallback(
+    (item: XNotification) => {
+      if (!active) return;
+      const open = item.postId !== null && /^\d{1,25}$/.test(item.postId);
+      bridge.request('xOpenAction', open ? { kind: 'open', id: item.postId } : { kind: 'notifications', id: null }).catch(() => undefined);
+    },
+    [active, bridge]
+  );
+
+  if (!bridge) return { supported: false, status: 'off', items: [], refresh, openItem };
+  if (!enabled) return { supported: seen.supported, status: 'off', items: [], refresh, openItem };
+  return { supported: seen.supported, status: seen.status, items: seen.items, refresh, openItem };
 }
 
 /** Ask the desktop app to open an X compose draft with this text. True only when it opened one. */
