@@ -57,7 +57,7 @@ posts:
 | `xOpenLogin` | | nothing |
 | `xOpenAction` | `{ kind, id, text? }`, `kind` one of `like`, `reply`, `repost`, `open`, `compose`, `notifications`; `id` a numeric status id (`null` for `compose` and `notifications`); `text` (a string, at most 5000 characters) only matters for `compose` | `{ opened }` |
 | `xGetNotifications` | | `{ supported, status, items }`; `supported` is true only on the extension source |
-| `xStartNotifications` | | nothing; `xNotifications` events follow (extension source only, and only while the timeline runs) |
+| `xStartNotifications` | | nothing; `xNotifications` events follow (extension source only, and only while the timeline runs: one that comes before `xStart` is remembered and sent when the timeline starts) |
 | `xStopNotifications` | | nothing |
 
 Event `xPosts` carries `{ status, posts, unread }` whenever one of them changes; `unread` is X's
@@ -94,11 +94,19 @@ says "Notifications need the Chrome extension source." (`xGetNotifications` answ
   allowed X page, else it is released and never touched again. The desktop sends `startNotifications`
   when the Notifications view opens and `stopNotifications` when it is left; the tab is also closed
   when the timeline stops, the setting or source is switched, the extension is disconnected and when
-  a new worker run starts (a leftover tab is closed at boot). `refresh` reloads it while it is open,
+  a new worker run starts (a leftover tab is closed at boot). When the extension comes back (online
+  again or a hello) while the view is not open, the desktop sends `stopNotifications` again, so a
+  worker that missed the stop cannot keep the tab reading; while it is open the view shows the
+  extension offline and then loading again. `refresh` reloads it while it is open,
   and a tab that wandered off `/notifications` (the login page, `/home`) is navigated back to
   `x.com/notifications`.
 - **What is read.** The content script acts on `/notifications` and its sub-paths, reads at most
-  every 2 s for 15 s and then once a minute, and scrolls up to 3 times per load. Per item: the
+  every 2 s for 15 s and then once a minute, and scrolls up to 3 times per load, but only in the
+  extension's own notifications tab: it scrolls only after the worker's notifications `reread`
+  (`{ type: 'reread', notifications: true }`), which the worker sends only to that tab, after it
+  loads and after each refresh. Your own x.com/notifications tab (or an "Open X" popup that went
+  there) is read but never scrolled, its reads are dropped by the worker, and it is never reloaded,
+  navigated or closed. Per item: the
   summary line as plain text, the kind (`like`, `repost`, `reply`, `mention`, `follow`, `quote`,
   `other`, guessed from X's English wording of the summary), up to 5 actors (name, handle, avatar),
   the time and the post it points at. The desktop validates all of it (`parseXNotifications`): at
@@ -115,8 +123,12 @@ says "Notifications need the Chrome extension source." (`xGetNotifications` answ
   without opening the second tab. It arrives as `unread` in `xPosts` and `xGetState`.
 - **States shown.** Loading, empty ("No notifications yet."), signed out ("Sign in to X in your
   browser to see notifications." with Log in), "Couldn't read X notifications, open it to check"
-  (also when the extension is offline) with Open X, and the extension-only notice above. The view
-  refreshes every 5 minutes while it is open and on the refresh button.
+  (also when the extension is offline) with Open X, and the extension-only notice above. An
+  unreadable read shows as loading for the first 12 s after the view starts or refreshes. The
+  desktop's 5-minute refresh, which runs while the timeline does, also reloads the notifications
+  tab while the view is open, and so does the refresh button.
+- **X probably marks them seen.** Opening x.com/notifications in the second tab is likely to make X
+  mark those notifications as seen and clear its own badge, as opening the page yourself would.
 - **Clicking an item** opens it in the small action window (`xOpenAction`): the post for an item
   with one (`open`), else the notifications page (`notifications`). Nothing else is done there.
 
@@ -142,7 +154,10 @@ cut to 1000 code points, still an `https://x.com/...` url checked by `isXUrl` on
 destination (global feed, a profile or a public Space) a checkbox "Add a link to the Purrlor post"
 (on by default) appends the post's public web link as a last line (`docs/public-web.md`).
 A counter shows the length against X's 280 (a link counts 23). Over the limit it warns that only an
-account that allows long posts can send it, and still opens the draft.
+account that allows long posts can send it, and still opens the draft. Over 1000 characters it
+says the X draft will be cut at 1000 (the page sends only those 1000 code points, so a long text
+never runs into the bridge's 5000 limit). In `Purrlor + X draft`, a text over Purrlor's own 500
+greys out Post and says so ("Purrlor allows 500 characters: shorten it, or choose X draft only").
 
 **Media.** X's intent page cannot carry media, so after the draft opens a helper panel
 (`XDraftHelper`) stays under the post box until dismissed:
@@ -248,7 +263,9 @@ intent pages (`x.com/intent/like?tweet_id=<id>`, `/intent/retweet?tweet_id=<id>`
 navigates to an X page that is not the intent flow or a sign-in page, the extension closes that window
 about a second later (the existing close hook refreshes the Feed). Popups for New post and Open are
 never closed this way, and a popup that stays on the intent page is left for you to close. The
-built-in window source does the same for its own action window.
+built-in window source does the same for its own action window; there a new action closes the
+previous action window, except a compose window or draft (`/compose/`, `/intent/post?text=`),
+which stays open beside the new one until you close it (or the timeline is switched off).
 
 **Lifecycle.** The extension's service worker long-polls `/v1/commands`. On `start` it switches its
 content script on and finds an `x.com/home` tab, or opens a minimized window of its own on it. On
@@ -259,7 +276,8 @@ run. A reload (`refresh`) reloads only the tab the extension owns, and when that
 `x.com/home` instead. The extension's tab stays its own only while it is still in the window made
 for it and shows an X page; once you move it to another window or off X it is released: forgotten,
 never reloaded, navigated or closed, and a new minimized window is opened when one is needed. Your
-own tabs are never reloaded, navigated or closed; one stops being read once it leaves `/home`. When a popup the extension opened (for example "Log in") is closed, the
+own tabs are never reloaded, navigated or closed; one stops being read once it leaves `/home`
+(the extension's own notifications tab is the only one read on `/notifications`). When a popup the extension opened (for example "Log in") is closed, the
 worker refreshes at once, so a sign-in done there shows up without waiting for the 5-minute reload. The content script reads every 2 s for the
 first 15 s after load, then once a minute, and scrolls up to 3 times to load more posts. An
 unreachable server, a time-out or a non-200 is treated like `stop` and retried quietly (2 s, up to
@@ -271,17 +289,14 @@ unreachable server, a time-out or a non-200 is treated like `stop` and retried q
   and `notificationsLink` (`a[data-testid="AppTabBar_Notifications_Link"]`) were written without
   seeing X's real notifications page; correct them from the console dump below. The kind is guessed
   from English wording, so other languages show `other`.
-- **Hidden tabs may be throttled** also for the notifications tab (it lives in the minimized
-  window); Chrome may slow it so the list stops loading more.
 - **Not verified in a real Chrome yet.** The extension and the server are covered by unit tests
   with fakes only; see the hands-on check below.
 - **Hidden tabs may be throttled.** The extension's own window is minimized; Chrome may slow a
-  hidden page so X stops loading more posts. This is unconfirmed (check below).
+  hidden page so X stops loading more posts, in the timeline tab and the notifications tab alike.
+  This is unconfirmed (check below).
 - **Other /home tabs are touched too.** The content script runs in every open x.com/home tab while
   the timeline is on, so your other /home tabs can be scrolled up to 3 times per load. Only the
-  chosen tab's data is used. (Known limit.) The same goes for a tab of your own on
-  x.com/notifications: the content script scrolls it while the feature is active, and the worker
-  drops its reads (only the notifications tab the extension opened is forwarded).
+  chosen tab's data is used. (Known limit.)
 - **Any local program that holds the token can inject posts.** The token is the only secret, and
   it is stored in the desktop settings file in plain text. What gets in is bounded by `parseXPosts`
   (shape, https urls, lengths, 50 posts), and the page draws it as plain text.
@@ -380,8 +395,8 @@ Then the extension source:
     `chrome://extensions` ("service worker" link, Network and the window list) that the second tab is
     the extension's own (in its minimized window) and that none of your tabs was navigated. Leave the
     view (back to Timeline or another Feed tab): the second tab closes at once and no stray tab or
-    window stays. Do it again with your own x.com/notifications tab open: it is left alone (its reads
-    are dropped). Click an item with a post: the post opens in the small window. Sign out of X and
+    window stays. Do it again with your own x.com/notifications tab open: the content script reads it
+    but never scrolls it, its reads are dropped, and it is never reloaded, navigated or closed. Click an item with a post: the post opens in the small window. Sign out of X and
     refresh: the view says to sign in, and the second tab goes back to `x.com/notifications` after you
     sign in again. Note whether the list stops filling while the window is minimized.
 15. Cross-poster. In Purrlor's post box (X timeline on), for each of the three modes (`Purrlor`,

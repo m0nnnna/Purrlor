@@ -60,7 +60,10 @@ its own windows and tabs needs no permission.
   `/notifications` (and its sub-paths) and the login pages.
 - While Purrlor's Notifications view is open, it also reads `x.com/notifications` from a second tab
   of its own (in its minimized window, never one of yours), and closes that tab when the view is
-  left. Your own x.com/notifications tab is left alone. See `docs/x-timeline.md` ("Notifications").
+  left. Only that tab is scrolled on `/notifications`: your own x.com/notifications tab is read but
+  never scrolled, its reads are dropped, and it is never reloaded, navigated or closed. Opening the
+  page in the second tab probably makes X mark those notifications as seen. See `docs/x-timeline.md`
+  ("Notifications").
 - Like, Reply, Repost, Open and New post open a small browser popup on X's own page; you press X's
   buttons there yourself.
 - It does not call X's API, send cookies or read anything outside X.

@@ -106,7 +106,7 @@ else. Every message is JSON tagged `"purrlor": 1`:
 | `xRefresh` | | nothing; reloads the X page |
 | `xOpenLogin` | | nothing; opens the small X login window, or X's home when already signed in |
 | `xGetNotifications` | | `{ supported, status, items }` (X's notifications, extension source only; see `docs/x-timeline.md`) |
-| `xStartNotifications` / `xStopNotifications` | | nothing; start asks the extension to read its second tab and `xNotifications` events follow |
+| `xStartNotifications` / `xStopNotifications` | | nothing; start asks the extension to read its second tab and `xNotifications` events follow (a start before `xStart` is remembered until the timeline starts) |
 | `xOpenAction` | `{ kind, id, text? }` (`like`, `reply`, `repost`, `open`, `compose` or `notifications`; `id` a status id, `null` for `compose` and `notifications`; `text` at most 5000 characters, used only by `compose`, where the draft is cut to 1000 code points) | `{ opened }`; opens a small X window on that post, a compose draft on x.com/intent/post, or the notifications page |
 | `xGetPairing` | | `{ source, code, connected, portBusy }`: `source` is `extension` or `window` (the `xSource` setting); `code` is the `purrlor-pair:<port>:<token>` text while the extension source's local server runs, else `null`; `connected` is true while the extension polled within 60 s; `portBusy` is true when no port could be bound (the saved port, kept only while it lies in 47819..47828, then the nine above it, then 47819..47828; so at most 47837) |
 | `xSetSource` | `{ source }` (`extension` or `window`) | the same as `xGetPairing`; stops the old source and starts the new one |
