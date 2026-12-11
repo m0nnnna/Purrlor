@@ -101,11 +101,13 @@ else. Every message is JSON tagged `"purrlor": 1`:
 | `checkForUpdates` | | the update state (below); `update` events follow |
 | `installUpdate` | | nothing; the app restarts into the new version |
 | `changeServer` | | nothing; the app opens its change-server screen |
-| `xGetState` | | `{ enabled, status, posts }` (the X timeline, see `docs/x-timeline.md`) |
+| `xGetState` | | `{ enabled, status, posts, unread }` (the X timeline, see `docs/x-timeline.md`) |
 | `xStart` / `xStop` | | nothing; `xStart` starts the hidden X reader and `xPosts` events follow (only with the `xTimeline` setting on); `xStop` stops it whatever the setting |
 | `xRefresh` | | nothing; reloads the X page |
 | `xOpenLogin` | | nothing; opens the small X login window, or X's home when already signed in |
-| `xOpenAction` | `{ kind, id }` (`like`, `reply`, `repost`, `open` or `compose`; `id` a status id, `null` for `compose`) | `{ opened }`; opens a small X window on that post |
+| `xGetNotifications` | | `{ supported, status, items }` (X's notifications, extension source only; see `docs/x-timeline.md`) |
+| `xStartNotifications` / `xStopNotifications` | | nothing; start asks the extension to read its second tab and `xNotifications` events follow |
+| `xOpenAction` | `{ kind, id, text? }` (`like`, `reply`, `repost`, `open`, `compose` or `notifications`; `id` a status id, `null` for `compose` and `notifications`; `text` at most 5000 characters, used only by `compose`, where the draft is cut to 1000 code points) | `{ opened }`; opens a small X window on that post, a compose draft on x.com/intent/post, or the notifications page |
 | `xGetPairing` | | `{ source, code, connected, portBusy }`: `source` is `extension` or `window` (the `xSource` setting); `code` is the `purrlor-pair:<port>:<token>` text while the extension source's local server runs, else `null`; `connected` is true while the extension polled within 60 s; `portBusy` is true when no port could be bound (the saved port, kept only while it lies in 47819..47828, then the nine above it, then 47819..47828; so at most 47837) |
 | `xSetSource` | `{ source }` (`extension` or `window`) | the same as `xGetPairing`; stops the old source and starts the new one |
 | `xResetPairing` | | the same as `xGetPairing`; makes a new token, forgets the pinned extension and shows `connected: false` at once |
@@ -117,7 +119,7 @@ answer `{ purrlor: 1, id, result }` or `{ purrlor: 1, id, error }`. The app also
 when a bound key goes down or up, `update` (`{ state, version, error, releaseUrl, automatic }`, also
 in `getInfo`) as an update is checked for, downloaded and ready, `idle` (`{ idle }`) when you
 leave the computer or come back (the system's idle timer only says when the last input was, never
-what it was), and `xPosts` (`{ status, posts }`) when the X timeline changes. Desktop 1.0.0 has no bridge, so the page treats silence as "update the app".
+what it was), `xPosts` (`{ status, posts, unread }`) when the X timeline changes, and `xNotifications` (`{ supported, status, items }`) when the notifications change. Desktop 1.0.0 has no bridge, so the page treats silence as "update the app".
 
 ## Keybinds and privacy
 The keybinds work outside Purrlor because the app watches input system-wide through libuiohook

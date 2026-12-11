@@ -50,14 +50,19 @@ posts:
 
 | Method | Takes | Answers |
 |---|---|---|
-| `xGetState` | | `{ enabled, status, posts }` |
+| `xGetState` | | `{ enabled, status, posts, unread }` |
 | `xStart` | | nothing; `xPosts` events follow |
 | `xStop` | | nothing |
 | `xRefresh` | | nothing |
 | `xOpenLogin` | | nothing |
-| `xOpenAction` | `{ kind, id }`, `kind` one of `like`, `reply`, `repost`, `open`, `compose`; `id` a numeric status id (`null` for `compose`) | `{ opened }` |
+| `xOpenAction` | `{ kind, id, text? }`, `kind` one of `like`, `reply`, `repost`, `open`, `compose`, `notifications`; `id` a numeric status id (`null` for `compose` and `notifications`); `text` (a string, at most 5000 characters) only matters for `compose` | `{ opened }` |
+| `xGetNotifications` | | `{ supported, status, items }`; `supported` is true only on the extension source |
+| `xStartNotifications` | | nothing; `xNotifications` events follow (extension source only, and only while the timeline runs) |
+| `xStopNotifications` | | nothing |
 
-Event `xPosts` carries `{ status, posts }` whenever either changes. `status` is `off`, `loading`,
+Event `xPosts` carries `{ status, posts, unread }` whenever one of them changes; `unread` is X's
+notification badge, 0 to 999 (0 when off or unknown), and `xGetState` answers it too. Event
+`xNotifications` carries `{ supported, status, items }` (see Notifications). `status` is `off`, `loading`,
 `ok`, `signedOut` or `unreadable`. A post:
 
 ```ts
@@ -75,11 +80,95 @@ Event `xPosts` carries `{ status, posts }` whenever either changes. `status` is 
 
 The main process validates every read (`parseXPosts`) and the page draws the result as plain text.
 
+## Notifications
+
+The X tab has a switch, `Timeline | Notifications`, with an unread badge on "Notifications" while
+the count is above 0. The list is **extension source only**: on the built-in window source the view
+says "Notifications need the Chrome extension source." (`xGetNotifications` answers
+`supported: false`). Nothing is posted, marked read or clicked on X.
+
+- **The second tab.** The extension reads `x.com/notifications` from a second tab it owns, never one
+  of yours, even one already showing `/notifications`. It is created next to the extension's own
+  timeline tab in its window, or in a new minimized window when there is none. The ownership rules
+  are the timeline tab's: it exists, is still in the window the extension made for it and shows an
+  allowed X page, else it is released and never touched again. The desktop sends `startNotifications`
+  when the Notifications view opens and `stopNotifications` when it is left; the tab is also closed
+  when the timeline stops, the setting or source is switched, the extension is disconnected and when
+  a new worker run starts (a leftover tab is closed at boot). `refresh` reloads it while it is open,
+  and a tab that wandered off `/notifications` (the login page, `/home`) is navigated back to
+  `x.com/notifications`.
+- **What is read.** The content script acts on `/notifications` and its sub-paths, reads at most
+  every 2 s for 15 s and then once a minute, and scrolls up to 3 times per load. Per item: the
+  summary line as plain text, the kind (`like`, `repost`, `reply`, `mention`, `follow`, `quote`,
+  `other`, guessed from X's English wording of the summary), up to 5 actors (name, handle, avatar),
+  the time and the post it points at. The desktop validates all of it (`parseXNotifications`): at
+  most 50 items, id `^[\w-]{1,64}$`, text capped at 500 characters, names at 100, https avatars
+  only, a post id matching `^\d{1,25}$`, and the item's `url` rebuilt from the id (the post, else
+  the first actor's profile, else `x.com/notifications`), never taken from the page. Items without
+  an id from X get one from the post id, kind and time, or from a hash of their text.
+- **Wire.** `POST /v1/read` with `{ kind: 'notifications', status, items }`; a body without `kind`
+  is a timeline read as before (an older extension keeps working). Two more commands,
+  `startNotifications` and `stopNotifications`. The 1 MB cap and the authorization rules are
+  unchanged. A notifications read is accepted only while they are started.
+- **The count.** The unread badge is read from the sidebar's Notifications link on `/home` (the
+  timeline read carries it as `notificationCount`, 0 to 999, 0 when absent), so the badge works
+  without opening the second tab. It arrives as `unread` in `xPosts` and `xGetState`.
+- **States shown.** Loading, empty ("No notifications yet."), signed out ("Sign in to X in your
+  browser to see notifications." with Log in), "Couldn't read X notifications, open it to check"
+  (also when the extension is offline) with Open X, and the extension-only notice above. The view
+  refreshes every 5 minutes while it is open and on the refresh button.
+- **Clicking an item** opens it in the small action window (`xOpenAction`): the post for an item
+  with one (`open`), else the notifications page (`notifications`). Nothing else is done there.
+
+## Cross-poster
+
+In Purrlor's own post box a small control picks where a post goes. It appears only in the desktop
+app with "Show my X timeline" on, and works with both sources (it only opens a window). Modes,
+remembered between sessions in local storage (`purrlor.xDraftMode`):
+
+- `Purrlor` (default): as always.
+- `Purrlor + X draft`: the post is sent to Purrlor first, then X's draft opens with the same text.
+- `X draft only`: nothing is sent to Purrlor; the post box clears only once the draft has opened,
+  and the text is kept with an error if it could not.
+
+**What opens.** `https://x.com/intent/post?text=<text>` (`xOpenAction` kind `compose` with `text`)
+in the same small action window as Like and the rest (the extension's popup, the built-in window,
+or the default browser when the extension is offline). **The window is never closed by Purrlor, and
+you press X's own Post button: Purrlor never posts to X, never fills its compose box and never
+attaches a file there.** The link is built by `actionUrl('compose', undefined, text)`: percent-encoded,
+cut to 1000 code points, still an `https://x.com/...` url checked by `isXUrl` on both sides.
+
+**The text.** The post as typed, markdown left as written. In `Purrlor + X draft` with a public
+destination (global feed, a profile or a public Space) a checkbox "Add a link to the Purrlor post"
+(on by default) appends the post's public web link as a last line (`docs/public-web.md`).
+A counter shows the length against X's 280 (a link counts 23). Over the limit it warns that only an
+account that allows long posts can send it, and still opens the draft.
+
+**Media.** X's intent page cannot carry media, so after the draft opens a helper panel
+(`XDraftHelper`) stays under the post box until dismissed:
+
+- Photos (JPEG, PNG, WebP): a "Copy photo N" button each, which writes the photo to the clipboard
+  as PNG. Press it, then press Ctrl+V yourself in X's compose box.
+- Videos and GIFs cannot go on the clipboard: the panel says to attach them with X's own attach
+  button, from where you saved them. X allows 4 photos or 1 video per post and the panel says so
+  when you have more.
+- The panel keeps its own copies of the staged files until dismissed (the post box clears after
+  posting). Nothing is saved to disk and no file data goes through the desktop app or the bridge.
+
+## Privacy and terms
+
+Nothing about X, the notifications included, goes to the homeserver, Matrix, the token server or
+other users; the cross-poster sends X only the text you chose, through your own X window. Reading
+x.com's pages this way may be against X's terms of service. The extension never clicks, types,
+dispatches events or calls X's API, and its manifest permissions stay exactly `storage` and
+`alarms`.
+
 ## When X changes its markup
 
 X's markup is not an API and changes without notice. Every selector the reader uses is in one
 table, `SELECTORS` in `apps/desktop/src/shared/xDom.ts` (`primaryColumn`, `tweet`, `text`,
-`userName`, `avatar`, `photos`, `reply`, `retweet`, `like`, `time`, `statusLink`, `loginLink`).
+`userName`, `avatar`, `photos`, `reply`, `retweet`, `like`, `time`, `statusLink`, `loginLink`,
+`notification`, `notificationsLink`).
 Symptoms are the tab saying it can't read X's page (`unreadable`) or posts missing a field. To fix:
 open x.com/home in a browser, inspect the post, update the selector, adjust the fixture in the
 `xDom` tests, run the desktop tests and rebuild.
@@ -149,8 +238,8 @@ and shows "not connected" at once, so the old extension's requests get 401 until
 pasted. The settings keys are `xExtensionToken`, `xExtensionPort` and `xExtensionOrigin`.
 
 **What the extension never does.** It never clicks, types, dispatches events or calls X's API; it
-only reads the DOM and scrolls the page. It reads only `/home` and the login pages, never another X
-page. It talks to nothing but the desktop on 127.0.0.1. Its permissions are exactly `storage` and
+only reads the DOM and scrolls the page. It reads only `/home`, `/notifications` (and its sub-paths such as `/notifications/mentions`) and
+the login pages, never another X page. It talks to nothing but the desktop on 127.0.0.1. Its permissions are exactly `storage` and
 `alarms` (plus hosts for x.com, twitter.com and 127.0.0.1); it needs no `tabs` permission, since the
 x.com and twitter.com host permissions expose the url of exactly the tabs it looks at. Like, Reply and the rest
 still open X's own page in a small popup that you press yourself. Like, Repost and Reply open X's web
@@ -178,13 +267,21 @@ unreachable server, a time-out or a non-200 is treated like `stop` and retried q
 
 ### Limits of the extension source
 
+- **The notification selectors are a guess.** `notification` (`article[data-testid="notification"]`)
+  and `notificationsLink` (`a[data-testid="AppTabBar_Notifications_Link"]`) were written without
+  seeing X's real notifications page; correct them from the console dump below. The kind is guessed
+  from English wording, so other languages show `other`.
+- **Hidden tabs may be throttled** also for the notifications tab (it lives in the minimized
+  window); Chrome may slow it so the list stops loading more.
 - **Not verified in a real Chrome yet.** The extension and the server are covered by unit tests
   with fakes only; see the hands-on check below.
 - **Hidden tabs may be throttled.** The extension's own window is minimized; Chrome may slow a
   hidden page so X stops loading more posts. This is unconfirmed (check below).
 - **Other /home tabs are touched too.** The content script runs in every open x.com/home tab while
   the timeline is on, so your other /home tabs can be scrolled up to 3 times per load. Only the
-  chosen tab's data is used. (Known limit.)
+  chosen tab's data is used. (Known limit.) The same goes for a tab of your own on
+  x.com/notifications: the content script scrolls it while the feature is active, and the worker
+  drops its reads (only the notifications tab the extension opened is forwarded).
 - **Any local program that holds the token can inject posts.** The token is the only secret, and
   it is stored in the desktop settings file in plain text. What gets in is bounded by `parseXPosts`
   (shape, https urls, lengths, 50 posts), and the page draws it as plain text.
@@ -243,3 +340,62 @@ Then the extension source:
 12. With no x.com/home tab open and signed out, press "Log in" in the Feed and sign in in the popup,
     then close it: the extension's own tab goes back to `x.com/home` and the timeline fills at once
     (not after 5 minutes).
+
+13. Notifications selectors. On x.com/notifications in a normal tab (signed in), open the console and
+    paste this; it prints counts and tag names only, never any text, name or handle:
+
+    ```js
+    (() => {
+      const q = (s) => document.querySelectorAll(s);
+      const first = q('article[data-testid="notification"]')[0];
+      console.log({
+        path: location.pathname,
+        articles: q('article').length,
+        notificationTestId: q('[data-testid="notification"]').length,
+        cellInnerDiv: q('[data-testid="cellInnerDiv"]').length,
+        statusLinks: q('a[href*="/status/"]').length,
+        timeElements: q('time').length,
+        avatarImages: q('img[src*="profile_images"]').length,
+        firstItemTag: first ? first.tagName : null,
+        firstItemTestIds: first ? [...first.querySelectorAll('[data-testid]')].map((e) => e.getAttribute('data-testid')) : [],
+      });
+    })();
+    ```
+
+    Then on x.com/home, for the unread badge (the test id and the badge text length only):
+
+    ```js
+    (() => {
+      const link = document.querySelector('a[data-testid="AppTabBar_Notifications_Link"]');
+      console.log({
+        notificationsLink: !!link,
+        ariaLabelLength: link ? (link.getAttribute('aria-label') || '').length : null,
+        badgeTextLength: link ? (link.textContent || '').trim().length : null,
+        testIdsInside: link ? [...link.querySelectorAll('[data-testid]')].map((e) => e.getAttribute('data-testid')) : [],
+      });
+    })();
+    ```
+14. Notifications view. With the extension connected, open the X tab and press Notifications: the
+    list fills, and the badge matches X's own count on x.com. While it is showing, confirm in
+    `chrome://extensions` ("service worker" link, Network and the window list) that the second tab is
+    the extension's own (in its minimized window) and that none of your tabs was navigated. Leave the
+    view (back to Timeline or another Feed tab): the second tab closes at once and no stray tab or
+    window stays. Do it again with your own x.com/notifications tab open: it is left alone (its reads
+    are dropped). Click an item with a post: the post opens in the small window. Sign out of X and
+    refresh: the view says to sign in, and the second tab goes back to `x.com/notifications` after you
+    sign in again. Note whether the list stops filling while the window is minimized.
+15. Cross-poster. In Purrlor's post box (X timeline on), for each of the three modes (`Purrlor`,
+    `Purrlor + X draft`, `X draft only`), post once with one photo, once with one video and once with
+    one GIF:
+    - `Purrlor`: posts as before, no X window.
+    - `Purrlor + X draft`: the post appears in Purrlor, X's draft window opens with the text (and the
+      post link when public and ticked) and the helper panel shows. For the photo press "Copy photo
+      1", click in X's compose box and press Ctrl+V: the photo should attach. For the video and the
+      GIF the panel says to attach with X's attach button: do that. Press X's Post yourself and check
+      the window is never closed by Purrlor.
+    - `X draft only`: nothing is posted to Purrlor, the post box clears once the draft opened.
+    - Also try text over 280 characters (warns, still opens) and the mode surviving a restart.
+16. What to report back: for each step whether it worked; the output of both console snippets (they
+    contain no text); whether X's draft window kept the text and the link; whether Ctrl+V of a photo
+    attached it; the final url of anything that did not behave; and whether the minimized window
+    throttled the notifications list.

@@ -56,8 +56,11 @@ its own windows and tabs needs no permission.
 ## What it does and does not do
 
 - The page script reads the DOM with the same reader the desktop app uses and scrolls the page up
-  to 3 times per load to get more posts. It does nothing on any x.com page except `/home` and the
-  login pages.
+  to 3 times per load to get more posts. It does nothing on any x.com page except `/home`,
+  `/notifications` (and its sub-paths) and the login pages.
+- While Purrlor's Notifications view is open, it also reads `x.com/notifications` from a second tab
+  of its own (in its minimized window, never one of yours), and closes that tab when the view is
+  left. Your own x.com/notifications tab is left alone. See `docs/x-timeline.md` ("Notifications").
 - Like, Reply, Repost, Open and New post open a small browser popup on X's own page; you press X's
   buttons there yourself.
 - It does not call X's API, send cookies or read anything outside X.
