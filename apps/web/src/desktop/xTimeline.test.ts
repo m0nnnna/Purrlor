@@ -188,7 +188,8 @@ describe('useXTimeline', () => {
     await expect(openXDraft('a'.repeat(6000))).resolves.toBe(true);
     expect(state.bridge!.request).toHaveBeenLastCalledWith('xOpenAction', { kind: 'compose', id: null, text: 'a'.repeat(1000) });
     await openXDraft('😺'.repeat(1200));
-    const sent = (state.bridge!.request.mock.calls.at(-1)![1] as { text: string }).text;
+    const calls = state.bridge!.request.mock.calls;
+    const sent = (calls[calls.length - 1][1] as { text: string }).text;
     expect(Array.from(sent)).toHaveLength(1000);
     expect(sent).toBe('😺'.repeat(1000));
   });
