@@ -58,6 +58,8 @@ export type TabsApi = {
   getTab(tabId: number): Promise<TabInfo | null>;
   queryTabs(): Promise<TabInfo[]>;
   createWindow(opts: chrome.windows.CreateData): Promise<{ id?: number; tabs?: TabInfo[] } | undefined>;
+  /** Minimizes a window the worker created; some window managers ignore `state: 'minimized'` at creation. */
+  minimizeWindow(windowId: number): Promise<void>;
   /** Opens a background tab in a window the worker created; rejects when the window is gone. */
   createTab(opts: { windowId: number; url: string }): Promise<TabInfo | undefined>;
   reload(tabId: number): Promise<void>;
@@ -175,6 +177,7 @@ export function createTabs(api: TabsApi) {
     const win = await api.createWindow({ url: HOME_URL, state: 'minimized', focused: false });
     const tabId = win?.tabs?.[0]?.id;
     if (!win || win.id === undefined || tabId === undefined) return false;
+    await api.minimizeWindow(win.id).catch(() => undefined);
     await setChosen({ tabId, windowId: win.id });
     await api.waitLoaded(tabId, false);
     return true;
@@ -253,6 +256,7 @@ export function createTabs(api: TabsApi) {
     const win = await api.createWindow({ url: NOTIFICATIONS_URL, state: 'minimized', focused: false });
     const tabId = win?.tabs?.[0]?.id;
     if (!win || win.id === undefined || tabId === undefined) return null;
+    await api.minimizeWindow(win.id).catch(() => undefined);
     return { tabId, windowId: win.id };
   }
 

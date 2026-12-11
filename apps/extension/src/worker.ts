@@ -43,6 +43,9 @@ const tabs = createTabs({
   getTab: (tabId) => chrome.tabs.get(tabId).catch(() => null),
   queryTabs: () => chrome.tabs.query({}),
   createWindow: (opts) => chrome.windows.create(opts),
+  minimizeWindow: async (id) => {
+    await chrome.windows.update(id, { state: 'minimized' });
+  },
   // A background tab in the worker's own window; needs no extra permission.
   createTab: ({ windowId, url }) => chrome.tabs.create({ windowId, url, active: false }),
   reload: (tabId) => chrome.tabs.reload(tabId),

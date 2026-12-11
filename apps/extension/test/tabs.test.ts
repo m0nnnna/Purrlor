@@ -23,6 +23,7 @@ function fake(
   const log: string[] = [];
   const messages: { id: number; msg: unknown }[] = [];
   const windowOpts: chrome.windows.CreateData[] = [];
+  const minimized: number[] = [];
   let nextWindow = 100;
   let nextTab = 500;
   const api: TabsApi = {
@@ -39,6 +40,9 @@ function fake(
       windowOpts.push(o);
       log.push(`createWindow(${o.type ?? 'normal'},${o.url})`);
       return { id, tabs: [{ ...tab }] };
+    },
+    minimizeWindow: async (id) => {
+      minimized.push(id);
     },
     createTab: async (o) => {
       log.push(`createTab(${o.windowId},${o.url})`);
@@ -71,7 +75,7 @@ function fake(
       else store.set(k, v);
     },
   };
-  return { api, log, messages, tabs, store, windows, windowOpts, t: createTabs(api) };
+  return { api, log, messages, tabs, store, windows, windowOpts, minimized, t: createTabs(api) };
 }
 
 const OWNED = { tabId: 1, windowId: 9 };
@@ -285,6 +289,33 @@ describe('the notifications tab', () => {
     expect(f.log).toEqual([`createWindow(normal,${NOTIFICATIONS_URL})`]);
     expect(f.windowOpts).toEqual([{ url: NOTIFICATIONS_URL, state: 'minimized', focused: false }]);
     await expect(f.t.notificationsTabId()).resolves.toBe(500);
+  });
+
+  it('minimizes a window it just created, because some window managers ignore the creation state', async () => {
+    const f = fake();
+    await f.t.ensureNotificationsTab();
+    expect(f.minimized).toEqual([100]);
+  });
+
+  it('never minimizes anything when it opens its tab in its own window', async () => {
+    const f = fake({ tabs: [OWNED_HOME], chosen: OWNED });
+    await f.t.ensureNotificationsTab();
+    expect(f.minimized).toEqual([]);
+  });
+
+  it('keeps the tab when minimizing fails', async () => {
+    const f = fake();
+    f.api.minimizeWindow = async () => {
+      throw new Error('no such window');
+    };
+    await f.t.ensureNotificationsTab();
+    await expect(f.t.notificationsTabId()).resolves.toBe(500);
+  });
+
+  it('minimizes the timeline window it creates too', async () => {
+    const f = fake();
+    await f.t.ensureTab();
+    expect(f.minimized).toEqual([100]);
   });
 
   it('gets its own minimized window when there is no timeline tab', async () => {
