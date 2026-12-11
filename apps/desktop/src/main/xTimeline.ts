@@ -361,7 +361,13 @@ export class XTimeline {
     const items = p.status === 'ok' ? parseXNotifications(p.items) : [];
     if (items.length > 0) {
       this.notifLastRead = 'ok';
-      this.setNotifications('ok', items);
+      // After a reload X first draws a cached, older list: a read whose newest item is older than the
+      // newest one already shown is that stale draw, so keep what we have.
+      const newest = (list: readonly { time: string | null }[]) =>
+        Math.max(...list.map((i) => (i.time ? Date.parse(i.time) : NaN)).filter(Number.isFinite), -Infinity);
+      const [incoming, held] = [newest(items), newest(this.notifItems)];
+      const stale = Number.isFinite(incoming) && Number.isFinite(held) && incoming < held;
+      this.setNotifications('ok', stale ? this.notifItems : items);
     } else if (p.status === 'signedOut') {
       this.notifLastRead = 'signedOut';
       this.setNotifications('signedOut', this.notifItems);

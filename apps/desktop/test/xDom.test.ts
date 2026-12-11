@@ -162,6 +162,28 @@ describe('readNotifications', () => {
     expect(n?.actors.map((a) => a.handle)).toEqual(['user0', 'user1', 'user2', 'user3', 'user4']);
   });
 
+  it('assigns profile pictures found anywhere in the notification, in order, to actors without one', () => {
+    const doc = html(`<div data-testid="primaryColumn"><article data-testid="notification">
+      <div><img src="https://pbs.twimg.com/profile_images/111/a_bigger.jpg"><img src="https://pbs.twimg.com/profile_images/222/b_bigger.jpg"></div>
+      <a href="/luna_cat"><span>Luna</span></a> and <a href="/mo_x"><span>Mo</span></a> liked your post
+      <img src="https://pbs.twimg.com/media/not-a-profile.jpg"><img src="https://abs-0.twimg.com/emoji/v2/svg/1f600.svg">
+      <time datetime="2026-12-10T10:00:00.000Z"></time></article></div>`);
+    const [n] = parseXNotifications(readNotifications(doc, { pathname: '/notifications' }).items);
+    expect(n?.actors).toEqual([
+      { name: 'Luna', handle: 'luna_cat', avatar: 'https://pbs.twimg.com/profile_images/111/a_bigger.jpg' },
+      { name: 'Mo', handle: 'mo_x', avatar: 'https://pbs.twimg.com/profile_images/222/b_bigger.jpg' },
+    ]);
+  });
+
+  it('reads a profile picture drawn as a CSS background image', () => {
+    const doc = html(`<div data-testid="primaryColumn"><article data-testid="notification">
+      <div style="background-image: url(&quot;https://pbs.twimg.com/profile_images/333/c_bigger.jpg&quot;)"></div>
+      <a href="/luna_cat"><span>Luna</span></a> followed you
+      <time datetime="2026-12-10T10:00:00.000Z"></time></article></div>`);
+    const [n] = parseXNotifications(readNotifications(doc, { pathname: '/notifications' }).items);
+    expect(n?.actors[0]?.avatar).toBe('https://pbs.twimg.com/profile_images/333/c_bigger.jpg');
+  });
+
   it('is unreadable without notifications or without the column', () => {
     expect(readNotifications(html('<div data-testid="primaryColumn"><p>Nothing</p></div>'), { pathname: '/notifications' })).toEqual({
       status: 'unreadable',

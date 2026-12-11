@@ -892,6 +892,27 @@ describe('XTimeline: notifications', () => {
     expect(t.timeline.notificationsState().items.map((i) => i.id)).toEqual(['c']);
   });
 
+  it('ignores a read that is older than what it already shows (X draws a cached list first after a reload)', () => {
+    const t = started();
+    t.timeline.startNotifications();
+    const fresh = [rawNote('new', { time: '2026-12-01T12:00:00Z' }), rawNote('mid', { time: '2026-12-01T11:00:00Z' })];
+    const stale = [rawNote('old', { time: '2026-12-01T05:00:00Z' })];
+    t.timeline.receiveExtension({ kind: 'notifications', status: 'ok', items: fresh });
+    t.timeline.receiveExtension({ kind: 'notifications', status: 'ok', items: stale });
+    expect(t.timeline.notificationsState().status).toBe('ok');
+    expect(t.timeline.notificationsState().items.map((i) => i.id)).toEqual(['new', 'mid']);
+    t.timeline.receiveExtension({ kind: 'notifications', status: 'ok', items: [rawNote('newer', { time: '2026-12-01T13:00:00Z' }), ...fresh] });
+    expect(t.timeline.notificationsState().items.map((i) => i.id)).toEqual(['newer', 'new', 'mid']);
+  });
+
+  it('accepts a read without times even after one with times', () => {
+    const t = started();
+    t.timeline.startNotifications();
+    t.timeline.receiveExtension({ kind: 'notifications', status: 'ok', items: [rawNote('a', { time: '2026-12-01T12:00:00Z' })] });
+    t.timeline.receiveExtension({ kind: 'notifications', status: 'ok', items: [rawNote('b', { time: null })] });
+    expect(t.timeline.notificationsState().items.map((i) => i.id)).toEqual(['b']);
+  });
+
   it('never treats a notifications body as a timeline read', () => {
     const t = started();
     t.timeline.startNotifications();

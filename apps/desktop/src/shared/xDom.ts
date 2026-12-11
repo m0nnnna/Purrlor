@@ -155,6 +155,18 @@ function shortHash(s: string): string {
   return h.toString(36);
 }
 
+const PROFILE_PICTURE = /https:\/\/pbs\.twimg\.com\/profile_images\/[^\s"')&]+/g;
+
+/** Profile picture URLs inside an element, in page order, from images and CSS backgrounds. */
+function profilePictures(root: Element): string[] {
+  const found: string[] = [];
+  for (const el of root.querySelectorAll('img, [style*="background-image"]')) {
+    const raw = el.tagName === 'IMG' ? (el.getAttribute('src') ?? '') : (el.getAttribute('style') ?? '').replaceAll('&quot;', '"');
+    for (const m of raw.match(PROFILE_PICTURE) ?? []) if (!found.includes(m)) found.push(m);
+  }
+  return found;
+}
+
 function readNotification(article: Element): Record<string, unknown> | null {
   // The summary line is everything except the quoted post, so a post saying "liked" doesn't decide the kind.
   const clone = article.cloneNode(true) as Element;
@@ -193,6 +205,15 @@ function readNotification(article: Element): Record<string, unknown> | null {
     }
     const src = box.querySelector('img')?.getAttribute('src');
     if (src && !actor.avatar) actor.avatar = src;
+  }
+
+  // Last resort for pictures X does not tie to a link or an avatar container: any profile picture in the
+  // item (an <img> or a CSS background), in page order, goes to the next actor still without one.
+  const pictures = profilePictures(article);
+  for (const actor of actors) {
+    if (actor.avatar) continue;
+    const next = pictures.find((u) => !actors.some((x) => x.avatar === u));
+    if (next) actor.avatar = next;
   }
 
   let postId: string | null = null;
