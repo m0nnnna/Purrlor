@@ -916,6 +916,7 @@ describe('XTimeline: notifications', () => {
     const t = started();
     t.timeline.startNotifications();
     t.timeline.receiveExtension({ kind: 'notifications', status: 'ok', items: [rawNote('a')] });
+    vi.advanceTimersByTime(12_000);
     t.timeline.receiveExtension({ kind: 'notifications', status: 'ok', items: [{ id: '!' }] });
     const s = t.timeline.notificationsState();
     expect(s.status).toBe('unreadable');
@@ -928,6 +929,7 @@ describe('XTimeline: notifications', () => {
     t.timeline.receiveExtension({ kind: 'notifications', status: 'ok', items: [rawNote('a')] });
     t.timeline.receiveExtension({ kind: 'notifications', status: 'signedOut', items: [] });
     expect(t.timeline.notificationsState()).toMatchObject({ status: 'signedOut', items: [{ id: 'a' }] });
+    vi.advanceTimersByTime(12_000);
     t.timeline.receiveExtension({ kind: 'notifications', status: 'unreadable' });
     expect(t.timeline.notificationsState()).toMatchObject({ status: 'unreadable', items: [{ id: 'a' }] });
     const count = t.notifChanges.length;
@@ -961,6 +963,51 @@ describe('XTimeline: notifications', () => {
     t.timeline.receiveExtension({ kind: 'notifications', status: 'ok', items: [rawNote('a')] });
     vi.advanceTimersByTime(10_000);
     expect(t.timeline.state().status).toBe('ok');
+  });
+
+  it('shows an unreadable notifications read as loading until 12 s after startNotifications', () => {
+    const t = started();
+    t.timeline.startNotifications();
+    t.timeline.receiveExtension({ kind: 'notifications', status: 'unreadable', items: [] });
+    expect(t.timeline.notificationsState().status).toBe('loading');
+    t.timeline.receiveExtension({ kind: 'notifications', status: 'ok', items: [] });
+    expect(t.timeline.notificationsState().status).toBe('loading');
+    vi.advanceTimersByTime(12_000);
+    expect(t.timeline.notificationsState().status).toBe('unreadable');
+  });
+
+  it('reports notifications unreadable 12 s after start when no read came, but not after an ok read', () => {
+    const none = started();
+    none.timeline.startNotifications();
+    vi.advanceTimersByTime(11_999);
+    expect(none.timeline.notificationsState().status).toBe('loading');
+    vi.advanceTimersByTime(1);
+    expect(none.timeline.notificationsState().status).toBe('unreadable');
+    const ok = started();
+    ok.timeline.startNotifications();
+    ok.timeline.receiveExtension({ kind: 'notifications', status: 'ok', items: [rawNote('a')] });
+    vi.advanceTimersByTime(20_000);
+    expect(ok.timeline.notificationsState().status).toBe('ok');
+  });
+
+  it('refresh() starts the notifications grace again', () => {
+    const t = started();
+    t.timeline.startNotifications();
+    t.timeline.receiveExtension({ kind: 'notifications', status: 'ok', items: [rawNote('a')] });
+    vi.advanceTimersByTime(60_000);
+    t.timeline.refresh();
+    t.timeline.receiveExtension({ kind: 'notifications', status: 'unreadable', items: [] });
+    expect(t.timeline.notificationsState()).toMatchObject({ status: 'loading', items: [{ id: 'a' }] });
+    vi.advanceTimersByTime(12_000);
+    expect(t.timeline.notificationsState()).toMatchObject({ status: 'unreadable', items: [{ id: 'a' }] });
+  });
+
+  it('the notifications grace does nothing once they are stopped', () => {
+    const t = started();
+    t.timeline.startNotifications();
+    t.timeline.stopNotifications();
+    vi.advanceTimersByTime(20_000);
+    expect(t.timeline.notificationsState().status).toBe('off');
   });
 
   it('stopNotifications sends the command and keeps the items', () => {

@@ -134,6 +134,10 @@ export class XTimeline {
    * timeline started (the view's effect can run before the timeline's) is sent once it starts.
    */
   private notifWanted = false;
+  /** The notifications read's own grace: when it began, the last read since, and its timer. */
+  private notifGraceFrom: number | null = null;
+  private notifLastRead: XStatus | null = null;
+  private notifGraceTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private readonly deps: XTimelineDeps) {
     this.notifSupported = deps.source() === 'extension';
@@ -161,7 +165,29 @@ export class XTimeline {
     this.notifStarted = true;
     // Dropped by the queue while offline; checkOnline() and extensionHello() send it again.
     this.deps.extension.send({ type: 'startNotifications' });
+    this.startNotifGrace();
     this.setNotifications(this.deps.extension.online() ? 'loading' : 'extensionOffline', this.notifItems);
+  }
+
+  /**
+   * X's notifications page, like its home, can look unreadable until it has rendered: for 12 s an
+   * unreadable read shows as loading, and with no ok read by then it reports unreadable.
+   */
+  private startNotifGrace(): void {
+    this.clearNotifGrace();
+    this.notifGraceFrom = Date.now();
+    this.notifLastRead = null;
+    const run = this.extRun;
+    this.notifGraceTimer = setTimeout(() => {
+      this.notifGraceTimer = null;
+      if (!this.notifStarted || this.extRun !== run || this.notifStatus === 'extensionOffline') return;
+      if (this.notifLastRead === null || this.notifLastRead === 'unreadable') this.setNotifications('unreadable', this.notifItems);
+    }, UNREADABLE_GRACE_MS);
+  }
+
+  private clearNotifGrace(): void {
+    if (this.notifGraceTimer) clearTimeout(this.notifGraceTimer);
+    this.notifGraceTimer = null;
   }
 
   /** Stops reading them but keeps the last items. */
@@ -169,6 +195,7 @@ export class XTimeline {
     this.notifWanted = false;
     if (!this.notifStarted) return;
     this.notifStarted = false;
+    this.clearNotifGrace();
     this.deps.extension.send({ type: 'stopNotifications' });
     this.setNotifications('off', this.notifItems);
   }
@@ -261,7 +288,10 @@ export class XTimeline {
         this.set('loading', this.posts);
       }
       // Replaced by the next notifications read.
-      if (this.notifStarted && this.notifStatus === 'extensionOffline') this.setNotifications('loading', this.notifItems);
+      if (this.notifStarted && this.notifStatus === 'extensionOffline') {
+        this.startNotifGrace();
+        this.setNotifications('loading', this.notifItems);
+      }
     } else if (!fresh) {
       this.set('extensionOffline', this.posts);
       if (this.notifStarted) this.setNotifications('extensionOffline', this.notifItems);
@@ -290,6 +320,7 @@ export class XTimeline {
     }
     this.notifStarted = false;
     this.notifWanted = false;
+    this.clearNotifGrace();
     this.setNotifications('off', []);
     const reader = this.reader;
     this.reader = null;
@@ -304,6 +335,8 @@ export class XTimeline {
       this.beginLoad();
       this.finishedAt = Date.now();
       this.deps.extension.send({ type: 'refresh' });
+      // The refresh reloads the notifications tab too.
+      if (this.notifStarted) this.startNotifGrace();
     }
   }
 
@@ -325,12 +358,18 @@ export class XTimeline {
   /** A notifications read: only while they are started; false when it was not a valid one. */
   private applyNotifications(p: Record<string, unknown>): boolean {
     if (!this.notifStarted) return false;
-    if (p.status === 'ok') {
-      const items = parseXNotifications(p.items);
-      if (items.length > 0) this.setNotifications('ok', items);
-      else this.setNotifications('unreadable', this.notifItems);
-    } else if (p.status === 'signedOut' || p.status === 'unreadable') {
-      this.setNotifications(p.status, this.notifItems);
+    const items = p.status === 'ok' ? parseXNotifications(p.items) : [];
+    if (items.length > 0) {
+      this.notifLastRead = 'ok';
+      this.setNotifications('ok', items);
+    } else if (p.status === 'signedOut') {
+      this.notifLastRead = 'signedOut';
+      this.setNotifications('signedOut', this.notifItems);
+    } else if (p.status === 'ok' || p.status === 'unreadable') {
+      // An ok with no valid entries is an unreadable read.
+      this.notifLastRead = 'unreadable';
+      const settled = this.notifGraceFrom !== null && Date.now() - this.notifGraceFrom >= UNREADABLE_GRACE_MS;
+      this.setNotifications(settled ? 'unreadable' : 'loading', this.notifItems);
     } else return false;
     return true;
   }
