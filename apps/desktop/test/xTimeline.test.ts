@@ -327,6 +327,28 @@ describe('XTimeline', () => {
     expect(windows[1].url).toBe('https://x.com/compose/post');
   });
 
+  it('never closes a compose or draft window when another action opens; disable() still closes it', async () => {
+    const { timeline, windows } = setup();
+    timeline.openAction('compose', null, 'my draft');
+    timeline.openAction('like', '1');
+    timeline.openAction('compose');
+    timeline.openAction('repost', '2');
+    expect(windows.map((w) => w.closed)).toEqual([false, true, false, false]);
+    expect(windows[0].url).toBe('https://x.com/intent/post?text=my%20draft');
+    await timeline.disable();
+    expect(windows.every((w) => w.closed)).toBe(true);
+  });
+
+  it('refreshes when a kept draft window is closed by the user', () => {
+    const { timeline, windows, readers } = setup();
+    timeline.start();
+    timeline.openAction('compose', null, 'draft');
+    timeline.openAction('like', '1');
+    const loads = readers[0].loads.length;
+    windows[0].userClose();
+    expect(readers[0].loads.length).toBe(loads + 1);
+  });
+
   it('closes an intent window by itself a moment after the action leaves the intent page', () => {
     vi.useFakeTimers();
     try {

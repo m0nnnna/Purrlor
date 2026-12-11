@@ -101,6 +101,10 @@ export class XTimeline {
   private lastRead: XStatus | null = null;
   private login: WindowHandle | null = null;
   private action: WindowHandle | null = null;
+  /** Whether `action` opened on a compose page or a draft, which another action never closes. */
+  private actionIsDraft = false;
+  /** Compose and draft windows another action opened beside; closed only by disable() and dispose(). */
+  private drafts = new Set<WindowHandle>();
   private status: XStatus = 'off';
   private posts: XPost[] = [];
   /** This page load's posts, in order of first appearance across its reads. */
@@ -413,9 +417,12 @@ export class XTimeline {
     }
     const previous = this.action;
     this.action = null;
-    previous?.close();
+    // A compose window or draft the user may still be writing in is kept and the new one opens beside it.
+    if (previous && this.actionIsDraft) this.drafts.add(previous);
+    else previous?.close();
     const win = this.deps.createWindow(url, ACTION_SIZE);
     this.action = win;
+    this.actionIsDraft = isDraftUrl(url);
     // An intent window closes itself shortly after the user's action takes it off the intent page.
     let closing = false;
     win.onNavigate((to) => {
@@ -424,6 +431,10 @@ export class XTimeline {
       setTimeout(() => win.close(), ACTION_CLOSE_DELAY_MS);
     });
     win.onClosed(() => {
+      if (this.drafts.delete(win)) {
+        this.refresh();
+        return;
+      }
       if (this.action !== win) return;
       this.action = null;
       this.refresh();
@@ -464,10 +475,13 @@ export class XTimeline {
   private closeWindows(): void {
     const login = this.login;
     const action = this.action;
+    const drafts = [...this.drafts];
     this.login = null;
     this.action = null;
+    this.drafts.clear();
     login?.close();
     action?.close();
+    for (const d of drafts) d.close();
   }
 
   private load(): void {
@@ -551,6 +565,12 @@ function merge(current: XPost[], incoming: XPost[]): XPost[] {
 function shown(load: XPost[], earlier: XPost[]): XPost[] {
   const ids = new Set(load.map((p) => p.id));
   return [...load, ...earlier.filter((p) => !ids.has(p.id))].slice(0, MAX_POSTS);
+}
+
+/** A compose page or a draft with text: never closed for another action. */
+function isDraftUrl(url: string): boolean {
+  const u = new URL(url);
+  return u.pathname.startsWith('/compose/') || (u.pathname === '/intent/post' && u.searchParams.has('text'));
 }
 
 function isHome(url: string): boolean {
