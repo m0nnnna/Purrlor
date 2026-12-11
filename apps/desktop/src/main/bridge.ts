@@ -7,9 +7,11 @@
  *                { purrlor: 1, event, data }
  */
 import type { WantedBinding } from './hotkeys';
+import { isStatusId, type XActionKind, type XPost, type XStatus } from '../shared/x';
 import type { UpdateStatus } from './updater';
+import type { XNotificationsState } from './xTimeline';
 
-export type BridgeSettings = { startWithWindows: boolean; closeToTray: boolean; autoUpdate: boolean };
+export type BridgeSettings = { startWithWindows: boolean; closeToTray: boolean; autoUpdate: boolean; xTimeline: boolean };
 
 export type BridgeHost = {
   version: string;
@@ -23,11 +25,31 @@ export type BridgeHost = {
   checkForUpdates(): void;
   installUpdate(): void;
   changeServer(): void;
+  xState(): { enabled: boolean; status: XStatus; posts: XPost[]; unread: number };
+  xGetNotifications(): XNotificationsState;
+  xStartNotifications(): void;
+  xStopNotifications(): void;
+  xStart(): void;
+  xStop(): void;
+  xRefresh(): void;
+  xOpenLogin(): void;
+  xOpenAction(kind: XActionKind, id: string | null, text?: string): boolean;
+  /** `code` is null for the window source or while the local server isn't listening. */
+  xPairing(): XPairing;
+  xSetSource(source: XSource): void;
+  xResetPairing(): void;
 };
+
+export type XSource = 'extension' | 'window';
+/** `portBusy`: the last start of the local server found no free port (false while it listens). */
+export type XPairing = { source: XSource; code: string | null; connected: boolean; portBusy: boolean };
 
 export class BridgeError extends Error {}
 
-const SETTINGS = new Set(['startWithWindows', 'closeToTray', 'autoUpdate']);
+const SETTINGS = new Set(['startWithWindows', 'closeToTray', 'autoUpdate', 'xTimeline']);
+/** The longest draft text the bridge accepts; the link cuts it shorter. */
+const X_TEXT_MAX = 5000;
+const X_ACTIONS = new Set<string>(['like', 'reply', 'repost', 'open', 'compose', 'notifications']);
 
 function object(v: unknown): Record<string, unknown> | null {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
@@ -80,6 +102,49 @@ export function handleRequest(host: BridgeHost, method: unknown, params: unknown
     case 'changeServer':
       host.changeServer();
       return null;
+    case 'xGetState':
+      return host.xState();
+    case 'xStart':
+      host.xStart();
+      return null;
+    case 'xStop':
+      host.xStop();
+      return null;
+    case 'xGetNotifications':
+      return host.xGetNotifications();
+    case 'xStartNotifications':
+      host.xStartNotifications();
+      return null;
+    case 'xStopNotifications':
+      host.xStopNotifications();
+      return null;
+    case 'xRefresh':
+      host.xRefresh();
+      return null;
+    case 'xOpenLogin':
+      host.xOpenLogin();
+      return null;
+    case 'xOpenAction': {
+      const kind = p?.kind;
+      const id = p?.id ?? null;
+      const valid = typeof kind === 'string' && X_ACTIONS.has(kind) && (isStatusId(id) || ((kind === 'compose' || kind === 'notifications') && id === null));
+      const text = p?.text;
+      if (!valid || (text !== undefined && (typeof text !== 'string' || text.length > X_TEXT_MAX))) {
+        throw new BridgeError('xOpenAction takes a kind, an id and optional text.');
+      }
+      return { opened: host.xOpenAction(kind as XActionKind, id, kind === 'compose' ? (text as string | undefined) : undefined) };
+    }
+    case 'xGetPairing':
+      return host.xPairing();
+    case 'xSetSource': {
+      const source = p?.source;
+      if (source !== 'extension' && source !== 'window') throw new BridgeError('xSetSource takes "extension" or "window".');
+      host.xSetSource(source);
+      return host.xPairing();
+    }
+    case 'xResetPairing':
+      host.xResetPairing();
+      return host.xPairing();
     default:
       throw new BridgeError(`The desktop app doesn’t know ${String(method)}.`);
   }

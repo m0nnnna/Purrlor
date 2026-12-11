@@ -1,0 +1,53 @@
+<!-- Hand-written approximation of X's home timeline markup (data-testid attributes only). Not a copy of a real page. -->
+<!doctype html>
+<html><body>
+<main>
+<div data-testid="primaryColumn">
+  <section>
+    <article data-testid="tweet">
+      <div data-testid="Tweet-User-Avatar"><img src="https://pbs.twimg.com/profile_images/1/a.jpg"></div>
+      <div data-testid="User-Name">
+        <div><a href="/alice"><span><span>Alice</span></span></a></div>
+        <div><a href="/alice"><span>@alice</span></a><span>·</span><a href="/alice/status/1001"><time datetime="2026-12-01T10:00:00.000Z">Dec 1</time></a></div>
+      </div>
+      <div data-testid="tweetText"><span>Hello </span><span>world</span></div>
+      <div data-testid="tweetPhoto"><img src="https://pbs.twimg.com/media/one.jpg"></div>
+      <div role="group">
+        <button data-testid="reply" aria-label="12 Replies. Reply"></button>
+        <button data-testid="retweet" aria-label="3 reposts. Repost"></button>
+        <button data-testid="like" aria-label="1,204 Likes. Like"></button>
+      </div>
+    </article>
+    <article data-testid="tweet">
+      <div data-testid="Tweet-User-Avatar"><img src="https://pbs.twimg.com/profile_images/2/b.jpg"></div>
+      <div data-testid="User-Name">
+        <div><a href="/bob"><span><span>Bob</span></span></a></div>
+        <div><a href="/bob"><span>@bob</span></a><span>·</span><a href="/bob/status/1002"><time datetime="2026-12-02T10:00:00.000Z">Dec 2</time></a></div>
+      </div>
+      <div data-testid="tweetPhoto"><img src="https://pbs.twimg.com/media/two-a.jpg"></div>
+      <div data-testid="tweetPhoto"><img src="https://pbs.twimg.com/media/two-b.jpg"></div>
+      <div role="group">
+        <button data-testid="reply" aria-label="Reply"></button>
+        <button data-testid="retweet" aria-label="Repost"></button>
+        <button data-testid="like" aria-label="5 Likes. Like"></button>
+      </div>
+    </article>
+    <article data-testid="tweet">
+      <div data-testid="Tweet-User-Avatar"><img src="https://pbs.twimg.com/profile_images/3/c.jpg"></div>
+      <div data-testid="User-Name">
+        <div><a href="/brand"><span><span>Brand</span></span></a></div>
+        <div><a href="/brand"><span>@brand</span></a></div>
+      </div>
+      <div data-testid="tweetText"><span>Buy things</span></div>
+      <div><span>Ad</span></div>
+      <a href="/brand/status/1003">link</a>
+      <div role="group">
+        <button data-testid="reply" aria-label="Reply"></button>
+        <button data-testid="retweet" aria-label="Repost"></button>
+        <button data-testid="like" aria-label="Like"></button>
+      </div>
+    </article>
+  </section>
+</div>
+</main>
+</body></html>

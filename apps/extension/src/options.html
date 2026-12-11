@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Purrlor X timeline</title>
+    <style>
+      body { font: 15px/1.5 system-ui, sans-serif; margin: 0; padding: 2rem; color: #1b1b1f; background: #fafafa; }
+      main { max-width: 36rem; margin: 0 auto; }
+      h1 { font-size: 1.4rem; margin: 0 0 1rem; }
+      form { display: flex; gap: 0.5rem; margin: 1rem 0 0.25rem; }
+      label { display: block; font-weight: 600; margin-top: 1rem; }
+      input { flex: 1; font: inherit; padding: 0.4rem 0.6rem; border: 1px solid #999; border-radius: 6px; }
+      button { font: inherit; padding: 0.4rem 0.9rem; border-radius: 6px; border: 1px solid #666; background: #fff; cursor: pointer; }
+      .muted { color: #555; }
+      .error { color: #b00020; min-height: 1.5em; }
+      .state { font-weight: 600; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Purrlor X timeline</h1>
+      <p class="muted">In Purrlor: Settings → Desktop → Show my X timeline → Chrome extension, copy the code</p>
+      <p id="state" class="state">Not paired</p>
+      <p id="connection" class="muted"></p>
+      <p id="notice" class="error" role="status"></p>
+      <label for="code">Pairing code</label>
+      <form id="form">
+        <input id="code" type="text" autocomplete="off" spellcheck="false" placeholder="purrlor-pair:…" />
+        <button type="submit">Save</button>
+      </form>
+      <p id="error" class="error" role="alert"></p>
+      <button id="disconnect" type="button" hidden>Disconnect</button>
+      <label for="window-style">Helper window</label>
+      <select id="window-style">
+        <option value="small">Small window in the corner (reliable)</option>
+        <option value="minimized">Minimized (hidden, but X may not load)</option>
+      </select>
+      <p class="muted">Purrlor opens this only when you have no X tab it can read. It never touches your own tabs.</p>
+    </main>
+    <script src="options.js"></script>
+  </body>
+</html>

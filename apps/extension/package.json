@@ -1,0 +1,21 @@
+{
+  "name": "purrlor-x-extension",
+  "version": "0.1.0",
+  "description": "Purrlor X timeline: a browser extension that reads the user's X timeline for the Purrlor desktop app",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/chrome": "0.3.10",
+    "@types/node": "24.19.0",
+    "esbuild": "0.28.2",
+    "jsdom": "26.1.0",
+    "typescript": "5.6.3",
+    "vitest": "3.2.6"
+  }
+}

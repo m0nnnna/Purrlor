@@ -8,6 +8,7 @@ import { KeywordNotificationSettings } from './KeywordNotificationSettings';
 import { PostNotificationSettings } from './PostNotificationSettings';
 import { useMatrixClient } from '../matrix/MatrixClientContext';
 import { logoutClient } from '../matrix/client';
+import { flushKeyBackup } from '../matrix/keySafety';
 import {
   loadOwnPresence,
   removeAccountBanner,
@@ -113,6 +114,18 @@ export function AccountGeneralSettings({ onClose }: { onClose: () => void }) {
     if (loggingOut) return;
     setLoggingOut(true);
     try {
+      // Signing out deletes this device's keys. Upload them first; if some can't be, say so, because
+      // messages only those keys open are lost for good (matrix/keySafety.ts).
+      const left = await flushKeyBackup(mx);
+      if (
+        left &&
+        !window.confirm(
+          `${left} message key${left === 1 ? ' is' : 's are'} only on this device and couldn't be backed up. ` +
+            'Signing out now means the messages they open can never be read again. Sign out anyway?'
+        )
+      ) {
+        return;
+      }
       await logoutClient(mx);
     } finally {
       setLoggingOut(false);

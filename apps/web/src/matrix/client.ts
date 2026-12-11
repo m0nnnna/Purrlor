@@ -6,6 +6,7 @@ import { secretStorageCallbacks } from './secretStorageCallbacks';
 import { setHomeServer } from './homeServer';
 import { installMemberNameFallback } from './displayName';
 import { installDecryptionRetry } from './decryptRetry';
+import { enableKeySharing, keepKeyBackupRunning, requestPersistentStorage } from './keySafety';
 import { installPrunedEncryptedGuard } from './prunedEncrypted';
 import { claimSession } from './sessionLock';
 
@@ -112,6 +113,9 @@ async function buildClient(session: Session): Promise<MatrixClient> {
   await indexedDBStore.startup();
   await cryptoStore.startup();
   await mx.initRustCrypto();
+  // Before the first sync: a message that arrives without its key asks the account's other devices
+  // for it (keySafety.ts), instead of waiting for a backup that may never hold it.
+  enableKeySharing(mx);
   mx.setMaxListeners(50);
 
   return mx;
@@ -211,6 +215,9 @@ export async function startClient(mx: MatrixClient): Promise<void> {
   installMemberNameFallback();
   // Before the first sync, so messages it brings in that can't be decrypted yet are retried too.
   installDecryptionRetry(mx);
+  // Keys upload to the backup as soon as this device trusts it; the crypto database is kept (keySafety.ts).
+  keepKeyBackupRunning(mx);
+  void requestPersistentStorage();
   // Deleted encrypted messages whose server left out that they were deleted (prunedEncrypted.ts).
   installPrunedEncryptedGuard(mx);
   // 30 events per room from sync rather than the SDK's 8: with only 8, a room whose latest events

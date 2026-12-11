@@ -15,6 +15,7 @@ await Promise.all([
   build({ ...node, entryPoints: [join(root, 'src/main/index.ts')], outfile: join(out, 'main.js'), external: ['electron', 'uiohook-napi'] }),
   build({ ...node, entryPoints: [join(root, 'src/preload/page.ts')], outfile: join(out, 'preload-page.js'), external: ['electron'] }),
   build({ ...node, entryPoints: [join(root, 'src/preload/shell.ts')], outfile: join(out, 'preload-shell.js'), external: ['electron'] }),
+  build({ ...node, entryPoints: [join(root, 'src/preload/xReader.ts')], outfile: join(out, 'preload-x.js'), external: ['electron'] }),
   build({
     bundle: true, platform: 'browser', format: 'iife', target: 'chrome130', sourcemap: 'linked', logLevel: 'warning',
     entryPoints: [join(root, 'src/shell/shell.ts')], outfile: join(out, 'shell/shell.js'),
