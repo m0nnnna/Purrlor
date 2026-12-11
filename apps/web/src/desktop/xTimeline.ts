@@ -286,13 +286,11 @@ export function useXNotifications(enabled: boolean): {
       if (d) timelineOff = readStatus(d.status) === 'off';
     });
     start();
+    // Through `apply` like an event: a reply of `off` (the desktop dropped a start that came before
+    // the timeline's own) restarts once, the same as an `off` event.
     bridge
       .request<unknown>('xGetNotifications')
-      .then((raw) => {
-        if (!live) return;
-        const next = readNotificationsState(raw);
-        if (next) setSeen(next);
-      })
+      .then(apply)
       .catch(() => undefined);
     bridge
       .request<unknown>('xGetState')

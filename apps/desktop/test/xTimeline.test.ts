@@ -987,6 +987,51 @@ describe('XTimeline: notifications', () => {
     expect(t.sent()).toEqual([{ type: 'stop' }]);
   });
 
+  it('honours a startNotifications that came before the timeline started, once the extension timeline starts', () => {
+    const t = setupExt();
+    t.timeline.startNotifications();
+    expect(t.send).not.toHaveBeenCalled();
+    t.timeline.start();
+    expect(t.sent()).toEqual([{ type: 'start' }, { type: 'startNotifications' }]);
+    expect(t.timeline.notificationsState().status).toBe('loading');
+  });
+
+  it('forgets an early startNotifications after stopNotifications, stop() or disable()', async () => {
+    const a = setupExt();
+    a.timeline.startNotifications();
+    a.timeline.stopNotifications();
+    a.timeline.start();
+    expect(a.sent()).toEqual([{ type: 'start' }]);
+    const b = setupExt();
+    b.timeline.startNotifications();
+    b.timeline.stop();
+    b.timeline.start();
+    expect(b.sent()).toEqual([{ type: 'start' }]);
+    const c = setupExt();
+    c.timeline.startNotifications();
+    await c.timeline.disable();
+    c.send.mockClear();
+    c.timeline.start();
+    expect(c.sent()).toEqual([{ type: 'start' }]);
+  });
+
+  it('restart() keeps notifications that were wanted and starts them again', () => {
+    const t = started();
+    t.timeline.startNotifications();
+    t.send.mockClear();
+    t.timeline.restart();
+    expect(t.sent()).toEqual([{ type: 'stop' }, { type: 'stopNotifications' }, { type: 'start' }, { type: 'startNotifications' }]);
+    expect(t.timeline.notificationsState().status).toBe('loading');
+  });
+
+  it('emits a change when only supported flips (the source changed)', () => {
+    const t = setupExt({ source: 'window' });
+    t.timeline.start();
+    t.ext.source = 'extension';
+    t.timeline.restart();
+    expect(t.notifChanges.at(-1)).toEqual({ supported: true, status: 'off', items: [] });
+  });
+
   it('disable() sends stopNotifications and clears the items', async () => {
     const t = started();
     t.timeline.startNotifications();

@@ -123,8 +123,17 @@ export class XTimeline {
   private notifStarted = false;
   private notifStatus: XStatus = 'off';
   private notifItems: XNotification[] = [];
+  /** `supported` as last reported through onNotifications, so a change of source alone is reported. */
+  private notifSupported: boolean;
+  /**
+   * The notifications view asked for them and has not stopped them: a start that came before the
+   * timeline started (the view's effect can run before the timeline's) is sent once it starts.
+   */
+  private notifWanted = false;
 
-  constructor(private readonly deps: XTimelineDeps) {}
+  constructor(private readonly deps: XTimelineDeps) {
+    this.notifSupported = deps.source() === 'extension';
+  }
 
   state(): XState {
     return { status: this.status, posts: this.posts, unread: this.unread };
@@ -134,8 +143,16 @@ export class XTimeline {
     return { supported: this.deps.source() === 'extension', status: this.notifStatus, items: this.notifItems };
   }
 
-  /** Asks the extension to read the notifications page; only while the timeline runs on the extension. */
+  /**
+   * Asks the extension to read the notifications page; only while the timeline runs on the extension.
+   * Called before the timeline has started, it is remembered and sent when the timeline starts.
+   */
   startNotifications(): void {
+    this.notifWanted = true;
+    this.beginNotifications();
+  }
+
+  private beginNotifications(): void {
     if (this.deps.source() !== 'extension' || !this.extRun || this.notifStarted) return;
     this.notifStarted = true;
     // Dropped by the queue while offline; checkOnline() and extensionHello() send it again.
@@ -145,6 +162,7 @@ export class XTimeline {
 
   /** Stops reading them but keeps the last items. */
   stopNotifications(): void {
+    this.notifWanted = false;
     if (!this.notifStarted) return;
     this.notifStarted = false;
     this.deps.extension.send({ type: 'stopNotifications' });
@@ -198,6 +216,7 @@ export class XTimeline {
     this.finishedAt = Date.now();
     this.wasOnline = this.deps.extension.online();
     this.set(this.wasOnline ? 'loading' : 'extensionOffline', this.posts);
+    if (this.notifWanted) this.beginNotifications();
   }
 
   /**
@@ -237,7 +256,9 @@ export class XTimeline {
   /** Stops, then starts again if it was started, so a change of source takes effect. */
   restart(): void {
     const was = this.started;
+    const wanted = this.notifWanted;
     this.stop();
+    this.notifWanted = wanted;
     if (was) this.start();
   }
 
@@ -253,6 +274,7 @@ export class XTimeline {
       if (this.notifStarted) this.deps.extension.send({ type: 'stopNotifications' });
     }
     this.notifStarted = false;
+    this.notifWanted = false;
     this.setNotifications('off', []);
     const reader = this.reader;
     this.reader = null;
@@ -495,10 +517,14 @@ export class XTimeline {
   }
 
   private setNotifications(status: XStatus, items: XNotification[]): void {
-    const changed = status !== this.notifStatus || JSON.stringify(items) !== JSON.stringify(this.notifItems);
+    const supported = this.deps.source() === 'extension';
+    const changed =
+      status !== this.notifStatus || supported !== this.notifSupported || JSON.stringify(items) !== JSON.stringify(this.notifItems);
     this.notifStatus = status;
     this.notifItems = items;
-    if (changed) this.deps.onNotifications(this.notificationsState());
+    if (!changed) return;
+    this.notifSupported = supported;
+    this.deps.onNotifications(this.notificationsState());
   }
 }
 
