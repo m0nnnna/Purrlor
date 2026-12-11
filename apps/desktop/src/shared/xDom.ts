@@ -181,6 +181,19 @@ function readNotification(article: Element): Record<string, unknown> | null {
     if (img && !actor.avatar) actor.avatar = img.getAttribute('src');
     if (!actor.name) actor.name = collapse(a.textContent) || collapse(img?.getAttribute('alt'));
   }
+  // X's avatars are often not inside a profile link: take them from the avatar container, named by handle.
+  for (const box of article.querySelectorAll('[data-testid^="UserAvatar-Container-"]')) {
+    const handle = (box.getAttribute('data-testid') ?? '').slice('UserAvatar-Container-'.length);
+    if (!/^[A-Za-z0-9_]{1,15}$/.test(handle)) continue;
+    let actor = actors.find((x) => x.handle === handle);
+    if (!actor) {
+      if (actors.length >= 5) continue;
+      actor = { name: '', handle, avatar: null };
+      actors.push(actor);
+    }
+    const src = box.querySelector('img')?.getAttribute('src');
+    if (src && !actor.avatar) actor.avatar = src;
+  }
 
   let postId: string | null = null;
   for (const a of article.querySelectorAll(SELECTORS.statusLink)) {

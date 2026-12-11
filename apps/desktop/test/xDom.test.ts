@@ -144,6 +144,24 @@ describe('readNotifications', () => {
     expect(a).toEqual(b);
   });
 
+  it('takes an avatar from X\'s avatar container when the picture is not inside a profile link', () => {
+    const doc = html(`<div data-testid="primaryColumn"><article data-testid="notification">
+      <div data-testid="UserAvatar-Container-luna_cat"><img src="https://pbs.twimg.com/profile_images/1/a.jpg"></div>
+      <a href="/luna_cat"><span>Luna</span></a> liked your post
+      <time datetime="2026-12-10T10:00:00.000Z"></time>
+    </article></div>`);
+    const [n] = parseXNotifications(readNotifications(doc, { pathname: '/notifications' }).items);
+    expect(n?.actors).toEqual([{ name: 'Luna', handle: 'luna_cat', avatar: 'https://pbs.twimg.com/profile_images/1/a.jpg' }]);
+  });
+
+  it('lists an actor that only has an avatar container, and still caps actors at five', () => {
+    const avatars = Array.from({ length: 8 }, (_, i) => `<div data-testid="UserAvatar-Container-user${i}"><img src="https://pbs.twimg.com/p/${i}.jpg"></div>`).join('');
+    const doc = html(`<div data-testid="primaryColumn"><article data-testid="notification">${avatars} liked your post
+      <time datetime="2026-12-10T10:00:00.000Z"></time></article></div>`);
+    const [n] = parseXNotifications(readNotifications(doc, { pathname: '/notifications' }).items);
+    expect(n?.actors.map((a) => a.handle)).toEqual(['user0', 'user1', 'user2', 'user3', 'user4']);
+  });
+
   it('is unreadable without notifications or without the column', () => {
     expect(readNotifications(html('<div data-testid="primaryColumn"><p>Nothing</p></div>'), { pathname: '/notifications' })).toEqual({
       status: 'unreadable',
