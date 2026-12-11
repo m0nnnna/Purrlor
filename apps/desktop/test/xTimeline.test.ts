@@ -698,9 +698,10 @@ describe('XTimeline with the extension as source', () => {
     expect(sent()).toEqual([{ type: 'start' }]);
     ext.isOnline = true;
     vi.advanceTimersByTime(10_000);
-    expect(sent()).toEqual([{ type: 'start' }, { type: 'start' }]);
+    const again = [{ type: 'start' }, { type: 'start' }, { type: 'stopNotifications' }];
+    expect(sent()).toEqual(again);
     vi.advanceTimersByTime(60_000);
-    expect(sent()).toEqual([{ type: 'start' }, { type: 'start' }]);
+    expect(sent()).toEqual(again);
   });
 
   it('sends no extra start while the extension stays online', () => {
@@ -716,7 +717,7 @@ describe('XTimeline with the extension as source', () => {
     expect(t.send).not.toHaveBeenCalled();
     t.timeline.start();
     t.timeline.extensionHello();
-    expect(t.sent()).toEqual([{ type: 'start' }, { type: 'start' }]);
+    expect(t.sent()).toEqual([{ type: 'start' }, { type: 'start' }, { type: 'stopNotifications' }]);
     t.timeline.stop();
     t.send.mockClear();
     t.timeline.extensionHello();
@@ -988,7 +989,45 @@ describe('XTimeline: notifications', () => {
     t.timeline.stopNotifications();
     t.send.mockClear();
     t.timeline.extensionHello();
-    expect(t.sent()).toEqual([{ type: 'start' }]);
+    expect(t.sent()).toEqual([{ type: 'start' }, { type: 'stopNotifications' }]);
+  });
+
+  it('sends stopNotifications once per come-back while notifications are not started', () => {
+    const t = setupExt({ online: false });
+    t.timeline.start();
+    t.send.mockClear();
+    t.ext.isOnline = true;
+    vi.advanceTimersByTime(10_000);
+    expect(t.sent()).toEqual([{ type: 'start' }, { type: 'stopNotifications' }]);
+    t.send.mockClear();
+    vi.advanceTimersByTime(30_000);
+    expect(t.sent()).toEqual([]);
+    t.timeline.extensionHello();
+    expect(t.sent()).toEqual([{ type: 'start' }, { type: 'stopNotifications' }]);
+  });
+
+  it('notifications follow the extension going offline and coming back while started', () => {
+    const t = started();
+    t.timeline.startNotifications();
+    t.timeline.receiveExtension({ kind: 'notifications', status: 'ok', items: [rawNote('a')] });
+    vi.advanceTimersByTime(10_000);
+    t.ext.isOnline = false;
+    vi.advanceTimersByTime(10_000);
+    expect(t.timeline.notificationsState()).toMatchObject({ status: 'extensionOffline', items: [{ id: 'a' }] });
+    expect(t.notifChanges.at(-1)?.status).toBe('extensionOffline');
+    t.ext.isOnline = true;
+    vi.advanceTimersByTime(10_000);
+    expect(t.timeline.notificationsState()).toMatchObject({ status: 'loading', items: [{ id: 'a' }] });
+    t.timeline.receiveExtension({ kind: 'notifications', status: 'ok', items: [rawNote('b')] });
+    expect(t.timeline.notificationsState().status).toBe('ok');
+  });
+
+  it('notifications that are not started stay off when the extension drops', () => {
+    const t = started();
+    vi.advanceTimersByTime(10_000);
+    t.ext.isOnline = false;
+    vi.advanceTimersByTime(10_000);
+    expect(t.timeline.notificationsState().status).toBe('off');
   });
 
   it('stop() sends stopNotifications once, after stop, and clears the items', () => {

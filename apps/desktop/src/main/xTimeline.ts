@@ -230,7 +230,15 @@ export class XTimeline {
   extensionHello(): void {
     if (!this.extRun) return;
     this.deps.extension.send({ type: 'start' });
-    if (this.notifStarted) this.deps.extension.send({ type: 'startNotifications' });
+    this.resendNotifications();
+  }
+
+  /**
+   * After the extension came back: startNotifications again while they are started, otherwise a
+   * stopNotifications, so a worker that missed the stop cannot keep a hidden notifications tab reading.
+   */
+  private resendNotifications(): void {
+    this.deps.extension.send({ type: this.notifStarted ? 'startNotifications' : 'stopNotifications' });
   }
 
   /** Every 10 s: an extension that stopped polling (and sent no read since) is shown as offline. */
@@ -243,7 +251,7 @@ export class XTimeline {
     this.wasOnline = online;
     if (cameBack) {
       this.deps.extension.send({ type: 'start' });
-      if (this.notifStarted) this.deps.extension.send({ type: 'startNotifications' });
+      this.resendNotifications();
     }
     if (online) {
       if (this.status === 'extensionOffline') {
@@ -252,8 +260,11 @@ export class XTimeline {
         this.startGrace();
         this.set('loading', this.posts);
       }
+      // Replaced by the next notifications read.
+      if (this.notifStarted && this.notifStatus === 'extensionOffline') this.setNotifications('loading', this.notifItems);
     } else if (!fresh) {
       this.set('extensionOffline', this.posts);
+      if (this.notifStarted) this.setNotifications('extensionOffline', this.notifItems);
     }
   }
 
