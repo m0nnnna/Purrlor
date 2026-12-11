@@ -81,6 +81,7 @@ function setup(
       notif = null;
     },
     notificationsTabId: async () => notif,
+    storedNotificationsTab: async () => (notif === null ? null : { tabId: notif, windowId: 3 }),
     rereadNotifications: async () => {
       log.push('rereadNotifications');
     },
@@ -600,7 +601,7 @@ describe('handleMessage: reads from the chosen tab only', () => {
 
 describe('the notifications tab', () => {
   const start = () => json({ commands: [{ type: 'start' }] });
-  const notifTab = { id: 9, url: 'https://x.com/notifications' };
+  const notifTab = { id: 9, url: 'https://x.com/notifications', windowId: 3 };
   const notes = { type: 'read', kind: 'notifications', status: 'ok', items: [{ id: 'n1' }] };
 
   async function active(opts: Parameters<typeof setup>[0] = {}) {
@@ -719,10 +720,10 @@ describe('the notifications tab', () => {
 
   it('drops a timeline read from the notifications tab, but passes on a signed-out page as a notifications read', async () => {
     const s = await active({ notif: 9 });
-    const home = { id: 9, url: 'https://x.com/home' };
+    const home = { id: 9, url: 'https://x.com/home', windowId: 3 };
     await s.worker.handleMessage({ type: 'read', status: 'ok', posts: [{ id: '1' }] }, { id: SELF, tab: home });
     expect(s.calls).toEqual([]);
-    const login = { id: 9, url: 'https://x.com/i/flow/login' };
+    const login = { id: 9, url: 'https://x.com/i/flow/login', windowId: 3 };
     await s.worker.handleMessage({ type: 'read', status: 'signedOut', posts: [] }, { id: SELF, tab: login });
     expect(s.calls).toHaveLength(1);
     expect(JSON.parse(String(s.calls[0].init.body))).toEqual({ kind: 'notifications', status: 'signedOut', items: [] });
@@ -753,6 +754,31 @@ describe('the notifications tab', () => {
         want === undefined ? { status: 'ok', posts: [] } : { status: 'ok', posts: [], notificationCount: want },
       );
     }
+  });
+
+  it('the read path never looks the notifications tab up (no getTab, nothing forgotten)', async () => {
+    let lookups = 0;
+    const s = await active({
+      notif: 9,
+      over: {
+        notificationsTabId: async () => {
+          lookups++;
+          return 9;
+        },
+      },
+    });
+    await s.worker.handleMessage({ type: 'read', status: 'ok', posts: [] }, { id: SELF, tab: xTab });
+    await s.worker.handleMessage(notes, { id: SELF, tab: notifTab });
+    await s.worker.handleMessage(notes, { id: SELF, tab: { ...notifTab, id: 8 } });
+    expect(lookups).toBe(0);
+    expect(s.calls).toHaveLength(2);
+  });
+
+  it('drops a notifications read from the right tab id in another window (the user moved it)', async () => {
+    const s = await active({ notif: 9 });
+    await s.worker.handleMessage(notes, { id: SELF, tab: { ...notifTab, windowId: 4 } });
+    await s.worker.handleMessage(notes, { id: SELF, tab: { id: 9, url: 'https://x.com/notifications' } });
+    expect(s.calls).toEqual([]);
   });
 
   it('drops a read with an unknown kind', async () => {

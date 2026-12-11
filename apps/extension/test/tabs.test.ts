@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createWorker } from '../src/workerCore';
 import { chooseTab, createTabs, HOME_URL, MAX_POPUPS, NOTIFICATIONS_URL, type TabInfo, type TabsApi } from '../src/tabs';
 
 /** A fake browser: tabs by id, session storage, and a log of every call that changes a tab or window. */
@@ -9,6 +10,8 @@ function fake(
     notifications?: { tabId: number; windowId: number };
     windows?: number[];
     store?: Map<string, unknown>;
+    /** New tabs start as Chrome reports them before the first commit: url '', target in pendingUrl. */
+    loading?: boolean;
   } = {},
 ) {
   const tabs = new Map<number, TabInfo>((opts.tabs ?? []).map((t) => [t.id!, { ...t }]));
@@ -27,8 +30,11 @@ function fake(
     createWindow: async (o) => {
       const id = nextWindow++;
       windows.add(id);
-      const tab = { id: nextTab++, url: o.url as string, windowId: id };
-      tabs.set(tab.id, tab);
+      const url = o.url as string;
+      const tab: TabInfo = opts.loading
+        ? { id: nextTab++, url: '', pendingUrl: url, windowId: id }
+        : { id: nextTab++, url, windowId: id };
+      tabs.set(tab.id!, tab);
       windowOpts.push(o);
       log.push(`createWindow(${o.type ?? 'normal'},${o.url})`);
       return { id, tabs: [{ ...tab }] };
@@ -36,8 +42,10 @@ function fake(
     createTab: async (o) => {
       log.push(`createTab(${o.windowId},${o.url})`);
       if (!windows.has(o.windowId)) throw new Error('No window with id');
-      const tab = { id: nextTab++, url: o.url, windowId: o.windowId };
-      tabs.set(tab.id, tab);
+      const tab: TabInfo = opts.loading
+        ? { id: nextTab++, url: '', pendingUrl: o.url, windowId: o.windowId }
+        : { id: nextTab++, url: o.url, windowId: o.windowId };
+      tabs.set(tab.id!, tab);
       return { ...tab };
     },
     reload: async (id) => {
@@ -339,14 +347,53 @@ describe('the notifications tab', () => {
     expect(f.log).toEqual([]);
   });
 
-  it('an owned notifications tab on a sign-in page is never navigated', async () => {
+  it('an owned notifications tab on a sign-in page is sent back to /notifications (X redirects it if signed out)', async () => {
     const f = fake({
       tabs: [{ id: 6, url: 'https://x.com/i/flow/login', windowId: 9 }],
       notifications: { tabId: 6, windowId: 9 },
     });
     await f.t.ensureNotificationsTab();
-    expect(f.log).toEqual([]);
+    expect(f.log).toEqual([`navigate(6,${NOTIFICATIONS_URL})`]);
+    f.log.length = 0;
+    f.tabs.get(6)!.url = 'https://x.com/login';
+    await f.t.reloadNotificationsTab();
+    expect(f.log).toEqual([`navigate(6,${NOTIFICATIONS_URL})`]);
     await expect(f.t.notificationsTabId()).resolves.toBe(6);
+  });
+
+  it('a notifications tab still loading (url empty, pendingUrl on X) stays owned and is closed on stop', async () => {
+    const f = fake({ tabs: [OWNED_HOME], chosen: OWNED, loading: true });
+    await f.t.ensureNotificationsTab();
+    expect(f.tabs.get(500)).toEqual({ id: 500, url: '', pendingUrl: NOTIFICATIONS_URL, windowId: 9 });
+    await expect(f.t.notificationsTabId()).resolves.toBe(500);
+    await f.t.ensureNotificationsTab();
+    await f.t.reloadNotificationsTab();
+    await f.t.closeNotificationsTab();
+    expect(f.log).toEqual([`createTab(9,${NOTIFICATIONS_URL})`, 'reload(500)', 'removeTab(500)']);
+  });
+
+  it('a loading tab whose pendingUrl is not on X is released, not closed', async () => {
+    const tab = { id: 6, url: '', pendingUrl: 'https://example.com/', windowId: 9 };
+    const f = fake({ tabs: [{ ...tab }], notifications: { tabId: 6, windowId: 9 } });
+    await f.t.closeNotificationsTab();
+    expect(f.log).toEqual([]);
+    expect(f.tabs.get(6)).toEqual(tab);
+  });
+
+  it('storedNotificationsTab only reads: no getTab, and it never forgets the tab', async () => {
+    const f = fake({
+      tabs: [{ id: 6, url: 'https://example.com/', windowId: 4 }],
+      notifications: { tabId: 6, windowId: 9 },
+    });
+    let lookups = 0;
+    const getTab = f.api.getTab;
+    f.api.getTab = async (id) => {
+      lookups++;
+      return getTab(id);
+    };
+    await expect(f.t.storedNotificationsTab()).resolves.toEqual({ tabId: 6, windowId: 9 });
+    expect(lookups).toBe(0);
+    expect(f.store.get('notificationsTab')).toEqual({ tabId: 6, windowId: 9 });
   });
 
   const adopted = [
@@ -472,5 +519,63 @@ describe('the notifications tab', () => {
     await f.t.ensureTab();
     await expect(f.t.chosenTabId()).resolves.toBe(500);
     expect(f.log).toEqual([`createWindow(normal,${HOME_URL})`]);
+  });
+});
+
+describe('the worker and its tabs together', () => {
+  it('a timeline read while the notifications tab is still loading never loses it, and stop closes it', async () => {
+    const f = fake({ loading: true });
+    let lookups = 0;
+    const getTab = f.api.getTab;
+    f.api.getTab = async (id) => {
+      lookups++;
+      return getTab(id);
+    };
+    const answers = [
+      { commands: [{ type: 'start' }] },
+      { commands: [{ type: 'startNotifications' }] },
+      { commands: [{ type: 'stop' }] },
+    ];
+    const worker = createWorker({
+      fetch: (async (url: RequestInfo | URL) => {
+        const body = String(url).endsWith('/v1/commands') ? (answers.shift() ?? { commands: [] }) : { ok: true };
+        return new Response(JSON.stringify(body), { status: 200 });
+      }) as typeof fetch,
+      extensionId: 'self',
+      getPairing: async () => ({ port: 47819, token: 'a'.repeat(64) }),
+      clearPairing: async () => {},
+      setActive: async () => {},
+      ensureTab: f.t.ensureTab,
+      ownsTab: f.t.ownsTab,
+      chosenTabId: f.t.chosenTabId,
+      closeOwnedTab: f.t.closeOwnedTab,
+      reloadTab: f.t.reloadTab,
+      rereadTab: f.t.rereadTab,
+      openPopup: f.t.openPopup,
+      ensureNotificationsTab: f.t.ensureNotificationsTab,
+      closeNotificationsTab: f.t.closeNotificationsTab,
+      notificationsTabId: f.t.notificationsTabId,
+      storedNotificationsTab: f.t.storedNotificationsTab,
+      rereadNotifications: f.t.rereadNotifications,
+      reloadNotificationsTab: f.t.reloadNotificationsTab,
+      now: () => 0,
+      sleep: async () => {},
+    });
+    await worker.pollOnce();
+    await worker.pollOnce();
+    // Timeline tab 500 (window 100) and notifications tab 501 next to it, both still loading.
+    expect(f.log).toEqual([
+      `createWindow(normal,${HOME_URL})`,
+      'sendMessage(500)',
+      `createTab(100,${NOTIFICATIONS_URL})`,
+      'sendMessage(501)',
+    ]);
+    const before = lookups;
+    const timelineTab = { id: 500, url: 'https://x.com/home', windowId: 100 };
+    await worker.handleMessage({ type: 'read', status: 'ok', posts: [] }, { id: 'self', tab: timelineTab });
+    expect(lookups).toBe(before);
+    expect(f.store.get('notificationsTab')).toEqual({ tabId: 501, windowId: 100 });
+    await worker.pollOnce();
+    expect(f.log.slice(-2)).toEqual(['removeTab(500)', 'removeTab(501)']);
   });
 });

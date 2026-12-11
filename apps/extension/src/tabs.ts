@@ -1,4 +1,4 @@
-import { intentDone, isAllowedXUrl, isNotificationsPath, isSignInPath } from './lib';
+import { intentDone, isAllowedXUrl, isNotificationsPath } from './lib';
 
 /**
  * The X tab the worker reads from, and the popups it opens, with every `chrome` call injected
@@ -17,8 +17,11 @@ import { intentDone, isAllowedXUrl, isNotificationsPath, isSignInPath } from './
  * its timeline tab while that tab is still the worker's, else in a new minimized, unfocused window.
  * It follows the same ownership rule (exists, still in that window, shows an X page); once it fails
  * it, it is forgotten and never navigated, reloaded, closed or messaged again. While owned it is sent
- * back to /notifications when it wandered elsewhere on X, except from a sign-in page, which is left
- * for the user (the content script reports `signedOut` from there). The timeline never picks it.
+ * back to /notifications whenever it is elsewhere on X (a sign-in page or /home included, as the
+ * timeline tab is sent back to /home). The timeline never picks it.
+ *
+ * A tab that is still loading has an empty `url` and its target in `pendingUrl`; both rules read
+ * that, so a tab just created is never released before its first page commits.
  *
  * Needs no `tabs` permission: the host permissions expose `url` for x.com and twitter.com tabs, the
  * only tabs whose url is ever looked at.
@@ -29,7 +32,23 @@ export const NOTIFICATIONS_URL = 'https://x.com/notifications';
 /** How many popup window ids are remembered; older ones are forgotten. */
 export const MAX_POPUPS = 20;
 
-export type TabInfo = { id?: number; url?: string; windowId?: number };
+/** `pendingUrl` is where a tab is still loading to; Chrome leaves `url` empty until that commits. */
+export type TabInfo = { id?: number; url?: string; pendingUrl?: string; windowId?: number };
+
+/** The url a tab shows, or the one it is loading when nothing has committed yet. */
+export function tabUrl(tab: TabInfo): string | undefined {
+  return tab.url || tab.pendingUrl || undefined;
+}
+
+/**
+ * The ownership rule for a tab the worker created in window `windowId`: it exists, it is still in
+ * that window, and it shows (or is still loading) an X page.
+ */
+export function stillOwnedIn(windowId: number | null, tab: TabInfo | null): boolean {
+  if (windowId === null || !tab || tab.windowId !== windowId) return false;
+  const url = tabUrl(tab);
+  return !!url && isAllowedXUrl(url);
+}
 
 /** `windowId` is set only for a tab in a minimized window the worker created itself. */
 export type Chosen = { tabId: number; windowId: number | null };
@@ -112,7 +131,7 @@ export function createTabs(api: TabsApi) {
 
   /** The worker may still act on its tab: it exists, is in the window made for it, and shows an X page. */
   function stillOwned(cur: Chosen, tab: TabInfo | null): boolean {
-    return cur.windowId !== null && !!tab && tab.windowId === cur.windowId && !!tab.url && isAllowedXUrl(tab.url);
+    return stillOwnedIn(cur.windowId, tab);
   }
 
   /** Sends the worker's own tab to x.com/home (never called for a user's tab). */
@@ -132,7 +151,7 @@ export function createTabs(api: TabsApi) {
     if (cur) {
       const tab = await api.getTab(cur.tabId);
       if (stillOwned(cur, tab)) {
-        if (!isHomeUrl(tab!.url)) {
+        if (!isHomeUrl(tabUrl(tab!))) {
           await goHome(cur.tabId);
           return true;
         }
@@ -170,7 +189,7 @@ export function createTabs(api: TabsApi) {
       await setChosen(null);
       return;
     }
-    if (!isHomeUrl(tab!.url)) {
+    if (!isHomeUrl(tabUrl(tab!))) {
       await goHome(cur.tabId);
       return;
     }
@@ -201,23 +220,20 @@ export function createTabs(api: TabsApi) {
     const cur = await getNotif();
     if (!cur) return null;
     const tab = await api.getTab(cur.tabId);
-    if (!notifStillOwned(cur, tab)) {
+    if (!stillOwnedIn(cur.windowId, tab)) {
       // Forget only this tab: a newer one may have been opened while getTab was out.
       if ((await getNotif()) === cur) await setNotif(null);
       return null;
     }
-    return { cur, url: tab!.url! };
+    return { cur, url: tabUrl(tab!)! };
   }
 
-  /** Same rule as `stillOwned`: it exists, is in the window it was made in, and shows an X page. */
-  function notifStillOwned(cur: Owned, tab: TabInfo | null): boolean {
-    return !!tab && tab.windowId === cur.windowId && !!tab.url && isAllowedXUrl(tab.url);
-  }
-
-  /** The owned notifications tab is somewhere else on X (not a sign-in page): send it back. */
+  /**
+   * The owned notifications tab is somewhere else on X, a sign-in page included: send it back (while
+   * signed out X just redirects it to the login page again, from where the reader reports signedOut).
+   */
   function wandered(url: string): boolean {
-    const path = new URL(url).pathname;
-    return !isNotificationsPath(path) && !isSignInPath(path);
+    return !isNotificationsPath(new URL(url).pathname);
   }
 
   async function goNotifications(tabId: number): Promise<void> {
@@ -273,7 +289,7 @@ export function createTabs(api: TabsApi) {
     const cur = await getNotif();
     await setNotif(null);
     if (!cur) return;
-    if (notifStillOwned(cur, await api.getTab(cur.tabId))) await api.removeTab(cur.tabId).catch(() => {});
+    if (stillOwnedIn(cur.windowId, await api.getTab(cur.tabId))) await api.removeTab(cur.tabId).catch(() => {});
   }
 
   async function rereadNotifications(): Promise<void> {
@@ -353,7 +369,12 @@ export function createTabs(api: TabsApi) {
     reloadNotificationsTab,
     closeNotificationsTab,
     rereadNotifications,
-    /** The notifications tab's id while it is still the worker's, else null. */
+    /** The notifications tab's id while it is still the worker's, else null (forgets it otherwise). */
     notificationsTabId: async () => (await ownedNotif())?.cur.tabId ?? null,
+    /** The stored notifications tab, read only: no getTab, never forgets it. For the read path. */
+    storedNotificationsTab: async (): Promise<{ tabId: number; windowId: number } | null> => {
+      const n = await getNotif();
+      return n ? { ...n } : null;
+    },
   };
 }

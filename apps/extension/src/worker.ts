@@ -86,6 +86,7 @@ const core = createWorker({
   ensureNotificationsTab: tabs.ensureNotificationsTab,
   closeNotificationsTab: tabs.closeNotificationsTab,
   notificationsTabId: tabs.notificationsTabId,
+  storedNotificationsTab: tabs.storedNotificationsTab,
   rereadNotifications: tabs.rereadNotifications,
   reloadNotificationsTab: tabs.reloadNotificationsTab,
   now: () => Date.now(),

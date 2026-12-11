@@ -59,8 +59,13 @@ export type WorkerEnv = {
   ensureNotificationsTab(): Promise<void>;
   /** Closes the notifications tab while it is still the extension's (only that tab) and forgets it. */
   closeNotificationsTab(): Promise<void>;
-  /** The notifications tab's id while it is still the extension's, else null. */
+  /** The notifications tab's id while it is still the extension's, else null (forgets it otherwise). */
   notificationsTabId(): Promise<number | null>;
+  /**
+   * The stored notifications tab, read without any tab lookup and never forgetting it: what the read
+   * path compares a sender with, so a message can never make the extension lose track of its tab.
+   */
+  storedNotificationsTab(): Promise<{ tabId: number; windowId: number } | null>;
   /** Asks the notifications tab's content script to send its read again now. */
   rereadNotifications(): Promise<void>;
   /** Reloads the notifications tab (or sends it back to /notifications) while it is still the extension's. */
@@ -72,7 +77,7 @@ export type WorkerEnv = {
 /** `stale`: the pairing changed while the request was out, so its answer was dropped. */
 export type Outcome = 'ok' | 'unpaired' | 'rejected' | 'error' | 'stale';
 
-export type MessageSender = { id?: string; tab?: { id?: number; url?: string } };
+export type MessageSender = { id?: string; tab?: { id?: number; url?: string; windowId?: number } };
 
 export type Worker = {
   pollOnce(): Promise<Outcome>;
@@ -322,8 +327,9 @@ export function createWorker(env: WorkerEnv): Worker {
     const tab = sender.tab;
     if (!tab || typeof tab.id !== 'number' || typeof tab.url !== 'string' || !isAllowedXUrl(tab.url)) return;
     if (!active) return;
-    const notifTab = await env.notificationsTabId();
-    const fromNotifTab = notifTab !== null && tab.id === notifTab;
+    // Read only: compare with the stored tab, never look it up or forget it from here.
+    const notifTab = await env.storedNotificationsTab();
+    const fromNotifTab = notifTab !== null && tab.id === notifTab.tabId && tab.windowId === notifTab.windowId;
     if (kind === 'notifications') {
       if (!fromNotifTab) return;
       await forwardNotifications({ status, items: (items as unknown[]).slice(0, MAX_SEND_POSTS) });
