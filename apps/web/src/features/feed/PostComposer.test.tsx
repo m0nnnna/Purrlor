@@ -252,6 +252,29 @@ describe('PostComposer: X draft', () => {
     await waitFor(() => expect(x.openXDraft).toHaveBeenCalled());
   });
 
+  it('x mode says when the draft is over 1000 characters and will be cut, and still opens it', async () => {
+    show(globalTarget, []);
+    choose('x');
+    type('a'.repeat(1000));
+    expect(screen.queryByText(/will be cut/)).toBeNull();
+    type('😺'.repeat(1001));
+    expect(screen.getByText('Over 1000 characters: the X draft will be cut at 1000')).toBeTruthy();
+    submit();
+    await waitFor(() => expect(x.openXDraft).toHaveBeenCalled());
+  });
+
+  it('both mode explains a greyed-out Post button when the text is over Purrlor\'s 500', () => {
+    show(globalTarget, []);
+    choose('both');
+    type('a'.repeat(500));
+    expect(screen.queryByText(/Purrlor allows 500/)).toBeNull();
+    type('a'.repeat(501));
+    expect(screen.getByText('Purrlor allows 500 characters: shorten it, or choose X draft only')).toBeTruthy();
+    expect((document.querySelector('[data-nu-role="feed-composer-submit"]') as HTMLButtonElement).disabled).toBe(true);
+    choose('x');
+    expect(screen.queryByText(/Purrlor allows 500/)).toBeNull();
+  });
+
   it('remembers the mode across mounts, and ignores an unknown stored value', () => {
     show(globalTarget, []);
     choose('both');

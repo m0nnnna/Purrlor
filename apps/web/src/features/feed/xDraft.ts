@@ -2,6 +2,8 @@
 
 export const X_POST_LIMIT = 280;
 export const X_LINK_LENGTH = 23;
+/** The desktop puts at most this many code points into X's draft and cuts the rest. */
+export const X_DRAFT_MAX = 1000;
 
 /** X's length: code points, with every link counted as a fixed length. */
 export function xDraftLength(text: string): number {

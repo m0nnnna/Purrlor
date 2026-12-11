@@ -324,12 +324,20 @@ export function useXNotifications(enabled: boolean): {
   return { supported: seen.supported, status: seen.status, items: seen.items, refresh, openItem };
 }
 
-/** Ask the desktop app to open an X compose draft with this text. True only when it opened one. */
+/** The desktop puts at most this many code points of text into X's draft (its X_DRAFT_MAX). */
+const X_DRAFT_MAX = 1000;
+
+/**
+ * Ask the desktop app to open an X compose draft with this text. True only when it opened one.
+ * Only the 1000 code points the draft can take are sent, so a long text never runs into the
+ * bridge's own size limit.
+ */
 export async function openXDraft(text: string): Promise<boolean> {
   const bridge = desktopBridge();
   if (!bridge) return false;
+  const draft = Array.from(text).slice(0, X_DRAFT_MAX).join('');
   try {
-    const res = await bridge.request<{ opened?: boolean } | null>('xOpenAction', { kind: 'compose', id: null, text });
+    const res = await bridge.request<{ opened?: boolean } | null>('xOpenAction', { kind: 'compose', id: null, text: draft });
     return res?.opened === true;
   } catch {
     return false;

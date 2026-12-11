@@ -5,7 +5,7 @@ import { Icon } from '../../components/Icon';
 import { useAutoGrow } from '../../components/useAutoGrow';
 import { useMatrixClient } from '../../matrix/MatrixClientContext';
 import type { Emote } from '../../matrix/emotes';
-import { buildPostContent, savePrivatePost } from '../../matrix/feed';
+import { buildPostContent, POST_MAX_LENGTH, savePrivatePost } from '../../matrix/feed';
 import type { FeedSource } from '../../matrix/globalFeed';
 import { buildMessageFormatting } from '../../matrix/messageFormatting';
 import { nameOrFallback } from '../../matrix/displayName';
@@ -24,7 +24,7 @@ import { useRoomMembers } from '../../matrix/hooks/useRoomMembers';
 import { membersAsPeople, useMentionAutocomplete } from '../messaging/useMentionAutocomplete';
 import { CharCounter, isOverLimit } from './CharCounter';
 import { XDraftHelper } from './XDraftHelper';
-import { X_POST_LIMIT, buildXDraftText, xDraftItems, xDraftLength, type XDraftItem } from './xDraft';
+import { X_DRAFT_MAX, X_POST_LIMIT, buildXDraftText, xDraftItems, xDraftLength, type XDraftItem } from './xDraft';
 import { StagedMediaPreviews, useStagedMedia } from './useStagedMedia';
 import './PostComposer.css';
 
@@ -175,6 +175,9 @@ ${shared}` : shared));
   const offerXLink = xMode === 'both' && postIsPublic;
   const xCounterText = buildXDraftText(text, offerXLink && xLink ? postLink(mx.getUserId() ?? '', 'pending') : null);
   const xLength = xDraftLength(xCounterText);
+  // The desktop cuts the draft at 1000 code points (links counted as they are, not as 23).
+  const xDraftCut = xMode !== 'purrlor' && Array.from(xCounterText).length > X_DRAFT_MAX;
+  const overPurrlor = xMode === 'both' && isOverLimit(text);
   const offerWatch = postIsPublic && staged.some((item) => watchTypeOf(item));
   const embeds = useComposerEmbeds(text, !(privately && canPrivate), !postIsPublic);
 
@@ -434,6 +437,16 @@ ${shared}` : shared));
       </p>
       {xMode !== 'purrlor' && xLength > X_POST_LIMIT && (
         <p className="nu-post-composer__hint">Over 280: only an account that allows long posts can send this</p>
+      )}
+      {xDraftCut && (
+        <p className="nu-post-composer__hint" data-nu-role="x-draft-cut">
+          Over {X_DRAFT_MAX} characters: the X draft will be cut at {X_DRAFT_MAX}
+        </p>
+      )}
+      {overPurrlor && (
+        <p className="nu-post-composer__hint" data-nu-role="x-draft-purrlor-limit">
+          Purrlor allows {POST_MAX_LENGTH} characters: shorten it, or choose X draft only
+        </p>
       )}
       {error && (
         <p className="nu-field__error" data-nu-role="feed-error">

@@ -182,6 +182,17 @@ describe('useXTimeline', () => {
     await expect(openXDraft('hi')).resolves.toBe(false);
   });
 
+  it('openXDraft sends at most the 1000 code points X gets, so a long text never hits the bridge limit', async () => {
+    fakeBridge();
+    state.bridge!.request.mockResolvedValue({ opened: true });
+    await expect(openXDraft('a'.repeat(6000))).resolves.toBe(true);
+    expect(state.bridge!.request).toHaveBeenLastCalledWith('xOpenAction', { kind: 'compose', id: null, text: 'a'.repeat(1000) });
+    await openXDraft('😺'.repeat(1200));
+    const sent = (state.bridge!.request.mock.calls.at(-1)![1] as { text: string }).text;
+    expect(Array.from(sent)).toHaveLength(1000);
+    expect(sent).toBe('😺'.repeat(1000));
+  });
+
   it('shows cached posts on remount and clearXCache empties them', async () => {
     fakeBridge(undefined, { enabled: true, status: 'ok', posts: [rawPost] });
     const first = renderHook(() => useXTimeline(true));
