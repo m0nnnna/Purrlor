@@ -64,12 +64,29 @@ function deleteDatabase(name: string): Promise<void> {
   });
 }
 
+// The same flag, set to this value, wipes only the sync store: see initClientOnce.
+const PENDING_SYNC_WIPE = 'sync';
+// Set once a sync-store wipe has been tried in this tab, so a store that still can't be read after
+// it shows the error instead of reloading forever.
+const SYNC_WIPE_TRIED_KEY = 'nekous_sync_store_wipe_tried';
+
 async function wipeStoresIfPending(): Promise<void> {
-  if (window.sessionStorage.getItem(PENDING_WIPE_KEY) !== '1') return;
+  const pending = window.sessionStorage.getItem(PENDING_WIPE_KEY);
+  if (pending !== '1' && pending !== PENDING_SYNC_WIPE) return;
   window.sessionStorage.removeItem(PENDING_WIPE_KEY);
-  await Promise.all(
-    [SYNC_DB_NAME, CRYPTO_DB_NAME, ...RUST_CRYPTO_DB_NAMES].map((name) => deleteDatabase(name))
-  );
+  const names = pending === PENDING_SYNC_WIPE ? [SYNC_DB_NAME] : [SYNC_DB_NAME, CRYPTO_DB_NAME, ...RUST_CRYPTO_DB_NAMES];
+  await Promise.all(names.map((name) => deleteDatabase(name)));
+}
+
+/** The sync store (IndexedDBStore) could not be read at startup: matrix-js-sdk's
+ *  "selectQuery failed for sync" (a cursor over its cached sync data failed), or any other failure
+ *  of `indexedDBStore.startup()`. It is only a cache of what the server holds. */
+export class SyncStoreUnreadableError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : 'The sync store could not be read.');
+    this.name = 'SyncStoreUnreadableError';
+    (this as { cause?: unknown }).cause = cause;
+  }
 }
 
 /** The Rust crypto engine's own wording for this specific failure (matrix-sdk-crypto-wasm has no
@@ -110,7 +127,11 @@ async function buildClient(session: Session): Promise<MatrixClient> {
     cryptoCallbacks: secretStorageCallbacks,
   });
 
-  await indexedDBStore.startup();
+  try {
+    await indexedDBStore.startup();
+  } catch (err) {
+    throw new SyncStoreUnreadableError(err);
+  }
   await cryptoStore.startup();
   await mx.initRustCrypto();
   // Before the first sync: a message that arrives without its key asks the account's other devices
@@ -156,8 +177,20 @@ async function initClientOnce(session: Session): Promise<MatrixClient> {
       return new Promise<MatrixClient>(() => {});
     }
     lockedClient = mx;
+    window.sessionStorage.removeItem(SYNC_WIPE_TRIED_KEY);
     return mx;
   } catch (err) {
+    if (err instanceof SyncStoreUnreadableError && window.sessionStorage.getItem(SYNC_WIPE_TRIED_KEY) !== '1') {
+      // The saved sync data can't be read (seen in the desktop app as "selectQuery failed for
+      // sync"). It only caches what the server holds, so drop it and sync again: the crypto stores,
+      // and with them this device's keys, stay as they are. Wiped on the next boot, for the reason
+      // PENDING_WIPE_KEY's comment gives. Once per tab: if it fails again, the error shows.
+      console.error('initClient: the sync store could not be read, reloading to clear it', err);
+      window.sessionStorage.setItem(SYNC_WIPE_TRIED_KEY, '1');
+      window.sessionStorage.setItem(PENDING_WIPE_KEY, PENDING_SYNC_WIPE);
+      window.location.reload();
+      return new Promise<MatrixClient>(() => {});
+    }
     if (!isCryptoStoreDeviceMismatch(err)) throw err;
     // Not a "your account is broken" error — the account and its real E2EE state are fine on the
     // server (and on any other device); only *this browser's* local crypto state is stuck bound
