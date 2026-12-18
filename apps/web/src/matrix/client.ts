@@ -21,6 +21,9 @@ import { claimSession } from './sessionLock';
 // device than the one this session is trying to use. See initClient's retry below for how
 // that's recovered from.
 const SYNC_DB_NAME = 'nekous-sync-store';
+// The name IndexedDBStore actually opens: matrix-js-sdk prefixes `dbName` with "matrix-js-sdk:"
+// (LocalIndexedDBStoreBackend). Deleting the bare name deletes nothing.
+const SYNC_DB_FULL_NAME = `matrix-js-sdk:${SYNC_DB_NAME}`;
 const CRYPTO_DB_NAME = 'nekous-crypto-store';
 // The two databases above are the *legacy* JS-level stores passed into createClient() — but
 // initRustCrypto() doesn't actually use `cryptoStore` for its own account data at all (confirmed
@@ -74,7 +77,7 @@ async function wipeStoresIfPending(): Promise<void> {
   const pending = window.sessionStorage.getItem(PENDING_WIPE_KEY);
   if (pending !== '1' && pending !== PENDING_SYNC_WIPE) return;
   window.sessionStorage.removeItem(PENDING_WIPE_KEY);
-  const names = pending === PENDING_SYNC_WIPE ? [SYNC_DB_NAME] : [SYNC_DB_NAME, CRYPTO_DB_NAME, ...RUST_CRYPTO_DB_NAMES];
+  const names = pending === PENDING_SYNC_WIPE ? [SYNC_DB_FULL_NAME] : [SYNC_DB_FULL_NAME, CRYPTO_DB_NAME, ...RUST_CRYPTO_DB_NAMES];
   await Promise.all(names.map((name) => deleteDatabase(name)));
 }
 

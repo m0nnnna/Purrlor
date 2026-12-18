@@ -63,7 +63,8 @@ describe('initClient with an unreadable sync store', () => {
     syncStartup.mockResolvedValueOnce();
     const next = await import('./client');
     await expect(next.initClient(session)).resolves.toBeDefined();
-    expect(deleted).toEqual(['nekous-sync-store']);
+    // The name matrix-js-sdk really opens, with its prefix.
+    expect(deleted).toEqual(['matrix-js-sdk:nekous-sync-store']);
     expect(window.sessionStorage.getItem('nekous_sync_store_wipe_tried')).toBeNull();
   });
 
