@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ClientEvent, type MatrixClient, type SyncState, type SyncStateData } from 'matrix-js-sdk';
 import { clearSession, getSession } from '../matrix/session';
-import { initClient, onSessionMovedElsewhere, startClient } from '../matrix/client';
+import { initClient, onSessionMovedElsewhere, startClient, startOver } from '../matrix/client';
 import { isDemoMode } from '../demo/demoMode';
 import { MatrixClientContext } from '../matrix/MatrixClientContext';
 import { LoginScreen } from './LoginScreen';
@@ -128,10 +128,7 @@ export function App() {
           <button
             type="button"
             className="nu-button nu-button--primary"
-            onClick={() => {
-              clearSession();
-              window.location.reload();
-            }}
+            onClick={() => void startOver(getSession())}
           >
             Sign out and start over
           </button>

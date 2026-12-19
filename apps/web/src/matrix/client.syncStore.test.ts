@@ -80,3 +80,64 @@ describe('initClient with an unreadable sync store', () => {
     expect(reload).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('startOver (the boot error screen)', () => {
+  let reload: ReturnType<typeof vi.fn>;
+  let deleted: string[];
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.resetModules();
+    window.sessionStorage.clear();
+    window.localStorage.clear();
+    reload = vi.fn();
+    vi.stubGlobal('location', { ...window.location, reload });
+    fetchMock = vi.fn(async () => new Response('{}'));
+    vi.stubGlobal('fetch', fetchMock);
+    deleted = [];
+    vi.stubGlobal('indexedDB', {
+      deleteDatabase: (name: string) => {
+        deleted.push(name);
+        const req = {} as IDBOpenDBRequest;
+        queueMicrotask(() => req.onsuccess?.call(req, new Event('success')));
+        return req;
+      },
+      open: () => {
+        const req = {} as IDBOpenDBRequest;
+        queueMicrotask(() => req.onerror?.call(req, new Event('error')));
+        return req;
+      },
+    });
+    vi.stubGlobal('caches', { delete: async () => true });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('signs the device out, forgets the session, and wipes every store on the next boot, even after a restart', async () => {
+    window.localStorage.setItem('nekous_access_token', 't');
+    window.sessionStorage.setItem('nekous_sync_store_wipe_tried', '1');
+    const { startOver } = await import('./client');
+    await startOver(session);
+
+    expect(fetchMock).toHaveBeenCalledWith('https://hs.test/_matrix/client/v3/logout', expect.objectContaining({ method: 'POST' }));
+    expect(window.localStorage.getItem('nekous_access_token')).toBeNull();
+    expect(window.sessionStorage.getItem('nekous_sync_store_wipe_tried')).toBeNull();
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(deleted).toEqual(['purrlor-device-cache']);
+
+    // The app is closed (sessionStorage gone), then signed in to again.
+    window.sessionStorage.clear();
+    deleted = [];
+    vi.resetModules();
+    syncStartup.mockResolvedValueOnce();
+    const next = await import('./client');
+    await expect(next.initClient(session)).resolves.toBeDefined();
+    expect(deleted.sort()).toEqual(
+      ['matrix-js-sdk:nekous-sync-store', 'nekous-crypto-store', 'matrix-js-sdk::matrix-sdk-crypto', 'matrix-js-sdk::matrix-sdk-crypto-meta'].sort()
+    );
+    expect(window.localStorage.getItem('nekous_wipe_all_on_boot')).toBeNull();
+  });
+});

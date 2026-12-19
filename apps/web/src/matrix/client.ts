@@ -1,7 +1,7 @@
 import { startMediaWorkerAuth, stopMediaWorkerAuth } from './mediaWorker';
 import { clearDeviceCaches } from './deviceCache';
 import { createClient, IndexedDBStore, IndexedDBCryptoStore, type MatrixClient } from 'matrix-js-sdk';
-import type { Session } from './session';
+import { clearSession, type Session } from './session';
 import { secretStorageCallbacks } from './secretStorageCallbacks';
 import { setHomeServer } from './homeServer';
 import { installMemberNameFallback } from './displayName';
@@ -73,7 +73,17 @@ const PENDING_SYNC_WIPE = 'sync';
 // it shows the error instead of reloading forever.
 const SYNC_WIPE_TRIED_KEY = 'nekous_sync_store_wipe_tried';
 
+// Set by startOver(): every store is deleted at the next boot that starts a client. In localStorage,
+// not sessionStorage, so it survives the desktop app being closed before signing in again.
+const WIPE_ALL_ON_BOOT_KEY = 'nekous_wipe_all_on_boot';
+
 async function wipeStoresIfPending(): Promise<void> {
+  if (window.localStorage.getItem(WIPE_ALL_ON_BOOT_KEY) === '1') {
+    await Promise.all([SYNC_DB_FULL_NAME, CRYPTO_DB_NAME, ...RUST_CRYPTO_DB_NAMES].map((name) => deleteDatabase(name)));
+    window.localStorage.removeItem(WIPE_ALL_ON_BOOT_KEY);
+    window.sessionStorage.removeItem(PENDING_WIPE_KEY);
+    return;
+  }
   const pending = window.sessionStorage.getItem(PENDING_WIPE_KEY);
   if (pending !== '1' && pending !== PENDING_SYNC_WIPE) return;
   window.sessionStorage.removeItem(PENDING_WIPE_KEY);
@@ -273,6 +283,35 @@ export async function startClient(mx: MatrixClient): Promise<void> {
   });
   // From here the service worker can sign this client's media requests (matrix/mediaWorker.ts).
   startMediaWorkerAuth(mx);
+}
+
+/**
+ * The boot error screen's "Sign out and start over", for when the client couldn't start at all (so
+ * there is no MatrixClient to log out with). Used to only forget the session: the broken IndexedDB
+ * databases stayed, and signing in again failed the same way ("Failed to read large IndexedDB
+ * value", a value whose file Chromium lost, in the sync or the crypto store). Now it also signs this
+ * device out on the server (its keys are unreadable here, so it would only linger as a stale
+ * device), deletes the device caches and marks every store to be deleted at the next boot, before
+ * anything opens them: the failed start still holds them open, so deleting them now would be blocked.
+ */
+export async function startOver(session: Session | undefined): Promise<void> {
+  if (session) {
+    try {
+      await fetch(`${session.baseUrl}/_matrix/client/v3/logout`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${session.accessToken}`, 'Content-Type': 'application/json' },
+        body: '{}',
+        signal: AbortSignal.timeout(5000),
+      });
+    } catch {
+      // Offline or the server is down: the local wipe matters more.
+    }
+  }
+  await Promise.race([clearDeviceCaches(), new Promise((resolve) => setTimeout(resolve, 3000))]);
+  window.localStorage.setItem(WIPE_ALL_ON_BOOT_KEY, '1');
+  window.sessionStorage.removeItem(SYNC_WIPE_TRIED_KEY);
+  clearSession();
+  window.location.reload();
 }
 
 export async function logoutClient(mx: MatrixClient): Promise<void> {
