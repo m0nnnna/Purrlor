@@ -202,3 +202,43 @@
 .nu-post-composer__bar > .nu-char-counter + .nu-post-composer__submit {
   margin-left: var(--nu-space-2);
 }
+
+/* The X draft helper, under the post box after a draft opened. */
+.nu-x-helper {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nu-space-2);
+  padding: var(--nu-space-3);
+  border: 1px solid var(--nu-color-border);
+  border-radius: var(--nu-radius-md);
+  background: var(--nu-color-bg-secondary);
+  font-size: var(--nu-font-size-sm);
+}
+
+.nu-x-helper__title,
+.nu-x-helper__note {
+  margin: 0;
+}
+
+.nu-x-helper__note {
+  color: var(--nu-color-text-secondary);
+}
+
+.nu-x-helper__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nu-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nu-x-helper__item {
+  display: flex;
+  align-items: center;
+  gap: var(--nu-space-2);
+}
+
+.nu-x-helper__status {
+  color: var(--nu-color-text-secondary);
+}

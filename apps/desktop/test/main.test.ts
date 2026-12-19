@@ -1,17 +1,31 @@
 import { generateKeyPairSync, sign } from 'node:crypto';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { answer, handleRequest, type BridgeHost } from '../src/main/bridge';
+import { answer, BridgeError, handleRequest, type BridgeHost } from '../src/main/bridge';
 import { linuxAutostartEntry } from '../src/main/autostart';
 import { GlobalHotkeys } from '../src/main/hotkeys';
 import { keyCodeFor, MOUSE4, MOUSE5, mouseCodeFor } from '../src/main/keycodes';
-import { defaults, parseSettings } from '../src/main/settings';
+import { defaults, parseSettings, SettingsStore } from '../src/main/settings';
+import { EXT_DEFAULT_PORT } from '../src/shared/xExtension';
 import { displayName, isSameOrigin, normalizeServer, probeServer } from '../src/main/serverAddress';
 import { compareVersions, loadPublicKey, parseVersion, signedMessage, verifyFile, verifySignature } from '../src/main/updateSignature';
 
 describe('settings', () => {
+  it.skipIf(process.platform === 'win32')('saves the file (which holds the pairing token) readable by the owner only', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'purrlor-settings-'));
+    const file = join(dir, 'settings.json');
+    // A loose temp file left by an earlier crash must not pass its mode on.
+    writeFileSync(`${file}.tmp`, '{}', { mode: 0o644 });
+    const store = new SettingsStore(file);
+    store.update({ xExtensionToken: 'b'.repeat(64) });
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(readFileSync(file, 'utf8')).xExtensionToken).toBe('b'.repeat(64));
+    store.update({ xTimeline: true });
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+  });
+
   it('starts from the defaults', () => {
     expect(parseSettings(null)).toEqual(defaults);
     expect(parseSettings('not json')).toEqual(defaults);
@@ -37,7 +51,63 @@ describe('settings', () => {
       autoUpdate: false,
       trayHintShown: true,
       migrationNoticePending: true,
+      xTimeline: false,
+      xSource: 'extension',
+      xExtensionToken: '',
+      xExtensionPort: EXT_DEFAULT_PORT,
+      xExtensionOrigin: null,
     });
+  });
+
+  it('keeps the X timeline off until asked', () => {
+    expect(defaults.xTimeline).toBe(false);
+    expect(parseSettings(JSON.stringify({ version: 2, xTimeline: true })).xTimeline).toBe(true);
+  });
+
+  it('picks the X source: the window for anyone who already had the timeline on, else the extension', () => {
+    expect(defaults.xSource).toBe('extension');
+    expect(parseSettings(null).xSource).toBe('extension');
+    expect(parseSettings(JSON.stringify({ version: 2 })).xSource).toBe('extension');
+    expect(parseSettings(JSON.stringify({ version: 2, xTimeline: false })).xSource).toBe('extension');
+    expect(parseSettings(JSON.stringify({ version: 2, xTimeline: true })).xSource).toBe('window');
+    expect(parseSettings(JSON.stringify({ version: 2, xTimeline: true, xSource: 'extension' })).xSource).toBe('extension');
+    expect(parseSettings(JSON.stringify({ version: 2, xTimeline: false, xSource: 'window' })).xSource).toBe('window');
+  });
+
+  it('falls back to the defaults for bad X extension values', () => {
+    const bad = parseSettings(
+      JSON.stringify({ version: 2, xSource: 'chrome', xExtensionToken: 42, xExtensionPort: 'x', xExtensionOrigin: 7 }),
+    );
+    expect(bad.xSource).toBe('extension');
+    expect(bad.xExtensionToken).toBe('');
+    expect(bad.xExtensionPort).toBe(EXT_DEFAULT_PORT);
+    expect(bad.xExtensionOrigin).toBeNull();
+    for (const port of [80, 70000, 1.5, -1, null]) expect(parseSettings(JSON.stringify({ version: 2, xExtensionPort: port })).xExtensionPort).toBe(EXT_DEFAULT_PORT);
+    expect(parseSettings(JSON.stringify({ version: 2, xTimeline: true, xSource: 'chrome' })).xSource).toBe('window');
+  });
+
+  it('accepts only a well-formed X extension token and origin', () => {
+    const read = (v: object) => parseSettings(JSON.stringify({ version: 2, ...v }));
+    for (const token of ['abc', 'A'.repeat(64), 'g'.repeat(64), 'a'.repeat(63), 'a'.repeat(65), ` ${'a'.repeat(64)}`])
+      expect(read({ xExtensionToken: token }).xExtensionToken).toBe('');
+    expect(read({ xExtensionToken: '0f'.repeat(32) }).xExtensionToken).toBe('0f'.repeat(32));
+    for (const origin of ['https://evil.example', `chrome-extension://${'q'.repeat(32)}`, `chrome-extension://${'a'.repeat(31)}`, `chrome-extension://${'a'.repeat(32)}/`, ''])
+      expect(read({ xExtensionOrigin: origin }).xExtensionOrigin).toBeNull();
+    expect(read({ xExtensionOrigin: `chrome-extension://${'p'.repeat(32)}` }).xExtensionOrigin).toBe(`chrome-extension://${'p'.repeat(32)}`);
+  });
+
+  it('reads the X extension settings back', () => {
+    const saved = {
+      version: 2,
+      ...defaults,
+      xTimeline: true,
+      xSource: 'extension' as const,
+      xExtensionToken: 'a'.repeat(64),
+      xExtensionPort: 47821,
+      xExtensionOrigin: `chrome-extension://${'b'.repeat(32)}`,
+    };
+    const { version: _v, ...rest } = saved;
+    expect(parseSettings(JSON.stringify(saved))).toEqual(rest);
   });
 
   it('reads its own file back', () => {
@@ -80,7 +150,8 @@ describe('server address', () => {
 
 function fakeHost(): BridgeHost & { calls: string[] } {
   const calls: string[] = [];
-  let settings = { startWithWindows: false, closeToTray: true, autoUpdate: true };
+  let settings = { startWithWindows: false, closeToTray: true, autoUpdate: true, xTimeline: false };
+  let source: 'extension' | 'window' = 'extension';
   return {
     calls,
     version: '2.0.0',
@@ -97,6 +168,24 @@ function fakeHost(): BridgeHost & { calls: string[] } {
     checkForUpdates: () => calls.push('check'),
     installUpdate: () => calls.push('install'),
     changeServer: () => calls.push('change'),
+    xState: () => ({ enabled: true, status: 'ok', posts: [], unread: 3 }),
+    xGetNotifications: () => ({ supported: true, status: 'ok', items: [] }),
+    xStartNotifications: () => calls.push('xStartNotifications'),
+    xStopNotifications: () => calls.push('xStopNotifications'),
+    xStart: () => calls.push('xStart'),
+    xStop: () => calls.push('xStop'),
+    xRefresh: () => calls.push('xRefresh'),
+    xOpenLogin: () => calls.push('xOpenLogin'),
+    xOpenAction: (kind, id, text) => {
+      calls.push(`xOpenAction ${kind} ${id}${text === undefined ? '' : ` ${text}`}`);
+      return true;
+    },
+    xPairing: () => ({ source, code: source === 'extension' ? 'purrlor-pair:47819:' + 'f'.repeat(64) : null, connected: false, portBusy: false }),
+    xSetSource: (s) => {
+      calls.push(`xSetSource ${s}`);
+      source = s;
+    },
+    xResetPairing: () => calls.push('xResetPairing'),
   };
 }
 
@@ -128,6 +217,71 @@ describe('bridge', () => {
     const onError = vi.fn();
     expect(answer(broken, JSON.stringify({ purrlor: 1, id: 10, method: 'watchIdle', params: { minutes: 5 } }), onError)).toEqual({ purrlor: 1, id: 10, error: 'The desktop app couldn’t do that.' });
     expect(onError).toHaveBeenCalled();
+  });
+});
+
+describe('bridge: X timeline', () => {
+  it('lets the page flip the setting', () => {
+    const host = fakeHost();
+    expect(handleRequest(host, 'setSetting', { name: 'xTimeline', value: true })).toMatchObject({ xTimeline: true });
+  });
+
+  it('returns the host’s state and runs start, stop, refresh and login', () => {
+    const host = fakeHost();
+    expect(handleRequest(host, 'xGetState', undefined)).toEqual({ enabled: true, status: 'ok', posts: [], unread: 3 });
+    for (const m of ['xStart', 'xStop', 'xRefresh', 'xOpenLogin']) expect(handleRequest(host, m, undefined)).toBeNull();
+    expect(host.calls).toEqual(['xStart', 'xStop', 'xRefresh', 'xOpenLogin']);
+  });
+
+  it('routes the notification methods and ignores params', () => {
+    const host = fakeHost();
+    expect(handleRequest(host, 'xGetNotifications', { junk: 1 })).toEqual({ supported: true, status: 'ok', items: [] });
+    expect(handleRequest(host, 'xStartNotifications', { junk: 1 })).toBeNull();
+    expect(handleRequest(host, 'xStopNotifications', 'junk')).toBeNull();
+    expect(host.calls).toEqual(['xStartNotifications', 'xStopNotifications']);
+  });
+
+  it('checks xOpenAction', () => {
+    const host = fakeHost();
+    expect(() => handleRequest(host, 'xOpenAction', { kind: 'like', id: '12/3' })).toThrow('xOpenAction takes a kind, an id and optional text.');
+    expect(() => handleRequest(host, 'xOpenAction', { kind: 'nuke', id: '1' })).toThrow('xOpenAction takes a kind, an id and optional text.');
+    expect(() => handleRequest(host, 'xOpenAction', { kind: 'like' })).toThrow();
+    expect(handleRequest(host, 'xOpenAction', { kind: 'compose' })).toEqual({ opened: true });
+    expect(handleRequest(host, 'xOpenAction', { kind: 'like', id: '123' })).toEqual({ opened: true });
+    expect(host.calls).toEqual(['xOpenAction compose null', 'xOpenAction like 123']);
+  });
+
+  it('passes xOpenAction draft text only for compose, and checks it', () => {
+    const host = fakeHost();
+    expect(handleRequest(host, 'xOpenAction', { kind: 'compose', id: null, text: 'hi' })).toEqual({ opened: true });
+    expect(handleRequest(host, 'xOpenAction', { kind: 'compose', id: null, text: 'a'.repeat(5000) })).toEqual({ opened: true });
+    expect(handleRequest(host, 'xOpenAction', { kind: 'like', id: '123', text: 'dropped' })).toEqual({ opened: true });
+    expect(handleRequest(host, 'xOpenAction', { kind: 'notifications', id: null })).toEqual({ opened: true });
+    expect(host.calls).toEqual(['xOpenAction compose null hi', `xOpenAction compose null ${'a'.repeat(5000)}`, 'xOpenAction like 123', 'xOpenAction notifications null']);
+    expect(() => handleRequest(host, 'xOpenAction', { kind: 'compose', id: null, text: 5 })).toThrow(BridgeError);
+    expect(() => handleRequest(host, 'xOpenAction', { kind: 'compose', id: null, text: 'a'.repeat(5001) })).toThrow(BridgeError);
+    expect(() => handleRequest(host, 'xOpenAction', { kind: 'like', id: null })).toThrow(BridgeError);
+  });
+
+  it('returns the host’s pairing', () => {
+    const host = fakeHost();
+    expect(handleRequest(host, 'xGetPairing', undefined)).toEqual({ source: 'extension', code: 'purrlor-pair:47819:' + 'f'.repeat(64), connected: false, portBusy: false });
+  });
+
+  it('checks xSetSource and passes a valid source through', () => {
+    const host = fakeHost();
+    for (const params of [{ source: 'chrome' }, { source: 1 }, {}, undefined, 'window'])
+      expect(() => handleRequest(host, 'xSetSource', params)).toThrow('xSetSource takes "extension" or "window".');
+    expect(host.calls).toEqual([]);
+    expect(handleRequest(host, 'xSetSource', { source: 'window' })).toEqual({ source: 'window', code: null, connected: false, portBusy: false });
+    expect(handleRequest(host, 'xSetSource', { source: 'extension' })).toMatchObject({ source: 'extension' });
+    expect(host.calls).toEqual(['xSetSource window', 'xSetSource extension']);
+  });
+
+  it('resets the pairing through the host', () => {
+    const host = fakeHost();
+    expect(handleRequest(host, 'xResetPairing', undefined)).toMatchObject({ source: 'extension', connected: false });
+    expect(host.calls).toEqual(['xResetPairing']);
   });
 });
 

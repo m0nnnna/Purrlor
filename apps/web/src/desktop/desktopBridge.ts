@@ -46,7 +46,15 @@ export type DesktopSettings = {
   closeToTray: boolean;
   /** Desktop 1.2.0 on: download updates by itself. */
   autoUpdate?: boolean;
+  /** Show your own X timeline in Purrlor (desktop only). */
+  xTimeline?: boolean;
 };
+
+/** Where your X timeline comes from: the Chrome extension, or the app's own hidden window. */
+export type XSource = 'extension' | 'window';
+
+/** The extension pairing: `code` is null while the app's local server isn't listening. */
+export type XPairing = { source: XSource; code: string | null; connected: boolean; portBusy: boolean };
 
 type Reply = { purrlor: 1; id: number; result?: unknown; error?: string };
 type AppEvent = { purrlor: 1; event: string; data?: unknown };

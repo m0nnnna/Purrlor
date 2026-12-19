@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Purrlor X timeline",
+  "version": "0.1.0",
+  "description": "Shows your X home timeline in the Purrlor desktop app. Reads the page only; never posts or clicks for you.",
+  "permissions": ["storage", "alarms"],
+  "host_permissions": ["https://x.com/*", "https://twitter.com/*", "http://127.0.0.1/*"],
+  "background": { "service_worker": "worker.js", "type": "module" },
+  "options_ui": { "page": "options.html", "open_in_tab": true },
+  "content_scripts": [
+    { "matches": ["https://x.com/*", "https://twitter.com/*"], "js": ["content.js"], "run_at": "document_idle" }
+  ]
+}

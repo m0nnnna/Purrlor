@@ -5,7 +5,7 @@ import { Icon } from '../../components/Icon';
 import { useAutoGrow } from '../../components/useAutoGrow';
 import { useMatrixClient } from '../../matrix/MatrixClientContext';
 import type { Emote } from '../../matrix/emotes';
-import { buildPostContent, savePrivatePost } from '../../matrix/feed';
+import { buildPostContent, POST_MAX_LENGTH, savePrivatePost } from '../../matrix/feed';
 import type { FeedSource } from '../../matrix/globalFeed';
 import { buildMessageFormatting } from '../../matrix/messageFormatting';
 import { nameOrFallback } from '../../matrix/displayName';
@@ -13,6 +13,9 @@ import { ACCEPTED_MEDIA_TYPES, formatBytes } from '../../matrix/postMedia';
 import { publishToTarget, type PostTarget } from '../../matrix/postPublishing';
 import { publishPostVideos, watchTypeOf, type PostVideo } from '../../matrix/postWatch';
 import { probeVideo, type Probe } from '../../matrix/videos';
+import { desktopBridge } from '../../desktop/desktopBridge';
+import { openXDraft, useXEnabled } from '../../desktop/xTimeline';
+import { postLink } from '../../matrix/publicWeb';
 import { useWithLibraryEmotes } from '../../matrix/hooks/useEmoteLibrary';
 import { useOwnProfile } from '../../matrix/hooks/useOwnProfile';
 import { useComposerEmbeds } from '../../matrix/hooks/useComposerEmbeds';
@@ -20,8 +23,22 @@ import { ComposerEmbeds } from '../messaging/ComposerEmbeds';
 import { useRoomMembers } from '../../matrix/hooks/useRoomMembers';
 import { membersAsPeople, useMentionAutocomplete } from '../messaging/useMentionAutocomplete';
 import { CharCounter, isOverLimit } from './CharCounter';
+import { XDraftHelper } from './XDraftHelper';
+import { X_DRAFT_MAX, X_POST_LIMIT, buildXDraftText, xDraftItems, xDraftLength, type XDraftItem } from './xDraft';
 import { StagedMediaPreviews, useStagedMedia } from './useStagedMedia';
 import './PostComposer.css';
+
+type XDraftMode = 'purrlor' | 'both' | 'x';
+const X_MODE_KEY = 'purrlor.xDraftMode';
+
+function readXMode(): XDraftMode {
+  try {
+    const stored = localStorage.getItem(X_MODE_KEY);
+    return stored === 'both' || stored === 'x' ? stored : 'purrlor';
+  } catch {
+    return 'purrlor';
+  }
+}
 
 export type ComposerTarget = { id: string; label: string; isPublic: boolean; target: PostTarget };
 
@@ -79,6 +96,13 @@ export function PostComposer({
   const [sensitive, setSensitive] = useState(false);
   // "Also add to WATCH": on unless switched off, for a public post with an MP4/WebM in it.
   const [alsoWatch, setAlsoWatch] = useState(true);
+  // The cross-poster (desktop app with "X timeline" on): Purrlor only opens X's compose draft, the user presses X's Post.
+  const xEnabled = useXEnabled();
+  const xAvailable = !!desktopBridge() && xEnabled === true;
+  const [xModeChoice, setXModeChoice] = useState<XDraftMode>(readXMode);
+  const [xLink, setXLink] = useState(true);
+  const [helperItems, setHelperItems] = useState<XDraftItem[] | null>(null);
+  const xMode: XDraftMode = xAvailable ? xModeChoice : 'purrlor';
   const media = useStagedMedia(setError);
   const { staged, preparing } = media;
   // Each WATCH-able video is measured (length, size, thumbnail) as it's attached, so posting isn't held up by it.
@@ -144,10 +168,16 @@ ${shared}` : shared));
     input.scrollIntoView({ block: 'nearest' });
   }, [focusRequest, store]);
 
-  const tooLong = isOverLimit(text);
+  const tooLong = isOverLimit(text) && xMode !== 'x';
   // Link embeds (docs/embeds.md). Feed rooms aren't encrypted rooms, so posts always get them; their
   // pictures are encrypted wherever the post isn't public, like its media.
   const postIsPublic = !(privately && canPrivate) && !!target && (target.target.kind === 'global' || target.isPublic);
+  const offerXLink = xMode === 'both' && postIsPublic;
+  const xCounterText = buildXDraftText(text, offerXLink && xLink ? postLink(mx.getUserId() ?? '', 'pending') : null);
+  const xLength = xDraftLength(xCounterText);
+  // The desktop cuts the draft at 1000 code points (links counted as they are, not as 23).
+  const xDraftCut = xMode !== 'purrlor' && Array.from(xCounterText).length > X_DRAFT_MAX;
+  const overPurrlor = xMode === 'both' && isOverLimit(text);
   const offerWatch = postIsPublic && staged.some((item) => watchTypeOf(item));
   const embeds = useComposerEmbeds(text, !(privately && canPrivate), !postIsPublic);
 
@@ -158,20 +188,41 @@ ${shared}` : shared));
     setPosting(true);
     setError(undefined);
     let watchNotes: string[] = [];
+    const resetForm = () => {
+      setText('');
+      mention.reset();
+      embeds.reset();
+      media.clear();
+      setWarning('');
+      setWarningOpen(false);
+      setSensitive(false);
+    };
     try {
+      const draftItems = xMode === 'purrlor' ? [] : xDraftItems(staged);
+      if (xMode === 'x') {
+        // Nothing goes to Purrlor: no upload, no post. The form clears only once X's draft is open.
+        if (!(await openXDraft(buildXDraftText(body, null)))) {
+          setError("Couldn't open X. Your text is kept.");
+          return;
+        }
+        if (draftItems.length) setHelperItems(draftItems);
+        resetForm();
+        return;
+      }
       const keepPrivate = privately && canPrivate;
       // Plain uploads only where the post itself is public; everything else is encrypted, so the
       // media is exactly as private as the post it's in (see postMedia.ts).
       const destinationIsPublic = !keepPrivate && (target.target.kind === 'global' || target.isPublic);
       const attachments = await media.upload(!destinationIsPublic);
 
+      let postedId: string | null = null;
       if (keepPrivate && target.target.kind === 'space') {
         await savePrivatePost(mx, target.target.space.roomId, body, attachments);
         onPrivateSaved?.();
       } else {
         const { formattedBody, mentionedUserIds } = buildMessageFormatting(body, emotes, mention.candidates());
         const linkEmbeds = await embeds.prepare(body);
-        const { source } = await publishToTarget(
+        const { source, eventId } = await publishToTarget(
           mx,
           target.target,
           buildPostContent(body, formattedBody, {
@@ -184,6 +235,7 @@ ${shared}` : shared));
           displayName || mx.getUserId() || '',
           target.isPublic
         );
+        postedId = eventId;
         onPublished?.(source);
         if (destinationIsPublic && alsoWatch) {
           // The post stands whatever happens here.
@@ -201,13 +253,16 @@ ${shared}` : shared));
           }
         }
       }
-      setText('');
-      mention.reset();
-      embeds.reset();
-      media.clear();
-      setWarning('');
-      setWarningOpen(false);
-      setSensitive(false);
+      if (xMode === 'both') {
+        const spaceRoomId = target.target.kind === 'space' ? target.target.space.roomId : undefined;
+        const link = postedId && xLink && destinationIsPublic ? postLink(mx.getUserId() ?? '', postedId, spaceRoomId) : null;
+        if (await openXDraft(buildXDraftText(body, link))) {
+          if (draftItems.length) setHelperItems(draftItems);
+        } else {
+          watchNotes = [...watchNotes, "Couldn't open X."];
+        }
+      }
+      resetForm();
       if (watchNotes.length) setError(`Posted. ${watchNotes.join(' ')}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Couldn’t post that');
@@ -321,13 +376,52 @@ ${shared}` : shared));
             </select>
           </label>
         )}
+        {xAvailable && (
+          <label className="nu-post-composer__target">
+            <span className="nu-post-composer__target-label">Send to</span>
+            <select
+              className="nu-post-composer__select"
+              data-nu-role="x-draft-mode"
+              value={xMode}
+              onChange={(e) => {
+                const next = e.target.value as XDraftMode;
+                setXModeChoice(next);
+                try {
+                  localStorage.setItem(X_MODE_KEY, next);
+                } catch {
+                  /* a browser without storage just forgets the choice */
+                }
+              }}
+            >
+              <option value="purrlor">Purrlor</option>
+              <option value="both">Purrlor + X draft</option>
+              <option value="x">X draft only</option>
+            </select>
+          </label>
+        )}
+        {offerXLink && (
+          <label className="nu-post-composer__private" data-nu-role="x-draft-link">
+            <input type="checkbox" checked={xLink} onChange={(e) => setXLink(e.target.checked)} />
+            Add a link to the Purrlor post
+          </label>
+        )}
         {canPrivate && (
           <label className="nu-post-composer__private" data-nu-role="feed-composer-privacy">
             <input type="checkbox" checked={privately} onChange={(e) => setPrivately(e.target.checked)} />
             Only me
           </label>
         )}
-        <CharCounter text={text} />
+        {xMode === 'purrlor' ? (
+          <CharCounter text={text} />
+        ) : (
+          <span
+            className={`nu-char-counter nu-char-counter--${xLength > X_POST_LIMIT ? 'over' : 'ok'}`}
+            data-nu-role="x-draft-counter"
+            aria-live="polite"
+          >
+            {xLength}/{X_POST_LIMIT}
+          </span>
+        )}
         <button
           type="submit"
           className="nu-button nu-button--primary nu-post-composer__submit"
@@ -341,11 +435,25 @@ ${shared}` : shared));
         {waitingOnPublicness ? 'Checking who can see posts in this space…' : audienceHint(target, privately && !!canPrivate)}
         {savedBytes > 0 && ` Images converted to WebP, saving ${formatBytes(savedBytes)}.`}
       </p>
+      {xMode !== 'purrlor' && xLength > X_POST_LIMIT && (
+        <p className="nu-post-composer__hint">Over 280: only an account that allows long posts can send this</p>
+      )}
+      {xDraftCut && (
+        <p className="nu-post-composer__hint" data-nu-role="x-draft-cut">
+          Over {X_DRAFT_MAX} characters: the X draft will be cut at {X_DRAFT_MAX}
+        </p>
+      )}
+      {overPurrlor && (
+        <p className="nu-post-composer__hint" data-nu-role="x-draft-purrlor-limit">
+          Purrlor allows {POST_MAX_LENGTH} characters: shorten it, or choose X draft only
+        </p>
+      )}
       {error && (
         <p className="nu-field__error" data-nu-role="feed-error">
           {error}
         </p>
       )}
+    {helperItems && <XDraftHelper items={helperItems} onDismiss={() => setHelperItems(null)} />}
     </form>
   );
 }

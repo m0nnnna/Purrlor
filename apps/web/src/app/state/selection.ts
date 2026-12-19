@@ -47,9 +47,10 @@ export const globalFeedOpenAtom = atom(
  * Which page of the social side is showing while `globalFeedOpenAtom` is set: the Everyone or
  * Following timeline, or Notifications (everything people did with your posts and profile, and
  * every mention of you, chat included). Picked from the social sidebar (SocialNav), the rail's
- * bell, or on a phone the header's tabs.
+ * bell, or on a phone the header's tabs. `'x'` is your own X timeline, read by the desktop app
+ * (desktop/xTimeline.ts); it exists only there, with its setting on.
  */
-export type SocialView = 'everyone' | 'following' | 'notifications';
+export type SocialView = 'everyone' | 'following' | 'notifications' | 'x';
 export const socialViewAtom = atom<SocialView>('everyone');
 
 /**

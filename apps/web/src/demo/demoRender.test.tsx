@@ -381,6 +381,17 @@ describe('GlobalFeedView against the demo world', () => {
     // Night Owls isn't followed, so its posts stay on Everyone.
     expect(screen.queryByText(/Finished the owl series/)).not.toBeInTheDocument();
   });
+
+  it('has no X tab outside the desktop app, and an X view left over shows Everyone', async () => {
+    const { store, container } = renderWithDemo(<GlobalFeedView />, { globalFeed: true, socialView: 'x' });
+
+    expect(screen.queryByRole('tab', { name: 'X' })).not.toBeInTheDocument();
+    expect(container.querySelector('[data-nu-role="global-feed-tab-x"]')).toBeNull();
+    expect(await screen.findByText(/movie night friday/)).toBeInTheDocument();
+    expect(container.querySelector('[data-nu-role="global-feed-search"]')).not.toBeNull();
+    await waitFor(() => expect(store.get(socialViewAtom)).toBe('everyone'));
+    expect(screen.getByRole('tab', { name: 'Everyone' })).toHaveAttribute('aria-selected', 'true');
+  });
 });
 
 describe('ProfileView against the demo world', () => {

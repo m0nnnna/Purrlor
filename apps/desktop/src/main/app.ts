@@ -15,7 +15,7 @@ import {
 } from 'electron';
 import { existsSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
-import { answer, event as bridgeEvent, type BridgeHost } from './bridge';
+import { answer, event as bridgeEvent, type BridgeHost, type XPairing, type XSource } from './bridge';
 import { attachContextMenu } from './contextMenu';
 import { GlobalHotkeys } from './hotkeys';
 import { IdleWatch } from './idle';
@@ -25,7 +25,14 @@ import type { Bounds, SettingsStore } from './settings';
 import { setStartOnLogin } from './autostart';
 import { AppTray } from './tray';
 import { Updater, type UpdateStatus } from './updater';
+import { ExtensionServer } from './xExtensionServer';
+import { X_HOME, XTimeline, type ReaderHandle, type WindowHandle } from './xTimeline';
 import type { Modal, ProbeResult, ShellState } from '../shared/types';
+import { isXUrl, X_PARTITION } from '../shared/x';
+import { CommandQueue, EXT_DEFAULT_PORT, formatPairing, makeToken } from '../shared/xExtension';
+
+/** ExtensionServer.start(port) tries this many ports from `port` up. */
+const EXT_PORT_TRIES = 10;
 
 const TITLE_BAR_HEIGHT = 36;
 const MIN_WIDTH = 900;
@@ -61,6 +68,15 @@ export class PurrlorApp {
   private readonly updater: Updater;
   private readonly hotkeys: GlobalHotkeys;
   private readonly idle: IdleWatch;
+  private readonly xTimeline: XTimeline;
+  /** Commands for the X Chrome extension, and the local server it polls them from. */
+  private readonly xQueue = new CommandQueue();
+  private readonly xServer: ExtensionServer;
+  /** Starts and stops of the extension server, one after another. */
+  private xServerSync: Promise<void> = Promise.resolve();
+  /** The last start of the extension server found no free port. */
+  private xPortBusy = false;
+  private disposed = false;
   private state: ShellState;
   private server: string | null;
   private allowQuit = false;
@@ -85,6 +101,43 @@ export class PurrlorApp {
     this.updater = new Updater((status) => this.onUpdateStatus(status));
     this.hotkeys = new GlobalHotkeys((id, down) => this.postEvent('hotkey', { id, down }), !isWayland);
     this.idle = new IdleWatch((idle) => this.postEvent('idle', { idle }));
+    this.xTimeline = new XTimeline({
+      session: (partition) => session.fromPartition(partition),
+      createReader: () => this.createXReader(),
+      createWindow: (url, size) => this.createXWindow(url, size),
+      onChange: (state) => this.postEvent('xPosts', state),
+      onNotifications: (state) => this.postEvent('xNotifications', state),
+      source: () => this.settings.get().xSource,
+      extension: {
+        online: () => this.xQueue.online(),
+        send: (command) => this.xQueue.push(command),
+        openExternal: (url) => this.openExternal(url),
+      },
+    });
+    this.xServer = new ExtensionServer({
+      state: () => {
+        const s = this.settings.get();
+        return { token: s.xExtensionToken, port: s.xExtensionPort, pinnedOrigin: s.xExtensionOrigin };
+      },
+      // Saved before returning: the server reads pinnedOrigin straight back on the next request.
+      pin: (origin) => void this.settings.update({ xExtensionOrigin: origin }),
+      onRead: (payload) => {
+        try {
+          this.xTimeline.receiveExtension(payload);
+        } catch (err) {
+          logError('x extension read', err);
+        }
+      },
+      onHello: () => {
+        try {
+          this.xTimeline.extensionHello();
+        } catch (err) {
+          logError('x extension hello', err);
+        }
+      },
+      queue: this.xQueue,
+    });
+    this.syncXServer();
 
     this.state = {
       platform: process.platform,
@@ -104,6 +157,7 @@ export class PurrlorApp {
 
     // Before the page exists, so it starts with the session's user agent and handlers.
     this.configureSession();
+    this.configureXSession();
     this.win = this.createWindow();
     this.page = this.createPage();
     this.win.contentView.addChildView(this.page);
@@ -231,6 +285,8 @@ export class PurrlorApp {
         this.loadFailed = false;
         this.hotkeys.clear();
         this.idle.watch(0);
+        // The new page asks for the timeline again (xStart) if it shows it.
+        this.xTimeline.stop();
       }
     });
     contents.on('did-finish-load', () => {
@@ -464,6 +520,12 @@ export class PurrlorApp {
     ipcMain.on('page:focus', (e) => {
       if (e.sender === this.page.webContents) this.show();
     });
+    // The hidden X reader's reads; XTimeline accepts them only from its own reader's contents.
+    ipcMain.on('x:read', (e, payload: unknown) => {
+      const frame = e.senderFrame;
+      if (!frame || frame.parent !== null) return;
+      this.xTimeline.receive(e.sender, frame.url, payload);
+    });
   }
 
   private bridgeHost(): BridgeHost {
@@ -473,6 +535,7 @@ export class PurrlorApp {
       settings: () => this.bridgeSettings(),
       setSetting: (name, value) => {
         if (name === 'startWithWindows') this.setStartOnLogin(value);
+        else if (name === 'xTimeline') this.setXTimeline(value);
         else if (name === 'closeToTray') this.settings.update({ closeToTray: value });
         else if (name === 'autoUpdate') {
           this.settings.update({ autoUpdate: value });
@@ -486,12 +549,38 @@ export class PurrlorApp {
       checkForUpdates: () => void this.updater.check(),
       installUpdate: () => setImmediate(() => void this.installUpdate(true)),
       changeServer: () => setImmediate(() => this.changeServer()),
+      xState: () => {
+        const enabled = this.settings.get().xTimeline;
+        return { enabled, ...(enabled ? this.xTimeline.state() : { status: 'off' as const, posts: [], unread: 0 }) };
+      },
+      xStart: () => {
+        if (this.settings.get().xTimeline) this.xTimeline.start();
+      },
+      xStop: () => this.xTimeline.stop(),
+      xGetNotifications: () => {
+        const state = this.xTimeline.notificationsState();
+        return this.settings.get().xTimeline ? state : { ...state, status: 'off' as const, items: [] };
+      },
+      xStartNotifications: () => {
+        if (this.settings.get().xTimeline) this.xTimeline.startNotifications();
+      },
+      xStopNotifications: () => this.xTimeline.stopNotifications(),
+      xRefresh: () => {
+        if (this.settings.get().xTimeline) this.xTimeline.refresh();
+      },
+      xOpenLogin: () => {
+        if (this.settings.get().xTimeline) this.xTimeline.openLogin().catch((err) => logError('x timeline', err));
+      },
+      xOpenAction: (kind, id, text) => this.settings.get().xTimeline && this.xTimeline.openAction(kind, id, text),
+      xPairing: () => this.xPairing(),
+      xSetSource: (source) => this.setXSource(source),
+      xResetPairing: () => this.resetXPairing(),
     };
   }
 
   private bridgeSettings() {
     const s = this.settings.get();
-    return { startWithWindows: s.startOnLogin, closeToTray: s.closeToTray, autoUpdate: s.autoUpdate };
+    return { startWithWindows: s.startOnLogin, closeToTray: s.closeToTray, autoUpdate: s.autoUpdate, xTimeline: s.xTimeline };
   }
 
   private postEvent(name: string, data: unknown): void {
@@ -533,6 +622,202 @@ export class PurrlorApp {
     setStartOnLogin(on);
     this.refreshTray();
     this.postEvent('settings', this.bridgeSettings());
+  }
+
+  private setXTimeline(on: boolean): void {
+    if (this.settings.get().xTimeline === on) return;
+    this.settings.update({ xTimeline: on });
+    this.postEvent('settings', this.bridgeSettings());
+    if (on) this.xTimeline.enable().catch((err) => logError('x timeline', err));
+    // disable() queues `stop` for the extension first; the server hands it to a waiting poll.
+    else this.xTimeline.disable().catch((err) => logError('x timeline', err));
+    this.syncXServer();
+  }
+
+  // ---- The X Chrome extension's pairing and local server ----------------------------------------
+
+  private xPairing(): XPairing {
+    const s = this.settings.get();
+    const code = s.xSource === 'extension' && this.xServer.listening ? formatPairing(s.xExtensionPort, s.xExtensionToken) : null;
+    return {
+      source: s.xSource,
+      code,
+      connected: this.xServer.listening && this.xQueue.online(),
+      portBusy: !this.xServer.listening && this.xPortBusy,
+    };
+  }
+
+  private setXSource(source: XSource): void {
+    if (this.settings.get().xSource === source) return;
+    this.settings.update({ xSource: source });
+    // Stops the old source (telling the extension, while its server still runs) and starts the new one.
+    this.xTimeline.restart();
+    this.syncXServer();
+  }
+
+  /** A new secret and no pinned extension: the old extension's requests get 401 from now on. */
+  private resetXPairing(): void {
+    this.xQueue.forget();
+    this.settings.update({ xExtensionToken: makeToken(), xExtensionOrigin: null });
+    this.syncXServer(true);
+    // The old extension is gone: a started timeline shows extensionOffline until the new one polls.
+    this.xTimeline.restart();
+  }
+
+  /**
+   * Tries the saved port first (keeping the extension's pairing), then the default range
+   * EXT_DEFAULT_PORT..+9. A saved port is only used as the base while it lies in that default
+   * range, so the bound port is at most EXT_DEFAULT_PORT + 18 and can't drift up run after run;
+   * one outside it (a hand-edited file) is ignored and the default range is used.
+   */
+  private async startXServer(saved: number): Promise<number> {
+    const inRange = saved >= EXT_DEFAULT_PORT && saved < EXT_DEFAULT_PORT + EXT_PORT_TRIES;
+    if (inRange && saved !== EXT_DEFAULT_PORT) {
+      try {
+        return await this.xServer.start(saved);
+      } catch {
+        // Every port from the saved one up is taken: fall back to the default range.
+      }
+    }
+    return this.xServer.start(EXT_DEFAULT_PORT);
+  }
+
+  /** The server runs exactly while the timeline is on with the extension as its source. */
+  private syncXServer(restart = false): void {
+    const run = async () => {
+      const wanted = () => {
+        const s = this.settings.get();
+        return !this.disposed && s.xTimeline && s.xSource === 'extension';
+      };
+      if (!wanted()) {
+        this.xPortBusy = false;
+        // No server, so no extension: it must not count as online for its last poll's 60 s.
+        this.xQueue.forget();
+        await this.xServer.stop();
+        return;
+      }
+      if (restart) await this.xServer.stop();
+      if (this.xServer.listening) return;
+      if (!/^[0-9a-f]{64}$/.test(this.settings.get().xExtensionToken)) this.settings.update({ xExtensionToken: makeToken() });
+      let port: number;
+      try {
+        port = await this.startXServer(this.settings.get().xExtensionPort);
+      } catch (err) {
+        this.xPortBusy = true;
+        throw err;
+      }
+      this.xPortBusy = false;
+      if (port !== this.settings.get().xExtensionPort) this.settings.update({ xExtensionPort: port });
+      // Turned off, or disposed, while it was starting.
+      if (!wanted()) {
+        this.xQueue.forget();
+        await this.xServer.stop();
+      }
+    };
+    this.xServerSync = this.xServerSync.then(run).catch((err) => logError('x extension server', err));
+  }
+
+  // ---- The X timeline's windows -----------------------------------------------------------------
+
+  /** X's own session: nothing of Purrlor's in it, no permissions, and a plain Chrome user agent. */
+  private configureXSession(): void {
+    const s = session.fromPartition(X_PARTITION);
+    s.setUserAgent(s.getUserAgent().replace(/\s(Electron|Purrlor|purrlor-desktop)\/\S+/gi, ''));
+    s.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+    s.setPermissionCheckHandler(() => false);
+  }
+
+  /**
+   * Only x.com addresses load in X's pages; other links go to the browser (never from the hidden
+   * reader). will-navigate only sees the page's own navigations, so server redirects are checked
+   * too, and any other main-frame navigation off X is stopped.
+   */
+  private guardXContents(contents: Electron.WebContents, external: boolean): void {
+    contents.on('will-navigate', (e, url) => {
+      if (isXUrl(url)) return;
+      e.preventDefault();
+      if (external) this.openExternal(url);
+    });
+    contents.on('will-redirect', (details) => {
+      if (!details.isMainFrame || isXUrl(details.url)) return;
+      details.preventDefault();
+      if (external) this.openExternal(details.url);
+    });
+    contents.on('did-start-navigation', (details) => {
+      if (details.isMainFrame && !details.isSameDocument && !isXUrl(details.url) && details.url !== 'about:blank') contents.stop();
+    });
+    contents.setWindowOpenHandler(({ url }) => {
+      if (!external) return { action: 'deny' };
+      if (isXUrl(url)) contents.loadURL(url).catch(() => undefined);
+      else this.openExternal(url);
+      return { action: 'deny' };
+    });
+  }
+
+  private createXReader(): ReaderHandle {
+    const win = new BrowserWindow({
+      show: false,
+      width: 700,
+      height: 1600,
+      skipTaskbar: true,
+      webPreferences: {
+        preload: join(__dirname, 'preload-x.js'),
+        partition: X_PARTITION,
+        sandbox: true,
+        contextIsolation: true,
+        spellcheck: false,
+        backgroundThrottling: false,
+      },
+    });
+    win.setMenu(null);
+    const contents = win.webContents;
+    contents.setAudioMuted(true);
+    this.guardXContents(contents, false);
+    return {
+      sender: contents,
+      load: (url) => {
+        if (!win.isDestroyed()) contents.loadURL(url).catch(() => undefined);
+      },
+      destroy: () => {
+        if (!win.isDestroyed()) win.destroy();
+      },
+      onFinishLoad: (cb) => contents.on('did-finish-load', cb),
+      onNavigated: (cb) => contents.on('did-navigate', (_e, url) => cb(url)),
+      onFailed: (cb) =>
+        contents.on('did-fail-load', (_e, code, _description, _url, isMainFrame) => {
+          if (isMainFrame) cb(code);
+        }),
+    };
+  }
+
+  /** A visible x.com window the user drives (sign-in, like, reply…). No preload: nothing of ours runs in it. */
+  private createXWindow(url: string, size: { width: number; height: number }): WindowHandle {
+    const win = new BrowserWindow({
+      ...size,
+      title: 'X',
+      backgroundColor: '#000000',
+      autoHideMenuBar: true,
+      icon: isLinux ? join(__dirname, 'icon.png') : undefined,
+      webPreferences: { partition: X_PARTITION, sandbox: true, contextIsolation: true, spellcheck: true },
+    });
+    win.setMenu(null);
+    const contents = win.webContents;
+    this.guardXContents(contents, true);
+    attachContextMenu(contents, { openExternal: (link) => this.openExternal(link), beforeSaveAs: () => undefined });
+    contents.loadURL(isXUrl(url) ? url : X_HOME).catch(() => undefined);
+    return {
+      close: () => {
+        if (!win.isDestroyed()) win.close();
+      },
+      focus: () => {
+        if (!win.isDestroyed()) win.focus();
+      },
+      onClosed: (cb) => win.on('closed', cb),
+      onNavigate: (cb) => {
+        contents.on('did-navigate', (_e, to) => cb(to));
+        contents.on('did-navigate-in-page', (_e, to, isMainFrame) => isMainFrame && cb(to));
+      },
+    };
   }
 
   private setBadge(count: number): void {
@@ -729,6 +1014,9 @@ export class PurrlorApp {
     this.hotkeys.dispose();
     this.idle.dispose();
     this.updater.dispose();
+    this.disposed = true;
+    this.xTimeline.dispose();
+    void this.xServer.stop();
     this.tray.destroy();
   }
 }

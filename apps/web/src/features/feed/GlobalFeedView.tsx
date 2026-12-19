@@ -26,12 +26,15 @@ import './FeedView.css';
 import './GlobalFeedView.css';
 import { nameOrFallback } from '../../matrix/displayName';
 import { PostSkeletons } from '../../components/Skeleton';
+import { useXEnabled } from '../../desktop/xTimeline';
+import { XTimelineView } from './XTimelineView';
 
 /** What the header says for each page: where you are, since the sidebar is off screen on a phone. */
 const TITLES: Record<SocialView, { title: string; icon: IconName }> = {
   everyone: { title: 'Global feed', icon: 'globe' },
   following: { title: 'Following', icon: 'users' },
   notifications: { title: 'Notifications', icon: 'bell' },
+  x: { title: 'X', icon: 'globe' },
 };
 
 /** A search reads further back on its own this many times; past that, the reader asks for more.
@@ -45,7 +48,8 @@ const FEED_SNAPSHOT = { key: MAIN_FEED_SNAPSHOT };
  * posts and public Spaces, including ones you haven't joined. **Following** is the people and whole
  * Spaces you follow, which may include Spaces you're a member of that aren't public (you can already
  * read those; nobody else sees them here). **Notifications** (Activity in the code) is what people
- * did with your posts and profile, and every mention of you. Which one shows is `socialViewAtom`,
+ * did with your posts and profile, and every mention of you. **X**, in the desktop app with its
+ * setting on, is your own X timeline (XTimelineView). Which one shows is `socialViewAtom`,
  * picked in the sidebar (SocialNav), from the rail, or on a phone from the header's tabs.
  *
  * Search (words, or a `#tag`) runs over the posts the current tab has loaded, reading further
@@ -54,7 +58,12 @@ const FEED_SNAPSHOT = { key: MAIN_FEED_SNAPSHOT };
 export function GlobalFeedView({ hidden = false }: { hidden?: boolean }) {
   const mx = useMatrixClient();
   const setGlobalFeedOpen = useSetAtom(globalFeedOpenAtom);
-  const tab = useAtomValue(socialViewAtom);
+  const view = useAtomValue(socialViewAtom);
+  // The X tab is the desktop app's, with its setting on; anywhere else an X view left over (from
+  // Back, or the setting turned off) is Everyone, and the effect below makes that so. While the
+  // setting is still unknown (null) Everyone shows, but the X selection is kept.
+  const xEnabled = useXEnabled();
+  const tab: SocialView = view === 'x' && xEnabled !== true ? 'everyone' : view;
   const feedBackground = useFeedBackground();
   const feedBackgroundSrc = useMediaUrl(feedBackground?.url);
   const openSocial = useOpenSocial();
@@ -74,16 +83,20 @@ export function GlobalFeedView({ hidden = false }: { hidden?: boolean }) {
   const query = parsePostQuery(search);
   const searching = query.kind !== 'none';
 
-  // A tag tapped anywhere lands here with the search already set; Notifications has no posts to search.
   const setView = useSetAtom(socialViewAtom);
   useEffect(() => {
-    if (searching && tab === 'notifications') setView('everyone');
+    if (view === 'x' && xEnabled === false) setView('everyone');
+  }, [view, xEnabled, setView]);
+
+  // A tag tapped anywhere lands here with the search already set; Notifications and X have no posts to search.
+  useEffect(() => {
+    if (searching && (tab === 'notifications' || tab === 'x')) setView('everyone');
   }, [searching, tab, setView]);
 
-  // The N shortcut wants the composer, which Notifications doesn't have.
+  // The N shortcut wants the composer, which Notifications and X don't have.
   const focusRequest = useAtomValue(composerFocusAtom);
   useEffect(() => {
-    if (focusRequest) setView((current) => (current === 'notifications' ? 'everyone' : current));
+    if (focusRequest) setView((current) => (current === 'notifications' || current === 'x' ? 'everyone' : current));
   }, [focusRequest, setView]);
 
   const timeline = (posts: GlobalPost[]) =>
@@ -99,7 +112,7 @@ export function GlobalFeedView({ hidden = false }: { hidden?: boolean }) {
         return !!content && postMatchesQuery(content, query, post.source.ownerName);
       })
     : inTab;
-  const newCount = searching || tab === 'notifications' ? 0 : timeline(feed.pending).length;
+  const newCount = searching || tab === 'notifications' || tab === 'x' ? 0 : timeline(feed.pending).length;
   const followsNothing = follows.users.length === 0 && follows.spaces.length === 0;
 
   // How many pages this search has read on its own; reset whenever the search changes.
@@ -120,7 +133,7 @@ export function GlobalFeedView({ hidden = false }: { hidden?: boolean }) {
     feed.loadMore();
   };
   const sentinelRef = useInfiniteScroll({
-    hasMore: feed.hasMore && tab !== 'notifications' && !searchPaused,
+    hasMore: feed.hasMore && tab !== 'notifications' && tab !== 'x' && !searchPaused,
     loading: feed.loading || feed.loadingMore,
     onLoadMore: loadMore,
   });
@@ -157,7 +170,7 @@ export function GlobalFeedView({ hidden = false }: { hidden?: boolean }) {
       data-nu-role={`global-feed-tab-${value}`}
       onClick={() => {
         openSocial(value);
-        if (value === 'notifications') setSearch('');
+        if (value === 'notifications' || value === 'x') setSearch('');
       }}
     >
       {label}
@@ -204,8 +217,9 @@ export function GlobalFeedView({ hidden = false }: { hidden?: boolean }) {
                 <span className="nu-feed__tab-dot" data-nu-role="global-feed-notifications-dot" aria-label="New notifications" />
               )
             )}
+            {xEnabled === true && tabButton('x', 'X')}
           </div>
-          {tab !== 'notifications' && (
+          {tab !== 'notifications' && tab !== 'x' && (
             <button
               type="button"
               className="nu-main-pane__header-action"
@@ -232,6 +246,9 @@ export function GlobalFeedView({ hidden = false }: { hidden?: boolean }) {
           // Only while it's on screen: it marks everything it shows as seen, and new notifications
           // arriving while you're in a chat must still light up the bell.
           !hidden && <ActivityView />
+        ) : tab === 'x' ? (
+          // Mounted only while X is the page showing; `hidden` stops the desktop app's reader behind a chat.
+          <XTimelineView hidden={hidden} />
         ) : (
           <>
             <div className="nu-feed-search" data-nu-role="global-feed-search">
