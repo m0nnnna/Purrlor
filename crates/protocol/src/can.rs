@@ -137,13 +137,15 @@ impl<'de> Deserialize<'de> for Permissions {
 pub struct Standing<'a> {
     pub space: Id,
     pub owner: Id,
+    /// Nobody runs a DM, not even who started it.
+    pub dm: bool,
     pub roles: &'a [Role],
     pub member: &'a Member,
 }
 
 impl Standing<'_> {
     fn is_owner(&self) -> bool {
-        self.member.account == self.owner
+        !self.dm && self.member.account == self.owner
     }
 
     /// Whether they hold a role. Everyone holds Member, whose ID is the Space's own.
@@ -166,6 +168,9 @@ impl Standing<'_> {
     pub fn can(&self, permission: Permission, channel: Option<&[Rule]>, now: i64) -> bool {
         if self.is_owner() {
             return true;
+        }
+        if self.dm {
+            return matches!(permission, Permission::ChannelSee | Permission::MessageSend | Permission::MessageReact | Permission::MessageFiles);
         }
         if self.member.timeout > now && permission != Permission::ChannelSee {
             return false;
@@ -222,7 +227,7 @@ mod tests {
         }
 
         fn standing(&self) -> Standing<'_> {
-            Standing { space: self.space, owner: self.owner, roles: &self.roles, member: &self.member }
+            Standing { space: self.space, owner: self.owner, dm: false, roles: &self.roles, member: &self.member }
         }
 
         fn can(&self, permission: Permission, rules: &[Rule]) -> bool {
@@ -273,6 +278,17 @@ mod tests {
         // The owner can't be timed out, whatever the database says.
         (admin.member.timeout, admin.owner) = (i64::MAX, admin.member.account);
         assert!(admin.can(RoleManage, &[]) && admin.standing().rank() == i64::MAX);
+    }
+
+    #[test]
+    fn everyone_in_a_dm_may_write_and_nobody_may_run_it() {
+        let mut person = Test::new(&[3]);
+        person.owner = person.member.account;
+        let standing = Standing { dm: true, ..person.standing() };
+        for permission in Permission::ALL {
+            assert_eq!(standing.can(*permission, None, NOW), [ChannelSee, MessageSend, MessageReact, MessageFiles].contains(permission), "{permission:?}");
+        }
+        assert!(standing.rank() < i64::MAX);
     }
 
     #[test]

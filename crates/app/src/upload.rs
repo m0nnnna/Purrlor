@@ -1,7 +1,7 @@
 //! Files on their way up. The page holds them and sends them (`page.js`, `attach`); this knows how far each
 //! is and asks the server where each may go.
 use dioxus::prelude::*;
-use purrlor_core::protocol::{Answer, Code, File, Id, MAX_FILES, Query};
+use purrlor_core::protocol::{Answer, ByteBuf, Code, File, Id, MAX_FILES, Query};
 use serde_json::{Value, json};
 
 use crate::{host, page::{self, use_page}, state::{App, use_app}, words};
@@ -12,6 +12,10 @@ pub struct Sending {
     pub name: String,
     pub size: u64,
     pub sent: u64,
+    /// A video's shape, as the page found it.
+    claim: (u32, u32),
+    /// In a DM: what it was before it was encrypted, and what opens it. That goes into the message.
+    pub closed: Option<File>,
     pub file: Option<File>,
     pub failed: Option<String>,
 }
@@ -31,7 +35,7 @@ fn change(mut list: Signal<Vec<Sending>>, key: u64, work: impl FnOnce(&mut Sendi
     }
 }
 
-async fn start(app: App, list: Signal<Vec<Sending>>, key: u64, size: u64, claim: (u64, u64)) {
+async fn start(app: App, list: Signal<Vec<Sending>>, key: u64, size: u64, claim: (u32, u32)) {
     let upload = Id::new();
     let Some(client) = app.now() else { return };
     match client.get(Query::Upload { upload, size }).await {
@@ -45,8 +49,23 @@ async fn start(app: App, list: Signal<Vec<Sending>>, key: u64, size: u64, claim:
     }
 }
 
-/// Takes the files that are dropped on or pasted into the element with this ID, or picked for it.
-pub fn use_uploads(element: String, most: usize) -> Signal<Vec<Sending>> {
+/// What the page says of a file it encrypted.
+#[derive(serde::Deserialize)]
+struct Closed {
+    kind: String,
+    size: u64,
+    #[serde(default)]
+    width: u32,
+    #[serde(default)]
+    height: u32,
+    /// Its size as it is sent.
+    sealed: u64,
+    key: ByteBuf,
+}
+
+/// Takes the files that are dropped on or pasted into the element with this ID, or picked for it. If the element
+/// has `data-secret`, the page encrypts them first.
+pub fn use_uploads(element: String, most: usize, secret: bool) -> Signal<Vec<Sending>> {
     let app = use_app();
     let mut list: Signal<Vec<Sending>> = use_signal(Vec::new);
     use_page("attach", element, move |news| {
@@ -64,18 +83,35 @@ pub fn use_uploads(element: String, most: usize) -> Signal<Vec<Sending>> {
                     app.say_bad(format!("{name} is empty."));
                     continue;
                 }
-                list.write().push(Sending { key, name, size, sent: 0, file: None, failed: None });
-                let claim = (one["width"].as_u64().unwrap_or(0), one["height"].as_u64().unwrap_or(0));
-                spawn(start(app, list, key, size, claim));
+                let side = |name: &str| one[name].as_u64().and_then(|side| u32::try_from(side).ok()).unwrap_or(0);
+                let claim = (side("width"), side("height"));
+                list.write().push(Sending { key, name, size, sent: 0, claim, closed: None, file: None, failed: None });
+                // An encrypted one goes once the page is done with it.
+                if !secret {
+                    spawn(start(app, list, key, size, claim));
+                }
             }
             return;
         }
         let Some(key) = news["key"].as_u64() else { return };
-        if let Some(sent) = news["sent"].as_u64() {
+        if news["closed"].is_object() {
+            let Ok(Closed { kind, size, width, height, sealed, key: opens }) = serde_json::from_value(news["closed"].clone()) else { return };
+            let shape = list.peek().iter().find(|one| one.key == key).map(|one| one.claim);
+            let (width, height) = if width > 0 { (width, height) } else { shape.unwrap_or_default() };
+            let file = File { kind, size, width, height, key: Some(opens), ..File::default() };
+            change(list, key, |one| (one.size, one.closed) = (sealed, Some(file)));
+            // The server is told nothing about its shape.
+            spawn(start(app, list, key, sealed, (0, 0)));
+        } else if let Some(sent) = news["sent"].as_u64() {
             change(list, key, |one| one.sent = sent);
         } else if news["done"].is_object() {
             let file: Option<File> = serde_json::from_value(news["done"].clone()).ok();
-            change(list, key, |one| one.file = file.map(|file| File { name: one.name.clone(), ..file }));
+            change(list, key, |one| {
+                one.file = file.map(|file| match one.closed.take() {
+                    Some(closed) => File { media: file.media, name: one.name.clone(), ..closed },
+                    None => File { name: one.name.clone(), ..file },
+                });
+            });
         } else if news["failed"].is_string() {
             let code: Code = serde_json::from_value(Value::clone(&news["failed"])).unwrap_or(Code::ServerError);
             change(list, key, |one| one.failed = Some(why(code).into()));

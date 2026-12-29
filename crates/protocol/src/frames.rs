@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Audit, Ban, Counts, Event, File, Id, Invite, Kind, Level, LogId, Member, Message, Notice, Permissions, Position, Rule, Snapshot, Space};
+use crate::{AccountKeys, Audit, Ban, ByteBuf, Counts, Device, Event, File, Id, Invite, Kind, Level, LogId, Member, Message, MyKeys, Notice, Permissions, PersonKeys, Position, Rule, Secret, Snapshot, Space, Starts};
 
 /// What an app sends.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -197,9 +197,19 @@ pub enum Action {
         /// Uploaded before. The server takes `media` and `name` from these and says the rest itself.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         files: Vec<File>,
+        /// In a DM. `text` is empty then, and of the files only `media` is told.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        secret: Option<Box<Secret>>,
     },
     #[serde(rename = "message.edit")]
-    MessageEdit { space: Id, channel: Id, message: Id, text: String },
+    MessageEdit {
+        space: Id,
+        channel: Id,
+        message: Id,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        secret: Option<Box<Secret>>,
+    },
     #[serde(rename = "message.delete")]
     MessageDelete { space: Id, channel: Id, message: Id },
     /// The sender takes one link's embed away.
@@ -226,6 +236,34 @@ pub enum Action {
     /// Security notices up to this number have been seen.
     #[serde(rename = "security.seen")]
     SecuritySeen { n: i64 },
+    /// Starts a DM, whose ID is a Space's. With one person there is only ever one, which this then finds.
+    #[serde(rename = "dm.start")]
+    DmStart { space: Id, channel: Id, people: Vec<Id> },
+    /// Adds people to a group DM. They see what is written from then on.
+    #[serde(rename = "dm.add")]
+    DmAdd { space: Id, people: Vec<Id> },
+    /// The account's first keys. `conflict` if it has some.
+    #[serde(rename = "keys.create")]
+    KeysCreate { keys: AccountKeys },
+    /// This session's device. Another key than before replaces it, and the same one adds its packages.
+    #[serde(rename = "keys.device")]
+    KeysDevice {
+        device: Device,
+        #[serde(default)]
+        packages: Vec<ByteBuf>,
+        /// The one that is given out when the others are used up, any number of times.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last: Option<ByteBuf>,
+    },
+    /// Asks the account's other devices for its secret.
+    #[serde(rename = "keys.ask")]
+    KeysAsk { key: ByteBuf },
+    /// Gives it to one that asked, sealed to the key it asked with.
+    #[serde(rename = "keys.give")]
+    KeysGive { session: Id, sealed: ByteBuf },
+    /// This session has the secret now, by the recovery key or from another device.
+    #[serde(rename = "keys.got")]
+    KeysGot { recovered: bool },
 }
 
 /// Something to look at. Lists come in pages: ask again after the last one.
@@ -251,6 +289,12 @@ pub enum Query {
     /// Permission to upload one file without the session, for the desktop app's page.
     #[serde(rename = "upload")]
     Upload { upload: Id, size: u64 },
+    /// How this account's keys for DMs stand.
+    #[serde(rename = "keys")]
+    Keys {},
+    /// The keys of everyone in a DM. `claim` takes a key package of each device too, for starting a group.
+    #[serde(rename = "dm.keys")]
+    DmKeys { space: Id, #[serde(default)] claim: bool },
     /// The way into a voice channel's call. It is good for a few minutes.
     #[serde(rename = "voice")]
     Voice { space: Id, channel: Id },
@@ -315,6 +359,16 @@ pub enum Answer {
     Voice { address: String, token: String },
     #[serde(rename = "search")]
     Search { hits: Vec<Hit>, more: bool },
+    #[serde(rename = "keys")]
+    Keys(MyKeys),
+    #[serde(rename = "dm.keys")]
+    DmKeys {
+        people: Vec<PersonKeys>,
+        /// The number of the DM's newest MLS group, 0 before the first, and how to get in.
+        group: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        starts: Option<Starts>,
+    },
     /// From a later version.
     #[serde(other)]
     Unknown,

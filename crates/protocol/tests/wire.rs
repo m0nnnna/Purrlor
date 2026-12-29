@@ -9,11 +9,32 @@ fn id(n: u128) -> Id {
 }
 
 fn message() -> Message {
-    Message { id: id(9), n: 5, changed: 6, at: 7, by: "@mochi:purr.example".into(), text: "hi".into(), reply: Some(id(8)), edited: true, deleted: false, files: vec![a_file()], mentions: Mentions { people: vec!["@tom:purr.example".into()], roles: vec![id(6)], everyone: true }, embeds: vec![an_embed()] }
+    Message { id: id(9), n: 5, changed: 6, at: 7, by: "@mochi:purr.example".into(), text: "hi".into(), reply: Some(id(8)), edited: true, deleted: false, files: vec![a_file()], mentions: Mentions { people: vec!["@tom:purr.example".into()], roles: vec![id(6)], everyone: true }, embeds: vec![an_embed()], secret: Some(secret()) }
+}
+
+fn bytes() -> ByteBuf {
+    ByteBuf::from(vec![0, 1, 255])
+}
+
+fn device() -> Device {
+    Device { account: id(4), session: id(5), key: bytes(), identity: bytes(), signed: bytes() }
+}
+
+fn keys() -> AccountKeys {
+    AccountKeys { account: id(4), identity: bytes(), archive: bytes(), signed: bytes() }
+}
+
+fn starts() -> Starts {
+    Starts { welcome: bytes(), sessions: vec![id(5)] }
+}
+
+fn secret() -> Box<Secret> {
+    let mls = Mls { group: 2, message: bytes(), starts: Some(starts()) };
+    Box::new(Secret { body: bytes(), seals: vec![Seal { account: id(4), to: bytes(), sealed: bytes() }], mls: Some(mls), from: device(), signed: bytes() })
 }
 
 fn a_file() -> File {
-    File { media: format!("purr.example/{}", "ab".repeat(32)), name: "cat.png".into(), kind: "image/png".into(), size: 5, width: 2, height: 3, blur: "x".into() }
+    File { media: format!("purr.example/{}", "ab".repeat(32)), name: "cat.png".into(), kind: "image/png".into(), size: 5, width: 2, height: 3, blur: "x".into(), key: Some(bytes()) }
 }
 
 fn an_embed() -> Embed {
@@ -29,7 +50,7 @@ fn a_channel() -> Channel {
 }
 
 fn a_space() -> Space {
-    Space { id: id(1), name: "Cats".into(), description: "Meow".into(), owner: id(4), public: true }
+    Space { id: id(1), name: "Cats".into(), description: "Meow".into(), owner: id(4), public: true, dm: Some(Dm { pair: true, people: vec![Account { id: id(4), name: "@mochi:purr.example".into() }] }) }
 }
 
 fn a_role() -> Role {
@@ -82,23 +103,30 @@ fn every_frame_reads_back() {
         Action::MemberUnban { space, account: id(4) },
         Action::InviteCreate { space, invite: id(5), uses: Some(1), hours: None },
         Action::InviteDelete { space, invite: id(5) },
-        Action::MessageSend { space, channel, message: message_id, text: "hi".into(), reply: None, files: vec![a_file()] },
+        Action::MessageSend { space, channel, message: message_id, text: "hi".into(), reply: None, files: vec![a_file()], secret: Some(secret()) },
         Action::MessageUnembed { space, channel, message: message_id, url: "https://a.example".into() },
         Action::EmoteAdd { space, emote: id(8), name: "blep".into(), media: a_file().media },
         Action::EmoteRename { space, emote: id(8), name: "blop".into() },
         Action::EmoteDelete { space, emote: id(8) },
-        Action::MessageEdit { space, channel, message: message_id, text: "hi".into() },
+        Action::MessageEdit { space, channel, message: message_id, text: "hi".into(), secret: None },
         Action::MessageDelete { space, channel, message: message_id },
         Action::Read { space, channel, n: 3 },
         Action::NotifyLevel { space, channel: None, level: Some(Level::All) },
         Action::SecuritySeen { n: 3 },
+        Action::DmStart { space, channel, people: vec![id(4)] },
+        Action::DmAdd { space, people: vec![id(4)] },
+        Action::KeysCreate { keys: keys() },
+        Action::KeysDevice { device: device(), packages: vec![bytes()], last: Some(bytes()) },
+        Action::KeysAsk { key: bytes() },
+        Action::KeysGive { session: id(5), sealed: bytes() },
+        Action::KeysGot { recovered: true },
         Action::VoiceMute { space, account: id(4), muted: true },
         Action::VoiceMove { space, account: id(4), channel: Some(channel) },
     ] {
         same(FromApp::Do { id: 3, action });
     }
 
-    for query in [Query::Voice { space, channel }, Query::Members { space, after: Some(id(4)) }, Query::Invites { space }, Query::Invite { invite: id(5) }, Query::Bans { space }, Query::Audit { space, before: Some(9) }, Query::Media { media: vec!["ab".into()] }, Query::Upload { upload: id(3), size: 5 }, Query::Search { space, channel: Some(channel), text: "cat".into(), author: Some("@mochi:x".into()), files: true, links: false, before: Some((3, id(4))) }] {
+    for query in [Query::Keys {}, Query::DmKeys { space, claim: true }, Query::Voice { space, channel }, Query::Members { space, after: Some(id(4)) }, Query::Invites { space }, Query::Invite { invite: id(5) }, Query::Bans { space }, Query::Audit { space, before: Some(9) }, Query::Media { media: vec!["ab".into()] }, Query::Upload { upload: id(3), size: 5 }, Query::Search { space, channel: Some(channel), text: "cat".into(), author: Some("@mochi:x".into()), files: true, links: false, before: Some((3, id(4))) }] {
         same(FromApp::Get { id: 4, query });
     }
     let (by, at) = ("@mochi:purr.example".to_owned(), 7);
@@ -107,6 +135,8 @@ fn every_frame_reads_back() {
         Answer::Invites { invites: vec![Invite { id: id(5), by: by.clone(), used: 1, uses: Some(2), until: None }] },
         Answer::Invite { space: a_space(), members: 3 },
         Answer::Bans { bans: vec![Ban { account: id(4), name: by.clone(), by: by.clone(), reason: "hissing".into(), at }] },
+        Answer::Keys(MyKeys { keys: Some(keys()), backup: Some(bytes()), device: Some(bytes()), packages: 3, asking: vec![Asking { session: id(5), app: "phone".into(), at: 3, key: bytes() }], given: Some(bytes()) }),
+        Answer::DmKeys { people: vec![PersonKeys { keys: keys(), name: by.clone(), devices: vec![DeviceKeys { device: device(), package: Some(bytes()) }] }], group: 2, starts: Some(starts()) },
         Answer::Voice { address: "wss://calls.example".into(), token: "t".into() },
         Answer::Audit { lines: vec![Audit { id: 1, at, by: by.clone(), action: "member.kick".into(), about: by.clone(), detail: String::new() }], more: false },
     ] {
@@ -114,7 +144,9 @@ fn every_frame_reads_back() {
     }
 
     let counts = BTreeMap::from([(channel, Counts { unread: 1, read: 2, last: 3, mentions: 1 })]);
-    let (kind, data) = Change::MessageNew(message()).parts();
+    // Events hold values, and JSON has no bytes. Apps never see it: the wire is CBOR.
+    let plain = Message { files: vec![], embeds: vec![], secret: None, ..message() };
+    let (kind, data) = Change::MessageNew(plain).parts();
     let event = Event { n: 5, at: 7, by: "@mochi:purr.example".into(), channel: Some(channel), kind, data };
     same(FromServer::Welcome { protocol: 1, session: id(5), features: vec![], time: 1, limits: Limits { message: MAX_TEXT, upload: 5 } });
     same(FromServer::Batch { log: LogId::Space(space), epoch: 1, from: 5, to: 6, events: vec![event], counts: counts.clone() });
@@ -157,6 +189,7 @@ fn every_change_reads_back() {
         Change::Read { channel: id(2), n: 4 },
         Change::Security { what: "password".into(), session: Some(id(5)) },
         Change::SecuritySeen { n: 3 },
+        Change::KeysChanged {},
         Change::Level { space: id(1), channel: Some(id(2)), level: None },
     ] {
         let (kind, data) = change.parts();
@@ -173,7 +206,7 @@ fn version_1_still_reads() {
         "data" => { "space" => "00000000-0000-0000-0000-000000000001", "channel" => "00000000-0000-0000-0000-000000000002",
                     "message" => "00000000-0000-0000-0000-000000000003", "text" => "morning **all**" }
     }).expect("a value");
-    let action = Action::MessageSend { space: id(1), channel: id(2), message: id(3), text: "morning **all**".into(), reply: None, files: vec![] };
+    let action = Action::MessageSend { space: id(1), channel: id(2), message: id(3), text: "morning **all**".into(), reply: None, files: vec![], secret: None };
     assert_eq!(decode::<FromApp>(&encode(&sent)), Ok(FromApp::Do { id: 31, action }));
 }
 

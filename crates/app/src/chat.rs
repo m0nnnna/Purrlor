@@ -5,8 +5,8 @@ use dioxus::prelude::*;
 use purrlor_core::{Place, Shown, now, protocol::{Action, Channel, Id, Kind, MAX_FILES, MAX_TEXT, Level, Message, Permission}, text::{self, Block, Span}};
 use serde_json::json;
 
-use crate::{call::{CallBar, Stage, use_calls}, 
-    embeds::Embeds, emotes::{self, Drawn, Emotes, Picker, Suggestions}, files::{self, Files},
+use crate::{
+    call::{CallBar, Stage, use_calls}, dms, embeds::Embeds, emotes::{self, Drawn, Emotes, Picker, Suggestions}, files::{self, Files},
     mentions::{self, Marks, Offers}, page::{self, use_page}, shell::icon, state::{Ask, At, Found, Open, color, may, use_app, use_crowd}, ui::{Avatar, Icon}, upload::use_uploads, words,
 };
 
@@ -26,6 +26,8 @@ const TOGETHER: i64 = 5 * 60 * 1000;
 struct Talk {
     space: Id,
     channel: Id,
+    /// It is a DM.
+    dm: bool,
     reply: Signal<Option<Id>>,
     editing: Signal<Option<Id>>,
     /// The message whose buttons show.
@@ -116,6 +118,7 @@ pub fn Chat(space: Id, channel: Id) -> Element {
         let counts = badge.peek().as_ref().map(|badge| badge.counts).unwrap_or_default();
         Talk {
             space, channel,
+            dm: app.look(|store| store.dm(space)).is_some(),
             reply: Signal::new(None),
             editing: Signal::new(None),
             chosen: Signal::new(None),
@@ -147,7 +150,11 @@ pub fn Chat(space: Id, channel: Id) -> Element {
         }
     });
     let (Some(there), Some(badge)) = (place(), badge()) else { return rsx! { main { class: "chat" } } };
-    let Channel { name, topic, kind, rules, slowmode, .. } = badge.channel.clone();
+    let Channel { mut name, topic, kind, rules, slowmode, .. } = badge.channel.clone();
+    let dm = there.space.dm.clone();
+    if dm.is_some() {
+        name = dms::title(&there.space, there.me.account);
+    }
     let bell: &'static str = if badge.level == Level::Nothing { "bell-off" } else { "bell" };
     let mut members = app.members;
     let calls = use_calls();
@@ -162,16 +169,26 @@ pub fn Chat(space: Id, channel: Id) -> Element {
             }
             header {
                 if (app.narrow)() {
-                    button { class: "plain", "aria-label": "Back to the channels", onclick: move |_| app.go(At::Space(space, None)), Icon { name: "back" } }
+                    button { class: "plain", "aria-label": if talk.dm { "Back to the list" } else { "Back to the channels" }, onclick: move |_| app.go(if talk.dm { At::Dms } else { At::Space(space, None) }), Icon { name: "back" } }
                 }
-                h2 { Icon { name: icon(&kind, &rules, space) } "{name}" }
+                h2 { Icon { name: if talk.dm { "lock" } else { icon(&kind, &rules, space) } } span { "{name}" } }
                 p { class: "topic", title: "{topic}", "{topic}" }
-                button { class: "plain", title: "Search this channel", "aria-label": "Search this channel", onclick: move |_| app.show(Open::Search(space, Some(channel))), Icon { name: "search" } }
+                // The server can't look through what it can't read.
+                if !talk.dm {
+                    button { class: "plain", title: "Search this channel", "aria-label": "Search this channel", onclick: move |_| app.show(Open::Search(space, Some(channel))), Icon { name: "search" } }
+                }
                 button { class: "plain", title: "Notifications", "aria-label": "Notifications", onclick: move |_| app.show(Open::Notify(space, channel)), Icon { name: bell } }
-                button { class: "plain", title: "Members", "aria-label": "Members", "aria-pressed": if members() { "true" } else { "false" }, onclick: move |_| members.toggle(), Icon { name: "people" } }
+                if talk.dm {
+                    button { class: "plain", title: "Who is in this", "aria-label": "Who is in this", onclick: move |_| app.show(Open::Dm(space)), Icon { name: "people" } }
+                } else {
+                    button { class: "plain", title: "Members", "aria-label": "Members", "aria-pressed": if members() { "true" } else { "false" }, onclick: move |_| members.toggle(), Icon { name: "people" } }
+                }
             }
             if voice {
                 Stage { space, channel, chat: written }
+            }
+            if talk.dm {
+                dms::Changed { space }
             }
             if !voice || written() || !calls.is_in(channel) {
                 Timeline { space, channel, name: name.clone() }
@@ -395,7 +412,11 @@ fn Timeline(space: Id, channel: Id, name: String) -> Element {
                 onmouseleave: move |_| chosen.set(None),
                 div { class: "rows",
                     if first {
-                        div { class: "start", h3 { "#{name}" } p { "This is where the channel starts." } }
+                        if talk.dm {
+                            div { class: "start", h3 { "{name}" } p { "This is where it starts. Only the people in it can read what is written here." } }
+                        } else {
+                            div { class: "start", h3 { "#{name}" } p { "This is where the channel starts." } }
+                        }
                     } else if !loaded && shown.read().is_empty() {
                         div { class: "start", p { "Loading…" } }
                     }
@@ -416,8 +437,9 @@ fn Row(line: Line) -> Element {
     let talk = use_context::<Talk>();
     let app = use_app();
     let crowd = use_crowd();
-    let Line { shown: Shown { message, sending, failed, pending }, follows, day, new } = line;
+    let Line { shown: Shown { message, sending, failed, pending, doubt }, follows, day, new } = line;
     let id = message.id;
+    let closed = is_closed(&message);
     let by = use_hook(|| message.by.clone());
     let color = use_memo(move || crowd.read().0.get(&by).and_then(|member| color(&app.place(talk.space)?, member)));
     let editing = use_memo(move || *talk.editing.read() == Some(id));
@@ -459,7 +481,7 @@ fn Row(line: Line) -> Element {
                 if !follows {
                     span { class: "face", Avatar { name: message.by.clone() } }
                     div { class: "head",
-                        button { class: "name", title: "{message.by}", style: color().map(|color| format!("--name:{color}")), disabled: account.is_none(), onclick: move |_| if let Some(account) = account { app.show(Open::Member(talk.space, account)) }, {words::short(&message.by)} }
+                        button { class: "name", title: "{message.by}", style: color().map(|color| format!("--name:{color}")), disabled: account.is_none(), onclick: move |_| if let Some(account) = account { app.show(if talk.dm { Open::Dm(talk.space) } else { Open::Member(talk.space, account) }) }, {words::short(&message.by)} }
                         time { {words::clock(message.at)} }
                     }
                 } else {
@@ -467,6 +489,8 @@ fn Row(line: Line) -> Element {
                 }
                 if message.deleted {
                     p { class: "text gone", "Deleted" }
+                } else if closed {
+                    p { class: "text gone", "This device can't open this message." }
                 } else if editing() {
                     Editor { message: message.clone() }
                 } else {
@@ -478,6 +502,11 @@ fn Row(line: Line) -> Element {
                     }
                     if !message.embeds.is_empty() {
                         Embeds { space: talk.space, channel: talk.channel, message: id, embeds: message.embeds.clone(), mine }
+                    }
+                }
+                if doubt {
+                    p { class: "failed", Icon { name: "warn" } "The key this was signed with isn't known to be {words::short(&message.by)}'s. It may be from someone else."
+                        button { class: "link", onclick: move |_| app.show(Open::Dm(talk.space)), "Check it's them" }
                     }
                 }
                 if let Some(code) = failed {
@@ -494,6 +523,11 @@ fn Row(line: Line) -> Element {
     }
 }
 
+/// Whether it is encrypted and this device couldn't open it.
+fn is_closed(message: &Message) -> bool {
+    message.secret.as_ref().is_some_and(|secret| !secret.is_open())
+}
+
 /// The message a reply is to, in one line.
 #[component]
 fn Quoted(message: Id) -> Element {
@@ -502,7 +536,10 @@ fn Quoted(message: Id) -> Element {
     let found = use_memo(move || app.look(|store| store.message(message)));
     rsx! {
         button { class: "quoted", onclick: move |_| talk.show(message), Icon { name: "reply" }
-            if let Some(Message { by, text, deleted, files, .. }) = found() {
+            if let Some(message) = found().filter(is_closed) {
+                b { {words::short(&message.by)} }
+                span { "A message this device can't open" }
+            } else if let Some(Message { by, text, deleted, files, .. }) = found() {
                 b { {words::short(&by)} }
                 span {
                     if deleted {
@@ -533,6 +570,7 @@ fn Tools(message: Message) -> Element {
     let place = app.place(space);
     let there = app.channels(space).into_iter().find(|badge| badge.channel.id == channel).map(|badge| badge.channel);
     let can = |permission| place.as_ref().is_some_and(|place: &Place| may(place, permission, there.as_ref()));
+    let closed = is_closed(&message);
     let ask = Ask { title: "Delete this message?".into(), text: "It is gone for everyone, and can't be brought back.".into(), yes: "Delete it".into(), action: Action::MessageDelete { space, channel, message: id } };
     rsx! {
         div { class: "tools", role: "toolbar", "aria-label": "This message",
@@ -542,7 +580,7 @@ fn Tools(message: Message) -> Element {
             if !message.text.is_empty() {
                 button { title: "Copy the text", "aria-label": "Copy the text", onclick: move |_| { page::call("copy", &[json!(text::without_emotes(&message.text, &emotes.peek()))]); app.say("Copied."); }, Icon { name: "copy" } }
             }
-            if mine && can(Permission::MessageSend) {
+            if mine && !closed && can(Permission::MessageSend) {
                 button { title: "Edit", "aria-label": "Edit", onclick: move |_| editing.set(Some(id)), Icon { name: "pencil" } }
             }
             if mine || can(Permission::MessageDelete) {
@@ -631,7 +669,7 @@ fn Editor(message: Message) -> Element {
     let save = use_callback(move |()| {
         let new = text::with_emotes(text.peek().trim(), &emotes.peek());
         if (!new.is_empty() || has_files) && new != old {
-            app.act(Action::MessageEdit { space: talk.space, channel: talk.channel, message: id, text: new });
+            app.act(Action::MessageEdit { space: talk.space, channel: talk.channel, message: id, text: new, secret: None });
         }
         editing.set(None);
         page::call("focus", &[json!(talk.field())]);
@@ -664,8 +702,31 @@ fn Editor(message: Message) -> Element {
     }
 }
 
+/// The box to write in, or why there is none.
 #[component]
 fn Composer(space: Id, channel: Id, name: String, slowmode: u32, allowed: bool, attach: bool, timeout: i64) -> Element {
+    let app = use_app();
+    let talk = use_context::<Talk>();
+    let privacy = dms::use_privacy();
+    if !allowed {
+        let until = (timeout > now()).then(|| words::moment(timeout, now()));
+        return rsx! {
+            p { class: "composer closed",
+                if let Some(until) = until { "You are timed out until {until}. You can read." } else { "You can read here, but not write." }
+            }
+        };
+    }
+    if talk.dm && dms::is_locked(&privacy.read()) {
+        return rsx! {
+            p { class: "composer closed", "This device can't open your messages yet. " button { class: "link", onclick: move |_| app.show(Open::Keys), "Unlock them" } }
+        };
+    }
+    // Apart from this, so that the page only gets to know the box once it is there.
+    rsx! { Writing { space, channel, name, slowmode, attach } }
+}
+
+#[component]
+fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) -> Element {
     let app = use_app();
     let talk = use_context::<Talk>();
     let (mut reply, mut editing, mut mark) = (talk.reply, talk.editing, talk.mark);
@@ -675,7 +736,7 @@ fn Composer(space: Id, channel: Id, name: String, slowmode: u32, allowed: bool, 
     let emotes = use_context::<Emotes>().0;
     // Files dropped on or pasted into the box, or picked with the button.
     let form = format!("compose-{channel}");
-    let mut files = use_uploads(form.clone(), MAX_FILES);
+    let mut files = use_uploads(form.clone(), MAX_FILES, talk.dm);
     use_effect(move || {
         if !attach && !files.read().is_empty() {
             files.write().clear();
@@ -697,7 +758,7 @@ fn Composer(space: Id, channel: Id, name: String, slowmode: u32, allowed: bool, 
             if (now.is_empty() && sent.is_empty()) || now.chars().count() > MAX_TEXT {
                 return;
             }
-            app.act(Action::MessageSend { space, channel, message: Id::new(), text: now, reply: reply.take(), files: sent });
+            app.act(Action::MessageSend { space, channel, message: Id::new(), text: now, reply: reply.take(), files: sent, secret: None });
             files.write().clear();
             text.set(String::new());
             app.set_note(&draft, "");
@@ -712,7 +773,7 @@ fn Composer(space: Id, channel: Id, name: String, slowmode: u32, allowed: bool, 
     let begun = text::emote_begun(&text.read()).map(str::to_owned);
     let crowd = use_crowd();
     let offers = move |text: &str| {
-        let begun = text::mention_begun(text)?.to_owned();
+        let begun = text::mention_begun(text).filter(|_| !talk.dm)?.to_owned();
         let place = app.place(space)?;
         let channel = app.channels(space).into_iter().find(|badge| badge.channel.id == channel)?.channel;
         let me = app.account()?.name;
@@ -721,16 +782,9 @@ fn Composer(space: Id, channel: Id, name: String, slowmode: u32, allowed: bool, 
     };
     // Again when the members arrive.
     let offered = { let _ = crowd.read(); offers(&text.read()) };
-    if !allowed {
-        let until = (timeout > now()).then(|| words::moment(timeout, now()));
-        return rsx! {
-            p { class: "composer closed",
-                if let Some(until) = until { "You are timed out until {until}. You can read." } else { "You can read here, but not write." }
-            }
-        };
-    }
+    let place = if talk.dm { format!("Message {name}") } else { format!("Message #{name}") };
     rsx! {
-        form { id: "{form}", class: "composer", onsubmit: move |event| { event.prevent_default(); send.call(()); },
+        form { id: "{form}", class: "composer", "data-secret": if talk.dm { "true" }, onsubmit: move |event| { event.prevent_default(); send.call(()); },
             if let Some(message) = reply() {
                 div { class: "replying", Quoted { message } button { class: "plain", r#type: "button", "aria-label": "Don't reply", onclick: move |_| reply.set(None), Icon { name: "close" } } }
             }
@@ -767,7 +821,7 @@ fn Composer(space: Id, channel: Id, name: String, slowmode: u32, allowed: bool, 
                 if attach {
                     button { class: "tool", r#type: "button", title: "Attach files", "aria-label": "Attach files", "data-pick": "{form}", Icon { name: "attach" } }
                 }
-                textarea { id: "{field}", rows: 1, placeholder: "Message #{name}", "aria-label": "Message #{name}", autocomplete: "off",
+                textarea { id: "{field}", rows: 1, placeholder: "{place}", "aria-label": "{place}", autocomplete: "off",
                     oninput: {
                         let (field, draft) = (field.clone(), draft.clone());
                         move |event: FormEvent| {
@@ -797,7 +851,7 @@ fn Composer(space: Id, channel: Id, name: String, slowmode: u32, allowed: bool, 
                         } else if event.key() == Key::ArrowUp && text.peek().is_empty() {
                             // The last thing one wrote, to put right.
                             let mine = app.account().map(|account| account.name).unwrap_or_default();
-                            let last = app.now().and_then(|client| client.messages(channel, None, 50).ok()).and_then(|all| all.into_iter().rev().find(|shown| shown.message.by == mine && shown.message.n > 0 && !shown.message.deleted));
+                            let last = app.now().and_then(|client| client.messages(channel, None, 50).ok()).and_then(|all| all.into_iter().rev().find(|shown| shown.message.by == mine && shown.message.n > 0 && !shown.message.deleted && !is_closed(&shown.message)));
                             if let Some(last) = last {
                                 event.prevent_default();
                                 editing.set(Some(last.message.id));

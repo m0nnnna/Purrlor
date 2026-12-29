@@ -119,12 +119,14 @@ pub fn LevelPick(space: Id, channel: Option<Id>) -> Element {
     let app = use_app();
     let whole = use_memo(move || app.look(|store| store.level(space)));
     let chosen = use_memo(move || app.look(|store| store.level(channel.unwrap_or(space))));
-    let mut options: Vec<(String, String)> = [Level::All, Level::Mentions, Level::Nothing].into_iter().map(|level| (level.name().into(), called(level).into())).collect();
+    let dm = use_memo(move || app.look(|store| store.dm(space)).is_some());
+    let mut options: Vec<(String, String)> = [Level::All, Level::Mentions, Level::Nothing].into_iter().filter(|level| !dm() || *level != Level::Mentions).map(|level| (level.name().into(), called(level).into())).collect();
     let at = if channel.is_some() {
         options.insert(0, (String::new(), format!("As the Space: {}", called(whole().unwrap_or_default()).to_lowercase())));
         chosen().map(|level| level.name().to_owned()).unwrap_or_default()
     } else {
-        chosen().unwrap_or_default().name().to_owned()
+        // Nobody is mentioned in a DM: the server can't tell.
+        chosen().unwrap_or(if dm() { Level::All } else { Level::default() }).name().to_owned()
     };
     rsx! {
         Pick { label: "Notify me about", at, options, onpick: move |to: String| app.act(Action::NotifyLevel { space, channel, level: Level::from_name(&to) }) }
@@ -136,10 +138,11 @@ pub fn LevelPick(space: Id, channel: Option<Id>) -> Element {
 pub fn ChannelNotify(space: Id, channel: Id) -> Element {
     let app = use_app();
     let name = app.channels(space).into_iter().find(|badge| badge.channel.id == channel).map(|badge| badge.channel.name).unwrap_or_default();
+    let dm = app.look(|store| store.dm(space)).is_some();
     rsx! {
-        Dialog { title: "Notifications in #{name}", onclose: move |()| app.close(),
+        Dialog { title: if dm { "Notifications from here".to_owned() } else { format!("Notifications in #{name}") }, onclose: move |()| app.close(),
             div { class: "body",
-                LevelPick { space, channel }
+                LevelPick { space, channel: (!dm).then_some(channel) }
                 if (app.notify)() != "on" {
                     p { class: "quiet", "Notifications are off on this device." }
                     button { class: "link", onclick: move |_| app.show(Open::Me), "Your settings" }

@@ -6,10 +6,10 @@ use std::{
 };
 
 use futures_util::future::{AbortHandle, abortable};
-use purrlor_protocol::{Account, Action, Answer, Code, Emote, FromApp, FromServer, Id, Member, Notice, Query, decode, encode};
+use purrlor_protocol::{Account, AccountKeys, Action, Answer, Code, Emote, FromApp, FromServer, Id, Member, Notice, Query, decode, encode};
 use tokio::sync::{Notify, oneshot, watch};
 
-use crate::{Badge, Engine, Place, Shown, Store, Verdict, net::{In, Out, connect, now, sleep, spawn, within}, protocol::Space};
+use crate::{Badge, Engine, Place, Privacy, Recovery, Shown, Store, Verdict, net::{In, Out, connect, now, sleep, spawn, within}, protocol::Space};
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -155,10 +155,88 @@ impl Client {
         }
     }
 
+    /// See [`Engine::set_second`]. For right after the start.
+    pub fn set_second(&self, second: bool) {
+        self.shared.engine().set_second(second);
+    }
+
+    /// See [`Engine::set_unsafe`]. For right after the start.
+    pub fn set_unsafe(&self) {
+        self.shared.engine().set_unsafe();
+    }
+
+    pub fn waits_for_saving(&self) -> bool {
+        self.shared.engine().waits_for_saving()
+    }
+
+    /// See [`Engine::saved`].
+    pub fn saved(&self, waited: bool) -> rusqlite::Result<()> {
+        self.with(|engine| {
+            engine.saved(waited);
+            Ok(())
+        })
+    }
+
+    pub fn privacy(&self) -> Privacy {
+        self.shared.engine().privacy()
+    }
+
+    /// See [`Engine::recover`].
+    pub fn recover(&self, words: &str) -> rusqlite::Result<bool> {
+        self.with(|engine| engine.recover(words, now()))
+    }
+
+    /// See [`Engine::ask_devices`].
+    pub fn ask_devices(&self) -> rusqlite::Result<()> {
+        self.with(Engine::ask_devices)
+    }
+
+    /// See [`Engine::give`].
+    pub fn give(&self, session: Id, code: &str) -> bool {
+        self.with(|engine| Ok(engine.give(session, code))).unwrap_or(false)
+    }
+
+    /// See [`Engine::new_recovery`].
+    pub fn new_recovery(&self) -> Option<Recovery> {
+        self.shared.engine().new_recovery()
+    }
+
+    /// See [`Engine::start_over`].
+    pub fn start_over(&self) -> rusqlite::Result<Option<AccountKeys>> {
+        self.with(Engine::start_over)
+    }
+
+    /// See [`Engine::compare`].
+    pub fn compare(&self, space: Id, account: Id) -> Option<String> {
+        let digits = self.shared.engine().compare(space, account);
+        self.shared.send.notify_one();
+        digits
+    }
+
+    /// See [`Engine::share`].
+    pub fn share(&self) -> Option<Vec<u8>> {
+        self.shared.engine().share()
+    }
+
+    /// See [`Engine::wants_share`].
+    pub fn wants_share(&self) -> bool {
+        self.shared.engine().wants_share()
+    }
+
+    pub fn take_share(&self, shared: &[u8]) -> rusqlite::Result<()> {
+        self.with(|engine| engine.take_share(shared, now()))
+    }
+
+    /// See [`Engine::opened_over`].
+    pub fn opened_over(&self) -> (u64, u64) {
+        self.shared.engine().opened_over()
+    }
+
     /// Takes over what another copy of the store still had to send, and sends it.
     pub fn adopt(&self, other: &Store) -> rusqlite::Result<()> {
         self.with(|engine| {
             engine.store.adopt(other)?;
+            engine.adopt_keys(other)?;
             engine.flush(now())
         })
     }

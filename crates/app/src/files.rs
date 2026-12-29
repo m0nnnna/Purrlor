@@ -5,8 +5,9 @@ use std::collections::{BTreeSet, HashMap};
 use data_encoding::BASE64;
 use dioxus::prelude::*;
 use purrlor_core::{Status, now, protocol::{Answer, File, Query, Shows}};
+use serde_json::json;
 
-use crate::{host, state::{App, Open, use_app}, ui::{Dialog, Icon}};
+use crate::{host, page::{self, use_page}, state::{App, Open, use_app}, ui::{Dialog, Icon}};
 
 /// The addresses there are, and those being asked for.
 #[derive(Clone, Copy)]
@@ -76,6 +77,97 @@ pub fn use_src(media: String) -> Memo<Option<String>> {
         }
     });
     use_memo(move || addresses.got.read().get(&*wanted.read()).map(|(url, _)| url.clone()))
+}
+
+/// Opens an encrypted file in the page once it is on the screen, and says where it can be shown from. `None` if it
+/// can't be: it is gone, or it isn't what the message says it is.
+#[component]
+fn Unlock(file: File, url: String, onopen: EventHandler<Option<String>>) -> Element {
+    let about = json!({ "url": url, "key": file.key.as_ref().map(|key| key.to_vec()), "kind": if file.shown_as() == Shows::Nothing { "application/octet-stream" } else { &file.kind } });
+    use_page("unlock", about.to_string(), move |news| onopen.call(news["src"].as_str().map(str::to_owned)));
+    rsx! {}
+}
+
+/// Where to show a file from, and what has to be drawn somewhere for it to be found. In a DM the file is fetched
+/// and opened as soon as `wanted`. The last is whether that failed.
+fn use_file(file: &File, wanted: bool) -> (Option<String>, Element, bool) {
+    let address = use_src(file.media.clone());
+    let mut opened = use_signal(|| None::<Option<String>>);
+    if file.key.is_none() {
+        return (address(), rsx! {}, false);
+    }
+    let file = file.clone();
+    let open = rsx! {
+        if wanted && let Some(url) = address() {
+            // Its address changes from time to time, and the one it was opened by does.
+            Unlock { key: "{file.media}", file, url, onopen: move |src| opened.set(Some(src)) }
+        }
+    };
+    (opened().flatten(), open, opened() == Some(None))
+}
+
+/// Saves an encrypted file: the browser and the desktop app each in their way.
+#[component]
+fn Save(file: File, children: Element, #[props(default = "download")] class: &'static str) -> Element {
+    let app = use_app();
+    let name = if file.name.is_empty() { "file".to_owned() } else { file.name.clone() };
+    let again = name.clone();
+    let mut wanted = use_signal(|| false);
+    // Where the opened file is, for a moment after it was saved.
+    #[cfg_attr(not(target_family = "wasm"), allow(unused_mut))]
+    let mut ready = use_signal(|| None::<String>);
+    let address = use_src(file.media.clone());
+    #[cfg(target_family = "wasm")]
+    let work = {
+        let name = name.clone();
+        rsx! {
+            if wanted() && let Some(url) = address() {
+                Unlock { file, url, onopen: move |src: Option<String>| {
+                    match &src {
+                        Some(src) => page::call("download", &[json!(src), json!(name)]),
+                        None => app.say_bad("That file can't be opened."),
+                    }
+                    let opened = src.is_some();
+                    ready.set(src);
+                    // The browser reads it from here, so it stays a moment.
+                    spawn(async move {
+                        if opened {
+                            purrlor_core::sleep(std::time::Duration::from_secs(10)).await;
+                        }
+                        ready.set(None);
+                        wanted.set(false);
+                    });
+                } }
+            }
+        }
+    };
+    #[cfg(not(target_family = "wasm"))]
+    let work = {
+        let (name, key) = (name.clone(), file.key.as_ref().map(|key| key.to_vec()).unwrap_or_default());
+        use_effect(move || {
+            if let (true, Some(url)) = (wanted(), address()) {
+                let (name, key) = (name.clone(), key.clone());
+                spawn(async move {
+                    match host::save_secret(&url, &key, &name).await {
+                        Some(path) => app.say(format!("Saved as {}", path.display())),
+                        None => app.say_bad("That file can't be opened."),
+                    }
+                    wanted.set(false);
+                });
+            }
+        });
+        rsx! {}
+    };
+    rsx! {
+        button { class, r#type: "button", "aria-label": "Save {name}", disabled: wanted() && ready.read().is_none(),
+            onclick: move |_| match ready() {
+                Some(src) => page::call("download", &[json!(src), json!(again)]),
+                None => wanted.set(true),
+            },
+            {children}
+        }
+        {work}
+    }
 }
 
 /// How large a picture or a video is drawn: its own shape, within a box. Unknown sizes get a plain one.
@@ -157,13 +249,19 @@ fn escaped(name: &str) -> String {
 /// A picture, with its room kept and a blur until it is there. `size` is added to the address.
 #[component]
 pub fn Picture(file: File, wide: u32, high: u32, #[props(default = "&size=thumb")] size: &'static str) -> Element {
-    let src = use_src(file.media.clone());
+    let (src, open, failed) = use_file(&file, true);
+    // The server makes no small copies of what it can't read.
+    let size = if file.key.is_some() { "" } else { size };
     let blur = use_hook(|| blurred(&file.blur));
     let under = blur.map(|blur| format!("background-image:url({blur});")).unwrap_or_default();
     let name = if file.name.is_empty() { "Picture" } else { &file.name };
     rsx! {
         span { class: "picture", style: "width:{wide}px;aspect-ratio:{wide}/{high};{under}",
-            if let Some(src) = src() {
+            {open}
+            if failed {
+                small { class: "cannot", "This picture can't be opened." }
+            }
+            if let Some(src) = src {
                 img { src: "{src}{size}", alt: "{name}", width: "{wide}", height: "{high}", decoding: "async", loading: "lazy" }
             }
         }
@@ -185,8 +283,32 @@ pub fn Files(files: Vec<File>) -> Element {
 #[component]
 fn Shown(file: File) -> Element {
     let app = use_app();
-    let src = use_src(file.media.clone());
     let name = if file.name.is_empty() { "file".to_owned() } else { file.name.clone() };
+    // A video in a DM has to come whole before any of it plays, so only when someone wants it.
+    let mut wanted = use_signal(|| false);
+    let played = matches!(file.shown_as(), Shows::Video | Shows::Audio);
+    let (src, open, failed) = use_file(&file, played && wanted());
+    if file.key.is_some() && ((played && src.is_none()) || file.shown_as() == Shows::Nothing) {
+        let shape = if file.shown_as() == Shows::Video { let (wide, high) = fitted(&file, 420, 320); format!("width:{wide}px;aspect-ratio:{wide}/{high}") } else { String::new() };
+        return if played {
+            rsx! {
+                {open}
+                button { class: "download later", style: "{shape}", r#type: "button", disabled: wanted() && !failed, "aria-label": "Play {name}", onclick: move |_| wanted.set(true),
+                    Icon { name: "play" }
+                    span { b { "{name}" } small { if failed { "This can't be opened." } else if wanted() { "Fetching it…" } else { {bytes(file.size)} } } }
+                }
+            }
+        } else {
+            rsx! {
+                Save { file: file.clone(),
+                    Icon { name: "file" }
+                    span { b { "{name}" } small { {bytes(file.size)} } }
+                    Icon { name: "download" }
+                }
+            }
+        };
+    }
+    let secret = file.key.is_some();
     match file.shown_as() {
         Shows::Picture => {
             let (wide, high) = fitted(&file, 420, 320);
@@ -198,14 +320,15 @@ fn Shown(file: File) -> Element {
         Shows::Video => {
             let (wide, high) = fitted(&file, 420, 320);
             rsx! {
-                video { class: "video", style: "width:{wide}px;aspect-ratio:{wide}/{high}", src: src(), controls: true, preload: "metadata", "playsinline": "true", "aria-label": "{name}" }
+                {open}
+                video { class: "video", style: "width:{wide}px;aspect-ratio:{wide}/{high}", src, controls: true, autoplay: secret, preload: "metadata", "playsinline": "true", "aria-label": "{name}" }
             }
         }
         Shows::Audio => rsx! {
-            div { class: "sound", span { "{name}" } audio { src: src(), controls: true, preload: "none", "aria-label": "{name}" } }
+            div { class: "sound", span { "{name}" } {open} audio { src, controls: true, autoplay: secret, preload: "none", "aria-label": "{name}" } }
         },
         Shows::Nothing => rsx! {
-            a { class: "download", href: src().map(|src| format!("{src}&name={}", escaped(&name))), download: "{name}", target: "_blank", rel: "noopener noreferrer",
+            a { class: "download", href: src.map(|src| format!("{src}&name={}", escaped(&name))), download: "{name}", target: "_blank", rel: "noopener noreferrer",
                 Icon { name: "file" }
                 span { b { "{name}" } small { {bytes(file.size)} } }
                 Icon { name: "download" }
@@ -218,18 +341,26 @@ fn Shown(file: File) -> Element {
 #[component]
 pub fn Viewer(file: File) -> Element {
     let app = use_app();
-    let src = use_src(file.media.clone());
+    let (src, open, failed) = use_file(&file, true);
+    let secret = file.key.is_some();
     let name = if file.name.is_empty() { "Picture".to_owned() } else { file.name.clone() };
     let size = format!("{} x {}, {}", file.width, file.height, bytes(file.size));
     rsx! {
         Dialog { title: name.clone(), wide: true, onclose: move |()| app.close(),
             div { class: "viewer",
-                if let Some(src) = src() {
+                {open}
+                if failed {
+                    p { class: "wrong", "This picture can't be opened." }
+                }
+                if let Some(src) = src.clone() {
                     img { src: "{src}", alt: "{name}" }
                 }
                 p { class: "quiet",
                     "{size}"
-                    if let Some(src) = src() {
+                    if secret {
+                        " · "
+                        Save { file: file.clone(), class: "link", "Save" }
+                    } else if let Some(src) = src {
                         " · "
                         a { href: "{src}&name={escaped(&name)}", download: "{name}", target: "_blank", rel: "noopener noreferrer", "Save" }
                     }

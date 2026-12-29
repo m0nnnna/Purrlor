@@ -1,7 +1,7 @@
 //! Reading for a connection: where a log is, what a Space looks like now, pages of messages.
 use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 
-use purrlor_protocol::{Account, Channel, Code, Counts, Emote, Event, Id, InCall, Kind, Level, LevelSet, LogId, MAX_JOIN, Member, Message, PAGE, Permission, Permissions, Role, Rule, SecurityNote, Snapshot, Space, Standing, decode};
+use purrlor_protocol::{Account, Dm, Channel, Code, Counts, Emote, Event, Id, InCall, Kind, Level, LevelSet, LogId, MAX_JOIN, Member, Message, PAGE, Permission, Permissions, Role, Rule, SecurityNote, Snapshot, Space, Standing, decode};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction, types::Uuid};
 
 use crate::{App, actions::Stored, auth::sessions::Who, error::{Error, Result}, hub::Entry};
@@ -84,15 +84,31 @@ pub async fn shape(app: &App, db: &mut PgConnection, id: Id, place: &Place) -> R
     if let Some(shape) = app.hub.shape(id, place.shaped) {
         return Ok(shape);
     }
-    let space = space(db, id).await?.ok_or(Code::NotFound)?;
+    let space = space(app, db, id).await?.ok_or(Code::NotFound)?;
     let shape = Arc::new(Shape { version: place.shaped, space, roles: roles(db, id).await?, channels: channels(db, id, None).await? });
     app.hub.keep_shape(&shape);
     Ok(shape)
 }
 
-pub async fn space(db: &mut PgConnection, id: Id) -> Result<Option<Space>> {
-    let row: Option<(String, String, Uuid, bool)> = sqlx::query_as("select name, description, owner, public from spaces where id = $1").bind(id.0).fetch_optional(db).await?;
-    Ok(row.map(|(name, description, owner, public)| Space { id, name, description, owner: Id(owner), public }))
+pub async fn space(app: &App, db: &mut PgConnection, id: Id) -> Result<Option<Space>> {
+    let row: Option<(String, String, Uuid, bool, Option<String>)> = sqlx::query_as("select name, description, owner, public, dm from spaces where id = $1").bind(id.0).fetch_optional(&mut *db).await?;
+    let Some((name, description, owner, public, dm)) = row else { return Ok(None) };
+    let dm = match dm {
+        Some(dm) => {
+            let people: Vec<(Uuid, String)> = sqlx::query_as("select a.id, a.name from members m join accounts a on a.id = m.account where m.space = $1 order by m.since, a.id").bind(id.0).fetch_all(db).await?;
+            Some(Dm { pair: dm == "pair", people: people.into_iter().map(|(id, name)| Account { id: Id(id), name: app.full_name(&name) }).collect() })
+        }
+        None => None,
+    };
+    Ok(Some(Space { id, name, description, owner: Id(owner), public, dm }))
+}
+
+/// The number a member can read from: in a DM only what was written since they came.
+pub async fn floor(db: &mut PgConnection, space: &Space, account: Id) -> Result<i64> {
+    if space.dm.is_none() {
+        return Ok(0);
+    }
+    Ok(sqlx::query_scalar("select since from members where space = $1 and account = $2").bind(space.id.0).bind(account.0).fetch_optional(db).await?.unwrap_or(i64::MAX))
 }
 
 /// A Space's emotes by name.
@@ -167,7 +183,7 @@ impl Here {
     /// `not_found` for someone who isn't in the Space, as if there were none.
     pub async fn find(app: &App, db: &mut PgConnection, who: &Who, id: Id, now: i64) -> Result<Self> {
         let (me, _) = member(app, db, id, who.account).await?.ok_or(Code::NotFound)?;
-        Ok(Self { space: space(db, id).await?.ok_or(Code::NotFound)?, roles: roles(db, id).await?, me, now })
+        Ok(Self { space: space(app, db, id).await?.ok_or(Code::NotFound)?, roles: roles(db, id).await?, me, now })
     }
 
     pub fn standing(&self) -> Standing<'_> {
@@ -175,7 +191,7 @@ impl Here {
     }
 
     pub fn owner(&self) -> bool {
-        self.me.account == self.space.owner
+        self.space.dm.is_none() && self.me.account == self.space.owner
     }
 
     pub fn can(&self, permission: Permission, channel: Option<&Channel>) -> bool {
@@ -225,18 +241,18 @@ fn turned(mut messages: Vec<Message>) -> Vec<Message> {
 }
 
 /// What an app needs to have a channel whole, oldest first. False if there is a hole before them.
-pub async fn opened(db: &mut PgConnection, channel: Id, have: i64) -> Result<(Vec<Message>, bool)> {
-    let rows: Vec<Stored> = sqlx::query_as("select * from messages where channel = $1 and changed > $2 order by n desc limit $3").bind(channel.0).bind(have).bind(MAX_JOIN + 1).fetch_all(&mut *db).await?;
+pub async fn opened(db: &mut PgConnection, channel: Id, have: i64, floor: i64) -> Result<(Vec<Message>, bool)> {
+    let rows: Vec<Stored> = sqlx::query_as("select * from messages where channel = $1 and changed > $2 and n > $4 order by n desc limit $3").bind(channel.0).bind(have).bind(MAX_JOIN + 1).bind(floor).fetch_all(&mut *db).await?;
     if rows.len() as i64 <= MAX_JOIN && let (messages, true) = fit(rows, usize::MAX, FITS) {
         return Ok((turned(messages), true));
     }
-    let rows: Vec<Stored> = sqlx::query_as("select * from messages where channel = $1 order by n desc limit $2").bind(channel.0).bind(PAGE).fetch_all(db).await?;
+    let rows: Vec<Stored> = sqlx::query_as("select * from messages where channel = $1 and n > $3 order by n desc limit $2").bind(channel.0).bind(PAGE).bind(floor).fetch_all(db).await?;
     Ok((turned(fit(rows, usize::MAX, FITS).0), false))
 }
 
 /// Up to `most` messages before a number, newest first. True if nothing comes before them.
-async fn older(db: &mut PgConnection, channel: Id, before: i64, most: i64, room: usize) -> Result<(Vec<Message>, bool)> {
-    let rows: Vec<Stored> = sqlx::query_as("select * from messages where channel = $1 and n < $2 order by n desc limit $3").bind(channel.0).bind(before).bind(most + 1).fetch_all(db).await?;
+async fn older(db: &mut PgConnection, channel: Id, before: i64, floor: i64, most: i64, room: usize) -> Result<(Vec<Message>, bool)> {
+    let rows: Vec<Stored> = sqlx::query_as("select * from messages where channel = $1 and n < $2 and n > $4 order by n desc limit $3").bind(channel.0).bind(before).bind(most + 1).bind(floor).fetch_all(db).await?;
     Ok(fit(rows, most as usize, room))
 }
 
@@ -248,16 +264,16 @@ async fn newer(db: &mut PgConnection, channel: Id, from: i64, most: i64, room: u
 
 /// A page of messages, oldest first: around a number, after it, or before it. Then whether nothing comes
 /// before them, and whether nothing comes after.
-pub async fn history(db: &mut PgConnection, channel: Id, before: i64, after: Option<i64>, around: Option<i64>) -> Result<(Vec<Message>, bool, bool)> {
+pub async fn history(db: &mut PgConnection, channel: Id, before: i64, after: Option<i64>, around: Option<i64>, floor: i64) -> Result<(Vec<Message>, bool, bool)> {
     if let Some(n) = around {
-        let (first, start) = older(db, channel, n, PAGE / 2, FITS / 2).await?;
-        let (rest, end) = newer(db, channel, n, PAGE / 2 + 1, FITS / 2).await?;
+        let (first, start) = older(db, channel, n, floor, PAGE / 2, FITS / 2).await?;
+        let (rest, end) = newer(db, channel, n.max(floor.saturating_add(1)), PAGE / 2 + 1, FITS / 2).await?;
         return Ok((turned(first).into_iter().chain(rest).collect(), start, end));
     }
     if let Some(n) = after {
-        let (messages, end) = newer(db, channel, n.saturating_add(1), PAGE, FITS).await?;
+        let (messages, end) = newer(db, channel, n.max(floor).saturating_add(1), PAGE, FITS).await?;
         return Ok((messages, false, end));
     }
-    let (messages, start) = older(db, channel, before, PAGE, FITS).await?;
+    let (messages, start) = older(db, channel, before, floor, PAGE, FITS).await?;
     Ok((turned(messages), start, false))
 }

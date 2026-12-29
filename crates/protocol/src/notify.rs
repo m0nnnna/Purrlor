@@ -96,6 +96,10 @@ pub fn security_words(what: &str) -> &'static str {
         "authenticator.off" => "The authenticator app was removed from your account.",
         "recovery.used" => "A recovery code was used to sign in to your account.",
         "recovery.new" => "New recovery codes were made for your account.",
+        "keys.given" => "A new device can read your DMs.",
+        "keys.recovered" => "Your recovery key was used to read your DMs on a new device.",
+        "keys.new" => "Your account started over with new keys for DMs. Older DMs can't be read any more.",
+        "keys.backup" => "A new recovery key was made for your DMs.",
         "second.removed" => "An admin of this server removed your second step.",
         _ => "Something about signing in to your account changed.",
     }

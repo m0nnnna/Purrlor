@@ -89,7 +89,7 @@ async fn gone_and_older_texts_are_never_found(db: PgPool) {
     let (space, channel) = (den.space, den.channel);
     let (edited, _) = den.mochi.say(space, channel, "the password is hunter").await;
     let (deleted, _) = den.mochi.say(space, channel, "a secret hunter").await;
-    den.mochi.act(Action::MessageEdit { space, channel, message: edited, text: "never mind".into() }).await.unwrap();
+    den.mochi.act(Action::MessageEdit { space, channel, message: edited, text: "never mind".into(), secret: None }).await.unwrap();
     den.mochi.act(Action::MessageDelete { space, channel, message: deleted }).await.unwrap();
     assert!(found(&mut den.tofu, space, "hunter").await.is_empty());
     assert_eq!(found(&mut den.tofu, space, "mind").await, ["never mind"]);

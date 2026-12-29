@@ -8,6 +8,9 @@ use serde_json::{Value, json};
 
 use crate::{host, page, words};
 
+/// How close together news has to come to be a burst, and how often it is drawn then, in milliseconds.
+const BURST: i64 = 50;
+
 /// Where someone is, which is also the page's address.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum At {
@@ -15,6 +18,8 @@ pub enum At {
     Nowhere,
     /// Without a channel it is the list of them, on a phone.
     Space(Id, Option<Id>),
+    /// The list of DMs, with none open. One that is open is a Space.
+    Dms,
     Invite(Id),
     /// Letting the desktop app in.
     Connect,
@@ -27,6 +32,7 @@ impl At {
             ["s", space] => space.parse().map_or(Self::Nowhere, |space| Self::Space(space, None)),
             ["s", space, channel] => space.parse().map_or(Self::Nowhere, |space| Self::Space(space, channel.parse().ok())),
             ["invite", invite] => invite.parse().map_or(Self::Nowhere, Self::Invite),
+            ["dms"] => Self::Dms,
             ["connect"] => Self::Connect,
             _ => Self::Nowhere,
         }
@@ -35,6 +41,7 @@ impl At {
     pub fn path(self) -> String {
         match self {
             Self::Nowhere => "/".into(),
+            Self::Dms => "/dms".into(),
             Self::Space(space, None) => format!("/s/{space}"),
             Self::Space(space, Some(channel)) => format!("/s/{space}/{channel}"),
             Self::Invite(invite) => format!("/invite/{invite}"),
@@ -54,6 +61,12 @@ pub enum Open {
     /// What to be told about in a channel.
     Notify(Id, Id),
     Me,
+    /// Someone to write to.
+    NewDm,
+    /// The people in a DM.
+    Dm(Id),
+    /// What opens this person's DMs: the recovery key, and their other devices.
+    Keys,
     Ask(Ask),
     /// A picture, as large as there is room.
     View(File),
@@ -180,6 +193,10 @@ impl App {
     /// Starts using a store, and follows what happens to it. Ends when another one is started.
     pub async fn follow(mut self, store: Store) {
         let client = Rc::new(Client::start(store, host::options()));
+        client.set_second(host::is_second());
+        if host::WEB {
+            client.set_unsafe();
+        }
         self.status.set(Status::Connecting);
         self.open.set(None);
         self.goto.set(None);
@@ -190,7 +207,16 @@ impl App {
         }
         spawn(host::keep_saved(client.clone()));
         let (mut changed, mut status) = (client.changed(), client.status());
+        let (mut last, mut close) = (0, 0);
         loop {
+            // One thing after the other is drawn at once. A burst, such as every Space on a new device, isn't drawn
+            // piece by piece: each time looks everything up again.
+            let now = purrlor_core::now();
+            close = if now - last < BURST { close + 1 } else { 0 };
+            if close > 3 {
+                purrlor_core::sleep(std::time::Duration::from_millis(BURST as u64)).await;
+            }
+            last = purrlor_core::now();
             let now = *status.borrow_and_update();
             if *self.status.peek() != now {
                 self.status.set(now);
@@ -219,6 +245,14 @@ impl App {
     /// Draws or runs again whenever the store may have changed.
     pub fn changed(&self) {
         self.tick.read();
+    }
+
+    /// Changes something that only this device keeps, and has everything drawn again that shows it.
+    pub fn set(mut self, work: impl FnOnce(&mut Store) -> Result<(), purrlor_core::Broken>) {
+        if let Some(client) = self.now() {
+            let _ = client.store(work);
+            *self.tick.write() += 1;
+        }
     }
 
     pub fn account(&self) -> Option<Account> {
@@ -268,16 +302,21 @@ impl App {
         }
     }
 
-    /// Goes to something that was just made. It is there once the server's news of it has come.
+    /// Waits for something that was just made. It is there once the server's news of it has come.
+    pub async fn when_there<T>(&self, there: impl Fn() -> Option<T>) -> Option<T> {
+        let mut changed = self.now()?.changed();
+        let come = async { while there().is_none() && changed.changed().await.is_ok() {} };
+        purrlor_core::within(std::time::Duration::from_secs(10), come).await;
+        there()
+    }
+
+    /// Goes to something that was just made.
     pub async fn go_when_there(&self, space: Id, channel: Option<Id>) {
-        let Some(mut changed) = self.now().map(|client| client.changed()) else { return };
         let there = || match channel {
             Some(channel) => self.channels(space).iter().any(|badge| badge.channel.id == channel),
             None => self.place(space).is_some(),
         };
-        let come = async { while !there() && changed.changed().await.is_ok() {} };
-        purrlor_core::within(std::time::Duration::from_secs(10), come).await;
-        if there() {
+        if self.when_there(|| there().then_some(())).await.is_some() {
             let channel = channel.or_else(|| if *self.narrow.peek() { None } else { self.last_in(space) });
             self.go(At::Space(space, channel));
         }
@@ -291,7 +330,12 @@ impl App {
 
     fn remember(&self, space: Id, channel: Id) {
         if let Some(client) = self.now() {
-            let _ = client.store(|store| store.set_note(&format!("last {space}"), &channel.to_string()).and_then(|()| store.set_note("last", &space.to_string())));
+            // What they come back to is a Space, and the DMs keep their own.
+            let _ = client.store(|store| {
+                let last = if store.dm(space)?.is_some() { "last dm" } else { "last" };
+                store.set_note(&format!("last {space}"), &channel.to_string())?;
+                store.set_note(last, &space.to_string())
+            });
         }
     }
 

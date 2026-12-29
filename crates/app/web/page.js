@@ -217,6 +217,8 @@ window.purrlor = (() => {
         add.push({ key, name: file.name, size: file.size, type: file.type, ...(await measure(file)) });
       }
       if (add.length) tell({ add });
+      // In a DM only what is encrypted leaves the page.
+      if (box.dataset.secret) for (const { key, size } of add) if (size) await enclose(key);
     };
     // Not in the page, so the desktop app leaves its clicks alone.
     const chooser = document.createElement('input');
@@ -265,6 +267,57 @@ window.purrlor = (() => {
     chooser.accept = button.dataset.accept ?? '';
     chooser.click();
   }, true);
+
+  /** Encrypts what was picked, in place. */
+  async function enclose(key) {
+    const item = picked.get(key);
+    if (!item) return;
+    try {
+      const { blob, about } = await (await secrets()).close(item.file);
+      item.file = blob;
+      item.tell({ key, closed: about });
+    } catch (error) {
+      console.info('not encrypted:', error.message);
+      item.tell({ key, failed: 'bad_request' });
+    }
+  }
+
+  let loading = null;
+  const secrets = async () => {
+    if (!window.purrlorSecret) await (loading ??= script('secret.js').catch((error) => {
+      loading = null;
+      throw error;
+    }));
+    return window.purrlorSecret;
+  };
+
+  /** Files of DMs that are open now, by address: who shows one again doesn't fetch it again. */
+  const opened = new Map();
+  /** Opens an encrypted file and says where the page can show it from. */
+  function unlock(about, tell) {
+    const { url, key, kind } = JSON.parse(about);
+    const one = opened.get(url) ?? { uses: 0, src: secrets().then((all) => all.open(url, key, kind)).then((blob) => URL.createObjectURL(blob)) };
+    one.uses += 1;
+    opened.set(url, one);
+    one.src.then((src) => tell({ src }), (error) => {
+      console.info('not opened:', error.message);
+      if (opened.get(url) === one) opened.delete(url);
+      tell({ failed: true });
+    });
+    return () => {
+      if (--one.uses) return;
+      if (opened.get(url) === one) opened.delete(url);
+      one.src.then((src) => URL.revokeObjectURL(src), () => {});
+    };
+  }
+
+  /** Has the browser save something under a name. */
+  function download(src, name) {
+    const link = Object.assign(document.createElement('a'), { href: src, download: name });
+    document.body.append(link);
+    link.click();
+    link.remove();
+  }
 
   const unpick = (key) => {
     picked.get(key)?.sending?.abort();
@@ -541,6 +594,19 @@ window.purrlor = (() => {
     return () => {};
   }
 
+  /** What the tabs of one browser tell each other. Nobody else hears it. */
+  let others = null;
+  function tabs(_, tell) {
+    const channel = new BroadcastChannel('purrlor');
+    channel.onmessage = (event) => tell(event.data);
+    others = channel;
+    return () => channel.close();
+  }
+  const tellTabs = (news) => others?.postMessage(news);
+
+  /** Asks the browser not to clear this site's data when it wants room: a DM's keys are in it. */
+  const persist = () => navigator.storage?.persist?.().catch(() => {});
+
   // --- Notifications ----------------------------------------------------------------------------------------
   // The browser's own. While the app is open the server tells it what to show; otherwise a push wakes the
   // service worker (sw.js). Whether this device shows any is the person's choice, kept here under their name.
@@ -660,7 +726,7 @@ window.purrlor = (() => {
   }
 
   // --- How Rust listens ------------------------------------------------------------------------------------
-  const listeners = { keep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), talk, press };
+  const listeners = { keep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), talk, press, unlock, tabs };
   const stops = new Map();
   let next = 0;
   /** Starts one of the above that go on telling. `tell` gets JSON text. The number is for `stop`. */
@@ -679,5 +745,5 @@ window.purrlor = (() => {
     stops.delete(number);
   }
 
-  return { listen, stop, unpick, upload, insert, bottom, show, focus, grow, fill, put, raise, go, title, look, copy, hold, call, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, whole };
+  return { listen, stop, unpick, upload, insert, bottom, show, focus, grow, fill, put, raise, go, title, look, copy, hold, call, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, whole, download, tellTabs, persist };
 })();

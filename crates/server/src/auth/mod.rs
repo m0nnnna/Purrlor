@@ -1,6 +1,7 @@
 //! Accounts and signing in: `/api/v1/auth/…`.
 mod admin;
 mod codes;
+mod keys;
 mod passkeys;
 pub mod sessions;
 mod second;
@@ -40,6 +41,8 @@ pub fn routes() -> Router<App> {
         .route("/authenticator/start", post(second::add_start))
         .route("/authenticator/finish", post(second::add_finish))
         .route("/recovery-codes", post(second::new_codes))
+        .route("/keys/backup", post(keys::backup))
+        .route("/keys/start-over", post(keys::start_over))
         .route("/admin/settings", get(admin::settings).put(admin::change_settings))
         .route("/admin/accounts/{name}/remove-second-steps", post(admin::remove_second_steps))
 }
@@ -51,7 +54,7 @@ fn new_token() -> String {
 
 /// Puts a change to how someone signs in where all their devices show it, and tells the others. Call it
 /// before ending any session, so that those are told too. `session` is the one it was done from.
-async fn tell(write: &mut Write, account: Id, name: &str, session: Option<Id>, what: &str) -> Result<()> {
+pub(crate) async fn tell(write: &mut Write, account: Id, name: &str, session: Option<Id>, what: &str) -> Result<()> {
     let change = Change::Security { what: what.into(), session };
     let n = write.add(purrlor_protocol::LogId::Account(account), name, None, |_| change).await?;
     let at = write.at;

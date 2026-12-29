@@ -3,7 +3,7 @@ use dioxus::prelude::*;
 use purrlor_core::now;
 use serde_json::{Value, json};
 
-use crate::{call::VoiceSettings, host, notify::NotifySettings, page, sign_in::Gate, state::{App, use_app}, ui::{Dialog, Field, Icon, Tabs}, words};
+use crate::{call::VoiceSettings, dms::{Keys, use_privacy}, host, notify::NotifySettings, page, sign_in::Gate, state::{App, use_app}, ui::{Dialog, Field, Icon, Tabs}, words};
 
 #[component]
 pub fn Me() -> Element {
@@ -12,13 +12,15 @@ pub fn Me() -> Element {
     let name = use_memo(move || app.account().map(|account| account.name).unwrap_or_default());
     let mut sure = use_signal(|| false);
     let unsent = app.now().and_then(|client| client.unsent().ok()).unwrap_or(0);
+    let privacy = use_privacy();
+    let no_key = use_memo(move || privacy().open && !privacy().backup && !app.look(|store| store.dms()).is_empty());
     let leave = move |_| async move {
-        if unsent > 0 && !sure() {
+        if (unsent > 0 || no_key()) && !sure() {
             return sure.set(true);
         }
         // Not in this window's own time: it goes away once the server says who is signed out.
         dioxus::core::spawn_forever(async move {
-            if host::sign_out().await {
+            if host::sign_out(app.now()).await {
                 crate::system::forget(false);
                 host::reload();
             } else {
@@ -29,11 +31,12 @@ pub fn Me() -> Element {
     rsx! {
         Dialog { title: "You", wide: true, onclose: move |()| app.close(),
             div { class: "settings",
-                Tabs { names: vec!["Signing in", "Devices", "Notifications", "Calls", "Look"], at }
+                Tabs { names: vec!["Signing in", "Devices", "Messages", "Notifications", "Calls", "Look"], at }
                 div { class: "body",
                     p { class: "quiet", "Signed in as {name}" }
                     match at() {
                         "Devices" => rsx! { Devices {} },
+                        "Messages" => rsx! { Keys {} },
                         "Look" => rsx! { Look {} },
                         "Notifications" => rsx! { NotifySettings {} },
                         "Calls" => rsx! { VoiceSettings {} },
@@ -41,7 +44,12 @@ pub fn Me() -> Element {
                     }
                     hr {}
                     if sure() {
-                        p { class: "wrong", role: "alert", "Not everything you did has been sent yet. If you sign out now, that is lost." }
+                        if unsent > 0 {
+                            p { class: "wrong", role: "alert", "Not everything you did has been sent yet. If you sign out now, that is lost." }
+                        }
+                        if no_key() {
+                            p { class: "wrong", role: "alert", "You have no recovery key. If no other device of yours is signed in, your direct messages can never be opened again. Make one under Messages first." }
+                        }
                     }
                     button { class: "wide danger", onclick: leave, if sure() { "Sign out anyway" } else { "Sign out" } }
                 }

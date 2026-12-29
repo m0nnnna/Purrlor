@@ -104,7 +104,7 @@ async fn every_app_ends_up_with_what_a_new_one_sees(db: PgPool) {
                     create(channels[channels.len() - 1], "new".into(), Kind::Text, None, vec![Rule { role: space, allow: some(1), deny: Permissions::default() }])
                 }
                 10 if channels.len() > 6 => Action::ChannelDelete { space, channel: channels.remove(random_range(4..channels.len())) },
-                _ => Action::MessageSend { space, channel: channels[random_range(1..4)], message: Id::new(), text: format!("{round}.{step}"), reply: None, files: vec![] },
+                _ => Action::MessageSend { space, channel: channels[random_range(1..4)], message: Id::new(), text: format!("{round}.{step}"), reply: None, files: vec![], secret: None },
             };
             owner(&cats, action);
             if random_bool(0.05) {

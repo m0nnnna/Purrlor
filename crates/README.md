@@ -3,8 +3,8 @@
 | Folder | What it is |
 |---|---|
 | `protocol` | What apps and servers say to each other, as types. [docs/protocol.md](../docs/protocol.md) explains it |
-| `server` | `purrlor-server`: accounts, Spaces and their logs, files, link embeds, search, mentions and notifications (with Web Push), and who may be in which call, on PostgreSQL. LiveKit carries the calls |
-| `core` | `purrlor-core`: the app's own database, catching up, and the queue of unsent messages |
+| `server` | `purrlor-server`: accounts, Spaces and their logs, files, link embeds, search, mentions and notifications (with Web Push), who may be in which call, and DMs it can't read, on PostgreSQL. LiveKit carries the calls |
+| `core` | `purrlor-core`: the app's own database, catching up, the queue of unsent messages, and the encryption of DMs |
 | `app` | `purrlor-app`: the screens, in Dioxus, for the browser and the desktop. `app/web` is what only a page can do |
 | `deploy` | An image and a compose file for a test server, web app included |
 | `dev` | The tests' database, the web build, and the tests in a real browser |
@@ -27,7 +27,7 @@ node dev/calls.mjs
 `cargo test` includes `core/tests/network.rs`, which cuts the network 1,000 times and takes about 40 seconds,
 and `core/tests/roles.rs`, which changes roles and channels at random and takes about 20. Who may do what is
 decided by `protocol/src/can.rs` alone, and `server/tests/roles.rs` tries to get around it.
-The last three need `npm ci` in `apps/web`, for Playwright. `dev/screens.mjs` plays fourteen stories with the real
+The last three need `npm ci` in `apps/web`, for Playwright. `dev/screens.mjs` plays sixteen stories with the real
 screens (one of them needs Playwright's whole Chromium, since the headless shell shows no notifications); give it one's name to run only that, and `SHOTS=folder` for pictures. `dev/speed.mjs` measures the app
 against the plan's targets: run it on the full build, with nothing else going on.
 
@@ -79,6 +79,13 @@ How it hangs together:
 - **The saved copy:** in a browser the database is in memory, and the 32 KB pieces of it that changed go to
   IndexedDB in one step. One tab does that. The others start from the copy, and warn before they are closed with
   something unsent. When the first tab goes, the next one takes over.
+- **DMs:** `core/src/keys.rs` keeps the keys and MLS groups, in the store, and `secret.rs` is what a message is locked in.
+  The app works with opened messages like any others. `app/web/secret.js` (fetched when someone first needs it) encrypts
+  and opens files in the page; the desktop app saves one with `host::save_secret`. `core/tests/dms.rs` and the stories
+  `dms` and `keys` cover them.
+- **Bursts:** each change makes the screens look things up again, so many at once are drawn every 50 ms (`state.rs`).
+- What the page has to know of a component, such as what a button picks files for, is told when it is first drawn. So
+  don't leave out what it is for with an early `return`: make it a component of its own.
 - A field's own text counts while someone types. Don't bind `value` to a signal: in the desktop app an answer to
   one letter can come after the next letter.
 - What a component spawns ends with it, so close a window last.

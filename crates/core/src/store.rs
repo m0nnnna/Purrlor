@@ -2,13 +2,13 @@
 //! it gets us, so stopping at any moment leaves a copy that is behind and never one that is wrong.
 use std::{collections::HashMap, fs, path::Path};
 
-use purrlor_protocol::{Account, Action, Channel, Code, Counts, Embed, Emote, Event, Id, InCall, Level, LevelSet, LogId, Member, Message, Permission, Position, Role, SecurityNote, Space, Standing, decode, encode};
+use purrlor_protocol::{Account, Action, Channel, Code, Counts, Dm, Embed, Emote, Event, Id, InCall, Level, LevelSet, LogId, Member, Message, Permission, Position, Role, Secret, SecurityNote, Space, Standing, decode, encode};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, params};
 use uuid::Uuid;
 
 type Result<T> = rusqlite::Result<T>;
 
-const VERSION: i32 = 4;
+const VERSION: i32 = 5;
 /// What a copy from version 1 lacks. It has no message with files: there were none to be had.
 const TO_2: &str = "
 alter table messages add files blob;
@@ -30,6 +30,15 @@ alter table account add session blob;
 const TO_4: &str = "
 create table calls (space blob not null, account blob not null, channel blob not null, data blob not null, primary key (space, account)) without rowid;
 create index calls_channel on calls (channel);
+";
+/// What a copy from version 4 lacks: DMs.
+const TO_5: &str = "
+-- Who signed it if it was opened, or else all of its encrypted part, to try again.
+alter table messages add secret blob;
+-- What this device holds of keys.
+create table kept (name blob primary key, data blob not null);
+-- The identities people had, and whether this person has been told of it, if it was not the first.
+create table pins (account blob not null, identity blob not null, name text not null, seen integer not null, primary key (account, identity)) without rowid;
 ";
 const TABLES: &str = "
 create table logs (id text primary key, epoch integer not null, n integer not null) without rowid;
@@ -104,6 +113,8 @@ pub struct Shown {
     pub failed: Option<Code>,
     /// To retry or drop it with.
     pub pending: Option<i64>,
+    /// In a DM: it is signed with a key that isn't known to be its writer's.
+    pub doubt: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -220,6 +231,56 @@ impl Store {
         Ok(())
     }
 
+    /// What this device holds of keys.
+    pub fn kept(&self) -> Result<HashMap<Vec<u8>, Vec<u8>>> {
+        self.db.prepare("select name, data from kept")?.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect()
+    }
+
+    /// What makes a Space a DM. `Ok(None)` if this isn't one, or isn't here.
+    pub fn dm(&self, space: Id) -> Result<Option<Dm>> {
+        Ok(self.space(space)?.and_then(|space| space.dm))
+    }
+
+    pub fn space(&self, space: Id) -> Result<Option<Space>> {
+        self.db.prepare_cached("select data from spaces where id = ?1")?.query_row([space.0], |row| read(row, 0)).optional()
+    }
+
+    /// Messages this device couldn't open, with their Space and channel.
+    pub fn closed(&self) -> Result<Vec<(Id, Id, Message)>> {
+        let mut found = self.db.prepare("select m.*, c.space from messages m join channels c on c.id = m.channel where m.secret is not null and not m.deleted")?;
+        let all: Vec<(Id, Id, Message)> = found.query_map([], |row| Ok((Id(row.get("space")?), Id(row.get("channel")?), message(row)?)))?.collect::<Result<_>>()?;
+        Ok(all.into_iter().filter(|(_, _, message)| message.secret.as_ref().is_some_and(|secret| !secret.is_open())).collect())
+    }
+
+    /// Whether an identity is known to be this person's. `None` if nothing is known of them.
+    pub fn pinned(&self, name: &str, identity: &[u8]) -> Result<Option<bool>> {
+        self.db.prepare_cached("select max(identity = ?2) from pins where name = ?1")?.query_row(params![name, identity], |row| row.get(0))
+    }
+
+    /// Those of these people whose identity isn't the one it was, until [`Store::keys_seen`].
+    pub fn changed_keys(&self, people: &[Account]) -> Result<Vec<Account>> {
+        let mut found = self.db.prepare_cached("select 1 from pins where account = ?1 and not seen")?;
+        let mut changed = Vec::new();
+        for person in people {
+            if found.exists([person.id.0])? {
+                changed.push(person.clone());
+            }
+        }
+        Ok(changed)
+    }
+
+    pub fn keys_seen(&mut self, account: Id) -> Result<()> {
+        self.db.execute("update pins set seen = 1 where account = ?1", [account.0]).map(|_| ())
+    }
+
+    /// Leaves nothing: for signing out.
+    pub fn erase(&mut self) -> Result<()> {
+        let change = Change(self.db.transaction()?);
+        change.erase()?;
+        change.0.execute("delete from account", [])?;
+        change.0.commit()
+    }
+
     /// Forgets what isn't sent yet: for a second copy of a store whose first will send it.
     pub fn drop_outbox(&mut self) -> Result<()> {
         self.db.execute("delete from outbox", []).map(|_| ())
@@ -252,7 +313,10 @@ impl Store {
             if version < 3 {
                 tx.execute_batch(TO_3)?;
             }
-            tx.execute_batch(TO_4)?;
+            if version < 4 {
+                tx.execute_batch(TO_4)?;
+            }
+            tx.execute_batch(TO_5)?;
             tx.pragma_update(None, "user_version", VERSION)?;
             tx.commit()?;
         }
@@ -280,9 +344,29 @@ impl Store {
         self.db.query_row("select id, name from account", [], |row| Ok(Account { id: Id(row.get(0)?), name: row.get(1)? })).optional()
     }
 
+    fn all_spaces(&self) -> Result<Vec<Space>> {
+        self.db.prepare_cached("select data from spaces")?.query_map([], |row| read(row, 0))?.collect()
+    }
+
+    /// Someone's DMs and the one channel of each, those last written in first.
+    pub fn dms(&self) -> Result<Vec<(Space, Badge)>> {
+        let mut newest = self.db.prepare_cached("select max(at) from messages where channel = ?1")?;
+        let mut found = Vec::new();
+        for space in self.all_spaces()?.into_iter().filter(|space| space.dm.is_some()) {
+            let Some(badge) = self.channels(space.id)?.into_iter().next() else { continue };
+            let at: Option<i64> = newest.query_row([badge.channel.id.0], |row| row.get(0))?;
+            // Its ID says when it was made. What is unread isn't here yet, so there its time isn't known.
+            let made = || space.id.0.get_timestamp().map_or(0, |made| made.to_unix().0 as i64 * 1000);
+            found.push(((badge.counts.unread > 0, at.unwrap_or_else(made)), (space, badge)));
+        }
+        found.sort_by_key(|(order, _)| std::cmp::Reverse(*order));
+        Ok(found.into_iter().map(|(_, dm)| dm).collect())
+    }
+
+    /// The Spaces, by name. DMs are apart: see [`Store::dms`].
     pub fn spaces(&self) -> Result<Vec<Space>> {
-        let mut found = self.db.prepare_cached("select data from spaces")?;
-        let mut spaces: Vec<Space> = found.query_map([], |row| read(row, 0))?.collect::<Result<_>>()?;
+        let mut spaces = self.all_spaces()?;
+        spaces.retain(|space| space.dm.is_none());
         spaces.sort_by_cached_key(|space| (space.name.to_lowercase(), space.id));
         Ok(spaces)
     }
@@ -318,7 +402,8 @@ impl Store {
     /// A Space's channels from top to bottom, each category followed by what is under it.
     pub fn channels(&self, space: Id) -> Result<Vec<Badge>> {
         let mut found = self.db.prepare_cached("select data, unread, read, last, mentions, (select level from levels where target = channels.id) from channels where space = ?1")?;
-        let whole = self.level(space)?;
+        // Everything in a DM is meant for them.
+        let whole = self.level(space)?.or(self.dm(space)?.map(|_| Level::All));
         let all: Vec<Badge> = found.query_map([space.0], |row| {
             let chosen = row.get::<_, Option<String>>(5)?.and_then(|name| Level::from_name(&name));
             let counts = Counts { unread: row.get(1)?, read: row.get(2)?, last: row.get(3)?, mentions: row.get(4)? };
@@ -409,15 +494,20 @@ impl Store {
     }
 
     pub(crate) fn with_unsent(&self, channel: Id, messages: Vec<Message>, newest: bool) -> Result<Vec<Shown>> {
-        let shown = |message| Shown { message, sending: false, failed: None, pending: None };
+        let shown = |message| Shown { message, sending: false, failed: None, pending: None, doubt: false };
         let mut all: Vec<Shown> = messages.into_iter().map(shown).collect();
+        for shown in &mut all {
+            if let Some(secret) = shown.message.secret.as_ref().filter(|secret| secret.is_open()) {
+                shown.doubt = self.pinned(&shown.message.by, &secret.from.identity)? == Some(false);
+            }
+        }
         let me = self.account()?.map_or(String::new(), |account| account.name);
         for pending in self.outbox_of(channel)? {
             let Pending { seq, action, at, failed } = pending;
             let mark = |shown: &mut Shown| (shown.sending, shown.failed, shown.pending) = (failed.is_none(), failed, Some(seq));
             match action {
                 Action::MessageSend { message: id, text, reply, files, .. } if newest => {
-                    let mut new = shown(Message { id, n: 0, changed: 0, at, by: me.clone(), text, reply, edited: false, deleted: false, files, embeds: Vec::new(), mentions: Default::default() });
+                    let mut new = shown(Message { id, n: 0, changed: 0, at, by: me.clone(), text, reply, edited: false, deleted: false, files, embeds: Vec::new(), mentions: Default::default(), secret: None });
                     mark(&mut new);
                     all.push(new);
                 }
@@ -505,7 +595,7 @@ pub fn about(action: &Action) -> (Id, Option<Id>, Option<Id>) {
         | Action::MessageUnembed { space, channel, message, .. } => (space, Some(channel), Some(message)),
         Action::Read { space, channel, .. } => (space, Some(channel), None),
         // It is about the account, and waits for nothing else.
-        Action::SecuritySeen { .. } => (Id(Uuid::nil()), None, None),
+        Action::SecuritySeen { .. } | Action::KeysCreate { .. } | Action::KeysDevice { .. } | Action::KeysAsk { .. } | Action::KeysGive { .. } | Action::KeysGot { .. } => (Id(Uuid::nil()), None, None),
         // Not under its channel: a later read of that channel would take its place.
         Action::NotifyLevel { space, .. } => (space, None, None),
         Action::SpaceCreate { space, .. } | Action::SpaceChange { space, .. } | Action::SpaceGive { space, .. } | Action::SpaceDelete { space } | Action::SpaceJoin { space, .. } | Action::SpaceLeave { space }
@@ -513,7 +603,7 @@ pub fn about(action: &Action) -> (Id, Option<Id>, Option<Id>) {
         | Action::RoleCreate { space, .. } | Action::RoleChange { space, .. } | Action::RoleOrder { space, .. } | Action::RoleDelete { space, .. }
         | Action::MemberRole { space, .. } | Action::MemberTimeout { space, .. } | Action::MemberKick { space, .. } | Action::MemberBan { space, .. } | Action::MemberUnban { space, .. }
         | Action::InviteCreate { space, .. } | Action::InviteDelete { space, .. } | Action::EmoteAdd { space, .. } | Action::EmoteRename { space, .. } | Action::EmoteDelete { space, .. }
-        | Action::VoiceMute { space, .. } | Action::VoiceMove { space, .. } => (space, None, None),
+        | Action::VoiceMute { space, .. } | Action::VoiceMove { space, .. } | Action::DmStart { space, .. } | Action::DmAdd { space, .. } => (space, None, None),
     }
 }
 
@@ -557,6 +647,7 @@ fn message(row: &Row) -> Result<Message> {
         files: list(row, "files")?,
         embeds: list(row, "embeds")?,
         mentions: row.get::<_, Option<Vec<u8>>>("mentions")?.and_then(|bytes| decode(&bytes).ok()).unwrap_or_default(),
+        secret: row.get::<_, Option<Vec<u8>>>("secret")?.and_then(|bytes| decode(&bytes).ok()),
     })
 }
 
@@ -592,15 +683,44 @@ impl Change<'_> {
         self.0.execute("insert or replace into unknown_events (log, n, event) values (?1, ?2, ?3)", params![log.to_string(), event.n, encode(event)]).map(|_| ())
     }
 
+    fn erase(&self) -> Result<()> {
+        for table in ["logs", "spaces", "roles", "channels", "messages", "emotes", "unknown_events", "outbox", "notes", "levels", "security", "calls", "kept", "pins"] {
+            self.0.execute(&format!("delete from {table}"), [])?;
+        }
+        Ok(())
+    }
+
     /// Whose store this is. If it was someone else's, nothing of theirs is left.
     pub fn set_account(&self, account: &Account) -> Result<()> {
         let before: Option<Uuid> = self.0.query_row("select id from account", [], |row| row.get(0)).optional()?;
         if before.is_some_and(|before| before != account.id.0) {
-            for table in ["logs", "spaces", "roles", "channels", "messages", "emotes", "unknown_events", "outbox", "notes", "levels", "security", "calls"] {
-                self.0.execute(&format!("delete from {table}"), [])?;
-            }
+            self.erase()?;
         }
         self.0.execute("insert into account (only_row, id, name) values (1, ?1, ?2) on conflict do update set session = case when id = ?1 then session end, id = ?1, name = ?2", params![account.id.0, account.name]).map(|_| ())
+    }
+
+    /// Stores what [`crate::keys::Keys::changes`] gave.
+    pub fn keep(&self, changes: &[(Vec<u8>, Option<Vec<u8>>)]) -> Result<()> {
+        for (name, data) in changes {
+            match data {
+                Some(data) => self.0.prepare_cached("insert into kept (name, data) values (?1, ?2) on conflict do update set data = ?2")?.execute(params![name, data])?,
+                None => self.0.prepare_cached("delete from kept where name = ?1")?.execute([name])?,
+            };
+        }
+        Ok(())
+    }
+
+    /// All that is held of keys, to put something else in its place.
+    pub fn keep_nothing(&self) -> Result<()> {
+        self.0.execute("delete from kept", []).map(|_| ())
+    }
+
+    /// Takes note of who someone is, as the server says. A second identity is something to tell of.
+    pub fn pin(&self, account: &Account, identity: &[u8]) -> Result<()> {
+        self.0.execute(
+            "insert into pins (account, identity, name, seen) values (?1, ?2, ?3, not exists (select 1 from pins where account = ?1)) on conflict do update set name = ?3",
+            params![account.id.0, identity, account.name],
+        ).map(|_| ())
     }
 
     pub fn set_level(&self, space: Id, channel: Option<Id>, level: Option<Level>) -> Result<()> {
@@ -776,14 +896,17 @@ impl Change<'_> {
     /// Stores a message as it is now, unless what is there is newer.
     pub fn set_message(&self, channel: Id, message: &Message) -> Result<()> {
         let mut set = self.0.prepare_cached(
-            "insert into messages (id, channel, n, changed, at, author, text, reply, edited, deleted, files, embeds, mentions) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
-             on conflict do update set n = ?3, changed = ?4, at = ?5, author = ?6, text = ?7, reply = ?8, edited = ?9, deleted = ?10, files = ?11, embeds = ?12, mentions = ?13 where changed <= ?4",
+            "insert into messages (id, channel, n, changed, at, author, text, reply, edited, deleted, files, embeds, mentions, secret) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+             on conflict do update set n = ?3, changed = ?4, at = ?5, author = ?6, text = ?7, reply = ?8, edited = ?9, deleted = ?10, files = ?11, embeds = ?12, mentions = ?13, secret = ?14 where changed < ?4 or (changed = ?4 and not ?15)",
         )?;
-        let Message { id, n, changed, at, by, text, reply, edited, deleted, files, embeds, mentions } = message;
+        let Message { id, n, changed, at, by, text, reply, edited, deleted, files, embeds, mentions, secret } = message;
         let mentions = (!mentions.is_empty()).then(|| encode(mentions));
+        // One that can't be opened doesn't take the place of the same one opened.
+        let closed = secret.as_ref().is_some_and(|secret| !secret.is_open());
+        let secret = secret.as_ref().map(|secret| encode::<Secret>(secret));
         let files = (!files.is_empty()).then(|| encode(files));
         let embeds = (!embeds.is_empty()).then(|| encode(embeds));
-        set.execute(params![id.0, channel.0, n, changed, at, by, text, reply.map(|id| id.0), edited, deleted, files, embeds, mentions]).map(|_| ())
+        set.execute(params![id.0, channel.0, n, changed, at, by, text, reply.map(|id| id.0), edited, deleted, files, embeds, mentions, secret, closed]).map(|_| ())
     }
 
     /// Stores our own message when the server took it, before its event says the same. That event, or a later
@@ -794,7 +917,7 @@ impl Change<'_> {
     }
 
     pub fn delete_message(&self, id: Id, changed: i64) -> Result<()> {
-        let mut set = self.0.prepare_cached("update messages set text = '', deleted = 1, changed = ?2, files = null, embeds = null, mentions = null where id = ?1 and changed < ?2")?;
+        let mut set = self.0.prepare_cached("update messages set text = '', deleted = 1, changed = ?2, files = null, embeds = null, mentions = null, secret = null where id = ?1 and changed < ?2")?;
         set.execute(params![id.0, changed]).map(|_| ())
     }
 

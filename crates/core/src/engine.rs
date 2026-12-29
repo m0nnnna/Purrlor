@@ -2,13 +2,19 @@
 //! network or a clock itself, so everything it does can be tested.
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use purrlor_protocol::{Action, Answer, Change as What, Code, Counts, Event, FromApp, FromServer, Id, LogId, Member, Message, Notice, PROTOCOL, Position, Query, SecurityNote, Snapshot};
+use purrlor_protocol::{Account, AccountKeys, Action, Answer, Asking, ByteBuf, Device, File, LOW_PACKAGES, MyKeys, PersonKeys, Secret, Starts, Change as What, Code, Counts, Event, FromApp, FromServer, Id, LogId, Member, Message, Notice, PROTOCOL, Position, Query, SecurityNote, Snapshot};
 type Stored<T> = rusqlite::Result<T>;
 
-use crate::store::{Change, Held, Pending, Store, about};
+#[path = "privacy.rs"]
+mod privacy;
+pub use privacy::Recovery;
+
+use crate::{keys::{Keys, Known, PACKAGES, SOME, Way, known}, secret::{self, Inside, Stands, Whole}, store::{Change, Held, Pending, Store, about}};
 
 /// How long to leave something the server couldn't do, in milliseconds.
 const AGAIN: i64 = 5000;
+/// How often a DM's message is encrypted anew because the server knows other devices, or other people.
+const TRIES: u32 = 6;
 
 /// What to do with the connection after a frame.
 #[derive(Debug, Clone, PartialEq)]
@@ -48,10 +54,32 @@ enum Page {
 enum Asked {
     Past(Page),
     Open(Id),
-    History { channel: Id, before: i64 },
+    History { space: Id, channel: Id, before: i64 },
     Do(Pending),
     Get,
-    People(Id),
+    People { space: Id, after: Option<Id> },
+    /// How this account's keys stand.
+    Keys,
+    /// Something about them, done.
+    KeysDo,
+    /// More of this device's key packages, given.
+    Packages,
+    DmKeys { space: Id, claim: bool },
+}
+
+/// How things stand with this person's keys, for the screens.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Privacy {
+    /// The server has said on this connection. Before that there is no telling what is missing.
+    pub known: bool,
+    /// This device can read DMs.
+    pub open: bool,
+    /// There is a recovery key.
+    pub backup: bool,
+    /// The account's other devices that want to be let in.
+    pub asking: Vec<Asking>,
+    /// This one wants to be, and shows this code.
+    pub code: Option<String>,
 }
 
 /// A Space's members. Not stored: they are fetched when someone looks, and kept right after that.
@@ -92,12 +120,56 @@ pub struct Engine {
     voice: bool,
     /// Where a moderator wants this person to be: a Space and its voice channel.
     moved: Option<(Id, Id)>,
+    keys: Keys,
+    /// What the server last said of this account's keys on this connection.
+    mine: Option<MyKeys>,
+    /// The server has this device's own key.
+    registered: bool,
+    /// How many of its key packages the server has.
+    packages: i64,
+    /// What the server was asked too soon, and when to ask it again.
+    paused: Vec<(i64, Asked)>,
+    /// The store is in memory, and what is in it is only safe once someone has saved it.
+    unsafe_store: bool,
+    /// The account's first keys, until they are safe: once the server has them, no others will do.
+    creating: Option<AccountKeys>,
+    /// Who and which devices are in a DM, as this connection was told.
+    known: HashMap<Id, Known>,
+    /// How often something was refused because that had changed.
+    tries: HashMap<i64, u32>,
+}
+
+/// Changes the store together with what is held of keys.
+fn write<T>(store: &mut Store, keys: &mut Keys, work: impl FnOnce(&Change) -> Stored<T>) -> Stored<T> {
+    let kept = keys.changes();
+    let done = store.write(|change| {
+        change.keep(&kept)?;
+        work(change)
+    });
+    if done.is_err() {
+        keys.unsaved();
+    }
+    done
+}
+
+fn load(store: &Store, second: bool) -> Keys {
+    let account = store.account().ok().flatten().map(|account| account.id);
+    Keys::load(account, store.kept().unwrap_or_default(), second)
 }
 
 impl Engine {
     /// `app` is what the person's list of devices calls this one.
     pub fn new(store: Store, app: &str) -> Self {
         Self {
+            keys: load(&store, false),
+            mine: None,
+            registered: false,
+            packages: 0,
+            paused: Vec::new(),
+            unsafe_store: false,
+            creating: None,
+            known: HashMap::new(),
+            tries: HashMap::new(),
             store,
             app: app.into(),
             greeted: false,
@@ -125,7 +197,10 @@ impl Engine {
         self.heard.clear();
         self.live.clear();
         self.asked.clear();
+        self.paused.clear();
         self.out.clear();
+        self.known.clear();
+        (self.mine, self.registered) = (None, false);
         if let Some(past) = &mut self.past {
             past.asked = false;
         }
@@ -212,7 +287,7 @@ impl Engine {
         if asked || !self.live.contains(&channel) {
             return Ok(false);
         }
-        let id = self.ask(Asked::History { channel, before: low });
+        let id = self.ask(Asked::History { space, channel, before: low });
         self.out.push(FromApp::History { id, space, channel, before: low, after: None, around: None });
         Ok(true)
     }
@@ -261,7 +336,10 @@ impl Engine {
         self.out.push(FromApp::History { id, space, channel, before, after, around });
     }
 
-    fn past_came(&mut self, page: Page, channel: Id, start: bool, end: bool, messages: Vec<Message>) -> Stored<()> {
+    fn past_came(&mut self, page: Page, channel: Id, start: bool, end: bool, mut messages: Vec<Message>, now: i64) -> Stored<()> {
+        if let Some(space) = self.past(channel).map(|past| past.space) {
+            self.read_all(space, channel, &mut messages, now)?;
+        }
         let Some(past) = self.past.as_mut().filter(|past| past.channel == channel) else { return Ok(()) };
         past.asked = false;
         match page {
@@ -289,7 +367,7 @@ impl Engine {
         let joins = held.start || past.messages.last().is_some_and(|last| held.have > 0 && last.n >= held.low);
         if joins && let Some(past) = self.past.take() {
             let below = !held.start && past.messages.first().is_some_and(|first| first.n < held.low);
-            self.store.write(|change| {
+            write(&mut self.store, &mut self.keys, |change| {
                 for message in &past.messages {
                     change.set_message(channel, message)?;
                 }
@@ -317,7 +395,7 @@ impl Engine {
             What::MessageEdited(new) => *old = new.clone(),
             What::MessageDeleted { .. } => {
                 (old.text, old.deleted, old.changed) = (String::new(), true, n);
-                (old.files, old.embeds) = (Vec::new(), Vec::new());
+                (old.files, old.embeds, old.secret) = (Vec::new(), Vec::new(), None);
             }
             What::MessageEmbeds { embeds, .. } => (old.embeds, old.changed) = (embeds.clone(), n),
             _ => {}
@@ -362,7 +440,7 @@ impl Engine {
         if after.is_none() {
             people.coming = Some(BTreeMap::new());
         }
-        let id = self.ask(Asked::People(space));
+        let id = self.ask(Asked::People { space, after });
         self.out.push(FromApp::Get { id, query: Query::Members { space, after } });
     }
 
@@ -409,6 +487,11 @@ impl Engine {
         self.next
     }
 
+    /// Whether the server is to answer something already, or is to be asked it in a moment.
+    fn has_asked(&self, what: impl Fn(&Asked) -> bool) -> bool {
+        self.asked.values().chain(self.paused.iter().map(|(_, asked)| asked)).any(what)
+    }
+
     fn ask_open(&mut self, space: Id, channel: Id) -> Stored<()> {
         if !self.heard.contains(&space) {
             return Ok(());
@@ -427,6 +510,17 @@ impl Engine {
             return Ok(());
         }
         self.later.retain(|_, then| *then > now);
+        for (_, what) in self.paused.extract_if(.., |(then, _)| *then <= now).collect::<Vec<_>>() {
+            match what {
+                Asked::Open(channel) => if let Some((space, _)) = self.wanted.get(&channel).copied() {
+                    self.back(space, channel)?;
+                },
+                Asked::People { space, after } => self.ask_people(space, after),
+                Asked::Keys => self.ask_keys(),
+                Asked::DmKeys { space, claim } => self.look(space, claim),
+                _ => {}
+            }
+        }
         let mut before: Vec<(Id, Option<Id>)> = Vec::new();
         for pending in self.store.outbox()?.into_iter().filter(|pending| pending.failed.is_none()) {
             let (space, channel, _) = about(&pending.action);
@@ -436,16 +530,17 @@ impl Engine {
             if blocked || asked || self.later.contains_key(&pending.seq) {
                 continue;
             }
-            let action = pending.action.clone();
+            let Some(action) = self.close_up(&pending, now)? else { continue };
             let id = self.ask(Asked::Do(pending));
             self.out.push(FromApp::Do { id, action });
         }
-        Ok(())
+        // A key is used once, also if the app stops right after this.
+        write(&mut self.store, &mut self.keys, |_| Ok(()))
     }
 
     /// When to call [`Engine::flush`] again, for something that was asked to wait.
     pub fn next_flush(&self) -> Option<i64> {
-        self.later.values().min().copied()
+        self.later.values().chain(self.paused.iter().map(|(then, _)| then)).min().copied()
     }
 
     /// Takes in a frame.
@@ -457,35 +552,51 @@ impl Engine {
                 self.session = Some(session);
                 self.store.set_session(session)?;
                 self.say_attention();
+                if self.keys.account().is_some() {
+                    self.ask_keys();
+                }
                 self.flush(now)?;
             }
-            FromServer::Batch { log, epoch, from, to, events, counts } => return self.batch(log, epoch, from, to, events, counts),
+            FromServer::Batch { log, epoch, from, to, events, counts } => return self.batch(log, epoch, (from, to), events, counts, now),
             FromServer::Snapshot { log, at, state } => self.snapshot(log, at, state)?,
             FromServer::Gone { log } => self.gone(log)?,
-            FromServer::Opened { id, channel, at, joined, messages } => {
+            FromServer::Opened { id, channel, at, joined, mut messages } => {
                 if let Some(Asked::Open(asked)) = self.asked.remove(&id) && asked == channel {
+                    if let Some((space, _)) = self.wanted.get(&channel).copied() {
+                        self.read_all(space, channel, &mut messages, now)?;
+                    }
                     self.opened(id, channel, at, joined, &messages)?;
                 }
             }
-            FromServer::History { id, channel, start, end, messages } => match self.asked.remove(&id) {
-                Some(Asked::History { channel: asked, before }) if asked == channel => self.history(channel, before, start, &messages)?,
-                Some(Asked::Past(page)) => self.past_came(page, channel, start, end, messages)?,
+            FromServer::History { id, channel, start, end, mut messages } => match self.asked.remove(&id) {
+                Some(Asked::History { space, channel: asked, before }) if asked == channel => {
+                    self.read_all(space, channel, &mut messages, now)?;
+                    self.history(channel, before, start, &messages)?;
+                }
+                Some(Asked::Past(page)) => self.past_came(page, channel, start, end, messages, now)?,
                 _ => {}
             },
             FromServer::Got { id, answer } => match (self.asked.remove(&id), answer) {
                 (Some(Asked::Get), answer) => self.got.push((id, Ok(answer))),
-                (Some(Asked::People(space)), Answer::Members { members, more }) => self.came(space, members, more),
+                (Some(Asked::Keys), Answer::Keys(mine)) => self.keys_came(mine, now)?,
+                (Some(Asked::DmKeys { space, claim }), Answer::DmKeys { people, group, starts }) => self.dm_keys_came(space, claim, people, group, starts, now)?,
+                (Some(Asked::People { space, .. }), Answer::Members { members, more }) => self.came(space, members, more),
                 _ => {}
             },
-            FromServer::Done { id, n, .. } => {
-                if let Some(Asked::Do(pending)) = self.asked.remove(&id) {
-                    self.done(&pending, n)?;
+            FromServer::Done { id, n, .. } => match self.asked.remove(&id) {
+                Some(Asked::Do(pending)) => {
+                    self.done(&pending, n, now)?;
                     self.flush(now)?;
                 }
-            }
+                Some(Asked::KeysDo) => self.ask_keys(),
+                Some(Asked::Packages) => self.packages_given(now)?,
+                _ => {}
+            },
             FromServer::Error { id: Some(id), failure } => match self.asked.remove(&id) {
                 Some(Asked::Do(pending)) => {
-                    if failure.code.may_pass() {
+                    if failure.code == Code::Conflict && self.again(&pending)? {
+                        // It goes once the server has said who is there now.
+                    } else if failure.code.may_pass() {
                         self.later.insert(pending.seq, now + failure.wait.map_or(AGAIN, |ms| ms as i64));
                     } else if matches!(pending.action, Action::NotifyLevel { .. } | Action::SecuritySeen { .. }) {
                         // There is nothing of theirs to keep, and nowhere to show it.
@@ -496,6 +607,17 @@ impl Engine {
                     self.flush(now)?;
                 }
                 Some(Asked::Get) => self.got.push((id, Err(failure.code))),
+                // Another device was first, so it is as that one made it.
+                Some(Asked::KeysDo | Asked::Packages) if matches!(failure.code, Code::Conflict | Code::NotFound) => self.ask_keys(),
+                // What there still is to do shows from how the keys stand.
+                Some(Asked::KeysDo | Asked::Packages) if failure.code.may_pass() => self.paused.push((now + failure.wait.map_or(AGAIN, |ms| ms as i64), Asked::Keys)),
+                // Too many at once: without the packages it goes the other way.
+                Some(Asked::DmKeys { space, claim: true }) => {
+                    if let Some(known) = self.known.get_mut(&space) {
+                        known.all = false;
+                    }
+                    self.flush(now)?;
+                }
                 // The window can't be had: back to where they were.
                 Some(Asked::Past(_)) => {
                     if let Some(past) = &mut self.past {
@@ -505,8 +627,12 @@ impl Engine {
                         }
                     }
                 }
+                // Asking again on this connection. A new one would only ask for more.
+                Some(asked @ (Asked::Open(_) | Asked::People { .. } | Asked::Keys | Asked::DmKeys { .. })) if failure.code == Code::SlowDown => {
+                    self.paused.push((now + failure.wait.map_or(AGAIN, |ms| ms as i64), asked));
+                }
                 // Without this the channel would stand still until something else broke the connection.
-                Some(Asked::Open(_) | Asked::People(_)) if failure.code.may_pass() => return Ok(Verdict::Again(failure.wait)),
+                Some(Asked::Open(_) | Asked::People { .. } | Asked::Keys | Asked::DmKeys { .. }) if failure.code.may_pass() => return Ok(Verdict::Again(failure.wait)),
                 _ => {}
             },
             FromServer::Error { id: None, failure } => {
@@ -528,15 +654,21 @@ impl Engine {
         Ok(Verdict::Go)
     }
 
-    fn batch(&mut self, log: LogId, epoch: i32, from: i64, to: i64, events: Vec<Event>, counts: BTreeMap<Id, Counts>) -> Stored<Verdict> {
+    fn batch(&mut self, log: LogId, epoch: i32, (from, to): (i64, i64), events: Vec<Event>, counts: BTreeMap<Id, Counts>, now: i64) -> Stored<Verdict> {
+        let at = self.store.position(log)?.filter(|at| at.epoch == epoch && from <= at.n + 1);
+        let events: Vec<(Event, Option<What>)> = events.into_iter().map(|event| {
+            let change = event.change();
+            (event, change)
+        }).collect();
+        let events = if let (Some(at), LogId::Space(space)) = (at, log) { self.read_events(space, at.n, events, now)? } else { events };
         let live = &self.live;
-        let fits = self.store.write(|change| {
+        let fits = write(&mut self.store, &mut self.keys, |change| {
             let Some(at) = change.position(log)? else { return Ok(false) };
             if at.epoch != epoch || from > at.n + 1 {
                 return Ok(false);
             }
-            for event in events.iter().filter(|event| event.n > at.n) {
-                apply(change, log, event)?;
+            for (event, what) in events.iter().filter(|(event, _)| event.n > at.n) {
+                apply(change, log, event, what.clone())?;
             }
             if to < at.n {
                 return Ok(true);
@@ -561,10 +693,10 @@ impl Engine {
         }
         if let LogId::Space(space) = log {
             self.hear(space)?;
-            for event in &events {
-                let Some(change) = event.change() else { continue };
+            for (event, change) in events {
+                let Some(change) = change else { continue };
                 self.follow_people(space, &change);
-                self.follow_past(event, &change);
+                self.follow_past(&event, &change);
                 match change {
                     // The server has stopped sending it.
                     What::ChannelDeleted { channel } => {
@@ -574,16 +706,20 @@ impl Engine {
                         }
                     }
                     What::ChannelChanged(channel) => self.back(space, channel.id)?,
+                    // Someone came or left.
+                    What::SpaceChanged(_) => drop(self.known.remove(&space)),
                     _ => {}
                 }
             }
+        } else if events.iter().any(|(_, change)| matches!(change, Some(What::KeysChanged {}))) {
+            self.ask_keys();
         }
         Ok(Verdict::Go)
     }
 
     /// Opens a channel that is on a screen and was hidden from this person for a while.
     fn back(&mut self, space: Id, channel: Id) -> Stored<()> {
-        let asked = self.asked.values().any(|asked| matches!(asked, Asked::Open(there) if *there == channel));
+        let asked = self.has_asked(|asked| matches!(asked, Asked::Open(there) if *there == channel));
         if asked || self.live.contains(&channel) || !self.wanted.contains_key(&channel) { Ok(()) } else { self.ask_open(space, channel) }
     }
 
@@ -615,7 +751,14 @@ impl Engine {
                     change.move_to(log, at)
                 })?;
                 // The first time, there was no account to note this session at when the server greeted us.
-                self.session.map_or(Ok(()), |session| self.store.set_session(session))
+                if let Some(session) = self.session {
+                    self.store.set_session(session)?;
+                }
+                if self.keys.account() != Some(account.id) {
+                    self.keys = load(&self.store, self.keys.second);
+                    self.ask_keys();
+                }
+                Ok(())
             }
             Snapshot::Space { space, roles, me, channels, counts, emotes, calls } => {
                 let id = space.id;
@@ -670,7 +813,7 @@ impl Engine {
     }
 
     fn opened(&mut self, id: u64, channel: Id, at: i64, joined: bool, messages: &[Message]) -> Stored<()> {
-        self.store.write(|change| {
+        write(&mut self.store, &mut self.keys, |change| {
             let Some(held) = change.held(channel)? else { return Ok(()) };
             let held = if joined {
                 // With nothing held before, this is all of it.
@@ -695,7 +838,7 @@ impl Engine {
     }
 
     fn history(&mut self, channel: Id, before: i64, start: bool, messages: &[Message]) -> Stored<()> {
-        self.store.write(|change| {
+        write(&mut self.store, &mut self.keys, |change| {
             let Some(held) = change.held(channel)?.filter(|held| held.low == before) else { return Ok(()) };
             for message in messages {
                 change.set_message(channel, message)?;
@@ -705,13 +848,18 @@ impl Engine {
     }
 
     /// The server has it. A message is put with the others now, so it doesn't vanish until its event comes.
-    fn done(&mut self, pending: &Pending, n: i64) -> Stored<()> {
+    fn done(&mut self, pending: &Pending, n: i64, now: i64) -> Stored<()> {
+        self.tries.remove(&pending.seq);
+        let secret = match self.store.dm(about(&pending.action).0)? {
+            Some(_) => self.session.and_then(|session| self.keys.device(session, now)).map(|from| Box::new(opened_by(from))),
+            None => None,
+        };
         self.store.write(|change| {
             if let Action::MessageSend { channel, message: id, text, reply, files, .. } = &pending.action
                 && let Some(account) = change.account()?
                 && change.held(*channel)?.is_some_and(|held| held.start || n >= held.low)
             {
-                let message = Message { id: *id, n, changed: n, at: pending.at, by: account.name, text: text.clone(), reply: *reply, edited: false, deleted: false, files: files.clone(), embeds: Vec::new(), mentions: Default::default() };
+                let message = Message { id: *id, n, changed: n, at: pending.at, by: account.name, text: text.clone(), reply: *reply, edited: false, deleted: false, files: files.clone(), embeds: Vec::new(), mentions: Default::default(), secret: secret.clone() };
                 change.set_message_if_new(*channel, &message)?;
             }
             change.unqueue(pending.seq)
@@ -719,8 +867,13 @@ impl Engine {
     }
 }
 
-fn apply(change: &Change, log: LogId, event: &Event) -> Stored<()> {
-    let Some(what) = event.change() else { return change.keep_unknown(log, event) };
+/// What is kept with one of our own messages: that we wrote it.
+fn opened_by(from: Device) -> Secret {
+    Secret { body: ByteBuf::new(), seals: Vec::new(), mls: None, from, signed: ByteBuf::new() }.opened()
+}
+
+fn apply(change: &Change, log: LogId, event: &Event, what: Option<What>) -> Stored<()> {
+    let Some(what) = what else { return change.keep_unknown(log, event) };
     let LogId::Space(space) = log else {
         return match what {
             What::Level { space, channel, level } => change.set_level(space, channel, level),

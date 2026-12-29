@@ -162,7 +162,7 @@ pub async fn keep(app: &App, db: &mut PgConnection, ready: &Ready) -> Result<Fil
     sqlx::query("insert into media (hash, type, size, width, height, blur, thumb, animated) values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict do nothing")
         .bind(hash).bind(ready.kind).bind(ready.size as i64).bind(ready.width as i32).bind(ready.height as i32).bind(&ready.blur).bind(ready.thumb.is_some()).bind(ready.animated)
         .execute(db).await?;
-    Ok(File { media: format!("{}/{hash}", app.config.domain), name: String::new(), kind: ready.kind.into(), size: ready.size, width: ready.width, height: ready.height, blur: ready.blur.clone() })
+    Ok(File { media: format!("{}/{hash}", app.config.domain), name: String::new(), kind: ready.kind.into(), size: ready.size, width: ready.width, height: ready.height, blur: ready.blur.clone(), key: None })
 }
 
 /// What one person can see, looked up once per Space.
@@ -196,7 +196,7 @@ impl Sight {
         let Some((kind, size, width, height, blur)) = sqlx::query_as::<_, Row>("select type, size, width, height, blur from media where hash = $1").bind(hash).fetch_optional(&mut *db).await? else {
             return Ok(None);
         };
-        let mut file = File { media: format!("{}/{hash}", app.config.domain), name: String::new(), kind, size: size as u64, width: width as u32, height: height as u32, blur };
+        let mut file = File { media: format!("{}/{hash}", app.config.domain), name: String::new(), kind, size: size as u64, width: width as u32, height: height as u32, blur, key: None };
         let own: Option<(i32, i32)> = sqlx::query_as("select width, height from uploads where account = $1 and hash = $2").bind(self.account.0).bind(hash).fetch_optional(&mut *db).await?;
         if let Some((width, height)) = own {
             if file.width == 0 {
@@ -439,6 +439,8 @@ async fn give(app: &App, server: &str, hash: &str, get: Get, request: Request) -
     // Nothing runs, whatever it is. A video opened by itself may still play.
     set(header::CONTENT_SECURITY_POLICY, "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; sandbox".into());
     set(header::REFERRER_POLICY, "no-referrer".into());
+    // The desktop app's page is another site, and opens a DM's files itself. The address is all this goes by.
+    set(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".into());
     set(header::CACHE_CONTROL, format!("private, max-age={left}"));
     let name: String = get.name.chars().take(200).flat_map(|letter| letter.to_string().into_bytes()).map(|byte| if byte.is_ascii_alphanumeric() || b".-_".contains(&byte) { char::from(byte).to_string() } else { format!("%{byte:02X}") }).collect();
     let how = if shown { "inline" } else { "attachment" };

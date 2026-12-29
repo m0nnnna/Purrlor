@@ -35,7 +35,7 @@ pub async fn server_with(db: PgPool, change: impl FnOnce(&mut Config)) -> Server
         sign_up: true,
         behind_proxy: true,
         secret: [7; 32],
-        limits: Limits { actions: (1e6, 1e6), messages: (1e6, 1e6), reads: (1e6, 1e6), uploads: (1e9, 1e12), searches: (1e6, 1e6), embeds: (1e6, 1e6), ..Limits::default() }, web: None, voice: None,
+        limits: Limits { actions: (1e6, 1e6), messages: (1e6, 1e6), reads: (1e6, 1e6), uploads: (1e9, 1e12), searches: (1e6, 1e6), dms: (1e6, 1e6), claims: (1e6, 1e6), embeds: (1e6, 1e6), ..Limits::default() }, web: None, voice: None,
         media: media.path().into(),
     };
     change(&mut config);
@@ -193,7 +193,7 @@ impl Live {
 
     pub async fn say(&mut self, space: Id, channel: Id, text: &str) -> (Id, i64) {
         let message = Id::new();
-        let n = self.act(Action::MessageSend { space, channel, message, text: text.into(), reply: None, files: vec![] }).await.unwrap();
+        let n = self.act(Action::MessageSend { space, channel, message, text: text.into(), reply: None, files: vec![], secret: None }).await.unwrap();
         (message, n)
     }
 
@@ -230,7 +230,7 @@ pub fn png(width: u32, height: u32, shade: u8) -> Vec<u8> {
 impl Live {
     pub async fn attach(&mut self, space: Id, channel: Id, text: &str, files: Vec<File>) -> Result<Id, Code> {
         let message = Id::new();
-        self.act(Action::MessageSend { space, channel, message, text: text.into(), reply: None, files }).await?;
+        self.act(Action::MessageSend { space, channel, message, text: text.into(), reply: None, files, secret: None }).await?;
         Ok(message)
     }
 

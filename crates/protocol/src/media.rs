@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::Id;
+use crate::{ByteBuf, Id};
 
 /// Files in one message.
 pub const MAX_FILES: usize = 10;
@@ -37,6 +37,9 @@ pub struct File {
     /// A blurhash of a picture, to show while it loads.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub blur: String,
+    /// In a DM the file is encrypted, and this opens it. It is only ever inside what is encrypted itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<ByteBuf>,
 }
 
 impl File {

@@ -49,6 +49,10 @@ pub struct Limits {
     pub uploads: (f64, f64),
     /// Searches a second per person, and how many at once.
     pub searches: (f64, f64),
+    /// DMs started a second per person, and how many at once.
+    pub dms: (f64, f64),
+    /// Times a second one person may take a key package of everyone in a DM, and how often at once.
+    pub claims: (f64, f64),
     /// Links read for embeds a second per person, and how many at once.
     pub embeds: (f64, f64),
     /// How long after a message a push about it is sent, so that one read by then is never pushed.
@@ -67,6 +71,8 @@ impl Default for Limits {
             // A gigabyte at once, and then about that much an hour.
             uploads: (300_000.0, 1024.0 * 1024.0 * 1024.0),
             searches: (1.0, 10.0),
+            dms: (0.02, 20.0),
+            claims: (0.1, 30.0),
             embeds: (0.5, 30.0),
             push_delay: Duration::from_secs(5),
             push_gather: Duration::from_secs(30),

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use ciborium::Value;
 use serde::{Deserialize, Serialize};
 
-use crate::{Embed, Emote, File, Id, Level, LevelSet, Mentions, Permissions, SecurityNote, can::Standing};
+use crate::{Dm, Embed, Emote, File, Id, Level, LevelSet, Mentions, Permissions, Secret, SecurityNote, can::Standing};
 
 /// How far along a log an app is. The epoch goes up when a server is restored from a backup, which makes
 /// the old numbers mean something else.
@@ -103,6 +103,9 @@ pub enum Change {
     /// Security notices up to this number have been seen.
     #[serde(rename = "security.seen")]
     SecuritySeen { n: i64 },
+    /// Something about the account's keys for DMs changed: ask for them again.
+    #[serde(rename = "keys.changed")]
+    KeysChanged {},
     /// How much they want to hear from a Space or a channel. Without one it goes back to the default.
     #[serde(rename = "notify.level")]
     Level {
@@ -154,6 +157,9 @@ pub struct Space {
     /// Anyone may join.
     #[serde(default)]
     pub public: bool,
+    /// It is a DM, and these are the people in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dm: Option<Dm>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -302,6 +308,10 @@ pub struct Message {
     /// Added by the server after the message is sent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub embeds: Vec<Embed>,
+    /// In a DM, what the rest is encrypted in. An app takes it out once it has read it, so one that is still
+    /// here couldn't be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<Box<Secret>>,
 }
 
 impl Message {
@@ -309,7 +319,7 @@ impl Message {
     pub fn weight(&self) -> usize {
         let embed = |embed: &Embed| [&embed.url, &embed.title, &embed.description, &embed.author, &embed.author_url].iter().map(|text| text.len()).sum::<usize>() + 400 + embed.files().count() * 200;
         let mentions = self.mentions.people.iter().map(|name| name.len() + 4).sum::<usize>() + self.mentions.roles.len() * 40;
-        200 + mentions + self.text.len() + self.files.iter().map(|file| 200 + file.name.len()).sum::<usize>() + self.embeds.iter().map(embed).sum::<usize>()
+        200 + self.secret.as_ref().map_or(0, |secret| secret.weight()) + mentions + self.text.len() + self.files.iter().map(|file| 200 + file.name.len()).sum::<usize>() + self.embeds.iter().map(embed).sum::<usize>()
     }
 }
 
@@ -330,6 +340,8 @@ pub struct Counts {
 /// A log's subject as it is now, for an app that is new to it or too far behind.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "of", rename_all = "snake_case")]
+// Each is made once and taken apart right away.
+#[allow(clippy::large_enum_variant)]
 pub enum Snapshot {
     Account {
         account: Account,
@@ -356,6 +368,6 @@ pub enum Snapshot {
 
 impl Space {
     pub fn standing<'a>(&self, roles: &'a [Role], member: &'a Member) -> Standing<'a> {
-        Standing { space: self.id, owner: self.owner, roles, member }
+        Standing { space: self.id, owner: self.owner, dm: self.dm.is_some(), roles, member }
     }
 }

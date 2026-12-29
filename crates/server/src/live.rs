@@ -10,7 +10,7 @@ use axum::{
     http::HeaderMap,
     response::Response,
 };
-use purrlor_protocol::{Change, Code, Counts, FromApp, FromServer, Id, Event, Kind, Limits, LogId, MAX_CATCH_UP, MAX_FRAME, MAX_TEXT, Member, PROTOCOL, Position, decode, encode};
+use purrlor_protocol::{Change, Code, Counts, FromApp, FromServer, Id, Event, Kind, Limits, LogId, MAX_CATCH_UP, MAX_FRAME, MAX_TEXT, Member, Message, PROTOCOL, Position, decode, encode};
 use tokio::time::timeout;
 
 use crate::{App, actions, auth::sessions::{self, Who}, error::{Error, Result}, hub::{Attention, Entry, Stop, Wire}, log::now, queries, read};
@@ -103,6 +103,8 @@ struct Following {
     /// Every channel they can see, and only those.
     counts: BTreeMap<Id, Counts>,
     open: BTreeSet<Id>,
+    /// Messages up to this number aren't theirs to read.
+    floor: i64,
 }
 
 struct Live<'a> {
@@ -210,6 +212,7 @@ impl Live<'_> {
             return self.leave(space).await;
         };
         let shape = read::shape(self.app, &mut db, space, &place).await?;
+        let floor = read::floor(&mut db, &shape.space, self.who.account).await?;
         let counts = read::counts(&mut db, self.who.account, &self.who.name, space, shape.visible(&me), place.last).await?;
         let frame_counts = counts.clone();
         let state = shape.snapshot(&me, &counts, read::emotes(&self.app.config.domain, &mut db, space).await?, read::calls(self.app, &mut db, space).await?);
@@ -221,7 +224,7 @@ impl Live<'_> {
             Some(from) => read::events(&mut db, log, from, place.last, true).await?.into_iter().filter(sees).collect(),
             None => Vec::new(),
         };
-        self.spaces.insert(space, Following { at: place.last, epoch: place.epoch, me, shape, counts, open: BTreeSet::new() });
+        self.spaces.insert(space, Following { at: place.last, epoch: place.epoch, me, shape, counts, open: BTreeSet::new(), floor });
         match from {
             Some(from) => {
                 self.batch(log, place.epoch, from, place.last, events, frame_counts).await
@@ -490,18 +493,25 @@ impl Live<'_> {
         let at = following.at;
         let mut db = self.app.db.acquire().await?;
         // What is read here can be newer than `at`. Those events come again in a batch, which changes nothing.
-        let (messages, joined) = read::opened(&mut db, channel, have.clamp(0, at)).await?;
+        let (messages, joined) = read::opened(&mut db, channel, have.clamp(0, at), following.floor).await?;
+        let messages = trimmed(messages, self.who.account);
         following.open.insert(channel);
         Ok(FromServer::Opened { id, channel, at, joined, messages })
     }
 
     async fn history(&mut self, id: u64, space: Id, channel: Id, before: i64, after: Option<i64>, around: Option<i64>) -> Result<FromServer> {
         self.app.buckets.take(format!("read {}", self.who.account), self.app.config.limits.reads)?;
-        self.spaces.get(&space).filter(|following| following.counts.contains_key(&channel)).ok_or(Code::NotFound)?;
+        let floor = self.spaces.get(&space).filter(|following| following.counts.contains_key(&channel)).ok_or(Code::NotFound)?.floor;
         let mut db = self.app.db.acquire().await?;
-        let (messages, start, end) = read::history(&mut db, channel, before, after, around).await?;
-        Ok(FromServer::History { id, channel, start, end, messages })
+        let (messages, start, end) = read::history(&mut db, channel, before, after, around, floor).await?;
+        Ok(FromServer::History { id, channel, start, end, messages: trimmed(messages, self.who.account) })
     }
+}
+
+/// Encrypted messages with only this person's own way in.
+fn trimmed(mut messages: Vec<Message>, account: Id) -> Vec<Message> {
+    messages.iter_mut().filter_map(|message| message.secret.as_mut()).for_each(|secret| secret.trim_for(account));
+    messages
 }
 
 /// A log's events after a number, and the number they go up to.

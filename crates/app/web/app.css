@@ -145,9 +145,29 @@ input[type="color"] { width: 48px; height: 34px; padding: 2px; background: var(-
 .empty { grid-column: 2 / -1; grid-row: 2; display: grid; place-content: center; justify-items: center; gap: 14px; padding: 24px; text-align: center; }
 .channels ~ .empty { grid-column: 3 / -1; }
 
+/* Direct messages */
+.space.dms { background: var(--raised); color: var(--soft); text-transform: none; }
+.space.dms[aria-current] { color: var(--accent); }
+.space.dms .icon { width: 20px; height: 20px; }
+.channels > header h2 { flex: 1; }
+.channel.dm > button:first-child { min-height: 42px; gap: 10px; }
+.channel.dm .avatar { flex: none; }
+.avatar .icon { width: 15px; height: 15px; }
+.nobody { padding: 8px; }
+.todo { display: grid; justify-items: start; gap: 2px; margin-bottom: 8px; padding: 10px 12px; background: var(--raised); border-inline-start: 3px solid var(--warning); font-size: 14px; }
+.todo.wide-one { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; margin: 0; padding: 8px 16px; }
+.todo.wide-one > p { flex: 1 1 320px; }
+.people { max-height: 260px; overflow-y: auto; flex: none; }
+.things .check { display: grid; gap: 8px; padding-bottom: 14px; }
+.digits { display: block; padding: 10px 12px; background: var(--bg); border: 1px solid var(--line); font-size: 17px; letter-spacing: 0.04em; user-select: all; }
+.words { counter-reset: word; }
+.words li { counter-increment: word; }
+.words li::before { content: counter(word); display: inline-block; width: 26px; color: var(--faint); font: 13px var(--mono); }
+
 /* A channel */
 .chat { grid-row: 2; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.chat > header h2 { display: flex; align-items: center; gap: 7px; white-space: nowrap; }
+.chat > header h2 { min-width: 0; display: flex; align-items: center; gap: 7px; white-space: nowrap; }
+.chat > header h2 span { overflow: hidden; text-overflow: ellipsis; }
 .chat > header .icon { color: var(--faint); }
 .topic { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font-size: 14px; }
 .timeline { flex: 1; position: relative; min-height: 0; contain: strict; }
@@ -260,8 +280,9 @@ time { font: 12px/1.4 var(--mono); color: var(--faint); }
 .looks button { display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 0 14px; background: var(--raised); border: 1px solid var(--line); }
 .looks button[aria-pressed="true"] { border-color: var(--accent); }
 .notes { position: fixed; inset: auto 12px 90px; width: auto; margin: 0; padding: 0; border: 0; background: none; color: inherit; overflow: visible; pointer-events: none; }
-.notes:popover-open { display: grid; justify-items: center; gap: 8px; }
-.note { max-width: 460px; padding: 10px 16px; background: var(--high); border: 1px solid var(--accent); pointer-events: auto; }
+/* No grid: WebKit stretches one that hangs from the bottom, or puts what is in it below the screen. */
+.notes:popover-open { display: flex; flex-direction: column; align-items: center; height: fit-content; gap: 8px; }
+.note { max-width: 460px; overflow-wrap: anywhere; padding: 10px 16px; background: var(--high); border: 1px solid var(--accent); pointer-events: auto; }
 .note.bad { border-color: var(--danger); }
 
 /* Files, emotes and previews. What comes later keeps its room, so nothing moves. */
@@ -287,6 +308,9 @@ audio { width: min(360px, 100%); height: 40px; }
 .download span { flex: 1; min-width: 0; }
 .download b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .download small { display: block; }
+.download:is(button) { text-align: start; }
+.download.later { max-width: 100%; }
+.cannot { display: grid; place-items: center; height: 100%; padding: 8px; text-align: center; }
 .viewer { display: grid; justify-items: center; gap: 10px; padding: 14px; overflow: auto; min-height: 0; }
 .viewer img { max-width: 100%; max-height: calc(100dvh - 170px); object-fit: contain; }
 .emote { display: inline-block; width: 22px; height: 22px; vertical-align: text-bottom; }

@@ -109,7 +109,7 @@ pub fn EmoteSettings(space: Id) -> Element {
     let emotes = use_memo(move || app.look(|store| store.emotes(space)));
     use_context_provider(|| Emotes(emotes));
     let id = format!("emote-add-{space}");
-    let mut sending = use_uploads(id.clone(), 1);
+    let mut sending = use_uploads(id.clone(), 1, false);
     let mut name = use_signal(String::new);
     use_effect(move || {
         if let Some(one) = sending.read().first() && name.peek().is_empty() {

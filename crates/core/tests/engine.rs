@@ -14,7 +14,7 @@ struct Test {
 }
 
 fn message(n: i64, text: &str) -> Message {
-    Message { id: Id::new(), n, changed: n, at: n, by: "@luna:purr.example".into(), text: text.into(), reply: None, edited: false, deleted: false, files: vec![], embeds: vec![], mentions: Mentions::default() }
+    Message { id: Id::new(), n, changed: n, at: n, by: "@luna:purr.example".into(), text: text.into(), reply: None, edited: false, deleted: false, files: vec![], embeds: vec![], mentions: Mentions::default(), secret: None }
 }
 
 fn role(id: Id, position: i64, can: &[Permission]) -> Role {
@@ -52,7 +52,7 @@ impl Test {
 
     fn snapshot(&mut self, epoch: i32, n: i64) {
         let state = Snapshot::Space {
-            space: Space { id: self.space, name: "Cats".into(), description: String::new(), owner: Id::new(), public: false },
+            space: Space { id: self.space, name: "Cats".into(), description: String::new(), owner: Id::new(), public: false, dm: None },
             roles: vec![role(self.space, 0, &[Permission::ChannelSee, Permission::MessageSend])],
             me: Member { account: self.account, name: ME.into(), roles: vec![], timeout: 0, muted: false },
             channels: vec![channel(self.channel, "general", 0)],
@@ -85,7 +85,7 @@ impl Test {
 
     fn send(&mut self, text: &str) -> (Id, i64) {
         let message = Id::new();
-        let seq = self.engine.act(Action::MessageSend { space: self.space, channel: self.channel, message, text: text.into(), reply: None, files: vec![] }, 5).unwrap();
+        let seq = self.engine.act(Action::MessageSend { space: self.space, channel: self.channel, message, text: text.into(), reply: None, files: vec![], secret: None }, 5).unwrap();
         (message, seq)
     }
 
@@ -122,7 +122,7 @@ fn a_gap_is_noticed_and_a_repeat_is_harmless() {
     let hello = test.greet();
     assert_eq!(hello[&LogId::Space(test.space)], Position { epoch: 1, n: 12 });
     // The numbers aren't trusted until the server has said something about this Space.
-    assert!(test.engine.outgoing().is_empty());
+    assert!(!test.engine.outgoing().iter().any(|frame| matches!(frame, FromApp::Open { .. })));
     test.batch(13, 12, vec![]);
     assert_eq!(test.answer_open(12, true, vec![]), 12, "it asks only for what came after");
     assert_eq!(test.shown(), ["one", "two"]);
@@ -167,13 +167,28 @@ fn unsent_messages_wait_their_turn_and_survive() {
     assert_eq!(test.shown(), ["one", "~two", "~three"]);
 }
 
+/// A new connection would only ask for more, and all of a person's devices share what they may ask.
+#[test]
+fn a_question_that_came_too_soon_is_asked_again_on_the_same_connection() {
+    let mut test = Test::new();
+    test.engine.outgoing();
+    test.engine.open(test.space, test.channel).unwrap();
+    let asked = |frames: Vec<FromApp>| frames.into_iter().filter_map(|frame| if let FromApp::Open { id, .. } = frame { Some(id) } else { None }).collect::<Vec<_>>();
+    let first = asked(test.engine.outgoing());
+    let slow = Failure { wait: Some(300), ..Code::SlowDown.into() };
+    assert_eq!(test.engine.receive(FromServer::Error { id: Some(first[0]), failure: slow }, 0).unwrap(), Verdict::Go);
+    assert_eq!((asked(test.engine.outgoing()), test.engine.next_flush()), (vec![], Some(300)));
+    test.engine.flush(300).unwrap();
+    assert_eq!(asked(test.engine.outgoing()).len(), 1);
+}
+
 #[test]
 fn edits_and_deletions_show_at_once() {
     let mut test = Test::new();
     let (one, two) = (message(9, "one"), message(10, "two"));
     test.open(10, true, vec![one.clone(), two.clone()]);
     let (space, channel) = (test.space, test.channel);
-    test.engine.act(Action::MessageEdit { space, channel, message: one.id, text: "one!".into() }, 0).unwrap();
+    test.engine.act(Action::MessageEdit { space, channel, message: one.id, text: "one!".into(), secret: None }, 0).unwrap();
     test.engine.act(Action::MessageDelete { space, channel, message: two.id }, 0).unwrap();
     assert_eq!(test.shown(), ["~one!", "~"]);
     let id = dos(test.engine.outgoing())[0].0;
@@ -240,11 +255,17 @@ fn nothing_overtakes_making_its_space() {
     let (space, channel) = (Id::new(), Id::new());
     test.engine.act(Action::SpaceCreate { space, name: "New".into() }, 0).unwrap();
     test.engine.act(Action::ChannelCreate { space, channel, name: "general".into(), kind: Kind::Text, parent: None, rules: vec![] }, 0).unwrap();
-    test.engine.act(Action::MessageSend { space, channel, message: Id::new(), text: "first!".into(), reply: None, files: vec![] }, 0).unwrap();
+    test.engine.act(Action::MessageSend { space, channel, message: Id::new(), text: "first!".into(), reply: None, files: vec![], secret: None }, 0).unwrap();
     test.send("elsewhere");
     let mut seen = Vec::new();
     for _ in 0..4 {
         for (id, what) in dos(test.engine.outgoing()) {
+            // Once it is there, the app knows that it isn't a DM, whose messages have to be encrypted.
+            if what == "SpaceCreate" {
+                let elsewhere = std::mem::replace(&mut test.space, space);
+                test.snapshot(1, 1);
+                test.space = elsewhere;
+            }
             seen.push(what);
             test.take(FromServer::Done { id, log: LogId::Space(space), n: 1 });
         }
@@ -512,7 +533,7 @@ fn a_window_moves_through_a_channel() {
 }
 
 fn a_file() -> File {
-    File { media: format!("purr.example/{}", "a".repeat(64)), name: "cat.png".into(), kind: "image/png".into(), size: 9, width: 4, height: 3, blur: String::new() }
+    File { media: format!("purr.example/{}", "a".repeat(64)), name: "cat.png".into(), kind: "image/png".into(), size: 9, width: 4, height: 3, blur: String::new(), key: None }
 }
 
 fn an_embed(url: &str) -> Embed {
@@ -603,7 +624,7 @@ fn a_saved_copy_from_before_files_is_brought_up_to_date() {
     drop(Store::open(&path).unwrap());
     // As version 1 left it.
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("alter table messages drop column files; alter table messages drop column embeds; drop table emotes; alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; drop table calls; pragma user_version = 1; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("alter table messages drop column secret; drop table kept; drop table pins; alter table messages drop column files; alter table messages drop column embeds; drop table emotes; alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; drop table calls; pragma user_version = 1; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     let store = Store::open(&path).unwrap();
     assert_eq!(store.note("at").unwrap().as_deref(), Some("here"));
@@ -617,7 +638,7 @@ fn a_saved_copy_from_before_calls_is_brought_up_to_date() {
     let path = folder.path().join("store.db");
     drop(Store::open(&path).unwrap());
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop table calls; pragma user_version = 3; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("alter table messages drop column secret; drop table kept; drop table pins; drop table calls; pragma user_version = 3; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     let mut store = Store::open(&path).unwrap();
     assert_eq!(store.note("at").unwrap().as_deref(), Some("here"));
@@ -667,7 +688,7 @@ fn a_saved_copy_from_before_notifications_is_brought_up_to_date() {
     drop(Store::open(&path).unwrap());
     // As version 2 left it.
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; drop table calls; pragma user_version = 2; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("alter table messages drop column secret; drop table kept; drop table pins; alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; drop table calls; pragma user_version = 2; insert into notes values ('at', 'here')").unwrap();
     db.execute("insert into messages (id, channel, n, changed, at, author, text, edited, deleted) values (?1, ?2, 1, 1, 1, '@luna:x', 'old', 0, 0)", [vec![1u8; 16], vec![2u8; 16]]).unwrap();
     drop(db);
     let mut store = Store::open(&path).unwrap();

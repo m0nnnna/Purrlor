@@ -1,5 +1,7 @@
 //! What people can look up: lists that aren't kept on every device.
-use purrlor_protocol::{Address, Answer, Audit, Ban, Code, Hit, Id, Invite, MAX_SEARCH, Message, Permission, Query, is_hash};
+use std::collections::BTreeMap;
+
+use purrlor_protocol::{AccountKeys, Address, Answer, Asking, Audit, Ban, ByteBuf, Code, Device, DeviceKeys, Hit, Id, Invite, MAX_SEARCH, Message, MyKeys, Permission, PersonKeys, Query, Starts, is_hash};
 use sqlx::{FromRow, PgConnection, Postgres, QueryBuilder, types::Uuid};
 
 use crate::{App, actions::Stored, auth::sessions::Who, error::Result, log::now, media, read::{self, FITS, Here}};
@@ -33,8 +35,14 @@ fn page<T>(mut rows: Vec<T>, most: usize) -> (Vec<T>, bool) {
 
 pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
     app.buckets.take(format!("read {}", who.account), app.config.limits.reads)?;
+    if let Query::DmKeys { space, claim: true } = query {
+        app.buckets.take(format!("claim {}", who.account), app.config.limits.claims)?;
+        return dm_keys(app, who, space, true).await;
+    }
     let mut db = read::still(&app.db).await?;
     match query {
+        Query::Keys {} => my_keys(&mut db, who).await.map(Answer::Keys),
+        Query::DmKeys { space, .. } => dm_keys(app, who, space, false).await,
         Query::Members { space, after } => {
             Here::find(app, &mut db, who, space, now()).await?;
             let (members, more) = page(read::members(app, &mut db, space, None, after, MEMBERS as i64 + 1).await?, MEMBERS);
@@ -52,7 +60,7 @@ pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
         }
         Query::Invite { invite } => {
             let space: Option<Uuid> = sqlx::query_scalar("select space from invites where id = $1 and coalesce(until > $2, true) and coalesce(used < uses, true)").bind(invite.0).bind(now()).fetch_optional(&mut *db).await?;
-            let space = read::space(&mut db, Id(space.ok_or(Code::NotFound)?)).await?.ok_or(Code::NotFound)?;
+            let space = read::space(app, &mut db, Id(space.ok_or(Code::NotFound)?)).await?.ok_or(Code::NotFound)?;
             let members = sqlx::query_scalar("select count(*) from members where space = $1").bind(space.id.0).fetch_one(&mut *db).await?;
             Ok(Answer::Invite { space, members })
         }
@@ -105,6 +113,10 @@ pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
             app.buckets.take(format!("search {}", who.account), app.config.limits.searches)?;
             // Only where they can look now, by the same rule as everything else.
             let here = Here::find(app, &mut db, who, space, now()).await?;
+            if here.space.dm.is_some() {
+                // There is nothing here that could be searched.
+                return Err(Code::BadRequest.into());
+            }
             let mut channels = read::channels(&mut db, space, None).await?;
             channels.retain(|each| here.can(Permission::ChannelSee, Some(each)) && channel.is_none_or(|only| only == each.id));
             if channel.is_some() && channels.is_empty() {
@@ -114,6 +126,62 @@ pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
             search(&mut db, Search { channels, words, author, files, links, before }).await
         }
     }
+}
+
+/// An ask is good for this long, in milliseconds.
+const ASKING: i64 = 24 * 60 * 60 * 1000;
+
+async fn my_keys(db: &mut PgConnection, who: &Who) -> Result<MyKeys> {
+    type Row = (Vec<u8>, Vec<u8>, Vec<u8>, Option<Vec<u8>>);
+    let row: Option<Row> = sqlx::query_as("select identity, archive, signed, backup from account_keys where account = $1").bind(who.account.0).fetch_optional(&mut *db).await?;
+    let Some((identity, archive, signed, backup)) = row else { return Ok(MyKeys::default()) };
+    let device: Option<Vec<u8>> = sqlx::query_scalar("select key from devices where session = $1").bind(who.session.0).fetch_optional(&mut *db).await?;
+    let packages = sqlx::query_scalar("select count(*) from key_packages where session = $1 and not last").bind(who.session.0).fetch_one(&mut *db).await?;
+    type AskRow = (Uuid, String, i64, Vec<u8>, Option<Vec<u8>>);
+    let asks: Vec<AskRow> = sqlx::query_as("select d.session, s.app, d.at, d.key, d.given from device_asks d join sessions s on s.id = d.session where d.account = $1 and d.at > $2 order by d.at")
+        .bind(who.account.0).bind(now() - ASKING).fetch_all(db).await?;
+    let given = asks.iter().find(|ask| ask.0 == who.session.0).and_then(|ask| ask.4.clone()).map(ByteBuf::from);
+    let asking = asks.into_iter().filter(|ask| ask.0 != who.session.0 && ask.4.is_none()).map(|(session, app, at, key, _)| Asking { session: Id(session), app, at, key: key.into() }).collect();
+    let keys = AccountKeys { account: who.account, identity: identity.into(), archive: archive.into(), signed: signed.into() };
+    Ok(MyKeys { keys: Some(keys), backup: backup.map(ByteBuf::from), device: device.map(ByteBuf::from), packages, asking, given })
+}
+
+/// A device as it is stored, and a key package of it.
+type DeviceRow = (Uuid, Vec<u8>, Vec<u8>, Option<Vec<u8>>);
+
+/// Everyone's keys in a DM, their devices, and with `claim` a key package of each but this one.
+async fn dm_keys(app: &App, who: &Who, space: Id, claim: bool) -> Result<Answer> {
+    let mut db = app.db.begin().await?;
+    Here::find(app, &mut db, who, space, now()).await?.space.dm.ok_or(Code::BadRequest)?;
+    type PersonRow = (Uuid, String, Vec<u8>, Vec<u8>, Vec<u8>);
+    let people: Vec<PersonRow> = sqlx::query_as("select k.account, a.name, k.identity, k.archive, k.signed from members m join account_keys k on k.account = m.account join accounts a on a.id = m.account where m.space = $1 order by k.account")
+        .bind(space.0).fetch_all(&mut *db).await?;
+    let devices: Vec<(Uuid, Uuid, Vec<u8>, Vec<u8>)> = sqlx::query_as("select d.session, d.account, d.key, d.signed from members m join devices d on d.account = m.account where m.space = $1 order by d.session")
+        .bind(space.0).fetch_all(&mut *db).await?;
+    let mut of: BTreeMap<Uuid, Vec<DeviceRow>> = BTreeMap::new();
+    for (session, account, key, signed) in devices {
+        let mut package = None;
+        if claim && session != who.session.0 {
+            // Each is given out once. When they are used up there is the last one, again and again.
+            package = sqlx::query_scalar("delete from key_packages where id = (select id from key_packages where session = $1 and not last order by id limit 1 for update skip locked) returning package").bind(session).fetch_optional(&mut *db).await?;
+            if package.is_none() {
+                package = sqlx::query_scalar("select package from key_packages where session = $1 and last").bind(session).fetch_optional(&mut *db).await?;
+            }
+        }
+        of.entry(account).or_default().push((session, key, signed, package));
+    }
+    let newest: Option<(i64, Vec<u8>, Vec<Uuid>)> = sqlx::query_as("select number, welcome, sessions from dm_groups where space = $1").bind(space.0).fetch_optional(&mut *db).await?;
+    db.commit().await?;
+    let people = people.into_iter().map(|(account, name, identity, archive, signed)| {
+        let keys = AccountKeys { account: Id(account), identity: identity.into(), archive: archive.into(), signed: signed.into() };
+        let device = |(session, key, signed, package): DeviceRow| {
+            DeviceKeys { device: Device { account: Id(account), session: Id(session), key: key.into(), identity: keys.identity.clone(), signed: signed.into() }, package: package.map(ByteBuf::from) }
+        };
+        let devices = of.remove(&account).unwrap_or_default().into_iter().map(device).collect();
+        PersonKeys { devices, keys, name: app.full_name(&name) }
+    }).collect();
+    let (group, starts) = newest.map_or((0, None), |(number, welcome, sessions)| (number, Some(Starts { welcome: welcome.into(), sessions: sessions.into_iter().map(Id).collect() })));
+    Ok(Answer::DmKeys { people, group, starts })
 }
 
 /// The words to look for, at most a few.

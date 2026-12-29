@@ -29,7 +29,9 @@ fn restore(copy: &[u8]) -> Store {
 mod here {
     use std::{cell::{Cell, RefCell}, rc::Rc, time::Duration};
 
-    use purrlor_core::{Client, Options, Store, protocol::{Code, Failure}, sleep};
+    use data_encoding::BASE64;
+    use futures_util::future::Either;
+    use purrlor_core::{Client, Options, Store, now, protocol::{Code, Failure}, sleep};
     use serde_json::{Value, json};
     use wasm_bindgen::prelude::*;
 
@@ -81,6 +83,11 @@ mod here {
         let known = matches!(store.account(), Ok(Some(_)));
         let out = !known && matches!(request("GET", "auth/me", None).await, Err(failure) if failure.code == Code::SignedOut);
         (store, !out)
+    }
+
+    /// Whether another tab has this browser's saved copy, and the groups of the DMs with it.
+    pub fn is_second() -> bool {
+        !MINE.get()
     }
 
     /// After signing in: the store in use goes on, since only this tab may have it.
@@ -182,6 +189,7 @@ mod here {
         let mut changed = client.changed();
         let this = USE.get() + 1;
         USE.set(this);
+        wasm_bindgen_futures::spawn_local(share_keys(client.clone(), this));
         loop {
             sleep(Duration::from_millis(100)).await;
             if USE.get() != this {
@@ -190,6 +198,38 @@ mod here {
             save_now(&client).await;
             if changed.changed().await.is_err() {
                 return;
+            }
+        }
+    }
+
+    /// All tabs are one device, so what opens the DMs in one goes to the others: a tab that is opened later, or
+    /// all of them once the recovery key was entered in one.
+    async fn share_keys(client: Rc<Client>, this: u32) {
+        let mut tabs = page::Listening::new("tabs", "");
+        let mut changed = client.changed();
+        let (mut said, mut asked) = (None, -1000);
+        let say = |shared: &[u8]| page::call("tellTabs", &[json!({ "keys": BASE64.encode(shared) })]);
+        while USE.get() == this {
+            changed.borrow_and_update();
+            let shared = client.share();
+            if shared.is_some() && shared != said {
+                shared.iter().for_each(|shared| say(shared));
+                said = shared;
+            }
+            if client.wants_share() && now() >= asked + 1000 {
+                asked = now();
+                page::call("tellTabs", &[json!({ "want": true })]);
+            }
+            let news = futures_util::future::select(Box::pin(tabs.next()), Box::pin(changed.changed())).await;
+            match news {
+                Either::Left((Some(news), _)) if news["want"] == true => said.iter().for_each(|shared| say(shared)),
+                Either::Left((Some(news), _)) => {
+                    if let Some(shared) = news["keys"].as_str().and_then(|keys| BASE64.decode(keys.as_bytes()).ok()) {
+                        let _ = client.take_share(&shared);
+                    }
+                }
+                Either::Right((Ok(()), _)) => {}
+                _ => return,
             }
         }
     }
@@ -203,12 +243,15 @@ mod here {
             // Closing this tab would lose them: only the other one has a saved copy.
             return page::call("hold", &[json!(unsent)]);
         }
+        let waited = client.waits_for_saving();
         let Ok(copy) = client.store(|store| store.copy()) else { return };
         let before = SAVED.take();
         let same = |at: usize| before.get(at..(at + PIECE).min(copy.len())) == Some(&copy[at..(at + PIECE).min(copy.len())]) && before.len().min(at + PIECE) == copy.len().min(at + PIECE);
         let touched: Vec<usize> = (0..copy.len()).step_by(PIECE).filter(|at| !same(*at)).collect();
         if touched.is_empty() && before.len() == copy.len() {
-            return SAVED.set(before);
+            SAVED.set(before);
+            let _ = waited && client.saved(true).is_ok();
+            return;
         }
         let pieces: js_sys::Array = touched.iter().map(|at| JsValue::from(js_sys::Uint8Array::from(&copy[*at..(at + PIECE).min(copy.len())]))).collect();
         let numbers = touched.iter().map(|at| (at / PIECE) as u32).collect();
@@ -217,10 +260,14 @@ mod here {
             // Not known what is there now, so all of it goes next time.
             Err(_) => SAVED.set(Vec::new()),
         }
+        // Also if it couldn't be: a browser that keeps nothing can still have DMs, with a recovery key.
+        if waited {
+            let _ = client.saved(true);
+        }
     }
 
     /// Leaves nothing of the person on this device. Only the server can take the cookie away, so not without it.
-    pub async fn sign_out() -> bool {
+    pub async fn sign_out(_: Option<Rc<Client>>) -> bool {
         if matches!(request("POST", "auth/logout", None).await, Err(failure) if failure.code == Code::HomeOffline) {
             return false;
         }
@@ -282,6 +329,33 @@ mod here {
             super::restore(&[])
         });
         (store, signed_in)
+    }
+
+    pub fn is_second() -> bool {
+        false
+    }
+
+    /// Opens a file of a DM and puts it with this person's downloads. The answer is where.
+    pub async fn save_secret(url: &str, key: &[u8], name: &str) -> Option<PathBuf> {
+        use aes_gcm::{Aes256Gcm, KeyInit, aead::Aead};
+        let bytes = reqwest::get(url).await.ok()?.error_for_status().ok()?.bytes().await.ok()?;
+        let (&1, rest) = bytes.split_first()? else { return None };
+        let (nonce, body) = rest.split_at_checked(12)?;
+        let nonce: &[u8; 12] = nonce.try_into().ok()?;
+        let whole = Aes256Gcm::new_from_slice(key).ok()?.decrypt(nonce.into(), body).ok()?;
+        #[cfg(target_os = "linux")]
+        let downloads = gio::glib::user_special_dir(gio::glib::UserDirectory::Downloads);
+        #[cfg(not(target_os = "linux"))]
+        let downloads = env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join("Downloads"));
+        let folder = downloads.filter(|there| there.is_dir()).or_else(|| env::var_os("HOME").map(PathBuf::from))?;
+        // A name from someone else says nothing about where, and takes no other file's place.
+        let name: String = name.chars().map(|letter| if letter.is_control() || "/\\:*?\"<>|".contains(letter) { '_' } else { letter }).collect();
+        let name = Some(name.trim().trim_start_matches('.')).filter(|name| !name.is_empty()).unwrap_or("file").to_owned();
+        let (stem, end) = name.rsplit_once('.').map_or((name.as_str(), String::new()), |(stem, end)| (stem, format!(".{end}")));
+        (0..1000).map(|count| folder.join(if count == 0 { name.clone() } else { format!("{stem} ({count}){end}") })).find_map(|path| {
+            let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&path).ok()?;
+            file.write_all(&whole).ok().map(|()| path)
+        })
     }
 
     pub async fn open_again(_: Option<Rc<Client>>) -> (Store, bool) {
@@ -353,8 +427,12 @@ mod here {
     pub async fn keep_saved(_: Rc<Client>) {}
     pub async fn save_now(_: &Client) {}
 
-    pub async fn sign_out() -> bool {
+    /// Leaves nothing of the person on this device.
+    pub async fn sign_out(client: Option<Rc<Client>>) -> bool {
         let _ = request("POST", "auth/logout", None).await;
+        if let Some(client) = client {
+            let _ = client.store(Store::erase);
+        }
         *SESSION.lock().unwrap_or_else(PoisonError::into_inner) = None;
         let _ = fs::remove_file(folder().join("session.json"));
         true

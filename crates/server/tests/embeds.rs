@@ -166,7 +166,7 @@ async fn edits_removals_and_deletes(db: PgPool) {
     let stored = den.server.media.path().join(&file.hash()[..2]).join(file.hash());
     assert!(stored.exists());
 
-    den.mochi.act(Action::MessageEdit { space, channel, message, text: "now http://cats.test/other".into() }).await.unwrap();
+    den.mochi.act(Action::MessageEdit { space, channel, message, text: "now http://cats.test/other".into(), secret: None }).await.unwrap();
     let embeds = den.mochi.embeds(message).await;
     assert_eq!(embeds[0].title, "Another");
 
@@ -179,7 +179,7 @@ async fn edits_removals_and_deletes(db: PgPool) {
     den.mochi.act(unembed()).await.unwrap();
     assert!(!stored.exists(), "nothing else showed the picture");
     let before = asked(&den.seen).len();
-    den.mochi.act(Action::MessageEdit { space, channel, message, text: "still http://cats.test/other".into() }).await.unwrap();
+    den.mochi.act(Action::MessageEdit { space, channel, message, text: "still http://cats.test/other".into(), secret: None }).await.unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(asked(&den.seen).len(), before);
 

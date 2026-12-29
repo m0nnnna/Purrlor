@@ -6,10 +6,11 @@ Purrlor servers, built from the same parts. It replaces Matrix. The plan is the 
 `purrlor-core` are built from it. Where the code and this page disagree, fix one of them in the same
 change.
 
-**What runs** (milestone 1, R7 and R9, 2026-12-29): signing in, second steps and devices; Space and account
+**What runs** (milestone 1 and R7 to R12, 2026-12-29): signing in, second steps and devices; Space and account
 logs, batches, snapshots, opening channels, history and badges; Spaces, channels, categories, roles,
 channel rules, invites, timeouts, kicks, bans and the audit log; and sending, editing, deleting and reading
-messages, with slowmode; uploads and media, custom emotes, link embeds and search. The types are in
+messages, with slowmode; uploads and media, custom emotes, link embeds and search; mentions, notifications and push; calls; and
+encrypted DMs. The types are in
 `crates/protocol`. The rest of this page is still only a design.
 
 ## The rules everything follows from
@@ -44,7 +45,7 @@ A log is a list of changes to one thing, numbered 1, 2, 3 with no holes, kept by
 | Log | Holds | Who follows it |
 |---|---|---|
 | Space | channels, roles, members, settings, and every channel's messages, edits, reactions and pins | its members |
-| DM | members, encrypted messages, encryption changes | the people in it |
+| DM, which is a kind of Space | its people, encrypted messages | the people in it |
 | Account | your Spaces and DMs, read markers, settings, notifications, devices, follows | your own devices |
 | Public | one person's public profile, posts, videos, stories and streams | servers with followers of theirs |
 
@@ -186,7 +187,7 @@ that can't take a frame in 30 seconds is dropped, and catches up from its number
 
 `bad_request`, `signed_out`, `step_up` (confirm it's you first), `needs_second` (the admin requires a
 second step and you have none), `forbidden`, `not_found` (also for
-things you may not know exist), `conflict`, `too_large`, `slow_down` (with `wait` in ms),
+things you may not know exist), `conflict`, `too_large`, `slow_down` (with `wait` in ms: ask again after that, on the same connection),
 `home_offline`, `too_old` (update the app), `server_error` (with a reference for the logs).
 
 ## Messages
@@ -319,8 +320,8 @@ screens, `tag` is the same for all of a channel's (a newer one takes its place),
 Web Push ([RFC 8030](https://www.rfc-editor.org/rfc/rfc8030), [8291](https://www.rfc-editor.org/rfc/rfc8291),
 [8292](https://www.rfc-editor.org/rfc/rfc8292)), sent by the server itself to browsers and, through
 UnifiedPush, to Android. A push holds a `notice` as JSON, encrypted for that device, so the push service
-sees only its size and time. It may say who wrote, where, and the first 160 characters. **The text of a DM
-will never be in one.**
+sees only its size and time. It may say who wrote, where, and the first 160 characters. A notice about a DM
+says only who wrote.
 
 | Address (`/api/v1/push/…`) | |
 |---|---|
@@ -441,29 +442,83 @@ listed in Settings with a button to end each. They last 90 days from last use.
 
 ## DMs
 
-DMs and group DMs use MLS (RFC 9420). The server stores what it can't read.
+DMs and group DMs are end-to-end encrypted. The server stores what it can't read. What the server sees of it
+is in `crates/protocol/src/secret.rs`; `crates/core/src/secret.rs` and `keys.rs` make and read what is inside.
 
-- **Each device is a member of the group.** Devices upload one-time key packages, and the server asks
-  for more when fewer than 20 are left.
-- **Changes to the group need one order**, and the DM's log gives it. A commit names the epoch it
-  changes. The home server takes the first for each epoch and answers `conflict` to the rest, whose
-  apps apply the winner and try again.
-- **What the server sees:** who is in the DM, when messages are sent and how big they are (padded to
-  steps), and which event an edit or reaction is about. Not text, names of files, or the files.
-- **New devices** are approved from an existing one, or with the recovery key. They join with an
-  external commit, and everyone in the DM is told in the DM.
+**A DM is a Space without a home for others:** it has `dm: { pair, people }`, one text channel, no roles and nobody
+who runs it. So it is numbered, caught up with, counted and read like everything else. One between two people
+exists once, can't be left and nobody can be added. A group can be named, added to and left by anyone in it. To
+start one, the people must share a Space with you and have keys; otherwise the answer is `not_found`.
 
-**Old messages.** MLS deliberately can't read what was sent before a device joined. So each device
-also puts messages it has read into an **archive**, encrypted with a key of the account's own. That
-key is stored on the server wrapped by the recovery key, and is handed to a new device on approval.
-The trade: someone who gets your recovery key and into your account can read your old DMs. Without
-the archive, a new phone would start empty and "unable to decrypt" would be back.
+**What the server sees:** who is in the DM and what the group is called, who writes when, which message is
+edited or deleted, how big messages are (padded to powers of two from 256 bytes) and how big files are. Not
+text, what is replied to, names or kinds of files, or the files.
 
-**If a device falls out of step** (it can't process a commit), it leaves and rejoins the group by
-itself, fills in from the archive, and shows at most one line saying so.
+### Keys
 
-Losing every device **and** the recovery key loses the old DMs. The app says this when the key is made
-and asks for one word of it back.
+| Key | Whose | For |
+|---|---|---|
+| The account's secret, 32 random bytes | on each of the person's devices, never on the server in the open | makes the next two |
+| Identity (Ed25519) | the account | says which devices are this person's, and vouches for the archive key |
+| Archive key (X25519) | the account | opens the key of every message sent to this person |
+| Device key (Ed25519) | one device, replaced every 60 days | signs its messages, and is its name in MLS groups |
+
+- **The recovery key** is twelve words (BIP 39, 128 bits). It locks the secret, and the server keeps that
+  (`backup`). A new one takes the old one's place.
+- **A new device** gets the secret with the recovery key, or from another device: it asks with a key made for
+  that (`keys.ask`), both show a code of ten characters made from it, and a person who sees the same one says yes
+  (`keys.give`).
+- **Starting over** makes a new secret for someone who has lost every device and the recovery key. What was
+  written before stays unreadable. The people in their DMs are told that the key changed.
+- **People can compare** eight groups of five digits made from both identities. An app remembers the identities it
+  has seen, and says so in the DM when one is another. A new device isn't announced: the identity vouches for it.
+- A new recovery key and starting over need step-up, and both leave a security notice, as does each device that
+  got in.
+- An app saves new keys before the server hears of them, so that a closed tab can't lose the only copy.
+
+### A message
+
+The text, the reply and what is said of files are one body, padded, under a key made for this message alone
+(ChaCha20-Poly1305). That key travels twice:
+
+1. **In an MLS message** (RFC 9420) to the devices in the DM's current group (`mls`).
+2. **Sealed to each person's archive key** (HPKE, `seals`). The server insists on one for everyone in the DM, and
+   gives a reader only their own. This is the archive.
+
+The device signs all of it together with the message's ID, its place and whether it is an edit, so the server can't
+write or change a message, move one, or pass one off as another person's. It can hold messages back, and of
+several edits of one message it could show an earlier one.
+
+**The archive is written by the sender**, not by each reader after reading. A new phone can then read everything
+at once, a device that was away or fell out of step never shows "unable to decrypt", and nothing has to be uploaded
+twice. The price: MLS's promise that a stolen key can't open old messages does not hold. **Someone with an account
+and its recovery key, or with a device's copy of the secret, can read that person's old DMs, also after that device
+was signed out.** Only starting over ends that, for what is written afterwards.
+
+**Groups are only followed by the next, never changed.** Whoever writes after somebody joined, left, or got or lost
+a device makes a new group for all of them (`starts`, with a welcome), and so does the first to write in a week.
+The DM's log puts them in order: a second one with the same number gets `conflict`, and that app joins the first and
+tries again. After three such tries, a message goes out with its seals alone.
+
+**Files** are encrypted by the app (AES-256-GCM, a key for each, which is in the body), after it took out where and
+with what a picture or film was made. The server gives them out as unnamed bytes, with no thumbnails.
+
+### Asking for it
+
+| | |
+|---|---|
+| `do dm.start`, `dm.add` | `{ space, channel, people }`, `{ space, people }`. Leaving and naming are a Space's |
+| `do keys.create`, `keys.device` | the account's first keys; this device and its one-time key packages |
+| `do keys.ask`, `keys.give`, `keys.got` | a new device asks for the secret, is given it, and has it |
+| `get keys` | the account's public keys, the locked secret, packages left, and devices that ask |
+| `get dm.keys` | everyone in a DM with their keys and devices, and with `claim` a package of each |
+| `POST /api/v1/auth/keys/backup`, `/keys/start-over` | need step-up |
+
+An app keeps 40 key packages on the server and adds more when fewer than 20 are left. News of keys comes as
+`keys.changed` in the account's log.
+
+**Not built:** blocking a person, searching DMs (the server can't, and apps don't yet), reactions, and calls in DMs.
+Messages an app has opened are in its own database as any others, so whoever can read a device's files can read them.
 
 ## Posts, the feed, videos and streams
 
@@ -548,8 +603,9 @@ address works for one to two hours, and the server checks on **every** request t
 see the file. There are no public files yet.
 
 Files are served with `nosniff` and a policy that allows no scripts. Only pictures, sound and video open in
-the page; the rest is a download. Files in DMs, when there are DMs, are encrypted by the app first and have
-no thumbnails.
+the page; the rest is a download. Files in [DMs](#dms) are encrypted by the app first and have
+no thumbnails. Answers may be read by any page (`Access-Control-Allow-Origin: *`): the address is what lets someone in,
+and the desktop app's page is another site.
 
 **Keeping.** A file is deleted when nothing refers to it: no message, embed or emote, and no upload from
 the last day. Deleting a message deletes its files at once, if nothing else uses them.
@@ -654,6 +710,8 @@ Moving a Space or an account to another server isn't in version 1.
 | Pushes waiting | 20,000 on the server, 50 per person, 100 messages gathered into one; more are dropped |
 | Links read for embeds | 30 at once per person, then 1 in 2 seconds; 8 at once on the server, 2 per person |
 | People in a group DM | 25 |
+| Starting DMs and adding to them | 20 per person, then 1 in 50 seconds |
+| An encrypted message | 128 KB |
 | Events from one peer | 200 a second, then it waits |
 | Failed sign-ins per address | 20 in 15 minutes |
 
@@ -663,7 +721,8 @@ An admin can change these.
 
 - **Roles stack** and can be set per channel. Today a person has one level.
 - **Events are kept for 30 days**, so an app away longer gets snapshots.
-- **An archive for old DMs**, which gives up some of MLS's protection to never lose history.
+- **An archive for old DMs**, written by the sender, which gives up MLS's protection of old messages to never lose history.
+- **MLS groups are replaced and not changed**, which costs a larger message now and then and leaves no state to repair.
 - **DM files have no server thumbnails**, because the server can't see them.
 - **Every file needs a signed address**, checked again on each request, until there is something public.
 - **No disk quota per person** yet, only the rate at which they can upload.

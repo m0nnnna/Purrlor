@@ -2,8 +2,8 @@
 use dioxus::prelude::*;
 use purrlor_core::{Badge, Status, now, protocol::{Action, Answer, Channel, Id, Kind, Level, Permission, Query, Rule}};
 
-use crate::{files::Viewer, search::Search, 
-    call::{CallBar, ChooseSource, Inside, TalkKey, use_voice}, chat::Chat, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify}, space::{ChannelSettings, SpaceSettings},
+use crate::{
+    call::{CallBar, ChooseSource, Inside, TalkKey, use_voice}, chat::Chat, dms::{DmPeople, Dms, KeysWindow, NewDm, NoDm}, files::Viewer, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify}, search::Search, space::{ChannelSettings, SpaceSettings},
     state::{Ask, At, Open, may, provide_crowd, use_app}, ui::{Avatar, Dialog, Field, Icon, Pick, Spinner, Switch}, words,
 };
 
@@ -22,9 +22,14 @@ pub fn Shell() -> Element {
         let gone = match (app.at)() {
             At::Nowhere => true,
             // On a new device the first moment has no Spaces yet, and a link must not end up somewhere else.
-            At::Space(space, _) => !spaces.iter().any(|there| there.id == space) && !app.look(|store| store.coming(space)),
+            At::Space(space, _) => !app.look(|store| Ok(store.space(space)?.is_some() || store.coming(space)?)),
             _ => false,
         };
+        // Out of a group, back to the list of them.
+        let at = *app.at.peek();
+        if gone && let At::Space(space, _) = at && app.note("last dm").is_some_and(|last| last == space.to_string()) {
+            return app.move_to(At::Dms);
+        }
         if gone {
             let last = app.note("last").and_then(|id| id.parse::<Id>().ok()).filter(|last| spaces.iter().any(|space| space.id == *last));
             match last.or(spaces.first().map(|space| space.id)) {
@@ -48,22 +53,32 @@ pub fn Shell() -> Element {
     });
 
     let (space, channel) = match at {
-        At::Space(space, _) if !spaces.read().iter().any(|there| there.id == space) => return rsx! { Spinner {} },
+        At::Space(space, _) if app.look(|store| store.space(space)).is_none() => return rsx! { Spinner {} },
         At::Space(space, channel) => (Some(space), channel),
         _ => (None, None),
     };
+    let dm = space.is_some_and(|space| app.look(|store| store.dm(space)).is_some());
     rsx! {
         div { class: "shell", "data-pane": if channel.is_some() { "chat" } else { "list" },
             Offline {}
             Rail {}
-            if let Some(space) = space {
-                Channels { key: "{space}", space, open: channel }
+            if dm || at == At::Dms {
+                Dms { open: space }
+            }
+            if at == At::Dms {
+                if !(app.narrow)() {
+                    NoDm {}
+                }
+            } else if let Some(space) = space {
+                if !dm {
+                    Channels { key: "{space}", space, open: channel }
+                }
                 if let Some(channel) = channel {
                     // A list of one: keys only count inside a list, and each channel needs its own state.
                     for channel in [channel] {
                         Chat { key: "{channel}", space, channel }
                     }
-                    if (app.members)() {
+                    if (app.members)() && !dm {
                         Members { key: "{space}", space }
                     }
                 } else if !(app.narrow)() {
@@ -84,6 +99,9 @@ pub fn Shell() -> Element {
             Some(Open::Member(space, account)) => rsx! { MemberCard { space, account } },
             Some(Open::Notify(space, channel)) => rsx! { ChannelNotify { space, channel } },
             Some(Open::Me) => rsx! { Me {} },
+            Some(Open::NewDm) => rsx! { NewDm {} },
+            Some(Open::Dm(space)) => rsx! { DmPeople { key: "{space}", space } },
+            Some(Open::Keys) => rsx! { KeysWindow {} },
             Some(Open::Ask(ask)) => rsx! { Asked { ask } },
             Some(Open::View(file)) => rsx! { Viewer { key: "{file.media}", file } },
             Some(Open::Search(space, channel)) => rsx! { Search { space, channel } },
@@ -128,13 +146,27 @@ fn Rail() -> Element {
     let spaces = use_memo(move || app.look(|store| store.spaces()));
     let unread = use_memo(move || app.look(|store| store.unread()));
     let me = use_memo(move || app.account().map(|account| account.name).unwrap_or_default());
+    let dms = use_memo(move || app.look(|store| store.dms()).into_iter().map(|(space, _)| space.id).collect::<Vec<_>>());
     let here = match (app.at)() {
         At::Space(space, _) => Some(space),
         _ => None,
     };
+    let in_dms = (app.at)() == At::Dms || here.is_some_and(|here| dms.read().contains(&here));
+    let written: i64 = dms.read().iter().filter_map(|dm| unread.read().get(dm).map(|(unread, _)| *unread)).sum();
+    // To the one they had open last, or on a phone to the list.
+    let to_dms = move |_| {
+        let last = app.note("last dm").and_then(|id| id.parse::<Id>().ok()).filter(|last| !*app.narrow.peek() && dms.peek().contains(last));
+        app.go(last.and_then(|last| app.last_in(last).map(|channel| At::Space(last, Some(channel)))).unwrap_or(At::Dms));
+    };
     rsx! {
         nav { class: "rail", "aria-label": "Spaces",
             div { class: "spaces",
+                button { class: "space dms", title: "Direct messages", "aria-label": if written > 0 { "Direct messages, {written} unread" } else { "Direct messages" }, "aria-current": if in_dms { "true" }, "data-unread": if written > 0 { "true" }, onclick: to_dms,
+                    Icon { name: "chat" }
+                    if written > 0 {
+                        b { class: "count", "aria-hidden": "true", if written > 99 { "99+" } else { "{written}" } }
+                    }
+                }
                 for (space, unread, mentions) in spaces().into_iter().map(|space| { let (unread, mentions) = unread.read().get(&space.id).copied().unwrap_or_default(); (space, unread, mentions) }) {
                     button {
                         key: "{space.id}",

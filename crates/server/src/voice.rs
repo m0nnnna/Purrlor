@@ -385,7 +385,7 @@ async fn settle(app: &App, channel: Id, gone: Option<&str>) -> Result<()> {
     };
     let at = write.at;
     let Some(found) = read::channels(write.db(), space, Some(channel)).await?.pop() else { return Ok(()) };
-    let (Some(whole), roles) = (read::space(write.db(), space).await?, read::roles(write.db(), space).await?) else { return Ok(()) };
+    let (Some(whole), roles) = (read::space(app, write.db(), space).await?, read::roles(write.db(), space).await?) else { return Ok(()) };
     let before: BTreeSet<Id> = sqlx::query_scalar("select account from calls where channel = $1").bind(channel.0).fetch_all(write.db()).await?.into_iter().map(Id).collect();
     let (mut allowed, mut now_there) = (Vec::new(), BTreeSet::new());
     for (account, person) in &there {

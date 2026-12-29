@@ -287,7 +287,7 @@ async fn mentions_are_worked_out_from_the_words(db: PgPool) {
 
     // An edit works them out again, by what the sender may do then.
     let (id, n) = den.tofu.live.say(space, channel, "hello").await;
-    let edited = den.tofu.ok(Action::MessageEdit { space, channel, message: id, text: "hello @luna".into() }).await;
+    let edited = den.tofu.ok(Action::MessageEdit { space, channel, message: id, text: "hello @luna".into(), secret: None }).await;
     assert_eq!(den.message(channel, id, n).await.mentions.people, std::slice::from_ref(&luna));
     assert!(edited > n);
     den.tofu.ok(Action::MessageDelete { space, channel, message: id }).await;
@@ -331,9 +331,9 @@ async fn mention_counts_stay_right(db: PgPool) {
     assert_eq!(den.counts(&luna, channel).await.map(|counts| (counts.unread, counts.mentions)), Some((2, 1)));
 
     // An edit that takes the mention away, and one that brings it back.
-    den.mochi.ok(Action::MessageEdit { space, channel, message: one, text: "look".into() }).await;
+    den.mochi.ok(Action::MessageEdit { space, channel, message: one, text: "look".into(), secret: None }).await;
     assert_eq!(next_counts(&mut watching, channel).await.mentions, 0);
-    den.mochi.ok(Action::MessageEdit { space, channel, message: one, text: "@everyone look".into() }).await;
+    den.mochi.ok(Action::MessageEdit { space, channel, message: one, text: "@everyone look".into(), secret: None }).await;
     assert_eq!(next_counts(&mut watching, channel).await.mentions, 1);
     den.mochi.ok(Action::MessageDelete { space, channel, message: one }).await;
     assert_eq!(next_counts(&mut watching, channel).await.mentions, 0);
@@ -769,4 +769,37 @@ async fn a_security_change_cannot_be_missed(db: PgPool) {
     other.live.act(Action::SecuritySeen { n: i64::MAX }).await.unwrap();
     assert_eq!(notes(signed["session"].as_str().unwrap()).await.1.len(), 1);
     back.act(Action::SecuritySeen { n: found[0].n }).await.unwrap();
+}
+
+#[sqlx::test]
+async fn a_dm_is_told_of_without_a_word_of_it(db: PgPool) {
+    let mut den = Den::new(db).await;
+    let bytes = |with: u8, count| ByteBuf::from(vec![with; count]);
+    let mut seals = Vec::new();
+    for (at, cat) in [&mut den.mochi, &mut den.luna].into_iter().enumerate() {
+        let keys = AccountKeys { account: cat.id, identity: bytes(at as u8, 32), archive: bytes(at as u8 + 5, 32), signed: bytes(0, 64) };
+        seals.push(Seal { account: cat.id, to: keys.archive.clone(), sealed: bytes(1, 80) });
+        cat.ok(Action::KeysCreate { keys }).await;
+    }
+    let session = Id(sqlx::query_scalar("select id from sessions where account = $1").bind(den.mochi.id.0).fetch_one(&den.server.db).await.unwrap());
+    let from = purrlor_protocol::Device { account: den.mochi.id, session, key: bytes(9, 32), identity: bytes(0, 32), signed: bytes(0, 64) };
+    den.mochi.ok(Action::KeysDevice { device: from.clone(), packages: vec![], last: None }).await;
+    let (space, channel) = (Id::new(), Id::new());
+    den.mochi.ok(Action::DmStart { space, channel, people: vec![den.luna.id] }).await;
+    den.luna.live.send(FromApp::Use { active: true, notices: true, channel: None }).await;
+    let secret = Some(Box::new(Secret { body: bytes(3, 256), seals, mls: None, from, signed: bytes(0, 64) }));
+    let send = |message| Action::MessageSend { space, channel, message, text: String::new(), reply: None, files: vec![], secret: secret.clone() };
+    let message = Id::new();
+    den.mochi.ok(send(message)).await;
+    let notice = loop {
+        if let FromServer::Notice(notice) = den.luna.live.next().await {
+            break notice;
+        }
+    };
+    assert_eq!((notice.title.as_str(), notice.body.as_str(), notice.url, notice.message), ("mochi", "Sent you a message", format!("/s/{space}/{channel}"), Some(message)));
+    // Unless she wants to hear nothing of it.
+    den.luna.ok(Action::NotifyLevel { space, channel: None, level: Some(Level::Nothing) }).await;
+    den.mochi.ok(send(Id::new())).await;
+    let quiet = timeout(Duration::from_millis(500), async { loop { if let FromServer::Notice(notice) = den.luna.live.next().await { break notice } } }).await;
+    assert!(quiet.is_err(), "{quiet:?}");
 }

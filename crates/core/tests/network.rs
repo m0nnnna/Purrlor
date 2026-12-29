@@ -5,84 +5,21 @@ mod common;
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Arc, Mutex, atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}},
+    sync::{Arc, atomic::Ordering::Relaxed},
     time::Duration,
 };
 
-use common::{fresh, serve, sign_up, view};
+use common::{Line, fresh, serve, sign_up, view};
 use purrlor_core::{Client, Options, Status, Store, protocol::*};
 use rand::random_range;
 use sqlx::PgPool;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream, tcp::{OwnedReadHalf, OwnedWriteHalf}},
+    io::AsyncReadExt,
+    net::TcpListener,
     time::{Instant, sleep},
 };
 
 const CUTS: usize = 1000;
-
-/// A line to the server that breaks after a random number of bytes, wherever that is.
-struct Line {
-    address: String,
-    to: Mutex<String>,
-    breaks: AtomicBool,
-    cuts: AtomicUsize,
-    /// Cuts after the server had started answering.
-    late: AtomicUsize,
-}
-
-impl Line {
-    async fn new(to: &str) -> Arc<Self> {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap().to_string();
-        let line = Arc::new(Self { address, to: Mutex::new(to.into()), breaks: AtomicBool::new(true), cuts: AtomicUsize::new(0), late: AtomicUsize::new(0) });
-        let this = line.clone();
-        tokio::spawn(async move {
-            while let Ok((app, _)) = listener.accept().await {
-                tokio::spawn(this.clone().carry(app));
-            }
-        });
-        line
-    }
-
-    async fn carry(self: Arc<Self>, app: TcpStream) {
-        let to = self.to.lock().unwrap().clone();
-        let Ok(server) = TcpStream::connect(to).await else { return };
-        let ((app_in, app_out), (server_in, server_out)) = (app.into_split(), server.into_split());
-        // Each way has its own budget. The first few hundred bytes are only the handshake.
-        let (mut up, mut down) = (random_range(0..4000), random_range(0..12000));
-        let before = down;
-        let cut = tokio::select! {
-            cut = self.copy(app_in, server_out, &mut up) => cut,
-            cut = self.copy(server_in, app_out, &mut down) => cut,
-        };
-        if cut {
-            self.cuts.fetch_add(1, Relaxed);
-            if before - down > 300 {
-                self.late.fetch_add(1, Relaxed);
-            }
-        }
-    }
-
-    /// True if we broke it, false if someone hung up.
-    async fn copy(&self, mut from: OwnedReadHalf, mut to: OwnedWriteHalf, left: &mut usize) -> bool {
-        let mut buffer = [0; 1500];
-        loop {
-            let Ok(got @ 1..) = from.read(&mut buffer).await else { return false };
-            let breaks = self.breaks.load(Relaxed);
-            let pass = if breaks { got.min(*left) } else { got };
-            if to.write_all(&buffer[..pass]).await.is_err() {
-                return false;
-            }
-            if breaks {
-                *left -= pass;
-                if pass < got {
-                    return true;
-                }
-            }
-        }
-    }
-}
 
 struct Person {
     name: &'static str,
@@ -112,7 +49,7 @@ impl Person {
             0 => {
                 if let Some((id, channel, text)) = pick(&mut self.wrote) {
                     *text += "!";
-                    let action = Action::MessageEdit { space, channel: *channel, message: *id, text: text.clone() };
+                    let action = Action::MessageEdit { space, channel: *channel, message: *id, text: text.clone(), secret: None };
                     self.client().act(action).unwrap();
                 }
             }
@@ -136,7 +73,7 @@ impl Person {
                 let (message, text) = (Id::new(), format!("{} {}", self.name, self.sent));
                 self.sent += 1;
                 self.wrote.push((message, channel, text.clone()));
-                self.client().act(Action::MessageSend { space, channel, message, text, reply: None, files: vec![] }).unwrap();
+                self.client().act(Action::MessageSend { space, channel, message, text, reply: None, files: vec![], secret: None }).unwrap();
             }
         }
     }

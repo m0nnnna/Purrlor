@@ -8,6 +8,7 @@ mod call_linux;
 mod chat;
 #[cfg(not(target_family = "wasm"))]
 mod desktop;
+mod dms;
 mod embeds;
 mod emotes;
 mod files;
@@ -44,7 +45,7 @@ fn main() {
         // The kit first: what follows doesn't look for it then.
         #[cfg(not(target_os = "linux"))]
         let calls = [include_str!("../web/livekit/livekit-client.umd.js"), include_str!("../web/call.js")];
-        let head = format!("<style>{}</style><script>{}</script><script>{}</script>", include_str!("../web/app.css"), include_str!("../web/page.js"), calls.join("</script><script>"));
+        let head = format!("<style>{}</style><script>{}</script><script>{}</script><script>{}</script>", include_str!("../web/app.css"), include_str!("../web/page.js"), include_str!("../web/secret.js"), calls.join("</script><script>"));
         LaunchBuilder::desktop().with_cfg(Config::new().with_window(window).with_menu(None).with_disable_drag_drop_handler(true).with_custom_head(head).with_background_color((5, 6, 7, 255))).launch(Root);
     }
     #[cfg(not(feature = "desktop"))]

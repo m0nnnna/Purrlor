@@ -8,6 +8,7 @@
 // Each part is a story with people of its own, and they run side by side. SHOTS=folder keeps pictures.
 import assert from 'node:assert/strict';
 import { createDecipheriv, createECDH, createHmac, hkdfSync, randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
@@ -328,8 +329,12 @@ const parts = {
     await button(pepper, 'Make it').click();
     await pepper.getByPlaceholder('Message #general').waitFor();
     await eventually(async () => context.serviceWorkers()[0], 'a worker');
-    await devtools.send('ServiceWorker.deliverPushMessage', { origin, registrationId: registration, data: JSON.stringify({ ...notice, tag: 'clicked' }) });
-    await eventually(async () => (await notifications(pepper)).some((one) => one.tag === 'clicked'), 'shown');
+    // Again if need be: the app was in that channel a moment ago, and puts away what is read there.
+    await eventually(async () => {
+      await devtools.send('ServiceWorker.deliverPushMessage', { origin, registrationId: registration, data: JSON.stringify({ ...notice, tag: 'clicked' }) });
+      await wait(300);
+      return (await notifications(pepper)).some((one) => one.tag === 'clicked');
+    }, 'shown');
     // Not in one with only a file in it, though that was looked at last.
     const file = await context.newPage();
     await file.goto(`${origin}/media/nowhere/nothing`);
@@ -645,6 +650,258 @@ const parts = {
       await context.close();
     };
     await Promise.all([['the browser holds the page still', ''], ['we hold it still', '?ownanchor']].map(read));
+  },
+
+  /** Direct messages: only the people in one can read them. With files, a second tab, a group, and people checking
+   *  each other. */
+  async dms() {
+    const mochi = await signUp('juniper');
+    await makeSpace(mochi, 'Grove');
+    const link = await invite(mochi);
+    const [luna, tofu] = await Promise.all(['laurel', 'myrtle'].map(async (name) => {
+      const page = await signUp(name);
+      await join_(page, link);
+      await page.getByPlaceholder('Message #general').waitFor();
+      return page;
+    }));
+
+    // From someone's card.
+    await mochi.locator('.member', { hasText: 'laurel' }).click();
+    await button(mochi, 'Write to laurel').click();
+    await mochi.getByPlaceholder('Message laurel').waitFor();
+    await say(mochi, 'Meet me by the old oak');
+    await button(luna, 'Direct messages, 1 unread').waitFor();
+    await shot(luna, 'dm-unread');
+    await button(luna, 'Direct messages, 1 unread').click();
+    await luna.getByRole('main').getByRole('heading', { name: 'Direct messages' }).waitFor();
+    await luna.locator('.channel.dm button', { hasText: 'juniper' }).click();
+    await seen(luna, 'Meet me by the old oak');
+    await say(luna, 'Bring the lantern');
+    await seen(mochi, 'Bring the lantern');
+    await mochi.waitForFunction(() => !document.querySelector('[data-sending]'));
+    assert.equal(sql("select count(*) from messages where text like '%oak%' or text like '%lantern%'"), '0', 'the server has none of the words');
+    assert.equal(sql("select count(*) from messages where position('lantern'::bytea in secret) > 0"), '0');
+    // An edit and a reply.
+    await message(luna, 'Bring the lantern').hover();
+    await button(luna, 'Edit').click();
+    await field(luna, 'Edit the message').fill('Bring the red lantern');
+    await field(luna, 'Edit the message').press('Enter');
+    await message(mochi, 'Bring the red lantern').getByText('edited').waitFor();
+    await message(mochi, 'Bring the red lantern').hover();
+    await button(mochi, 'Reply').click();
+    await say(mochi, 'And you the map');
+    await message(luna, 'And you the map').locator('.quoted', { hasText: 'Bring the red lantern' }).waitFor();
+    assert.equal(await mochi.getByRole('button', { name: 'Search this channel' }).count(), 0);
+
+    // Files. A photo says nothing of where it was taken, and is the right way up.
+    const photo = Buffer.from(await mochi.evaluate(async () => {
+      const canvas = Object.assign(document.createElement('canvas'), { width: 640, height: 320 });
+      const draw = canvas.getContext('2d');
+      draw.fillStyle = '#c33';
+      draw.fillRect(0, 0, 320, 320);
+      draw.fillStyle = '#39c';
+      draw.fillRect(320, 0, 320, 320);
+      const plain = new Uint8Array(await (await new Promise((yes) => canvas.toBlob(yes, 'image/jpeg'))).arrayBuffer());
+      // Turned a quarter, and with a place in it.
+      const letters = (text) => [...text].map((letter) => letter.charCodeAt(0));
+      const exif = [...letters('Exif\0\0'), 0x4d, 0x4d, 0, 0x2a, 0, 0, 0, 8, 0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0, ...letters('GPS 52.37 4.89')];
+      return [...plain.subarray(0, 2), 0xff, 0xe1, 0, exif.length + 2, ...exif, ...plain.subarray(2)];
+    }));
+    const letter = Buffer.from('Dig under the third root. '.repeat(400));
+    const chooser = mochi.waitForEvent('filechooser');
+    await button(mochi, 'Attach files').click();
+    await (await chooser).setFiles([{ name: 'oak.jpg', mimeType: 'image/jpeg', buffer: photo }, { name: 'letter.txt', mimeType: 'text/plain', buffer: letter }, { name: 'purr.wav', mimeType: 'audio/wav', buffer: wav() }, { name: 'broken.png', mimeType: 'image/png', buffer: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]) }]);
+    await mochi.locator('.chosen li', { hasText: 'broken.png' }).getByText("That kind of picture can't be taken").waitFor();
+    await button(mochi, 'Remove broken.png').click();
+    await mochi.waitForFunction(() => !document.querySelector('.chosen progress'));
+    await say(mochi, 'Look');
+    const row = message(luna, 'Look');
+    await luna.waitForFunction(() => document.querySelector('.files img')?.naturalWidth > 0);
+    const shape = await luna.evaluate(() => { const { naturalWidth, naturalHeight, src } = document.querySelector('.files img'); return [naturalWidth, naturalHeight, src.split(':')[0]]; });
+    assert.deepEqual(shape, [320, 640, 'blob'], 'the right way up, and opened here');
+    await button(luna, 'Look at oak.jpg').click();
+    const keeping = luna.waitForEvent('download');
+    await button(luna, 'Save oak.jpg').click();
+    const left = readFileSync(await (await keeping).path());
+    assert.deepEqual([left.includes('GPS'), left.length > 500], [false, true], 'the place is gone');
+    await luna.keyboard.press('Escape');
+    const saving = luna.waitForEvent('download');
+    await button(luna, 'Save letter.txt').click();
+    const saved = await saving;
+    assert.equal(saved.suggestedFilename(), 'letter.txt');
+    assert.equal(readFileSync(await saved.path()).equals(letter), true, 'all of it, as it was');
+    await button(luna, 'Play purr.wav').click();
+    await row.locator('audio[src^="blob:"]').waitFor({ state: 'attached' });
+    assert.equal(sql("select count(*) from media where type <> 'application/octet-stream' and hash in (select x.hash from message_media x join messages m on m.id = x.message where m.secret is not null)"), '0', 'the server knows of no kind');
+    assert.equal(sql("select count(*) from messages where secret is not null and (position('letter.txt'::bytea in secret) > 0 or position('letter.txt'::bytea in files) > 0)"), '0', 'nor of a name');
+    await shot(luna, 'dm');
+
+    // Another tab is the same device, and reads and writes too. It goes on when the first is gone.
+    const tab = await luna.context().newPage();
+    listen('laurel, second tab', tab);
+    await tab.goto(luna.url());
+    await seen(tab, 'Meet me by the old oak');
+    await say(tab, 'From the other tab');
+    await seen(mochi, 'From the other tab');
+    await say(mochi, 'Heard');
+    await seen(tab, 'Heard');
+    await seen(luna, 'Heard');
+    await wait(500);
+    await luna.close();
+    await say(mochi, 'Still there?');
+    await seen(tab, 'Still there?');
+    await say(tab, 'Still here');
+    await seen(mochi, 'Still here');
+    await wait(1500);
+    await tab.reload();
+    await seen(tab, 'Still here');
+    assert.equal(await tab.locator('.text.gone').count(), 0, 'all of it opens again');
+
+    // They check each other: both see the same numbers.
+    const numbers = async (page, name) => {
+      await button(page, 'Who is in this').click();
+      await button(page, "Check it's them").click();
+      const found = await page.locator('.digits').textContent();
+      await shot(page, `dm-check-${name}`);
+      await page.keyboard.press('Escape');
+      return found;
+    };
+    const [one, other] = [await numbers(mochi, 'juniper'), await numbers(tab, 'laurel')];
+    assert.match(one, /^(\d{5} ?){8}$/);
+    assert.equal(one, other);
+
+    // A group, from the list. Who is added later sees what comes from then on.
+    await button(mochi, 'New message').click();
+    await mochi.getByRole('switch', { name: 'laurel' }).click();
+    await mochi.getByRole('switch', { name: 'myrtle' }).click();
+    await shot(mochi, 'dm-new');
+    await button(mochi, 'Write to them').click();
+    await mochi.getByPlaceholder('Message laurel, myrtle').waitFor();
+    await say(mochi, 'All three of us');
+    await button(tofu, 'Direct messages, 1 unread').click();
+    await tofu.locator('.channel.dm button').first().click();
+    await seen(tofu, 'All three of us');
+    await say(tofu, 'So it is');
+    await seen(mochi, 'So it is');
+    await button(mochi, 'Who is in this').click();
+    await field(mochi, 'What the group is called').fill('Night watch');
+    await button(mochi, 'Rename it').click();
+    await tofu.getByPlaceholder('Message Night watch').waitFor();
+    await button(tofu, 'Who is in this').click();
+    await button(tofu, 'Leave this group').click();
+    await button(tofu, 'Leave').click();
+    await tofu.getByText("You haven't written to anyone yet.").waitFor();
+    await mochi.keyboard.press('Escape');
+    await say(mochi, 'Two of us now');
+    await tab.locator('.channel.dm button', { hasText: 'Night watch' }).click();
+    await seen(tab, 'Two of us now');
+    await tab.getByPlaceholder('Message Night watch').waitFor();
+  },
+
+  /** What opens someone's DMs: the recovery key, another device, or starting over without either. */
+  async keys() {
+    const mochi = await signUp('aster');
+    await makeSpace(mochi, 'Lab');
+    const link = await invite(mochi);
+    const luna = await signUp('zinnia');
+    await join_(luna, link);
+    await luna.getByPlaceholder('Message #general').waitFor();
+    await luna.locator('.member', { hasText: 'aster' }).click();
+    await button(luna, 'Write to aster').click();
+    await luna.getByPlaceholder('Message aster').waitFor();
+    await say(luna, 'The first secret');
+    await button(mochi, 'Direct messages, 1 unread').click();
+    await mochi.locator('.channel.dm button').first().click();
+    await seen(mochi, 'The first secret');
+
+    // The words are shown once, and one of them is asked for.
+    await button(luna, 'Make a recovery key').click();
+    await button(luna, 'Make a recovery key').last().click();
+    const words = await luna.locator('.words li').allTextContents();
+    assert.equal(words.length, 12);
+    await shot(luna, 'recovery-key');
+    await button(luna, 'I have written them down').click();
+    const at = Number((await luna.locator('.codes label').textContent()).match(/\d+/)[0]) - 1;
+    await luna.locator('.codes input').fill('wrong');
+    await button(luna, 'Turn it on').click();
+    await luna.getByText("That isn't the word.").waitFor();
+    await luna.locator('.codes input').fill(words[at]);
+    await button(luna, 'Turn it on').click();
+    await luna.getByText('Your recovery key works from now on.').waitFor();
+    await luna.keyboard.press('Escape');
+    await button(luna, 'Make a recovery key').waitFor({ state: 'detached' });
+
+    const enter = async (label) => {
+      const page = await device(label);
+      await page.goto(origin);
+      await field(page, 'Name').fill('zinnia');
+      await field(page, 'Password').fill(password);
+      await button(page, 'Sign in').click();
+      await page.locator('.shell').waitFor();
+      const seenIt = button(page, "I've seen this");
+      if (await seenIt.waitFor({ timeout: 1500 }).then(() => true, () => false)) await seenIt.click();
+      await page.getByRole('button', { name: /^Direct messages/ }).first().click();
+      await page.locator('.channel.dm button').first().click();
+      await page.getByText("This device can't open this message.").first().waitFor();
+      return page;
+    };
+    // With the words.
+    const phone = await enter('zinnia, phone');
+    await shot(phone, 'dm-locked');
+    await button(phone, 'Unlock them').first().click();
+    await field(phone, 'Your recovery key').fill(words.toReversed().join(' '));
+    await button(phone, 'Open them').click();
+    await phone.getByText("That isn't your recovery key.").waitFor();
+    await shot(phone, 'dm-unlock');
+    await field(phone, 'Your recovery key').fill(` ${words.join('  ').toUpperCase()} `);
+    await button(phone, 'Open them').click();
+    await phone.getByText('Your messages are open on this device.').waitFor();
+    await phone.keyboard.press('Escape');
+    await seen(phone, 'The first secret');
+    // The box wasn't there when the channel was opened, and still takes files.
+    const chooser = phone.waitForEvent('filechooser');
+    await button(phone, 'Attach files').click();
+    await (await chooser).setFiles({ name: 'moon.png', mimeType: 'image/png', buffer: png(90, 60) });
+    await phone.waitForFunction(() => document.querySelector('.chosen li') && !document.querySelector('.chosen progress'));
+    await say(phone, 'From the phone');
+    await seen(mochi, 'From the phone');
+    await mochi.waitForFunction(() => document.querySelector('.files img')?.naturalWidth === 90);
+
+    // With another device, by the code the new one shows.
+    const laptop = await enter('zinnia, laptop');
+    await button(laptop, 'Unlock them').first().click();
+    await button(laptop, 'Ask my other devices').click();
+    const code = await laptop.locator('.digits').textContent();
+    await shot(laptop, 'dm-ask');
+    await button(luna, 'Look at it').click();
+    await field(luna, 'The code it shows').fill('AAAAA-AAAAA');
+    await button(luna, 'Let it in').click();
+    await luna.getByText("That isn't the code it shows.").waitFor();
+    await shot(luna, 'dm-let-in');
+    await field(luna, 'The code it shows').fill(code.toLowerCase());
+    await button(luna, 'Let it in').click();
+    await laptop.getByText('This device can open your direct messages.').waitFor();
+    await laptop.keyboard.press('Escape');
+    await seen(laptop, 'The first secret');
+    await seen(laptop, 'From the phone');
+
+    // With neither: the old ones stay closed, and the other person is told.
+    const last = await enter('zinnia, last');
+    await button(last, 'Unlock them').first().click();
+    await button(last, 'Start over with new keys').click();
+    await shot(last, 'dm-start-over');
+    await button(last, 'Lose them and start over').click();
+    await last.getByText('This device can open your direct messages.').waitFor();
+    await last.keyboard.press('Escape');
+    await say(last, 'Everything was lost');
+    await seen(mochi, 'Everything was lost');
+    await mochi.getByRole('alert').getByText('has new keys').waitFor();
+    await shot(mochi, 'dm-changed');
+    await button(mochi, 'OK').click();
+    await mochi.getByRole('alert').waitFor({ state: 'detached' });
+    await say(mochi, 'Welcome back');
+    await seen(last, 'Welcome back');
+    assert.equal(await last.getByText("This device can't open this message.").count(), 2, 'the old ones stay closed');
   },
 
   /** On a phone there is one pane at a time, and the back button goes back. */
