@@ -9,6 +9,7 @@ mod log;
 mod queries;
 mod read;
 mod tries;
+mod web;
 
 use std::{net::SocketAddr, ops::Deref, sync::Arc, time::Duration};
 
@@ -91,10 +92,14 @@ impl App {
     }
 
     fn router(self) -> Router {
+        let web = self.config.web.as_deref().map(web::files).unwrap_or_default();
         Router::new()
+            .route("/api/v1/server", get(about))
             .route("/api/v1/live", get(live::connect))
             .route("/healthz", get(healthy))
             .nest("/api/v1/auth", auth::routes())
+            .nest("/api", Router::new().fallback(async || error::Error::from(Code::NotFound)))
+            .merge(web)
             .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
             .layer(middleware::from_fn_with_state(self.clone(), auth::sessions::only_our_site))
             .with_state(self)
@@ -106,6 +111,11 @@ impl App {
         tracing::info!(events, sessions, "dropped what was too old");
         Ok(())
     }
+}
+
+/// What an app needs to know before anyone has signed in.
+async fn about(axum::extract::State(app): axum::extract::State<App>) -> axum::Json<serde_json::Value> {
+    axum::Json(serde_json::json!({ "domain": app.config.domain, "protocol": purrlor_protocol::PROTOCOL, "sign_up": app.config.sign_up }))
 }
 
 async fn healthy(axum::extract::State(app): axum::extract::State<App>) -> error::Result<&'static str> {

@@ -1,0 +1,266 @@
+//! Someone's own settings: how they sign in, their devices and how the app looks.
+use dioxus::prelude::*;
+use purrlor_core::now;
+use serde_json::{Value, json};
+
+use crate::{host, page, sign_in::Gate, state::{App, use_app}, ui::{Dialog, Field, Icon, Tabs}, words};
+
+#[component]
+pub fn Me() -> Element {
+    let app = use_app();
+    let at = use_signal(|| "Signing in");
+    let name = use_memo(move || app.account().map(|account| account.name).unwrap_or_default());
+    let mut sure = use_signal(|| false);
+    let unsent = app.now().and_then(|client| client.unsent().ok()).unwrap_or(0);
+    let leave = move |_| async move {
+        if unsent > 0 && !sure() {
+            return sure.set(true);
+        }
+        // Not in this window's own time: it goes away once the server says who is signed out.
+        dioxus::core::spawn_forever(async move {
+            if host::sign_out().await {
+                host::reload();
+            } else {
+                app.say_bad("The server can't be reached, so you can't be signed out now.");
+            }
+        });
+    };
+    rsx! {
+        Dialog { title: "You", wide: true, onclose: move |()| app.close(),
+            div { class: "settings",
+                Tabs { names: vec!["Signing in", "Devices", "Look"], at }
+                div { class: "body",
+                    p { class: "quiet", "Signed in as {name}" }
+                    match at() {
+                        "Devices" => rsx! { Devices {} },
+                        "Look" => rsx! { Look {} },
+                        _ => rsx! { Security {} },
+                    }
+                    hr {}
+                    if sure() {
+                        p { class: "wrong", role: "alert", "Not everything you did has been sent yet. If you sign out now, that is lost." }
+                    }
+                    button { class: "wide danger", onclick: leave, if sure() { "Sign out anyway" } else { "Sign out" } }
+                }
+            }
+        }
+    }
+}
+
+/// When a server only lets people in with a second step, and they have none yet.
+#[component]
+pub fn SetUp(ondone: EventHandler<()>) -> Element {
+    let mut had = use_signal(|| false);
+    rsx! {
+        Gate { title: "Add a second step",
+            p { "This server asks everyone for more than a password. Add a passkey or an authenticator app to go on." }
+            Security { onsecond: move |has| had.set(has) }
+            button { class: "main", disabled: !had(), onclick: move |_| ondone.call(()), "Go on" }
+        }
+    }
+}
+
+/// The passwords, passkeys and codes. All of these ask to confirm it's them.
+#[component]
+fn Security(#[props(default)] onsecond: Option<EventHandler<bool>>) -> Element {
+    let app = use_app();
+    let mut again = use_signal(|| 0_u32);
+    let me = use_resource(move || async move {
+        again.read();
+        let me = host::request("GET", "auth/me", None).await.ok()?;
+        if let Some(tell) = onsecond {
+            tell.call(me["second"].as_array().is_some_and(|steps| !steps.is_empty()));
+        }
+        Some(me)
+    });
+    // Shown once: the server only keeps a hash of them.
+    let mut codes = use_signal(Vec::<String>::new);
+    let mut adding = use_signal(|| None::<(String, String, String)>);
+    let (mut password, mut code) = (use_signal(String::new), use_signal(String::new));
+    let mut changed = move |answer: &Value| {
+        if let Some(new) = answer["recovery_codes"].as_array() {
+            codes.set(new.iter().filter_map(|code| code.as_str().map(str::to_owned)).collect());
+        }
+        again += 1;
+    };
+    let new_password = move |event: FormEvent| async move {
+        event.prevent_default();
+        if app.ask("POST", "auth/password", Some(json!({ "password": password() }))).await.is_some() {
+            password.set(String::new());
+            app.say("The password is changed. Your other devices are signed out.");
+        }
+    };
+    let add_passkey = move |_| async move {
+        let Some(start) = app.ask("POST", "auth/passkeys/start", None).await else { return };
+        let credential = match host::ask_passkey("create", &start["options"]).await {
+            Ok(Some(credential)) => credential,
+            Ok(None) => return,
+            Err(()) => return app.say_bad("This device already has a passkey for this account."),
+        };
+        if let Some(answer) = app.ask("POST", "auth/passkeys/finish", Some(json!({ "ticket": start["ticket"], "credential": credential, "name": host::app_name() }))).await {
+            changed(&answer);
+        }
+    };
+    let add_authenticator = move |_| async move {
+        let Some(start) = app.ask("POST", "auth/authenticator/start", None).await else { return };
+        let part = |name: &str| start[name].as_str().unwrap_or_default().to_owned();
+        code.set(String::new());
+        adding.set(Some((part("ticket"), part("secret"), part("address"))));
+    };
+    let finish_authenticator = move |event: FormEvent| async move {
+        event.prevent_default();
+        let Some((ticket, ..)) = adding() else { return };
+        let digits: String = code().chars().filter(char::is_ascii_digit).collect();
+        match host::request("POST", "auth/authenticator/finish", Some(json!({ "ticket": ticket, "code": digits }))).await {
+            Ok(answer) => {
+                adding.set(None);
+                changed(&answer);
+            }
+            Err(failure) if failure.code == purrlor_core::protocol::Code::SignedOut => app.say_bad("That code isn't right. Check that your phone's clock is."),
+            Err(failure) => app.say_bad(words::failure(&failure)),
+        }
+    };
+    let remove = move |path: String| {
+        spawn(async move {
+            if let Some(answer) = app.ask("DELETE", &path, None).await {
+                changed(&answer);
+            }
+        });
+    };
+    let new_codes = move |_| async move {
+        if let Some(answer) = app.ask("POST", "auth/recovery-codes", None).await {
+            changed(&answer);
+        }
+    };
+
+    let Some(loaded) = me() else { return rsx! { p { class: "quiet", "Loading…" } } };
+    let Some(me) = loaded else { return rsx! { p { class: "wrong", "The server can't be reached, so this can't be changed now." } } };
+    let has = |step: &str| me["second"].as_array().is_some_and(|steps| steps.iter().any(|there| there == step));
+    let passkeys = me["passkeys"].as_array().cloned().unwrap_or_default();
+    let left = me["recovery_codes_left"].as_i64().unwrap_or(0);
+    rsx! {
+        if !codes.read().is_empty() {
+            section { class: "codes",
+                h3 { "Your recovery codes" }
+                p { "Keep them somewhere safe, away from this device. Each gets you in once if you lose your other step. They aren't shown again." }
+                ol { for code in codes() { li { key: "{code}", code { "{code}" } } } }
+                div { class: "row",
+                    button { class: "wide", onclick: move |_| { page::call("copy", &[json!(codes().join("\n"))]); app.say("Copied."); }, Icon { name: "copy" } "Copy them" }
+                    button { class: "main", onclick: move |_| codes.set(vec![]), "I have kept them" }
+                }
+            }
+        }
+        h3 { "Passkeys" }
+        p { class: "quiet", "Sign in with your fingerprint, face or a security key, without a password." }
+        ul { class: "things",
+            for key in passkeys {
+                li { key: "{key[\"id\"]}",
+                    div { b { {key["name"].as_str().unwrap_or("Passkey")} } small { if let Some(used) = key["used"].as_i64() { "Last used: {words::moment(used, now())}" } else { "Not used yet" } } }
+                    button { class: "plain danger", "aria-label": "Remove this passkey", title: "Remove it", onclick: move |_| remove(format!("auth/passkeys/{}", key["id"].as_str().unwrap_or_default())), Icon { name: "trash" } }
+                }
+            }
+        }
+        if host::has_passkeys() {
+            button { class: "wide", onclick: add_passkey, Icon { name: "key" } "Add a passkey" }
+        } else {
+            p { class: "quiet", if host::WEB { "This browser can't make passkeys." } else { "Add passkeys in your browser, at {host::origin()}." } }
+        }
+        h3 { "Authenticator app" }
+        if has("totp") {
+            div { class: "row", p { "On" } button { class: "wide danger", onclick: move |_| remove("auth/authenticator".into()), "Turn it off" } }
+        } else if let Some((_, secret, address)) = adding() {
+            form { onsubmit: finish_authenticator,
+                p { "Scan this with the app, then enter the code it shows." }
+                Code { text: address }
+                p { class: "quiet", "Or enter this key: " code { "{secret}" } }
+                Field { label: "Code", value: code, autocomplete: "one-time-code", numeric: true }
+                button { class: "main", disabled: code.read().trim().is_empty(), "Turn it on" }
+            }
+        } else {
+            button { class: "wide", onclick: add_authenticator, "Add an authenticator app" }
+        }
+        if has("recovery") || left > 0 || has("totp") || has("passkey") {
+            h3 { "Recovery codes" }
+            div { class: "row", p { "{left} left" } button { class: "wide", onclick: new_codes, "Make new ones" } }
+        }
+        if onsecond.is_none() {
+            h3 { "Password" }
+            form { onsubmit: new_password,
+                Field { label: "New password", value: password, kind: "password", autocomplete: "new-password", hint: "At least 8 characters. Your other devices are signed out." }
+                button { class: "wide", disabled: password.read().chars().count() < 8, "Change it" }
+            }
+        }
+    }
+}
+
+/// A code to scan, drawn as squares on white so that every camera reads it.
+#[component]
+fn Code(text: String) -> Element {
+    let Ok(code) = qrcode::QrCode::new(text.as_bytes()) else { return rsx! {} };
+    let width = code.width();
+    let dark: String = code.to_colors().iter().enumerate().filter(|(_, color)| **color == qrcode::Color::Dark).map(|(at, _)| format!("M{} {}h1v1h-1z", at % width + 4, at / width + 4)).collect();
+    rsx! {
+        svg { class: "qr", view_box: "0 0 {width + 8} {width + 8}", role: "img", "aria-label": "Code to scan with an authenticator app", "shape-rendering": "crispEdges",
+            rect { width: "100%", height: "100%", fill: "#fff" }
+            path { d: "{dark}", fill: "#000" }
+        }
+    }
+}
+
+#[component]
+fn Devices() -> Element {
+    let app = use_app();
+    let mut again = use_signal(|| 0_u32);
+    let sessions = use_resource(move || async move {
+        again.read();
+        host::request("GET", "auth/sessions", None).await.ok()
+    });
+    let Some(loaded) = sessions() else { return rsx! { p { class: "quiet", "Loading…" } } };
+    let Some(Value::Array(all)) = loaded else { return rsx! { p { class: "wrong", "The server can't be reached." } } };
+    rsx! {
+        ul { class: "things",
+            for device in all {
+                li { key: "{device[\"id\"]}",
+                    div {
+                        b { {device["app"].as_str().unwrap_or("Unknown")} }
+                        small { if device["this"] == true { "This device" } else { "Last used: {words::moment(device[\"used\"].as_i64().unwrap_or(0), now())}" } }
+                    }
+                    if device["this"] != true {
+                        button { class: "link danger", onclick: move |_| {
+                            let path = format!("auth/sessions/{}", device["id"].as_str().unwrap_or_default());
+                            async move {
+                                app.ask("DELETE", &path, None).await;
+                                again += 1;
+                            }
+                        }, "Sign out" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn Look() -> Element {
+    let app = use_app();
+    let theme = use_signal(|| app.note("theme").unwrap_or_default());
+    let accent = use_signal(|| app.note("accent").unwrap_or_default());
+    let pick = move |app: App, mut which: Signal<String>, name: &'static str, value: &'static str| {
+        which.set(value.into());
+        app.set_note(name, value);
+        page::call("look", &[json!(*theme.peek()), json!(*accent.peek())]);
+    };
+    rsx! {
+        fieldset { class: "looks", legend { "Theme" }
+            for (value, name) in [("", "As the device"), ("dark", "Dark"), ("light", "Light")] {
+                button { key: "{name}", r#type: "button", "aria-pressed": if *theme.read() == value { "true" } else { "false" }, onclick: move |_| pick(app, theme, "theme", value), "{name}" }
+            }
+        }
+        fieldset { class: "looks", legend { "Accent" }
+            for (value, name) in [("", "Ice"), ("rose", "Rose"), ("mint", "Mint"), ("amber", "Amber"), ("violet", "Violet")] {
+                button { key: "{name}", r#type: "button", "aria-pressed": if *accent.read() == value { "true" } else { "false" }, onclick: move |_| pick(app, accent, "accent", value), span { class: "dot", "data-accent": if value.is_empty() { "ice" } else { value } } "{name}" }
+            }
+        }
+        p { class: "quiet", "This is kept on this device." }
+    }
+}

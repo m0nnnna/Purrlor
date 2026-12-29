@@ -1,0 +1,194 @@
+//! The pieces every screen is made of.
+use dioxus::prelude::*;
+use serde_json::json;
+
+use crate::{page::{self, use_page}, state::use_app, words};
+
+/// Line icons on a 24 by 24 grid, in the colour of the text around them.
+#[component]
+pub fn Icon(name: &'static str) -> Element {
+    let lines = match name {
+        "hash" => "M4 9h16M4 15h16M10 3 8 21M16 3l-2 18",
+        "volume" => "M11 5 6 9H2v6h4l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14",
+        "lock" => "M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4",
+        "plus" => "M12 5v14M5 12h14",
+        "close" => "M6 6l12 12M18 6 6 18",
+        "back" => "M15 5l-7 7 7 7",
+        "down" => "M6 9l6 6 6-6",
+        "up" => "M6 15l6-6 6 6",
+        "send" => "M4 12 21 4l-6 17-3-7-8-2z",
+        "reply" => "M9 7 4 12l5 5M4 12h10a6 6 0 0 1 6 6v1",
+        "pencil" => "M4 20l1-5L16 4l4 4L9 19l-5 1z",
+        "trash" => "M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14",
+        "people" => "M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M16 3.5a4 4 0 0 1 0 7M19 14.5a5 5 0 0 1 3 4.5v2",
+        "invite" => "M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M19 8v6M16 11h6",
+        "gear" => "M4 7h10M18 7h2M4 17h2M10 17h10M16 4.500v5M8 14.500v5",
+        "copy" => "M9 9h11v11H9zM5 15H4V4h11v1",
+        "key" => "M8 19a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM11 12 20 3M16 7l3 3",
+        "warn" => "M12 4 2.500 20h19zM12 10v4M12 17v.5",
+        _ => "",
+    };
+    rsx! {
+        svg { class: "icon", view_box: "0 0 24 24", "aria-hidden": "true", path { d: lines } }
+    }
+}
+
+#[component]
+pub fn Avatar(name: String, #[props(default)] small: bool) -> Element {
+    let hue = words::hue(&name);
+    rsx! {
+        span { class: if small { "avatar small" } else { "avatar" }, style: "--hue:{hue}", "aria-hidden": "true", {words::initials(&name)} }
+    }
+}
+
+/// A window on top of everything. It keeps the focus inside, and Escape or a click outside closes it.
+#[component]
+pub fn Dialog(title: String, onclose: EventHandler<()>, #[props(default)] wide: bool, children: Element) -> Element {
+    let id = use_hook(|| format!("dialog-{}", purrlor_core::protocol::Id::new()));
+    use_page("dialog", id.clone(), move |_| onclose.call(()));
+    rsx! {
+        dialog { id: "{id}", class: if wide { "dialog large" } else { "dialog" }, "aria-labelledby": "{id}-title",
+            div { class: "inside",
+                header {
+                    h2 { id: "{id}-title", "{title}" }
+                    button { class: "plain", r#type: "button", "aria-label": "Close", onclick: move |_| onclose.call(()), Icon { name: "close" } }
+                }
+                {children}
+            }
+        }
+    }
+}
+
+/// A line of text to fill in.
+#[component]
+pub fn Field(
+    label: String,
+    value: Signal<String>,
+    #[props(default = "text")] kind: &'static str,
+    #[props(default)] hint: String,
+    #[props(default)] placeholder: String,
+    #[props(default = "off")] autocomplete: &'static str,
+    #[props(default)] most: Option<i64>,
+    #[props(default)] focus: bool,
+    #[props(default)] numeric: bool,
+) -> Element {
+    let mut value = value;
+    // While someone types, the field's own text counts: in the desktop app an answer to an earlier letter can
+    // come after the next one. Only a change from elsewhere is written into it.
+    let mut typed = use_hook(|| CopyValue::new(value.peek().clone()));
+    let id = use_hook(|| format!("field-{}", purrlor_core::protocol::Id::new()));
+    use_effect({
+        let id = id.clone();
+        move || {
+            let now = value();
+            if *typed.peek() != now {
+                page::call("put", &[json!(id), json!(now)]);
+                typed.set(now);
+            }
+        }
+    });
+    rsx! {
+        div { class: "field",
+            label { r#for: "{id}", "{label}" }
+            input {
+                id: "{id}",
+                r#type: kind,
+                initial_value: "{value.peek()}",
+                placeholder: "{placeholder}",
+                autocomplete,
+                autocapitalize: "none",
+                spellcheck: "false",
+                maxlength: most,
+                inputmode: if numeric { "numeric" },
+                "data-focus": if focus { "true" },
+                "aria-describedby": if !hint.is_empty() { "{id}-hint" },
+                oninput: move |event| {
+                    typed.set(event.value());
+                    value.set(event.value());
+                },
+            }
+            if !hint.is_empty() {
+                small { id: "{id}-hint", "{hint}" }
+            }
+        }
+    }
+}
+
+/// One of several, each a value and what it is called.
+#[component]
+pub fn Pick(label: String, options: Vec<(String, String)>, at: String, #[props(default)] inline: bool, #[props(default)] disabled: bool, onpick: EventHandler<String>) -> Element {
+    let id = use_hook(|| format!("pick-{}", purrlor_core::protocol::Id::new()));
+    rsx! {
+        div { class: if inline { "field inline" } else { "field" },
+            label { r#for: "{id}", "{label}" }
+            select { id: "{id}", disabled, onchange: move |event| onpick.call(event.value()),
+                for (value, name) in options {
+                    option { key: "{value}", value: "{value}", selected: value == at, "{name}" }
+                }
+            }
+        }
+    }
+}
+
+/// The same for numbers.
+pub fn named<const N: usize>(all: [(u32, &str); N]) -> Vec<(String, String)> {
+    all.map(|(count, name)| (count.to_string(), name.to_owned())).into()
+}
+
+#[component]
+pub fn Switch(label: String, #[props(default)] hint: String, on: bool, #[props(default)] disabled: bool, onchange: EventHandler<bool>) -> Element {
+    rsx! {
+        label { class: "switch",
+            span {
+                "{label}"
+                if !hint.is_empty() {
+                    small { "{hint}" }
+                }
+            }
+            input { r#type: "checkbox", role: "switch", checked: on, disabled, onchange: move |event| onchange.call(event.checked()) }
+        }
+    }
+}
+
+/// Tabs on the left of a settings window, or above it on a phone.
+#[component]
+pub fn Tabs(names: Vec<&'static str>, at: Signal<&'static str>) -> Element {
+    let mut at = at;
+    rsx! {
+        div { class: "tabs", role: "tablist",
+            for name in names {
+                button { key: "{name}", r#type: "button", role: "tab", "aria-selected": if at() == name { "true" } else { "false" }, onclick: move |_| at.set(name), "{name}" }
+            }
+        }
+    }
+}
+
+/// Short messages about what just happened.
+#[component]
+pub fn Notes() -> Element {
+    let app = use_app();
+    let mut notes = app.notes;
+    // Above any window that was opened before it.
+    use_effect(move || {
+        if !notes.read().is_empty() {
+            page::call("raise", &[json!("notes")]);
+        }
+    });
+    rsx! {
+        div { id: "notes", class: "notes", popover: "manual", role: "status", "aria-live": "polite",
+            for note in notes() {
+                button { key: "{note.id}", class: if note.bad { "note bad" } else { "note" }, r#type: "button", title: "Dismiss", onclick: move |_| notes.write().retain(|there| there.id != note.id), "{note.text}" }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn Spinner() -> Element {
+    let mut long = use_signal(|| false);
+    use_future(move || async move {
+        purrlor_core::sleep(std::time::Duration::from_secs(5)).await;
+        long.set(true);
+    });
+    rsx! { div { class: "splash", role: "status", span { class: "mark", "Purrlor" } span { class: "bar" } if long() { p { class: "quiet", "The server isn't answering. Still trying…" } } } }
+}

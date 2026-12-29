@@ -1,22 +1,22 @@
-//! The connection for desktop and Android: connects, hands frames to the engine, and connects again.
+//! The connection: connects, hands frames to the engine, and connects again.
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
-use futures_util::{SinkExt, StreamExt};
-use purrlor_protocol::{Account, Action, Answer, Code, FromApp, FromServer, Id, MAX_FRAME, Query, decode, encode};
-use tokio::{sync::{Notify, oneshot, watch}, task::JoinHandle, time::{sleep, timeout}};
-use tokio_tungstenite::{connect_async_with_config, tungstenite::{Message as Frame, protocol::WebSocketConfig}};
+use futures_util::future::{AbortHandle, abortable};
+use purrlor_protocol::{Account, Action, Answer, Code, FromApp, FromServer, Id, Member, Query, decode, encode};
+use tokio::sync::{Notify, oneshot, watch};
 
-use crate::{Badge, Engine, Place, Shown, Store, Verdict, protocol::Space};
+use crate::{Badge, Engine, Place, Shown, Store, Verdict, net::{In, Out, connect, now, sleep, spawn, within}, protocol::Space};
 
 #[derive(Debug, Clone)]
 pub struct Options {
     /// `wss://purr.example/api/v1/live`
     pub address: String,
-    pub token: String,
+    /// `None` in a browser, which has it in a cookie that pages can't read.
+    pub token: Option<String>,
     /// What the person's list of devices calls this one.
     pub app: String,
     /// The first and the longest wait before connecting again. It doubles in between.
@@ -25,7 +25,7 @@ pub struct Options {
 
 impl Options {
     pub fn new(address: impl Into<String>, token: impl Into<String>, app: impl Into<String>) -> Self {
-        Self { address: address.into(), token: token.into(), app: app.into(), wait: (Duration::from_millis(500), Duration::from_secs(30)) }
+        Self { address: address.into(), token: Some(token.into()), app: app.into(), wait: (Duration::from_millis(500), Duration::from_secs(30)) }
     }
 }
 
@@ -39,8 +39,10 @@ pub enum Status {
     Stopped(Code),
 }
 
-/// The server pings every 25 seconds. This long without a word and it is gone.
-const SILENCE: Duration = Duration::from_secs(60);
+/// This long without a word and the server is asked for one. A browser doesn't tell us of its pings.
+const QUIET: Duration = Duration::from_secs(30);
+/// How long it then has to answer, before we take it for gone.
+const PONG: Duration = Duration::from_secs(10);
 const CONNECT: Duration = Duration::from_secs(15);
 
 struct Shared {
@@ -49,6 +51,8 @@ struct Shared {
     waiting: Mutex<HashMap<u64, oneshot::Sender<Result<Answer, Code>>>>,
     /// The engine has something to send.
     send: Notify,
+    /// Something happened that makes it worth trying right now.
+    hurry: Notify,
     status: watch::Sender<Status>,
     /// Goes up whenever the store may have changed, for screens to look again.
     changed: watch::Sender<u64>,
@@ -79,14 +83,10 @@ impl Shared {
     }
 }
 
-fn now() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as i64)
-}
-
 /// A signed-in account on this device. Connects until it is dropped.
 pub struct Client {
     shared: Arc<Shared>,
-    running: JoinHandle<()>,
+    running: AbortHandle,
 }
 
 impl Drop for Client {
@@ -97,12 +97,17 @@ impl Drop for Client {
 
 impl Client {
     pub fn start(store: Store, options: Options) -> Self {
-        // Which encryption code to use, unless another part of the app has chosen. Without one, connecting panics.
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let engine = Mutex::new(Engine::new(store, &options.app));
-        let shared = Arc::new(Shared { engine, waiting: Mutex::default(), send: Notify::new(), status: watch::Sender::new(Status::Connecting), changed: watch::Sender::new(0) });
-        let running = tokio::spawn(run(shared.clone(), options));
+        let shared = Arc::new(Shared { engine, waiting: Mutex::default(), send: Notify::new(), hurry: Notify::new(), status: watch::Sender::new(Status::Connecting), changed: watch::Sender::new(0) });
+        let (work, running) = abortable(run(shared.clone(), options));
+        spawn(async move { let _ = work.await; });
         Self { shared, running }
+    }
+
+    /// Stops for good, also for those who still hold on to it.
+    pub fn close(&self) {
+        self.running.abort();
+        self.shared.change();
     }
 
     pub fn status(&self) -> watch::Receiver<Status> {
@@ -119,6 +124,56 @@ impl Client {
         self.shared.send.notify_one();
         self.shared.change();
         done
+    }
+
+    /// Connects now instead of when it was going to, and makes sure of a connection there is. For when the
+    /// device wakes up or finds a network again.
+    pub fn hurry(&self) {
+        self.shared.hurry.notify_one();
+    }
+
+    /// Anything else to do with the store. It must not change what the engine relies on.
+    pub fn store<T>(&self, work: impl FnOnce(&mut Store) -> T) -> T {
+        work(&mut self.shared.engine().store)
+    }
+
+    /// Does something and waits until the server has or won't. For what the person watches happen. One that is
+    /// refused is not kept.
+    pub async fn settle(&self, action: Action) -> Result<(), Code> {
+        let mut changed = self.changed();
+        let seq = self.act(action).map_err(|_| Code::Unknown)?;
+        loop {
+            let pending = self.store(|store| store.outbox()).map_err(|_| Code::Unknown)?.into_iter().find(|pending| pending.seq == seq);
+            match pending {
+                None => return Ok(()),
+                Some(pending) => if let Some(why) = pending.failed {
+                    let _ = self.drop_unsent(seq);
+                    return Err(why);
+                }
+            }
+            changed.changed().await.map_err(|_| Code::HomeOffline)?;
+        }
+    }
+
+    /// Takes over what another copy of the store still had to send, and sends it.
+    pub fn adopt(&self, other: &Store) -> rusqlite::Result<()> {
+        self.with(|engine| {
+            engine.store.adopt(other)?;
+            engine.flush(now())
+        })
+    }
+
+    /// Everyone in a Space, as far as is known. The first call asks for them, and [`Client::changed`] says when
+    /// they are there.
+    pub fn members(&self, space: Id) -> Vec<Member> {
+        let members = self.shared.engine().members(space);
+        self.shared.send.notify_one();
+        members
+    }
+
+    /// Goes up when what [`Client::members`] gives for a Space may have changed.
+    pub fn members_changed(&self, space: Id) -> u64 {
+        self.shared.engine().members_changed(space)
     }
 
     /// Does something. It is stored when this returns, and is sent when it can be.
@@ -138,7 +193,7 @@ impl Client {
         self.with(|engine| engine.open(space, channel))
     }
 
-    pub fn close(&self, channel: Id) -> rusqlite::Result<()> {
+    pub fn close_channel(&self, channel: Id) -> rusqlite::Result<()> {
         self.with(|engine| {
             engine.close(channel);
             Ok(())
@@ -147,7 +202,11 @@ impl Client {
 
     /// Fetches older messages. False if there are none, or some are on their way.
     pub fn older(&self, space: Id, channel: Id) -> rusqlite::Result<bool> {
-        self.with(|engine| engine.older(space, channel))
+        let asked = self.shared.engine().older(space, channel)?;
+        if asked {
+            self.shared.send.notify_one();
+        }
+        Ok(asked)
     }
 
     /// Looks something up on the server: `home_offline` if it can't be reached.
@@ -216,39 +275,61 @@ async fn run(shared: Arc<Shared>, options: Options) {
         };
         wait = (wait * 2).min(longest);
         shared.set(Status::Offline);
-        sleep(pause).await;
+        tokio::select! {
+            () = sleep(pause) => {}
+            () = shared.hurry.notified() => {}
+        }
     }
 }
 
 async fn connection(shared: &Shared, options: &Options, greeted: &mut bool) -> Over {
-    let limits = WebSocketConfig::default().max_message_size(Some(MAX_FRAME)).max_frame_size(Some(MAX_FRAME));
-    let Ok(Ok((socket, _))) = timeout(CONNECT, connect_async_with_config(&options.address, Some(limits), true)).await else { return Over::Lost };
-    let (mut to, mut from) = socket.split();
-    let frame = |frame: &FromApp| Frame::binary(encode(frame));
-    let hello = shared.engine().hello(Some(options.token.clone()));
-    match hello {
-        Ok(hello) if to.send(frame(&hello)).await.is_ok() => {}
-        Ok(_) => return Over::Lost,
+    let hello = shared.engine().hello(options.token.clone());
+    let hello = match hello {
+        Ok(hello) => hello,
         Err(error) => return broken(&error),
-    }
+    };
+    let start = within(CONNECT, async {
+        let (mut to, from) = connect(&options.address).await?;
+        to.send(encode(&hello)).await.then_some((to, from))
+    });
+    let Some(Some((mut to, mut from))) = start.await else { return Over::Lost };
+    talk(shared, &mut to, &mut from, greeted).await
+}
+
+async fn talk(shared: &Shared, to: &mut Out, from: &mut In, greeted: &mut bool) -> Over {
+    // Until when the server may be silent, and whether it has been asked for a word.
+    let until = |patience: Duration| now() + patience.as_millis() as i64;
+    let (mut silent, mut asked) = (until(QUIET), false);
     loop {
         let (out, next) = {
             let mut engine = shared.engine();
             (engine.outgoing(), engine.next_flush())
         };
         for next in &out {
-            if to.send(frame(next)).await.is_err() {
+            if !to.send(encode(next)).await {
                 return Over::Lost;
             }
         }
-        let rest = next.map_or(Duration::MAX, |then| Duration::from_millis((then - now()).max(1) as u64));
+        let left = |then: i64| Duration::from_millis((then - now()).max(1) as u64);
+        let rest = next.map_or(Duration::MAX, left);
         tokio::select! {
-            got = timeout(SILENCE, from.next()) => {
+            got = within(left(silent), from.next()) => {
                 let bytes = match got {
-                    Ok(Some(Ok(Frame::Binary(bytes)))) => bytes,
-                    Ok(Some(Ok(Frame::Close(_)) | Err(_)) | None) | Err(_) => return Over::Lost,
-                    Ok(Some(Ok(_))) => continue,
+                    Some(Some(bytes)) => bytes,
+                    Some(None) => return Over::Lost,
+                    None if asked => return Over::Lost,
+                    None => {
+                        (silent, asked) = (until(PONG), true);
+                        if !to.send(encode(&FromApp::Ping)).await {
+                            return Over::Lost;
+                        }
+                        continue;
+                    }
                 };
+                (silent, asked) = (until(QUIET), false);
+                if bytes.is_empty() {
+                    continue;
+                }
                 let frame: FromServer = match decode(&bytes) {
                     Ok(frame) => frame,
                     Err(error) => {
@@ -279,6 +360,12 @@ async fn connection(shared: &Shared, options: &Options, greeted: &mut bool) -> O
                 }
             }
             () = shared.send.notified() => {}
+            () = shared.hurry.notified() => {
+                (silent, asked) = (until(PONG), true);
+                if !to.send(encode(&FromApp::Ping)).await {
+                    return Over::Lost;
+                }
+            }
             () = sleep(rest) => {
                 if let Err(error) = shared.engine().flush(now()) {
                     return broken(&error);

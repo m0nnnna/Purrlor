@@ -5,37 +5,18 @@
 //   cargo build -p purrlor-server            (in crates/)
 //   node crates/dev/passkeys.mjs             (needs apps/web's npm ci, for Playwright)
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { statSync } from 'node:fs';
+import { chromium, passkeyDevice, start } from './server.mjs';
 
-const here = import.meta.dirname;
-const { chromium } = createRequire(join(here, '../../apps/web/package.json'))('@playwright/test');
-const origin = 'http://localhost:18080';
-const folder = mkdtempSync(join(tmpdir(), 'purrlor-passkeys-'));
-const database = `passkeys_${process.pid}`;
-const sql = (text) => execFileSync('docker', ['compose', '-f', join(here, 'compose.yml'), 'exec', '-T', 'postgres', 'psql', '-U', 'postgres', '-qc', text]);
-const env = {
-  ...process.env,
-  DATABASE_URL: `postgres://postgres:purrlor@127.0.0.1:55432/${database}`,
-  PURRLOR_DOMAIN: 'localhost', PURRLOR_ORIGIN: origin, PURRLOR_LISTEN: '127.0.0.1:18080',
-  PURRLOR_SIGN_UP: 'on', PURRLOR_SECRET_FILE: join(folder, 'secret.key'),
-};
-const program = join(here, '../target/debug/purrlor-server');
+const server = await start('passkeys');
+const { origin } = server;
 
 /** A browser profile with a passkey device. `verified` is whether its fingerprint reader knows the person. */
 async function device(browser, verified = true) {
   const context = await browser.newContext();
   const page = await context.newPage();
-  // The server has no web app yet (R8). Any page of its own will do.
   await page.goto(`${origin}/healthz`);
-  const devtools = await context.newCDPSession(page);
-  await devtools.send('WebAuthn.enable');
-  await devtools.send('WebAuthn.addVirtualAuthenticator', {
-    options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: verified, automaticPresenceSimulation: true },
-  });
+  await passkeyDevice(page, verified);
   const post = (path, body, method = 'POST') => page.evaluate(async ([path, body, method]) => {
     const answer = await fetch(`/api/v1/auth/${path}`, { method, headers: { 'content-type': 'application/json' }, body: body && JSON.stringify(body) });
     return { status: answer.status, ...(await answer.json().catch(() => ({}))) };
@@ -69,15 +50,9 @@ async function device(browser, verified = true) {
   };
 }
 
-sql(`create database ${database}`);
-const server = spawn(program, { env, stdio: ['ignore', 'inherit', 'inherit'] });
 let browser;
 try {
-  for (let tries = 0; !(await fetch(`${origin}/healthz`).catch(() => null))?.ok; tries++) {
-    assert(tries < 100, 'the server starts');
-    await new Promise((done) => setTimeout(done, 100));
-  }
-  assert.equal(statSync(env.PURRLOR_SECRET_FILE).mode & 0o777, 0o600, 'only the server reads its key');
+  assert.equal(statSync(server.secret).mode & 0o777, 0o600, 'only the server reads its key');
   browser = await chromium.launch();
   const [phone, laptop, stranger] = [await device(browser), await device(browser), await device(browser, false)];
   const password = 'correct horse battery';
@@ -110,15 +85,11 @@ try {
   await assert.rejects(stranger.add('unverified'), /NotAllowedError/);
   assert.equal((await laptop.signIn((options) => ({ ...options, challenge: 'AAAA' }))).status, 401, 'an answer to another question');
 
-  execFileSync(program, ['admin', 'mochi'], { env });
+  server.run('admin', 'mochi');
   assert.equal((await phone.me()).admin, true);
-  const closed = new Promise((done) => server.once('exit', done));
-  server.kill('SIGTERM');
-  assert.equal(await closed, 0, 'it closes cleanly');
+  assert.equal(await server.down(), 0, 'it closes cleanly');
   console.log('passkeys: all good');
 } finally {
   await browser?.close();
-  server.kill();
-  sql(`drop database if exists ${database} with (force)`);
-  rmSync(folder, { recursive: true });
+  await server.drop();
 }

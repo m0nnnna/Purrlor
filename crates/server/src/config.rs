@@ -1,4 +1,4 @@
-use std::{env, fs, io::Write, os::unix::fs::OpenOptionsExt, path::Path};
+use std::{env, fs, io::Write, os::unix::fs::OpenOptionsExt, path::{Path, PathBuf}};
 
 use webauthn_rs::prelude::Url;
 
@@ -16,6 +16,8 @@ pub struct Config {
     /// Encrypts authenticator secrets and keys the hashes of recovery codes.
     pub secret: [u8; 32],
     pub limits: Limits,
+    /// The folder with the web app, if this server is to serve it.
+    pub web: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy)]
@@ -52,6 +54,7 @@ impl Config {
             behind_proxy: on("PURRLOR_BEHIND_PROXY")?,
             secret: secret(Path::new(&need("PURRLOR_SECRET_FILE")?))?,
             limits: Limits::default(),
+            web: get("PURRLOR_WEB").map(Into::into),
         })
     }
 

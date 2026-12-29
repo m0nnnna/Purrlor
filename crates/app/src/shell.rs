@@ -1,0 +1,432 @@
+//! The frame: Spaces on the rail, a Space's channels, and what is in the open one.
+use dioxus::prelude::*;
+use purrlor_core::{Badge, Status, now, protocol::{Action, Answer, Channel, Id, Kind, Permission, Query, Rule}};
+
+use crate::{
+    chat::Chat, me::Me, members::{Members, MemberCard}, space::{ChannelSettings, SpaceSettings},
+    state::{Ask, At, Open, may, provide_crowd, use_app}, ui::{Avatar, Dialog, Field, Icon, Pick, Spinner, Switch}, words,
+};
+
+#[component]
+pub fn Shell() -> Element {
+    let app = use_app();
+    provide_crowd();
+    let spaces = use_memo(move || app.look(|store| store.spaces()));
+    let at = (app.at)();
+
+    // Somewhere to be: where they were last, or the first Space.
+    use_effect(move || {
+        let spaces = spaces.read();
+        let gone = match (app.at)() {
+            At::Nowhere => true,
+            // On a new device the first moment has no Spaces yet, and a link must not end up somewhere else.
+            At::Space(space, _) => !spaces.iter().any(|there| there.id == space) && !app.look(|store| store.coming(space)),
+            _ => false,
+        };
+        if gone {
+            let last = app.note("last").and_then(|id| id.parse::<Id>().ok()).filter(|last| spaces.iter().any(|space| space.id == *last));
+            match last.or(spaces.first().map(|space| space.id)) {
+                Some(space) => app.move_to(At::Space(space, if (app.narrow)() { None } else { app.last_in(space) })),
+                None if *app.at.peek() != At::Nowhere => app.move_to(At::Nowhere),
+                None => {}
+            }
+        }
+    });
+    // Next to the list there is always a channel open, also after the open one is deleted or hidden.
+    use_effect(move || {
+        if let At::Space(space, channel) = (app.at)() {
+            let there = channel.is_some_and(|channel| app.channels(space).iter().any(|badge| badge.channel.id == channel));
+            if !there && spaces.read().iter().any(|there| there.id == space) {
+                let next = if (app.narrow)() { None } else { app.last_in(space) };
+                if next != channel {
+                    app.move_to(At::Space(space, next));
+                }
+            }
+        }
+    });
+
+    let (space, channel) = match at {
+        At::Space(space, _) if !spaces.read().iter().any(|there| there.id == space) => return rsx! { Spinner {} },
+        At::Space(space, channel) => (Some(space), channel),
+        _ => (None, None),
+    };
+    rsx! {
+        div { class: "shell", "data-pane": if channel.is_some() { "chat" } else { "list" },
+            Offline {}
+            Rail {}
+            if let Some(space) = space {
+                Channels { key: "{space}", space, open: channel }
+                if let Some(channel) = channel {
+                    // A list of one: keys only count inside a list, and each channel needs its own state.
+                    for channel in [channel] {
+                        Chat { key: "{channel}", space, channel }
+                    }
+                    if (app.members)() {
+                        Members { key: "{space}", space }
+                    }
+                } else if !(app.narrow)() {
+                    main { class: "empty", h1 { "No channel to show" } p { "There is none here that you can see." } }
+                }
+            } else {
+                Welcome {}
+            }
+        }
+        if let At::Invite(invite) = at {
+            Invited { key: "{invite}", invite }
+        }
+        match (app.open)() {
+            Some(Open::NewSpace) => rsx! { NewSpace {} },
+            Some(Open::NewChannel(space, parent)) => rsx! { NewChannel { space, parent } },
+            Some(Open::Space(space)) => rsx! { SpaceSettings { space } },
+            Some(Open::Channel(space, channel)) => rsx! { ChannelSettings { space, channel } },
+            Some(Open::Member(space, account)) => rsx! { MemberCard { space, account } },
+            Some(Open::Me) => rsx! { Me {} },
+            Some(Open::Ask(ask)) => rsx! { Asked { ask } },
+            None => rsx! {},
+        }
+    }
+}
+
+/// Says so when there has been no connection for a moment. A short break isn't worth a word.
+#[component]
+fn Offline() -> Element {
+    let app = use_app();
+    let mut shown = use_signal(|| false);
+    let mut since = use_signal(|| 0_u32);
+    use_effect(move || {
+        if (app.status)() == Status::Online {
+            shown.set(false);
+            since += 1;
+        } else {
+            let this = *since.peek();
+            spawn(async move {
+                purrlor_core::sleep(std::time::Duration::from_secs(3)).await;
+                if *since.peek() == this {
+                    shown.set(true);
+                }
+            });
+        }
+    });
+    rsx! {
+        if shown() {
+            p { class: "offline", role: "status", "No connection. You can read and write: it is sent when you're back." }
+        }
+    }
+}
+
+#[component]
+fn Rail() -> Element {
+    let app = use_app();
+    let spaces = use_memo(move || app.look(|store| store.spaces()));
+    let unread = use_memo(move || app.look(|store| store.unread()));
+    let me = use_memo(move || app.account().map(|account| account.name).unwrap_or_default());
+    let here = match (app.at)() {
+        At::Space(space, _) => Some(space),
+        _ => None,
+    };
+    rsx! {
+        nav { class: "rail", "aria-label": "Spaces",
+            div { class: "spaces",
+                for space in spaces() {
+                    button {
+                        key: "{space.id}",
+                        class: "space",
+                        title: "{space.name}",
+                        "aria-label": if unread.read().contains_key(&space.id) { "{space.name}, unread messages" } else { "{space.name}" },
+                        "aria-current": if here == Some(space.id) { "true" },
+                        "data-unread": if unread.read().contains_key(&space.id) { "true" },
+                        style: "--hue:{words::hue(&space.id.to_string())}",
+                        onclick: move |_| app.go_to(space.id),
+                        {words::initials(&space.name)}
+                    }
+                }
+                button { class: "space add", title: "Make or join a Space", "aria-label": "Make or join a Space", onclick: move |_| app.show(Open::NewSpace), Icon { name: "plus" } }
+            }
+            button { class: "self", title: "You and your settings", "aria-label": "You and your settings", onclick: move |_| app.show(Open::Me), Avatar { name: me() } }
+        }
+    }
+}
+
+#[component]
+fn Channels(space: Id, open: Option<Id>) -> Element {
+    let app = use_app();
+    let place = use_memo(move || app.place(space));
+    let channels = use_memo(move || app.channels(space));
+    let mut folded = use_signal(|| app.note(&format!("folded {space}")).unwrap_or_default().split(' ').filter_map(|id| id.parse::<Id>().ok()).collect::<Vec<_>>());
+    let mut fold = move |category: Id| {
+        let mut now = folded.write();
+        match now.iter().position(|there| *there == category) {
+            Some(at) => drop(now.remove(at)),
+            None => now.push(category),
+        }
+        app.set_note(&format!("folded {space}"), &now.iter().map(Id::to_string).collect::<Vec<_>>().join(" "));
+    };
+    let Some(place) = place() else { return rsx! { nav { class: "channels" } } };
+    let everyone = place.space.id;
+    let manage = may(&place, Permission::ChannelManage, None);
+    let shown = channels().into_iter().filter(|Badge { channel, counts }| {
+        // A folded category still shows what is unread in it.
+        let in_folded = channel.parent.is_some_and(|parent| folded.read().contains(&parent));
+        !in_folded || counts.unread > 0 || open == Some(channel.id)
+    });
+    rsx! {
+        nav { class: "channels", "aria-label": "Channels",
+            header {
+                button { class: "title", onclick: move |_| app.show(Open::Space(space)), title: "About this Space", h2 { "{place.space.name}" } Icon { name: "down" } }
+            }
+            div { class: "list",
+                for Badge { channel, counts } in shown {
+                    if channel.kind == Kind::Category {
+                        div { key: "{channel.id}", class: "category",
+                            button { "aria-expanded": if folded.read().contains(&channel.id) { "false" } else { "true" }, onclick: move |_| fold(channel.id), Icon { name: "down" } span { "{channel.name}" } }
+                            if manage {
+                                button { class: "plain", title: "New channel here", "aria-label": "New channel in {channel.name}", onclick: move |_| app.show(Open::NewChannel(space, Some(channel.id))), Icon { name: "plus" } }
+                            }
+                            if may(&place, Permission::ChannelManage, Some(&channel)) {
+                                button { class: "plain", title: "Settings", "aria-label": "Settings of {channel.name}", onclick: move |_| app.show(Open::Channel(space, channel.id)), Icon { name: "gear" } }
+                            }
+                        }
+                    } else {
+                        div { key: "{channel.id}", class: "channel", "data-on": if open == Some(channel.id) { "true" }, "data-unread": if counts.unread > 0 { "true" },
+                            button {
+                                disabled: channel.kind != Kind::Text,
+                                title: if channel.kind == Kind::Voice { "Voice comes later" },
+                                "aria-current": if open == Some(channel.id) { "page" },
+                                onclick: move |_| app.go(At::Space(space, Some(channel.id))),
+                                Icon { name: icon(&channel.kind, &channel.rules, everyone) }
+                                span { "{channel.name}" }
+                                if counts.unread > 0 {
+                                    b { class: "badge", "aria-label": "{counts.unread} unread", if counts.unread > 99 { "99+" } else { "{counts.unread}" } }
+                                }
+                            }
+                            if may(&place, Permission::ChannelManage, Some(&channel)) {
+                                button { class: "plain", title: "Settings", "aria-label": "Settings of {channel.name}", onclick: move |_| app.show(Open::Channel(space, channel.id)), Icon { name: "gear" } }
+                            }
+                        }
+                    }
+                }
+                if manage {
+                    button { class: "link", onclick: move |_| app.show(Open::NewChannel(space, None)), Icon { name: "plus" } "New channel" }
+                }
+            }
+        }
+    }
+}
+
+/// A channel not everyone can see has a lock.
+pub fn icon(kind: &Kind, rules: &[Rule], everyone: Id) -> &'static str {
+    match kind {
+        _ if rules.iter().any(|rule| rule.role == everyone && rule.deny.has(Permission::ChannelSee)) => "lock",
+        Kind::Voice => "volume",
+        _ => "hash",
+    }
+}
+
+#[component]
+fn Welcome() -> Element {
+    let app = use_app();
+    rsx! {
+        main { class: "empty",
+            h1 { "Your Spaces will be here" }
+            p { "Make one for your friends, or open an invite link that someone sent you." }
+            button { class: "main", onclick: move |_| app.show(Open::NewSpace), "Make or join a Space" }
+        }
+    }
+}
+
+/// The invite in a link, or in what someone pasted.
+fn invite_in(text: &str) -> Option<Id> {
+    text.trim().trim_end_matches('/').rsplit('/').next()?.parse().ok()
+}
+
+#[component]
+fn NewSpace() -> Element {
+    let app = use_app();
+    let (name, link) = (use_signal(String::new), use_signal(String::new));
+    let make = move |event: FormEvent| async move {
+        event.prevent_default();
+        let (space, channel) = (Id::new(), Id::new());
+        if app.settle(Action::SpaceCreate { space, name: name().trim().into() }).await {
+            // Somewhere to talk from the start.
+            app.settle(Action::ChannelCreate { space, channel, name: "general".into(), kind: Kind::Text, parent: None, rules: vec![] }).await;
+            app.go_when_there(space, Some(channel)).await;
+            // Last, since what a window does ends with it.
+            app.close();
+        }
+    };
+    let join = move |event: FormEvent| {
+        event.prevent_default();
+        match invite_in(&link()) {
+            Some(invite) => {
+                app.close();
+                app.go(At::Invite(invite));
+            }
+            None => app.say_bad("That isn't an invite link."),
+        }
+    };
+    rsx! {
+        Dialog { title: "Make or join a Space", onclose: move |()| app.close(),
+            div { class: "body",
+                form { onsubmit: make,
+                    Field { label: "Name of a new Space", value: name, most: 100, focus: true }
+                    button { class: "main", disabled: name().trim().is_empty(), "Make it" }
+                }
+                hr {}
+                form { onsubmit: join,
+                    Field { label: "Or an invite link", value: link, placeholder: "https://…/invite/…" }
+                    button { class: "wide", disabled: link().trim().is_empty(), "Look at the invite" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn Invited(invite: Id) -> Element {
+    let app = use_app();
+    let mut busy = use_signal(|| false);
+    let found = use_resource(move || async move {
+        // Again once there is a connection.
+        if (app.status)() != Status::Online {
+            return None;
+        }
+        Some(app.now()?.get(Query::Invite { invite }).await)
+    });
+    let leave = move |()| app.move_to(At::Nowhere);
+    let (title, body) = match found().flatten() {
+        None => ("An invite".to_owned(), rsx! { p { "Looking it up…" } }),
+        Some(Ok(Answer::Invite { space, members })) => {
+            let there = app.look(|store| store.spaces()).iter().any(|there| there.id == space.id);
+            let join = move |_| async move {
+                busy.set(true);
+                if there || app.settle(Action::SpaceJoin { space: space.id, invite: Some(invite) }).await {
+                    app.go_when_there(space.id, None).await;
+                }
+                busy.set(false);
+            };
+            (format!("Join {}?", space.name), rsx! {
+                if !space.description.is_empty() {
+                    p { "{space.description}" }
+                }
+                p { class: "quiet", if members == 1 { "1 member" } else { "{members} members" } }
+                button { class: "main", disabled: busy(), "data-focus": "true", onclick: join, if there { "Open it" } else { "Join" } }
+            })
+        }
+        Some(_) => ("This invite is over".to_owned(), rsx! { p { "It ran out, was used up or was withdrawn. Ask for a new one." } button { class: "wide", onclick: move |_| leave(()), "Close" } }),
+    };
+    rsx! { Dialog { key: "{title}", title, onclose: leave, div { class: "body", {body} } } }
+}
+
+#[component]
+fn NewChannel(space: Id, parent: Option<Id>) -> Element {
+    let app = use_app();
+    let place = use_memo(move || app.place(space));
+    let mut parent = use_signal(|| parent);
+    let mut category = use_signal(|| false);
+    let name = use_signal(String::new);
+    let mut private = use_signal(|| false);
+    let mut allowed = use_signal(Vec::<Id>::new);
+    let categories: Vec<_> = app.channels(space).into_iter().map(|badge| badge.channel).filter(|channel| channel.kind == Kind::Category).collect();
+    let Some(there) = place() else { return rsx! {} };
+    let roles: Vec<_> = there.roles.iter().rev().filter(|role| role.id != space && role.position < there.standing().rank()).cloned().collect();
+    let mine = there.me.roles.clone();
+    let owner = there.space.owner == there.me.account || may(&there, Permission::Admin, None);
+
+    let make = move |event: FormEvent| {
+        let (categories, mine) = (app.channels(space), mine.clone());
+        async move {
+            event.prevent_default();
+            let channel = Id::new();
+            // What the category says goes for a new channel in it, unless it is set here.
+            let mut rules = parent().and_then(|parent| categories.iter().find(|badge| badge.channel.id == parent)).map(|badge| badge.channel.rules.clone()).unwrap_or_default();
+            if private() {
+                rules = vec![Rule { role: space, allow: [].into(), deny: [Permission::ChannelSee].into() }];
+                let mut allowed = allowed();
+                // Nobody can shut themselves out.
+                if !owner && !allowed.iter().any(|role| mine.contains(role)) {
+                    allowed.extend(mine.first());
+                }
+                rules.extend(allowed.into_iter().map(|role| Rule { role, allow: [Permission::ChannelSee].into(), deny: [].into() }));
+            }
+            let kind = if category() { Kind::Category } else { Kind::Text };
+            let action = Action::ChannelCreate { space, channel, name: name().trim().into(), kind, parent: parent().filter(|_| !category()), rules };
+            if app.settle(action).await {
+                if !category() {
+                    app.go_when_there(space, Some(channel)).await;
+                }
+                app.close();
+            }
+        }
+    };
+    rsx! {
+        Dialog { title: if category() { "New category" } else { "New channel" }, onclose: move |()| app.close(),
+            form { class: "body", onsubmit: make,
+                Field { label: "Name", value: name, most: 100, focus: true }
+                Switch { label: "Make it a category", hint: "A heading that channels go under.", on: category(), onchange: move |on| category.set(on) }
+                if !category() && !categories.is_empty() {
+                    Under { categories, parent: parent(), onpick: move |to| parent.set(to) }
+                }
+                Switch { label: "Private", hint: "Only administrators and the roles you pick can see it.", on: private(), onchange: move |on| private.set(on) }
+                if private() {
+                    fieldset { class: "picks",
+                        legend { "Who can see it" }
+                        for role in roles.clone() {
+                            Switch { key: "{role.id}", label: "{role.name}", on: allowed.read().contains(&role.id), onchange: move |on| {
+                                let mut allowed = allowed.write();
+                                allowed.retain(|there| *there != role.id);
+                                if on {
+                                    allowed.push(role.id);
+                                }
+                            } }
+                        }
+                        if roles.is_empty() {
+                            p { class: "quiet", "There are no roles yet. Make them in the Space's settings, and let them in afterwards." }
+                        }
+                    }
+                }
+                button { class: "main", disabled: name().trim().is_empty(), "Make it" }
+            }
+        }
+    }
+}
+
+/// Which category a channel is under.
+#[component]
+pub fn Under(categories: Vec<Channel>, parent: Option<Id>, onpick: EventHandler<Option<Id>>) -> Element {
+    let mut options = vec![(String::new(), "No category".to_owned())];
+    options.extend(categories.into_iter().map(|channel| (channel.id.to_string(), channel.name)));
+    rsx! { Pick { label: "Under", at: parent.map(|id| id.to_string()).unwrap_or_default(), options, onpick: move |to: String| onpick.call(to.parse().ok()) } }
+}
+
+#[component]
+fn Asked(ask: Ask) -> Element {
+    let app = use_app();
+    let mut busy = use_signal(|| false);
+    let action = ask.action.clone();
+    let yes = move |_| {
+        let action = action.clone();
+        async move {
+            busy.set(true);
+            if app.settle(action).await {
+                app.close();
+            }
+            busy.set(false);
+        }
+    };
+    rsx! {
+        Dialog { title: ask.title.clone(), onclose: move |()| app.close(),
+            div { class: "body",
+                p { "{ask.text}" }
+                div { class: "row",
+                    button { class: "wide", "data-focus": "true", onclick: move |_| app.close(), "Cancel" }
+                    button { class: "main danger", disabled: busy(), onclick: yes, "{ask.yes}" }
+                }
+            }
+        }
+    }
+}
+
+/// When something happened, for lists.
+pub fn when(at: i64) -> String {
+    words::moment(at, now())
+}

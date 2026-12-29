@@ -280,3 +280,32 @@ async fn an_admin_can_require_a_second_step_and_help_someone_who_lost_theirs(db:
     let noted: Vec<String> = sqlx::query_scalar("select action from server_audit order by id").fetch_all(&db).await.unwrap();
     assert_eq!(noted, ["second step required for everyone", "second steps removed"]);
 }
+
+#[sqlx::test]
+async fn the_web_app_is_served_with_care(db: PgPool) {
+    let folder = tempfile::tempdir().unwrap();
+    let web = folder.path().join("web");
+    std::fs::create_dir_all(web.join("app")).unwrap();
+    for (name, text) in [("index.html", "<p>the app"), ("app/a-1.js", "1"), ("../outside", "secret")] {
+        std::fs::write(web.join(name), text).unwrap();
+    }
+    let server = server_with(db, |config| config.web = Some(web)).await;
+    let get = async |path: &str| {
+        let answer = server.http.get(format!("http://{}{path}", server.address)).send().await.unwrap();
+        let header = |name: &str| answer.headers().get(name).map(|value| value.to_str().unwrap().to_owned()).unwrap_or_default();
+        (answer.status().as_u16(), header("cache-control"), header("content-security-policy"), answer.text().await.unwrap())
+    };
+    for path in ["/", "/invite/123", "/s/1/2"] {
+        let (status, keep, policy, text) = get(path).await;
+        assert_eq!((status, keep.as_str(), text.as_str()), (200, "no-cache", "<p>the app"), "{path}");
+        assert!(policy.contains("script-src 'self' 'wasm-unsafe-eval';") && policy.contains("frame-ancestors 'none'"), "{policy}");
+    }
+    let (status, keep, ..) = get("/app/a-1.js").await;
+    assert!(status == 200 && keep.contains("immutable"));
+    // An old page asking for a file of the version before must not get the app's page as if it were code.
+    assert_eq!(get("/app/a-0.js").await.0, 404);
+    assert_eq!(get("/api/v1/nothing").await.0, 404);
+    assert!(!get("/..%2foutside").await.3.contains("secret"));
+    let about: serde_json::Value = serde_json::from_str(&get("/api/v1/server").await.3).unwrap();
+    assert_eq!(about, serde_json::json!({ "domain": "purr.example", "protocol": 1, "sign_up": true }));
+}

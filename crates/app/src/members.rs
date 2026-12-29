@@ -1,0 +1,156 @@
+//! Who is in a Space, and what can be done about one of them.
+use dioxus::prelude::*;
+use purrlor_core::{Place, now, protocol::{Action, Id, Member, Permission, Role}};
+
+use crate::{state::{Ask, Open, color, may, use_app, use_crowd}, ui::{Avatar, Dialog, Field, Icon, Pick, Switch, named}, words};
+
+/// Drawn at once. The rest can be searched for.
+const MOST: usize = 200;
+
+/// Members under their highest role, highest first.
+fn groups(place: &Place, members: Vec<Member>) -> Vec<(Id, String, Vec<Member>)> {
+    let mut roles: Vec<&Role> = place.roles.iter().filter(|role| role.id != place.space.id).collect();
+    roles.sort_by_key(|role| -role.position);
+    let mut groups: Vec<(Id, String, Vec<Member>)> = roles.iter().map(|role| (role.id, role.name.clone(), vec![])).collect();
+    groups.push((place.space.id, "Members".into(), vec![]));
+    for member in members {
+        let at = roles.iter().position(|role| member.roles.contains(&role.id)).unwrap_or(roles.len());
+        groups[at].2.push(member);
+    }
+    groups.retain(|(.., members)| !members.is_empty());
+    groups
+}
+
+#[component]
+pub fn Members(space: Id) -> Element {
+    let app = use_app();
+    let crowd = use_crowd();
+    let place = use_memo(move || app.place(space));
+    let search = use_signal(String::new);
+    let (mut search_now, mut open) = (search, app.members);
+    let Some(there) = place() else { return rsx! {} };
+    let wanted = search.read().trim().to_lowercase();
+    let mut found: Vec<Member> = crowd.read().0.values().filter(|member| wanted.is_empty() || words::short(&member.name).contains(&wanted)).cloned().collect();
+    let more = found.len().saturating_sub(MOST);
+    found.truncate(MOST);
+    let owner = there.space.owner;
+    rsx! {
+        aside { class: "members", "aria-label": "Members",
+            header {
+                h2 { "Members" span { class: "quiet", "{crowd.read().0.len()}" } }
+                button { class: "plain", "aria-label": "Close the list of members", onclick: move |_| open.set(false), Icon { name: "close" } }
+            }
+            input { r#type: "search", placeholder: "Find someone", "aria-label": "Find someone", oninput: move |event| search_now.set(event.value()) }
+            div { class: "list",
+                for (id, name, members) in groups(&there, found) {
+                    section { key: "{id}",
+                        h3 { "{name}" span { "{members.len()}" } }
+                        for member in members {
+                            button { key: "{member.account}", class: "member", title: "{member.name}", "data-timeout": if member.timeout > now() { "true" }, onclick: move |_| app.show(Open::Member(space, member.account)),
+                                Avatar { name: member.name.clone(), small: true }
+                                span { class: "name", style: color(&there, &member).map(|color| format!("--name:{color}")), {words::short(&member.name)} }
+                                if member.account == owner {
+                                    small { "Owner" }
+                                }
+                            }
+                        }
+                    }
+                }
+                if crowd.read().0.is_empty() {
+                    p { class: "quiet", "They show once there is a connection." }
+                }
+                if more > 0 {
+                    p { class: "quiet", "And {more} more. Search to find them." }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn MemberCard(space: Id, account: Id) -> Element {
+    let app = use_app();
+    let crowd = use_crowd();
+    let place = use_memo(move || app.place(space));
+    let reason = use_signal(String::new);
+    let mut minutes = use_signal(|| 10_u32);
+    let member = use_memo(move || crowd.read().0.values().find(|member| member.account == account).cloned());
+    let (Some(there), Some(member)) = (place(), member()) else {
+        return rsx! { Dialog { title: "Gone", onclose: move |()| app.close(), p { class: "body", "They aren't in this Space any more." } } };
+    };
+    let me = there.me.account == account;
+    let mine = there.standing().rank();
+    let above = !me && mine > there.space.standing(&there.roles, &member).rank();
+    let can = |permission| above && may(&there, permission, None);
+    let (roles, timeout, kick, ban) = (may(&there, Permission::RoleManage, None), can(Permission::MemberTimeout), can(Permission::MemberKick), can(Permission::MemberBan));
+    let short = words::short(&member.name).to_owned();
+    let mut listed: Vec<Role> = there.roles.iter().filter(|role| role.id != space).cloned().collect();
+    listed.sort_by_key(|role| -role.position);
+    let out = member.timeout > now();
+    let end = move |action: Action| async move {
+        if app.settle(action).await {
+            app.close();
+        }
+    };
+    let give = Ask {
+        title: format!("Give this Space to {short}?"),
+        text: "They become its owner and can do everything. You can't take it back; only they can return it.".into(),
+        yes: "Give it away".into(),
+        action: Action::SpaceGive { space, account },
+    };
+    rsx! {
+        Dialog { title: short.clone(), onclose: move |()| app.close(),
+            div { class: "body",
+                div { class: "who", Avatar { name: member.name.clone() } p { "{member.name}" } }
+                if there.space.owner == account {
+                    p { class: "quiet", "Owns this Space." }
+                }
+                if out {
+                    p { class: "wrong", "Timed out until {words::moment(member.timeout, now())}." }
+                }
+                fieldset { class: "picks",
+                    legend { "Roles" }
+                    for role in listed.clone() {
+                        Switch {
+                            key: "{role.id}",
+                            label: role.name.clone(),
+                            on: member.roles.contains(&role.id),
+                            disabled: !roles || !(me || above) || role.position >= mine,
+                            onchange: move |has| { spawn(async move { app.settle(Action::MemberRole { space, account, role: role.id, has }).await; }); },
+                        }
+                    }
+                    if listed.is_empty() {
+                        p { class: "quiet", "This Space has no roles yet." }
+                    }
+                }
+                if timeout || kick || ban {
+                    fieldset { class: "picks apart",
+                        legend { "Moderation" }
+                        Field { label: "Reason, for the audit log", value: reason, most: 500 }
+                        if timeout {
+                            div { class: "row",
+                                if out {
+                                    button { class: "wide", onclick: move |_| async move { app.settle(Action::MemberTimeout { space, account, minutes: 0, reason: String::new() }).await; }, "End the timeout" }
+                                } else {
+                                    Pick { label: "Timeout", inline: true, at: minutes().to_string(), options: named([(10, "10 minutes"), (60, "1 hour"), (1440, "1 day"), (10_080, "1 week")]), onpick: move |to: String| minutes.set(to.parse().unwrap_or(10)) }
+                                    button { class: "wide", onclick: move |_| async move { app.settle(Action::MemberTimeout { space, account, minutes: minutes(), reason: reason() }).await; }, "Time out" }
+                                }
+                            }
+                        }
+                        div { class: "row",
+                            if kick {
+                                button { class: "wide danger", onclick: move |_| end(Action::MemberKick { space, account, reason: reason() }), "Kick" }
+                            }
+                            if ban {
+                                button { class: "wide danger", onclick: move |_| end(Action::MemberBan { space, account, reason: reason() }), "Ban" }
+                            }
+                        }
+                    }
+                }
+                if !me && there.space.owner == there.me.account {
+                    button { class: "link danger", onclick: move |_| app.show(Open::Ask(give.clone())), "Give this Space to {short}" }
+                }
+            }
+        }
+    }
+}

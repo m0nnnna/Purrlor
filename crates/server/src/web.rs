@@ -1,0 +1,30 @@
+//! The web app's files. `dev/web.mjs` makes the folder: names with a hash in them, each with a smaller copy
+//! next to it (`.br`).
+use std::path::Path;
+
+use axum::{Router, http::{HeaderName, HeaderValue, header}, response::Response};
+use tower_http::{services::{ServeDir, ServeFile}, set_header::SetResponseHeaderLayer};
+
+/// Only our own code runs, and nobody can put the app inside their page. `wasm-unsafe-eval` allows WebAssembly
+/// and nothing else.
+const POLICY: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; \
+    media-src 'self' blob:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+/// Everything that isn't the server's own address. One that isn't a file gets the app, which knows what to show.
+pub fn files<S: Clone + Send + Sync + 'static>(folder: &Path) -> Router<S> {
+    let app = ServeFile::new(folder.join("index.html")).precompressed_br();
+    let header = |name: HeaderName, value: &'static str| SetResponseHeaderLayer::overriding(name, HeaderValue::from_static(value));
+    // What has a hash in its name never changes. The rest is asked for again each time, which is quick if it is the same.
+    let keep = |answer: &Response| {
+        let page = answer.headers().get(header::CONTENT_TYPE).is_none_or(|kind| kind.as_bytes().starts_with(b"text/html"));
+        Some(HeaderValue::from_static(if page { "no-cache" } else { "public, max-age=3600" }))
+    };
+    let hashed = Router::new().fallback_service(ServeDir::new(folder.join("app")).precompressed_br()).layer(header(header::CACHE_CONTROL, "public, max-age=31536000, immutable"));
+    Router::new()
+        .nest_service("/app", hashed)
+        .fallback_service(ServeDir::new(folder).precompressed_br().fallback(app))
+        .layer(SetResponseHeaderLayer::if_not_present(header::CACHE_CONTROL, keep))
+        .layer(header(header::CONTENT_SECURITY_POLICY, POLICY))
+        .layer(header(header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
+        .layer(header(header::REFERRER_POLICY, "no-referrer"))
+}

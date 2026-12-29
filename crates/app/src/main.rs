@@ -1,0 +1,106 @@
+//! Purrlor's screens. What they show comes from the shared core's own store, so they never wait for the network
+//! and hold no logic of their own.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+mod chat;
+mod host;
+mod me;
+mod members;
+mod page;
+mod shell;
+mod sign_in;
+mod space;
+mod state;
+mod ui;
+mod words;
+
+use dioxus::prelude::*;
+use purrlor_core::{Status, Store, protocol::Code};
+
+#[cfg(target_family = "wasm")]
+use crate::sign_in::SignIn;
+use crate::{page::use_page, sign_in::{Connect, Confirm, Gate}, state::{App, At}, ui::{Notes, Spinner}};
+
+fn main() {
+    #[cfg(feature = "desktop")]
+    {
+        use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
+        let window = WindowBuilder::new().with_title("Purrlor").with_inner_size(LogicalSize::new(1280.0, 820.0)).with_min_inner_size(LogicalSize::new(360.0, 480.0));
+        let head = format!("<style>{}</style><script>{}</script>", include_str!("../web/app.css"), include_str!("../web/page.js"));
+        LaunchBuilder::desktop().with_cfg(Config::new().with_window(window).with_menu(None).with_custom_head(head).with_background_color((5, 6, 7, 255))).launch(Root);
+    }
+    #[cfg(not(feature = "desktop"))]
+    dioxus::launch(Root);
+}
+
+#[component]
+fn Root() -> Element {
+    let app = App::provide();
+    let (mut looking, mut narrow, mut at) = (app.looking, app.narrow, app.at);
+    // Whether there is anyone to connect as. In a browser only the server knows.
+    let mut signed_in = use_signal(|| None::<bool>);
+
+    use_page("watch", "", move |news| {
+        if let Some(now) = news["looking"].as_bool() {
+            looking.set(now);
+            if let Some(client) = app.now() {
+                if now {
+                    client.hurry();
+                } else {
+                    spawn(async move { host::save_now(&client).await });
+                }
+            }
+        }
+        if let Some(now) = news["narrow"].as_bool() {
+            narrow.set(now);
+        }
+        if let Some(path) = news["moved"].as_str() {
+            at.set(At::read(path));
+        }
+        if let (true, Some(client)) = (news["online"] == true, app.now()) {
+            client.hurry();
+        }
+    });
+    let start = use_callback(move |store: Store| {
+        page::call("look", &[store.note("theme").ok().flatten().into(), store.note("accent").ok().flatten().into()]);
+        signed_in.set(Some(true));
+        spawn(app.follow(store));
+    });
+    use_future(move || async move {
+        let (store, there) = host::open().await;
+        if there { start.call(store) } else { signed_in.set(Some(false)) }
+    });
+    // The same store goes on, with whatever was still to be sent, if it is the same person.
+    let again = move |()| {
+        spawn(async move {
+            let (store, _) = host::open_again(app.now()).await;
+            start.call(store);
+        });
+    };
+
+    let status = (app.status)();
+    let known = app.account().is_some();
+    let screen = match (signed_in(), status) {
+        #[cfg(not(target_family = "wasm"))]
+        (Some(false), _) | (_, Status::Stopped(Code::SignedOut)) => rsx! { sign_in::PickServer { onin: again } },
+        #[cfg(target_family = "wasm")]
+        (Some(false), _) | (_, Status::Stopped(Code::SignedOut)) => rsx! { SignIn { onin: again } },
+        (_, Status::Stopped(Code::NeedsSecond)) => rsx! { me::SetUp { ondone: again } },
+        (_, Status::Stopped(code)) => rsx! {
+            Gate { title: if code == Code::TooOld { "Purrlor was updated" } else { "Purrlor stopped" },
+                p { {words::why(code)} }
+                button { class: "main", onclick: move |_| host::reload(), "Reload" }
+            }
+        },
+        _ if !known => rsx! { Spinner {} },
+        _ if (app.at)() == At::Connect => rsx! { Connect {} },
+        _ => rsx! { shell::Shell {} },
+    };
+    rsx! {
+        {screen}
+        if (app.confirming)().is_some() {
+            Confirm {}
+        }
+        Notes {}
+    }
+}

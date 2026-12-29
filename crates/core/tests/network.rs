@@ -125,7 +125,7 @@ impl Person {
             }
             2 => {
                 let client = self.client();
-                client.close(channel).unwrap();
+                client.close_channel(channel).unwrap();
                 client.open(space, channel).unwrap();
             }
             3 => {

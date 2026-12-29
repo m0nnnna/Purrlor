@@ -33,7 +33,7 @@ pub async fn server_with(db: PgPool, change: impl FnOnce(&mut Config)) -> Server
         sign_up: true,
         behind_proxy: true,
         secret: [7; 32],
-        limits: Limits { actions: (1e6, 1e6), messages: (1e6, 1e6), reads: (1e6, 1e6) },
+        limits: Limits { actions: (1e6, 1e6), messages: (1e6, 1e6), reads: (1e6, 1e6) }, web: None
     };
     change(&mut config);
     let app = App::new(config, db.clone()).await.unwrap();

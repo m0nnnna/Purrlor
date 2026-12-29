@@ -1,12 +1,15 @@
 //! What every Purrlor app shares. The [`Store`] is the app's own copy of what it has seen, the [`Engine`]
 //! keeps it in step with the server and knows nothing of networks, and the [`Client`] connects the two.
-#[cfg(not(target_family = "wasm"))]
 mod client;
 mod engine;
+mod net;
 mod store;
+pub mod text;
 
-#[cfg(not(target_family = "wasm"))]
 pub use client::{Client, Options, Status};
 pub use engine::{Engine, Verdict};
+pub use net::{now, sleep, within};
 pub use purrlor_protocol as protocol;
-pub use store::{Badge, Pending, Place, Shown, Store};
+/// The store could not be read or written.
+pub use rusqlite::Error as Broken;
+pub use store::{Badge, Held, Pending, Place, Shown, Store};

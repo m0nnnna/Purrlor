@@ -1,0 +1,79 @@
+// A server with a database of its own, for the tests in this folder.
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const here = import.meta.dirname;
+export const { chromium } = createRequire(join(here, '../../apps/web/package.json'))('@playwright/test');
+
+/** A port nothing uses, so that several tests can run at once. */
+const freePort = () => new Promise((done) => {
+  const found = createServer().listen(0, '127.0.0.1', () => {
+    const { port } = found.address();
+    found.close(() => done(port));
+  });
+});
+
+export async function start(what, more = {}, build = 'debug') {
+  const program = join(here, `../target/${build}/purrlor-server`);
+  const port = await freePort();
+  const origin = `http://localhost:${port}`;
+  const folder = mkdtempSync(join(tmpdir(), `purrlor-${what}-`));
+  const database = `${what}_${process.pid}`;
+  const sql = (text, on = database) => execFileSync('docker', ['compose', '-f', join(here, 'compose.yml'), 'exec', '-T', 'postgres', 'psql', '-U', 'postgres', '-d', on, '-qAtv', 'ON_ERROR_STOP=1'], { input: text, encoding: 'utf8' }).trim();
+  const env = {
+    ...process.env,
+    DATABASE_URL: `postgres://postgres:purrlor@127.0.0.1:55432/${database}`,
+    PURRLOR_DOMAIN: 'localhost', PURRLOR_ORIGIN: origin, PURRLOR_LISTEN: `127.0.0.1:${port}`,
+    PURRLOR_SIGN_UP: 'on', PURRLOR_SECRET_FILE: join(folder, 'secret.key'), ...more,
+  };
+  sql(`create database ${database}`, 'postgres');
+  let running;
+  const up = async () => {
+    running = spawn(program, { env, stdio: ['ignore', 'inherit', 'inherit'] });
+    for (let tries = 0; !(await fetch(`${origin}/healthz`).catch(() => null))?.ok; tries++) {
+      assert(tries < 100, 'the server starts');
+      await new Promise((done) => setTimeout(done, 100));
+    }
+  };
+  const down = async () => {
+    if (!running || running.exitCode !== null) return running?.exitCode;
+    const ended = new Promise((done) => running.once('exit', done));
+    running.kill();
+    return ended;
+  };
+  await up();
+  return {
+    origin, sql, up, down,
+    /** Runs one of its commands. */
+    run: (...args) => execFileSync(program, args, { env }),
+    secret: env.PURRLOR_SECRET_FILE,
+    async drop() {
+      await down();
+      sql(`drop database if exists ${database} with (force)`, 'postgres');
+      rmSync(folder, { recursive: true });
+    },
+  };
+}
+
+/** Puts many messages in a channel, as if they had been written over the last days. */
+export function seed(sql, space, channel, by, count) {
+  sql(`with log as (update logs set last = last + ${count}, first = last + ${count} + 1 where id = 's/${space}' returning last - ${count} as before)
+    insert into messages (id, channel, n, changed, at, by, text)
+    select gen_random_uuid(), '${channel}', before + i, before + i, (extract(epoch from now()) * 1000)::bigint - (${count} - i)::bigint * 400000, case when i % 5 < 3 then '@${by}:localhost' else '@someone:localhost' end,
+      'Message ' || i || '. ' || repeat('Words of a message that may be long. ', i * 7 % 11) from log, generate_series(1, ${count}) i`);
+  sql(`insert into read_markers select account, '${channel}', (select last from logs where id = 's/${space}') from members where space = '${space}' on conflict (account, channel) do update set n = excluded.n`);
+}
+
+/** A device that has passkeys. `verified` is whether its fingerprint reader knows the person. */
+export async function passkeyDevice(page, verified = true) {
+  const devtools = await page.context().newCDPSession(page);
+  await devtools.send('WebAuthn.enable');
+  await devtools.send('WebAuthn.addVirtualAuthenticator', {
+    options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: verified, automaticPresenceSimulation: true },
+  });
+}

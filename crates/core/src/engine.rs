@@ -2,7 +2,7 @@
 //! network or a clock itself, so everything it does can be tested.
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use purrlor_protocol::{Action, Answer, Change as What, Code, Counts, Event, FromApp, FromServer, Id, LogId, Message, PROTOCOL, Position, Query, Snapshot};
+use purrlor_protocol::{Action, Answer, Change as What, Code, Counts, Event, FromApp, FromServer, Id, LogId, Member, Message, PROTOCOL, Position, Query, Snapshot};
 type Stored<T> = rusqlite::Result<T>;
 
 use crate::store::{Change, Held, Pending, Store, about};
@@ -25,6 +25,17 @@ enum Asked {
     History { channel: Id, before: i64 },
     Do(Pending),
     Get,
+    People(Id),
+}
+
+/// A Space's members. Not stored: they are fetched when someone looks, and kept right after that.
+#[derive(Default)]
+struct People {
+    all: BTreeMap<Id, Member>,
+    /// The list on its way, which takes the place of the other once it is whole.
+    coming: Option<BTreeMap<Id, Member>>,
+    whole: bool,
+    changed: u64,
 }
 
 pub struct Engine {
@@ -44,6 +55,7 @@ pub struct Engine {
     later: HashMap<i64, i64>,
     out: Vec<FromApp>,
     got: Vec<(u64, Result<Answer, Code>)>,
+    people: HashMap<Id, People>,
 }
 
 impl Engine {
@@ -61,6 +73,7 @@ impl Engine {
             later: HashMap::new(),
             out: Vec::new(),
             got: Vec::new(),
+            people: HashMap::new(),
         }
     }
 
@@ -130,6 +143,65 @@ impl Engine {
         let id = self.ask(Asked::Get);
         self.out.push(FromApp::Get { id, query });
         Some(id)
+    }
+
+    /// Whether there is a connection to do things on.
+    pub fn online(&self) -> bool {
+        self.greeted
+    }
+
+    /// Everyone in a Space, as far as is known. The first time this only asks for them.
+    pub fn members(&mut self, space: Id) -> Vec<Member> {
+        if let Some(people) = self.people.get(&space) {
+            let shown = if people.whole { Some(&people.all) } else { people.coming.as_ref() };
+            return shown.map(|all| all.values().cloned().collect()).unwrap_or_default();
+        }
+        self.people.insert(space, People::default());
+        if self.heard.contains(&space) {
+            self.ask_people(space, None);
+        }
+        Vec::new()
+    }
+
+    pub fn members_changed(&self, space: Id) -> u64 {
+        self.people.get(&space).map_or(0, |people| people.changed)
+    }
+
+    fn ask_people(&mut self, space: Id, after: Option<Id>) {
+        let Some(people) = self.people.get_mut(&space) else { return };
+        if after.is_none() {
+            people.coming = Some(BTreeMap::new());
+        }
+        let id = self.ask(Asked::People(space));
+        self.out.push(FromApp::Get { id, query: Query::Members { space, after } });
+    }
+
+    fn came(&mut self, space: Id, members: Vec<Member>, more: bool) {
+        let Some(people) = self.people.get_mut(&space) else { return };
+        let Some(coming) = &mut people.coming else { return };
+        let last = members.last().map(|member| member.account);
+        people.changed += 1;
+        coming.extend(members.into_iter().map(|member| (member.account, member)));
+        if more && last.is_some() {
+            return self.ask_people(space, last);
+        }
+        people.all = people.coming.take().unwrap_or_default();
+        people.whole = true;
+    }
+
+    fn follow_people(&mut self, space: Id, change: &What) {
+        let Some(people) = self.people.get_mut(&space) else { return };
+        if matches!(change, What::MemberJoined(_) | What::MemberChanged(_) | What::MemberLeft { .. } | What::RoleDeleted { .. }) {
+            people.changed += 1;
+        }
+        for all in std::iter::once(&mut people.all).chain(&mut people.coming) {
+            match change {
+                What::MemberJoined(member) | What::MemberChanged(member) => drop(all.insert(member.account, member.clone())),
+                What::MemberLeft { account } => drop(all.remove(account)),
+                What::RoleDeleted { role } => all.values_mut().for_each(|member| member.roles.retain(|held| held != role)),
+                _ => {}
+            }
+        }
     }
 
     pub fn answers(&mut self) -> Vec<(u64, Result<Answer, Code>)> {
@@ -206,11 +278,11 @@ impl Engine {
                     self.history(channel, before, start, &messages)?;
                 }
             }
-            FromServer::Got { id, answer } => {
-                if let Some(Asked::Get) = self.asked.remove(&id) {
-                    self.got.push((id, Ok(answer)));
-                }
-            }
+            FromServer::Got { id, answer } => match (self.asked.remove(&id), answer) {
+                (Some(Asked::Get), answer) => self.got.push((id, Ok(answer))),
+                (Some(Asked::People(space)), Answer::Members { members, more }) => self.came(space, members, more),
+                _ => {}
+            },
             FromServer::Done { id, n, .. } => {
                 if let Some(Asked::Do(pending)) = self.asked.remove(&id) {
                     self.done(&pending, n)?;
@@ -228,7 +300,7 @@ impl Engine {
                 }
                 Some(Asked::Get) => self.got.push((id, Err(failure.code))),
                 // Without this the channel would stand still until something else broke the connection.
-                Some(Asked::Open(_)) if failure.code.may_pass() => return Ok(Verdict::Again(failure.wait)),
+                Some(Asked::Open(_) | Asked::People(_)) if failure.code.may_pass() => return Ok(Verdict::Again(failure.wait)),
                 _ => {}
             },
             FromServer::Error { id: None, failure } => {
@@ -238,7 +310,7 @@ impl Engine {
                 });
             }
             FromServer::Going { wait } => return Ok(Verdict::Again(Some(wait))),
-            FromServer::Unknown => {}
+            FromServer::Pong | FromServer::Unknown => {}
         }
         Ok(Verdict::Go)
     }
@@ -277,6 +349,7 @@ impl Engine {
         if let LogId::Space(space) = log {
             self.hear(space)?;
             for change in events.iter().filter_map(Event::change) {
+                self.follow_people(space, &change);
                 match change {
                     // The server has stopped sending it.
                     What::ChannelDeleted { channel } => drop(self.live.remove(&channel)),
@@ -297,6 +370,9 @@ impl Engine {
     /// The first word about a Space on this connection: our numbers count, so its channels can be opened.
     fn hear(&mut self, space: Id) -> Stored<()> {
         if self.heard.insert(space) {
+            if self.people.get(&space).is_some_and(|people| !people.whole || people.coming.is_some()) {
+                self.ask_people(space, None);
+            }
             for channel in self.wanted_in(space) {
                 self.ask_open(space, channel)?;
             }
@@ -312,9 +388,7 @@ impl Engine {
         match state {
             Snapshot::Account { account, spaces } => self.store.write(|change| {
                 change.set_account(&account)?;
-                for space in change.space_ids()?.into_iter().filter(|space| !spaces.contains(space)) {
-                    change.forget_space(space)?;
-                }
+                change.set_spaces(&spaces)?;
                 change.move_to(log, at)
             }),
             Snapshot::Space { space, roles, me, channels, counts } => {
@@ -345,6 +419,13 @@ impl Engine {
                     }
                     change.move_to(log, at)
                 })?;
+                // Who came and went meanwhile isn't said, so what is known of them may be wrong.
+                if let Some(people) = self.people.get_mut(&id) {
+                    people.coming = Some(BTreeMap::new());
+                }
+                if self.heard.contains(&id) {
+                    self.ask_people(id, None);
+                }
                 self.hear(id)
             }
         }
@@ -353,6 +434,7 @@ impl Engine {
     fn gone(&mut self, log: LogId) -> Stored<()> {
         let LogId::Space(space) = log else { return self.store.write(|change| change.forget_log(log)) };
         self.heard.remove(&space);
+        self.people.remove(&space);
         for channel in self.wanted_in(space) {
             self.live.remove(&channel);
         }

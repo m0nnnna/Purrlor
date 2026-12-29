@@ -136,6 +136,8 @@ JSON.
 ← one batch or snapshot per log, the account's first
 ```
 
+Before anyone signs in, `GET /api/v1/server` says whose server it is: `{ "domain", "protocol", "sign_up" }`.
+
 The session token goes in the first frame's `token` field, **not** in the address, where proxies log
 it. Browsers use an `HttpOnly`, `Secure`, `SameSite=Strict` cookie instead, and the server checks the
 `Origin` header.
@@ -161,7 +163,9 @@ reconnect with the same ID.
 no number, aren't stored, and are lost if you are away. Who is **in** a voice channel is Space state
 and is numbered, so nothing polls for it.
 
-Pings go both ways every 25 seconds, and 60 seconds of silence closes the connection. An app
+Pings go both ways every 25 seconds, and 60 seconds of silence closes the connection. A browser doesn't show
+a page those pings, so an app that has heard nothing for 30 seconds may send `{ "t": "ping" }`, and gives the
+server 10 seconds for its `pong`. An app
 reconnects after 0.5 s, doubling to 30 s, with a random part so that a restarted server isn't hit by
 everyone at once. A server closing for an update says so first (`going`, with how long to wait).
 
@@ -187,7 +191,9 @@ things you may not know exist), `conflict`, `too_large`, `slow_down` (with `wait
 ```
 
 - Text is Markdown source, up to 8,000 characters. The shared core parses it, so every app draws it
-  the same. Raw HTML is text.
+  the same. Raw HTML is text. It knows `**bold**`, `*italic*`, `~~struck~~`, `||spoiler||`, `` `code` ``, code
+  blocks, `> quotes`, `- lists`, `[text](address)` and bare addresses, `http` and `https` only. A link whose
+  text looks like another address shows its real one.
 - The server works out `mentions` from the text and drops those the sender may not make. It also adds
   `embeds` afterwards, as a `message.embeds` event, following [embeds.md](embeds.md)'s rules on which
   addresses it may fetch.

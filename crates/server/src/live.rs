@@ -414,6 +414,7 @@ impl Live<'_> {
                 }
                 return Ok(());
             }
+            FromApp::Ping => return self.socket.send(&FromServer::Pong).await,
             FromApp::Hello { .. } | FromApp::Unknown => return Ok(()),
         };
         let frame = answer.unwrap_or_else(|error| FromServer::Error { id: Some(id), failure: error.0 });

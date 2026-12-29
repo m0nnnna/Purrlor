@@ -387,3 +387,125 @@ fn lookups_are_answered_or_refused() {
     test.engine.lost();
     assert_eq!(test.engine.get(query), None);
 }
+
+fn person(name: &str) -> Member {
+    Member { account: Id::new(), name: format!("@{name}:purr.example"), roles: vec![], timeout: 0 }
+}
+
+/// The number of the last request for members, and after whom.
+fn asked_members(out: Vec<FromApp>) -> Option<(u64, Option<Id>)> {
+    out.into_iter().rev().find_map(|frame| match frame {
+        FromApp::Get { id, query: Query::Members { after, .. } } => Some((id, after)),
+        _ => None,
+    })
+}
+
+#[test]
+fn members_come_in_pages_and_stay_right() {
+    let mut test = Test::new();
+    let (space, luna, tofu, miso) = (test.space, person("luna"), person("tofu"), person("miso"));
+    let names = |test: &mut Test| test.engine.members(space).into_iter().map(|member| member.name[1..5].to_owned()).collect::<Vec<_>>();
+    assert!(names(&mut test).is_empty());
+    let (id, after) = asked_members(test.engine.outgoing()).unwrap();
+    assert_eq!(after, None);
+    // Someone leaves and someone comes while the list is on its way.
+    test.take(FromServer::Got { id, answer: Answer::Members { members: vec![luna.clone(), tofu.clone()], more: true } });
+    test.batch(11, 11, vec![event(11, None, Change::MemberLeft { account: luna.account })]);
+    let (id, after) = asked_members(test.engine.outgoing()).unwrap();
+    assert_eq!(after, Some(tofu.account));
+    test.batch(12, 12, vec![event(12, None, Change::MemberJoined(miso.clone()))]);
+    test.take(FromServer::Got { id, answer: Answer::Members { members: vec![miso], more: false } });
+    assert_eq!(names(&mut test), ["tofu", "miso"]);
+    assert_eq!(asked_members(test.engine.outgoing()), None);
+
+    // Reconnecting: with nothing missed the list still counts, and after a snapshot it is fetched again.
+    test.greet();
+    test.batch(13, 12, vec![]);
+    assert_eq!(asked_members(test.engine.outgoing()), None);
+    test.greet();
+    test.snapshot(1, 20);
+    let (id, _) = asked_members(test.engine.outgoing()).unwrap();
+    assert_eq!(names(&mut test), ["tofu", "miso"], "the old one shows until then");
+    // That one is lost with its connection, so the next asks once more, even if it missed nothing.
+    test.greet();
+    test.batch(21, 20, vec![]);
+    let (next, _) = asked_members(test.engine.outgoing()).unwrap();
+    assert_ne!(id, next);
+    test.take(FromServer::Got { id: next, answer: Answer::Members { members: vec![luna], more: false } });
+    assert_eq!(names(&mut test), ["luna"]);
+}
+
+#[test]
+fn a_copy_goes_on_where_the_store_was() {
+    let mut test = Test::new();
+    test.open(10, true, (1..=10).map(|n| message(n, &format!("m{n}"))).collect());
+    test.send("not sent yet");
+    test.engine.store.set_note("last", "here").unwrap();
+    let copy = test.engine.store.copy().unwrap();
+    let mut again = Store::restore(&copy).unwrap();
+    assert_eq!(again.messages(test.channel, None, 50).unwrap(), test.engine.store.messages(test.channel, None, 50).unwrap());
+    assert_eq!(again.place(test.space).unwrap(), test.engine.store.place(test.space).unwrap());
+    assert_eq!(again.note("last").unwrap().as_deref(), Some("here"));
+
+    // It can be written to, and smaller.
+    again.trim(3).unwrap();
+    let texts: Vec<String> = again.messages(test.channel, None, 50).unwrap().into_iter().map(|shown| shown.message.text).collect();
+    assert_eq!(texts, ["m8", "m9", "m10", "not sent yet"]);
+    let held = again.held(test.channel).unwrap().unwrap();
+    assert_eq!((held.low, held.have, held.start), (8, 10, false));
+
+    // Another tab's copy leaves the sending to the first, until it takes over.
+    let mut other = Store::restore(&copy).unwrap();
+    other.drop_outbox().unwrap();
+    other.queue(&Action::Read { space: test.space, channel: test.channel, n: 10 }, 0).unwrap();
+    for _ in 0..2 {
+        other.adopt(&Store::restore(&copy).unwrap()).unwrap();
+    }
+    assert_eq!(other.outbox().unwrap().len(), 2);
+
+    // Damage or nothing at all is a new start and not an error.
+    let mut damaged = copy.clone();
+    damaged[4096..].fill(7);
+    for bad in [&damaged[..], &copy[..5000], b"nonsense", b""] {
+        assert_eq!(Store::restore(bad).unwrap().spaces().unwrap(), []);
+    }
+}
+
+/// A link to a channel may be opened before its Space is there. The app must be able to tell that from one the
+/// person isn't in.
+#[test]
+fn a_space_on_its_way_is_known() {
+    let mut test = Test::new();
+    let (space, other) = (test.space, Id::new());
+    let known = |test: &Test| (test.engine.store.coming(space).unwrap(), test.engine.store.coming(other).unwrap());
+    assert_eq!(known(&test), (false, false));
+    let account = |n, spaces| FromServer::Snapshot {
+        log: LogId::Account(test.account),
+        at: Position { epoch: 1, n },
+        state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces },
+    };
+    let (two, one) = (account(2, vec![space, other]), account(3, vec![space]));
+    test.take(two);
+    assert_eq!(known(&test), (false, true));
+    test.take(one);
+    assert_eq!(known(&test), (false, false));
+    let both = FromServer::Snapshot { log: LogId::Account(test.account), at: Position { epoch: 1, n: 4 }, state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![other] } };
+    test.take(both);
+    assert_eq!(known(&test), (false, true));
+    test.take(FromServer::Gone { log: LogId::Space(other) });
+    assert_eq!(known(&test), (false, false));
+}
+
+#[test]
+fn a_window_moves_through_a_channel() {
+    let mut test = Test::new();
+    test.open(10, true, (1..=10).map(|n| message(n, &format!("m{n}"))).collect());
+    test.send("new");
+    let store = &test.engine.store;
+    let texts = |low, before| store.window(test.channel, low, before).unwrap().into_iter().map(|shown| shown.message.text).collect::<Vec<_>>();
+    assert_eq!(texts(9, None), ["m9", "m10", "new"]);
+    assert_eq!(texts(3, Some(5)), ["m3", "m4"]);
+    let step = |from, count, older| store.step(test.channel, from, count, older).unwrap();
+    assert_eq!((step(i64::MAX, 4, true), step(7, 4, true), step(3, 4, true), step(1, 4, true)), (Some(7), Some(3), Some(1), None));
+    assert_eq!((step(3, 4, false), step(8, 4, false), step(10, 4, false)), (Some(7), Some(10), None));
+}

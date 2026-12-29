@@ -1,0 +1,343 @@
+//! What every screen can reach: the client, where the person is, and what is open on top.
+use std::{collections::BTreeMap, rc::Rc};
+
+use dioxus::prelude::*;
+use futures_channel::oneshot;
+use purrlor_core::{Badge, Client, Place, Status, Store, now, protocol::{Account, Action, Channel, Code, Failure, Id, Kind, Member, Permission}};
+use serde_json::{Value, json};
+
+use crate::{host, page, words};
+
+/// Where someone is, which is also the page's address.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum At {
+    #[default]
+    Nowhere,
+    /// Without a channel it is the list of them, on a phone.
+    Space(Id, Option<Id>),
+    Invite(Id),
+    /// Letting the desktop app in.
+    Connect,
+}
+
+impl At {
+    pub fn read(path: &str) -> Self {
+        let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+        match parts[..] {
+            ["s", space] => space.parse().map_or(Self::Nowhere, |space| Self::Space(space, None)),
+            ["s", space, channel] => space.parse().map_or(Self::Nowhere, |space| Self::Space(space, channel.parse().ok())),
+            ["invite", invite] => invite.parse().map_or(Self::Nowhere, Self::Invite),
+            ["connect"] => Self::Connect,
+            _ => Self::Nowhere,
+        }
+    }
+
+    pub fn path(self) -> String {
+        match self {
+            Self::Nowhere => "/".into(),
+            Self::Space(space, None) => format!("/s/{space}"),
+            Self::Space(space, Some(channel)) => format!("/s/{space}/{channel}"),
+            Self::Invite(invite) => format!("/invite/{invite}"),
+            Self::Connect => "/connect".into(),
+        }
+    }
+}
+
+/// What is open on top of everything.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Open {
+    NewSpace,
+    NewChannel(Id, Option<Id>),
+    Space(Id),
+    Channel(Id, Id),
+    Member(Id, Id),
+    Me,
+    Ask(Ask),
+}
+
+/// A question before something that can't be undone.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ask {
+    pub title: String,
+    pub text: String,
+    pub yes: String,
+    pub action: Action,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Note {
+    pub id: u64,
+    pub text: String,
+    pub bad: bool,
+}
+
+type Confirming = Rc<std::cell::Cell<Option<oneshot::Sender<bool>>>>;
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct App {
+    pub client: Signal<Option<Rc<Handle>>>,
+    /// Goes up when the store may have changed.
+    tick: Signal<u64>,
+    pub status: Signal<Status>,
+    pub at: Signal<At>,
+    pub open: Signal<Option<Open>>,
+    pub notes: Signal<Vec<Note>>,
+    /// The page is in front of someone.
+    pub looking: Signal<bool>,
+    /// There is room for one pane only.
+    pub narrow: Signal<bool>,
+    pub members: Signal<bool>,
+    /// Someone is asked to confirm it's them.
+    pub confirming: Signal<Option<Confirming>>,
+}
+
+/// A Space's members by name.
+#[derive(Clone, Default)]
+pub struct Crowd(pub Rc<BTreeMap<String, Member>>);
+
+impl PartialEq for Crowd {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// The members of the Space someone is in. Only looks at them all when something about them changed.
+pub fn use_crowd() -> Memo<Crowd> {
+    use_context()
+}
+
+pub fn provide_crowd() {
+    let app = use_app();
+    let space = use_memo(move || if let At::Space(space, _) = (app.at)() { Some(space) } else { None });
+    let changed = use_memo(move || {
+        app.tick.read();
+        space().and_then(|space| app.client.read().as_ref().map(|handle| (space, handle.0.members_changed(space))))
+    });
+    let crowd = use_memo(move || changed().map(|(space, _)| app.crowd(space)).unwrap_or_default());
+    use_context_provider(|| crowd);
+}
+
+/// The colour of someone's name: that of their highest role that has one.
+pub fn color(place: &Place, member: &Member) -> Option<String> {
+    place.roles.iter().rev().find(|role| !role.color.is_empty() && member.roles.contains(&role.id)).map(|role| role.color.clone())
+}
+
+/// The client, which has no equality of its own.
+pub struct Handle(pub Rc<Client>);
+
+impl PartialEq for Handle {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+pub fn use_app() -> App {
+    use_context()
+}
+
+impl App {
+    /// Call once, in the outermost component.
+    pub fn provide() -> Self {
+        let app = Self {
+            client: use_signal(|| None),
+            tick: use_signal(|| 0),
+            status: use_signal(|| Status::Connecting),
+            at: use_signal(|| At::read(&host::path())),
+            open: use_signal(|| None),
+            notes: use_signal(Vec::new),
+            looking: use_signal(|| true),
+            narrow: use_signal(|| false),
+            members: use_signal(|| true),
+            confirming: use_signal(|| None),
+        };
+        use_context_provider(|| app)
+    }
+
+    /// Starts using a store, and follows what happens to it. Ends when another one is started.
+    pub async fn follow(mut self, store: Store) {
+        let client = Rc::new(Client::start(store, host::options()));
+        self.status.set(Status::Connecting);
+        self.open.set(None);
+        let before = self.now();
+        self.client.set(Some(Rc::new(Handle(client.clone()))));
+        if let Some(before) = before {
+            before.close();
+        }
+        spawn(host::keep_saved(client.clone()));
+        let (mut changed, mut status) = (client.changed(), client.status());
+        loop {
+            let now = *status.borrow_and_update();
+            if *self.status.peek() != now {
+                self.status.set(now);
+            }
+            changed.borrow_and_update();
+            *self.tick.write() += 1;
+            let news = futures_util::future::select(Box::pin(changed.changed()), Box::pin(status.changed())).await;
+            let replaced = self.client.peek().as_ref().is_none_or(|there| !Rc::ptr_eq(&there.0, &client));
+            if replaced || matches!(news, futures_util::future::Either::Left((Err(_), _)) | futures_util::future::Either::Right((Err(_), _))) {
+                return;
+            }
+        }
+    }
+
+    /// The client, without looking again when something changes.
+    pub fn now(&self) -> Option<Rc<Client>> {
+        self.client.peek().as_ref().map(|handle| handle.0.clone())
+    }
+
+    /// Looks something up in the store, and again whenever it may have changed.
+    pub fn look<T: Default>(&self, work: impl FnOnce(&mut Store) -> Result<T, purrlor_core::Broken>) -> T {
+        self.tick.read();
+        self.client.read().as_ref().and_then(|handle| handle.0.store(work).ok()).unwrap_or_default()
+    }
+
+    /// Draws or runs again whenever the store may have changed.
+    pub fn changed(&self) {
+        self.tick.read();
+    }
+
+    pub fn account(&self) -> Option<Account> {
+        self.look(|store| store.account())
+    }
+
+    pub fn place(&self, space: Id) -> Option<Place> {
+        self.look(|store| store.place(space))
+    }
+
+    pub fn channels(&self, space: Id) -> Vec<Badge> {
+        self.look(|store| store.channels(space))
+    }
+
+    /// Everyone in a Space, by name. Give it to screens through a memo.
+    pub fn crowd(&self, space: Id) -> Crowd {
+        let members = self.now().map(|client| client.members(space)).unwrap_or_default();
+        Crowd(Rc::new(members.into_iter().map(|member| (member.name.clone(), member)).collect()))
+    }
+
+    /// Does something that shows by itself, or shows that it is waiting.
+    pub fn act(&self, action: Action) {
+        if let Some(client) = self.now() && client.act(action).is_err() {
+            self.say_bad("This device has no room left to keep it.");
+        }
+    }
+
+    /// Does something and says why if it can't be done. True if it was.
+    pub async fn settle(&self, action: Action) -> bool {
+        let Some(client) = self.now() else { return false };
+        match client.settle(action).await {
+            Ok(()) => true,
+            Err(code) => {
+                self.say_bad(words::why(code));
+                false
+            }
+        }
+    }
+
+    pub fn go(mut self, at: At) {
+        if *self.at.peek() != at {
+            self.at.set(at);
+            page::call("go", &[json!(at.path()), json!(false)]);
+            if let At::Space(space, Some(channel)) = at {
+                self.remember(space, channel);
+            }
+        }
+    }
+
+    /// Goes to something that was just made. It is there once the server's news of it has come.
+    pub async fn go_when_there(&self, space: Id, channel: Option<Id>) {
+        let Some(mut changed) = self.now().map(|client| client.changed()) else { return };
+        let there = || match channel {
+            Some(channel) => self.channels(space).iter().any(|badge| badge.channel.id == channel),
+            None => self.place(space).is_some(),
+        };
+        let come = async { while !there() && changed.changed().await.is_ok() {} };
+        purrlor_core::within(std::time::Duration::from_secs(10), come).await;
+        if there() {
+            let channel = channel.or_else(|| if *self.narrow.peek() { None } else { self.last_in(space) });
+            self.go(At::Space(space, channel));
+        }
+    }
+
+    /// Goes there without a step for the back button.
+    pub fn move_to(mut self, at: At) {
+        self.at.set(at);
+        page::call("go", &[json!(at.path()), json!(true)]);
+    }
+
+    fn remember(&self, space: Id, channel: Id) {
+        if let Some(client) = self.now() {
+            let _ = client.store(|store| store.set_note(&format!("last {space}"), &channel.to_string()).and_then(|()| store.set_note("last", &space.to_string())));
+        }
+    }
+
+    pub fn note(&self, name: &str) -> Option<String> {
+        self.now().and_then(|client| client.store(|store| store.note(name)).ok().flatten())
+    }
+
+    pub fn set_note(&self, name: &str, text: &str) {
+        if let Some(client) = self.now() {
+            let _ = client.store(|store| store.set_note(name, text));
+        }
+    }
+
+    /// The channel someone was in last in a Space, or its first.
+    pub fn last_in(&self, space: Id) -> Option<Id> {
+        let channels = self.channels(space);
+        let texts = || channels.iter().map(|badge| &badge.channel).filter(|channel| channel.kind == Kind::Text);
+        let last = self.note(&format!("last {space}")).and_then(|id| id.parse().ok());
+        last.filter(|last| texts().any(|channel| channel.id == *last)).or_else(|| texts().next().map(|channel| channel.id))
+    }
+
+    /// To a Space: straight to a channel, or on a phone to the list of them.
+    pub fn go_to(&self, space: Id) {
+        let channel = if *self.narrow.peek() { None } else { self.last_in(space) };
+        self.go(At::Space(space, channel));
+    }
+
+    pub fn show(mut self, open: Open) {
+        self.open.set(Some(open));
+    }
+
+    pub fn close(mut self) {
+        self.open.set(None);
+    }
+
+    pub fn say(self, text: impl Into<String>) {
+        self.tell(text.into(), false);
+    }
+
+    pub fn say_bad(self, text: impl Into<String>) {
+        self.tell(text.into(), true);
+    }
+
+    fn tell(mut self, text: String, bad: bool) {
+        let id = self.notes.peek().last().map_or(0, |note| note.id + 1);
+        self.notes.write().push(Note { id, text, bad });
+        dioxus::core::spawn_forever(async move {
+            purrlor_core::sleep(std::time::Duration::from_secs(if bad { 7 } else { 4 })).await;
+            self.notes.write().retain(|note| note.id != id);
+        });
+    }
+
+    /// A request about the account. If the server wants to know it's really them, they are asked, and it is
+    /// tried once more. `None` if it failed, which has been said.
+    pub async fn ask(mut self, method: &str, path: &str, body: Option<Value>) -> Option<Value> {
+        let mut answer = host::request(method, path, body.clone()).await;
+        if matches!(&answer, Err(Failure { code: Code::StepUp, .. })) {
+            let (yes, sure) = oneshot::channel();
+            self.confirming.set(Some(Rc::new(std::cell::Cell::new(Some(yes)))));
+            let sure = sure.await.unwrap_or(false);
+            self.confirming.set(None);
+            if !sure {
+                return None;
+            }
+            answer = host::request(method, path, body).await;
+        }
+        answer.map_err(|failure| self.say_bad(words::failure(&failure))).ok()
+    }
+}
+
+/// Whether to offer something. The server always checks again.
+pub fn may(place: &Place, permission: Permission, channel: Option<&Channel>) -> bool {
+    place.can(permission, channel, now())
+}

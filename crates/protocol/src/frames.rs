@@ -29,6 +29,8 @@ pub enum FromApp {
     Do { id: u64, #[serde(flatten)] action: Action },
     /// Something to look at that isn't kept up to date by itself.
     Get { id: u64, #[serde(flatten)] query: Query },
+    /// Anyone there? A browser doesn't show a page the pings of the connection itself.
+    Ping,
     #[serde(other)]
     Unknown,
 }
@@ -241,6 +243,8 @@ pub enum FromServer {
     },
     /// The server is closing for an update. Come back after `wait` milliseconds.
     Going { wait: u64 },
+    /// Answers `ping`.
+    Pong,
     #[serde(other)]
     Unknown,
 }

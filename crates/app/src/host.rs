@@ -1,0 +1,402 @@
+//! What a browser and a desktop do differently: where the app's copy is kept, how requests are signed in, and
+//! what time it is here.
+use purrlor_core::{Store, protocol::{Code, Failure}};
+use serde_json::Value;
+
+pub use here::*;
+
+/// What came of a request. No connection counts as the server being offline.
+fn answered(status: u16, body: Value) -> Result<Value, Failure> {
+    match status {
+        200..=299 => Ok(body),
+        0 => Err(Code::HomeOffline.into()),
+        _ => Err(serde_json::from_value(body).unwrap_or(Code::ServerError.into())),
+    }
+}
+
+/// A saved copy larger than this keeps only the newest messages.
+const LARGE: usize = 16 * 1024 * 1024;
+
+fn restore(copy: &[u8]) -> Store {
+    let mut store = Store::restore(copy).expect("a database in memory can be made");
+    if copy.len() > LARGE {
+        let _ = store.trim(200);
+    }
+    store
+}
+
+#[cfg(target_family = "wasm")]
+mod here {
+    use std::{cell::{Cell, RefCell}, rc::Rc, time::Duration};
+
+    use purrlor_core::{Client, Options, Store, protocol::{Code, Failure}, sleep};
+    use serde_json::{Value, json};
+    use wasm_bindgen::prelude::*;
+
+    use crate::page;
+
+    /// The size of the pieces the copy is saved in.
+    const PIECE: usize = 32 * 1024;
+
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(js_namespace = purrlor, js_name = call)]
+        async fn fetch(method: &str, path: &str, body: &str) -> JsValue;
+        #[wasm_bindgen(js_namespace = purrlor)]
+        async fn passkey(kind: &str, options: &str) -> JsValue;
+        #[wasm_bindgen(js_namespace = purrlor)]
+        fn passkeys() -> bool;
+        #[wasm_bindgen(js_namespace = purrlor)]
+        async fn load() -> js_sys::Uint8Array;
+        #[wasm_bindgen(js_namespace = purrlor, catch)]
+        async fn save(size: u32, numbers: Vec<u32>, pieces: js_sys::Array, count: u32) -> Result<JsValue, JsValue>;
+        #[wasm_bindgen(js_namespace = purrlor)]
+        async fn forget();
+    }
+
+    thread_local! {
+        /// Whether this is the tab that writes the saved copy.
+        static MINE: Cell<bool> = const { Cell::new(false) };
+        /// What is saved, to find what has changed.
+        static SAVED: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub const WEB: bool = true;
+
+    /// The app's own copy as it was left, and whether someone may be signed in.
+    pub async fn open() -> (Store, bool) {
+        let (mine, first) = futures_channel::oneshot::channel();
+        wasm_bindgen_futures::spawn_local(claim(mine));
+        let mine = first.await.unwrap_or_default();
+        let copy = load().await.to_vec();
+        let mut store = super::restore(&copy);
+        MINE.set(mine);
+        if mine {
+            SAVED.set(copy);
+        } else {
+            // The other tab sends those.
+            let _ = store.drop_outbox();
+        }
+        // Whether the cookie is still good only the server knows. With a copy that can wait.
+        let known = matches!(store.account(), Ok(Some(_)));
+        let out = !known && matches!(request("GET", "auth/me", None).await, Err(failure) if failure.code == Code::SignedOut);
+        (store, !out)
+    }
+
+    /// After signing in: the store in use goes on, since only this tab may have it.
+    pub async fn open_again(client: Option<Rc<Client>>) -> (Store, bool) {
+        let copy = client.and_then(|client| client.store(|store| store.copy()).ok()).unwrap_or_default();
+        (super::restore(&copy), true)
+    }
+
+    async fn claim(first: futures_channel::oneshot::Sender<bool>) {
+        let mut claim = page::Listening::new("claim", "");
+        let mine = claim.next().await.is_some_and(|news| news["mine"] == true);
+        let _ = first.send(mine);
+        if !mine && claim.next().await.is_some() {
+            // The other tab is gone. What it still had to send is ours now.
+            let left = super::restore(&load().await.to_vec());
+            WAITING.with_borrow_mut(|waiting| *waiting = Some(left));
+            MINE.set(true);
+        }
+        // Held until the tab is closed.
+        std::mem::forget(claim);
+    }
+
+    thread_local! {
+        /// Counts the clients there have been: one that is no longer used must not save over the next.
+        static USE: Cell<u32> = const { Cell::new(0) };
+        static WAITING: RefCell<Option<Store>> = const { RefCell::new(None) };
+    }
+
+    pub fn options() -> Options {
+        let location = web_sys::window().expect("a page").location();
+        let part = |part: Result<String, JsValue>| part.unwrap_or_default();
+        let scheme = if part(location.protocol()) == "https:" { "wss" } else { "ws" };
+        let mut options = Options::new(format!("{scheme}://{}/api/v1/live", part(location.host())), "", app_name());
+        options.token = None;
+        options
+    }
+
+    /// What the list of devices calls this one.
+    pub fn app_name() -> String {
+        let agent = web_sys::window().and_then(|window| window.navigator().user_agent().ok()).unwrap_or_default();
+        let find = |names: &[(&str, &'static str)]| names.iter().find(|(part, _)| agent.contains(part)).map_or("", |(_, name)| *name);
+        let browser = find(&[("Firefox/", "Firefox"), ("Edg", "Edge"), ("OPR/", "Opera"), ("Chrome/", "Chrome"), ("Safari/", "Safari")]);
+        let system = find(&[("Android", "Android"), ("iPhone", "iPhone"), ("iPad", "iPad"), ("Windows", "Windows"), ("Mac OS", "Mac"), ("Linux", "Linux")]);
+        match (browser, system) {
+            ("", _) => "Browser".into(),
+            (browser, "") => browser.into(),
+            (browser, system) => format!("{browser} on {system}"),
+        }
+    }
+
+    /// The server's address, for links to it.
+    pub fn origin() -> String {
+        web_sys::window().and_then(|window| window.location().origin().ok()).unwrap_or_default()
+    }
+
+    pub fn path() -> String {
+        web_sys::window().and_then(|window| window.location().pathname().ok()).unwrap_or_default()
+    }
+
+    pub fn search() -> String {
+        web_sys::window().and_then(|window| window.location().search().ok()).unwrap_or_default()
+    }
+
+    pub fn leave_for(address: &str) {
+        let _ = web_sys::window().map(|window| window.location().assign(address));
+    }
+
+    pub fn reload() {
+        let _ = web_sys::window().map(|window| window.location().reload());
+    }
+
+    pub async fn request(method: &str, path: &str, body: Option<Value>) -> Result<Value, Failure> {
+        let answer = fetch(method, path, &body.map(|body| body.to_string()).unwrap_or_default()).await;
+        let mut answer: Value = answer.as_string().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+        super::answered(answer["status"].as_u64().unwrap_or(0) as u16, answer["body"].take())
+    }
+
+    pub fn has_passkeys() -> bool {
+        passkeys()
+    }
+
+    /// Asks the device for a passkey: `create` or `get`. `Ok(None)` if the person changed their mind, and
+    /// `Err` if the device has one of theirs already.
+    pub async fn ask_passkey(kind: &str, options: &Value) -> Result<Option<Value>, ()> {
+        match passkey(kind, &options.to_string()).await.as_string().as_deref() {
+            Some("have") => Err(()),
+            Some(text) => Ok(serde_json::from_str(text).ok()),
+            None => Ok(None),
+        }
+    }
+
+    /// Keeps the saved copy up to date, for as long as this client is in use.
+    pub async fn keep_saved(client: Rc<Client>) {
+        let mut changed = client.changed();
+        let this = USE.get() + 1;
+        USE.set(this);
+        loop {
+            sleep(Duration::from_millis(100)).await;
+            if USE.get() != this {
+                return;
+            }
+            save_now(&client).await;
+            if changed.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    pub async fn save_now(client: &Client) {
+        if let Some(left) = WAITING.with_borrow_mut(Option::take) {
+            let _ = client.adopt(&left);
+        }
+        let unsent = client.unsent().unwrap_or(0) > 0;
+        if !MINE.get() {
+            // Closing this tab would lose them: only the other one has a saved copy.
+            return page::call("hold", &[json!(unsent)]);
+        }
+        let Ok(copy) = client.store(|store| store.copy()) else { return };
+        let before = SAVED.take();
+        let same = |at: usize| before.get(at..(at + PIECE).min(copy.len())) == Some(&copy[at..(at + PIECE).min(copy.len())]) && before.len().min(at + PIECE) == copy.len().min(at + PIECE);
+        let touched: Vec<usize> = (0..copy.len()).step_by(PIECE).filter(|at| !same(*at)).collect();
+        if touched.is_empty() && before.len() == copy.len() {
+            return SAVED.set(before);
+        }
+        let pieces: js_sys::Array = touched.iter().map(|at| JsValue::from(js_sys::Uint8Array::from(&copy[*at..(at + PIECE).min(copy.len())]))).collect();
+        let numbers = touched.iter().map(|at| (at / PIECE) as u32).collect();
+        match save(copy.len() as u32, numbers, pieces, copy.len().div_ceil(PIECE) as u32).await {
+            Ok(_) => SAVED.set(copy),
+            // Not known what is there now, so all of it goes next time.
+            Err(_) => SAVED.set(Vec::new()),
+        }
+    }
+
+    /// Leaves nothing of the person on this device. Only the server can take the cookie away, so not without it.
+    pub async fn sign_out() -> bool {
+        if matches!(request("POST", "auth/logout", None).await, Err(failure) if failure.code == Code::HomeOffline) {
+            return false;
+        }
+        USE.set(USE.get() + 1);
+        SAVED.take();
+        forget().await;
+        true
+    }
+
+    /// How far this place is from UTC at a moment, in milliseconds.
+    pub fn offset(at: i64) -> i64 {
+        -(js_sys::Date::new(&JsValue::from_f64(at as f64)).get_timezone_offset() as i64) * 60_000
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+mod here {
+    use std::{env, fs, io::Write, path::PathBuf, rc::Rc, sync::{Mutex, PoisonError}, time::Duration};
+
+    use data_encoding::BASE64URL_NOPAD;
+    use purrlor_core::{Client, Options, Store, protocol::{Code, Failure}};
+    use serde::{Deserialize, Serialize};
+    use serde_json::{Value, json};
+    use sha2::{Digest, Sha256};
+    use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener, time::timeout};
+
+    pub const WEB: bool = false;
+
+    /// Which server, and what proves who we are.
+    #[derive(Clone, Serialize, Deserialize)]
+    struct Session {
+        origin: String,
+        token: String,
+    }
+
+    static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+
+    fn session() -> Option<Session> {
+        SESSION.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn folder() -> PathBuf {
+        let set = |name: &str| env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+        let folder = set("PURRLOR_DATA").or_else(|| set("LOCALAPPDATA").map(|there| there.join("Purrlor"))).or_else(|| set("XDG_DATA_HOME").map(|there| there.join("purrlor")));
+        folder.or_else(|| set("HOME").map(|home| home.join(".local/share/purrlor"))).unwrap_or_else(|| "purrlor".into())
+    }
+
+    pub async fn open() -> (Store, bool) {
+        let folder = folder();
+        let _ = fs::create_dir_all(&folder);
+        // Their messages are in there.
+        #[cfg(unix)]
+        let _ = fs::set_permissions(&folder, std::os::unix::fs::PermissionsExt::from_mode(0o700));
+        let session = fs::read(folder.join("session.json")).ok().and_then(|text| serde_json::from_slice(&text).ok());
+        let signed_in = session.is_some();
+        *SESSION.lock().unwrap_or_else(PoisonError::into_inner) = session;
+        let store = Store::open(&folder.join("store.sqlite")).unwrap_or_else(|error| {
+            eprintln!("the app's database can't be opened, so nothing is kept: {error}");
+            super::restore(&[])
+        });
+        (store, signed_in)
+    }
+
+    pub async fn open_again(_: Option<Rc<Client>>) -> (Store, bool) {
+        open().await
+    }
+
+    pub fn options() -> Options {
+        let session = session().unwrap_or(Session { origin: String::new(), token: String::new() });
+        Options::new(format!("{}/api/v1/live", session.origin.replacen("http", "ws", 1)), session.token, app_name())
+    }
+
+    pub fn app_name() -> String {
+        format!("Desktop app on {}", if cfg!(windows) { "Windows" } else { "Linux" })
+    }
+
+    pub fn origin() -> String {
+        session().map(|session| session.origin).unwrap_or_default()
+    }
+
+    pub fn path() -> String {
+        "/".into()
+    }
+
+    pub fn search() -> String {
+        String::new()
+    }
+
+    pub fn leave_for(address: &str) {
+        let _ = open::that_detached(address);
+    }
+
+    pub fn reload() {}
+
+    pub async fn request(method: &str, path: &str, body: Option<Value>) -> Result<Value, Failure> {
+        let Session { origin, token } = session().ok_or(Code::SignedOut)?;
+        send(&origin, method, path, body, &token).await
+    }
+
+    async fn send(origin: &str, method: &str, path: &str, body: Option<Value>, token: &str) -> Result<Value, Failure> {
+        let method = method.parse().unwrap_or(reqwest::Method::GET);
+        let mut request = reqwest::Client::new().request(method, format!("{origin}/api/v1/{path}")).timeout(Duration::from_secs(20));
+        if !token.is_empty() {
+            request = request.bearer_auth(token);
+        }
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let Ok(answer) = request.send().await else { return super::answered(0, Value::Null) };
+        let status = answer.status().as_u16();
+        super::answered(status, answer.json().await.unwrap_or_default())
+    }
+
+    pub fn has_passkeys() -> bool {
+        false
+    }
+
+    /// The desktop app has the browser do this.
+    pub async fn ask_passkey(_: &str, _: &Value) -> Result<Option<Value>, ()> {
+        Ok(None)
+    }
+
+    pub async fn keep_saved(_: Rc<Client>) {}
+    pub async fn save_now(_: &Client) {}
+
+    pub async fn sign_out() -> bool {
+        let _ = request("POST", "auth/logout", None).await;
+        *SESSION.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        let _ = fs::remove_file(folder().join("session.json"));
+        true
+    }
+
+    /// Signs in with the system's browser, where passkeys and saved passwords are: it asks there whether to let
+    /// this app in, and sends a code back here that only we can use.
+    pub async fn sign_in(server: &str) -> Result<(), Failure> {
+        let server = server.trim().trim_end_matches('/');
+        let origin = if server.contains("://") { server.to_owned() } else { format!("https://{server}") };
+        send(&origin, "GET", "server", None, "").await?;
+        let ours = |_| Failure::from(Code::ServerError);
+        let listener = TcpListener::bind("127.0.0.1:0").await.map_err(ours)?;
+        let port = listener.local_addr().map_err(ours)?.port();
+        let verifier = BASE64URL_NOPAD.encode(&rand::random::<[u8; 32]>());
+        let challenge = BASE64URL_NOPAD.encode(&Sha256::digest(verifier.as_bytes()));
+        leave_for(&format!("{origin}/connect?challenge={challenge}&port={port}"));
+        let code = timeout(Duration::from_secs(300), code_from(&listener, &origin)).await.map_err(|_| Failure::from(Code::HomeOffline))?;
+        let answer = send(&origin, "POST", "auth/app/token", Some(json!({ "code": code, "verifier": verifier, "app": app_name() })), "").await?;
+        let token = answer["session"].as_str().ok_or(Code::ServerError)?.to_owned();
+        let session = Session { origin, token };
+        keep(&session).map_err(ours)?;
+        *SESSION.lock().unwrap_or_else(PoisonError::into_inner) = Some(session);
+        Ok(())
+    }
+
+    /// Waits for the browser to come by with the code.
+    async fn code_from(listener: &TcpListener, origin: &str) -> String {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else { continue };
+            let mut read = vec![0; 4096];
+            let Ok(Ok(length)) = timeout(Duration::from_secs(5), socket.read(&mut read)).await else { continue };
+            let asked = String::from_utf8_lossy(&read[..length]).into_owned();
+            let code = asked.strip_prefix("GET /?code=").and_then(|rest| rest.split([' ', '&']).next()).filter(|code| !code.is_empty());
+            let (status, more) = if code.is_some() { ("302 Found", format!("Location: {origin}/connect?done=1\r\n")) } else { ("404 Not Found", String::new()) };
+            let _ = socket.write_all(format!("HTTP/1.1 {status}\r\n{more}Content-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await;
+            if let Some(code) = code {
+                return code.to_owned();
+            }
+        }
+    }
+
+    /// Only this person's own programs can read it.
+    fn keep(session: &Session) -> std::io::Result<()> {
+        let path = folder().join("session.json");
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        options.open(path)?.write_all(&serde_json::to_vec(session)?)
+    }
+
+    pub fn offset(at: i64) -> i64 {
+        use chrono::{Local, Offset, TimeZone};
+        Local.timestamp_millis_opt(at).single().map_or(0, |there| i64::from(there.offset().fix().local_minus_utc()) * 1000)
+    }
+}

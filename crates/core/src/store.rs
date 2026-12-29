@@ -4,6 +4,7 @@ use std::{collections::HashMap, fs, path::Path};
 
 use purrlor_protocol::{Account, Action, Channel, Code, Counts, Event, Id, LogId, Member, Message, Permission, Position, Role, Space, Standing, decode, encode};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, params};
+use uuid::Uuid;
 
 type Result<T> = rusqlite::Result<T>;
 
@@ -42,6 +43,10 @@ create table messages (
 ) without rowid;
 create index messages_order on messages (channel, n);
 -- Kinds of event this version doesn't know, for one that does.
+-- What the app itself wants to find again: where someone was, what they were writing, how they like it to look.
+create table notes (name text primary key, text text not null) without rowid;
+-- Spaces the person is in that the server hasn't sent yet.
+create table coming (space blob primary key) without rowid;
 create table unknown_events (log text not null, n integer not null, event blob not null, primary key (log, n)) without rowid;
 -- What the person did that the server hasn't confirmed, oldest first.
 create table outbox (
@@ -86,7 +91,7 @@ pub struct Badge {
 }
 
 /// What is held of a channel's messages.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Held {
     pub have: i64,
     pub low: i64,
@@ -138,6 +143,73 @@ impl Store {
         Self::ready(Connection::open_in_memory()?)
     }
 
+    /// Goes on from a copy that [`Store::copy`] made. One that can't be read is started again.
+    pub fn restore(copy: &[u8]) -> Result<Self> {
+        let read = || {
+            let mut db = Connection::open_in_memory()?;
+            db.deserialize_read_exact("main", copy, copy.len(), false)?;
+            let store = Self::ready(db)?;
+            // Reads every page that matters at the start, so damage shows here and not later.
+            store.outbox()?;
+            for space in store.spaces()? {
+                store.place(space.id)?;
+                store.channels(space.id)?;
+            }
+            Ok::<_, rusqlite::Error>(store)
+        };
+        if copy.is_empty() { Self::in_memory() } else { read().or_else(|_| Self::in_memory()) }
+    }
+
+    /// All of it, as the file would be. For a browser, which has no files and keeps this instead.
+    pub fn copy(&self) -> Result<Vec<u8>> {
+        self.db.serialize("main").map(|data| data.to_vec())
+    }
+
+    /// Keeps only the newest messages of each channel. The rest can be fetched again.
+    pub fn trim(&mut self, most: i64) -> Result<()> {
+        self.write(|change| {
+            let channels: Vec<Uuid> = change.0.prepare("select id from channels")?.query_map([], |row| row.get(0))?.collect::<Result<_>>()?;
+            for channel in channels {
+                let low: Option<i64> = change.0.query_row("select n from messages where channel = ?1 order by n desc limit 1 offset ?2", params![channel, most], |row| row.get(0)).optional()?;
+                if let Some(low) = low {
+                    change.0.execute("delete from messages where channel = ?1 and n <= ?2", params![channel, low])?;
+                    change.0.execute("update channels set start = 0, low = (select min(n) from messages where channel = ?1) where id = ?1", [channel])?;
+                }
+            }
+            Ok(())
+        })?;
+        self.db.execute_batch("vacuum")
+    }
+
+    /// Takes over what another copy of this store still had to send.
+    pub fn adopt(&mut self, other: &Self) -> Result<()> {
+        if self.account()?.map(|account| account.id) != other.account()?.map(|account| account.id) {
+            return Ok(());
+        }
+        let have: Vec<Action> = self.outbox()?.into_iter().map(|pending| pending.action).collect();
+        for pending in other.outbox()?.into_iter().filter(|pending| !have.contains(&pending.action)) {
+            let seq = self.queue(&pending.action, pending.at)?;
+            self.fail(seq, pending.failed)?;
+        }
+        Ok(())
+    }
+
+    /// Forgets what isn't sent yet: for a second copy of a store whose first will send it.
+    pub fn drop_outbox(&mut self) -> Result<()> {
+        self.db.execute("delete from outbox", []).map(|_| ())
+    }
+
+    pub fn note(&self, name: &str) -> Result<Option<String>> {
+        self.db.prepare_cached("select text from notes where name = ?1")?.query_row([name], |row| row.get(0)).optional()
+    }
+
+    pub fn set_note(&mut self, name: &str, text: &str) -> Result<()> {
+        if text.is_empty() {
+            return self.db.execute("delete from notes where name = ?1", [name]).map(|_| ());
+        }
+        self.db.execute("insert into notes (name, text) values (?1, ?2) on conflict do update set text = ?2", [name, text]).map(|_| ())
+    }
+
     fn ready(mut db: Connection) -> Result<Self> {
         db.pragma_update_and_check(None, "journal_mode", "wal", |_| Ok(()))?;
         // Losing power can cost the last few frames, which the server sends again. Not so for the outbox: see `queue`.
@@ -180,6 +252,11 @@ impl Store {
         Ok(spaces)
     }
 
+    /// Whether the person is in this Space, but it isn't here yet.
+    pub fn coming(&self, space: Id) -> Result<bool> {
+        self.db.prepare_cached("select 1 from coming where space = ?1")?.exists([space.0])
+    }
+
     /// `None` for a Space this person isn't in.
     pub fn place(&self, space: Id) -> Result<Option<Place>> {
         let found = self.db.query_row("select data, me from spaces where id = ?1 and me is not null", [space.0], |row| Ok((read(row, 0)?, read(row, 1)?))).optional()?;
@@ -203,23 +280,55 @@ impl Store {
         Ok(all)
     }
 
+    /// How many unread messages each Space has, those with none left out.
+    pub fn unread(&self) -> Result<HashMap<Id, i64>> {
+        let mut found = self.db.prepare_cached("select space, sum(unread) from channels group by space having sum(unread) > 0")?;
+        found.query_map([], |row| Ok((Id(row.get(0)?), row.get(1)?)))?.collect()
+    }
+
+    pub fn message(&self, id: Id) -> Result<Option<Message>> {
+        self.db.prepare_cached("select * from messages where id = ?1")?.query_row([id.0], message).optional()
+    }
+
+    /// The number `count` messages before `from`, or after it: as far as there are any. `None` if there are none.
+    pub fn step(&self, channel: Id, from: i64, count: usize, older: bool) -> Result<Option<i64>> {
+        let sql = if older {
+            "select min(n) from (select n from messages where channel = ?1 and n < ?2 order by n desc limit ?3)"
+        } else {
+            "select max(n) from (select n from messages where channel = ?1 and n > ?2 order by n limit ?3)"
+        };
+        self.db.prepare_cached(sql)?.query_row(params![channel.0, from, count as i64], |row| row.get(0))
+    }
+
     pub fn held(&self, channel: Id) -> Result<Option<Held>> {
         held(&self.db, channel)
+    }
+
+    /// The messages from number `low` up to but not including `before`, as [`Store::messages`] gives them.
+    pub fn window(&self, channel: Id, low: i64, before: Option<i64>) -> Result<Vec<Shown>> {
+        let mut found = self.db.prepare_cached("select * from messages where channel = ?1 and n >= ?2 and n < ?3 order by n")?;
+        let all = found.query_map(params![channel.0, low, before.unwrap_or(i64::MAX)], message)?.collect::<Result<_>>()?;
+        self.with_unsent(channel, all, before.is_none())
     }
 
     /// The newest `most` messages before number `before`, oldest first, with what the person did to them and
     /// the server doesn't know yet. The newest page ends with what is still being sent.
     pub fn messages(&self, channel: Id, before: Option<i64>, most: usize) -> Result<Vec<Shown>> {
         let mut found = self.db.prepare_cached("select * from messages where channel = ?1 and n < ?2 order by n desc limit ?3")?;
-        let shown = |message| Shown { message, sending: false, failed: None, pending: None };
-        let mut all: Vec<Shown> = found.query_map(params![channel.0, before.unwrap_or(i64::MAX), most as i64], message)?.map(|row| row.map(shown)).collect::<Result<_>>()?;
+        let mut all: Vec<Message> = found.query_map(params![channel.0, before.unwrap_or(i64::MAX), most as i64], message)?.collect::<Result<_>>()?;
         all.reverse();
+        self.with_unsent(channel, all, before.is_none())
+    }
+
+    fn with_unsent(&self, channel: Id, messages: Vec<Message>, newest: bool) -> Result<Vec<Shown>> {
+        let shown = |message| Shown { message, sending: false, failed: None, pending: None };
+        let mut all: Vec<Shown> = messages.into_iter().map(shown).collect();
         let me = self.account()?.map_or(String::new(), |account| account.name);
         for pending in self.outbox_of(channel)? {
             let Pending { seq, action, at, failed } = pending;
             let mark = |shown: &mut Shown| (shown.sending, shown.failed, shown.pending) = (failed.is_none(), failed, Some(seq));
             match action {
-                Action::MessageSend { message: id, text, reply, .. } if before.is_none() => {
+                Action::MessageSend { message: id, text, reply, .. } if newest => {
                     let mut new = shown(Message { id, n: 0, changed: 0, at, by: me.clone(), text, reply, edited: false, deleted: false });
                     mark(&mut new);
                     all.push(new);
@@ -329,7 +438,7 @@ fn message(row: &Row) -> Result<Message> {
         at: row.get("at")?,
         by: row.get("author")?,
         text: row.get("text")?,
-        reply: row.get::<_, Option<uuid::Uuid>>("reply")?.map(Id),
+        reply: row.get::<_, Option<Uuid>>("reply")?.map(Id),
         edited: row.get("edited")?,
         deleted: row.get("deleted")?,
     })
@@ -369,9 +478,9 @@ impl Change<'_> {
 
     /// Whose store this is. If it was someone else's, nothing of theirs is left.
     pub fn set_account(&self, account: &Account) -> Result<()> {
-        let before: Option<uuid::Uuid> = self.0.query_row("select id from account", [], |row| row.get(0)).optional()?;
+        let before: Option<Uuid> = self.0.query_row("select id from account", [], |row| row.get(0)).optional()?;
         if before.is_some_and(|before| before != account.id.0) {
-            for table in ["logs", "spaces", "roles", "channels", "messages", "unknown_events", "outbox"] {
+            for table in ["logs", "spaces", "roles", "channels", "messages", "unknown_events", "outbox", "notes"] {
                 self.0.execute(&format!("delete from {table}"), [])?;
             }
         }
@@ -388,7 +497,21 @@ impl Change<'_> {
         found.query_map([space.0], |row| row.get(0).map(Id))?.collect()
     }
 
+    /// Which Spaces the person is in: forgets the others, and remembers which are still to come.
+    pub fn set_spaces(&self, spaces: &[Id]) -> Result<()> {
+        let here = self.space_ids()?;
+        for space in here.iter().filter(|space| !spaces.contains(space)) {
+            self.forget_space(*space)?;
+        }
+        self.0.execute("delete from coming", [])?;
+        for space in spaces.iter().filter(|space| !here.contains(space)) {
+            self.0.execute("insert into coming (space) values (?1)", [space.0])?;
+        }
+        Ok(())
+    }
+
     pub fn set_space(&self, space: &Space) -> Result<()> {
+        self.0.execute("delete from coming where space = ?1", [space.id.0])?;
         self.0.execute("insert into spaces (id, data) values (?1, ?2) on conflict do update set data = ?2", params![space.id.0, encode(space)]).map(|_| ())
     }
 
@@ -434,6 +557,7 @@ impl Change<'_> {
             self.forget_channel(channel)?;
         }
         self.0.execute("delete from outbox where space = ?1", [space.0])?;
+        self.0.execute("delete from coming where space = ?1", [space.0])?;
         self.0.execute("delete from roles where space = ?1", [space.0])?;
         self.0.execute("delete from spaces where id = ?1", [space.0]).map(|_| ())
     }

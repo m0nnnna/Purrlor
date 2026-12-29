@@ -20,7 +20,7 @@ pub async fn serve(db: &PgPool) -> Server {
         sign_up: true,
         behind_proxy: false,
         secret: [7; 32],
-        limits: Limits { actions: (1e6, 1e6), messages: (1e6, 1e6), reads: (1e6, 1e6) },
+        limits: Limits { actions: (1e6, 1e6), messages: (1e6, 1e6), reads: (1e6, 1e6) }, web: None
     };
     let app = App::new(config, db.clone()).await.unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

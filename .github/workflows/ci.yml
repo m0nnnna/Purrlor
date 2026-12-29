@@ -67,8 +67,8 @@ jobs:
             apps/web/test-results
           retention-days: 7
 
-  # The rebuild (crates/): its server, its core, and the two gates of milestone 1. The screen proofs in there
-  # aren't built; they need system libraries that nothing else does.
+  # The rebuild (crates/): its server, its core, its web app, and the tests of them together. The desktop app
+  # isn't built: it needs system libraries that nothing else does.
   rust:
     name: rust
     runs-on: ubuntu-latest
@@ -85,6 +85,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: |
+            ~/.cargo/bin/wasm-bindgen
             ~/.cargo/registry
             ~/.cargo/git
             crates/target
@@ -93,11 +94,16 @@ jobs:
       - run: docker compose -f dev/compose.yml up -d --wait
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
-      # The core has to keep building for the web app.
-      - run: cargo check --locked -p purrlor-core --target wasm32-unknown-unknown
+      - run: cargo clippy --locked -p purrlor-app --features web --target wasm32-unknown-unknown -- -D warnings
+      - name: wasm-bindgen, in the version of Cargo.lock
+        run: |
+          version=$(grep -A1 'name = "wasm-bindgen"' Cargo.lock | sed -n 's/version = "\(.*\)"/\1/p')
+          wasm-bindgen --version | grep -qw "$version" || cargo install --locked --force wasm-bindgen-cli --version "$version"
+      - run: node dev/web.mjs
       - run: npm ci && npx playwright install --with-deps chromium
         working-directory: apps/web
       - run: node dev/passkeys.mjs
+      - run: node dev/screens.mjs
 
   token-server:
     name: token-server
