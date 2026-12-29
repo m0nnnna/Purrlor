@@ -1,0 +1,39 @@
+//! What Purrlor apps and servers say to each other. `docs/protocol.md` explains it; these types are
+//! the definition.
+//!
+//! Frames are CBOR maps with text keys. Fields and kinds this version doesn't know are ignored, so new
+//! ones can be added without a new version.
+mod frames;
+mod id;
+mod log;
+
+pub use frames::{Action, Code, Failure, FromApp, FromServer, Limits};
+pub use id::{Id, LogId, ParseError};
+pub use log::{Account, Change, Channel, Counts, Event, Message, Position, Snapshot, Space};
+
+use serde::{Serialize, de::DeserializeOwned};
+
+/// The version of the protocol these types describe.
+pub const PROTOCOL: u32 = 1;
+/// The largest frame either side accepts.
+pub const MAX_FRAME: usize = 1024 * 1024;
+/// Longer catch-ups than this many events get a snapshot instead.
+pub const MAX_CATCH_UP: i64 = 1000;
+/// Messages a page of history or a newly opened channel holds at most.
+pub const PAGE: i64 = 50;
+/// How far behind a channel can be and still be joined up with what the app has, in changed messages.
+pub const MAX_JOIN: i64 = 200;
+/// The longest message, in characters.
+pub const MAX_TEXT: usize = 8000;
+
+/// Bytes for the wire.
+pub fn encode<T: Serialize>(value: &T) -> Vec<u8> {
+    let mut out = Vec::with_capacity(256);
+    ciborium::into_writer(value, &mut out).expect("frames hold nothing CBOR can't, and memory doesn't fail to write");
+    out
+}
+
+/// A frame from the wire. The error is for the log, not for people.
+pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
+    ciborium::from_reader(bytes).map_err(|error| error.to_string())
+}

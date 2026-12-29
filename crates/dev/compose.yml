@@ -1,0 +1,15 @@
+# The database the server's tests and a development server use. Each test makes a database of its own
+# in it. Kept in memory: nothing here is meant to last.
+name: purrlor-dev
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_PASSWORD: purrlor
+    command: ["-c", "fsync=off", "-c", "max_connections=300"]
+    ports: ["127.0.0.1:55432:5432"]
+    tmpfs: ["/var/lib/postgresql"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 1s
+      retries: 30

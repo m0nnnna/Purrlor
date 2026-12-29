@@ -1,0 +1,190 @@
+//! A server of a test's own, on a database of its own.
+#![allow(dead_code, clippy::unwrap_used)]
+
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use purrlor_protocol::*;
+use purrlor_server::{App, Config, Limits};
+use reqwest::{Client, Method, StatusCode};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use tokio::{net::{TcpListener, TcpStream}, sync::oneshot, time::timeout};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite};
+
+pub const PASSWORD: &str = "correct horse";
+
+pub struct Server {
+    pub address: String,
+    pub db: PgPool,
+    pub app: App,
+    pub http: Client,
+    stop: Option<oneshot::Sender<()>>,
+}
+
+pub async fn server(db: PgPool) -> Server {
+    server_with(db, |_| {}).await
+}
+
+pub async fn server_with(db: PgPool, change: impl FnOnce(&mut Config)) -> Server {
+    let mut config = Config {
+        domain: "purr.example".into(),
+        origin: "http://localhost:8080".parse().unwrap(),
+        sign_up: true,
+        behind_proxy: true,
+        secret: [7; 32],
+        limits: Limits { actions: (1e6, 1e6), messages: (1e6, 1e6), reads: (1e6, 1e6) },
+    };
+    change(&mut config);
+    let app = App::new(config, db.clone()).await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let (stop, stopped) = oneshot::channel();
+    tokio::spawn(app.clone().serve(listener, async { drop(stopped.await) }));
+    Server { address, db, app, http: Client::new(), stop: Some(stop) }
+}
+
+impl Server {
+    pub fn close(&mut self) {
+        let _ = self.stop.take().unwrap().send(());
+    }
+
+    pub async fn call(&self, method: Method, path: &str, token: &str, body: Value) -> (StatusCode, Value) {
+        let mut request = self.http.request(method, format!("http://{}/api/v1/auth/{path}", self.address));
+        if !token.is_empty() {
+            request = request.bearer_auth(token);
+        }
+        if !body.is_null() {
+            request = request.json(&body);
+        }
+        let answer = request.send().await.unwrap();
+        (answer.status(), answer.json().await.unwrap_or(Value::Null))
+    }
+
+    pub async fn post(&self, path: &str, token: &str, body: Value) -> (StatusCode, Value) {
+        self.call(Method::POST, path, token, body).await
+    }
+
+    /// Posts something that should work.
+    pub async fn ok(&self, path: &str, token: &str, body: Value) -> Value {
+        let (status, answer) = self.post(path, token, body).await;
+        assert!(status.is_success(), "{path}: {status} {answer}");
+        answer
+    }
+
+    /// Makes an account and gives its token.
+    pub async fn sign_up(&self, name: &str) -> String {
+        let made = self.ok("sign-up", "", json!({ "name": name, "password": PASSWORD, "app": "test" })).await;
+        made["session"].as_str().unwrap().into()
+    }
+
+    pub async fn login(&self, name: &str, password: &str) -> (StatusCode, Value) {
+        self.post("login", "", json!({ "name": name, "password": password, "app": "test" })).await
+    }
+
+    pub async fn live(&self) -> Live {
+        let (socket, _) = tokio_tungstenite::connect_async(format!("ws://{}/api/v1/live", self.address)).await.unwrap();
+        Live { socket, next: 0 }
+    }
+
+    /// Connects, says hello and takes everything up to being caught up with `spaces` Spaces.
+    pub async fn hello(&self, token: &str, logs: &[(LogId, Position)], spaces: usize) -> (Live, Vec<FromServer>) {
+        let mut live = self.live().await;
+        live.hello(token, logs).await;
+        assert!(matches!(live.next().await, FromServer::Welcome { .. }));
+        let mut frames = Vec::new();
+        for _ in 0..=spaces {
+            frames.push(live.next().await);
+        }
+        (live, frames)
+    }
+}
+
+pub struct Live {
+    pub socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    next: u64,
+}
+
+impl Live {
+    pub async fn hello(&mut self, token: &str, logs: &[(LogId, Position)]) {
+        self.send(FromApp::Hello { protocol: 1, app: "test".into(), token: Some(token.into()), features: vec![], logs: logs.iter().copied().collect() }).await;
+    }
+
+    pub async fn send(&mut self, frame: FromApp) {
+        self.socket.send(tungstenite::Message::binary(encode(&frame))).await.unwrap();
+    }
+
+    /// The next frame, or `None` if the server hung up.
+    pub async fn maybe(&mut self) -> Option<FromServer> {
+        loop {
+            match timeout(Duration::from_secs(10), self.socket.next()).await.expect("a frame in time")? {
+                Ok(tungstenite::Message::Binary(bytes)) => return Some(decode(&bytes).unwrap()),
+                Ok(tungstenite::Message::Close(_)) | Err(_) => return None,
+                Ok(_) => {}
+            }
+        }
+    }
+
+    pub async fn next(&mut self) -> FromServer {
+        self.maybe().await.expect("still connected")
+    }
+
+    /// Nothing comes for a moment.
+    pub async fn quiet(&mut self) {
+        if let Ok(frame) = timeout(Duration::from_millis(200), self.next()).await {
+            panic!("didn't expect {frame:?}");
+        }
+    }
+
+    /// The next batch, and that it goes on from the last.
+    pub async fn batch(&mut self) -> (LogId, i64, i64, Vec<Event>, std::collections::BTreeMap<Id, Counts>) {
+        match self.next().await {
+            FromServer::Batch { log, from, to, events, counts, .. } => (log, from, to, events, counts),
+            other => panic!("not a batch: {other:?}"),
+        }
+    }
+
+    /// Sends a request and gives its answer, dropping what comes in between.
+    pub async fn ask(&mut self, make: impl FnOnce(u64) -> FromApp) -> FromServer {
+        self.next += 1;
+        let mine = self.next;
+        self.send(make(mine)).await;
+        loop {
+            let frame = self.next().await;
+            match &frame {
+                FromServer::Done { id, .. } | FromServer::Opened { id, .. } | FromServer::History { id, .. } | FromServer::Error { id: Some(id), .. } if *id == mine => return frame,
+                _ => {}
+            }
+        }
+    }
+
+    /// Does something, and gives its number or why not.
+    pub async fn act(&mut self, action: Action) -> Result<i64, Code> {
+        match self.ask(|id| FromApp::Do { id, action }).await {
+            FromServer::Done { n, .. } => Ok(n),
+            FromServer::Error { failure, .. } => Err(failure.code),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Makes a Space with one channel.
+    pub async fn space(&mut self) -> (Id, Id) {
+        let (space, channel) = (Id::new(), Id::new());
+        self.act(Action::SpaceCreate { space, name: "Cats".into() }).await.unwrap();
+        self.act(Action::ChannelCreate { space, channel, name: "general".into() }).await.unwrap();
+        (space, channel)
+    }
+
+    pub async fn say(&mut self, space: Id, channel: Id, text: &str) -> (Id, i64) {
+        let message = Id::new();
+        let n = self.act(Action::MessageSend { space, channel, message, text: text.into(), reply: None }).await.unwrap();
+        (message, n)
+    }
+
+    pub async fn open(&mut self, space: Id, channel: Id, have: i64) -> (i64, bool, Vec<Message>) {
+        match self.ask(|id| FromApp::Open { id, space, channel, have }).await {
+            FromServer::Opened { at, joined, messages, .. } => (at, joined, messages),
+            other => panic!("{other:?}"),
+        }
+    }
+}

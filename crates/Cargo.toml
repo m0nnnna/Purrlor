@@ -1,11 +1,35 @@
 [workspace]
 resolver = "3"
-members = ["proof-data", "proof-dioxus", "proof-slint", "proof-voice"]
+members = ["protocol", "server", "core", "proof-data", "proof-dioxus", "proof-slint", "proof-voice"]
+# Not the proofs: they need system libraries for screens that nothing else here does.
+default-members = ["protocol", "server", "core"]
 
 [workspace.package]
 edition = "2024"
 version = "0.0.0"
 publish = false
+
+[workspace.dependencies]
+purrlor-protocol = { path = "protocol" }
+ciborium = "0.2.2"
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+tracing = "0.1"
+uuid = { version = "1.30", features = ["v7"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+
+# Hashing a password is slow on purpose, and many times slower unoptimised.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
 
 [profile.release]
 lto = "thin"

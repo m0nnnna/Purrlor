@@ -1,0 +1,38 @@
+# A test server for the rebuild. It has nothing to do with deploy/ at the top, which is today's Purrlor.
+#
+# Next to this file, make a .env:
+#   PURRLOR_DOMAIN=test.purr.example
+#   PURRLOR_ORIGIN=https://test.purr.example
+#   POSTGRES_PASSWORD=<something long>
+#   PURRLOR_SIGN_UP=on        until everyone has an account
+# then: docker compose up -d --build, and send that domain to port 8080 through a proxy with HTTPS that sets
+# X-Forwarded-For. Make the first admin with: docker compose exec purrlor purrlor-server admin <name>
+#
+# Back up both volumes. Without `keys`, nobody's authenticator or recovery codes work.
+name: purrlor-next
+services:
+  purrlor:
+    build: { context: .., dockerfile: deploy/Dockerfile }
+    restart: unless-stopped
+    depends_on: { postgres: { condition: service_healthy } }
+    environment:
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:?}@postgres/postgres
+      PURRLOR_DOMAIN: ${PURRLOR_DOMAIN:?}
+      PURRLOR_ORIGIN: ${PURRLOR_ORIGIN:?}
+      PURRLOR_SIGN_UP: ${PURRLOR_SIGN_UP:-off}
+      PURRLOR_BEHIND_PROXY: "on"
+    ports: ["127.0.0.1:${PURRLOR_PORT:-8080}:8080"]
+    volumes: ["keys:/data"]
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    volumes: ["database:/var/lib/postgresql"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 2s
+      retries: 30
+volumes:
+  database:
+  keys:

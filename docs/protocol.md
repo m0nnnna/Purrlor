@@ -3,8 +3,14 @@
 What the rebuilt apps and servers say to each other: one protocol for apps and one for other
 Purrlor servers, built from the same parts. It replaces Matrix. The plan is the Claude Docs doc
 "Purrlor: the Rust rebuild"; this is task R3 of its milestone 0, and `purrlor-server` and
-`purrlor-core` are built from it. Nothing here runs yet. Where the code and this page disagree
-later, fix one of them in the same change.
+`purrlor-core` are built from it. Where the code and this page disagree, fix one of them in the same
+change.
+
+**What runs** (milestone 1, 2026-12-29): signing in, second steps and devices; Space and account logs,
+batches, snapshots, opening channels, history and badges; making, joining and leaving Spaces, making
+channels, and sending, editing, deleting and reading messages. The types are in `crates/protocol`. Until
+roles and invites (R7), a Space's owner makes its channels, and anyone who knows a Space's ID can join it.
+The rest of this page is still only a design.
 
 ## The rules everything follows from
 
@@ -60,8 +66,8 @@ Not everyone sees every event. A person may not be allowed in a channel, or may 
 open. So events travel in batches that name the range they cover:
 
 ```json
-{ "t": "batch", "log": "s/<space id>", "from": 48201, "to": 48213, "events": [ ],
-  "counts": { "<channel id>": { "unread": 7, "mentions": 1, "last": 48212 } } }
+{ "t": "batch", "log": "s/<space id>", "epoch": 1, "from": 48201, "to": 48213, "events": [ ],
+  "counts": { "<channel id>": { "unread": 7, "mentions": 1, "read": 48190, "last": 48212 } } }
 ```
 
 - An app takes a batch only if `from` is the number after the last one it has. If it is higher,
@@ -83,12 +89,13 @@ each log it gets one of:
   the number it is true at. The app replaces that log's data and keeps the messages it has, which it
   joins up when a channel is opened.
 
-Current state and messages live in their own tables, so dropping old events loses nothing.
+Current state and messages live in their own tables, so dropping old events loses nothing. An empty
+batch (`from` one more than `to`) says the app has missed nothing.
 
 ### Opening a channel
 
 ```json
-{ "t": "open", "id": 12, "channel": "<id>", "have": 48190 }
+{ "t": "open", "id": 12, "space": "<id>", "channel": "<id>", "have": 48190 }
 ```
 
 `have` is the last number up to which the app holds this channel without holes (0 for none). The
@@ -96,6 +103,10 @@ answer holds everything in the channel after it, or, if that is over 200 events,
 messages and `"joined": false`: the app then shows those and pages back with `history` as the person
 scrolls. After that, the channel's events come in batches until `close`. An app may have 20 channels
 open at once. From its own store it can draw a channel before the answer arrives.
+
+The answer (`opened`) holds messages as they are now, not events, and says with `at` up to which number
+it is true. Long ones are cut to fit a frame. Only the answer to the **last** `open` of a channel makes it
+live: one closed and opened again in between has a stretch the server didn't send.
 
 `history` takes a channel, `before` or `around` a number, and a limit of up to 100. Reactions, edits
 and deletions are already applied to what it returns.
@@ -115,7 +126,7 @@ JSON.
 
 ```json
 → { "t": "hello", "protocol": 1, "app": "desktop 2.0.0", "features": [ ],
-    "logs": { "a/@mochi:purr.example": 9120, "s/<id>": 48200 } }
+    "logs": { "a/<account id>": { "epoch": 1, "n": 9120 }, "s/<space id>": { "epoch": 1, "n": 48200 } } }
 ← { "t": "welcome", "protocol": 1, "session": "<id>", "features": [ ], "time": 1798531200123,
     "limits": { "message": 8000, "upload": 104857600 } }
 ← one batch or snapshot per log, the account's first
@@ -129,7 +140,7 @@ it. Browsers use an `HttpOnly`, `Secure`, `SameSite=Strict` cookie instead, and 
 
 ```json
 → { "t": "do", "id": 31, "action": "message.send",
-    "data": { "channel": "<id>", "message": "<uuid>", "text": "morning **all**", "reply": null } }
+    "data": { "space": "<id>", "channel": "<id>", "message": "<uuid>", "text": "morning **all**", "reply": null } }
 ← { "t": "done", "id": 31, "log": "s/<space>", "n": 48214 }
 ← { "t": "error", "id": 31, "code": "forbidden", "can": "message.send" }
 ```
@@ -146,12 +157,14 @@ Pings go both ways every 25 seconds, and 60 seconds of silence closes the connec
 reconnects after 0.5 s, doubling to 30 s, with a random part so that a restarted server isn't hit by
 everyone at once. A server closing for an update says so first (`going`, with how long to wait).
 
-Any number of tabs and devices may be connected. If an app reads too slowly and 1,000 frames are
-waiting for it, the server drops the connection and the app catches up from its numbers.
+Any number of tabs and devices may be connected. The server queues nothing for them: it knows each
+connection's number in each log and reads on from there, so a slow one gets fewer, larger batches. One
+that can't take a frame in 30 seconds is dropped, and catches up from its numbers.
 
 ### Error codes
 
-`bad_request`, `signed_out`, `step_up` (confirm it's you first), `forbidden`, `not_found` (also for
+`bad_request`, `signed_out`, `step_up` (confirm it's you first), `needs_second` (the admin requires a
+second step and you have none), `forbidden`, `not_found` (also for
 things you may not know exist), `conflict`, `too_large`, `slow_down` (with `wait` in ms),
 `home_offline`, `too_old` (update the app), `server_error` (with a reference for the logs).
 
@@ -173,7 +186,8 @@ things you may not know exist), `conflict`, `too_large`, `slow_down` (with `wait
 - Files carry their size and shape, so a list never jumps when a picture loads.
 
 Actions: `message.send`, `.edit`, `.delete`, `.react`, `.unreact`, `.pin`, `.unpin`, `.report`. A
-deletion removes the text and files from the database and leaves a marker. Edits keep the older texts
+deletion removes the text and files from the database, with the events that held them, and leaves a
+marker. Edits keep the older texts
 for moderators for 30 days.
 
 ### Unread counts and notifications
@@ -231,20 +245,28 @@ listed in Settings with a button to end each. They last 90 days from last use.
 |---|---|
 | Start: name and password, or a passkey | `POST login`, `POST passkey/start`, `POST passkey/finish` |
 | Second step | `POST second` with an authenticator code, a passkey or a recovery code |
-| Confirm it's you again | `POST step-up` |
-| Desktop and Android | system browser, back to the app with a one-time code (OAuth 2.1's code flow with PKCE) |
+| Confirm it's you again | `POST step-up`, or `POST step-up/passkey` first for a passkey |
+| Desktop and Android | system browser, back to the app with a one-time code (OAuth 2.1's code flow with PKCE): `POST app/code` in the browser, `POST app/token` in the app |
+| Your account | `GET me`, `POST password`, `GET sessions`, `DELETE sessions/{id}`, `POST logout` |
+| Second steps | `POST passkeys/start` and `/finish`, `DELETE passkeys/{id}`, `POST authenticator/start` and `/finish`, `DELETE authenticator`, `POST recovery-codes` |
+| Admin | `GET` and `PUT admin/settings`, `POST admin/accounts/{name}/remove-second-steps` |
 
 - `login` answers `{ "session": … }`, or `{ "second": ["totp", "passkey", "recovery"], "ticket": … }`.
   The ticket is good for five minutes and that sign-in only, and **no session exists until the second
   step is done**.
 - A wrong name and a wrong password look the same and take as long.
-- A passkey that checked the person (PIN, fingerprint or face) counts as both steps.
+- A passkey that checked the person (PIN, fingerprint or face) counts as both steps. Ours always must.
+  To use one as the second step, give `passkey/start` the ticket.
+- Adding a passkey turns the second step on, like an authenticator does. Otherwise the password alone
+  would still be the way in.
 - Authenticator codes are six digits over 30 seconds, one step either side, and **each works once**.
 - Turning on a second step gives ten recovery codes, shown once, stored hashed, each good once.
 - Five wrong tries in a row on an account slow it down: 30 seconds, doubling to an hour, for the
-  address trying it. The account itself isn't locked, or anyone could lock out anyone.
+  address trying it. The account itself isn't locked, or anyone could lock out anyone. Wrong **codes**
+  do slow the whole account, wherever they come from: six digits could be guessed from enough addresses,
+  and only someone who has the password gets that far. A passkey still works meanwhile.
 - **Step-up:** changing the password, email, second steps or recovery key, and deleting the account,
-  need a sign-in step from the last ten minutes. So does an admin's server control.
+  need a sign-in step from the last ten minutes, and the second one if there is one. So does an admin's server control.
 - An admin can require a second step for everyone, or for moderators and admins. Those people get a
   session that can only set one up.
 - An admin can remove someone's second steps when they have lost them. This ends all their sessions,
@@ -390,6 +412,7 @@ Moving a Space or an account to another server isn't in version 1.
 | Frame | 1 MB |
 | Actions | 10 a second per person, bursts of 30 |
 | Messages | 5 in 5 seconds per person per channel |
+| Opening channels and fetching history | 10 a second per person, bursts of 50 |
 | Channels in a Space, roles in a Space | 500, 100 |
 | People in a group DM | 25 |
 | Events from one peer | 200 a second, then it waits |
@@ -397,7 +420,7 @@ Moving a Space or an account to another server isn't in version 1.
 
 An admin can change these.
 
-## Decided here, easy to change before milestone 1
+## Decided here
 
 - **Roles stack** and can be set per channel. Today a person has one level.
 - **Events are kept for 30 days**, so an app away longer gets snapshots.

@@ -67,6 +67,38 @@ jobs:
             apps/web/test-results
           retention-days: 7
 
+  # The rebuild (crates/): its server, its core, and the two gates of milestone 1. The screen proofs in there
+  # aren't built; they need system libraries that nothing else does.
+  rust:
+    name: rust
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: crates
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/target
+          key: rust-${{ runner.os }}-${{ hashFiles('crates/Cargo.lock') }}
+      - run: rustup update stable && rustup default stable && rustup component add clippy && rustup target add wasm32-unknown-unknown
+      - run: docker compose -f dev/compose.yml up -d --wait
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      # The core has to keep building for the web app.
+      - run: cargo check --locked -p purrlor-core --target wasm32-unknown-unknown
+      - run: npm ci && npx playwright install --with-deps chromium
+        working-directory: apps/web
+      - run: node dev/passkeys.mjs
+
   token-server:
     name: token-server
     runs-on: ubuntu-latest

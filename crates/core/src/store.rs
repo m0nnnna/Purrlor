@@ -1,0 +1,411 @@
+//! The app's own database. Each frame from the server is stored in one transaction together with how far
+//! it gets us, so stopping at any moment leaves a copy that is behind and never one that is wrong.
+use std::{fs, path::Path};
+
+use purrlor_protocol::{Account, Action, Channel, Code, Counts, Event, Id, LogId, Message, Position, Space, decode, encode};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, params};
+
+type Result<T> = rusqlite::Result<T>;
+
+const VERSION: i32 = 1;
+const TABLES: &str = "
+create table logs (id text primary key, epoch integer not null, n integer not null) without rowid;
+create table account (only_row integer primary key check (only_row = 1), id blob not null, name text not null);
+create table spaces (id blob primary key, name text not null) without rowid;
+create table channels (
+    id blob primary key,
+    space blob not null,
+    name text not null,
+    position integer not null,
+    unread integer not null default 0,
+    read integer not null default 0,
+    last integer not null default 0,
+    -- What is held of its messages: everything from `low` to `have`, and nothing before `low` exists if `start`.
+    have integer not null default 0,
+    low integer not null default 0,
+    start integer not null default 0
+) without rowid;
+create index channels_space on channels (space, position);
+create table messages (
+    id blob primary key,
+    channel blob not null,
+    n integer not null,
+    changed integer not null,
+    at integer not null,
+    author text not null,
+    text text not null,
+    reply blob,
+    edited integer not null,
+    deleted integer not null
+) without rowid;
+create index messages_order on messages (channel, n);
+-- Kinds of event this version doesn't know, for one that does.
+create table unknown_events (log text not null, n integer not null, event blob not null, primary key (log, n)) without rowid;
+-- What the person did that the server hasn't confirmed, oldest first.
+create table outbox (
+    seq integer primary key autoincrement,
+    space blob not null,
+    channel blob,
+    message blob,
+    action blob not null,
+    at integer not null,
+    failed text
+);
+create index outbox_channel on outbox (channel);
+";
+
+/// Something waiting to be sent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pending {
+    pub seq: i64,
+    pub action: Action,
+    /// The app's time, in milliseconds.
+    pub at: i64,
+    /// The server said no, and why. It waits for the person to retry or drop it.
+    pub failed: Option<Code>,
+}
+
+/// A message as the app draws it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shown {
+    /// `n` is 0 until the server has it.
+    pub message: Message,
+    /// It, or a change to it, is on its way.
+    pub sending: bool,
+    pub failed: Option<Code>,
+    /// To retry or drop it with.
+    pub pending: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Badge {
+    pub channel: Channel,
+    pub counts: Counts,
+}
+
+/// What is held of a channel's messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Held {
+    pub have: i64,
+    pub low: i64,
+    pub start: bool,
+}
+
+pub struct Store {
+    db: Connection,
+}
+
+impl Store {
+    /// Opens the database, making it if needed. One that is damaged is put aside and started again: the
+    /// server has everything but what wasn't sent yet.
+    pub fn open(path: &Path) -> Result<Self> {
+        match Self::ready(Connection::open(path)?) {
+            Err(error) if matches!(error.sqlite_error_code(), Some(ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt)) => {
+                for end in ["", "-wal", "-shm"] {
+                    let from = format!("{}{end}", path.display());
+                    let _ = fs::rename(&from, format!("{}.damaged{end}", path.display()));
+                }
+                Self::ready(Connection::open(path)?)
+            }
+            other => other,
+        }
+    }
+
+    /// A store that is gone when the app closes.
+    pub fn in_memory() -> Result<Self> {
+        Self::ready(Connection::open_in_memory()?)
+    }
+
+    fn ready(mut db: Connection) -> Result<Self> {
+        db.pragma_update_and_check(None, "journal_mode", "wal", |_| Ok(()))?;
+        // Losing power can cost the last few frames, which the server sends again. Not so for the outbox: see `queue`.
+        db.pragma_update(None, "synchronous", "normal")?;
+        let version: i32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version == 0 {
+            let tx = db.transaction()?;
+            tx.execute_batch(TABLES)?;
+            tx.pragma_update(None, "user_version", VERSION)?;
+            tx.commit()?;
+        }
+        Ok(Self { db })
+    }
+
+    pub fn write<T>(&mut self, work: impl FnOnce(&Change) -> Result<T>) -> Result<T> {
+        let change = Change(self.db.transaction()?);
+        let done = work(&change)?;
+        change.0.commit()?;
+        Ok(done)
+    }
+
+    pub fn logs(&self) -> Result<Vec<(LogId, Position)>> {
+        let mut found = self.db.prepare_cached("select id, epoch, n from logs")?;
+        let rows = found.query_map([], |row| Ok((row.get::<_, String>(0)?.parse().ok(), Position { epoch: row.get(1)?, n: row.get(2)? })))?;
+        rows.filter_map(|row| row.map(|(log, at)| log.map(|log| (log, at))).transpose()).collect()
+    }
+
+    pub fn position(&self, log: LogId) -> Result<Option<Position>> {
+        position(&self.db, log)
+    }
+
+    pub fn account(&self) -> Result<Option<Account>> {
+        self.db.query_row("select id, name from account", [], |row| Ok(Account { id: Id(row.get(0)?), name: row.get(1)? })).optional()
+    }
+
+    pub fn spaces(&self) -> Result<Vec<Space>> {
+        let mut found = self.db.prepare_cached("select id, name from spaces order by name, id")?;
+        found.query_map([], |row| Ok(Space { id: Id(row.get(0)?), name: row.get(1)? }))?.collect()
+    }
+
+    pub fn channels(&self, space: Id) -> Result<Vec<Badge>> {
+        let mut found = self.db.prepare_cached("select id, name, unread, read, last from channels where space = ?1 order by position, id")?;
+        found.query_map([space.0], |row| {
+            Ok(Badge { channel: Channel { id: Id(row.get(0)?), name: row.get(1)? }, counts: Counts { unread: row.get(2)?, read: row.get(3)?, last: row.get(4)? } })
+        })?.collect()
+    }
+
+    pub fn held(&self, channel: Id) -> Result<Option<Held>> {
+        held(&self.db, channel)
+    }
+
+    /// The newest `most` messages before number `before`, oldest first, with what the person did to them and
+    /// the server doesn't know yet. The newest page ends with what is still being sent.
+    pub fn messages(&self, channel: Id, before: Option<i64>, most: usize) -> Result<Vec<Shown>> {
+        let mut found = self.db.prepare_cached("select * from messages where channel = ?1 and n < ?2 order by n desc limit ?3")?;
+        let shown = |message| Shown { message, sending: false, failed: None, pending: None };
+        let mut all: Vec<Shown> = found.query_map(params![channel.0, before.unwrap_or(i64::MAX), most as i64], message)?.map(|row| row.map(shown)).collect::<Result<_>>()?;
+        all.reverse();
+        let me = self.account()?.map_or(String::new(), |account| account.name);
+        for pending in self.outbox_of(channel)? {
+            let Pending { seq, action, at, failed } = pending;
+            let mark = |shown: &mut Shown| (shown.sending, shown.failed, shown.pending) = (failed.is_none(), failed, Some(seq));
+            match action {
+                Action::MessageSend { message: id, text, reply, .. } if before.is_none() => {
+                    let mut new = shown(Message { id, n: 0, changed: 0, at, by: me.clone(), text, reply, edited: false, deleted: false });
+                    mark(&mut new);
+                    all.push(new);
+                }
+                Action::MessageEdit { message: id, text, .. } => {
+                    if let Some(old) = all.iter_mut().find(|old| old.message.id == id && !old.message.deleted) {
+                        (old.message.text, old.message.edited) = (text, true);
+                        mark(old);
+                    }
+                }
+                Action::MessageDelete { message: id, .. } => {
+                    if let Some(old) = all.iter_mut().find(|old| old.message.id == id) {
+                        // One the server refused to delete is still there.
+                        if failed.is_none() {
+                            (old.message.text, old.message.deleted) = (String::new(), true);
+                        }
+                        mark(old);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(all)
+    }
+
+    /// Keeps something the person did until the server confirms it. It is on the disk when this returns.
+    pub fn queue(&mut self, action: &Action, at: i64) -> Result<i64> {
+        let (space, channel, message) = about(action);
+        self.db.pragma_update(None, "synchronous", "full")?;
+        let done = self.write(|change| {
+            if let Action::Read { n, .. } = action {
+                // Only the furthest matters. The badge clears now, and the server's own count follows.
+                change.0.execute("delete from outbox where channel = ?1 and message is null", [channel.map(|id| id.0)])?;
+                change.0.execute("update channels set read = max(read, ?2), unread = case when ?2 >= last then 0 else unread end where id = ?1", params![channel.map(|id| id.0), n])?;
+            }
+            change.0.execute(
+                "insert into outbox (space, channel, message, action, at) values (?1, ?2, ?3, ?4, ?5)",
+                params![space.0, channel.map(|id| id.0), message.map(|id| id.0), encode(action), at],
+            )?;
+            Ok(change.0.last_insert_rowid())
+        });
+        self.db.pragma_update(None, "synchronous", "normal")?;
+        done
+    }
+
+    /// Everything unsent, oldest first.
+    pub fn outbox(&self) -> Result<Vec<Pending>> {
+        let mut found = self.db.prepare_cached("select seq, action, at, failed from outbox order by seq")?;
+        found.query_map([], pending)?.filter_map(Result::transpose).collect()
+    }
+
+    fn outbox_of(&self, channel: Id) -> Result<Vec<Pending>> {
+        let mut found = self.db.prepare_cached("select seq, action, at, failed from outbox where channel = ?1 order by seq")?;
+        found.query_map([channel.0], pending)?.filter_map(Result::transpose).collect()
+    }
+
+    /// Takes something out of the queue: the server has it, or the person doesn't want it any more.
+    pub fn unqueue(&mut self, seq: i64) -> Result<()> {
+        self.db.execute("delete from outbox where seq = ?1", [seq]).map(|_| ())
+    }
+
+    /// Marks something as refused, or to be tried again.
+    pub fn fail(&mut self, seq: i64, why: Option<Code>) -> Result<()> {
+        let why = why.map(|code| encode(&code));
+        self.db.execute("update outbox set failed = ?2 where seq = ?1", params![seq, why]).map(|_| ())
+    }
+}
+
+/// The Space, channel and message something is about.
+pub fn about(action: &Action) -> (Id, Option<Id>, Option<Id>) {
+    match *action {
+        Action::SpaceCreate { space, .. } | Action::SpaceJoin { space } | Action::SpaceLeave { space } | Action::ChannelCreate { space, .. } => (space, None, None),
+        Action::MessageSend { space, channel, message, .. } | Action::MessageEdit { space, channel, message, .. } | Action::MessageDelete { space, channel, message } => (space, Some(channel), Some(message)),
+        Action::Read { space, channel, .. } => (space, Some(channel), None),
+    }
+}
+
+/// `None` for something an older or newer version left that this one can't read.
+fn pending(row: &Row) -> Result<Option<Pending>> {
+    let (seq, at) = (row.get(0)?, row.get(2)?);
+    let failed: Option<Vec<u8>> = row.get(3)?;
+    let failed = failed.map(|code| decode(&code).unwrap_or(Code::Unknown));
+    Ok(decode(&row.get::<_, Vec<u8>>(1)?).ok().map(|action| Pending { seq, action, at, failed }))
+}
+
+fn message(row: &Row) -> Result<Message> {
+    Ok(Message {
+        id: Id(row.get("id")?),
+        n: row.get("n")?,
+        changed: row.get("changed")?,
+        at: row.get("at")?,
+        by: row.get("author")?,
+        text: row.get("text")?,
+        reply: row.get::<_, Option<uuid::Uuid>>("reply")?.map(Id),
+        edited: row.get("edited")?,
+        deleted: row.get("deleted")?,
+    })
+}
+
+fn position(db: &Connection, log: LogId) -> Result<Option<Position>> {
+    let mut found = db.prepare_cached("select epoch, n from logs where id = ?1")?;
+    found.query_row([log.to_string()], |row| Ok(Position { epoch: row.get(0)?, n: row.get(1)? })).optional()
+}
+
+fn held(db: &Connection, channel: Id) -> Result<Option<Held>> {
+    let mut found = db.prepare_cached("select have, low, start from channels where id = ?1")?;
+    found.query_row([channel.0], |row| Ok(Held { have: row.get(0)?, low: row.get(1)?, start: row.get(2)? })).optional()
+}
+
+/// One transaction's worth of changes.
+pub struct Change<'a>(Transaction<'a>);
+
+impl Change<'_> {
+    pub fn position(&self, log: LogId) -> Result<Option<Position>> {
+        position(&self.0, log)
+    }
+
+    pub fn move_to(&self, log: LogId, at: Position) -> Result<()> {
+        let mut set = self.0.prepare_cached("insert into logs (id, epoch, n) values (?1, ?2, ?3) on conflict do update set epoch = ?2, n = ?3")?;
+        set.execute(params![log.to_string(), at.epoch, at.n]).map(|_| ())
+    }
+
+    pub fn forget_log(&self, log: LogId) -> Result<()> {
+        self.0.execute("delete from logs where id = ?1", [log.to_string()])?;
+        self.0.execute("delete from unknown_events where log = ?1", [log.to_string()]).map(|_| ())
+    }
+
+    pub fn keep_unknown(&self, log: LogId, event: &Event) -> Result<()> {
+        self.0.execute("insert or replace into unknown_events (log, n, event) values (?1, ?2, ?3)", params![log.to_string(), event.n, encode(event)]).map(|_| ())
+    }
+
+    /// Whose store this is. If it was someone else's, nothing of theirs is left.
+    pub fn set_account(&self, account: &Account) -> Result<()> {
+        let before: Option<uuid::Uuid> = self.0.query_row("select id from account", [], |row| row.get(0)).optional()?;
+        if before.is_some_and(|before| before != account.id.0) {
+            for table in ["logs", "spaces", "channels", "messages", "unknown_events", "outbox"] {
+                self.0.execute(&format!("delete from {table}"), [])?;
+            }
+        }
+        self.0.execute("insert or replace into account (only_row, id, name) values (1, ?1, ?2)", params![account.id.0, account.name]).map(|_| ())
+    }
+
+    pub fn space_ids(&self) -> Result<Vec<Id>> {
+        let mut found = self.0.prepare_cached("select id from spaces")?;
+        found.query_map([], |row| row.get(0).map(Id))?.collect()
+    }
+
+    pub fn channel_ids(&self, space: Id) -> Result<Vec<Id>> {
+        let mut found = self.0.prepare_cached("select id from channels where space = ?1")?;
+        found.query_map([space.0], |row| row.get(0).map(Id))?.collect()
+    }
+
+    pub fn set_space(&self, space: &Space) -> Result<()> {
+        self.0.execute("insert into spaces (id, name) values (?1, ?2) on conflict do update set name = ?2", params![space.id.0, space.name]).map(|_| ())
+    }
+
+    pub fn forget_space(&self, space: Id) -> Result<()> {
+        self.forget_log(LogId::Space(space))?;
+        for channel in self.channel_ids(space)? {
+            self.forget_channel(channel)?;
+        }
+        self.0.execute("delete from outbox where space = ?1", [space.0])?;
+        self.0.execute("delete from spaces where id = ?1", [space.0]).map(|_| ())
+    }
+
+    /// `position` is its place in the list, or `None` for the end.
+    pub fn set_channel(&self, space: Id, channel: &Channel, position: Option<i64>) -> Result<()> {
+        let end = "coalesce(?4, (select coalesce(max(position), -1) + 1 from channels where space = ?2))";
+        self.0.execute(
+            &format!("insert into channels (id, space, name, position) values (?1, ?2, ?3, {end}) on conflict do update set name = ?3, position = coalesce(?4, position)"),
+            params![channel.id.0, space.0, channel.name, position],
+        ).map(|_| ())
+    }
+
+    pub fn forget_channel(&self, channel: Id) -> Result<()> {
+        self.0.execute("delete from messages where channel = ?1", [channel.0])?;
+        self.0.execute("delete from channels where id = ?1", [channel.0]).map(|_| ())
+    }
+
+    pub fn set_counts(&self, channel: Id, counts: Counts) -> Result<()> {
+        let mut set = self.0.prepare_cached("update channels set unread = ?2, read = ?3, last = ?4 where id = ?1")?;
+        set.execute(params![channel.0, counts.unread, counts.read, counts.last]).map(|_| ())
+    }
+
+    pub fn held(&self, channel: Id) -> Result<Option<Held>> {
+        held(&self.0, channel)
+    }
+
+    pub fn hold(&self, channel: Id, held: Held) -> Result<()> {
+        let mut set = self.0.prepare_cached("update channels set have = ?2, low = ?3, start = ?4 where id = ?1")?;
+        set.execute(params![channel.0, held.have, held.low, held.start]).map(|_| ())
+    }
+
+    /// Drops a channel's messages, to be fetched again.
+    pub fn empty_channel(&self, channel: Id) -> Result<()> {
+        self.0.execute("delete from messages where channel = ?1", [channel.0])?;
+        self.hold(channel, Held { have: 0, low: 0, start: false })
+    }
+
+    /// Stores a message as it is now, unless what is there is newer.
+    pub fn set_message(&self, channel: Id, message: &Message) -> Result<()> {
+        let mut set = self.0.prepare_cached(
+            "insert into messages (id, channel, n, changed, at, author, text, reply, edited, deleted) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             on conflict do update set n = ?3, changed = ?4, at = ?5, author = ?6, text = ?7, reply = ?8, edited = ?9, deleted = ?10 where changed <= ?4",
+        )?;
+        let Message { id, n, changed, at, by, text, reply, edited, deleted } = message;
+        set.execute(params![id.0, channel.0, n, changed, at, by, text, reply.map(|id| id.0), edited, deleted]).map(|_| ())
+    }
+
+    /// Stores our own message when the server took it, before its event says the same. That event, or a later
+    /// change to it, may have come first and knows better.
+    pub fn set_message_if_new(&self, channel: Id, message: &Message) -> Result<()> {
+        let there: bool = self.0.query_row("select exists (select 1 from messages where id = ?1)", [message.id.0], |row| row.get(0))?;
+        if there { Ok(()) } else { self.set_message(channel, message) }
+    }
+
+    pub fn delete_message(&self, id: Id, changed: i64) -> Result<()> {
+        let mut set = self.0.prepare_cached("update messages set text = '', deleted = 1, changed = ?2 where id = ?1 and changed < ?2")?;
+        set.execute(params![id.0, changed]).map(|_| ())
+    }
+
+    pub fn unqueue(&self, seq: i64) -> Result<()> {
+        self.0.execute("delete from outbox where seq = ?1", [seq]).map(|_| ())
+    }
+
+    pub fn account(&self) -> Result<Option<Account>> {
+        self.0.query_row("select id, name from account", [], |row| Ok(Account { id: Id(row.get(0)?), name: row.get(1)? })).optional()
+    }
+}

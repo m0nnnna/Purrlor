@@ -1,0 +1,394 @@
+//! The live connection: `docs/protocol.md`, "The connection".
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use axum::{
+    extract::{State, WebSocketUpgrade, ws::{Message as Frame, WebSocket}},
+    http::HeaderMap,
+    response::Response,
+};
+use purrlor_protocol::{Change, Code, Counts, FromApp, FromServer, Id, Limits, LogId, MAX_CATCH_UP, MAX_FRAME, MAX_TEXT, PROTOCOL, Position, decode, encode};
+use tokio::time::timeout;
+
+use crate::{App, actions, auth::sessions::{self, Who}, error::{Error, Result}, hub::{Entry, Stop, Wire}, log::now, read};
+
+const PING: Duration = Duration::from_secs(25);
+const SILENCE: Duration = Duration::from_secs(60);
+const HELLO: Duration = Duration::from_secs(10);
+/// How long one frame may take to leave. Someone slower is dropped, and catches up when they are back.
+const SLOW: Duration = Duration::from_secs(30);
+const MAX_OPEN: usize = 20;
+/// What a closing server asks for before the next try, at most: apps spread out over it.
+const COME_BACK: u64 = 2000;
+
+pub async fn connect(State(app): State<App>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
+    let cookie = sessions::token(&app, &headers);
+    upgrade.max_message_size(MAX_FRAME).max_frame_size(MAX_FRAME).on_upgrade(async move |socket| {
+        let mut socket = Socket(socket);
+        let why = match timeout(HELLO, socket.next()).await {
+            Ok(Some(FromApp::Hello { protocol: PROTOCOL, token, logs, .. })) => run(&app, &mut socket, token.or(cookie), logs).await,
+            Ok(Some(FromApp::Hello { .. })) => Err(End::Told(Code::TooOld.into())),
+            Ok(Some(_)) => Err(End::Told(Code::BadRequest.into())),
+            Ok(None) | Err(_) => Err(End::Lost),
+        };
+        if let Err(End::Told(error)) = why {
+            let _ = socket.send(&FromServer::Error { id: None, failure: error.0 }).await;
+        }
+        let _ = timeout(SLOW, socket.0.send(Frame::Close(None))).await;
+    })
+}
+
+/// Why a connection is over.
+enum End {
+    /// Hung up, broke or too slow.
+    Lost,
+    /// They are told first.
+    Told(Error),
+}
+
+impl From<Error> for End {
+    fn from(error: Error) -> Self {
+        Self::Told(error)
+    }
+}
+
+type Going<T = ()> = std::result::Result<T, End>;
+
+struct Socket(WebSocket);
+
+impl Socket {
+    async fn send(&mut self, frame: &FromServer) -> Going {
+        match timeout(SLOW, self.0.send(Frame::Binary(encode(frame).into()))).await {
+            Ok(Ok(())) => Ok(()),
+            _ => Err(End::Lost),
+        }
+    }
+
+    /// The next frame that is one of ours. Safe to give up on halfway.
+    async fn next(&mut self) -> Option<FromApp> {
+        loop {
+            match self.0.recv().await? {
+                Ok(Frame::Binary(bytes)) => return Some(read_frame(&bytes)),
+                Ok(Frame::Close(_)) | Err(_) => return None,
+                Ok(_) => {}
+            }
+        }
+    }
+}
+
+/// Rubbish counts as a frame we don't know, so one bad frame doesn't cost the connection.
+fn read_frame(bytes: &[u8]) -> FromApp {
+    decode(bytes).unwrap_or_else(|error| {
+        tracing::debug!("a frame doesn't read: {error}");
+        FromApp::Unknown
+    })
+}
+
+/// Where a connection is in a Space's log. Everything up to `at` has been sent or left out on purpose.
+struct Following {
+    at: i64,
+    epoch: i32,
+    counts: BTreeMap<Id, Counts>,
+    open: BTreeSet<Id>,
+}
+
+struct Live<'a> {
+    app: &'a App,
+    socket: &'a mut Socket,
+    wire: Arc<Wire>,
+    who: Who,
+    /// Where it is in its own account's log.
+    mine: (i64, i32),
+    spaces: BTreeMap<Id, Following>,
+}
+
+impl Drop for Live<'_> {
+    fn drop(&mut self) {
+        self.app.hub.disconnect(&self.wire);
+    }
+}
+
+async fn run(app: &App, socket: &mut Socket, token: Option<String>, logs: BTreeMap<LogId, Position>) -> Going {
+    let token = token.ok_or(Error::from(Code::SignedOut))?;
+    let who = sessions::find(app, &token).await?;
+    let wire = app.hub.connect(who.account, who.session);
+    let mut live = Live { app, socket, wire, who, mine: (0, 0), spaces: BTreeMap::new() };
+    // Once more, now that ending the session would end this: it may have ended in between.
+    live.who = sessions::find(app, &token).await?;
+    if live.who.needs_second {
+        return Err(End::Told(Code::NeedsSecond.into()));
+    }
+    let limits = Limits { message: MAX_TEXT };
+    live.socket.send(&FromServer::Welcome { protocol: PROTOCOL, session: live.who.session, features: vec![], time: now(), limits }).await?;
+    live.start(logs).await?;
+
+    let (mut ping, mut heard, mut used) = (tokio::time::interval(PING), Instant::now(), Instant::now());
+    loop {
+        if let Some(stop) = live.wire.stop.get() {
+            if *stop == Stop::Going {
+                live.socket.send(&FromServer::Going { wait: COME_BACK }).await?;
+                return Ok(());
+            }
+            return Err(End::Told(Code::SignedOut.into()));
+        }
+        tokio::select! {
+            frame = live.socket.0.recv() => {
+                heard = Instant::now();
+                match frame {
+                    Some(Ok(Frame::Binary(bytes))) => live.answer(read_frame(&bytes)).await?,
+                    Some(Ok(Frame::Close(_)) | Err(_)) | None => return Err(End::Lost),
+                    Some(Ok(_)) => {}
+                }
+            }
+            () = live.wire.news.notified() => live.news().await?,
+            _ = ping.tick() => {
+                if heard.elapsed() > SILENCE {
+                    return Err(End::Lost);
+                }
+                // Being connected is using it, so it doesn't run out under someone.
+                if used.elapsed() > Duration::from_secs(60 * 60) {
+                    used = Instant::now();
+                    sessions::find(app, &token).await?;
+                }
+                if !matches!(timeout(SLOW, live.socket.0.send(Frame::Ping(Default::default()))).await, Ok(Ok(()))) {
+                    return Err(End::Lost);
+                }
+            }
+        }
+    }
+}
+
+impl Live<'_> {
+    /// Brings every log up to now: the account's first, since it says which others there are.
+    async fn start(&mut self, mut logs: BTreeMap<LogId, Position>) -> Going {
+        let mine = LogId::Account(self.who.account);
+        self.app.hub.follow(&self.wire, mine);
+        let mut db = read::still(&self.app.db).await?;
+        let place = read::place(&mut db, mine).await?.ok_or(Error::from(Code::SignedOut))?;
+        let spaces = read::spaces(&mut db, self.who.account).await?;
+        self.mine = (place.last, place.epoch);
+        match can_catch_up(&place, logs.remove(&mine)) {
+            Some(from) => {
+                let events = read::events(&mut db, mine, from, place.last, false).await?;
+                self.batch(mine, place.epoch, from, place.last, events, BTreeMap::new()).await?;
+            }
+            None => {
+                let at = Position { epoch: place.epoch, n: place.last };
+                self.socket.send(&FromServer::Snapshot { log: mine, at, state: read::account(&self.who, &spaces) }).await?;
+            }
+        }
+        drop(db);
+        for space in spaces {
+            self.follow(space, logs.remove(&LogId::Space(space))).await?;
+        }
+        for log in logs.into_keys() {
+            self.socket.send(&FromServer::Gone { log }).await?;
+        }
+        Ok(())
+    }
+
+    /// Starts following a Space from where the app is, or from a snapshot.
+    async fn follow(&mut self, space: Id, have: Option<Position>) -> Going {
+        let log = LogId::Space(space);
+        self.app.hub.follow(&self.wire, log);
+        let mut db = read::still(&self.app.db).await?;
+        let place = read::place(&mut db, log).await?;
+        let still_in = read::spaces(&mut db, self.who.account).await?.contains(&space);
+        let Some(place) = place.filter(|_| still_in) else {
+            return self.leave(space).await;
+        };
+        let counts = read::counts(&mut db, &self.who, space, None, place.last).await?;
+        let frame_counts = counts.clone();
+        self.spaces.insert(space, Following { at: place.last, epoch: place.epoch, counts, open: BTreeSet::new() });
+        match can_catch_up(&place, have) {
+            Some(from) => {
+                let events = read::events(&mut db, log, from, place.last, true).await?;
+                self.batch(log, place.epoch, from, place.last, events, frame_counts).await
+            }
+            None => {
+                let at = Position { epoch: place.epoch, n: place.last };
+                let state = read::space(&mut db, space, &frame_counts).await?;
+                self.socket.send(&FromServer::Snapshot { log, at, state }).await
+            }
+        }
+    }
+
+    async fn leave(&mut self, space: Id) -> Going {
+        self.app.hub.unfollow(&self.wire, LogId::Space(space));
+        self.spaces.remove(&space);
+        self.socket.send(&FromServer::Gone { log: LogId::Space(space) }).await
+    }
+
+    /// Sends what is new in everything it follows.
+    async fn news(&mut self) -> Going {
+        self.my_news().await?;
+        for space in self.spaces.keys().copied().collect::<Vec<_>>() {
+            self.space_news(space).await?;
+        }
+        Ok(())
+    }
+
+    async fn my_news(&mut self) -> Going {
+        let log = LogId::Account(self.who.account);
+        let (at, epoch) = self.mine;
+        let (events, to) = after(self.app, log, at).await?;
+        if to == at {
+            return Ok(());
+        }
+        self.mine.0 = to;
+        let changes: Vec<Change> = events.iter().filter_map(|entry| entry.change.clone()).collect();
+        let mut counts = BTreeMap::new();
+        for change in &changes {
+            if let Change::Read { channel, .. } = change {
+                counts.extend(self.recount(*channel).await?);
+            }
+        }
+        self.batch(log, epoch, at, to, events, counts).await?;
+        for change in changes {
+            match change {
+                Change::SpaceJoined { space } if !self.spaces.contains_key(&space) => self.follow(space, None).await?,
+                Change::SpaceGone { space } if self.spaces.contains_key(&space) => self.leave(space).await?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Counts a channel again, as of what this connection has been sent, so an event on its way isn't
+    /// counted twice.
+    async fn recount(&mut self, channel: Id) -> Result<Option<(Id, Counts)>> {
+        let Some((space, following)) = self.spaces.iter_mut().find(|(_, following)| following.counts.contains_key(&channel)) else { return Ok(None) };
+        let mut db = self.app.db.acquire().await?;
+        let found = read::counts(&mut db, &self.who, *space, Some(channel), following.at).await?.remove(&channel);
+        if let Some(counts) = found {
+            following.counts.insert(channel, counts);
+        }
+        Ok(found.map(|counts| (channel, counts)))
+    }
+
+    async fn space_news(&mut self, space: Id) -> Going {
+        let log = LogId::Space(space);
+        let Some(following) = self.spaces.get(&space) else { return Ok(()) };
+        let (from, epoch) = (following.at, following.epoch);
+        let (events, to) = after(self.app, log, from).await?;
+        if to == from {
+            return Ok(());
+        }
+        let Some(following) = self.spaces.get_mut(&space) else { return Ok(()) };
+        following.at = to;
+        let (mut wanted, mut counted, mut recount) = (Vec::new(), BTreeSet::new(), BTreeSet::new());
+        for entry in events {
+            match &entry.change {
+                // They are out: nothing after this is theirs to see.
+                Some(Change::MemberLeft { account }) if *account == self.who.account => return self.leave(space).await,
+                Some(Change::ChannelNew(channel)) => {
+                    // Counted below, and not taken for 0: another device may have read some of it already.
+                    following.counts.insert(channel.id, Counts::default());
+                    recount.insert(channel.id);
+                }
+                Some(Change::MessageNew(message)) => {
+                    if let Some((channel, counts)) = entry.event.channel.and_then(|id| Some((id, following.counts.get_mut(&id)?))) {
+                        counts.last = message.n;
+                        if message.by != self.who.name && message.n > counts.read {
+                            counts.unread = (counts.unread + 1).min(100);
+                        }
+                        counted.insert(channel);
+                    }
+                }
+                Some(Change::MessageDeleted { .. }) => recount.extend(entry.event.channel),
+                _ => {}
+            }
+            if entry.event.channel.is_none_or(|channel| following.open.contains(&channel)) {
+                wanted.push(entry);
+            }
+        }
+        let mut counts = BTreeMap::new();
+        for channel in recount {
+            counts.extend(self.recount(channel).await?);
+        }
+        let Some(following) = self.spaces.get(&space) else { return Ok(()) };
+        for channel in counted {
+            counts.extend(following.counts.get(&channel).map(|now| (channel, *now)));
+        }
+        self.batch(log, epoch, from, to, wanted, counts).await
+    }
+
+    /// Sends the events of a range, `from` being the last number the app has, in as many frames as it takes.
+    async fn batch(&mut self, log: LogId, epoch: i32, from: i64, to: i64, events: Vec<Arc<Entry>>, counts: BTreeMap<Id, Counts>) -> Going {
+        let (mut start, mut size, mut part) = (from + 1, 0, Vec::new());
+        for entry in events {
+            let weight = 200 + match &entry.change {
+                Some(Change::MessageNew(message) | Change::MessageEdited(message)) => message.text.len(),
+                _ => 0,
+            };
+            if size + weight > read::FITS {
+                let end = entry.event.n - 1;
+                self.socket.send(&FromServer::Batch { log, epoch, from: start, to: end, events: std::mem::take(&mut part), counts: BTreeMap::new() }).await?;
+                (start, size) = (end + 1, 0);
+            }
+            size += weight;
+            part.push(entry.event.clone());
+        }
+        self.socket.send(&FromServer::Batch { log, epoch, from: start, to, events: part, counts }).await
+    }
+
+    async fn answer(&mut self, frame: FromApp) -> Going {
+        let (id, answer) = match frame {
+            FromApp::Do { id, action } => (id, actions::act(self.app, &self.who, action).await.map(|(log, n)| FromServer::Done { id, log, n })),
+            FromApp::Open { id, space, channel, have } => (id, self.open(id, space, channel, have).await),
+            FromApp::History { id, space, channel, before } => (id, self.history(id, space, channel, before).await),
+            FromApp::Close { channel } => {
+                for following in self.spaces.values_mut() {
+                    following.open.remove(&channel);
+                }
+                return Ok(());
+            }
+            FromApp::Hello { .. } | FromApp::Unknown => return Ok(()),
+        };
+        let frame = answer.unwrap_or_else(|error| FromServer::Error { id: Some(id), failure: error.0 });
+        self.socket.send(&frame).await
+    }
+
+    async fn open(&mut self, id: u64, space: Id, channel: Id, have: i64) -> Result<FromServer> {
+        self.app.buckets.take(format!("read {}", self.who.account), self.app.config.limits.reads)?;
+        let open: usize = self.spaces.values().map(|following| following.open.len()).sum();
+        let following = self.spaces.get_mut(&space).filter(|following| following.counts.contains_key(&channel)).ok_or(Code::NotFound)?;
+        if open >= MAX_OPEN && !following.open.contains(&channel) {
+            return Err(Code::TooLarge.into());
+        }
+        let at = following.at;
+        let mut db = self.app.db.acquire().await?;
+        // What is read here can be newer than `at`. Those events come again in a batch, which changes nothing.
+        let (messages, joined) = read::opened(&mut db, channel, have.clamp(0, at)).await?;
+        following.open.insert(channel);
+        Ok(FromServer::Opened { id, channel, at, joined, messages })
+    }
+
+    async fn history(&mut self, id: u64, space: Id, channel: Id, before: i64) -> Result<FromServer> {
+        self.app.buckets.take(format!("read {}", self.who.account), self.app.config.limits.reads)?;
+        self.spaces.get(&space).filter(|following| following.counts.contains_key(&channel)).ok_or(Code::NotFound)?;
+        let mut db = self.app.db.acquire().await?;
+        let (messages, start) = read::history(&mut db, channel, before).await?;
+        Ok(FromServer::History { id, channel, start, messages })
+    }
+}
+
+/// A log's events after a number, and the number they go up to.
+async fn after(app: &App, log: LogId, at: i64) -> Result<(Vec<Arc<Entry>>, i64)> {
+    if let Some(events) = app.hub.after(log, at) {
+        let to = events.last().map_or(at, |entry| entry.event.n);
+        return Ok((events, to));
+    }
+    let mut db = read::still(&app.db).await?;
+    let last = read::place(&mut db, log).await?.map_or(at, |place| place.last);
+    Ok((read::events(&mut db, log, at, last, false).await?, last))
+}
+
+/// The number to go on from, or `None` if the app needs a snapshot.
+fn can_catch_up(place: &read::Place, have: Option<Position>) -> Option<i64> {
+    let have = have.filter(|have| have.epoch == place.epoch)?.n;
+    (have <= place.last && have + 1 >= place.first && place.last - have <= MAX_CATCH_UP).then_some(have)
+}

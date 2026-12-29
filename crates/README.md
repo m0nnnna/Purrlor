@@ -1,8 +1,38 @@
 # The Rust rebuild
 
-For now only the proofs from milestone 0 (task R2): the same chat screen in Dioxus and in Slint, with
-made-up data (`proof-data`) and a call through LiveKit's Rust SDK (`proof-voice`). They decide the
-screen toolkit and are then deleted.
+| Folder | What it is |
+|---|---|
+| `protocol` | What apps and servers say to each other, as types. [docs/protocol.md](../docs/protocol.md) explains it |
+| `server` | `purrlor-server`: accounts, Spaces and their logs, on PostgreSQL |
+| `core` | `purrlor-core`: the app's own database, catching up, and the queue of unsent messages |
+| `deploy` | An image and a compose file for a test server |
+| `dev` | The tests' database, and the passkey test |
+| `proof-*` | The screen proofs from milestone 0 |
+
+## Checks
+
+```bash
+docker compose -f dev/compose.yml up -d --wait
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo check -p purrlor-core --target wasm32-unknown-unknown
+node dev/passkeys.mjs
+```
+
+`cargo test` includes `core/tests/network.rs`, which cuts the network 1,000 times and takes about 40 seconds.
+The passkey test needs `npm ci` in `apps/web`, for Playwright.
+
+To run a server by hand, with the same database:
+
+```bash
+DATABASE_URL=postgres://postgres:purrlor@127.0.0.1:55432/postgres PURRLOR_DOMAIN=localhost \
+  PURRLOR_ORIGIN=http://localhost:8080 PURRLOR_SIGN_UP=on PURRLOR_SECRET_FILE=target/dev.key cargo run -p purrlor-server
+```
+
+## The proofs
+
+The same chat screen in Dioxus and in Slint, with made-up data (`proof-data`) and a call through LiveKit's Rust
+SDK (`proof-voice`). They decided the screen toolkit (Dioxus) and go once the real screens exist (R8).
 
 ```bash
 cargo run --release -p proof-dioxus --features call

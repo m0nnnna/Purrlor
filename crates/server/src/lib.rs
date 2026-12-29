@@ -1,0 +1,109 @@
+//! The Purrlor server. `docs/protocol.md` says what it speaks.
+mod actions;
+mod auth;
+mod config;
+mod error;
+mod hub;
+mod live;
+mod log;
+mod read;
+mod tries;
+
+use std::{net::SocketAddr, ops::Deref, sync::Arc, time::Duration};
+
+use axum::{Router, middleware, routing::get};
+use purrlor_protocol::{Code, Id};
+use sqlx::PgPool;
+use tokio::net::TcpListener;
+use webauthn_rs::prelude::{Webauthn, WebauthnBuilder};
+
+pub use auth::make_admin;
+pub use config::{Config, Limits};
+pub use error::Error;
+pub use log::{drop_old, restored};
+
+/// Everything a request may need. Cheap to clone.
+#[derive(Clone)]
+pub struct App(Arc<Inner>);
+
+pub struct Inner {
+    config: Config,
+    db: PgPool,
+    hub: hub::Hub,
+    webauthn: Webauthn,
+    tickets: auth::Tickets,
+    buckets: tries::Buckets,
+    guesses: tries::Guesses,
+    nobody: String,
+}
+
+impl Deref for App {
+    type Target = Inner;
+    fn deref(&self) -> &Inner {
+        &self.0
+    }
+}
+
+impl App {
+    /// Brings the database up to this version and gets ready to serve.
+    pub async fn new(config: Config, db: PgPool) -> Result<Self, String> {
+        sqlx::migrate!().run(&db).await.map_err(|error| format!("the database can't be brought up to date: {error}"))?;
+        let host = config.origin.host_str().ok_or("PURRLOR_ORIGIN has no host")?;
+        let webauthn = WebauthnBuilder::new(host, &config.origin).and_then(|builder| builder.rp_name("Purrlor").build()).map_err(|error| format!("passkeys can't be set up: {error}"))?;
+        let nobody = auth::nobody().await.map_err(|error| format!("{:?}", error.0))?;
+        Ok(Self(Arc::new(Inner { config, db, hub: Default::default(), webauthn, tickets: Default::default(), buckets: Default::default(), guesses: Default::default(), nobody })))
+    }
+
+    fn full_name(&self, name: &str) -> String {
+        format!("@{name}:{}", self.config.domain)
+    }
+
+    async fn who_is(&self, account: Id) -> error::Result<String> {
+        let name: Option<String> = sqlx::query_scalar("select name from accounts where id = $1").bind(account.0).fetch_optional(&self.db).await?;
+        Ok(self.full_name(&name.ok_or(Code::NotFound)?))
+    }
+
+    pub fn connected(&self) -> usize {
+        self.hub.connected()
+    }
+
+    /// Serves until `stop` is done. Then connected apps are told to come back in a moment.
+    pub async fn serve(self, listener: TcpListener, stop: impl Future<Output = ()> + Send + 'static) -> std::io::Result<()> {
+        let app = self.clone();
+        let stop = async move {
+            stop.await;
+            app.hub.stop(hub::Stop::Going, |_, _| true);
+        };
+        axum::serve(listener, self.clone().router().into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(stop).await?;
+        // Live connections aren't counted above. Give them a moment to say so.
+        for _ in 0..50 {
+            if self.connected() == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Ok(())
+    }
+
+    fn router(self) -> Router {
+        Router::new()
+            .route("/api/v1/live", get(live::connect))
+            .route("/healthz", get(healthy))
+            .nest("/api/v1/auth", auth::routes())
+            .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
+            .layer(middleware::from_fn_with_state(self.clone(), auth::sessions::only_our_site))
+            .with_state(self)
+    }
+
+    /// Clears out what is too old. Run it every hour or so.
+    pub async fn tidy(&self) -> sqlx::Result<()> {
+        let (events, sessions) = (drop_old(&self.db).await?, auth::sessions::drop_old(&self.db).await?);
+        tracing::info!(events, sessions, "dropped what was too old");
+        Ok(())
+    }
+}
+
+async fn healthy(axum::extract::State(app): axum::extract::State<App>) -> error::Result<&'static str> {
+    sqlx::query("select 1").execute(&app.db).await?;
+    Ok("ok")
+}

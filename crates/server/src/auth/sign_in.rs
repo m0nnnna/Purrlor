@@ -1,0 +1,254 @@
+//! Passwords, the second step, and what someone can see and end of their own sessions.
+use std::sync::LazyLock;
+
+use argon2::{Argon2, PasswordHasher, PasswordVerifier, password_hash::phc::PasswordHash};
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use data_encoding::BASE64URL_NOPAD;
+use purrlor_protocol::{Code, Id, LogId};
+use serde::Deserialize;
+use serde_json::json;
+use sqlx::types::Uuid;
+use subtle::ConstantTimeEq;
+use tokio::sync::Semaphore;
+use webauthn_rs::prelude::PublicKeyCredential;
+
+use super::{codes::sha256, passkeys, second, sessions::{self, Address, AnySession, Confirmed, SignedIn}, tell, tickets::Ticket};
+use crate::{App, error::{Error, Result}, hub::Stop, log::Write};
+
+/// Hashing a password takes 19 MB and a core for a moment, on purpose. This many at a time.
+static HASHING: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(std::thread::available_parallelism().map_or(2, |cores| cores.get().min(8))));
+
+async fn hashing<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T> {
+    let _turn = HASHING.acquire().await.map_err(Error::ours)?;
+    tokio::task::spawn_blocking(work).await.map_err(Error::ours)
+}
+
+async fn hash(password: String) -> Result<String> {
+    if password.chars().count() < 8 || password.len() > 1000 {
+        return Err(Code::BadRequest.into());
+    }
+    let hashed = hashing(move || Argon2::default().hash_password(password.as_bytes()).map(|hash: PasswordHash| hash.to_string())).await?;
+    hashed.map_err(Error::ours)
+}
+
+async fn matches(password: String, hash: String) -> Result<bool> {
+    if password.len() > 1000 {
+        return Ok(false);
+    }
+    hashing(move || PasswordHash::new(&hash).is_ok_and(|hash| Argon2::default().verify_password(password.as_bytes(), &hash).is_ok())).await
+}
+
+/// `Mochi` or `@mochi:here` as it is stored.
+pub fn plain_name(app: &App, name: &str) -> String {
+    let name = name.trim().to_lowercase();
+    let name = name.strip_prefix('@').unwrap_or(&name);
+    name.strip_suffix(&format!(":{}", app.config.domain)).unwrap_or(name).into()
+}
+
+#[derive(Deserialize)]
+pub struct SignUp {
+    name: String,
+    password: String,
+    app: String,
+}
+
+pub async fn sign_up(State(app): State<App>, Address(address): Address, headers: HeaderMap, Json(asked): Json<SignUp>) -> Result<Response> {
+    if !app.config.sign_up {
+        return Err(Code::Forbidden.into());
+    }
+    let name = plain_name(&app, &asked.name);
+    let fine = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c);
+    if !(2..=32).contains(&name.len()) || !name.chars().all(fine) || !name.starts_with(|c: char| c.is_ascii_alphanumeric()) {
+        return Err(Code::BadRequest.into());
+    }
+    app.buckets.take(format!("sign-up {address}"), (10.0 / 3600.0, 10.0))?;
+    let password = hash(asked.password).await?;
+    let account = Id::new();
+    let mut write = Write::begin(&app.db).await?;
+    let made = sqlx::query("insert into accounts (id, name, password) values ($1, $2, $3) on conflict (name) do nothing").bind(account.0).bind(&name).bind(password).execute(write.db()).await?;
+    if made.rows_affected() == 0 {
+        return Err(Code::Conflict.into());
+    }
+    write.create(LogId::Account(account)).await?;
+    write.commit(&app).await?;
+    sessions::start(&app, &headers, account, &asked.app, Confirmed::Now).await
+}
+
+#[derive(Deserialize)]
+pub struct Login {
+    name: String,
+    password: String,
+    app: String,
+}
+
+pub async fn login(State(app): State<App>, Address(address): Address, headers: HeaderMap, Json(asked): Json<Login>) -> Result<Response> {
+    let name = plain_name(&app, &asked.name);
+    let row: Option<(Uuid, String)> = sqlx::query_as("select id, password from accounts where name = $1").bind(&name).fetch_optional(&app.db).await?;
+    // Someone who isn't here is checked against a password nobody has, so the answer takes as long.
+    let (account, hash) = row.map_or_else(|| (None, app.nobody.clone()), |(id, hash)| (Some(Id(id)), hash));
+    check_password(&app, &address, &name, asked.password, hash).await?;
+    let account = account.ok_or(Code::SignedOut)?;
+    let steps = second::steps(&app, account).await?;
+    if steps.is_empty() {
+        return sessions::start(&app, &headers, account, &asked.app, Confirmed::Now).await;
+    }
+    Ok(Json(json!({ "second": steps, "ticket": app.tickets.issue(Ticket::Second(account)) })).into_response())
+}
+
+/// Checks a password, slowing down whoever keeps getting it wrong. The slowing is per address: if it were
+/// per account, anyone could keep anyone out.
+async fn check_password(app: &App, address: &str, name: &str, password: String, hash: String) -> Result<()> {
+    let (visitor, guesser) = (format!("wrong {address}"), format!("{name} {address}"));
+    app.buckets.take(visitor.clone(), (20.0 / 900.0, 20.0))?;
+    app.guesses.guess(&guesser).inspect_err(|_| app.buckets.give_back(&visitor))?;
+    if !matches(password, hash).await? {
+        return Err(Code::SignedOut.into());
+    }
+    app.buckets.give_back(&visitor);
+    app.guesses.right(&guesser);
+    Ok(())
+}
+
+/// The hash of a password nobody knows.
+pub async fn nobody() -> Result<String> {
+    hash(super::new_token()).await
+}
+
+#[derive(Deserialize)]
+pub struct Second {
+    ticket: String,
+    code: String,
+    app: String,
+}
+
+/// The second step with an authenticator or recovery code. A passkey goes through `passkey/start`.
+pub async fn second(State(app): State<App>, headers: HeaderMap, Json(asked): Json<Second>) -> Result<Response> {
+    let Ticket::Second(account) = app.tickets.see(&asked.ticket)? else { return Err(Code::BadRequest.into()) };
+    second::check(&app, account, &asked.code).await?;
+    app.tickets.take(&asked.ticket)?;
+    sessions::start(&app, &headers, account, &asked.app, Confirmed::Now).await
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum StepUp {
+    Password { password: String },
+    Code { code: String },
+    Passkey { ticket: String, credential: Box<PublicKeyCredential> },
+}
+
+/// Confirms it's you. Someone with a second step has to use it here: a password alone won't do.
+pub async fn step_up(State(app): State<App>, AnySession(who): AnySession, Address(address): Address, Json(asked): Json<StepUp>) -> Result<StatusCode> {
+    match asked {
+        StepUp::Password { password } => {
+            if who.has_second {
+                return Err(Code::Forbidden.into());
+            }
+            let (name, hash): (String, String) = sqlx::query_as("select name, password from accounts where id = $1").bind(who.account.0).fetch_one(&app.db).await?;
+            check_password(&app, &address, &name, password, hash).await?;
+        }
+        StepUp::Code { code } => second::check(&app, who.account, &code).await?,
+        StepUp::Passkey { ticket, credential } => {
+            let Ticket::StepUp(account, state) = app.tickets.take(&ticket)? else { return Err(Code::BadRequest.into()) };
+            if account != who.account {
+                return Err(Code::Forbidden.into());
+            }
+            passkeys::check(&app, account, &credential, &state).await?;
+        }
+    }
+    sqlx::query("update sessions set confirmed_at = now() where id = $1").bind(who.session.0).execute(&app.db).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct AppCode {
+    /// SHA-256 of the app's secret, in base64url: PKCE's S256.
+    challenge: String,
+}
+
+/// The browser half of signing in to a desktop or phone app: a code to hand to the app, good once. Only
+/// the app that made the challenge can use it.
+pub async fn app_code(State(app): State<App>, SignedIn(who): SignedIn, Json(asked): Json<AppCode>) -> Result<Response> {
+    let challenge = BASE64URL_NOPAD.decode(asked.challenge.as_bytes()).ok().and_then(|bytes| bytes.try_into().ok()).ok_or(Code::BadRequest)?;
+    let code = app.tickets.issue(Ticket::App(who.account, Confirmed::Like(who.session), challenge));
+    Ok(Json(json!({ "code": code })).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct AppToken {
+    code: String,
+    verifier: String,
+    app: String,
+}
+
+pub async fn app_token(State(app): State<App>, headers: HeaderMap, Json(asked): Json<AppToken>) -> Result<Response> {
+    let Ticket::App(account, confirmed, challenge) = app.tickets.take(&asked.code)? else { return Err(Code::BadRequest.into()) };
+    if !bool::from(sha256(asked.verifier.as_bytes()).ct_eq(&challenge)) {
+        return Err(Code::Forbidden.into());
+    }
+    sessions::start(&app, &headers, account, &asked.app, confirmed).await
+}
+
+pub async fn logout(State(app): State<App>, AnySession(who): AnySession) -> Result<Response> {
+    end(&app, &who, who.session).await?;
+    Ok(([(header::SET_COOKIE, sessions::cookie(&app, "", 0))], StatusCode::NO_CONTENT).into_response())
+}
+
+pub async fn me(State(app): State<App>, AnySession(who): AnySession) -> Result<Response> {
+    let passkeys: Vec<(Uuid, String, i64, Option<i64>)> = sqlx::query_as(
+        "select id, name, (extract(epoch from created_at) * 1000)::bigint, (extract(epoch from used_at) * 1000)::bigint from passkeys where account = $1 order by created_at",
+    ).bind(who.account.0).fetch_all(&app.db).await?;
+    let passkeys: Vec<_> = passkeys.into_iter().map(|(id, name, made, used)| json!({ "id": Id(id), "name": name, "made": made, "used": used })).collect();
+    let codes: i64 = sqlx::query_scalar("select count(*) from recovery_codes where account = $1 and used_at is null").bind(who.account.0).fetch_one(&app.db).await?;
+    Ok(Json(json!({
+        "account": who.account, "name": who.name, "admin": who.admin, "session": who.session,
+        "confirmed": who.confirmed, "needs_second": who.needs_second,
+        "second": second::steps(&app, who.account).await?, "passkeys": passkeys, "recovery_codes_left": codes,
+    })).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct NewPassword {
+    password: String,
+}
+
+/// Changes the password and signs every other device out.
+pub async fn password(State(app): State<App>, AnySession(who): AnySession, Json(asked): Json<NewPassword>) -> Result<StatusCode> {
+    who.must_be_confirmed()?;
+    let hash = hash(asked.password).await?;
+    let mut write = Write::begin(&app.db).await?;
+    sqlx::query("update accounts set password = $2 where id = $1").bind(who.account.0).bind(hash).execute(write.db()).await?;
+    sqlx::query("delete from sessions where account = $1 and id <> $2").bind(who.account.0).bind(who.session.0).execute(write.db()).await?;
+    tell(&mut write, &who, "password").await?;
+    write.commit(&app).await?;
+    app.hub.stop(Stop::SignedOut, |account, session| account == who.account && session != who.session);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn sessions(State(app): State<App>, AnySession(who): AnySession) -> Result<Response> {
+    let rows: Vec<(Uuid, String, i64, i64)> = sqlx::query_as(
+        "select id, app, (extract(epoch from created_at) * 1000)::bigint, (extract(epoch from used_at) * 1000)::bigint from sessions where account = $1 order by used_at desc",
+    ).bind(who.account.0).fetch_all(&app.db).await?;
+    let rows: Vec<_> = rows.into_iter().map(|(id, name, made, used)| json!({ "id": Id(id), "app": name, "made": made, "used": used, "this": Id(id) == who.session })).collect();
+    Ok(Json(rows).into_response())
+}
+
+pub async fn end_session(State(app): State<App>, AnySession(who): AnySession, Path(id): Path<Id>) -> Result<StatusCode> {
+    end(&app, &who, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn end(app: &App, who: &sessions::Who, id: Id) -> Result<()> {
+    let ended = sqlx::query("delete from sessions where id = $1 and account = $2").bind(id.0).bind(who.account.0).execute(&app.db).await?;
+    if ended.rows_affected() == 0 {
+        return Err(Code::NotFound.into());
+    }
+    app.hub.stop(Stop::SignedOut, |_, session| session == id);
+    Ok(())
+}
+

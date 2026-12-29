@@ -1,0 +1,378 @@
+//! Keeps the store in step with the server. It is given frames and gives frames back, and never touches a
+//! network or a clock itself, so everything it does can be tested.
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use purrlor_protocol::{Action, Change as What, Code, Counts, Event, FromApp, FromServer, Id, LogId, Message, PROTOCOL, Position, Snapshot};
+use rusqlite::Result;
+
+use crate::store::{Change, Held, Pending, Store, about};
+
+/// How long to leave something the server couldn't do, in milliseconds.
+const AGAIN: i64 = 5000;
+
+/// What to do with the connection after a frame.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Verdict {
+    Go,
+    /// Drop it and connect again, after so many milliseconds if the server said.
+    Again(Option<u64>),
+    /// Drop it. Trying again won't help until the person does something.
+    Stop(Code),
+}
+
+enum Asked {
+    Open(Id),
+    History { channel: Id, before: i64 },
+    Do(Pending),
+}
+
+pub struct Engine {
+    pub store: Store,
+    app: String,
+    /// The server has greeted this connection.
+    greeted: bool,
+    /// Spaces this connection has heard about. Before that, our numbers may be from another epoch.
+    heard: BTreeSet<Id>,
+    /// Channels on a screen: their Space, and the last request to open them.
+    wanted: BTreeMap<Id, (Id, Option<u64>)>,
+    /// Channels whose messages this connection is sending us.
+    live: BTreeSet<Id>,
+    asked: HashMap<u64, Asked>,
+    next: u64,
+    /// Unsent things to leave alone until a time.
+    later: HashMap<i64, i64>,
+    out: Vec<FromApp>,
+}
+
+impl Engine {
+    /// `app` is what the person's list of devices calls this one.
+    pub fn new(store: Store, app: &str) -> Self {
+        Self {
+            store,
+            app: app.into(),
+            greeted: false,
+            heard: BTreeSet::new(),
+            wanted: BTreeMap::new(),
+            live: BTreeSet::new(),
+            asked: HashMap::new(),
+            next: 0,
+            later: HashMap::new(),
+            out: Vec::new(),
+        }
+    }
+
+    /// The first frame of a new connection. Whatever the last one was doing is forgotten, and done again.
+    pub fn hello(&mut self, token: Option<String>) -> Result<FromApp> {
+        self.greeted = false;
+        self.heard.clear();
+        self.live.clear();
+        self.asked.clear();
+        self.out.clear();
+        let logs = self.store.logs()?.into_iter().collect();
+        Ok(FromApp::Hello { protocol: PROTOCOL, app: self.app.clone(), token, features: vec![], logs })
+    }
+
+    /// Frames to send.
+    pub fn outgoing(&mut self) -> Vec<FromApp> {
+        std::mem::take(&mut self.out)
+    }
+
+    /// Does something: at once on this device, and on the server as soon as it can be.
+    pub fn act(&mut self, action: Action, now: i64) -> Result<i64> {
+        let seq = self.store.queue(&action, now)?;
+        self.flush(now)?;
+        Ok(seq)
+    }
+
+    /// Tries something that was refused again.
+    pub fn retry(&mut self, seq: i64, now: i64) -> Result<()> {
+        self.store.fail(seq, None)?;
+        self.flush(now)
+    }
+
+    /// Shows a channel: from now on its messages come as they are written.
+    pub fn open(&mut self, space: Id, channel: Id) -> Result<()> {
+        if self.wanted.contains_key(&channel) {
+            return Ok(());
+        }
+        self.wanted.insert(channel, (space, None));
+        self.ask_open(space, channel)
+    }
+
+    pub fn close(&mut self, channel: Id) {
+        self.live.remove(&channel);
+        if self.wanted.remove(&channel).is_some() && self.greeted {
+            self.out.push(FromApp::Close { channel });
+        }
+    }
+
+    /// Fetches the page before what is held of a channel. False if there is nothing to fetch right now.
+    pub fn older(&mut self, space: Id, channel: Id) -> Result<bool> {
+        let Some(Held { low, start: false, .. }) = self.store.held(channel)? else { return Ok(false) };
+        let asked = self.asked.values().any(|asked| matches!(asked, Asked::History { channel: there, .. } if *there == channel));
+        if asked || !self.live.contains(&channel) {
+            return Ok(false);
+        }
+        let id = self.ask(Asked::History { channel, before: low });
+        self.out.push(FromApp::History { id, space, channel, before: low });
+        Ok(true)
+    }
+
+    fn ask(&mut self, what: Asked) -> u64 {
+        self.next += 1;
+        self.asked.insert(self.next, what);
+        self.next
+    }
+
+    fn ask_open(&mut self, space: Id, channel: Id) -> Result<()> {
+        if !self.heard.contains(&space) {
+            return Ok(());
+        }
+        let Some(held) = self.store.held(channel)? else { return Ok(()) };
+        let id = self.ask(Asked::Open(channel));
+        self.wanted.insert(channel, (space, Some(id)));
+        self.out.push(FromApp::Open { id, space, channel, have: held.have });
+        Ok(())
+    }
+
+    /// Sends what is waiting. In one channel things go one at a time and in order, and nothing overtakes
+    /// making, joining or leaving its Space.
+    pub fn flush(&mut self, now: i64) -> Result<()> {
+        if !self.greeted {
+            return Ok(());
+        }
+        self.later.retain(|_, then| *then > now);
+        let mut before: Vec<(Id, Option<Id>)> = Vec::new();
+        for pending in self.store.outbox()?.into_iter().filter(|pending| pending.failed.is_none()) {
+            let (space, channel, _) = about(&pending.action);
+            let blocked = before.iter().any(|(there, other)| *there == space && (other.is_none() || channel.is_none() || *other == channel));
+            before.push((space, channel));
+            let asked = self.asked.values().any(|asked| matches!(asked, Asked::Do(other) if other.seq == pending.seq));
+            if blocked || asked || self.later.contains_key(&pending.seq) {
+                continue;
+            }
+            let action = pending.action.clone();
+            let id = self.ask(Asked::Do(pending));
+            self.out.push(FromApp::Do { id, action });
+        }
+        Ok(())
+    }
+
+    /// When to call [`Engine::flush`] again, for something that was asked to wait.
+    pub fn next_flush(&self) -> Option<i64> {
+        self.later.values().min().copied()
+    }
+
+    /// Takes in a frame.
+    pub fn receive(&mut self, frame: FromServer, now: i64) -> Result<Verdict> {
+        match frame {
+            FromServer::Welcome { .. } => {
+                self.greeted = true;
+                self.flush(now)?;
+            }
+            FromServer::Batch { log, epoch, from, to, events, counts } => return self.batch(log, epoch, from, to, events, counts),
+            FromServer::Snapshot { log, at, state } => self.snapshot(log, at, state)?,
+            FromServer::Gone { log } => self.gone(log)?,
+            FromServer::Opened { id, channel, at, joined, messages } => {
+                if let Some(Asked::Open(asked)) = self.asked.remove(&id) && asked == channel {
+                    self.opened(id, channel, at, joined, &messages)?;
+                }
+            }
+            FromServer::History { id, channel, start, messages } => {
+                if let Some(Asked::History { channel: asked, before }) = self.asked.remove(&id) && asked == channel {
+                    self.history(channel, before, start, &messages)?;
+                }
+            }
+            FromServer::Done { id, n, .. } => {
+                if let Some(Asked::Do(pending)) = self.asked.remove(&id) {
+                    self.done(&pending, n)?;
+                    self.flush(now)?;
+                }
+            }
+            FromServer::Error { id: Some(id), failure } => match self.asked.remove(&id) {
+                Some(Asked::Do(pending)) => {
+                    if failure.code.may_pass() {
+                        self.later.insert(pending.seq, now + failure.wait.map_or(AGAIN, |ms| ms as i64));
+                    } else {
+                        self.store.fail(pending.seq, Some(failure.code))?;
+                    }
+                    self.flush(now)?;
+                }
+                // Without this the channel would stand still until something else broke the connection.
+                Some(Asked::Open(_)) if failure.code.may_pass() => return Ok(Verdict::Again(failure.wait)),
+                _ => {}
+            },
+            FromServer::Error { id: None, failure } => {
+                return Ok(match failure.code {
+                    code @ (Code::SignedOut | Code::TooOld | Code::NeedsSecond | Code::StepUp | Code::Forbidden) => Verdict::Stop(code),
+                    _ => Verdict::Again(failure.wait),
+                });
+            }
+            FromServer::Going { wait } => return Ok(Verdict::Again(Some(wait))),
+            FromServer::Unknown => {}
+        }
+        Ok(Verdict::Go)
+    }
+
+    fn batch(&mut self, log: LogId, epoch: i32, from: i64, to: i64, events: Vec<Event>, counts: BTreeMap<Id, Counts>) -> Result<Verdict> {
+        let live = &self.live;
+        let fits = self.store.write(|change| {
+            let Some(at) = change.position(log)? else { return Ok(false) };
+            if at.epoch != epoch || from > at.n + 1 {
+                return Ok(false);
+            }
+            for event in events.iter().filter(|event| event.n > at.n) {
+                apply(change, log, event)?;
+            }
+            if to < at.n {
+                return Ok(true);
+            }
+            change.move_to(log, Position { epoch, n: to })?;
+            if let LogId::Space(space) = log {
+                // What was sent of these channels was all there was, so they are whole up to here.
+                for channel in change.channel_ids(space)?.into_iter().filter(|channel| live.contains(channel)) {
+                    if let Some(held) = change.held(channel)? {
+                        change.hold(channel, Held { have: held.have.max(to), ..held })?;
+                    }
+                }
+            }
+            for (channel, counts) in counts {
+                change.set_counts(channel, counts)?;
+            }
+            Ok(true)
+        })?;
+        if !fits {
+            // Something was missed. Saying hello again gets it, from the last number that is right.
+            return Ok(Verdict::Again(Some(0)));
+        }
+        if let LogId::Space(space) = log {
+            self.hear(space)?;
+        }
+        Ok(Verdict::Go)
+    }
+
+    /// The first word about a Space on this connection: our numbers count, so its channels can be opened.
+    fn hear(&mut self, space: Id) -> Result<()> {
+        if self.heard.insert(space) {
+            for channel in self.wanted_in(space) {
+                self.ask_open(space, channel)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn wanted_in(&self, space: Id) -> Vec<Id> {
+        self.wanted.iter().filter(|(_, (there, _))| *there == space).map(|(channel, _)| *channel).collect()
+    }
+
+    fn snapshot(&mut self, log: LogId, at: Position, state: Snapshot) -> Result<()> {
+        match state {
+            Snapshot::Account { account, spaces } => self.store.write(|change| {
+                change.set_account(&account)?;
+                for space in change.space_ids()?.into_iter().filter(|space| !spaces.contains(space)) {
+                    change.forget_space(space)?;
+                }
+                change.move_to(log, at)
+            }),
+            Snapshot::Space { space, channels, counts } => {
+                let id = space.id;
+                self.store.write(|change| {
+                    // After a restored backup the same numbers mean other things, so messages held by them are no use.
+                    let other = change.position(log)?.is_some_and(|had| had.epoch != at.epoch || had.n > at.n);
+                    change.set_space(&space)?;
+                    for old in change.channel_ids(id)? {
+                        if !channels.iter().any(|channel| channel.id == old) {
+                            change.forget_channel(old)?;
+                        } else if other {
+                            change.empty_channel(old)?;
+                        }
+                    }
+                    for (position, channel) in channels.iter().enumerate() {
+                        change.set_channel(id, channel, Some(position as i64))?;
+                    }
+                    for (channel, counts) in counts {
+                        change.set_counts(channel, counts)?;
+                    }
+                    change.move_to(log, at)
+                })?;
+                self.hear(id)
+            }
+        }
+    }
+
+    fn gone(&mut self, log: LogId) -> Result<()> {
+        let LogId::Space(space) = log else { return self.store.write(|change| change.forget_log(log)) };
+        self.heard.remove(&space);
+        for channel in self.wanted_in(space) {
+            self.live.remove(&channel);
+        }
+        self.store.write(|change| change.forget_space(space))
+    }
+
+    fn opened(&mut self, id: u64, channel: Id, at: i64, joined: bool, messages: &[Message]) -> Result<()> {
+        self.store.write(|change| {
+            let Some(held) = change.held(channel)? else { return Ok(()) };
+            let held = if joined {
+                // With nothing held before, this is all of it.
+                let whole = held.have == 0;
+                Held { have: held.have.max(at), low: if whole { 0 } else { held.low }, start: whole || held.start }
+            } else {
+                change.empty_channel(channel)?;
+                Held { have: at, low: messages.first().map_or(0, |message| message.n), start: false }
+            };
+            change.hold(channel, held)?;
+            // A change to a message from before what we hold can wait until that page is fetched.
+            for message in messages.iter().filter(|message| held.start || message.n >= held.low) {
+                change.set_message(channel, message)?;
+            }
+            Ok(())
+        })?;
+        // Closed and opened again since? Then the server isn't sending it until it answers the last request.
+        if self.wanted.get(&channel).is_some_and(|(_, last)| *last == Some(id)) {
+            self.live.insert(channel);
+        }
+        Ok(())
+    }
+
+    fn history(&mut self, channel: Id, before: i64, start: bool, messages: &[Message]) -> Result<()> {
+        self.store.write(|change| {
+            let Some(held) = change.held(channel)?.filter(|held| held.low == before) else { return Ok(()) };
+            for message in messages {
+                change.set_message(channel, message)?;
+            }
+            change.hold(channel, Held { low: messages.first().map_or(held.low, |message| message.n), start, ..held })
+        })
+    }
+
+    /// The server has it. A message is put with the others now, so it doesn't vanish until its event comes.
+    fn done(&mut self, pending: &Pending, n: i64) -> Result<()> {
+        self.store.write(|change| {
+            if let Action::MessageSend { channel, message: id, text, reply, .. } = &pending.action
+                && let Some(account) = change.account()?
+                && change.held(*channel)?.is_some_and(|held| held.start || n >= held.low)
+            {
+                let message = Message { id: *id, n, changed: n, at: pending.at, by: account.name, text: text.clone(), reply: *reply, edited: false, deleted: false };
+                change.set_message_if_new(*channel, &message)?;
+            }
+            change.unqueue(pending.seq)
+        })
+    }
+}
+
+fn apply(change: &Change, log: LogId, event: &Event) -> Result<()> {
+    let (LogId::Space(space), Some(what)) = (log, event.change()) else {
+        return if event.change().is_none() { change.keep_unknown(log, event) } else { Ok(()) };
+    };
+    match (what, event.channel) {
+        (What::SpaceChanged { name }, _) => change.set_space(&purrlor_protocol::Space { id: space, name }),
+        (What::ChannelNew(channel), _) => change.set_channel(space, &channel, None),
+        (What::MessageNew(message) | What::MessageEdited(message), Some(channel)) => {
+            match change.held(channel)? {
+                Some(held) if held.start || message.n >= held.low => change.set_message(channel, &message),
+                _ => Ok(()),
+            }
+        }
+        (What::MessageDeleted { id }, _) => change.delete_message(id, event.n),
+        _ => Ok(()),
+    }
+}

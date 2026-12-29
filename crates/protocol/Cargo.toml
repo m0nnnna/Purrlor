@@ -1,0 +1,17 @@
+[package]
+name = "purrlor-protocol"
+description = "What Purrlor apps and servers say to each other (docs/protocol.md)"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ciborium.workspace = true
+serde.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

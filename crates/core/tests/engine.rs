@@ -1,0 +1,323 @@
+//! The engine and its store, given frames by hand.
+#![allow(clippy::unwrap_used)]
+use std::collections::BTreeMap;
+
+use purrlor_core::{Engine, Store, Verdict, protocol::*};
+
+const ME: &str = "@mochi:purr.example";
+
+struct Test {
+    engine: Engine,
+    account: Id,
+    space: Id,
+    channel: Id,
+}
+
+fn message(n: i64, text: &str) -> Message {
+    Message { id: Id::new(), n, changed: n, at: n, by: "@luna:purr.example".into(), text: text.into(), reply: None, edited: false, deleted: false }
+}
+
+fn event(n: i64, channel: Option<Id>, change: Change) -> Event {
+    let (kind, data) = change.parts();
+    Event { n, at: n, by: ME.into(), channel, kind, data }
+}
+
+impl Test {
+    /// Greeted, and in one Space with one channel, at number 10 of its log.
+    fn new() -> Self {
+        let mut test = Self { engine: Engine::new(Store::in_memory().unwrap(), "test"), account: Id::new(), space: Id::new(), channel: Id::new() };
+        test.greet();
+        test.take(FromServer::Snapshot {
+            log: LogId::Account(test.account),
+            at: Position { epoch: 1, n: 1 },
+            state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![test.space] },
+        });
+        test.snapshot(1, 10);
+        test
+    }
+
+    fn greet(&mut self) -> BTreeMap<LogId, Position> {
+        let FromApp::Hello { logs, .. } = self.engine.hello(None).unwrap() else { panic!() };
+        self.take(FromServer::Welcome { protocol: 1, session: Id::new(), features: vec![], time: 0, limits: Limits { message: MAX_TEXT } });
+        logs
+    }
+
+    fn snapshot(&mut self, epoch: i32, n: i64) {
+        let state = Snapshot::Space {
+            space: Space { id: self.space, name: "Cats".into() },
+            channels: vec![Channel { id: self.channel, name: "general".into() }],
+            counts: BTreeMap::new(),
+        };
+        self.take(FromServer::Snapshot { log: LogId::Space(self.space), at: Position { epoch, n }, state });
+    }
+
+    fn take(&mut self, frame: FromServer) {
+        assert_eq!(self.engine.receive(frame, 0).unwrap(), Verdict::Go);
+    }
+
+    fn batch(&mut self, from: i64, to: i64, events: Vec<Event>) -> Verdict {
+        self.engine.receive(FromServer::Batch { log: LogId::Space(self.space), epoch: 1, from, to, events, counts: BTreeMap::new() }, 0).unwrap()
+    }
+
+    /// Opens the channel and answers with these messages.
+    fn open(&mut self, at: i64, joined: bool, messages: Vec<Message>) -> i64 {
+        self.engine.open(self.space, self.channel).unwrap();
+        self.answer_open(at, joined, messages)
+    }
+
+    fn answer_open(&mut self, at: i64, joined: bool, messages: Vec<Message>) -> i64 {
+        let out = self.engine.outgoing();
+        let Some(FromApp::Open { id, have, .. }) = out.iter().find(|frame| matches!(frame, FromApp::Open { .. })) else { panic!("{out:?}") };
+        self.take(FromServer::Opened { id: *id, channel: self.channel, at, joined, messages });
+        *have
+    }
+
+    fn send(&mut self, text: &str) -> (Id, i64) {
+        let message = Id::new();
+        let seq = self.engine.act(Action::MessageSend { space: self.space, channel: self.channel, message, text: text.into(), reply: None }, 5).unwrap();
+        (message, seq)
+    }
+
+    /// The texts shown, with `~` before what is on its way and `!` before what was refused.
+    fn shown(&self) -> Vec<String> {
+        let mark = |shown: &purrlor_core::Shown| if shown.failed.is_some() { "!" } else if shown.sending { "~" } else { "" };
+        self.engine.store.messages(self.channel, None, 100).unwrap().iter().map(|shown| format!("{}{}", mark(shown), shown.message.text)).collect()
+    }
+}
+
+/// The requests to do something among frames to send.
+fn dos(out: Vec<FromApp>) -> Vec<(u64, String)> {
+    out.into_iter().filter_map(|frame| match frame {
+        FromApp::Do { id, action: Action::MessageSend { text, .. } | Action::MessageEdit { text, .. } } => Some((id, text)),
+        FromApp::Do { id, action } => Some((id, format!("{action:?}").split(' ').next().unwrap().into())),
+        _ => None,
+    }).collect()
+}
+
+#[test]
+fn a_gap_is_noticed_and_a_repeat_is_harmless() {
+    let mut test = Test::new();
+    test.open(10, true, vec![]);
+    let (one, two) = (message(11, "one"), message(12, "two"));
+    let new = |message: &Message, channel| event(message.n, Some(channel), Change::MessageNew(message.clone()));
+    let channel = test.channel;
+    assert_eq!(test.batch(11, 11, vec![new(&one, channel)]), Verdict::Go);
+    assert_eq!(test.batch(13, 13, vec![]), Verdict::Again(Some(0)), "12 is missing");
+    assert_eq!(test.shown(), ["one"], "and nothing changed");
+    assert_eq!(test.batch(11, 11, vec![new(&one, channel)]), Verdict::Go);
+    assert_eq!(test.batch(10, 12, vec![new(&one, channel), new(&two, channel)]), Verdict::Go);
+    assert_eq!(test.shown(), ["one", "two"]);
+
+    let hello = test.greet();
+    assert_eq!(hello[&LogId::Space(test.space)], Position { epoch: 1, n: 12 });
+    // The numbers aren't trusted until the server has said something about this Space.
+    assert!(test.engine.outgoing().is_empty());
+    test.batch(13, 12, vec![]);
+    assert_eq!(test.answer_open(12, true, vec![]), 12, "it asks only for what came after");
+    assert_eq!(test.shown(), ["one", "two"]);
+}
+
+#[test]
+fn unsent_messages_wait_their_turn_and_survive() {
+    let mut test = Test::new();
+    test.open(10, true, vec![]);
+    for text in ["one", "two", "three"] {
+        test.send(text);
+    }
+    assert_eq!(test.shown(), ["~one", "~two", "~three"]);
+    let first = dos(test.engine.outgoing());
+    assert_eq!(first.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>(), ["one"], "one at a time");
+
+    // The answer is lost with the connection: it goes again, with the same ID.
+    test.greet();
+    let again = dos(test.engine.outgoing());
+    assert_eq!(again[0].1, "one");
+    test.take(FromServer::Done { id: again[0].0, log: LogId::Space(test.space), n: 11 });
+    assert_eq!(test.shown(), ["one", "~two", "~three"], "it stays in place without its event");
+    let next = dos(test.engine.outgoing());
+    assert_eq!(next[0].1, "two");
+
+    // Too fast: it waits, and "three" doesn't overtake it.
+    let slow = Failure { wait: Some(700), ..Code::SlowDown.into() };
+    test.take(FromServer::Error { id: Some(next[0].0), failure: slow });
+    assert_eq!((dos(test.engine.outgoing()), test.engine.next_flush()), (vec![], Some(700)));
+    test.engine.flush(699).unwrap();
+    assert!(test.engine.outgoing().is_empty());
+    test.engine.flush(700).unwrap();
+    let next = dos(test.engine.outgoing());
+    assert_eq!((next[0].1.as_str(), test.engine.next_flush()), ("two", None));
+
+    // Refused: it says so, and the rest goes on.
+    test.take(FromServer::Error { id: Some(next[0].0), failure: Code::Forbidden.into() });
+    assert_eq!(test.shown(), ["one", "!two", "~three"]);
+    assert_eq!(dos(test.engine.outgoing())[0].1, "three");
+    let refused = test.engine.store.outbox().unwrap()[0].seq;
+    test.engine.retry(refused, 0).unwrap();
+    assert_eq!(test.shown(), ["one", "~two", "~three"]);
+}
+
+#[test]
+fn edits_and_deletions_show_at_once() {
+    let mut test = Test::new();
+    let (one, two) = (message(9, "one"), message(10, "two"));
+    test.open(10, true, vec![one.clone(), two.clone()]);
+    let (space, channel) = (test.space, test.channel);
+    test.engine.act(Action::MessageEdit { space, channel, message: one.id, text: "one!".into() }, 0).unwrap();
+    test.engine.act(Action::MessageDelete { space, channel, message: two.id }, 0).unwrap();
+    assert_eq!(test.shown(), ["~one!", "~"]);
+    let id = dos(test.engine.outgoing())[0].0;
+    test.take(FromServer::Error { id: Some(id), failure: Code::Forbidden.into() });
+    let id = dos(test.engine.outgoing())[0].0;
+    test.take(FromServer::Error { id: Some(id), failure: Code::Forbidden.into() });
+    assert_eq!(test.shown(), ["!one!", "!two"], "what wasn't deleted is still there");
+}
+
+#[test]
+fn a_late_answer_does_not_undo_a_deletion() {
+    let mut test = Test::new();
+    test.open(10, true, vec![]);
+    let (id, _) = test.send("oops");
+    let request = dos(test.engine.outgoing())[0].0;
+    let gone = Message { id, deleted: true, changed: 12, by: ME.into(), ..message(11, "") };
+    test.batch(11, 12, vec![event(11, Some(test.channel), Change::MessageNew(gone))]);
+    test.take(FromServer::Done { id: request, log: LogId::Space(test.space), n: 11 });
+    assert_eq!(test.shown(), [""]);
+}
+
+#[test]
+fn a_long_absence_keeps_no_holes() {
+    let mut test = Test::new();
+    let old: Vec<_> = (1..=10).map(|n| message(n, &format!("old {n}"))).collect();
+    test.open(10, true, old);
+    test.greet();
+    test.snapshot(1, 5000);
+    let new: Vec<_> = (4951..=5000).map(|n| message(n, "new")).collect();
+    assert_eq!(test.answer_open(5000, false, new), 10);
+    assert_eq!(test.shown().len(), 50, "the old ones would have a hole after them");
+
+    // Scrolling back fetches the page before.
+    let (space, channel) = (test.space, test.channel);
+    assert!(test.engine.older(space, channel).unwrap());
+    assert!(!test.engine.older(space, channel).unwrap(), "once is enough");
+    let Some(FromApp::History { id, before: 4951, .. }) = test.engine.outgoing().pop() else { panic!() };
+    // Meanwhile one from that page is edited: we don't hold it, so it isn't shown on its own.
+    let edited = Message { changed: 5001, edited: true, ..message(4950, "edited") };
+    test.batch(5001, 5001, vec![event(5001, Some(channel), Change::MessageEdited(edited.clone()))]);
+    assert_eq!(test.shown().len(), 50);
+    test.take(FromServer::History { id, channel, start: true, messages: vec![message(4949, "first"), edited] });
+    assert_eq!(test.shown()[..2], ["first", "edited"]);
+    assert!(!test.engine.older(space, channel).unwrap(), "that was the start");
+}
+
+#[test]
+fn a_restored_server_starts_that_log_again_and_no_other() {
+    let mut test = Test::new();
+    test.open(10, true, vec![message(10, "from before")]);
+    test.engine.act(Action::SpaceCreate { space: Id::new(), name: "Unsent".into() }, 0).unwrap();
+    test.send("unsent");
+    test.greet();
+    test.snapshot(2, 8);
+    assert_eq!(test.shown(), ["~unsent"]);
+    assert_eq!(test.answer_open(8, true, vec![message(8, "as restored")]), 0);
+    assert_eq!(test.shown(), ["as restored", "~unsent"]);
+    assert_eq!(test.engine.store.position(LogId::Account(test.account)).unwrap(), Some(Position { epoch: 1, n: 1 }));
+}
+
+#[test]
+fn nothing_overtakes_making_its_space() {
+    let mut test = Test::new();
+    let (space, channel) = (Id::new(), Id::new());
+    test.engine.act(Action::SpaceCreate { space, name: "New".into() }, 0).unwrap();
+    test.engine.act(Action::ChannelCreate { space, channel, name: "general".into() }, 0).unwrap();
+    test.engine.act(Action::MessageSend { space, channel, message: Id::new(), text: "first!".into(), reply: None }, 0).unwrap();
+    test.send("elsewhere");
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        for (id, what) in dos(test.engine.outgoing()) {
+            seen.push(what);
+            test.take(FromServer::Done { id, log: LogId::Space(space), n: 1 });
+        }
+    }
+    assert_eq!(seen, ["SpaceCreate", "elsewhere", "ChannelCreate", "first!"]);
+}
+
+#[test]
+fn leaving_a_space_leaves_nothing_of_it() {
+    let mut test = Test::new();
+    test.open(10, true, vec![message(10, "private")]);
+    test.send("unsent");
+    test.take(FromServer::Gone { log: LogId::Space(test.space) });
+    let store = &test.engine.store;
+    assert!(store.spaces().unwrap().is_empty() && store.outbox().unwrap().is_empty() && store.messages(test.channel, None, 9).unwrap().is_empty());
+    // Asked back in: the channel is still on the screen, so it opens by itself.
+    test.engine.outgoing();
+    test.snapshot(1, 20);
+    assert_eq!(test.answer_open(20, true, vec![]), 0);
+}
+
+#[test]
+fn someone_else_signing_in_finds_nothing() {
+    let mut test = Test::new();
+    test.open(10, true, vec![message(10, "private")]);
+    let account = Account { id: Id::new(), name: "@luna:purr.example".into() };
+    test.take(FromServer::Snapshot { log: LogId::Account(account.id), at: Position { epoch: 1, n: 1 }, state: Snapshot::Account { account, spaces: vec![] } });
+    assert!(test.engine.store.spaces().unwrap().is_empty() && test.shown().is_empty());
+    assert_eq!(test.engine.store.logs().unwrap().len(), 1);
+}
+
+#[test]
+fn the_server_decides_when_to_come_back() {
+    let mut test = Test::new();
+    let told = |failure| FromServer::Error { id: None, failure };
+    for (frame, verdict) in [
+        (FromServer::Going { wait: 9 }, Verdict::Again(Some(9))),
+        (told(Code::SignedOut.into()), Verdict::Stop(Code::SignedOut)),
+        (told(Code::TooOld.into()), Verdict::Stop(Code::TooOld)),
+        (told(Code::ServerError.into()), Verdict::Again(None)),
+        (FromServer::Unknown, Verdict::Go),
+    ] {
+        assert_eq!(test.engine.receive(frame, 0).unwrap(), verdict);
+    }
+}
+
+#[test]
+fn unknown_events_are_kept_and_count() {
+    let mut test = Test::new();
+    let odd = Event { n: 11, at: 0, by: ME.into(), channel: None, kind: "cat.sat".into(), data: Change::SpaceGone { space: test.space }.parts().1 };
+    assert_eq!(test.batch(11, 11, vec![odd]), Verdict::Go);
+    assert_eq!(test.engine.store.position(LogId::Space(test.space)).unwrap().unwrap().n, 11);
+}
+
+#[test]
+fn a_damaged_store_starts_again_by_itself() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("mochi.db");
+    let mut store = Store::open(&path).unwrap();
+    let action = Action::SpaceCreate { space: Id::new(), name: "Cats".into() };
+    store.queue(&action, 0).unwrap();
+    drop(store);
+    assert_eq!(Store::open(&path).unwrap().outbox().unwrap()[0].action, action, "it is still there after a restart");
+
+    std::fs::write(&path, b"this is not a database, and it is longer than a header would be, so it can't be taken for a new one").unwrap();
+    let store = Store::open(&path).unwrap();
+    assert!(store.logs().unwrap().is_empty() && store.outbox().unwrap().is_empty());
+    assert!(folder.path().join("mochi.db.damaged").exists(), "the old one is kept");
+}
+
+#[test]
+fn closing_and_opening_quickly_leaves_no_hole() {
+    let mut test = Test::new();
+    let (space, channel) = (test.space, test.channel);
+    test.engine.open(space, channel).unwrap();
+    test.engine.close(channel);
+    test.engine.open(space, channel).unwrap();
+    let opens: Vec<u64> = test.engine.outgoing().iter().filter_map(|frame| if let FromApp::Open { id, .. } = frame { Some(*id) } else { None }).collect();
+    // The answer to the first. The server has stopped sending the channel since, so 11 comes without its message.
+    test.take(FromServer::Opened { id: opens[0], channel, at: 10, joined: true, messages: vec![] });
+    test.batch(11, 11, vec![]);
+    // Cut before the answer to the second. Next time, 11 has to be asked for.
+    test.greet();
+    test.batch(12, 11, vec![]);
+    assert_eq!(test.answer_open(11, true, vec![message(11, "in between")]), 10);
+    assert_eq!(test.shown(), ["in between"]);
+}
