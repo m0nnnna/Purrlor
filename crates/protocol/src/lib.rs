@@ -3,13 +3,15 @@
 //!
 //! Frames are CBOR maps with text keys. Fields and kinds this version doesn't know are ignored, so new
 //! ones can be added without a new version.
+mod can;
 mod frames;
 mod id;
 mod log;
 
-pub use frames::{Action, Code, Failure, FromApp, FromServer, Limits};
+pub use can::{Permission, Permissions, Standing};
+pub use frames::{Action, Answer, Code, Failure, FromApp, FromServer, Limits, Query};
 pub use id::{Id, LogId, ParseError};
-pub use log::{Account, Change, Channel, Counts, Event, Message, Position, Snapshot, Space};
+pub use log::{Account, Audit, Ban, Change, Channel, Counts, Event, Invite, Kind, Member, Message, Position, Role, Rule, Snapshot, Space};
 
 use serde::{Serialize, de::DeserializeOwned};
 

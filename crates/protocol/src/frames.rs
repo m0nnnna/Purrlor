@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Counts, Event, Id, LogId, Message, Position, Snapshot};
+use crate::{Audit, Ban, Counts, Event, Id, Invite, Kind, LogId, Member, Message, Permissions, Position, Rule, Snapshot, Space};
 
 /// What an app sends.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -27,6 +27,8 @@ pub enum FromApp {
     /// Messages before a number, for scrolling back.
     History { id: u64, space: Id, channel: Id, before: i64 },
     Do { id: u64, #[serde(flatten)] action: Action },
+    /// Something to look at that isn't kept up to date by itself.
+    Get { id: u64, #[serde(flatten)] query: Query },
     #[serde(other)]
     Unknown,
 }
@@ -37,12 +39,116 @@ pub enum FromApp {
 pub enum Action {
     #[serde(rename = "space.create")]
     SpaceCreate { space: Id, name: String },
+    /// What is left out stays as it is.
+    #[serde(rename = "space.change")]
+    SpaceChange {
+        space: Id,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        public: Option<bool>,
+    },
+    /// Makes another member the owner.
+    #[serde(rename = "space.give")]
+    SpaceGive { space: Id, account: Id },
+    #[serde(rename = "space.delete")]
+    SpaceDelete { space: Id },
+    /// Without an invite only a public Space can be joined.
     #[serde(rename = "space.join")]
-    SpaceJoin { space: Id },
+    SpaceJoin { space: Id, #[serde(default, skip_serializing_if = "Option::is_none")] invite: Option<Id> },
     #[serde(rename = "space.leave")]
     SpaceLeave { space: Id },
     #[serde(rename = "channel.create")]
-    ChannelCreate { space: Id, channel: Id, name: String },
+    ChannelCreate {
+        space: Id,
+        channel: Id,
+        name: String,
+        #[serde(default)]
+        kind: Kind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<Id>,
+        /// With it from the start, so a private channel is never seen by others for a moment.
+        #[serde(default)]
+        rules: Vec<Rule>,
+    },
+    #[serde(rename = "channel.change")]
+    ChannelChange {
+        space: Id,
+        channel: Id,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        topic: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slowmode: Option<u32>,
+    },
+    /// Puts it under a category, or under none, and after another channel there, or first.
+    #[serde(rename = "channel.move")]
+    ChannelMove { space: Id, channel: Id, #[serde(default)] parent: Option<Id>, #[serde(default)] after: Option<Id> },
+    /// What a role may do in a channel. Permissions named nowhere stay as they are.
+    #[serde(rename = "channel.role")]
+    ChannelRole {
+        space: Id,
+        channel: Id,
+        role: Id,
+        #[serde(default)]
+        allow: Permissions,
+        #[serde(default)]
+        deny: Permissions,
+        /// Go by the role again.
+        #[serde(default)]
+        clear: Permissions,
+    },
+    #[serde(rename = "channel.delete")]
+    ChannelDelete { space: Id, channel: Id },
+    /// Goes in at the bottom, just above Member.
+    #[serde(rename = "role.create")]
+    RoleCreate { space: Id, role: Id, name: String, #[serde(default)] color: String, #[serde(default)] can: Permissions },
+    #[serde(rename = "role.change")]
+    RoleChange {
+        space: Id,
+        role: Id,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+        #[serde(default)]
+        add: Permissions,
+        #[serde(default)]
+        remove: Permissions,
+    },
+    /// Every role but Member, lowest first.
+    #[serde(rename = "role.order")]
+    RoleOrder { space: Id, roles: Vec<Id> },
+    #[serde(rename = "role.delete")]
+    RoleDelete { space: Id, role: Id },
+    /// Gives someone a role or takes it away.
+    #[serde(rename = "member.role")]
+    MemberRole { space: Id, account: Id, role: Id, has: bool },
+    /// Lets someone only read for so many minutes. 0 ends it.
+    #[serde(rename = "member.timeout")]
+    MemberTimeout { space: Id, account: Id, minutes: u32, #[serde(default)] reason: String },
+    #[serde(rename = "member.kick")]
+    MemberKick { space: Id, account: Id, #[serde(default)] reason: String },
+    /// Also for someone who isn't in the Space.
+    #[serde(rename = "member.ban")]
+    MemberBan { space: Id, account: Id, #[serde(default)] reason: String },
+    #[serde(rename = "member.unban")]
+    MemberUnban { space: Id, account: Id },
+    /// `invite` is what goes in the link.
+    #[serde(rename = "invite.create")]
+    InviteCreate {
+        space: Id,
+        invite: Id,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uses: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hours: Option<u32>,
+    },
+    #[serde(rename = "invite.delete")]
+    InviteDelete { space: Id, invite: Id },
     #[serde(rename = "message.send")]
     MessageSend {
         space: Id,
@@ -58,6 +164,43 @@ pub enum Action {
     MessageDelete { space: Id, channel: Id, message: Id },
     #[serde(rename = "read")]
     Read { space: Id, channel: Id, n: i64 },
+}
+
+/// Something to look at. Lists come in pages: ask again after the last one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "get", content = "data")]
+pub enum Query {
+    /// Everyone in a Space, by account. Kept right afterwards by the `member` events.
+    #[serde(rename = "members")]
+    Members { space: Id, #[serde(default)] after: Option<Id> },
+    #[serde(rename = "invites")]
+    Invites { space: Id },
+    /// What an invite is to, for someone who isn't in there yet.
+    #[serde(rename = "invite")]
+    Invite { invite: Id },
+    #[serde(rename = "bans")]
+    Bans { space: Id },
+    /// The audit log, newest first.
+    #[serde(rename = "audit")]
+    Audit { space: Id, #[serde(default)] before: Option<i64> },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "got", content = "data")]
+pub enum Answer {
+    #[serde(rename = "members")]
+    Members { members: Vec<Member>, more: bool },
+    #[serde(rename = "invites")]
+    Invites { invites: Vec<Invite> },
+    #[serde(rename = "invite")]
+    Invite { space: Space, members: i64 },
+    #[serde(rename = "bans")]
+    Bans { bans: Vec<Ban> },
+    #[serde(rename = "audit")]
+    Audit { lines: Vec<Audit>, more: bool },
+    /// From a later version.
+    #[serde(other)]
+    Unknown,
 }
 
 /// What a server sends.
@@ -85,6 +228,8 @@ pub enum FromServer {
     Opened { id: u64, channel: Id, at: i64, joined: bool, messages: Vec<Message> },
     /// Answers `history`, oldest first. `start` says nothing comes before these.
     History { id: u64, channel: Id, start: bool, messages: Vec<Message> },
+    /// Answers `get`.
+    Got { id: u64, #[serde(flatten)] answer: Answer },
     /// The action is done, as this number in this log.
     Done { id: u64, log: LogId, n: i64 },
     Error {

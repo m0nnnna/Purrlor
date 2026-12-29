@@ -6,12 +6,13 @@ mod error;
 mod hub;
 mod live;
 mod log;
+mod queries;
 mod read;
 mod tries;
 
 use std::{net::SocketAddr, ops::Deref, sync::Arc, time::Duration};
 
-use axum::{Router, middleware, routing::get};
+use axum::{Router, middleware, routing::get, serve::ListenerExt};
 use purrlor_protocol::{Code, Id};
 use sqlx::PgPool;
 use tokio::net::TcpListener;
@@ -35,6 +36,8 @@ pub struct Inner {
     buckets: tries::Buckets,
     guesses: tries::Guesses,
     nobody: String,
+    /// Held while reading a Space's shape again, so that everyone connected doesn't do it at once.
+    shaping: tokio::sync::Mutex<()>,
 }
 
 impl Deref for App {
@@ -51,7 +54,7 @@ impl App {
         let host = config.origin.host_str().ok_or("PURRLOR_ORIGIN has no host")?;
         let webauthn = WebauthnBuilder::new(host, &config.origin).and_then(|builder| builder.rp_name("Purrlor").build()).map_err(|error| format!("passkeys can't be set up: {error}"))?;
         let nobody = auth::nobody().await.map_err(|error| format!("{:?}", error.0))?;
-        Ok(Self(Arc::new(Inner { config, db, hub: Default::default(), webauthn, tickets: Default::default(), buckets: Default::default(), guesses: Default::default(), nobody })))
+        Ok(Self(Arc::new(Inner { config, db, hub: Default::default(), webauthn, tickets: Default::default(), buckets: Default::default(), guesses: Default::default(), nobody, shaping: Default::default() })))
     }
 
     fn full_name(&self, name: &str) -> String {
@@ -74,6 +77,8 @@ impl App {
             stop.await;
             app.hub.stop(hub::Stop::Going, |_, _| true);
         };
+        // Or the second of two small frames waits 40 ms for the first to be confirmed.
+        let listener = listener.tap_io(|socket| drop(socket.set_nodelay(true)));
         axum::serve(listener, self.clone().router().into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(stop).await?;
         // Live connections aren't counted above. Give them a moment to say so.
         for _ in 0..50 {

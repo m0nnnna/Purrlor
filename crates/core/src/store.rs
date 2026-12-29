@@ -1,8 +1,8 @@
 //! The app's own database. Each frame from the server is stored in one transaction together with how far
 //! it gets us, so stopping at any moment leaves a copy that is behind and never one that is wrong.
-use std::{fs, path::Path};
+use std::{collections::HashMap, fs, path::Path};
 
-use purrlor_protocol::{Account, Action, Channel, Code, Counts, Event, Id, LogId, Message, Position, Space, decode, encode};
+use purrlor_protocol::{Account, Action, Channel, Code, Counts, Event, Id, LogId, Member, Message, Permission, Position, Role, Space, Standing, decode, encode};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, params};
 
 type Result<T> = rusqlite::Result<T>;
@@ -11,12 +11,14 @@ const VERSION: i32 = 1;
 const TABLES: &str = "
 create table logs (id text primary key, epoch integer not null, n integer not null) without rowid;
 create table account (only_row integer primary key check (only_row = 1), id blob not null, name text not null);
-create table spaces (id blob primary key, name text not null) without rowid;
+-- `data` is the thing itself as the server sent it, and `me` this person's membership.
+create table spaces (id blob primary key, data blob not null, me blob) without rowid;
+create table roles (id blob primary key, space blob not null, data blob not null) without rowid;
+create index roles_space on roles (space);
 create table channels (
     id blob primary key,
     space blob not null,
-    name text not null,
-    position integer not null,
+    data blob not null,
     unread integer not null default 0,
     read integer not null default 0,
     last integer not null default 0,
@@ -25,7 +27,7 @@ create table channels (
     low integer not null default 0,
     start integer not null default 0
 ) without rowid;
-create index channels_space on channels (space, position);
+create index channels_space on channels (space);
 create table messages (
     id blob primary key,
     channel blob not null,
@@ -91,6 +93,26 @@ pub struct Held {
     pub start: bool,
 }
 
+/// A Space, its roles, and where this person stands in it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Place {
+    pub space: Space,
+    /// Lowest first.
+    pub roles: Vec<Role>,
+    pub me: Member,
+}
+
+impl Place {
+    pub fn standing(&self) -> Standing<'_> {
+        self.space.standing(&self.roles, &self.me)
+    }
+
+    /// Whether to offer something, in a channel or in the Space. The server always checks again.
+    pub fn can(&self, permission: Permission, channel: Option<&Channel>, now: i64) -> bool {
+        self.standing().can(permission, channel.map(|channel| channel.rules.as_slice()), now)
+    }
+}
+
 pub struct Store {
     db: Connection,
 }
@@ -152,15 +174,33 @@ impl Store {
     }
 
     pub fn spaces(&self) -> Result<Vec<Space>> {
-        let mut found = self.db.prepare_cached("select id, name from spaces order by name, id")?;
-        found.query_map([], |row| Ok(Space { id: Id(row.get(0)?), name: row.get(1)? }))?.collect()
+        let mut found = self.db.prepare_cached("select data from spaces")?;
+        let mut spaces: Vec<Space> = found.query_map([], |row| read(row, 0))?.collect::<Result<_>>()?;
+        spaces.sort_by_cached_key(|space| (space.name.to_lowercase(), space.id));
+        Ok(spaces)
     }
 
+    /// `None` for a Space this person isn't in.
+    pub fn place(&self, space: Id) -> Result<Option<Place>> {
+        let found = self.db.query_row("select data, me from spaces where id = ?1 and me is not null", [space.0], |row| Ok((read(row, 0)?, read(row, 1)?))).optional()?;
+        let Some((there, me)) = found else { return Ok(None) };
+        Ok(Some(Place { space: there, roles: roles(&self.db, space)?, me }))
+    }
+
+    /// A Space's channels from top to bottom, each category followed by what is under it.
     pub fn channels(&self, space: Id) -> Result<Vec<Badge>> {
-        let mut found = self.db.prepare_cached("select id, name, unread, read, last from channels where space = ?1 order by position, id")?;
-        found.query_map([space.0], |row| {
-            Ok(Badge { channel: Channel { id: Id(row.get(0)?), name: row.get(1)? }, counts: Counts { unread: row.get(2)?, read: row.get(3)?, last: row.get(4)? } })
-        })?.collect()
+        let mut found = self.db.prepare_cached("select data, unread, read, last from channels where space = ?1")?;
+        let all: Vec<Badge> = found.query_map([space.0], |row| {
+            Ok(Badge { channel: read(row, 0)?, counts: Counts { unread: row.get(1)?, read: row.get(2)?, last: row.get(3)? } })
+        })?.collect::<Result<_>>()?;
+        let place: HashMap<Id, (i64, Id)> = all.iter().map(|badge| (badge.channel.id, (badge.channel.position, badge.channel.id))).collect();
+        let mut all = all;
+        all.sort_by_key(|Badge { channel, .. }| {
+            let own = place[&channel.id];
+            // One in a category this person can't see stands by itself.
+            channel.parent.and_then(|parent| place.get(&parent)).map_or((own, None), |parent| (*parent, Some(own)))
+        });
+        Ok(all)
     }
 
     pub fn held(&self, channel: Id) -> Result<Option<Held>> {
@@ -251,10 +291,26 @@ impl Store {
 /// The Space, channel and message something is about.
 pub fn about(action: &Action) -> (Id, Option<Id>, Option<Id>) {
     match *action {
-        Action::SpaceCreate { space, .. } | Action::SpaceJoin { space } | Action::SpaceLeave { space } | Action::ChannelCreate { space, .. } => (space, None, None),
         Action::MessageSend { space, channel, message, .. } | Action::MessageEdit { space, channel, message, .. } | Action::MessageDelete { space, channel, message } => (space, Some(channel), Some(message)),
         Action::Read { space, channel, .. } => (space, Some(channel), None),
+        Action::SpaceCreate { space, .. } | Action::SpaceChange { space, .. } | Action::SpaceGive { space, .. } | Action::SpaceDelete { space } | Action::SpaceJoin { space, .. } | Action::SpaceLeave { space }
+        | Action::ChannelCreate { space, .. } | Action::ChannelChange { space, .. } | Action::ChannelMove { space, .. } | Action::ChannelRole { space, .. } | Action::ChannelDelete { space, .. }
+        | Action::RoleCreate { space, .. } | Action::RoleChange { space, .. } | Action::RoleOrder { space, .. } | Action::RoleDelete { space, .. }
+        | Action::MemberRole { space, .. } | Action::MemberTimeout { space, .. } | Action::MemberKick { space, .. } | Action::MemberBan { space, .. } | Action::MemberUnban { space, .. }
+        | Action::InviteCreate { space, .. } | Action::InviteDelete { space, .. } => (space, None, None),
     }
+}
+
+/// Something kept as the server sent it.
+fn read<T: serde::de::DeserializeOwned>(row: &Row, column: usize) -> Result<T> {
+    decode(&row.get::<_, Vec<u8>>(column)?).map_err(|error| rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Blob, error.into()))
+}
+
+fn roles(db: &Connection, space: Id) -> Result<Vec<Role>> {
+    let mut found = db.prepare_cached("select data from roles where space = ?1")?;
+    let mut roles: Vec<Role> = found.query_map([space.0], |row| read(row, 0))?.collect::<Result<_>>()?;
+    roles.sort_by_key(|role| (role.position, role.id));
+    Ok(roles)
 }
 
 /// `None` for something an older or newer version left that this one can't read.
@@ -315,7 +371,7 @@ impl Change<'_> {
     pub fn set_account(&self, account: &Account) -> Result<()> {
         let before: Option<uuid::Uuid> = self.0.query_row("select id from account", [], |row| row.get(0)).optional()?;
         if before.is_some_and(|before| before != account.id.0) {
-            for table in ["logs", "spaces", "channels", "messages", "unknown_events", "outbox"] {
+            for table in ["logs", "spaces", "roles", "channels", "messages", "unknown_events", "outbox"] {
                 self.0.execute(&format!("delete from {table}"), [])?;
             }
         }
@@ -333,7 +389,43 @@ impl Change<'_> {
     }
 
     pub fn set_space(&self, space: &Space) -> Result<()> {
-        self.0.execute("insert into spaces (id, name) values (?1, ?2) on conflict do update set name = ?2", params![space.id.0, space.name]).map(|_| ())
+        self.0.execute("insert into spaces (id, data) values (?1, ?2) on conflict do update set data = ?2", params![space.id.0, encode(space)]).map(|_| ())
+    }
+
+    /// Stores this person's own membership. False if `member` is someone else.
+    pub fn set_me(&self, space: Id, member: &Member) -> Result<bool> {
+        let mine = self.account()?.is_some_and(|account| account.id == member.account);
+        if mine {
+            self.0.execute("update spaces set me = ?2 where id = ?1", params![space.0, encode(member)])?;
+        }
+        Ok(mine)
+    }
+
+    pub fn roles(&self, space: Id) -> Result<Vec<Role>> {
+        roles(&self.0, space)
+    }
+
+    pub fn set_role(&self, space: Id, role: &Role) -> Result<()> {
+        self.0.execute("insert into roles (id, space, data) values (?1, ?2, ?3) on conflict do update set data = ?3", params![role.id.0, space.0, encode(role)]).map(|_| ())
+    }
+
+    /// Nobody holds it any more, and channels say nothing about it.
+    pub fn forget_role(&self, space: Id, role: Id) -> Result<()> {
+        self.0.execute("delete from roles where id = ?1", [role.0])?;
+        let me: Option<Member> = self.0.query_row("select me from spaces where id = ?1 and me is not null", [space.0], |row| read(row, 0)).optional()?;
+        if let Some(mut me) = me {
+            me.roles.retain(|held| *held != role);
+            self.set_me(space, &me)?;
+        }
+        let channels: Vec<Channel> = self.0.prepare_cached("select data from channels where space = ?1")?.query_map([space.0], |row| read(row, 0))?.collect::<Result<_>>()?;
+        for mut channel in channels {
+            let before = channel.rules.len();
+            channel.rules.retain(|rule| rule.role != role);
+            if channel.rules.len() < before {
+                self.set_channel(space, &channel)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn forget_space(&self, space: Id) -> Result<()> {
@@ -342,19 +434,18 @@ impl Change<'_> {
             self.forget_channel(channel)?;
         }
         self.0.execute("delete from outbox where space = ?1", [space.0])?;
+        self.0.execute("delete from roles where space = ?1", [space.0])?;
         self.0.execute("delete from spaces where id = ?1", [space.0]).map(|_| ())
     }
 
-    /// `position` is its place in the list, or `None` for the end.
-    pub fn set_channel(&self, space: Id, channel: &Channel, position: Option<i64>) -> Result<()> {
-        let end = "coalesce(?4, (select coalesce(max(position), -1) + 1 from channels where space = ?2))";
-        self.0.execute(
-            &format!("insert into channels (id, space, name, position) values (?1, ?2, ?3, {end}) on conflict do update set name = ?3, position = coalesce(?4, position)"),
-            params![channel.id.0, space.0, channel.name, position],
-        ).map(|_| ())
+    pub fn set_channel(&self, space: Id, channel: &Channel) -> Result<()> {
+        let mut set = self.0.prepare_cached("insert into channels (id, space, data) values (?1, ?2, ?3) on conflict do update set data = ?3")?;
+        set.execute(params![channel.id.0, space.0, encode(channel)]).map(|_| ())
     }
 
+    /// What wasn't sent there goes too: the server wouldn't take it.
     pub fn forget_channel(&self, channel: Id) -> Result<()> {
+        self.0.execute("delete from outbox where channel = ?1", [channel.0])?;
         self.0.execute("delete from messages where channel = ?1", [channel.0])?;
         self.0.execute("delete from channels where id = ?1", [channel.0]).map(|_| ())
     }

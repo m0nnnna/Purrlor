@@ -19,7 +19,9 @@ cargo check -p purrlor-core --target wasm32-unknown-unknown
 node dev/passkeys.mjs
 ```
 
-`cargo test` includes `core/tests/network.rs`, which cuts the network 1,000 times and takes about 40 seconds.
+`cargo test` includes `core/tests/network.rs`, which cuts the network 1,000 times and takes about 40 seconds,
+and `core/tests/roles.rs`, which changes roles and channels at random and takes about 20. Who may do what is
+decided by `protocol/src/can.rs` alone, and `server/tests/roles.rs` tries to get around it.
 The passkey test needs `npm ci` in `apps/web`, for Playwright.
 
 To run a server by hand, with the same database:

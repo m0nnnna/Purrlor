@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use ciborium::Value;
 use serde::{Deserialize, Serialize};
 
-use crate::Id;
+use crate::{Id, Permissions, can::Standing};
 
 /// How far along a log an app is. The epoch goes up when a server is restored from a backup, which makes
 /// the old numbers mean something else.
@@ -44,11 +44,25 @@ impl Event {
 pub enum Change {
     // In a Space's log.
     #[serde(rename = "space.changed")]
-    SpaceChanged { name: String },
-    #[serde(rename = "channel.new")]
-    ChannelNew(Channel),
+    SpaceChanged(Space),
+    /// A role, new or changed, as it is now.
+    #[serde(rename = "role.changed")]
+    RoleChanged(Role),
+    #[serde(rename = "role.deleted")]
+    RoleDeleted { role: Id },
+    /// Every role but Member, lowest first.
+    #[serde(rename = "role.ordered")]
+    RoleOrdered { roles: Vec<Id> },
+    /// A channel as it is now: new, changed, or one this person can see from now on.
+    #[serde(rename = "channel.changed")]
+    ChannelChanged(Channel),
+    /// It is gone, or this person can't see it any more. Which of the two isn't said.
+    #[serde(rename = "channel.deleted")]
+    ChannelDeleted { channel: Id },
     #[serde(rename = "member.joined")]
-    MemberJoined { account: Id, name: String },
+    MemberJoined(Member),
+    #[serde(rename = "member.changed")]
+    MemberChanged(Member),
     #[serde(rename = "member.left")]
     MemberLeft { account: Id },
     #[serde(rename = "message.new")]
@@ -72,6 +86,11 @@ pub enum Change {
 }
 
 impl Change {
+    /// Whether it changes a Space's roles or channels, and so perhaps who can see what.
+    pub fn shapes(&self) -> bool {
+        matches!(self, Self::SpaceChanged(_) | Self::RoleChanged(_) | Self::RoleDeleted { .. } | Self::RoleOrdered { .. } | Self::ChannelChanged(_) | Self::ChannelDeleted { .. })
+    }
+
     /// The name and contents, as an [`Event`] holds them.
     pub fn parts(&self) -> (String, Value) {
         let Ok(Value::Map(fields)) = Value::serialized(self) else { unreachable!("a change is a map") };
@@ -91,12 +110,115 @@ impl Change {
 pub struct Space {
     pub id: Id,
     pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// The account that can do everything.
+    pub owner: Id,
+    /// Anyone may join.
+    #[serde(default)]
+    pub public: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Role {
+    /// Member, which everyone holds, has the Space's own ID.
+    pub id: Id,
+    pub name: String,
+    /// `#rrggbb`, or empty.
+    #[serde(default)]
+    pub color: String,
+    /// Higher is more. Member is 0.
+    pub position: i64,
+    pub can: Permissions,
+}
+
+/// What one role may or may not do in one channel, whatever the role says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rule {
+    pub role: Id,
+    #[serde(default)]
+    pub allow: Permissions,
+    #[serde(default)]
+    pub deny: Permissions,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    #[default]
+    Text,
+    Voice,
+    /// A heading that other channels are under.
+    Category,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Channel {
     pub id: Id,
     pub name: String,
+    #[serde(default)]
+    pub kind: Kind,
+    /// The category it is under. That may be one this person can't see.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<Id>,
+    /// Lower comes first. Only good for sorting: the numbers have holes.
+    pub position: i64,
+    #[serde(default)]
+    pub topic: String,
+    /// Seconds each person waits between messages.
+    #[serde(default)]
+    pub slowmode: u32,
+    #[serde(default)]
+    pub rules: Vec<Rule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Member {
+    pub account: Id,
+    pub name: String,
+    /// Member isn't listed.
+    #[serde(default)]
+    pub roles: Vec<Id>,
+    /// They may only read until then, in the server's milliseconds.
+    #[serde(default)]
+    pub timeout: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Invite {
+    /// Also what is in the link: 74 of its bits are random.
+    pub id: Id,
+    pub by: String,
+    pub used: i64,
+    /// How often it can be used, if there is a limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uses: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ban {
+    pub account: Id,
+    pub name: String,
+    pub by: String,
+    pub reason: String,
+    pub at: i64,
+}
+
+/// One line of a Space's audit log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Audit {
+    pub id: i64,
+    pub at: i64,
+    pub by: String,
+    /// The action, such as `member.kick`.
+    pub action: String,
+    /// Who or what it was done to, as it was called then.
+    pub about: String,
+    pub detail: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,5 +264,12 @@ pub struct Counts {
 #[serde(tag = "of", rename_all = "snake_case")]
 pub enum Snapshot {
     Account { account: Account, spaces: Vec<Id> },
-    Space { space: Space, channels: Vec<Channel>, counts: BTreeMap<Id, Counts> },
+    /// Only the channels this person can see. `me` is their own membership.
+    Space { space: Space, roles: Vec<Role>, me: Member, channels: Vec<Channel>, counts: BTreeMap<Id, Counts> },
+}
+
+impl Space {
+    pub fn standing<'a>(&self, roles: &'a [Role], member: &'a Member) -> Standing<'a> {
+        Standing { space: self.id, owner: self.owner, roles, member }
+    }
 }

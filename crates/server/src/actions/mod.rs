@@ -1,0 +1,235 @@
+//! What people do. Each takes its log's lock first, checks, and then writes the change and its event
+//! together. Doing one twice does nothing the second time and gives the same answer.
+mod channels;
+mod members;
+mod roles;
+mod spaces;
+
+use purrlor_protocol::{Action, Change, Channel, Code, Id, Kind, LogId, MAX_TEXT, Message, Permission};
+use sqlx::{FromRow, types::Uuid};
+
+use crate::{App, auth::sessions::Who, error::{Error, Result}, log::Write, read::{self, FITS, Here}};
+
+/// A message as it is stored.
+#[derive(FromRow)]
+pub struct Stored {
+    pub id: Uuid,
+    pub n: i64,
+    pub changed: i64,
+    pub at: i64,
+    pub by: String,
+    pub text: String,
+    pub reply: Option<Uuid>,
+    pub edited: bool,
+    pub deleted: bool,
+}
+
+impl From<Stored> for Message {
+    fn from(row: Stored) -> Self {
+        let Stored { id, n, changed, at, by, text, reply, edited, deleted } = row;
+        Self { id: Id(id), n, changed, at, by, text, reply: reply.map(Id), edited, deleted }
+    }
+}
+
+fn name(text: &str) -> Result<&str> {
+    let text = text.trim();
+    if text.is_empty() || text.chars().count() > 100 { Err(Code::BadRequest.into()) } else { Ok(text) }
+}
+
+/// Text that may be empty, such as a reason.
+fn note(text: &str, most: usize) -> Result<&str> {
+    let text = text.trim();
+    if text.chars().count() > most { Err(Code::TooLarge.into()) } else { Ok(text) }
+}
+
+fn message(text: &str) -> Result<()> {
+    if text.chars().count() > MAX_TEXT {
+        return Err(Code::TooLarge.into());
+    }
+    if text.trim().is_empty() { Err(Code::BadRequest.into()) } else { Ok(()) }
+}
+
+/// Does it, and says where it was written.
+pub async fn act(app: &App, who: &Who, action: Action) -> Result<(LogId, i64)> {
+    app.buckets.take(format!("act {}", who.account), app.config.limits.actions)?;
+    if let Action::MessageSend { channel, .. } = &action {
+        app.buckets.take(format!("say {} {channel}", who.account), app.config.limits.messages)?;
+    }
+    let mut write = Write::begin(&app.db).await?;
+    let done = Doing { app, who, write: &mut write }.perform(action).await?;
+    write.commit(app).await?;
+    Ok(done)
+}
+
+/// Something being done: who does it, and the write it goes into.
+struct Doing<'a> {
+    app: &'a App,
+    who: &'a Who,
+    write: &'a mut Write,
+}
+
+type Done = Result<(LogId, i64)>;
+
+impl Doing<'_> {
+    async fn perform(&mut self, action: Action) -> Done {
+        match action {
+            Action::SpaceCreate { space, name } => self.space_create(space, &name).await,
+            Action::SpaceChange { space, name, description, public } => self.space_change(space, name, description, public).await,
+            Action::SpaceGive { space, account } => self.space_give(space, account).await,
+            Action::SpaceDelete { space } => self.space_delete(space).await,
+            Action::SpaceJoin { space, invite } => self.space_join(space, invite).await,
+            Action::SpaceLeave { space } => self.space_leave(space).await,
+            Action::InviteCreate { space, invite, uses, hours } => self.invite_create(space, invite, uses, hours).await,
+            Action::InviteDelete { space, invite } => self.invite_delete(space, invite).await,
+            Action::ChannelCreate { space, channel, name, kind, parent, rules } => {
+                self.channel_create(space, Channel { id: channel, name, kind, parent, position: 0, topic: String::new(), slowmode: 0, rules }).await
+            }
+            Action::ChannelChange { space, channel, name, topic, slowmode } => self.channel_change(space, channel, name, topic, slowmode).await,
+            Action::ChannelMove { space, channel, parent, after } => self.channel_move(space, channel, parent, after).await,
+            Action::ChannelRole { space, channel, role, allow, deny, clear } => self.channel_role(space, channel, role, &allow, &deny, &clear).await,
+            Action::ChannelDelete { space, channel } => self.channel_delete(space, channel).await,
+            Action::RoleCreate { space, role, name, color, can } => self.role_create(space, role, &name, color, can).await,
+            Action::RoleChange { space, role, name, color, add, remove } => self.role_change(space, role, name, color, &add, &remove).await,
+            Action::RoleOrder { space, roles } => self.role_order(space, roles).await,
+            Action::RoleDelete { space, role } => self.role_delete(space, role).await,
+            Action::MemberRole { space, account, role, has } => self.member_role(space, account, role, has).await,
+            Action::MemberTimeout { space, account, minutes, reason } => self.member_timeout(space, account, minutes, &reason).await,
+            Action::MemberKick { space, account, reason } => self.member_kick(space, account, &reason).await,
+            Action::MemberBan { space, account, reason } => self.member_ban(space, account, &reason).await,
+            Action::MemberUnban { space, account } => self.member_unban(space, account).await,
+            Action::MessageSend { space, channel, message, text, reply } => self.message_send(space, channel, message, text, reply).await,
+            Action::MessageEdit { space, channel, message, text } => self.message_edit(space, channel, message, text).await,
+            Action::MessageDelete { space, channel, message } => self.message_delete(space, channel, message).await,
+            Action::Read { space, channel, n } => self.read(space, channel, n).await,
+        }
+    }
+
+    /// Takes the Space's lock and finds out where they stand. Returns the log's last number too.
+    async fn enter(&mut self, space: Id) -> Result<(Here, i64)> {
+        let last = self.write.lock(LogId::Space(space)).await?;
+        let at = self.write.at;
+        Ok((Here::find(self.app, self.write.db(), self.who, space, at).await?, last))
+    }
+
+    /// Writes an event about the Space itself.
+    async fn tell(&mut self, space: Id, change: Change) -> Done {
+        let log = LogId::Space(space);
+        let n = self.write.add(log, &self.who.name, None, |_| change).await?;
+        Ok((log, n))
+    }
+
+    async fn note(&mut self, space: Id, action: &str, about: &str, detail: &str) -> Result<()> {
+        self.write.note(space, &self.who.name, action, about, detail).await
+    }
+
+    /// Refuses a change that would make the Space's roles and channels too long for a frame.
+    async fn still_fits(&mut self, space: Id) -> Result<()> {
+        let shape = (read::roles(self.write.db(), space).await?, read::channels(self.write.db(), space, None).await?);
+        if purrlor_protocol::encode(&shape).len() > FITS { Err(Code::TooLarge.into()) } else { Ok(()) }
+    }
+
+    async fn message_send(&mut self, space: Id, channel: Id, id: Id, text: String, reply: Option<Id>) -> Done {
+        message(&text)?;
+        let log = LogId::Space(space);
+        let (here, last) = self.enter(space).await?;
+        let there = here.channel(self.write.db(), channel).await?;
+        if let Some((there, row)) = find(self.write, id).await? {
+            // The answer to the first one got lost. It may have been edited or deleted since.
+            let same = there == channel && row.by == self.who.name && (row.text == text || row.edited || row.deleted);
+            return if same { Ok((log, row.n)) } else { Err(Code::Conflict.into()) };
+        }
+        here.need(Permission::MessageSend, Some(&there))?;
+        if there.kind == Kind::Category {
+            return Err(Code::BadRequest.into());
+        }
+        let at = self.write.at;
+        if there.slowmode > 0 && !here.can(Permission::SlowmodeExempt, Some(&there)) {
+            let before: Option<i64> = sqlx::query_scalar("select max(at) from messages where channel = $1 and by = $2").bind(channel.0).bind(&self.who.name).fetch_one(self.write.db()).await?;
+            let wait = before.map_or(0, |before| before + i64::from(there.slowmode) * 1000 - at);
+            if wait > 0 {
+                return Err(Error::wait(wait as u64));
+            }
+        }
+        if let Some(reply) = reply {
+            let there = find(self.write, reply).await?;
+            if there.is_none_or(|(there, _)| there != channel) {
+                return Err(Code::BadRequest.into());
+            }
+        }
+        let new = Message { id, n: last + 1, changed: last + 1, at, by: self.who.name.clone(), text, reply, edited: false, deleted: false };
+        let made = sqlx::query("insert into messages (id, channel, n, changed, at, by, text, reply) values ($1, $2, $3, $3, $4, $5, $6, $7) on conflict (id) do nothing")
+            .bind(id.0).bind(channel.0).bind(new.n).bind(at).bind(&new.by).bind(&new.text).bind(reply.map(|id| id.0)).execute(self.write.db()).await?;
+        if made.rows_affected() == 0 {
+            return Err(Code::Conflict.into());
+        }
+        Ok((log, self.write.add(log, &self.who.name, Some(channel), |_| Change::MessageNew(new)).await?))
+    }
+
+    async fn message_edit(&mut self, space: Id, channel: Id, id: Id, text: String) -> Done {
+        message(&text)?;
+        let log = LogId::Space(space);
+        let (here, last) = self.enter(space).await?;
+        let there = here.channel(self.write.db(), channel).await?;
+        let row = in_there(self.write, channel, id).await?;
+        if row.deleted {
+            return Err(Code::NotFound.into());
+        }
+        if row.by != self.who.name {
+            return Err(Code::Forbidden.into());
+        }
+        if row.text == text {
+            return Ok((log, row.changed));
+        }
+        here.need(Permission::MessageSend, Some(&there))?;
+        sqlx::query("update messages set text = $2, edited = true, changed = $3 where id = $1").bind(id.0).bind(&text).bind(last + 1).execute(self.write.db()).await?;
+        let new = Message { text, edited: true, changed: last + 1, ..row.into() };
+        Ok((log, self.write.add(log, &self.who.name, Some(channel), |_| Change::MessageEdited(new)).await?))
+    }
+
+    async fn message_delete(&mut self, space: Id, channel: Id, id: Id) -> Done {
+        let log = LogId::Space(space);
+        let (here, last) = self.enter(space).await?;
+        let there = here.channel(self.write.db(), channel).await?;
+        let row = in_there(self.write, channel, id).await?;
+        let mine = row.by == self.who.name;
+        if !mine {
+            here.need(Permission::MessageDelete, Some(&there))?;
+        }
+        if row.deleted {
+            return Ok((log, row.changed));
+        }
+        if !mine {
+            self.note(space, "message.delete", &row.by, &there.name).await?;
+        }
+        sqlx::query("update messages set text = '', deleted = true, changed = $2 where id = $1").bind(id.0).bind(last + 1).execute(self.write.db()).await?;
+        // The events that held its text go too. Batches say what they cover, so nobody takes it for a gap.
+        sqlx::query("delete from events where message = $1").bind(id.0).execute(self.write.db()).await?;
+        Ok((log, self.write.add(log, &self.who.name, Some(channel), |_| Change::MessageDeleted { id }).await?))
+    }
+
+    async fn read(&mut self, space: Id, channel: Id, n: i64) -> Done {
+        let (mine, at) = (LogId::Account(self.who.account), self.write.at);
+        Here::find(self.app, self.write.db(), self.who, space, at).await?.channel(self.write.db(), channel).await?;
+        let last: i64 = sqlx::query_scalar("select last from logs where id = $1").bind(LogId::Space(space).to_string()).fetch_one(self.write.db()).await?;
+        let here = self.write.lock(mine).await?;
+        let n = n.clamp(0, last);
+        let moved = sqlx::query("insert into read_markers as old (account, channel, n) values ($1, $2, $3) on conflict (account, channel) do update set n = $3 where old.n < $3")
+            .bind(self.who.account.0).bind(channel.0).bind(n).execute(self.write.db()).await?;
+        if moved.rows_affected() == 0 {
+            return Ok((mine, here));
+        }
+        Ok((mine, self.write.add(mine, &self.who.name, None, |_| Change::Read { channel, n }).await?))
+    }
+}
+
+async fn find(write: &mut Write, id: Id) -> Result<Option<(Id, Stored)>> {
+    let channel: Option<Uuid> = sqlx::query_scalar("select channel from messages where id = $1").bind(id.0).fetch_optional(write.db()).await?;
+    let Some(channel) = channel else { return Ok(None) };
+    let row = sqlx::query_as("select * from messages where id = $1").bind(id.0).fetch_one(write.db()).await?;
+    Ok(Some((Id(channel), row)))
+}
+
+async fn in_there(write: &mut Write, channel: Id, id: Id) -> Result<Stored> {
+    let found = find(write, id).await?.filter(|(there, _)| *there == channel);
+    found.map(|(_, row)| row).ok_or_else(|| Code::NotFound.into())
+}

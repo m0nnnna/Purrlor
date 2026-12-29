@@ -9,4 +9,4 @@ mod store;
 pub use client::{Client, Options, Status};
 pub use engine::{Engine, Verdict};
 pub use purrlor_protocol as protocol;
-pub use store::{Badge, Pending, Shown, Store};
+pub use store::{Badge, Pending, Place, Shown, Store};

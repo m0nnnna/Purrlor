@@ -50,6 +50,9 @@ impl Write {
     pub async fn add(&mut self, log: LogId, by: &str, channel: Option<Id>, change: impl FnOnce(i64) -> Change) -> Result<i64> {
         let n: i64 = sqlx::query_scalar("update logs set last = last + 1 where id = $1 returning last").bind(log.to_string()).fetch_one(self.db()).await?;
         let change = change(n);
+        if change.shapes() {
+            sqlx::query("update logs set shaped = last where id = $1").bind(log.to_string()).execute(self.db()).await?;
+        }
         let message = match &change {
             Change::MessageNew(message) | Change::MessageEdited(message) => Some(message.id.0),
             _ => None,
@@ -61,6 +64,14 @@ impl Write {
             .bind(&event.kind).bind(encode(&event.data)).execute(self.db()).await?;
         self.events.push((log, event));
         Ok(n)
+    }
+
+    /// Notes something in a Space's audit log.
+    pub async fn note(&mut self, space: Id, by: &str, action: &str, about: &str, detail: &str) -> Result<()> {
+        let at = self.at;
+        sqlx::query("insert into space_audit (space, at, by, action, about, detail) values ($1, $2, $3, $4, $5, $6)")
+            .bind(space.0).bind(at).bind(by).bind(action).bind(about).bind(detail).execute(self.db()).await?;
+        Ok(())
     }
 
     /// Stores it all, then tells whoever is connected.
@@ -78,13 +89,16 @@ impl Write {
     }
 }
 
-/// Drops events that are too old. Nothing else goes: messages and the rest are in their own tables.
+/// Drops events that are too old, and invites and timeouts that are over. Messages and the rest are in
+/// their own tables and stay.
 pub async fn drop_old(pool: &PgPool) -> sqlx::Result<u64> {
     let mut tx = pool.begin().await?;
     let before = now() - KEEP_DAYS * 24 * 60 * 60 * 1000;
     // First where each log now starts, so nobody catches up from events that are gone.
     sqlx::query("update logs set first = old.n + 1 from (select log, max(n) as n from events where at < $1 group by log) old where logs.id = old.log and logs.first <= old.n")
         .bind(before).execute(&mut *tx).await?;
+    sqlx::query("delete from invites where until < $1 or used >= uses").bind(now()).execute(&mut *tx).await?;
+    sqlx::query("delete from timeouts where until < $1").bind(now()).execute(&mut *tx).await?;
     let dropped = sqlx::query("delete from events using logs where logs.id = events.log and events.n < logs.first").execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(dropped.rows_affected())

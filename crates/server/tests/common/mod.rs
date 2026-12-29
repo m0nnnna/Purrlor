@@ -100,6 +100,10 @@ impl Server {
     }
 }
 
+pub fn channel_create(space: Id, channel: Id, name: &str) -> Action {
+    Action::ChannelCreate { space, channel, name: name.into(), kind: Kind::Text, parent: None, rules: vec![] }
+}
+
 pub struct Live {
     pub socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
     next: u64,
@@ -152,7 +156,7 @@ impl Live {
         loop {
             let frame = self.next().await;
             match &frame {
-                FromServer::Done { id, .. } | FromServer::Opened { id, .. } | FromServer::History { id, .. } | FromServer::Error { id: Some(id), .. } if *id == mine => return frame,
+                FromServer::Done { id, .. } | FromServer::Got { id, .. } | FromServer::Opened { id, .. } | FromServer::History { id, .. } | FromServer::Error { id: Some(id), .. } if *id == mine => return frame,
                 _ => {}
             }
         }
@@ -167,11 +171,20 @@ impl Live {
         }
     }
 
-    /// Makes a Space with one channel.
+    pub async fn get(&mut self, query: Query) -> Result<Answer, Code> {
+        match self.ask(|id| FromApp::Get { id, query }).await {
+            FromServer::Got { answer, .. } => Ok(answer),
+            FromServer::Error { failure, .. } => Err(failure.code),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Makes a public Space with one channel.
     pub async fn space(&mut self) -> (Id, Id) {
         let (space, channel) = (Id::new(), Id::new());
         self.act(Action::SpaceCreate { space, name: "Cats".into() }).await.unwrap();
-        self.act(Action::ChannelCreate { space, channel, name: "general".into() }).await.unwrap();
+        self.act(Action::SpaceChange { space, name: None, description: None, public: Some(true) }).await.unwrap();
+        self.act(channel_create(space, channel, "general")).await.unwrap();
         (space, channel)
     }
 

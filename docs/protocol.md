@@ -6,11 +6,10 @@ Purrlor servers, built from the same parts. It replaces Matrix. The plan is the 
 `purrlor-core` are built from it. Where the code and this page disagree, fix one of them in the same
 change.
 
-**What runs** (milestone 1, 2026-12-29): signing in, second steps and devices; Space and account logs,
-batches, snapshots, opening channels, history and badges; making, joining and leaving Spaces, making
-channels, and sending, editing, deleting and reading messages. The types are in `crates/protocol`. Until
-roles and invites (R7), a Space's owner makes its channels, and anyone who knows a Space's ID can join it.
-The rest of this page is still only a design.
+**What runs** (milestone 1 and R7, 2026-12-29): signing in, second steps and devices; Space and account
+logs, batches, snapshots, opening channels, history and badges; Spaces, channels, categories, roles,
+channel rules, invites, timeouts, kicks, bans and the audit log; and sending, editing, deleting and reading
+messages, with slowmode. The types are in `crates/protocol`. The rest of this page is still only a design.
 
 ## The rules everything follows from
 
@@ -84,7 +83,8 @@ open. So events travel in batches that name the range they cover:
 The server keeps events for 30 days. When an app reconnects it sends its number for each log, and for
 each log it gets one of:
 
-- **a batch** from there to now, if that is 1,000 events or fewer;
+- **a batch** from there to now, if that is 1,000 events or fewer and none of them changed the Space's roles
+  or channels, or this person's own roles;
 - **a snapshot**: the Space as it is now (channels, roles, the person's own membership, counts), with
   the number it is true at. The app replaces that log's data and keeps the messages it has, which it
   joins up when a channel is opened.
@@ -113,8 +113,12 @@ and deletions are already applied to what it returns.
 
 ### When permissions change
 
-- **You can now see a channel:** `channel.appeared`, with the channel as it is now.
-- **You no longer can:** `channel.gone`. The app deletes what it stored of it.
+The server works out what a change to roles or channels means for each person, and sends them that instead
+of the event itself. So nobody is told of a channel they can't see, or what it was renamed to since.
+
+- **You can now see a channel:** `channel.changed`, with the channel as it is now, as for a new one.
+- **You no longer can:** `channel.deleted`, as if it were. The app deletes what it stored of it.
+- **A role is deleted:** `role.deleted`. The app also drops it from people and from channels' rules.
 - **You leave or are removed:** `space.gone` in your account log. The app deletes the Space.
 
 ## The connection
@@ -142,12 +146,16 @@ it. Browsers use an `HttpOnly`, `Secure`, `SameSite=Strict` cookie instead, and 
 → { "t": "do", "id": 31, "action": "message.send",
     "data": { "space": "<id>", "channel": "<id>", "message": "<uuid>", "text": "morning **all**", "reply": null } }
 ← { "t": "done", "id": 31, "log": "s/<space>", "n": 48214 }
-← { "t": "error", "id": 31, "code": "forbidden", "can": "message.send" }
+← { "t": "error", "id": 31, "code": "forbidden" }
 ```
 
 A sent message is drawn at once, greyed. It is confirmed by `done` or by its own event, whichever
 comes first. Unsent ones wait in the app's store, in order per channel, and go out again after a
 reconnect with the same ID.
+
+**Looking something up** that isn't kept on every device goes the same way: `{ "t": "get", "id": 32, "get":
+"members", "data": { "space": "<id>" } }`, answered by `got`. There are `members` (500 a page), `invites`,
+`invite` (which Space one leads to, before joining), `bans` and `audit` (100 a page, newest first).
 
 **Things that only matter now** (typing, who is online, who is speaking) are `now` frames. They have
 no number, aren't stored, and are lost if you are away. Who is **in** a voice channel is Space state
@@ -226,8 +234,17 @@ permission in that channel is no.
 | Running it | `channel.manage`, `role.manage`, `space.manage`, `emote.manage`, `audit.read`, `admin` |
 
 Nobody can change, remove, time out or ban someone whose highest role is at or above their own, or
-hand out a role at or above their own, or one with a permission they lack. Every action in the last
-two groups is written to the Space's audit log.
+hand out a role at or above their own, or one with a permission they lack. The same goes for changing a
+role and for a channel's rules, and nobody can hide a channel from themselves. Every action in the last
+two groups is written to the Space's audit log. Details:
+
+- Member's ID is the Space's own. A new role goes in at the bottom, just above Member.
+- Only `channel.see`, `message.*`, `mention.everyone`, `voice.*` and `channel.manage` can be set per channel.
+- A channel under a category doesn't follow its rules: the app copies them when it makes the channel.
+- A timeout is up to 28 days, and leaving and coming back doesn't end it. Coming back does cost the roles.
+- An invite can have a number of uses and an end. Those of someone who is kicked or banned go with them.
+  Without an invite only a public Space can be joined.
+- The owner can't leave, and can hand the Space to another member or delete it.
 
 The same function is in the shared core, so apps can hide buttons. That is only for looks, and the
 home server always checks again. Slowmode, word filters and timeouts are enforced by the server.

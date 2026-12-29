@@ -1,0 +1,184 @@
+//! Spaces and the ways in and out of them.
+use super::*;
+use purrlor_protocol::{Member, Role, Space};
+
+const MAX_INVITES: i64 = 500;
+const YEAR: u32 = 24 * 366;
+
+impl Doing<'_> {
+    pub(super) async fn space_create(&mut self, id: Id, text: &str) -> Done {
+        let (log, name, owner) = (LogId::Space(id), name(text)?, self.who.account);
+        if !self.write.create(log).await? {
+            let there = read::space(self.write.db(), id).await?;
+            let same = there.is_some_and(|there| there.owner == owner && there.name == name);
+            return if same { Ok((log, 1)) } else { Err(Code::Conflict.into()) };
+        }
+        let space = Space { id, name: name.into(), description: String::new(), owner, public: false };
+        let role = Role { id, name: "Member".into(), color: String::new(), position: 0, can: Permission::EVERYONE.iter().copied().collect() };
+        sqlx::query("insert into spaces (id, name, owner) values ($1, $2, $3)").bind(id.0).bind(name).bind(owner.0).execute(self.write.db()).await?;
+        self.store_role(id, &role).await?;
+        let done = self.tell(id, Change::SpaceChanged(space)).await?;
+        self.tell(id, Change::RoleChanged(role)).await?;
+        self.enrol(id).await?;
+        Ok(done)
+    }
+
+    pub(super) async fn space_change(&mut self, id: Id, new: Option<String>, description: Option<String>, public: Option<bool>) -> Done {
+        let (here, last) = self.enter(id).await?;
+        here.need(Permission::SpaceManage, None)?;
+        let mut space = here.space.clone();
+        let mut what = Vec::new();
+        if let Some(new) = &new {
+            space.name = name(new)?.into();
+            what.push("name");
+        }
+        if let Some(text) = &description {
+            space.description = note(text, 1000)?.into();
+            what.push("description");
+        }
+        if let Some(public) = public {
+            space.public = public;
+            what.push(if public { "public" } else { "not public" });
+        }
+        if space == here.space {
+            return Ok((LogId::Space(id), last));
+        }
+        sqlx::query("update spaces set name = $2, description = $3, public = $4 where id = $1").bind(id.0).bind(&space.name).bind(&space.description).bind(space.public).execute(self.write.db()).await?;
+        self.note(id, "space.change", &space.name, &what.join(", ")).await?;
+        self.tell(id, Change::SpaceChanged(space)).await
+    }
+
+    pub(super) async fn space_give(&mut self, id: Id, account: Id) -> Done {
+        let (here, last) = self.enter(id).await?;
+        if !here.owner() {
+            return Err(Code::Forbidden.into());
+        }
+        if account == here.space.owner {
+            return Ok((LogId::Space(id), last));
+        }
+        let (to, _) = read::member(self.app, self.write.db(), id, account).await?.ok_or(Code::NotFound)?;
+        sqlx::query("update spaces set owner = $2 where id = $1").bind(id.0).bind(account.0).execute(self.write.db()).await?;
+        self.note(id, "space.give", &to.name, "").await?;
+        self.tell(id, Change::SpaceChanged(Space { owner: account, ..here.space })).await
+    }
+
+    pub(super) async fn space_delete(&mut self, id: Id) -> Done {
+        let mine = LogId::Account(self.who.account);
+        let here = match self.enter(id).await {
+            Ok((here, _)) => here,
+            // Done already, or nothing they may know of.
+            Err(error) if error.0.code == Code::NotFound => return Ok((mine, self.write.lock(mine).await?)),
+            Err(error) => return Err(error),
+        };
+        if !here.owner() {
+            return Err(Code::Forbidden.into());
+        }
+        // In the same order for everyone, so that two Spaces deleted at once can't wait for each other.
+        let mut done = 0;
+        let members: Vec<Uuid> = sqlx::query_scalar("select account from members where space = $1 order by account").bind(id.0).fetch_all(self.write.db()).await?;
+        for account in members.into_iter().map(Id) {
+            let n = self.write.add(LogId::Account(account), &self.who.name, None, |_| Change::SpaceGone { space: id }).await?;
+            if account == self.who.account {
+                done = n;
+            }
+        }
+        sqlx::query("delete from spaces where id = $1").bind(id.0).execute(self.write.db()).await?;
+        sqlx::query("delete from logs where id = $1").bind(LogId::Space(id).to_string()).execute(self.write.db()).await?;
+        Ok((mine, done))
+    }
+
+    pub(super) async fn space_join(&mut self, id: Id, invite: Option<Id>) -> Done {
+        let log = LogId::Space(id);
+        let last = self.write.lock(log).await?;
+        let me = self.who.account;
+        if read::member(self.app, self.write.db(), id, me).await?.is_some() {
+            return Ok((log, last));
+        }
+        let banned: bool = sqlx::query_scalar("select exists (select from bans where space = $1 and account = $2)").bind(id.0).bind(me.0).fetch_one(self.write.db()).await?;
+        if banned {
+            return Err(Code::Forbidden.into());
+        }
+        if let Some(invite) = invite {
+            let at = self.write.at;
+            let used = sqlx::query("update invites set used = used + 1 where id = $1 and space = $2 and coalesce(until > $3, true) and coalesce(used < uses, true)")
+                .bind(invite.0).bind(id.0).bind(at).execute(self.write.db()).await?;
+            if used.rows_affected() == 0 {
+                return Err(Code::NotFound.into());
+            }
+        } else if !read::space(self.write.db(), id).await?.is_some_and(|space| space.public) {
+            return Err(Code::NotFound.into());
+        }
+        Ok((log, self.enrol(id).await?))
+    }
+
+    /// Makes them a member. There is nothing left to check.
+    async fn enrol(&mut self, id: Id) -> Result<i64> {
+        let me = self.who.account;
+        let timeout: Option<i64> = sqlx::query_scalar("select until from timeouts where space = $1 and account = $2").bind(id.0).bind(me.0).fetch_optional(self.write.db()).await?;
+        let member = Member { account: me, name: self.who.name.clone(), roles: vec![], timeout: timeout.unwrap_or(0) };
+        let (_, n) = self.tell(id, Change::MemberJoined(member)).await?;
+        sqlx::query("insert into members (space, account, since, changed) values ($1, $2, $3, $3)").bind(id.0).bind(me.0).bind(n).execute(self.write.db()).await?;
+        self.write.add(LogId::Account(me), &self.who.name, None, |_| Change::SpaceJoined { space: id }).await?;
+        Ok(n)
+    }
+
+    pub(super) async fn space_leave(&mut self, id: Id) -> Done {
+        let log = LogId::Space(id);
+        let last = self.write.lock(log).await?;
+        let me = self.who.account;
+        if read::member(self.app, self.write.db(), id, me).await?.is_none() {
+            return Ok((log, last));
+        }
+        if read::space(self.write.db(), id).await?.is_some_and(|space| space.owner == me) {
+            return Err(Code::Conflict.into());
+        }
+        Ok((log, self.remove(id, me).await?))
+    }
+
+    /// Takes a member out, by their own wish or not.
+    pub(super) async fn remove(&mut self, id: Id, account: Id) -> Result<i64> {
+        sqlx::query("delete from members where space = $1 and account = $2").bind(id.0).bind(account.0).execute(self.write.db()).await?;
+        sqlx::query("delete from read_markers using channels where channel = channels.id and channels.space = $1 and account = $2").bind(id.0).bind(account.0).execute(self.write.db()).await?;
+        let (_, n) = self.tell(id, Change::MemberLeft { account }).await?;
+        self.write.add(LogId::Account(account), &self.who.name, None, |_| Change::SpaceGone { space: id }).await?;
+        Ok(n)
+    }
+
+    pub(super) async fn invite_create(&mut self, id: Id, invite: Id, uses: Option<u32>, hours: Option<u32>) -> Done {
+        let (here, last) = self.enter(id).await?;
+        here.need(Permission::InviteCreate, None)?;
+        if uses.is_some_and(|uses| uses == 0 || uses > 10_000) || hours.is_some_and(|hours| hours == 0 || hours > YEAR) {
+            return Err(Code::BadRequest.into());
+        }
+        let count: i64 = sqlx::query_scalar("select count(*) from invites where space = $1").bind(id.0).fetch_one(self.write.db()).await?;
+        if count >= MAX_INVITES {
+            return Err(Code::TooLarge.into());
+        }
+        let until = hours.map(|hours| self.write.at + i64::from(hours) * 60 * 60 * 1000);
+        let me = self.who.account.0;
+        let made = sqlx::query("insert into invites (id, space, account, uses, until) values ($1, $2, $3, $4, $5) on conflict do nothing")
+            .bind(invite.0).bind(id.0).bind(me).bind(uses.map(i64::from)).bind(until).execute(self.write.db()).await?;
+        if made.rows_affected() == 0 {
+            let same: Option<bool> = sqlx::query_scalar("select space = $2 and account = $3 from invites where id = $1").bind(invite.0).bind(id.0).bind(me).fetch_optional(self.write.db()).await?;
+            if same != Some(true) {
+                return Err(Code::Conflict.into());
+            }
+        }
+        Ok((LogId::Space(id), last))
+    }
+
+    /// Their own, or anyone's if they run the Space.
+    pub(super) async fn invite_delete(&mut self, id: Id, invite: Id) -> Done {
+        let (here, last) = self.enter(id).await?;
+        let by: Option<Uuid> = sqlx::query_scalar("select account from invites where id = $1 and space = $2").bind(invite.0).bind(id.0).fetch_optional(self.write.db()).await?;
+        if let Some(by) = by {
+            if by != self.who.account.0 {
+                here.need(Permission::SpaceManage, None)?;
+                let by = self.app.who_is(Id(by)).await?;
+                self.note(id, "invite.delete", &by, "").await?;
+            }
+            sqlx::query("delete from invites where id = $1").bind(invite.0).execute(self.write.db()).await?;
+        }
+        Ok((LogId::Space(id), last))
+    }
+}

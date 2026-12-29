@@ -10,6 +10,8 @@ use std::{
 use purrlor_protocol::{Change, Event, Id, LogId};
 use tokio::sync::Notify;
 
+use crate::read::Shape;
+
 /// How many events of a log are kept here.
 const RECENT: usize = 256;
 
@@ -46,6 +48,8 @@ pub struct Wire {
 struct Log {
     recent: VecDeque<Arc<Entry>>,
     followers: HashMap<u64, Arc<Wire>>,
+    /// A Space's roles and channels, so that not everyone connected reads them after each change.
+    shape: Option<Arc<Shape>>,
 }
 
 #[derive(Default)]
@@ -116,6 +120,18 @@ impl Hub {
         whole.then_some(found)
     }
 
+    /// A Space's roles and channels as its event `version` left them.
+    pub fn shape(&self, space: Id, version: i64) -> Option<Arc<Shape>> {
+        let logs = lock(&self.logs);
+        logs.get(&LogId::Space(space))?.shape.clone().filter(|shape| shape.version == version)
+    }
+
+    pub fn keep_shape(&self, shape: &Arc<Shape>) {
+        if let Some(log) = lock(&self.logs).get_mut(&LogId::Space(shape.space.id)) && log.shape.as_ref().is_none_or(|old| old.version < shape.version) {
+            log.shape = Some(shape.clone());
+        }
+    }
+
     /// Ends the connections `which` picks by account and session.
     pub fn stop(&self, why: Stop, which: impl Fn(Id, Id) -> bool) {
         for wire in lock(&self.wires).values().filter(|wire| which(wire.account, wire.session)) {
@@ -134,7 +150,7 @@ mod tests {
     use super::*;
 
     fn event(n: i64) -> Event {
-        let (kind, data) = Change::SpaceChanged { name: n.to_string() }.parts();
+        let (kind, data) = Change::Security { what: n.to_string() }.parts();
         Event { n, at: 0, by: String::new(), channel: None, kind, data }
     }
 

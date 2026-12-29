@@ -17,6 +17,14 @@ fn message(n: i64, text: &str) -> Message {
     Message { id: Id::new(), n, changed: n, at: n, by: "@luna:purr.example".into(), text: text.into(), reply: None, edited: false, deleted: false }
 }
 
+fn role(id: Id, position: i64, can: &[Permission]) -> Role {
+    Role { id, name: "a role".into(), color: String::new(), position, can: can.iter().copied().collect() }
+}
+
+fn channel(id: Id, name: &str, position: i64) -> Channel {
+    Channel { id, name: name.into(), kind: Kind::Text, parent: None, position, topic: String::new(), slowmode: 0, rules: vec![] }
+}
+
 fn event(n: i64, channel: Option<Id>, change: Change) -> Event {
     let (kind, data) = change.parts();
     Event { n, at: n, by: ME.into(), channel, kind, data }
@@ -44,8 +52,10 @@ impl Test {
 
     fn snapshot(&mut self, epoch: i32, n: i64) {
         let state = Snapshot::Space {
-            space: Space { id: self.space, name: "Cats".into() },
-            channels: vec![Channel { id: self.channel, name: "general".into() }],
+            space: Space { id: self.space, name: "Cats".into(), description: String::new(), owner: Id::new(), public: false },
+            roles: vec![role(self.space, 0, &[Permission::ChannelSee, Permission::MessageSend])],
+            me: Member { account: self.account, name: ME.into(), roles: vec![], timeout: 0 },
+            channels: vec![channel(self.channel, "general", 0)],
             counts: BTreeMap::new(),
         };
         self.take(FromServer::Snapshot { log: LogId::Space(self.space), at: Position { epoch, n }, state });
@@ -228,7 +238,7 @@ fn nothing_overtakes_making_its_space() {
     let mut test = Test::new();
     let (space, channel) = (Id::new(), Id::new());
     test.engine.act(Action::SpaceCreate { space, name: "New".into() }, 0).unwrap();
-    test.engine.act(Action::ChannelCreate { space, channel, name: "general".into() }, 0).unwrap();
+    test.engine.act(Action::ChannelCreate { space, channel, name: "general".into(), kind: Kind::Text, parent: None, rules: vec![] }, 0).unwrap();
     test.engine.act(Action::MessageSend { space, channel, message: Id::new(), text: "first!".into(), reply: None }, 0).unwrap();
     test.send("elsewhere");
     let mut seen = Vec::new();
@@ -320,4 +330,60 @@ fn closing_and_opening_quickly_leaves_no_hole() {
     test.batch(12, 11, vec![]);
     assert_eq!(test.answer_open(11, true, vec![message(11, "in between")]), 10);
     assert_eq!(test.shown(), ["in between"]);
+}
+
+#[test]
+fn roles_and_channels_follow_their_events() {
+    let mut test = Test::new();
+    let (space, account) = (test.space, test.account);
+    let (helper, boss, group, inside, last) = (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+    let place = |test: &Test| test.engine.store.place(space).unwrap().unwrap();
+    assert!(!place(&test).can(Permission::MessagePin, None, 0));
+
+    let me = |roles: Vec<Id>| Change::MemberChanged(Member { account, name: ME.into(), roles, timeout: 0 });
+    let other = Change::MemberChanged(Member { account: Id::new(), name: "@luna:purr.example".into(), roles: vec![boss], timeout: 0 });
+    let events = [Change::RoleChanged(role(helper, 1, &[Permission::MessagePin])), Change::RoleChanged(role(boss, 1, &[Permission::Admin])), Change::RoleOrdered { roles: vec![boss, helper] }, me(vec![helper]), other];
+    test.batch(11, 15, events.into_iter().zip(11..).map(|(change, n)| event(n, None, change)).collect());
+    let now = place(&test);
+    assert_eq!(now.roles.iter().map(|role| role.id).collect::<Vec<_>>(), [space, boss, helper]);
+    assert!(now.can(Permission::MessagePin, None, 0) && !now.can(Permission::MessageDelete, None, 0));
+    assert_eq!(now.standing().rank(), 2);
+    test.batch(16, 16, vec![event(16, None, Change::RoleDeleted { role: helper })]);
+    assert!(place(&test).me.roles.is_empty() && !place(&test).can(Permission::MessagePin, None, 0));
+
+    // A category is followed by what is in it, wherever that came in.
+    let under = |parent, channel| Channel { parent: Some(parent), ..channel };
+    let new = [channel(last, "last", 30), under(group, channel(inside, "inside", 900)), Channel { kind: Kind::Category, ..channel(group, "group", 20) }, under(Id::new(), channel(Id::new(), "alone", 25))];
+    test.batch(17, 20, new.into_iter().zip(17..).map(|(channel, n)| event(n, None, Change::ChannelChanged(channel))).collect());
+    let names: Vec<String> = test.engine.store.channels(space).unwrap().into_iter().map(|badge| badge.channel.name).collect();
+    assert_eq!(names, ["general", "group", "inside", "alone", "last"]);
+}
+
+#[test]
+fn a_channel_that_was_hidden_opens_again_by_itself() {
+    let mut test = Test::new();
+    test.open(10, true, vec![message(10, "before")]);
+    test.send("unsent");
+    test.batch(11, 11, vec![event(11, None, Change::ChannelDeleted { channel: test.channel })]);
+    assert!(test.shown().is_empty() && test.engine.store.outbox().unwrap().is_empty(), "nothing of it is kept");
+    test.engine.outgoing();
+    let back = channel(test.channel, "general", 0);
+    test.batch(12, 12, vec![event(12, None, Change::ChannelChanged(back.clone()))]);
+    assert_eq!(test.answer_open(12, true, vec![message(10, "before"), message(11, "meanwhile")]), 0);
+    assert_eq!(test.shown(), ["before", "meanwhile"]);
+    test.batch(13, 13, vec![event(13, None, Change::ChannelChanged(back))]);
+    assert!(test.engine.outgoing().is_empty(), "it is open already");
+}
+
+#[test]
+fn lookups_are_answered_or_refused() {
+    let mut test = Test::new();
+    let query = Query::Invites { space: test.space };
+    let (one, two) = (test.engine.get(query.clone()).unwrap(), test.engine.get(query.clone()).unwrap());
+    let answer = Answer::Invites { invites: vec![] };
+    test.take(FromServer::Got { id: two, answer: answer.clone() });
+    test.take(FromServer::Error { id: Some(one), failure: Code::Forbidden.into() });
+    assert_eq!(test.engine.answers(), [(two, Ok(answer)), (one, Err(Code::Forbidden))]);
+    test.engine.lost();
+    assert_eq!(test.engine.get(query), None);
 }

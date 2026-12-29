@@ -1,15 +1,16 @@
 //! The connection for desktop and Android: connects, hands frames to the engine, and connects again.
 use std::{
+    collections::HashMap,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use futures_util::{SinkExt, StreamExt};
-use purrlor_protocol::{Action, Code, FromApp, FromServer, Id, MAX_FRAME, decode, encode};
-use tokio::{sync::{Notify, watch}, task::JoinHandle, time::{sleep, timeout}};
+use purrlor_protocol::{Account, Action, Answer, Code, FromApp, FromServer, Id, MAX_FRAME, Query, decode, encode};
+use tokio::{sync::{Notify, oneshot, watch}, task::JoinHandle, time::{sleep, timeout}};
 use tokio_tungstenite::{connect_async_with_config, tungstenite::{Message as Frame, protocol::WebSocketConfig}};
 
-use crate::{Badge, Engine, Shown, Store, Verdict, protocol::Space};
+use crate::{Badge, Engine, Place, Shown, Store, Verdict, protocol::Space};
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -44,6 +45,8 @@ const CONNECT: Duration = Duration::from_secs(15);
 
 struct Shared {
     engine: Mutex<Engine>,
+    /// Who waits for the answers to what was looked up. Lock the engine first.
+    waiting: Mutex<HashMap<u64, oneshot::Sender<Result<Answer, Code>>>>,
     /// The engine has something to send.
     send: Notify,
     status: watch::Sender<Status>,
@@ -54,6 +57,17 @@ struct Shared {
 impl Shared {
     fn engine(&self) -> MutexGuard<'_, Engine> {
         self.engine.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn waiting(&self) -> MutexGuard<'_, HashMap<u64, oneshot::Sender<Result<Answer, Code>>>> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Nobody gets an answer from a connection that is gone.
+    fn lost(&self) {
+        let mut engine = self.engine();
+        engine.lost();
+        self.waiting().clear();
     }
 
     fn set(&self, status: Status) {
@@ -86,7 +100,7 @@ impl Client {
         // Which encryption code to use, unless another part of the app has chosen. Without one, connecting panics.
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let engine = Mutex::new(Engine::new(store, &options.app));
-        let shared = Arc::new(Shared { engine, send: Notify::new(), status: watch::Sender::new(Status::Connecting), changed: watch::Sender::new(0) });
+        let shared = Arc::new(Shared { engine, waiting: Mutex::default(), send: Notify::new(), status: watch::Sender::new(Status::Connecting), changed: watch::Sender::new(0) });
         let running = tokio::spawn(run(shared.clone(), options));
         Self { shared, running }
     }
@@ -136,6 +150,28 @@ impl Client {
         self.with(|engine| engine.older(space, channel))
     }
 
+    /// Looks something up on the server: `home_offline` if it can't be reached.
+    pub async fn get(&self, query: Query) -> Result<Answer, Code> {
+        let answer = {
+            let mut engine = self.shared.engine();
+            let id = engine.get(query).ok_or(Code::HomeOffline)?;
+            let (send, answer) = oneshot::channel();
+            self.shared.waiting().insert(id, send);
+            answer
+        };
+        self.shared.send.notify_one();
+        answer.await.unwrap_or(Err(Code::HomeOffline))
+    }
+
+    /// Who is signed in, once the server has said.
+    pub fn account(&self) -> rusqlite::Result<Option<Account>> {
+        self.shared.engine().store.account()
+    }
+
+    pub fn place(&self, space: Id) -> rusqlite::Result<Option<Place>> {
+        self.shared.engine().store.place(space)
+    }
+
     pub fn spaces(&self) -> rusqlite::Result<Vec<Space>> {
         self.shared.engine().store.spaces()
     }
@@ -168,6 +204,7 @@ async fn run(shared: Arc<Shared>, options: Options) {
         shared.set(Status::Connecting);
         let mut greeted = false;
         let over = connection(&shared, &options, &mut greeted).await;
+        shared.lost();
         if greeted {
             wait = first;
         }
@@ -220,7 +257,15 @@ async fn connection(shared: &Shared, options: &Options, greeted: &mut bool) -> O
                     }
                 };
                 let welcome = matches!(frame, FromServer::Welcome { .. });
-                let verdict = shared.engine().receive(frame, now());
+                let (verdict, answers) = {
+                    let mut engine = shared.engine();
+                    (engine.receive(frame, now()), engine.answers())
+                };
+                for (id, answer) in answers {
+                    if let Some(waiting) = shared.waiting().remove(&id) {
+                        let _ = waiting.send(answer);
+                    }
+                }
                 if welcome {
                     *greeted = true;
                     shared.set(Status::Online);

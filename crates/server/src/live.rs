@@ -10,10 +10,10 @@ use axum::{
     http::HeaderMap,
     response::Response,
 };
-use purrlor_protocol::{Change, Code, Counts, FromApp, FromServer, Id, Limits, LogId, MAX_CATCH_UP, MAX_FRAME, MAX_TEXT, PROTOCOL, Position, decode, encode};
+use purrlor_protocol::{Change, Code, Counts, FromApp, FromServer, Id, Event, Limits, LogId, MAX_CATCH_UP, MAX_FRAME, MAX_TEXT, Member, PROTOCOL, Position, decode, encode};
 use tokio::time::timeout;
 
-use crate::{App, actions, auth::sessions::{self, Who}, error::{Error, Result}, hub::{Entry, Stop, Wire}, log::now, read};
+use crate::{App, actions, auth::sessions::{self, Who}, error::{Error, Result}, hub::{Entry, Stop, Wire}, log::now, queries, read};
 
 const PING: Duration = Duration::from_secs(25);
 const SILENCE: Duration = Duration::from_secs(60);
@@ -91,6 +91,9 @@ fn read_frame(bytes: &[u8]) -> FromApp {
 struct Following {
     at: i64,
     epoch: i32,
+    me: Member,
+    shape: Arc<read::Shape>,
+    /// Every channel they can see, and only those.
     counts: BTreeMap<Id, Counts>,
     open: BTreeSet<Id>,
 }
@@ -196,21 +199,23 @@ impl Live<'_> {
         self.app.hub.follow(&self.wire, log);
         let mut db = read::still(&self.app.db).await?;
         let place = read::place(&mut db, log).await?;
-        let still_in = read::spaces(&mut db, self.who.account).await?.contains(&space);
-        let Some(place) = place.filter(|_| still_in) else {
+        let me = read::member(self.app, &mut db, space, self.who.account).await?;
+        let (Some(place), Some((me, changed))) = (place, me) else {
             return self.leave(space).await;
         };
-        let counts = read::counts(&mut db, &self.who, space, None, place.last).await?;
+        let shape = read::shape(self.app, &mut db, space, &place).await?;
+        let counts = read::counts(&mut db, &self.who, space, shape.visible(&me), place.last).await?;
         let frame_counts = counts.clone();
-        self.spaces.insert(space, Following { at: place.last, epoch: place.epoch, counts, open: BTreeSet::new() });
-        match can_catch_up(&place, have) {
+        let state = shape.snapshot(&me, &counts);
+        self.spaces.insert(space, Following { at: place.last, epoch: place.epoch, me, shape, counts, open: BTreeSet::new() });
+        // What they could see when they were last here isn't known, so after a change to that they get it all.
+        match can_catch_up(&place, have).filter(|from| *from >= place.shaped.max(changed)) {
             Some(from) => {
                 let events = read::events(&mut db, log, from, place.last, true).await?;
                 self.batch(log, place.epoch, from, place.last, events, frame_counts).await
             }
             None => {
                 let at = Position { epoch: place.epoch, n: place.last };
-                let state = read::space(&mut db, space, &frame_counts).await?;
                 self.socket.send(&FromServer::Snapshot { log, at, state }).await
             }
         }
@@ -262,7 +267,7 @@ impl Live<'_> {
     async fn recount(&mut self, channel: Id) -> Result<Option<(Id, Counts)>> {
         let Some((space, following)) = self.spaces.iter_mut().find(|(_, following)| following.counts.contains_key(&channel)) else { return Ok(None) };
         let mut db = self.app.db.acquire().await?;
-        let found = read::counts(&mut db, &self.who, *space, Some(channel), following.at).await?.remove(&channel);
+        let found = read::counts(&mut db, &self.who, *space, [channel], following.at).await?.remove(&channel);
         if let Some(counts) = found {
             following.counts.insert(channel, counts);
         }
@@ -273,22 +278,72 @@ impl Live<'_> {
         let log = LogId::Space(space);
         let Some(following) = self.spaces.get(&space) else { return Ok(()) };
         let (from, epoch) = (following.at, following.epoch);
-        let (events, to) = after(self.app, log, from).await?;
+        let (mut events, mut to) = after(self.app, log, from).await?;
         if to == from {
             return Ok(());
         }
+        let version = events.iter().rev().find(|entry| entry.change.as_ref().is_some_and(Change::shapes)).map(|entry| entry.event.n);
+        let mut shape = version.and_then(|version| self.app.hub.shape(space, version));
+        if let (Some(version), None) = (version, &shape) {
+            let _one = self.app.shaping.lock().await;
+            shape = self.app.hub.shape(space, version);
+            if shape.is_none() {
+                // The database may be further than what we heard. Shape and events have to be of the same moment.
+                let mut db = read::still(&self.app.db).await?;
+                // Deleted: their account's log says so.
+                let Some(place) = read::place(&mut db, log).await? else { return Ok(()) };
+                shape = Some(read::shape(self.app, &mut db, space, &place).await?);
+                (events, to) = (read::events(&mut db, log, from, place.last, false).await?, place.last);
+            }
+        }
         let Some(following) = self.spaces.get_mut(&space) else { return Ok(()) };
         following.at = to;
-        let (mut wanted, mut counted, mut recount) = (Vec::new(), BTreeSet::new(), BTreeSet::new());
-        for entry in events {
+
+        let (mut reshaped, mut touched) = (shape.is_some(), BTreeSet::new());
+        for entry in &events {
             match &entry.change {
                 // They are out: nothing after this is theirs to see.
                 Some(Change::MemberLeft { account }) if *account == self.who.account => return self.leave(space).await,
-                Some(Change::ChannelNew(channel)) => {
-                    // Counted below, and not taken for 0: another device may have read some of it already.
+                Some(Change::MemberChanged(me)) if me.account == self.who.account => {
+                    following.me = me.clone();
+                    reshaped = true;
+                }
+                Some(Change::RoleDeleted { role }) => following.me.roles.retain(|held| held != role),
+                Some(Change::ChannelChanged(channel)) => drop(touched.insert(channel.id)),
+                _ => {}
+            }
+        }
+        let (mut now_there, mut recount) = (Vec::new(), BTreeSet::new());
+        if let Some(shape) = shape {
+            following.shape = shape;
+        }
+        if reshaped {
+            // Events about channels are sent as what came of them for this person: they may have been hidden,
+            // or renamed while hidden.
+            let visible = following.shape.visible(&following.me);
+            for channel in following.shape.channels.iter().filter(|channel| visible.contains(&channel.id)) {
+                let new = !following.counts.contains_key(&channel.id);
+                if new {
+                    // Counted below, and not taken for 0: some of it may be from before they could see it.
                     following.counts.insert(channel.id, Counts::default());
                     recount.insert(channel.id);
                 }
+                if new || touched.contains(&channel.id) {
+                    now_there.push(Change::ChannelChanged(channel.clone()));
+                }
+            }
+            for channel in following.counts.keys().copied().filter(|channel| !visible.contains(channel)).collect::<Vec<_>>() {
+                following.counts.remove(&channel);
+                following.open.remove(&channel);
+                now_there.push(Change::ChannelDeleted { channel });
+            }
+        }
+
+        let (mut wanted, mut counted) = (Vec::new(), BTreeSet::new());
+        let (at, by) = events.last().map_or((0, String::new()), |entry| (entry.event.at, entry.event.by.clone()));
+        for entry in events {
+            match &entry.change {
+                Some(Change::ChannelChanged(_) | Change::ChannelDeleted { .. }) => continue,
                 Some(Change::MessageNew(message)) => {
                     if let Some((channel, counts)) = entry.event.channel.and_then(|id| Some((id, following.counts.get_mut(&id)?))) {
                         counts.last = message.n;
@@ -298,13 +353,17 @@ impl Live<'_> {
                         counted.insert(channel);
                     }
                 }
-                Some(Change::MessageDeleted { .. }) => recount.extend(entry.event.channel),
+                Some(Change::MessageDeleted { .. }) => recount.extend(entry.event.channel.filter(|channel| following.counts.contains_key(channel))),
                 _ => {}
             }
             if entry.event.channel.is_none_or(|channel| following.open.contains(&channel)) {
                 wanted.push(entry);
             }
         }
+        wanted.extend(now_there.into_iter().map(|change| {
+            let (kind, data) = change.parts();
+            Arc::new(Entry { event: Event { n: to, at, by: by.clone(), channel: None, kind, data }, change: Some(change) })
+        }));
         let mut counts = BTreeMap::new();
         for channel in recount {
             counts.extend(self.recount(channel).await?);
@@ -322,6 +381,7 @@ impl Live<'_> {
         for entry in events {
             let weight = 200 + match &entry.change {
                 Some(Change::MessageNew(message) | Change::MessageEdited(message)) => message.text.len(),
+                Some(Change::ChannelChanged(channel)) => channel.topic.len() + channel.rules.len() * 400,
                 _ => 0,
             };
             if size + weight > read::FITS {
@@ -338,8 +398,16 @@ impl Live<'_> {
     async fn answer(&mut self, frame: FromApp) -> Going {
         let (id, answer) = match frame {
             FromApp::Do { id, action } => (id, actions::act(self.app, &self.who, action).await.map(|(log, n)| FromServer::Done { id, log, n })),
-            FromApp::Open { id, space, channel, have } => (id, self.open(id, space, channel, have).await),
-            FromApp::History { id, space, channel, before } => (id, self.history(id, space, channel, before).await),
+            // Up to date first: they may have been shut out a moment ago.
+            FromApp::Open { id, space, channel, have } => {
+                self.space_news(space).await?;
+                (id, self.open(id, space, channel, have).await)
+            }
+            FromApp::History { id, space, channel, before } => {
+                self.space_news(space).await?;
+                (id, self.history(id, space, channel, before).await)
+            }
+            FromApp::Get { id, query } => (id, queries::answer(self.app, &self.who, query).await.map(|answer| FromServer::Got { id, answer })),
             FromApp::Close { channel } => {
                 for following in self.spaces.values_mut() {
                     following.open.remove(&channel);

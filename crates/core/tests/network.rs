@@ -1,5 +1,7 @@
 //! Milestone 1's gate: cut the network 1,000 times and lose or repeat nothing.
 #![allow(clippy::unwrap_used)]
+mod common;
+
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -7,42 +9,17 @@ use std::{
     time::Duration,
 };
 
+use common::{fresh, serve, sign_up, view};
 use purrlor_core::{Client, Options, Status, Store, protocol::*};
-use purrlor_server::{App, Config, Limits};
 use rand::random_range;
 use sqlx::PgPool;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream, tcp::{OwnedReadHalf, OwnedWriteHalf}},
-    sync::oneshot,
-    task::JoinHandle,
     time::{Instant, sleep},
 };
 
 const CUTS: usize = 1000;
-
-struct Server {
-    address: String,
-    stop: Option<oneshot::Sender<()>>,
-    done: JoinHandle<()>,
-}
-
-async fn serve(db: &PgPool) -> Server {
-    let config = Config {
-        domain: "purr.example".into(),
-        origin: "http://localhost:8080".parse().unwrap(),
-        sign_up: true,
-        behind_proxy: false,
-        secret: [7; 32],
-        limits: Limits { actions: (1e6, 1e6), messages: (1e6, 1e6), reads: (1e6, 1e6) },
-    };
-    let app = App::new(config, db.clone()).await.unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap().to_string();
-    let (stop, stopped) = oneshot::channel::<()>();
-    let done = tokio::spawn(async { app.serve(listener, async { drop(stopped.await) }).await.unwrap() });
-    Server { address, stop: Some(stop), done }
-}
 
 /// A line to the server that breaks after a random number of bytes, wherever that is.
 struct Line {
@@ -200,9 +177,7 @@ async fn a_thousand_cuts_lose_and_repeat_nothing(db: PgPool) {
     let (space, channels) = (Id::new(), [Id::new(), Id::new()]);
     let mut people = Vec::new();
     for name in ["mochi", "luna"] {
-        let body = serde_json::json!({ "name": name, "password": "correct horse", "app": "test" });
-        let made = reqwest::Client::new().post(format!("http://{}/api/v1/auth/sign-up", server.address)).json(&body).send().await.unwrap();
-        let token = made.json::<serde_json::Value>().await.unwrap()["session"].as_str().unwrap().to_owned();
+        let token = sign_up(&server, name).await;
         let mut person = Person { name, path: folder.path().join(name), token, line: Line::new(&server.address).await, client: None, sent: 0, wrote: Vec::new() };
         person.start();
         people.push(person);
@@ -210,18 +185,31 @@ async fn a_thousand_cuts_lose_and_repeat_nothing(db: PgPool) {
     // Made through the broken line too.
     people[0].client().act(Action::SpaceCreate { space, name: "Cats".into() }).unwrap();
     for (channel, name) in channels.iter().zip(["general", "other"]) {
-        people[0].client().act(Action::ChannelCreate { space, channel: *channel, name: name.into() }).unwrap();
+        people[0].client().act(Action::ChannelCreate { space, channel: *channel, name: name.into(), kind: Kind::Text, parent: None, rules: vec![] }).unwrap();
+    }
+    // Something to change between messages: a role for Luna, and a channel only that role can see.
+    let (role, secret, invite) = (Id::new(), Id::new(), Id::new());
+    let rule = |role, allow: &[Permission], deny: &[Permission]| Rule { role, allow: allow.iter().copied().collect(), deny: deny.iter().copied().collect() };
+    let rules = vec![rule(space, &[], &[Permission::ChannelSee]), rule(role, &[Permission::ChannelSee], &[])];
+    for action in [
+        Action::RoleCreate { space, role, name: "Mod".into(), color: String::new(), can: [Permission::MessagePin].into() },
+        Action::ChannelCreate { space, channel: secret, name: "secret".into(), kind: Kind::Text, parent: None, rules },
+        Action::InviteCreate { space, invite, uses: Some(1), hours: None },
+    ] {
+        people[0].client().act(action).unwrap();
     }
     until("the Space", || people[0].client().unsent().unwrap() == 0).await;
-    people[1].client().act(Action::SpaceJoin { space }).unwrap();
+    people[1].client().act(Action::SpaceJoin { space, invite: Some(invite) }).unwrap();
     for person in &people {
         for channel in &channels {
             person.client().open(space, *channel).unwrap();
         }
     }
 
+    until("Luna to be in", || people[1].client().unsent().unwrap() == 0 && people[1].client().account().unwrap().is_some()).await;
+    let luna = people[1].client().account().unwrap().unwrap().id;
     let start = Instant::now();
-    let (mut kills, mut restarts, mut turn) = (0, 0, 0);
+    let (mut kills, mut restarts, mut changes, mut turn) = (0, 0, 0, 0);
     let cuts = |people: &[Person]| people.iter().map(|person| person.line.cuts.load(Relaxed)).sum::<usize>();
     while cuts(&people) < CUTS {
         assert!(start.elapsed() < Duration::from_secs(90), "only {} cuts", cuts(&people));
@@ -231,6 +219,16 @@ async fn a_thousand_cuts_lose_and_repeat_nothing(db: PgPool) {
             if person.client().unsent().unwrap() < 20 {
                 person.act(space, &channels);
             }
+        }
+        if turn % 25 == 0 {
+            let action = match turn / 25 % 4 {
+                0 => Action::MemberRole { space, account: luna, role, has: true },
+                1 => Action::ChannelChange { space, channel: secret, name: Some(format!("secret {turn}")), topic: None, slowmode: None },
+                2 => Action::MemberRole { space, account: luna, role, has: false },
+                _ => Action::ChannelChange { space, channel: channels[0], name: None, topic: Some(format!("topic {turn}")), slowmode: None },
+            };
+            people[0].client().act(action).unwrap();
+            changes += 1;
         }
         if turn % 100 == 0 {
             people[turn / 100 % 2].restart(space, &channels).await;
@@ -299,14 +297,20 @@ async fn a_thousand_cuts_lose_and_repeat_nothing(db: PgPool) {
             badge.counts.last == last && badge.counts.unread == unread.min(100) as i64
         };
         let settle = Instant::now();
-        while !person.client().channels(space).unwrap().iter().all(right) {
+        while !person.client().channels(space).unwrap().iter().filter(|badge| badge.channel.id != secret).all(right) {
             assert!(settle.elapsed() < Duration::from_secs(5), "{}'s badges: {:?}", person.name, person.client().channels(space));
             sleep(Duration::from_millis(20)).await;
         }
     }
+    // Roles and channels are what someone sees who has only just arrived.
+    for person in &people {
+        let there = fresh(&server, &person.token, space).await;
+        let right = view(&there, space);
+        until("roles and channels", || view(person.client(), space) == right).await;
+    }
     let late: usize = people.iter().map(|person| person.line.late.load(Relaxed)).sum();
-    println!("{} cuts ({late} after the server began to answer), {kills} apps killed, {restarts} server restarts, {} messages, in {took:?}", cuts(&people), rows.len());
-    assert!(late > CUTS / 4 && kills > 5 && restarts >= 5);
+    println!("{} cuts ({late} after the server began to answer), {kills} apps killed, {restarts} server restarts, {changes} changes to roles and channels, {} messages, in {took:?}", cuts(&people), rows.len());
+    assert!(late > CUTS / 4 && kills > 5 && restarts >= 5 && changes > 20);
 }
 
 /// The encryption library panics when it is built without its parts, and no test on one machine would show it.

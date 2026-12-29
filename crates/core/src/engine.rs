@@ -2,8 +2,8 @@
 //! network or a clock itself, so everything it does can be tested.
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use purrlor_protocol::{Action, Change as What, Code, Counts, Event, FromApp, FromServer, Id, LogId, Message, PROTOCOL, Position, Snapshot};
-use rusqlite::Result;
+use purrlor_protocol::{Action, Answer, Change as What, Code, Counts, Event, FromApp, FromServer, Id, LogId, Message, PROTOCOL, Position, Query, Snapshot};
+type Stored<T> = rusqlite::Result<T>;
 
 use crate::store::{Change, Held, Pending, Store, about};
 
@@ -24,6 +24,7 @@ enum Asked {
     Open(Id),
     History { channel: Id, before: i64 },
     Do(Pending),
+    Get,
 }
 
 pub struct Engine {
@@ -42,6 +43,7 @@ pub struct Engine {
     /// Unsent things to leave alone until a time.
     later: HashMap<i64, i64>,
     out: Vec<FromApp>,
+    got: Vec<(u64, Result<Answer, Code>)>,
 }
 
 impl Engine {
@@ -58,11 +60,12 @@ impl Engine {
             next: 0,
             later: HashMap::new(),
             out: Vec::new(),
+            got: Vec::new(),
         }
     }
 
     /// The first frame of a new connection. Whatever the last one was doing is forgotten, and done again.
-    pub fn hello(&mut self, token: Option<String>) -> Result<FromApp> {
+    pub fn hello(&mut self, token: Option<String>) -> Stored<FromApp> {
         self.greeted = false;
         self.heard.clear();
         self.live.clear();
@@ -78,20 +81,20 @@ impl Engine {
     }
 
     /// Does something: at once on this device, and on the server as soon as it can be.
-    pub fn act(&mut self, action: Action, now: i64) -> Result<i64> {
+    pub fn act(&mut self, action: Action, now: i64) -> Stored<i64> {
         let seq = self.store.queue(&action, now)?;
         self.flush(now)?;
         Ok(seq)
     }
 
     /// Tries something that was refused again.
-    pub fn retry(&mut self, seq: i64, now: i64) -> Result<()> {
+    pub fn retry(&mut self, seq: i64, now: i64) -> Stored<()> {
         self.store.fail(seq, None)?;
         self.flush(now)
     }
 
     /// Shows a channel: from now on its messages come as they are written.
-    pub fn open(&mut self, space: Id, channel: Id) -> Result<()> {
+    pub fn open(&mut self, space: Id, channel: Id) -> Stored<()> {
         if self.wanted.contains_key(&channel) {
             return Ok(());
         }
@@ -107,7 +110,7 @@ impl Engine {
     }
 
     /// Fetches the page before what is held of a channel. False if there is nothing to fetch right now.
-    pub fn older(&mut self, space: Id, channel: Id) -> Result<bool> {
+    pub fn older(&mut self, space: Id, channel: Id) -> Stored<bool> {
         let Some(Held { low, start: false, .. }) = self.store.held(channel)? else { return Ok(false) };
         let asked = self.asked.values().any(|asked| matches!(asked, Asked::History { channel: there, .. } if *there == channel));
         if asked || !self.live.contains(&channel) {
@@ -118,13 +121,33 @@ impl Engine {
         Ok(true)
     }
 
+    /// Looks something up. `None` without a connection. The answer comes from [`Engine::answers`] under this
+    /// number, unless the connection is lost first.
+    pub fn get(&mut self, query: Query) -> Option<u64> {
+        if !self.greeted {
+            return None;
+        }
+        let id = self.ask(Asked::Get);
+        self.out.push(FromApp::Get { id, query });
+        Some(id)
+    }
+
+    pub fn answers(&mut self) -> Vec<(u64, Result<Answer, Code>)> {
+        std::mem::take(&mut self.got)
+    }
+
+    /// The connection is gone.
+    pub fn lost(&mut self) {
+        self.greeted = false;
+    }
+
     fn ask(&mut self, what: Asked) -> u64 {
         self.next += 1;
         self.asked.insert(self.next, what);
         self.next
     }
 
-    fn ask_open(&mut self, space: Id, channel: Id) -> Result<()> {
+    fn ask_open(&mut self, space: Id, channel: Id) -> Stored<()> {
         if !self.heard.contains(&space) {
             return Ok(());
         }
@@ -137,7 +160,7 @@ impl Engine {
 
     /// Sends what is waiting. In one channel things go one at a time and in order, and nothing overtakes
     /// making, joining or leaving its Space.
-    pub fn flush(&mut self, now: i64) -> Result<()> {
+    pub fn flush(&mut self, now: i64) -> Stored<()> {
         if !self.greeted {
             return Ok(());
         }
@@ -164,7 +187,7 @@ impl Engine {
     }
 
     /// Takes in a frame.
-    pub fn receive(&mut self, frame: FromServer, now: i64) -> Result<Verdict> {
+    pub fn receive(&mut self, frame: FromServer, now: i64) -> Stored<Verdict> {
         match frame {
             FromServer::Welcome { .. } => {
                 self.greeted = true;
@@ -183,6 +206,11 @@ impl Engine {
                     self.history(channel, before, start, &messages)?;
                 }
             }
+            FromServer::Got { id, answer } => {
+                if let Some(Asked::Get) = self.asked.remove(&id) {
+                    self.got.push((id, Ok(answer)));
+                }
+            }
             FromServer::Done { id, n, .. } => {
                 if let Some(Asked::Do(pending)) = self.asked.remove(&id) {
                     self.done(&pending, n)?;
@@ -198,6 +226,7 @@ impl Engine {
                     }
                     self.flush(now)?;
                 }
+                Some(Asked::Get) => self.got.push((id, Err(failure.code))),
                 // Without this the channel would stand still until something else broke the connection.
                 Some(Asked::Open(_)) if failure.code.may_pass() => return Ok(Verdict::Again(failure.wait)),
                 _ => {}
@@ -214,7 +243,7 @@ impl Engine {
         Ok(Verdict::Go)
     }
 
-    fn batch(&mut self, log: LogId, epoch: i32, from: i64, to: i64, events: Vec<Event>, counts: BTreeMap<Id, Counts>) -> Result<Verdict> {
+    fn batch(&mut self, log: LogId, epoch: i32, from: i64, to: i64, events: Vec<Event>, counts: BTreeMap<Id, Counts>) -> Stored<Verdict> {
         let live = &self.live;
         let fits = self.store.write(|change| {
             let Some(at) = change.position(log)? else { return Ok(false) };
@@ -247,12 +276,26 @@ impl Engine {
         }
         if let LogId::Space(space) = log {
             self.hear(space)?;
+            for change in events.iter().filter_map(Event::change) {
+                match change {
+                    // The server has stopped sending it.
+                    What::ChannelDeleted { channel } => drop(self.live.remove(&channel)),
+                    What::ChannelChanged(channel) => self.back(space, channel.id)?,
+                    _ => {}
+                }
+            }
         }
         Ok(Verdict::Go)
     }
 
+    /// Opens a channel that is on a screen and was hidden from this person for a while.
+    fn back(&mut self, space: Id, channel: Id) -> Stored<()> {
+        let asked = self.asked.values().any(|asked| matches!(asked, Asked::Open(there) if *there == channel));
+        if asked || self.live.contains(&channel) || !self.wanted.contains_key(&channel) { Ok(()) } else { self.ask_open(space, channel) }
+    }
+
     /// The first word about a Space on this connection: our numbers count, so its channels can be opened.
-    fn hear(&mut self, space: Id) -> Result<()> {
+    fn hear(&mut self, space: Id) -> Stored<()> {
         if self.heard.insert(space) {
             for channel in self.wanted_in(space) {
                 self.ask_open(space, channel)?;
@@ -265,7 +308,7 @@ impl Engine {
         self.wanted.iter().filter(|(_, (there, _))| *there == space).map(|(channel, _)| *channel).collect()
     }
 
-    fn snapshot(&mut self, log: LogId, at: Position, state: Snapshot) -> Result<()> {
+    fn snapshot(&mut self, log: LogId, at: Position, state: Snapshot) -> Stored<()> {
         match state {
             Snapshot::Account { account, spaces } => self.store.write(|change| {
                 change.set_account(&account)?;
@@ -274,12 +317,19 @@ impl Engine {
                 }
                 change.move_to(log, at)
             }),
-            Snapshot::Space { space, channels, counts } => {
+            Snapshot::Space { space, roles, me, channels, counts } => {
                 let id = space.id;
                 self.store.write(|change| {
                     // After a restored backup the same numbers mean other things, so messages held by them are no use.
                     let other = change.position(log)?.is_some_and(|had| had.epoch != at.epoch || had.n > at.n);
                     change.set_space(&space)?;
+                    change.set_me(id, &me)?;
+                    for old in change.roles(id)?.iter().filter(|old| !roles.iter().any(|role| role.id == old.id)) {
+                        change.forget_role(id, old.id)?;
+                    }
+                    for role in &roles {
+                        change.set_role(id, role)?;
+                    }
                     for old in change.channel_ids(id)? {
                         if !channels.iter().any(|channel| channel.id == old) {
                             change.forget_channel(old)?;
@@ -287,8 +337,8 @@ impl Engine {
                             change.empty_channel(old)?;
                         }
                     }
-                    for (position, channel) in channels.iter().enumerate() {
-                        change.set_channel(id, channel, Some(position as i64))?;
+                    for channel in &channels {
+                        change.set_channel(id, channel)?;
                     }
                     for (channel, counts) in counts {
                         change.set_counts(channel, counts)?;
@@ -300,7 +350,7 @@ impl Engine {
         }
     }
 
-    fn gone(&mut self, log: LogId) -> Result<()> {
+    fn gone(&mut self, log: LogId) -> Stored<()> {
         let LogId::Space(space) = log else { return self.store.write(|change| change.forget_log(log)) };
         self.heard.remove(&space);
         for channel in self.wanted_in(space) {
@@ -309,7 +359,7 @@ impl Engine {
         self.store.write(|change| change.forget_space(space))
     }
 
-    fn opened(&mut self, id: u64, channel: Id, at: i64, joined: bool, messages: &[Message]) -> Result<()> {
+    fn opened(&mut self, id: u64, channel: Id, at: i64, joined: bool, messages: &[Message]) -> Stored<()> {
         self.store.write(|change| {
             let Some(held) = change.held(channel)? else { return Ok(()) };
             let held = if joined {
@@ -334,7 +384,7 @@ impl Engine {
         Ok(())
     }
 
-    fn history(&mut self, channel: Id, before: i64, start: bool, messages: &[Message]) -> Result<()> {
+    fn history(&mut self, channel: Id, before: i64, start: bool, messages: &[Message]) -> Stored<()> {
         self.store.write(|change| {
             let Some(held) = change.held(channel)?.filter(|held| held.low == before) else { return Ok(()) };
             for message in messages {
@@ -345,7 +395,7 @@ impl Engine {
     }
 
     /// The server has it. A message is put with the others now, so it doesn't vanish until its event comes.
-    fn done(&mut self, pending: &Pending, n: i64) -> Result<()> {
+    fn done(&mut self, pending: &Pending, n: i64) -> Stored<()> {
         self.store.write(|change| {
             if let Action::MessageSend { channel, message: id, text, reply, .. } = &pending.action
                 && let Some(account) = change.account()?
@@ -359,13 +409,24 @@ impl Engine {
     }
 }
 
-fn apply(change: &Change, log: LogId, event: &Event) -> Result<()> {
+fn apply(change: &Change, log: LogId, event: &Event) -> Stored<()> {
     let (LogId::Space(space), Some(what)) = (log, event.change()) else {
         return if event.change().is_none() { change.keep_unknown(log, event) } else { Ok(()) };
     };
     match (what, event.channel) {
-        (What::SpaceChanged { name }, _) => change.set_space(&purrlor_protocol::Space { id: space, name }),
-        (What::ChannelNew(channel), _) => change.set_channel(space, &channel, None),
+        (What::SpaceChanged(new), _) if new.id == space => change.set_space(&new),
+        (What::RoleChanged(role), _) => change.set_role(space, &role),
+        (What::RoleDeleted { role }, _) => change.forget_role(space, role),
+        (What::RoleOrdered { roles }, _) => {
+            for mut role in change.roles(space)? {
+                role.position = roles.iter().position(|id| *id == role.id).map_or(0, |place| place as i64 + 1);
+                change.set_role(space, &role)?;
+            }
+            Ok(())
+        }
+        (What::MemberChanged(member), _) => change.set_me(space, &member).map(|_| ()),
+        (What::ChannelChanged(channel), _) => change.set_channel(space, &channel),
+        (What::ChannelDeleted { channel }, _) => change.forget_channel(channel),
         (What::MessageNew(message) | What::MessageEdited(message), Some(channel)) => {
             match change.held(channel)? {
                 Some(held) if held.start || message.n >= held.low => change.set_message(channel, &message),

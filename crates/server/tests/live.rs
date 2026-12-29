@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used)]
 mod common;
 
-use common::{Live, Server, server, server_with};
+use common::{Live, Server, channel_create, server, server_with};
 use purrlor_protocol::*;
 use sqlx::PgPool;
 
@@ -12,7 +12,7 @@ async fn two(server: &Server) -> (Live, Live, Id, Id) {
     let (mut first, _) = server.hello(&mochi, &[], 0).await;
     let (space, channel) = first.space().await;
     let (mut second, _) = server.hello(&luna, &[], 0).await;
-    second.act(Action::SpaceJoin { space }).await.unwrap();
+    second.act(Action::SpaceJoin { space, invite: None }).await.unwrap();
     let (mochi, _) = server.hello(&mochi, &[], 1).await;
     let (luna, _) = server.hello(&luna, &[], 1).await;
     (mochi, luna, space, channel)
@@ -67,7 +67,7 @@ async fn sending_twice_is_harmless(db: PgPool) {
     assert_eq!(mochi.act(send("once")).await, Ok(n), "a late retry doesn't bring it back");
     assert!(mochi.act(Action::SpaceCreate { space, name: "Cats".into() }).await.is_ok());
     assert_eq!(luna.act(Action::SpaceCreate { space, name: "Cats".into() }).await, Err(Code::Conflict));
-    assert!(mochi.act(Action::ChannelCreate { space, channel, name: "general".into() }).await.is_ok());
+    assert!(mochi.act(channel_create(space, channel, "general")).await.is_ok());
     let count: i64 = sqlx::query_scalar("select count(*) from messages").fetch_one(&db).await.unwrap();
     assert_eq!(count, 1);
 }
@@ -93,18 +93,22 @@ async fn coming_back_gets_what_was_missed(db: PgPool) {
     let (space, channel) = first.space().await;
     let log = LogId::Space(space);
     let (mut second, _) = server.hello(&luna, &[], 0).await;
-    let here = second.act(Action::SpaceJoin { space }).await.unwrap();
+    let here = second.act(Action::SpaceJoin { space, invite: None }).await.unwrap();
     drop(second);
     let more = Id::new();
     first.say(space, channel, "one").await;
-    first.act(Action::ChannelCreate { space, channel: more, name: "more".into() }).await.unwrap();
+    first.act(channel_create(space, more, "more")).await.unwrap();
     let (_, last) = first.say(space, channel, "two").await;
 
     let at = |n, epoch| [(log, Position { epoch, n })];
     let (_live, frames) = server.hello(&luna, &at(here, 1), 1).await;
-    let FromServer::Batch { from, to, events, counts, .. } = &frames[1] else { panic!("{frames:?}") };
-    assert_eq!((*from, *to, events.len()), (here + 1, last, 1), "the new channel, and messages only as a badge");
+    let FromServer::Snapshot { at: Position { n, .. }, state: Snapshot::Space { channels, counts, .. }, .. } = &frames[1] else { panic!("{frames:?}") };
+    assert_eq!((*n, channels.len()), (last, 2), "all of it, as there is a new channel");
     assert_eq!((counts[&channel].unread, counts[&more].unread), (2, 0));
+    let (_, last) = first.say(space, channel, "three").await;
+    let (_live, frames) = server.hello(&luna, &at(last - 2, 1), 1).await;
+    let FromServer::Batch { from, to, events, counts, .. } = &frames[1] else { panic!("{frames:?}") };
+    assert_eq!((*from, *to, events.len(), counts[&channel].unread), (last - 1, last, 0, 3), "messages only as a badge");
 
     let (_live, frames) = server.hello(&luna, &at(last, 1), 1).await;
     assert!(matches!(&frames[1], FromServer::Batch { from, to, events, .. } if (*from, *to) == (last + 1, last) && events.is_empty()), "nothing missed");
@@ -120,7 +124,7 @@ async fn coming_back_gets_what_was_missed(db: PgPool) {
     assert!(matches!(&frames[1], FromServer::Snapshot { state: Snapshot::Space { channels, .. }, .. } if channels.len() == 2));
     let (mut live, frames) = server.hello(&luna, &at(last - 1, 1), 1).await;
     assert!(matches!(&frames[1], FromServer::Batch { .. }), "what is kept still joins up");
-    assert_eq!(live.open(space, channel, 0).await.2.len(), 2);
+    assert_eq!(live.open(space, channel, 0).await.2.len(), 3);
 
     purrlor_server::restored(&db).await.unwrap();
     let (_live, frames) = server.hello(&luna, &at(last, 1), 1).await;
@@ -194,7 +198,7 @@ async fn leaving_ends_what_you_see(db: PgPool) {
     assert_eq!(mochi.act(Action::SpaceLeave { space }).await, Err(Code::Conflict), "an owner can't walk out");
 
     // Back again, with what was said meanwhile not unread.
-    luna.act(Action::SpaceJoin { space }).await.unwrap();
+    luna.act(Action::SpaceJoin { space, invite: None }).await.unwrap();
     loop {
         if let FromServer::Snapshot { state: Snapshot::Space { counts, .. }, .. } = luna.next().await {
             assert_eq!(counts[&channel].unread, 0);
@@ -220,7 +224,7 @@ async fn many_at_once_make_no_holes(db: PgPool) {
         let token = server.sign_up(&format!("cat{writer}")).await;
         let (mut live, _) = server.hello(&token, &[], 0).await;
         tasks.push(tokio::spawn(async move {
-            live.act(Action::SpaceJoin { space }).await.unwrap();
+            live.act(Action::SpaceJoin { space, invite: None }).await.unwrap();
             for n in 0..25 {
                 live.say(space, channel, &n.to_string()).await;
             }
@@ -284,4 +288,23 @@ async fn odd_visitors_are_handled(db: PgPool) {
         }
     }
     assert_eq!(live.maybe().await, None);
+}
+
+/// Two small frames in a row were held back for 40 ms by the network code's own saving up.
+#[sqlx::test]
+async fn small_frames_leave_at_once(db: PgPool) {
+    let server = server(db).await;
+    let (mut mochi, _luna, space, channel) = two(&server).await;
+    // A new connection is quick at first either way.
+    for _ in 0..60 {
+        mochi.say(space, channel, "hello").await;
+    }
+    let mut took = Vec::new();
+    for _ in 0..21 {
+        let start = std::time::Instant::now();
+        mochi.say(space, channel, "hello").await;
+        took.push(start.elapsed().as_millis());
+    }
+    took.sort();
+    assert!(took[10] < 25, "{took:?}");
 }

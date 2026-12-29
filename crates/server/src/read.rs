@@ -1,10 +1,10 @@
 //! Reading for a connection: where a log is, what a Space looks like now, pages of messages.
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 
-use purrlor_protocol::{Account, Channel, Counts, Event, Id, LogId, MAX_JOIN, Message, PAGE, Snapshot, Space, decode};
+use purrlor_protocol::{Account, Channel, Code, Counts, Event, Id, Kind, LogId, MAX_JOIN, Member, Message, PAGE, Permission, Permissions, Role, Rule, Snapshot, Space, Standing, decode};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction, types::Uuid};
 
-use crate::{actions::Stored, auth::sessions::Who, error::{Error, Result}, hub::Entry};
+use crate::{App, actions::Stored, auth::sessions::Who, error::{Error, Result}, hub::Entry};
 
 /// Text in one answer, in bytes. The rest of a frame's megabyte is room for everything around it.
 pub const FITS: usize = 600 * 1024;
@@ -18,11 +18,13 @@ pub struct Place {
     pub epoch: i32,
     pub last: i64,
     pub first: i64,
+    /// The last event about roles or channels.
+    pub shaped: i64,
 }
 
 pub async fn place(db: &mut PgConnection, log: LogId) -> Result<Option<Place>> {
-    let row: Option<(i32, i64, i64)> = sqlx::query_as("select epoch, last, first from logs where id = $1").bind(log.to_string()).fetch_optional(db).await?;
-    Ok(row.map(|(epoch, last, first)| Place { epoch, last, first }))
+    let row: Option<(i32, i64, i64, i64)> = sqlx::query_as("select epoch, last, first, shaped from logs where id = $1").bind(log.to_string()).fetch_optional(db).await?;
+    Ok(row.map(|(epoch, last, first, shaped)| Place { epoch, last, first, shaped }))
 }
 
 type EventRow = (i64, i64, String, Option<Uuid>, String, Vec<u8>);
@@ -47,23 +49,139 @@ pub fn account(who: &Who, spaces: &[Id]) -> Snapshot {
     Snapshot::Account { account: Account { id: who.account, name: who.name.clone() }, spaces: spaces.to_vec() }
 }
 
-pub async fn space(db: &mut PgConnection, space: Id, counts: &BTreeMap<Id, Counts>) -> Result<Snapshot> {
-    let name: String = sqlx::query_scalar("select name from spaces where id = $1").bind(space.0).fetch_one(&mut *db).await?;
-    let channels: Vec<(Uuid, String)> = sqlx::query_as("select id, name from channels where space = $1 order by position, id").bind(space.0).fetch_all(db).await?;
-    let channels = channels.into_iter().map(|(id, name)| Channel { id: Id(id), name }).collect();
-    Ok(Snapshot::Space { space: Space { id: space, name }, channels, counts: counts.clone() })
+/// A Space's roles and channels.
+pub struct Shape {
+    /// The event that last changed them.
+    pub version: i64,
+    pub space: Space,
+    pub roles: Vec<Role>,
+    pub channels: Vec<Channel>,
 }
 
-/// Badges for a Space's channels, or for one of them, as of a number in its log. Empty for someone who
-/// isn't in the Space.
-pub async fn counts(db: &mut PgConnection, who: &Who, space: Id, channel: Option<Id>, at: i64) -> Result<BTreeMap<Id, Counts>> {
+impl Shape {
+    /// The channels someone can see.
+    pub fn visible(&self, member: &Member) -> BTreeSet<Id> {
+        let standing = self.space.standing(&self.roles, member);
+        self.channels.iter().filter(|channel| standing.can(Permission::ChannelSee, Some(&channel.rules), 0)).map(|channel| channel.id).collect()
+    }
+
+    pub fn snapshot(&self, me: &Member, counts: &BTreeMap<Id, Counts>) -> Snapshot {
+        let channels = self.channels.iter().filter(|channel| counts.contains_key(&channel.id)).cloned().collect();
+        Snapshot::Space { space: self.space.clone(), roles: self.roles.clone(), me: me.clone(), channels, counts: counts.clone() }
+    }
+}
+
+/// A Space's shape as `db` sees it, `place` being read from there too.
+pub async fn shape(app: &App, db: &mut PgConnection, id: Id, place: &Place) -> Result<Arc<Shape>> {
+    if let Some(shape) = app.hub.shape(id, place.shaped) {
+        return Ok(shape);
+    }
+    let space = space(db, id).await?.ok_or(Code::NotFound)?;
+    let shape = Arc::new(Shape { version: place.shaped, space, roles: roles(db, id).await?, channels: channels(db, id, None).await? });
+    app.hub.keep_shape(&shape);
+    Ok(shape)
+}
+
+pub async fn space(db: &mut PgConnection, id: Id) -> Result<Option<Space>> {
+    let row: Option<(String, String, Uuid, bool)> = sqlx::query_as("select name, description, owner, public from spaces where id = $1").bind(id.0).fetch_optional(db).await?;
+    Ok(row.map(|(name, description, owner, public)| Space { id, name, description, owner: Id(owner), public }))
+}
+
+/// A Space's roles, lowest first.
+pub async fn roles(db: &mut PgConnection, space: Id) -> Result<Vec<Role>> {
+    let rows: Vec<(Uuid, String, String, i64, Vec<String>)> = sqlx::query_as("select id, name, color, position, can from roles where space = $1 order by position, id").bind(space.0).fetch_all(db).await?;
+    Ok(rows.into_iter().map(|(id, name, color, position, can)| Role { id: Id(id), name, color, position, can: Permissions::from_names(can) }).collect())
+}
+
+type ChannelRow = (Uuid, String, String, Option<Uuid>, i64, String, i32);
+
+/// A Space's channels in order, or only one of them.
+pub async fn channels(db: &mut PgConnection, space: Id, only: Option<Id>) -> Result<Vec<Channel>> {
+    let only = only.map(|id| id.0);
+    let rows: Vec<ChannelRow> = sqlx::query_as("select id, name, kind, parent, position, topic, slowmode from channels where space = $1 and ($2::uuid is null or id = $2) order by position, id")
+        .bind(space.0).bind(only).fetch_all(&mut *db).await?;
+    let rules: Vec<(Uuid, Uuid, Vec<String>, Vec<String>)> = sqlx::query_as("select channel, role, allow, deny from channel_rules join channels on id = channel where space = $1 and ($2::uuid is null or id = $2) order by role")
+        .bind(space.0).bind(only).fetch_all(db).await?;
+    let mut of: BTreeMap<Uuid, Vec<Rule>> = BTreeMap::new();
+    for (channel, role, allow, deny) in rules {
+        of.entry(channel).or_default().push(Rule { role: Id(role), allow: Permissions::from_names(allow), deny: Permissions::from_names(deny) });
+    }
+    Ok(rows.into_iter().map(|(id, name, kind, parent, position, topic, slowmode)| {
+        let kind = match kind.as_str() {
+            "voice" => Kind::Voice,
+            "category" => Kind::Category,
+            _ => Kind::Text,
+        };
+        Channel { id: Id(id), name, kind, parent: parent.map(Id), position, topic, slowmode: slowmode.max(0) as u32, rules: of.remove(&id).unwrap_or_default() }
+    }).collect())
+}
+
+/// A member and the number of the last event about them, or `None` for someone who isn't in the Space.
+pub async fn member(app: &App, db: &mut PgConnection, space: Id, account: Id) -> Result<Option<(Member, i64)>> {
+    Ok(members(app, db, space, Some(account), None, 1).await?.pop())
+}
+
+/// A page of a Space's members by account, or only one of them.
+pub async fn members(app: &App, db: &mut PgConnection, space: Id, only: Option<Id>, after: Option<Id>, most: i64) -> Result<Vec<(Member, i64)>> {
+    let rows: Vec<(Uuid, String, i64, i64, Vec<Uuid>)> = sqlx::query_as(
+        "select m.account, a.name, m.changed, coalesce((select until from timeouts t where t.space = m.space and t.account = m.account), 0),
+            array(select role from member_roles r where r.space = m.space and r.account = m.account order by role)
+         from members m join accounts a on a.id = m.account
+         where m.space = $1 and ($2::uuid is null or m.account = $2) and ($3::uuid is null or m.account > $3) order by m.account limit $4",
+    ).bind(space.0).bind(only.map(|id| id.0)).bind(after.map(|id| id.0)).bind(most).fetch_all(db).await?;
+    Ok(rows.into_iter().map(|(account, name, changed, timeout, roles)| {
+        (Member { account: Id(account), name: app.full_name(&name), roles: roles.into_iter().map(Id).collect(), timeout }, changed)
+    }).collect())
+}
+
+/// Someone in a Space who wants to do something.
+pub struct Here {
+    pub space: Space,
+    pub roles: Vec<Role>,
+    pub me: Member,
+    now: i64,
+}
+
+impl Here {
+    /// `not_found` for someone who isn't in the Space, as if there were none.
+    pub async fn find(app: &App, db: &mut PgConnection, who: &Who, id: Id, now: i64) -> Result<Self> {
+        let (me, _) = member(app, db, id, who.account).await?.ok_or(Code::NotFound)?;
+        Ok(Self { space: space(db, id).await?.ok_or(Code::NotFound)?, roles: roles(db, id).await?, me, now })
+    }
+
+    pub fn standing(&self) -> Standing<'_> {
+        self.space.standing(&self.roles, &self.me)
+    }
+
+    pub fn owner(&self) -> bool {
+        self.me.account == self.space.owner
+    }
+
+    pub fn can(&self, permission: Permission, channel: Option<&Channel>) -> bool {
+        self.standing().can(permission, channel.map(|channel| channel.rules.as_slice()), self.now)
+    }
+
+    pub fn need(&self, permission: Permission, channel: Option<&Channel>) -> Result<()> {
+        if self.can(permission, channel) { Ok(()) } else { Err(Code::Forbidden.into()) }
+    }
+
+    /// A channel they can see. The others may as well not exist.
+    pub async fn channel(&self, db: &mut PgConnection, id: Id) -> Result<Channel> {
+        let channel = channels(db, self.space.id, Some(id)).await?.pop();
+        channel.filter(|channel| self.can(Permission::ChannelSee, Some(channel))).ok_or_else(|| Code::NotFound.into())
+    }
+}
+
+/// Badges for some of a Space's channels, as of a number in its log. Empty for someone who isn't in the
+/// Space. It doesn't check that they can see these.
+pub async fn counts(db: &mut PgConnection, who: &Who, space: Id, channels: impl IntoIterator<Item = Id>, at: i64) -> Result<BTreeMap<Id, Counts>> {
     let rows: Vec<(Uuid, i64, i64, i64)> = sqlx::query_as(
         "select c.id, r.n, (select coalesce(max(n), 0) from messages where channel = c.id and n <= $4),
             (select count(*) from (select from messages where channel = c.id and n > r.n and n <= $4 and by <> $5 and not deleted limit 100) unread)
          from channels c join members m on m.space = c.space and m.account = $2
          cross join lateral (select greatest(m.since, (select n from read_markers where account = m.account and channel = c.id)) as n) r
-         where c.space = $1 and ($3::uuid is null or c.id = $3)",
-    ).bind(space.0).bind(who.account.0).bind(channel.map(|id| id.0)).bind(at).bind(&who.name).fetch_all(db).await?;
+         where c.space = $1 and c.id = any($3)",
+    ).bind(space.0).bind(who.account.0).bind(channels.into_iter().map(|id| id.0).collect::<Vec<_>>()).bind(at).bind(&who.name).fetch_all(db).await?;
     Ok(rows.into_iter().map(|(id, read, last, unread)| (Id(id), Counts { unread, read, last })).collect())
 }
 

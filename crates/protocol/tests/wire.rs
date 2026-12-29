@@ -12,6 +12,26 @@ fn message() -> Message {
     Message { id: id(9), n: 5, changed: 6, at: 7, by: "@mochi:purr.example".into(), text: "hi".into(), reply: Some(id(8)), edited: true, deleted: false }
 }
 
+fn rule() -> Rule {
+    Rule { role: id(6), allow: [Permission::ChannelSee].into(), deny: [Permission::MessageSend].into() }
+}
+
+fn a_channel() -> Channel {
+    Channel { id: id(2), name: "general".into(), kind: Kind::Voice, parent: Some(id(7)), position: 3, topic: "cats".into(), slowmode: 5, rules: vec![rule()] }
+}
+
+fn a_space() -> Space {
+    Space { id: id(1), name: "Cats".into(), description: "Meow".into(), owner: id(4), public: true }
+}
+
+fn a_role() -> Role {
+    Role { id: id(6), name: "Helper".into(), color: "#7fb2ff".into(), position: 1, can: [Permission::MessagePin, Permission::Admin].into() }
+}
+
+fn a_member() -> Member {
+    Member { account: id(4), name: "@mochi:purr.example".into(), roles: vec![id(6)], timeout: 9 }
+}
+
 fn same<T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug>(frame: T) {
     assert_eq!(decode::<T>(&encode(&frame)).expect("CBOR reads back"), frame);
     let json = serde_json::to_string(&frame).expect("JSON writes");
@@ -28,9 +48,27 @@ fn every_frame_reads_back() {
     same(FromApp::History { id: 2, space, channel, before: 50 });
     for action in [
         Action::SpaceCreate { space, name: "Cats".into() },
-        Action::SpaceJoin { space },
+        Action::SpaceChange { space, name: None, description: Some("Meow".into()), public: Some(true) },
+        Action::SpaceGive { space, account: id(4) },
+        Action::SpaceDelete { space },
+        Action::SpaceJoin { space, invite: Some(id(5)) },
         Action::SpaceLeave { space },
-        Action::ChannelCreate { space, channel, name: "general".into() },
+        Action::ChannelCreate { space, channel, name: "general".into(), kind: Kind::Text, parent: None, rules: vec![rule()] },
+        Action::ChannelChange { space, channel, name: Some("cats".into()), topic: None, slowmode: Some(3) },
+        Action::ChannelMove { space, channel, parent: Some(id(7)), after: None },
+        Action::ChannelRole { space, channel, role: id(6), allow: [Permission::ChannelSee].into(), deny: Permissions::default(), clear: Permissions::default() },
+        Action::ChannelDelete { space, channel },
+        Action::RoleCreate { space, role: id(6), name: "Helper".into(), color: String::new(), can: Permissions::default() },
+        Action::RoleChange { space, role: id(6), name: None, color: None, add: [Permission::MemberKick].into(), remove: Permissions::default() },
+        Action::RoleOrder { space, roles: vec![id(6)] },
+        Action::RoleDelete { space, role: id(6) },
+        Action::MemberRole { space, account: id(4), role: id(6), has: true },
+        Action::MemberTimeout { space, account: id(4), minutes: 5, reason: "hissing".into() },
+        Action::MemberKick { space, account: id(4), reason: String::new() },
+        Action::MemberBan { space, account: id(4), reason: String::new() },
+        Action::MemberUnban { space, account: id(4) },
+        Action::InviteCreate { space, invite: id(5), uses: Some(1), hours: None },
+        Action::InviteDelete { space, invite: id(5) },
         Action::MessageSend { space, channel, message: message_id, text: "hi".into(), reply: None },
         Action::MessageEdit { space, channel, message: message_id, text: "hi".into() },
         Action::MessageDelete { space, channel, message: message_id },
@@ -39,13 +77,26 @@ fn every_frame_reads_back() {
         same(FromApp::Do { id: 3, action });
     }
 
+    for query in [Query::Members { space, after: Some(id(4)) }, Query::Invites { space }, Query::Invite { invite: id(5) }, Query::Bans { space }, Query::Audit { space, before: Some(9) }] {
+        same(FromApp::Get { id: 4, query });
+    }
+    let (by, at) = ("@mochi:purr.example".to_owned(), 7);
+    for answer in [
+        Answer::Members { members: vec![a_member()], more: true },
+        Answer::Invites { invites: vec![Invite { id: id(5), by: by.clone(), used: 1, uses: Some(2), until: None }] },
+        Answer::Invite { space: a_space(), members: 3 },
+        Answer::Bans { bans: vec![Ban { account: id(4), name: by.clone(), by: by.clone(), reason: "hissing".into(), at }] },
+        Answer::Audit { lines: vec![Audit { id: 1, at, by: by.clone(), action: "member.kick".into(), about: by.clone(), detail: String::new() }], more: false },
+    ] {
+        same(FromServer::Got { id: 4, answer });
+    }
+
     let counts = BTreeMap::from([(channel, Counts { unread: 1, read: 2, last: 3 })]);
     let (kind, data) = Change::MessageNew(message()).parts();
     let event = Event { n: 5, at: 7, by: "@mochi:purr.example".into(), channel: Some(channel), kind, data };
     same(FromServer::Welcome { protocol: 1, session: id(5), features: vec![], time: 1, limits: Limits { message: MAX_TEXT } });
     same(FromServer::Batch { log: LogId::Space(space), epoch: 1, from: 5, to: 6, events: vec![event], counts: counts.clone() });
-    let channels = vec![Channel { id: channel, name: "general".into() }];
-    let state = Snapshot::Space { space: Space { id: space, name: "Cats".into() }, channels, counts };
+    let state = Snapshot::Space { space: a_space(), roles: vec![a_role()], me: a_member(), channels: vec![a_channel()], counts };
     same(FromServer::Snapshot { log: LogId::Space(space), at: Position { epoch: 1, n: 6 }, state });
     same(FromServer::Gone { log: LogId::Space(space) });
     same(FromServer::Opened { id: 1, channel, at: 6, joined: true, messages: vec![message()] });
@@ -59,9 +110,14 @@ fn every_frame_reads_back() {
 #[test]
 fn every_change_reads_back() {
     for change in [
-        Change::SpaceChanged { name: "Cats".into() },
-        Change::ChannelNew(Channel { id: id(2), name: "general".into() }),
-        Change::MemberJoined { account: id(4), name: "@mochi:purr.example".into() },
+        Change::SpaceChanged(a_space()),
+        Change::RoleChanged(a_role()),
+        Change::RoleDeleted { role: id(6) },
+        Change::RoleOrdered { roles: vec![id(6)] },
+        Change::ChannelChanged(a_channel()),
+        Change::ChannelDeleted { channel: id(2) },
+        Change::MemberJoined(a_member()),
+        Change::MemberChanged(a_member()),
         Change::MemberLeft { account: id(4) },
         Change::MessageNew(message()),
         Change::MessageEdited(message()),
@@ -98,6 +154,14 @@ fn a_later_version_can_add_things() {
     assert_eq!(decode::<FromServer>(&encode(&frame)), Ok(FromServer::Going { wait: 5 }));
     let frame = cbor!({ "t" => "error", "id" => 1, "code" => "too_sparkly" }).expect("a value");
     assert_eq!(decode::<FromServer>(&encode(&frame)), Ok(FromServer::Error { id: Some(1), failure: Code::Unknown.into() }));
+
+    let mut role = Value::serialized(&a_role()).expect("a value");
+    if let Value::Map(fields) = &mut role {
+        fields.last_mut().expect("its permissions").1 = Value::Array(vec![Value::Text("cat.pet".into()), Value::Text("admin".into())]);
+    }
+    assert_eq!(role.deserialized::<Role>().expect("still reads").can, [Permission::Admin].into(), "a permission we don't know");
+    let channel = cbor!({ "id" => "00000000-0000-0000-0000-000000000002", "name" => "cinema", "kind" => "cinema", "position" => 1 }).expect("a value");
+    assert_eq!(channel.deserialized::<Channel>().expect("still reads").kind, Kind::Unknown);
 
     let event = Event { n: 1, at: 1, by: String::new(), channel: None, kind: "cat.sat".into(), data: Value::Text("on the mat".into()) };
     assert_eq!(event.change(), None);
