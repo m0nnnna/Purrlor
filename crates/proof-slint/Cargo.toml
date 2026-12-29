@@ -1,0 +1,15 @@
+[package]
+name = "proof-slint"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+proof-data = { path = "../proof-data" }
+proof-voice = { path = "../proof-voice" }
+slint = "1.19.1"
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+
+[build-dependencies]
+slint-build = "1.19.1"

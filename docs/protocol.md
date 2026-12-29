@@ -1,0 +1,405 @@
+# The Purrlor protocol, version 1
+
+What the rebuilt apps and servers say to each other: one protocol for apps and one for other
+Purrlor servers, built from the same parts. It replaces Matrix. The plan is the Claude Docs doc
+"Purrlor: the Rust rebuild"; this is task R3 of its milestone 0, and `purrlor-server` and
+`purrlor-core` are built from it. Nothing here runs yet. Where the code and this page disagree
+later, fix one of them in the same change.
+
+## The rules everything follows from
+
+1. **Every object has one home server, and its word is final.** Nothing is merged between servers.
+2. **Changes are numbered.** An app says the last number it has and gets what it missed.
+3. **Permissions are decided in one place**, the home server, by one function (`can`).
+4. **The server does the counting and sorting**: unread counts, feeds, search, view counts.
+5. **Sending twice is harmless.** The app makes the ID, so a retry can't make a second message.
+6. **A problem in one log never resets another.** There is no "start over" for the whole app.
+
+## Names and IDs
+
+| Thing | Looks like | Made by |
+|---|---|---|
+| Server | `purr.example` (its domain) | its admin |
+| Person | `@mochi:purr.example` | sign-up; never reused after deletion |
+| Space, channel, message, post, video | a UUIDv7 | the app that creates it |
+| Global reference | `purr.example/<id>` | home server + ID |
+| Media | `purr.example/<BLAKE3 of the file>` | the server that took the upload |
+
+The time inside a UUIDv7 comes from the app's clock, so it is **never** used for order or shown as
+the time. Order is the log number, and the time shown is the home server's.
+
+A create with an ID that already exists returns the existing object if the same person made it with
+the same content, and `conflict` otherwise.
+
+## Logs
+
+A log is a list of changes to one thing, numbered 1, 2, 3 with no holes, kept by its home server.
+
+| Log | Holds | Who follows it |
+|---|---|---|
+| Space | channels, roles, members, settings, and every channel's messages, edits, reactions and pins | its members |
+| DM | members, encrypted messages, encryption changes | the people in it |
+| Account | your Spaces and DMs, read markers, settings, notifications, devices, follows | your own devices |
+| Public | one person's public profile, posts, videos, stories and streams | servers with followers of theirs |
+
+An event:
+
+```json
+{ "n": 48213, "at": 1798531200123, "by": "@mochi:purr.example", "in": "<channel id>",
+  "kind": "message.new", "data": { } }
+```
+
+`n` is the number, `at` the home server's time in milliseconds, `in` the channel (absent when it is
+about the Space itself). An event is stored in the same database transaction as the change it
+describes, so there is never one without the other. The transaction takes a lock on the log's row to
+get its number, which puts one Space's writes in line and leaves other Spaces alone.
+
+### Batches say what they cover
+
+Not everyone sees every event. A person may not be allowed in a channel, or may simply not have it
+open. So events travel in batches that name the range they cover:
+
+```json
+{ "t": "batch", "log": "s/<space id>", "from": 48201, "to": 48213, "events": [ ],
+  "counts": { "<channel id>": { "unread": 7, "mentions": 1, "last": 48212 } } }
+```
+
+- An app takes a batch only if `from` is the number after the last one it has. If it is higher,
+  something was missed, and the app asks again from its own number. If `to` is one it already has, it
+  drops the batch.
+- Events the person may not see are **left out without a mark**. The range still covers them, so
+  they don't look like a gap. This does tell a member that something happened somewhere they can't
+  see, and nothing else about it. That is accepted.
+- Messages in a channel the app hasn't opened are left out too, and show up in `counts`. Changes to
+  the Space itself (channels, roles, members, settings) are always sent.
+
+### Catching up
+
+The server keeps events for 30 days. When an app reconnects it sends its number for each log, and for
+each log it gets one of:
+
+- **a batch** from there to now, if that is 1,000 events or fewer;
+- **a snapshot**: the Space as it is now (channels, roles, the person's own membership, counts), with
+  the number it is true at. The app replaces that log's data and keeps the messages it has, which it
+  joins up when a channel is opened.
+
+Current state and messages live in their own tables, so dropping old events loses nothing.
+
+### Opening a channel
+
+```json
+{ "t": "open", "id": 12, "channel": "<id>", "have": 48190 }
+```
+
+`have` is the last number up to which the app holds this channel without holes (0 for none). The
+answer holds everything in the channel after it, or, if that is over 200 events, the newest 50
+messages and `"joined": false`: the app then shows those and pages back with `history` as the person
+scrolls. After that, the channel's events come in batches until `close`. An app may have 20 channels
+open at once. From its own store it can draw a channel before the answer arrives.
+
+`history` takes a channel, `before` or `around` a number, and a limit of up to 100. Reactions, edits
+and deletions are already applied to what it returns.
+
+### When permissions change
+
+- **You can now see a channel:** `channel.appeared`, with the channel as it is now.
+- **You no longer can:** `channel.gone`. The app deletes what it stored of it.
+- **You leave or are removed:** `space.gone` in your account log. The app deletes the Space.
+
+## The connection
+
+One WebSocket, `wss://<server>/api/v1/live`, and HTTPS for files, sign-in and anything a signed-out
+visitor may read. Frames are CBOR maps with text keys (the JSON here is for reading). The Rust types
+in the shared crate are the definition. The public API for bots and web pages is the same shapes as
+JSON.
+
+```json
+→ { "t": "hello", "protocol": 1, "app": "desktop 2.0.0", "features": [ ],
+    "logs": { "a/@mochi:purr.example": 9120, "s/<id>": 48200 } }
+← { "t": "welcome", "protocol": 1, "session": "<id>", "features": [ ], "time": 1798531200123,
+    "limits": { "message": 8000, "upload": 104857600 } }
+← one batch or snapshot per log, the account's first
+```
+
+The session token goes in the first frame's `token` field, **not** in the address, where proxies log
+it. Browsers use an `HttpOnly`, `Secure`, `SameSite=Strict` cookie instead, and the server checks the
+`Origin` header.
+
+**Requests** carry an `id` that the answer repeats:
+
+```json
+→ { "t": "do", "id": 31, "action": "message.send",
+    "data": { "channel": "<id>", "message": "<uuid>", "text": "morning **all**", "reply": null } }
+← { "t": "done", "id": 31, "log": "s/<space>", "n": 48214 }
+← { "t": "error", "id": 31, "code": "forbidden", "can": "message.send" }
+```
+
+A sent message is drawn at once, greyed. It is confirmed by `done` or by its own event, whichever
+comes first. Unsent ones wait in the app's store, in order per channel, and go out again after a
+reconnect with the same ID.
+
+**Things that only matter now** (typing, who is online, who is speaking) are `now` frames. They have
+no number, aren't stored, and are lost if you are away. Who is **in** a voice channel is Space state
+and is numbered, so nothing polls for it.
+
+Pings go both ways every 25 seconds, and 60 seconds of silence closes the connection. An app
+reconnects after 0.5 s, doubling to 30 s, with a random part so that a restarted server isn't hit by
+everyone at once. A server closing for an update says so first (`going`, with how long to wait).
+
+Any number of tabs and devices may be connected. If an app reads too slowly and 1,000 frames are
+waiting for it, the server drops the connection and the app catches up from its numbers.
+
+### Error codes
+
+`bad_request`, `signed_out`, `step_up` (confirm it's you first), `forbidden`, `not_found` (also for
+things you may not know exist), `conflict`, `too_large`, `slow_down` (with `wait` in ms),
+`home_offline`, `too_old` (update the app), `server_error` (with a reference for the logs).
+
+## Messages
+
+```json
+{ "id": "<uuid>", "text": "look <:blep:9f…> at **this** @mochi:purr.example", "reply": "<id>",
+  "mentions": { "people": ["@mochi:purr.example"], "roles": [], "everyone": false },
+  "files": [{ "media": "purr.example/<hash>", "name": "cat.png", "type": "image/png",
+              "size": 48211, "width": 800, "height": 600, "blur": "<blurhash>" }],
+  "embeds": [], "edited": null }
+```
+
+- Text is Markdown source, up to 8,000 characters. The shared core parses it, so every app draws it
+  the same. Raw HTML is text.
+- The server works out `mentions` from the text and drops those the sender may not make. It also adds
+  `embeds` afterwards, as a `message.embeds` event, following [embeds.md](embeds.md)'s rules on which
+  addresses it may fetch.
+- Files carry their size and shape, so a list never jumps when a picture loads.
+
+Actions: `message.send`, `.edit`, `.delete`, `.react`, `.unreact`, `.pin`, `.unpin`, `.report`. A
+deletion removes the text and files from the database and leaves a marker. Edits keep the older texts
+for moderators for 30 days.
+
+### Unread counts and notifications
+
+The server keeps a marker per person per channel, moved by `read { channel, n }`. It only moves
+forward, unless the person chooses "mark unread". Unread is the number of messages after it from other
+people (shown up to 99+), and mentions are counted apart. The marker is in the account log, so
+reading on one device clears the others.
+
+Each channel, DM and Space has a level: **all**, **mentions** or **nothing**. A channel follows its
+Space unless set. The server decides once per message who to notify, and that one decision feeds
+the badge, the live notification and push. Push carries the channel and a number, never the text of
+a DM.
+
+## Permissions
+
+A Space has an ordered list of roles, each a set of permissions. A person may hold several, and
+everyone holds **Member**. A channel can allow or deny a permission for a role.
+
+`can(person, action, channel)` runs in this order, and the first that answers wins:
+
+1. The Space's owner can do everything.
+2. Banned or not a member: no. (Reading a public Space is separate, below.)
+3. Timed out: may read, nothing else.
+4. `admin` on any of their roles: yes.
+5. The channel's settings for their roles: any **allow** wins, else any **deny**.
+6. Any of their roles has it: yes. Otherwise no.
+
+A private channel is one where Member is denied `channel.see`. Without `channel.see` every other
+permission in that channel is no.
+
+| Group | Permissions |
+|---|---|
+| Everyone by default | `channel.see`, `message.send`, `message.react`, `message.files`, `voice.join`, `voice.speak`, `voice.video`, `voice.screen`, `invite.create` |
+| Moderating | `message.delete`, `message.pin`, `message.slowmode_exempt`, `mention.everyone`, `member.timeout`, `member.kick`, `member.ban`, `voice.mute`, `voice.move`, `report.review`, `news.edit` |
+| Running it | `channel.manage`, `role.manage`, `space.manage`, `emote.manage`, `audit.read`, `admin` |
+
+Nobody can change, remove, time out or ban someone whose highest role is at or above their own, or
+hand out a role at or above their own, or one with a permission they lack. Every action in the last
+two groups is written to the Space's audit log.
+
+The same function is in the shared core, so apps can hide buttons. That is only for looks, and the
+home server always checks again. Slowmode, word filters and timeouts are enforced by the server.
+
+A **public** Space can be read by anyone, signed in or not, in channels Member can see.
+
+**Importing today's roles:** each level becomes a role with everything the levels below it had.
+
+## Accounts and signing in
+
+Passwords are stored with Argon2id. Sessions are random 256-bit tokens, stored hashed, one per device,
+listed in Settings with a button to end each. They last 90 days from last use.
+
+| Step | Address (`/api/v1/auth/…`) |
+|---|---|
+| Start: name and password, or a passkey | `POST login`, `POST passkey/start`, `POST passkey/finish` |
+| Second step | `POST second` with an authenticator code, a passkey or a recovery code |
+| Confirm it's you again | `POST step-up` |
+| Desktop and Android | system browser, back to the app with a one-time code (OAuth 2.1's code flow with PKCE) |
+
+- `login` answers `{ "session": … }`, or `{ "second": ["totp", "passkey", "recovery"], "ticket": … }`.
+  The ticket is good for five minutes and that sign-in only, and **no session exists until the second
+  step is done**.
+- A wrong name and a wrong password look the same and take as long.
+- A passkey that checked the person (PIN, fingerprint or face) counts as both steps.
+- Authenticator codes are six digits over 30 seconds, one step either side, and **each works once**.
+- Turning on a second step gives ten recovery codes, shown once, stored hashed, each good once.
+- Five wrong tries in a row on an account slow it down: 30 seconds, doubling to an hour, for the
+  address trying it. The account itself isn't locked, or anyone could lock out anyone.
+- **Step-up:** changing the password, email, second steps or recovery key, and deleting the account,
+  need a sign-in step from the last ten minutes. So does an admin's server control.
+- An admin can require a second step for everyone, or for moderators and admins. Those people get a
+  session that can only set one up.
+- An admin can remove someone's second steps when they have lost them. This ends all their sessions,
+  tells them, and goes in the server's audit log. It does **not** give access to their DMs.
+
+## DMs
+
+DMs and group DMs use MLS (RFC 9420). The server stores what it can't read.
+
+- **Each device is a member of the group.** Devices upload one-time key packages, and the server asks
+  for more when fewer than 20 are left.
+- **Changes to the group need one order**, and the DM's log gives it. A commit names the epoch it
+  changes. The home server takes the first for each epoch and answers `conflict` to the rest, whose
+  apps apply the winner and try again.
+- **What the server sees:** who is in the DM, when messages are sent and how big they are (padded to
+  steps), and which event an edit or reaction is about. Not text, names of files, or the files.
+- **New devices** are approved from an existing one, or with the recovery key. They join with an
+  external commit, and everyone in the DM is told in the DM.
+
+**Old messages.** MLS deliberately can't read what was sent before a device joined. So each device
+also puts messages it has read into an **archive**, encrypted with a key of the account's own. That
+key is stored on the server wrapped by the recovery key, and is handed to a new device on approval.
+The trade: someone who gets your recovery key and into your account can read your old DMs. Without
+the archive, a new phone would start empty and "unable to decrypt" would be back.
+
+**If a device falls out of step** (it can't process a commit), it leaves and rejoins the group by
+itself, fills in from the archive, and shows at most one line saying so.
+
+Losing every device **and** the recovery key loses the old DMs. The app says this when the key is made
+and asks for one word of it back.
+
+## Posts, the feed, videos and streams
+
+Posts, comments, likes, follows, stories and videos live on their author's home server. A comment or
+like lives with the post it is about.
+
+- **Feeds** are `GET /api/v1/feed?kind=home|everyone|space:<id>|person:<name>&after=<cursor>`. Order
+  is newest first by the time the server showing the feed got the post, then ID. The cursor is that
+  pair, so pages never repeat or skip as new posts arrive.
+- New posts are announced as a `now` frame with a count. The app shows "3 new posts" and **never
+  moves the page by itself**.
+- One answer holds the posts, their authors, counts and whether you liked them: one request a page.
+- Who may see a post is a field, checked by the server: `public`, `followers`, `space:<id>` or
+  `only_me`. Changing it keeps the post, its likes and its comments.
+- **Videos** are uploaded in parts that can be resumed, and are played from signed addresses that
+  last an hour. Views are counted by the server, as in [watch.md](watch.md).
+- **Stories** are deleted by the server after 24 hours, files included.
+- **Live streams:** the streamer gets an address and a key for OBS (RTMP, or WHIP). The key is checked
+  by `purrlor-server` through MediaMTX's sign-in hook, and can be replaced at any time. Viewers watch
+  low-latency HLS. Stream chat is an ordinary channel log that ends with the stream.
+
+## Voice
+
+`voice.join` answers with a LiveKit address and token, good for ten minutes and one room. The server
+makes it after `can`, for the Space's home LiveKit, so someone from another server connects to the
+Space's own. LiveKit tells the server who joined and left through its webhook, and the server puts it
+in the Space's log. A kick, ban or lost permission also removes them from the call.
+
+## Media
+
+`POST /api/v1/media` takes a file, in parts if it is over 8 MB, and answers with its reference and
+shape. The server checks the type from the content, strips location data from pictures, and makes
+thumbnails. `GET /media/<server>/<hash>?size=…` serves it: public files to anyone, and others only with
+a signed address made for someone who may see them. Files in DMs are encrypted by the app first and
+have no thumbnails. Uploads that nothing refers to are deleted after a day.
+
+Media is served with `nosniff` and a policy that allows no scripts, and only pictures, sound and video
+open in the page.
+
+## Between servers
+
+### Knowing each other
+
+`GET https://<server>/.well-known/purrlor`:
+
+```json
+{ "server": "purr.example", "name": "Purr", "protocols": [1], "api": "https://purr.example/api/v1",
+  "keys": [{ "id": "2026-12", "ed25519": "<base64>", "until": null }] }
+```
+
+An admin approves each peer, on both sides, by its address, and is shown a fingerprint to compare.
+From then on its key is **pinned**. A new key counts only if the old one signed it, or an admin
+approves it again. Nothing is taken from, or sent to, a server that isn't approved.
+
+Every request is HTTPS and signed with the server's key (RFC 9421) over the method, the address, the
+body's digest, the time and a random value. Older than five minutes, or a random value seen before, is
+refused.
+
+### Following and acting
+
+A peer opens the same WebSocket with a signed request instead of a session, and follows logs with the
+same numbers, batches and snapshots:
+
+- **Spaces its people are in.** It gets the events of each channel at least one of them can see, with
+  the roles and members, and runs the same `can` to decide which of its people get what.
+- **DMs its people are in**, still encrypted.
+- **Public logs** of people its own people follow, and of everyone listed there if both admins turned
+  that on ("Everyone" across servers).
+
+When someone acts on a thing that lives elsewhere, their server passes it to the home server:
+
+```json
+{ "t": "do", "id": 7, "as": "@luna:other.example", "action": "message.send", "data": { } }
+```
+
+The home server checks that `as` ends in the asking server's name, then treats it as anyone else's. A
+server can speak for its own people and nobody else's. An admin of a server can therefore act as, and
+read what is visible to, anyone with an account there. That is true of any such system, and it is
+why peers are approved by hand.
+
+### When a server is away
+
+- **Its Spaces and DMs** can be read from what peers have stored. Sending answers `home_offline`, and
+  the app keeps the message and offers to send it when the server is back. Voice there doesn't work.
+- **Its people's posts** stay visible. Likes and comments wait in the peer's queue, for up to 7 days,
+  one queue per server so that one being away slows nobody else.
+- When it returns, each side catches up from its numbers, like an app.
+
+A **deletion** is sent to every peer that has the thing, and a Purrlor server must carry it out. A
+modified one could ignore it, and the app doesn't promise otherwise. **Removing a peer** ends its
+connections, removes its people from Spaces here, and deletes what was stored of it.
+
+If a home server restores an old backup, its numbers go back. Each log has an `epoch` that the restore
+tool raises. A follower seeing a new epoch takes a snapshot of that log.
+
+Moving a Space or an account to another server isn't in version 1.
+
+## Changing the protocol
+
+- **Additions don't change the number.** New fields and new kinds of event can come at any time. An
+  app ignores fields it doesn't know. It keeps events it doesn't know, unshown, so an update can show
+  them.
+- **Optional things** are names in `features`, used only if both sides list them.
+- **Anything else** raises `protocol`. A server speaks its own version and the one before it, for apps
+  and for peers, so servers needn't update on the same day.
+- The shared crate keeps an example of each frame and event of every version still spoken, and a test
+  reads them all.
+
+## Limits
+
+| What | Default |
+|---|---|
+| Frame | 1 MB |
+| Actions | 10 a second per person, bursts of 30 |
+| Messages | 5 in 5 seconds per person per channel |
+| Channels in a Space, roles in a Space | 500, 100 |
+| People in a group DM | 25 |
+| Events from one peer | 200 a second, then it waits |
+| Failed sign-ins per address | 20 in 15 minutes |
+
+An admin can change these.
+
+## Decided here, easy to change before milestone 1
+
+- **Roles stack** and can be set per channel. Today a person has one level.
+- **Events are kept for 30 days**, so an app away longer gets snapshots.
+- **An archive for old DMs**, which gives up some of MLS's protection to never lose history.
+- **DM files have no server thumbnails**, because the server can't see them.

@@ -1,0 +1,129 @@
+import { ListView, ScrollView, LineEdit } from "std-widgets.slint";
+
+export struct Row {
+    author: string,
+    tint: color,
+    time: string,
+    follows: bool,
+    text: styled-text,
+    picture: length,
+    reactions: string,
+}
+
+component MessageRow inherits Rectangle {
+    in property <Row> data;
+    background: touch.has-hover ? #1b1d25 : transparent;
+    touch := TouchArea { }
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: root.data.follows ? 2px : 10px;
+        padding-bottom: 2px;
+        spacing: 16px;
+        VerticalLayout {
+            alignment: start;
+            Rectangle {
+                width: 40px;
+                height: root.data.follows ? 0px : 40px;
+                border-radius: 20px;
+                background: root.data.tint;
+            }
+        }
+        VerticalLayout {
+            alignment: start;
+            horizontal-stretch: 1;
+            if !root.data.follows: HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                Text { text: root.data.author; color: root.data.tint; font-weight: 700; }
+                Text { text: root.data.time; color: #7d8290; font-size: 12px; vertical-alignment: center; }
+            }
+            StyledText { text: root.data.text; default-color: #dcdfe6; link-color: #61afef; default-font-size: 15px; }
+            if root.data.picture > 0: HorizontalLayout {
+                alignment: start;
+                Rectangle { width: 320px; height: root.data.picture; border-radius: 8px; background: @linear-gradient(135deg, #61afef, #c678dd); }
+            }
+            if root.data.reactions != "": HorizontalLayout {
+                alignment: start;
+                Rectangle {
+                    background: #242632;
+                    border-radius: 10px;
+                    HorizontalLayout { padding-left: 8px; padding-right: 8px; Text { text: root.data.reactions; font-size: 13px; } }
+                }
+            }
+        }
+    }
+}
+
+export component App inherits Window {
+    title: "Purrlor proof (Slint)";
+    preferred-width: 1400px;
+    preferred-height: 900px;
+    background: #15161c;
+    default-font-size: 15px;
+
+    in property <[color]> spaces;
+    in property <[string]> channels;
+    in property <[string]> people;
+    in property <[Row]> rows;
+    in property <image> video;
+    in property <bool> calling;
+    in-out property <int> space;
+    in-out property <int> channel;
+    in-out property <length> list-y <=> list.content-y;
+    out property <length> list-height: list.content-height;
+    out property <length> list-visible: list.visible-height;
+    callback pick-space(int);
+    callback pick-channel(int);
+
+    HorizontalLayout {
+        ScrollView {
+            width: 72px;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                for tint[i] in root.spaces: Rectangle {
+                    height: 48px;
+                    border-radius: 16px;
+                    background: tint;
+                    opacity: root.space == i ? 1 : 0.7;
+                    Text { text: "S" + i; color: #111; font-weight: 700; }
+                    TouchArea { clicked => { root.pick-space(i); } }
+                }
+            }
+        }
+        Rectangle {
+            width: 240px;
+            background: #191a21;
+            VerticalLayout {
+                padding: 8px;
+                alignment: start;
+                for name[i] in root.channels: Rectangle {
+                    height: 32px;
+                    border-radius: 6px;
+                    background: root.channel == i ? #2a2c37 : transparent;
+                    Text { x: 8px; text: "# " + name; color: root.channel == i ? #fff : #9aa0ad; }
+                    TouchArea { clicked => { root.pick-channel(i); } }
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            if root.calling: Image { height: 360px; source: root.video; image-fit: contain; }
+            list := ListView {
+                for row in root.rows: MessageRow { data: row; }
+            }
+            HorizontalLayout { padding: 16px; LineEdit { placeholder-text: "Message"; } }
+        }
+        Rectangle {
+            width: 220px;
+            background: #191a21;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                alignment: start;
+                for name in root.people: Text { text: name; color: #dcdfe6; }
+            }
+        }
+    }
+}
