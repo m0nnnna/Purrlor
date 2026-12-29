@@ -57,6 +57,8 @@ struct Told {
     ask: bool,
     outbox: VecDeque<Notice>,
     shown: VecDeque<Id>,
+    /// A voice channel a moderator wants them in, and its Space.
+    go: Option<(Id, Id)>,
 }
 
 /// One connection, as the rest of the server sees it.
@@ -111,6 +113,15 @@ impl Wire {
         std::mem::take(&mut lock(&self.told).outbox)
     }
 
+    pub fn go(&self, space: Id, channel: Id) {
+        lock(&self.told).go = Some((space, channel));
+        self.news.notify_one();
+    }
+
+    pub fn going(&self) -> Option<(Id, Id)> {
+        lock(&self.told).go.take()
+    }
+
     pub fn shown(&self, message: Id) {
         let mut told = lock(&self.told);
         if told.shown.len() == SHOWN {
@@ -146,7 +157,7 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Hub {
     pub fn connect(&self, account: Id, session: Id) -> Arc<Wire> {
         let number = self.next.fetch_add(1, Ordering::Relaxed);
-        let wire = Arc::new(Wire { number, account, session, news: Notify::new(), stop: OnceLock::new(), told: Mutex::new(Told { attention: Attention::default(), heard: Instant::now(), ask: false, outbox: VecDeque::new(), shown: VecDeque::new() }) });
+        let wire = Arc::new(Wire { number, account, session, news: Notify::new(), stop: OnceLock::new(), told: Mutex::new(Told { attention: Attention::default(), heard: Instant::now(), ask: false, outbox: VecDeque::new(), shown: VecDeque::new(), go: None }) });
         lock(&self.wires).insert(number, wire.clone());
         wire
     }

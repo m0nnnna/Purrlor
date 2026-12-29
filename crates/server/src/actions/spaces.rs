@@ -1,5 +1,6 @@
 //! Spaces and the ways in and out of them.
 use super::*;
+use crate::voice::Job;
 use purrlor_protocol::{Member, Role, Space};
 
 const MAX_INVITES: i64 = 500;
@@ -82,6 +83,9 @@ impl Doing<'_> {
                 done = n;
             }
         }
+        for call in read::calls(self.app, self.write.db(), id).await? {
+            self.write.rooms.push(Job::Room { channel: call.channel, gone: None });
+        }
         sqlx::query("delete from spaces where id = $1").bind(id.0).execute(self.write.db()).await?;
         sqlx::query("delete from logs where id = $1").bind(LogId::Space(id).to_string()).execute(self.write.db()).await?;
         Ok((mine, done))
@@ -115,7 +119,8 @@ impl Doing<'_> {
     async fn enrol(&mut self, id: Id) -> Result<i64> {
         let me = self.who.account;
         let timeout: Option<i64> = sqlx::query_scalar("select until from timeouts where space = $1 and account = $2").bind(id.0).bind(me.0).fetch_optional(self.write.db()).await?;
-        let member = Member { account: me, name: self.who.name.clone(), roles: vec![], timeout: timeout.unwrap_or(0) };
+        let muted: bool = sqlx::query_scalar("select exists (select from voice_mutes where space = $1 and account = $2)").bind(id.0).bind(me.0).fetch_one(self.write.db()).await?;
+        let member = Member { account: me, name: self.who.name.clone(), roles: vec![], timeout: timeout.unwrap_or(0), muted };
         let (_, n) = self.tell(id, Change::MemberJoined(member)).await?;
         sqlx::query("insert into members (space, account, since, changed) values ($1, $2, $3, $3)").bind(id.0).bind(me.0).bind(n).execute(self.write.db()).await?;
         self.write.add(LogId::Account(me), &self.who.name, None, |_| Change::SpaceJoined { space: id }).await?;
@@ -174,7 +179,7 @@ impl Doing<'_> {
         if let Some(by) = by {
             if by != self.who.account.0 {
                 here.need(Permission::SpaceManage, None)?;
-                let by = self.app.who_is(Id(by)).await?;
+                let by = self.app.who_is(self.write.db(), Id(by)).await?;
                 self.note(id, "invite.delete", &by, "").await?;
             }
             sqlx::query("delete from invites where id = $1").bind(invite.0).execute(self.write.db()).await?;

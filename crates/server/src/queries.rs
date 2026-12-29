@@ -86,6 +86,11 @@ pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
             }
             Ok(Answer::Media { addresses, seconds: (until - now() / 1000).max(0) as u64 })
         }
+        Query::Voice { space, channel } => {
+            let here = Here::find(app, &mut db, who, space, now()).await?;
+            let there = here.channel(&mut db, channel).await?;
+            crate::voice::way_in(app, &here, &there)
+        }
         Query::Upload { upload, size } => {
             if size > app.config.limits.upload {
                 return Err(Code::TooLarge.into());

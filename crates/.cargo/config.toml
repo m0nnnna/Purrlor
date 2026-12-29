@@ -1,3 +1,6 @@
 # Where the tests find PostgreSQL: dev/compose.yml. An address already set wins.
 [env]
 DATABASE_URL = { value = "postgres://postgres:purrlor@127.0.0.1:55432/postgres", force = false }
+# Each test has a pool of five connections out of twenty for all of them. More at once can wait for each other as they
+# finish, for half a minute.
+RUST_TEST_THREADS = { value = "4", force = false }

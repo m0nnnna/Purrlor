@@ -3,7 +3,7 @@ use dioxus::prelude::*;
 use purrlor_core::{Badge, Status, now, protocol::{Action, Answer, Channel, Id, Kind, Level, Permission, Query, Rule}};
 
 use crate::{files::Viewer, search::Search, 
-    chat::Chat, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify}, space::{ChannelSettings, SpaceSettings},
+    call::{CallBar, ChooseSource, Inside, TalkKey, use_voice}, chat::Chat, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify}, space::{ChannelSettings, SpaceSettings},
     state::{Ask, At, Open, may, provide_crowd, use_app}, ui::{Avatar, Dialog, Field, Icon, Pick, Spinner, Switch}, words,
 };
 
@@ -12,6 +12,7 @@ pub fn Shell() -> Element {
     let app = use_app();
     provide_crowd();
     use_notify();
+    use_voice();
     let spaces = use_memo(move || app.look(|store| store.spaces()));
     let at = (app.at)();
 
@@ -89,6 +90,8 @@ pub fn Shell() -> Element {
             None => rsx! {},
         }
         SecurityAlert {}
+        TalkKey {}
+        ChooseSource {}
     }
 }
 
@@ -198,8 +201,6 @@ fn Channels(space: Id, open: Option<Id>) -> Element {
                     } else {
                         div { key: "{channel.id}", class: "channel", "data-on": if open == Some(channel.id) { "true" }, "data-unread": if counts.unread > 0 && level != Level::Nothing { "true" }, "data-quiet": if level == Level::Nothing { "true" },
                             button {
-                                disabled: channel.kind != Kind::Text,
-                                title: if channel.kind == Kind::Voice { "Voice comes later" },
                                 "aria-current": if open == Some(channel.id) { "page" },
                                 onclick: move |_| app.go(At::Space(space, Some(channel.id))),
                                 Icon { name: icon(&channel.kind, &channel.rules, everyone) }
@@ -215,6 +216,9 @@ fn Channels(space: Id, open: Option<Id>) -> Element {
                             if may(&place, Permission::ChannelManage, Some(&channel)) {
                                 button { class: "plain", title: "Settings", "aria-label": "Settings of {channel.name}", onclick: move |_| app.show(Open::Channel(space, channel.id)), Icon { name: "gear" } }
                             }
+                            if channel.kind == Kind::Voice {
+                                Inside { space, channel: channel.id }
+                            }
                         }
                     }
                 }
@@ -222,6 +226,7 @@ fn Channels(space: Id, open: Option<Id>) -> Element {
                     button { class: "link", onclick: move |_| app.show(Open::NewChannel(space, None)), Icon { name: "plus" } "New channel" }
                 }
             }
+            CallBar {}
         }
     }
 }
@@ -335,7 +340,12 @@ fn NewChannel(space: Id, parent: Option<Id>) -> Element {
     let app = use_app();
     let place = use_memo(move || app.place(space));
     let mut parent = use_signal(|| parent);
-    let mut category = use_signal(|| false);
+    let mut kind = use_signal(|| "text");
+    let category = use_memo(move || kind() == "category");
+    let voice = app.now().is_some_and(|client| client.voice());
+    let kinds = [("text", "Text"), ("voice", "Voice: talk, cameras and screens"), ("category", "Category: a heading that channels go under")];
+    let kinds: Vec<_> = kinds.into_iter().filter(|(kind, _)| voice || *kind != "voice").collect();
+    let picked = kinds.clone();
     let name = use_signal(String::new);
     let mut private = use_signal(|| false);
     let mut allowed = use_signal(Vec::<Id>::new);
@@ -361,7 +371,7 @@ fn NewChannel(space: Id, parent: Option<Id>) -> Element {
                 }
                 rules.extend(allowed.into_iter().map(|role| Rule { role, allow: [Permission::ChannelSee].into(), deny: [].into() }));
             }
-            let kind = if category() { Kind::Category } else { Kind::Text };
+            let kind = match kind() { "voice" => Kind::Voice, "category" => Kind::Category, _ => Kind::Text };
             let action = Action::ChannelCreate { space, channel, name: name().trim().into(), kind, parent: parent().filter(|_| !category()), rules };
             if app.settle(action).await {
                 if !category() {
@@ -375,7 +385,7 @@ fn NewChannel(space: Id, parent: Option<Id>) -> Element {
         Dialog { title: if category() { "New category" } else { "New channel" }, onclose: move |()| app.close(),
             form { class: "body", onsubmit: make,
                 Field { label: "Name", value: name, most: 100, focus: true }
-                Switch { label: "Make it a category", hint: "A heading that channels go under.", on: category(), onchange: move |on| category.set(on) }
+                Pick { label: "Kind", at: kind(), options: kinds.iter().map(|(kind, name)| ((*kind).to_owned(), (*name).to_owned())).collect::<Vec<_>>(), onpick: move |to: String| kind.set(picked.iter().find(|(kind, _)| *kind == to).map_or("text", |(kind, _)| kind)) }
                 if !category() && !categories.is_empty() {
                     Under { categories, parent: parent(), onpick: move |to| parent.set(to) }
                 }

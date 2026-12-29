@@ -2,6 +2,7 @@
 // Rust calls these by name, with elements by their id. See src/page.rs.
 window.purrlor = (() => {
   const by = (id) => document.getElementById(id);
+  const from = document.currentScript?.src;
 
   // --- The message list ------------------------------------------------------------------------------------
   // Holds the page still while Rust adds and takes away messages above, and asks for more when an end is near.
@@ -322,8 +323,76 @@ window.purrlor = (() => {
     field.focus();
   }
 
-  /** One video or sound at a time. */
-  addEventListener('play', (event) => document.querySelectorAll('video, audio').forEach((other) => other !== event.target && other.pause()), true);
+  /** One video or sound at a time. The pictures of a call go on whatever else plays. */
+  addEventListener('play', (event) => 'who' in event.target.dataset || document.querySelectorAll('video:not([data-who]), audio').forEach((other) => other !== event.target && other.pause()), true);
+
+  // --- Calls ------------------------------------------------------------------------------------------------
+  // What makes them is large, so a browser fetches it when someone first needs it. The desktop app has it in its page.
+  let hears = null;
+  let calls = null;
+  const script = (name) => new Promise((yes, no) => {
+    const element = document.createElement('script');
+    element.src = new URL(name, from);
+    element.onload = yes;
+    element.onerror = () => {
+      element.remove();
+      no(new Error(`${name} couldn't be fetched`));
+    };
+    document.head.append(element);
+  });
+  const calling = () => (calls ??= (window.purrlorCalls ? Promise.resolve() : script('call.js')).then(() => window.purrlorCalls({ script, tell: (news) => hears?.(news) })).catch((error) => {
+    calls = null;
+    throw error;
+  }));
+  /** Does one of the things in call.js. */
+  const voice = (what, ...about) => void calling().then((all) => all[what](...about), () => what === 'join' && hears?.({ call: about[0].call, over: 'lost' }));
+  /** One of the things in call.js that go on telling. */
+  const ongoing = (what) => (about, tell) => {
+    let [over, end] = [false, null];
+    calling().then((all) => over || (end = all[what](about, tell)), () => {});
+    return () => {
+      over = true;
+      end?.();
+    };
+  };
+  const heard = (_, tell) => {
+    hears = tell;
+    return () => {
+      if (hears !== tell) return;
+      hears = null;
+      calls?.then((all) => all.leave());
+    };
+  };
+
+  /** Says while the key to talk is held. A letter typed into a field is a letter. */
+  function talk(code, tell) {
+    let held = false;
+    const say = (now) => held !== now && tell({ held: (held = now) });
+    const typing = (event) => event.key.length === 1 && event.target.closest?.('input, textarea, [contenteditable]');
+    const down = (event) => event.code === code && !typing(event) && say(true);
+    const up = (event) => event.code === code && say(false);
+    const away = () => say(false);
+    addEventListener('keydown', down, true);
+    addEventListener('keyup', up, true);
+    addEventListener('blur', away);
+    return () => {
+      removeEventListener('keydown', down, true);
+      removeEventListener('keyup', up, true);
+      removeEventListener('blur', away);
+    };
+  }
+  /** The next key pressed, whatever it would do otherwise. Escape is for changing one's mind. */
+  function press(_, tell) {
+    const down = (event) => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      tell({ key: event.code === 'Escape' ? '' : event.code });
+    };
+    addEventListener('keydown', down, true);
+    return () => removeEventListener('keydown', down, true);
+  }
+  /** Lets an element have the whole screen, or gives it back. */
+  const whole = (id) => (document.fullscreenElement ? document.exitFullscreen() : by(id)?.requestFullscreen?.())?.catch(() => {});
 
   // --- The page itself -------------------------------------------------------------------------------------
   /** How long without a touch before nobody is taken to be there. */
@@ -591,7 +660,7 @@ window.purrlor = (() => {
   }
 
   // --- How Rust listens ------------------------------------------------------------------------------------
-  const listeners = { keep, dialog, watch, claim, attach, notices };
+  const listeners = { keep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), talk, press };
   const stops = new Map();
   let next = 0;
   /** Starts one of the above that go on telling. `tell` gets JSON text. The number is for `stop`. */
@@ -610,5 +679,5 @@ window.purrlor = (() => {
     stops.delete(number);
   }
 
-  return { listen, stop, unpick, upload, insert, bottom, show, focus, grow, fill, put, raise, go, title, look, copy, hold, call, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices };
+  return { listen, stop, unpick, upload, insert, bottom, show, focus, grow, fill, put, raise, go, title, look, copy, hold, call, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, whole };
 })();

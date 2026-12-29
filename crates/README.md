@@ -3,7 +3,7 @@
 | Folder | What it is |
 |---|---|
 | `protocol` | What apps and servers say to each other, as types. [docs/protocol.md](../docs/protocol.md) explains it |
-| `server` | `purrlor-server`: accounts, Spaces and their logs, files, link embeds, search, mentions and notifications (with Web Push), on PostgreSQL |
+| `server` | `purrlor-server`: accounts, Spaces and their logs, files, link embeds, search, mentions and notifications (with Web Push), and who may be in which call, on PostgreSQL. LiveKit carries the calls |
 | `core` | `purrlor-core`: the app's own database, catching up, and the queue of unsent messages |
 | `app` | `purrlor-app`: the screens, in Dioxus, for the browser and the desktop. `app/web` is what only a page can do |
 | `deploy` | An image and a compose file for a test server, web app included |
@@ -21,14 +21,18 @@ cargo build -p purrlor-server --features test-sites --example test-server
 node dev/web.mjs
 node dev/passkeys.mjs
 node dev/screens.mjs
+node dev/calls.mjs
 ```
 
 `cargo test` includes `core/tests/network.rs`, which cuts the network 1,000 times and takes about 40 seconds,
 and `core/tests/roles.rs`, which changes roles and channels at random and takes about 20. Who may do what is
 decided by `protocol/src/can.rs` alone, and `server/tests/roles.rs` tries to get around it.
-The last two need `npm ci` in `apps/web`, for Playwright. `dev/screens.mjs` plays fourteen stories with the real
+The last three need `npm ci` in `apps/web`, for Playwright. `dev/screens.mjs` plays fourteen stories with the real
 screens (one of them needs Playwright's whole Chromium, since the headless shell shows no notifications); give it one's name to run only that, and `SHOTS=folder` for pictures. `dev/speed.mjs` measures the app
 against the plan's targets: run it on the full build, with nothing else going on.
+
+`dev/calls.mjs` makes real calls between browsers with made-up cameras and microphones, through the LiveKit of
+`dev/compose.yml`, which tells whatever server listens on port 57883: one run at a time.
 
 Link previews and push are tested against servers of the tests' own, so no real site or push service is ever contacted. Only a server built with the feature `test-sites`
 (`server/examples/test-server.rs`) can be told to reach one; no setting of the real server can.
@@ -59,7 +63,8 @@ is. `--quick` builds sooner and larger. It needs clang, and the `wasm-bindgen`
 program in the version `Cargo.lock` has.
 
 **Desktop:** `cargo run --release -p purrlor-app --features desktop`. Linux needs the WebKitGTK 4.1, libsoup 3 and
-libxdo development packages, and GStreamer's libav plugin (`gstreamer1.0-libav`) to play MP4 videos. It signs in through the system's browser, and keeps its files in
+libxdo development packages, and for calls clang and those of GStreamer (`libgstreamer1.0-dev`,
+`libgstreamer-plugins-base1.0-dev`). To run it, GStreamer's libav plugin (`gstreamer1.0-libav`) plays MP4 videos. It signs in through the system's browser, and keeps its files in
 `~/.local/share/purrlor` (`PURRLOR_DATA` changes that). For Windows, add `--target x86_64-pc-windows-gnu` and
 put the `WebView2Loader.dll` from `target/` beside the program.
 
@@ -81,6 +86,14 @@ How it hangs together:
   what differs: in a browser `page.js` and the service worker `app/web/sw.js` (which does nothing else, and caches
   nothing), and in the desktop app `desktop.rs` (the freedesktop service over D-Bus, or Windows toasts). On Windows
   a notification can be clicked but not taken away again.
+
+- **Calls:** `app/src/call.rs` decides everything (what is on, holding a key, joining again) and draws the call.
+  What carries it does as it is told and answers with news, in the same words everywhere: `app/web/call.js` with
+  LiveKit's kit for browsers (`app/web/livekit`, fetched with the first call) in a browser and on Windows, and
+  `app/src/call_linux.rs` with its Rust kit on Linux, whose web view has no calls. There, sound goes through
+  GStreamer (`sound.rs`, which mixes everyone and takes the echo out), and pictures reach the page as JPEGs that it
+  asks for (`pictures.rs`), no larger than they are shown. The feature `made-up-camera` puts a drawn picture in
+  place of the camera, for tests.
 
 The proofs that decided for Dioxus (the same screen in Dioxus and Slint, a call through LiveKit's Rust SDK with
 its picture passed to the Linux web view, and the Android build) are in the history: `git show a6b665d`.

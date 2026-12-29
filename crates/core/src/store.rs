@@ -2,13 +2,13 @@
 //! it gets us, so stopping at any moment leaves a copy that is behind and never one that is wrong.
 use std::{collections::HashMap, fs, path::Path};
 
-use purrlor_protocol::{Account, Action, Channel, Code, Counts, Embed, Emote, Event, Id, Level, LevelSet, LogId, Member, Message, Permission, Position, Role, SecurityNote, Space, Standing, decode, encode};
+use purrlor_protocol::{Account, Action, Channel, Code, Counts, Embed, Emote, Event, Id, InCall, Level, LevelSet, LogId, Member, Message, Permission, Position, Role, SecurityNote, Space, Standing, decode, encode};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, params};
 use uuid::Uuid;
 
 type Result<T> = rusqlite::Result<T>;
 
-const VERSION: i32 = 3;
+const VERSION: i32 = 4;
 /// What a copy from version 1 lacks. It has no message with files: there were none to be had.
 const TO_2: &str = "
 alter table messages add files blob;
@@ -25,6 +25,11 @@ create table levels (target blob primary key, space blob not null, level text no
 create table security (n integer primary key, data blob not null);
 -- This app's own session, so that it isn't told of what it did itself.
 alter table account add session blob;
+";
+/// What a copy from version 3 lacks: who is in which voice channel. Those from before a server had calls had none.
+const TO_4: &str = "
+create table calls (space blob not null, account blob not null, channel blob not null, data blob not null, primary key (space, account)) without rowid;
+create index calls_channel on calls (channel);
 ";
 const TABLES: &str = "
 create table logs (id text primary key, epoch integer not null, n integer not null) without rowid;
@@ -244,7 +249,10 @@ impl Store {
             if version < 2 {
                 tx.execute_batch(TO_2)?;
             }
-            tx.execute_batch(TO_3)?;
+            if version < 3 {
+                tx.execute_batch(TO_3)?;
+            }
+            tx.execute_batch(TO_4)?;
             tx.pragma_update(None, "user_version", VERSION)?;
             tx.commit()?;
         }
@@ -297,6 +305,14 @@ impl Store {
         let mut emotes: Vec<Emote> = found.query_map([space.0], |row| read(row, 0))?.collect::<Result<_>>()?;
         emotes.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(emotes)
+    }
+
+    /// Who is in a Space's voice channels, by name.
+    pub fn calls(&self, space: Id) -> Result<Vec<InCall>> {
+        let mut found = self.db.prepare_cached("select data from calls where space = ?1")?;
+        let mut calls: Vec<InCall> = found.query_map([space.0], |row| read(row, 0))?.collect::<Result<_>>()?;
+        calls.sort_by_cached_key(|person| (person.name.to_lowercase(), person.account));
+        Ok(calls)
     }
 
     /// A Space's channels from top to bottom, each category followed by what is under it.
@@ -496,7 +512,8 @@ pub fn about(action: &Action) -> (Id, Option<Id>, Option<Id>) {
         | Action::ChannelCreate { space, .. } | Action::ChannelChange { space, .. } | Action::ChannelMove { space, .. } | Action::ChannelRole { space, .. } | Action::ChannelDelete { space, .. }
         | Action::RoleCreate { space, .. } | Action::RoleChange { space, .. } | Action::RoleOrder { space, .. } | Action::RoleDelete { space, .. }
         | Action::MemberRole { space, .. } | Action::MemberTimeout { space, .. } | Action::MemberKick { space, .. } | Action::MemberBan { space, .. } | Action::MemberUnban { space, .. }
-        | Action::InviteCreate { space, .. } | Action::InviteDelete { space, .. } | Action::EmoteAdd { space, .. } | Action::EmoteRename { space, .. } | Action::EmoteDelete { space, .. } => (space, None, None),
+        | Action::InviteCreate { space, .. } | Action::InviteDelete { space, .. } | Action::EmoteAdd { space, .. } | Action::EmoteRename { space, .. } | Action::EmoteDelete { space, .. }
+        | Action::VoiceMute { space, .. } | Action::VoiceMove { space, .. } => (space, None, None),
     }
 }
 
@@ -579,7 +596,7 @@ impl Change<'_> {
     pub fn set_account(&self, account: &Account) -> Result<()> {
         let before: Option<Uuid> = self.0.query_row("select id from account", [], |row| row.get(0)).optional()?;
         if before.is_some_and(|before| before != account.id.0) {
-            for table in ["logs", "spaces", "roles", "channels", "messages", "emotes", "unknown_events", "outbox", "notes", "levels", "security"] {
+            for table in ["logs", "spaces", "roles", "channels", "messages", "emotes", "unknown_events", "outbox", "notes", "levels", "security", "calls"] {
                 self.0.execute(&format!("delete from {table}"), [])?;
             }
         }
@@ -687,6 +704,7 @@ impl Change<'_> {
         self.0.execute("delete from roles where space = ?1", [space.0])?;
         self.0.execute("delete from emotes where space = ?1", [space.0])?;
         self.0.execute("delete from levels where space = ?1", [space.0])?;
+        self.0.execute("delete from calls where space = ?1", [space.0])?;
         self.0.execute("delete from spaces where id = ?1", [space.0]).map(|_| ())
     }
 
@@ -704,6 +722,23 @@ impl Change<'_> {
         emotes.iter().try_for_each(|emote| self.set_emote(space, emote))
     }
 
+    pub fn set_in_call(&self, space: Id, person: &InCall) -> Result<()> {
+        self.0.execute(
+            "insert into calls (space, account, channel, data) values (?1, ?2, ?3, ?4) on conflict do update set channel = ?3, data = ?4",
+            params![space.0, person.account.0, person.channel.0, encode(person)],
+        ).map(|_| ())
+    }
+
+    pub fn forget_in_call(&self, channel: Id, account: Id) -> Result<()> {
+        self.0.execute("delete from calls where channel = ?1 and account = ?2", [channel.0, account.0]).map(|_| ())
+    }
+
+    /// Everyone in a Space's voice channels, in place of who was there.
+    pub fn set_calls(&self, space: Id, calls: &[InCall]) -> Result<()> {
+        self.0.execute("delete from calls where space = ?1", [space.0])?;
+        calls.iter().try_for_each(|person| self.set_in_call(space, person))
+    }
+
     pub fn set_channel(&self, space: Id, channel: &Channel) -> Result<()> {
         let mut set = self.0.prepare_cached("insert into channels (id, space, data) values (?1, ?2, ?3) on conflict do update set data = ?3")?;
         set.execute(params![channel.id.0, space.0, encode(channel)]).map(|_| ())
@@ -714,6 +749,7 @@ impl Change<'_> {
         self.0.execute("delete from outbox where channel = ?1", [channel.0])?;
         self.0.execute("delete from messages where channel = ?1", [channel.0])?;
         self.0.execute("delete from levels where target = ?1", [channel.0])?;
+        self.0.execute("delete from calls where channel = ?1", [channel.0])?;
         self.0.execute("delete from channels where id = ?1", [channel.0]).map(|_| ())
     }
 

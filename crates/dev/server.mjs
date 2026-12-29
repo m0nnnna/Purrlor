@@ -18,9 +18,16 @@ const freePort = () => new Promise((done) => {
   });
 });
 
+/** What connects a server to the LiveKit of compose.yml, whose news goes to this one port. */
+export const LIVEKIT = {
+  PURRLOR_LIVEKIT: 'ws://127.0.0.1:57880', PURRLOR_LIVEKIT_INSIDE: 'http://127.0.0.1:57880',
+  PURRLOR_LIVEKIT_KEY: 'dev-key', PURRLOR_LIVEKIT_SECRET: 'dev-secret-that-is-long-enough-for-livekit',
+};
+export const NEWS_PORT = 57883;
+
 export async function start(what, more = {}, build = 'debug') {
   const program = join(here, `../target/${build}/purrlor-server`);
-  const port = await freePort();
+  const port = more.PURRLOR_LIVEKIT ? NEWS_PORT : await freePort();
   const origin = `http://localhost:${port}`;
   const folder = mkdtempSync(join(tmpdir(), `purrlor-${what}-`));
   const database = `${what}_${process.pid}`;

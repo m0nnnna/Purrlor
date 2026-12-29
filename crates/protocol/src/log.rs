@@ -77,6 +77,11 @@ pub enum Change {
     MessageEdited(Message),
     #[serde(rename = "message.deleted")]
     MessageDeleted { id: Id },
+    /// Someone is in a voice channel. An account is in one at a time, and leaves it before it joins another.
+    #[serde(rename = "voice.joined")]
+    VoiceJoined(InCall),
+    #[serde(rename = "voice.left")]
+    VoiceLeft { channel: Id, account: Id },
     /// What the server made of a message's links, or what is left after one was removed.
     #[serde(rename = "message.embeds")]
     MessageEmbeds { id: Id, embeds: Vec<Embed> },
@@ -113,6 +118,14 @@ impl Change {
     /// Whether it changes a Space's roles or channels, and so perhaps who can see what.
     pub fn shapes(&self) -> bool {
         matches!(self, Self::SpaceChanged(_) | Self::RoleChanged(_) | Self::RoleDeleted { .. } | Self::RoleOrdered { .. } | Self::ChannelChanged(_) | Self::ChannelDeleted { .. })
+    }
+
+    /// The voice channel a change is about. Nobody who can't see that channel may hear of it.
+    pub fn call(&self) -> Option<Id> {
+        match self {
+            Self::VoiceJoined(InCall { channel, .. }) | Self::VoiceLeft { channel, .. } => Some(*channel),
+            _ => None,
+        }
     }
 
     /// The name and contents, as an [`Event`] holds them.
@@ -208,6 +221,17 @@ pub struct Member {
     /// They may only read until then, in the server's milliseconds.
     #[serde(default)]
     pub timeout: i64,
+    /// They can't speak in voice channels, whatever their roles say.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
+}
+
+/// Someone in a voice channel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InCall {
+    pub channel: Id,
+    pub account: Id,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -324,6 +348,9 @@ pub enum Snapshot {
         counts: BTreeMap<Id, Counts>,
         #[serde(default)]
         emotes: Vec<Emote>,
+        /// Who is in those channels' calls.
+        #[serde(default)]
+        calls: Vec<InCall>,
     },
 }
 

@@ -188,6 +188,16 @@ impl Client {
         self.shared.send.notify_one();
     }
 
+    /// Whether the server has calls.
+    pub fn voice(&self) -> bool {
+        self.shared.engine().voice()
+    }
+
+    /// See [`Engine::moved`].
+    pub fn moved(&self) -> Option<(Id, Id)> {
+        self.shared.engine().moved()
+    }
+
     /// Notices the server sent since last asked. [`Client::changed`] says when there may be some.
     pub fn notices(&self) -> Vec<Notice> {
         self.shared.engine().notices()

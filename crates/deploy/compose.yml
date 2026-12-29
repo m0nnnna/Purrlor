@@ -8,6 +8,12 @@
 # then: docker compose up -d --build, and send that domain to port 8080 through a proxy with HTTPS that sets
 # X-Forwarded-For. Make the first admin with: docker compose exec purrlor purrlor-server admin <name>
 #
+# For calls, add these and start with: docker compose --profile calls up -d --build
+#   PURRLOR_LIVEKIT=wss://calls.test.purr.example    where apps find LiveKit: send it to port 7880 through the proxy
+#   PURRLOR_LIVEKIT_IP=203.0.113.7                   this server's public address
+#   PURRLOR_LIVEKIT_SECRET=<something else long>     at least 32 characters
+# Open ports 7881 (TCP) and 7882 (UDP) to the world: sound and pictures don't go through the proxy.
+#
 # Back up all three volumes. Without `keys`, nobody's authenticator or recovery codes work; `media` holds the
 # uploaded files. PURRLOR_UPLOAD_LIMIT in .env is the largest one, in MB (100 without it). A proxy in front has to
 # let requests of 9 MB through: files come in parts of 8.
@@ -24,8 +30,27 @@ services:
       PURRLOR_SIGN_UP: ${PURRLOR_SIGN_UP:-off}
       PURRLOR_BEHIND_PROXY: "on"
       PURRLOR_UPLOAD_LIMIT: ${PURRLOR_UPLOAD_LIMIT:-}
+      # Without the first, there are no calls and the others don't count.
+      PURRLOR_LIVEKIT: ${PURRLOR_LIVEKIT:-}
+      PURRLOR_LIVEKIT_INSIDE: http://livekit:7880
+      PURRLOR_LIVEKIT_KEY: purrlor
+      PURRLOR_LIVEKIT_SECRET: ${PURRLOR_LIVEKIT_SECRET:-}
     ports: ["127.0.0.1:${PURRLOR_PORT:-8080}:8080"]
     volumes: ["keys:/data", "media:/media"]
+  livekit:
+    profiles: [calls]
+    image: livekit/livekit-server:v1.13.10
+    restart: unless-stopped
+    command: --node-ip ${PURRLOR_LIVEKIT_IP:-127.0.0.1}
+    environment:
+      LIVEKIT_KEYS: "purrlor: ${PURRLOR_LIVEKIT_SECRET:-}"
+      LIVEKIT_CONFIG: |
+        port: 7880
+        rtc: { udp_port: 7882, tcp_port: 7881, use_external_ip: false }
+        room: { empty_timeout: 10, departure_timeout: 10, max_participants: 50 }
+        # How the server hears who comes and goes.
+        webhook: { api_key: purrlor, urls: ["http://purrlor:8080/api/v1/voice/news"] }
+    ports: ["127.0.0.1:${PURRLOR_LIVEKIT_PORT:-7880}:7880", "7881:7881", "7882:7882/udp"]
   postgres:
     image: postgres:18-alpine
     restart: unless-stopped

@@ -2,10 +2,10 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use purrlor_core::{Place, Shown, now, protocol::{Action, Channel, Id, MAX_FILES, MAX_TEXT, Level, Message, Permission}, text::{self, Block, Span}};
+use purrlor_core::{Place, Shown, now, protocol::{Action, Channel, Id, Kind, MAX_FILES, MAX_TEXT, Level, Message, Permission}, text::{self, Block, Span}};
 use serde_json::json;
 
-use crate::{
+use crate::{call::{CallBar, Stage, use_calls}, 
     embeds::Embeds, emotes::{self, Drawn, Emotes, Picker, Suggestions}, files::{self, Files},
     mentions::{self, Marks, Offers}, page::{self, use_page}, shell::icon, state::{Ask, At, Found, Open, color, may, use_app, use_crowd}, ui::{Avatar, Icon}, upload::use_uploads, words,
 };
@@ -150,8 +150,16 @@ pub fn Chat(space: Id, channel: Id) -> Element {
     let Channel { name, topic, kind, rules, slowmode, .. } = badge.channel.clone();
     let bell: &'static str = if badge.level == Level::Nothing { "bell-off" } else { "bell" };
     let mut members = app.members;
+    let calls = use_calls();
+    // On a phone there is room for the call or for the messages.
+    let written = use_signal(|| !*app.narrow.peek());
+    let voice = kind == Kind::Voice;
     rsx! {
         main { class: "chat", "aria-label": "{name}",
+            // The lists, where the call is shown otherwise, aren't on the screen.
+            if (app.narrow)() && !calls.is_in(channel) {
+                CallBar {}
+            }
             header {
                 if (app.narrow)() {
                     button { class: "plain", "aria-label": "Back to the channels", onclick: move |_| app.go(At::Space(space, None)), Icon { name: "back" } }
@@ -162,8 +170,13 @@ pub fn Chat(space: Id, channel: Id) -> Element {
                 button { class: "plain", title: "Notifications", "aria-label": "Notifications", onclick: move |_| app.show(Open::Notify(space, channel)), Icon { name: bell } }
                 button { class: "plain", title: "Members", "aria-label": "Members", "aria-pressed": if members() { "true" } else { "false" }, onclick: move |_| members.toggle(), Icon { name: "people" } }
             }
-            Timeline { space, channel, name: name.clone() }
-            Composer { space, channel, name: name.clone(), slowmode, allowed: may(&there, Permission::MessageSend, Some(&badge.channel)), attach: may(&there, Permission::MessageFiles, Some(&badge.channel)), timeout: there.me.timeout }
+            if voice {
+                Stage { space, channel, chat: written }
+            }
+            if !voice || written() || !calls.is_in(channel) {
+                Timeline { space, channel, name: name.clone() }
+                Composer { space, channel, name: name.clone(), slowmode, allowed: may(&there, Permission::MessageSend, Some(&badge.channel)), attach: may(&there, Permission::MessageFiles, Some(&badge.channel)), timeout: there.me.timeout }
+            }
         }
     }
 }

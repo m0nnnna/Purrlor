@@ -138,8 +138,7 @@ pub fn permission(permission: Permission) -> (&'static str, &'static str) {
 pub fn in_use(permission: Permission) -> bool {
     !matches!(
         permission,
-        Permission::MessageReact | Permission::VoiceJoin | Permission::VoiceSpeak | Permission::VoiceVideo | Permission::VoiceScreen | Permission::MessagePin
-            | Permission::VoiceMute | Permission::VoiceMove | Permission::ReportReview | Permission::NewsEdit
+        Permission::MessageReact | Permission::MessagePin | Permission::ReportReview | Permission::NewsEdit
     )
 }
 

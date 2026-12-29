@@ -1,0 +1,298 @@
+// Real calls: browsers with a made-up camera and microphone, through a real LiveKit.
+//
+//   docker compose -f crates/dev/compose.yml up -d --wait
+//   cargo build -p purrlor-server && node dev/web.mjs     (in crates/)
+//   node crates/dev/calls.mjs                             (needs apps/web's npm ci, for Playwright)
+//
+// One story at a time, since LiveKit tells one server. SHOTS=folder keeps pictures.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { LIVEKIT, chromium, start } from './server.mjs';
+
+const server = await start('calls', { PURRLOR_WEB: join(import.meta.dirname, '../target/web'), PURRLOR_BEHIND_PROXY: 'on', ...LIVEKIT });
+const { origin, sql } = server;
+/** Something that talks: a voice's tones, in syllables, so that it isn't taken for noise and filtered out. */
+function voice() {
+  const [rate, seconds] = [48000, 6];
+  const data = Buffer.alloc(rate * seconds * 2);
+  for (let i = 0; i < rate * seconds; i++) {
+    const at = i / rate;
+    const pitch = 130 + 30 * Math.sin(at * 5);
+    const tone = [1, 2, 3, 5, 8, 13].reduce((sum, part) => sum + Math.sin(2 * Math.PI * pitch * part * at) / Math.sqrt(part), 0);
+    data.writeInt16LE(Math.round(tone * 6000 * Math.max(0.05, Math.sin(at * 14)) * (0.7 + 0.3 * Math.sin(at * 3.1))), i * 2);
+  }
+  const head = Buffer.alloc(44);
+  head.write('RIFF');
+  head.writeUInt32LE(36 + data.length, 4);
+  head.write('WAVEfmt ', 8);
+  [16, 0x10001].forEach((value, at) => head.writeUInt32LE(value, 16 + at * 4));
+  head.writeUInt32LE(rate, 24);
+  head.writeUInt32LE(rate * 2, 28);
+  head.writeUInt32LE(0x100002, 32);
+  head.write('data', 36);
+  head.writeUInt32LE(data.length, 40);
+  return Buffer.concat([head, data]);
+}
+const folder = mkdtempSync(join(tmpdir(), 'purrlor-voice-'));
+writeFileSync(join(folder, 'voice.wav'), voice());
+
+// The camera is a moving test picture. The tab itself is what gets shared.
+const browser = await chromium.launch({ channel: 'chromium', args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', `--use-file-for-fake-audio-capture=${join(folder, 'voice.wav')}`, '--auto-select-tab-capture-source-by-title=Purrlor'] });
+const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+const wrong = [];
+const shot = async (page, name) => process.env.SHOTS && page.screenshot({ path: join(process.env.SHOTS, `${name}.png`) });
+const button = (page, name) => page.getByRole('button', { name, exact: true });
+const field = (page, name) => page.getByLabel(name, { exact: true });
+const eventually = async (look, what, seconds = 15) => {
+  for (const until = Date.now() + seconds * 1000; Date.now() < until; await wait(50)) {
+    const found = await look();
+    if (found) return found;
+  }
+  assert.fail(what);
+};
+const step = (() => {
+  let last = Date.now();
+  return (text) => {
+    console.log(`ok   ${text} (${((Date.now() - last) / 1000).toFixed(1)} s)`);
+    last = Date.now();
+  };
+})();
+
+let devices = 0;
+async function device(name, options = {}) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: 'dark', permissions: ['microphone', 'camera'], extraHTTPHeaders: { 'x-forwarded-for': `10.0.1.${++devices}` }, ...options });
+  context.setDefaultTimeout(10000);
+  // What the page plays isn't in the page, so it is remembered here.
+  await context.addInitScript(() => {
+    window.sounds = [];
+    const make = document.createElement.bind(document);
+    document.createElement = (what, ...more) => {
+      const element = make(what, ...more);
+      if (what === 'audio') window.sounds.push(element);
+      return element;
+    };
+  });
+  const page = await context.newPage();
+  page.on('pageerror', (error) => wrong.push(`${name}: ${error.message}`));
+  page.on('console', (line) => {
+    if (process.env.TALK) console.log(name, line.type(), line.text());
+    if (line.type() === 'error' && !/Failed to load resource|WebSocket connection|while trying to \(re\)connect/.test(line.text())) wrong.push(`${name}: ${line.text()}`);
+  });
+  return page;
+}
+async function signUp(name, options) {
+  const page = await device(name, options);
+  await page.goto(origin);
+  await button(page, 'Make an account').click();
+  await field(page, 'Name').fill(name);
+  await field(page, 'Password').fill('correct horse battery');
+  await button(page, 'Make account').click();
+  await page.locator('.shell').waitFor();
+  return page;
+}
+async function newVoice(page, name) {
+  await button(page, 'New channel').click();
+  await field(page, 'Name').fill(name);
+  await field(page, 'Kind').selectOption('voice');
+  await button(page, 'Make it').click();
+  await page.locator('.channel', { hasText: name }).waitFor();
+}
+const channel = (page, name) => page.locator('.channel').filter({ has: page.locator('> button > span', { hasText: name }) });
+const open = (page, name) => channel(page, name).locator('> button').first().click();
+/** Who the list of channels says is in a call. */
+const inside = (page, name) => channel(page, name).locator('.inside-call span:not(.avatar)').allTextContents();
+const insideIs = (page, name, who) => eventually(async () => String((await inside(page, name)).sort()) === String(who), `${name} has ${who}`);
+const enter = async (page, name) => {
+  await open(page, name);
+  await button(page, 'Join the call').click();
+  await page.locator('.stage .tile').first().waitFor();
+};
+const control = (page, name) => page.locator('.controls').getByRole('button', { name, exact: true });
+const tile = (page, name) => page.locator('.tile').filter({ has: page.locator('footer span', { hasText: new RegExp(`^${name}$`) }) });
+const speaks = (page, name) => page.locator('.tile[data-speaking]').filter({ has: page.locator('footer span', { hasText: new RegExp(`^${name}$`) }) }).waitFor({ timeout: 15000 });
+/** The size of a moving picture. */
+const moving = (page, name) => eventually(() => tile(page, name).evaluate(async (tile) => {
+  const video = tile.querySelector('video');
+  if (!video?.videoWidth) return null;
+  const count = () => video.getVideoPlaybackQuality().totalVideoFrames;
+  const before = count();
+  await new Promise((done) => setTimeout(done, 300));
+  return count() > before ? [video.videoWidth, video.videoHeight] : null;
+}).catch(() => null), `${name} moves`);
+const member = async (page, name) => {
+  await page.locator('.members .member', { hasText: name }).click();
+  await page.locator('dialog').waitFor();
+};
+const told = (page, text) => page.locator('.note', { hasText: text }).waitFor({ timeout: 15000 });
+
+try {
+  const ada = await signUp('ada');
+  await button(ada, 'Make or join a Space').first().click();
+  await field(ada, 'Name of a new Space').fill('Friends');
+  await button(ada, 'Make it').click();
+  await ada.getByPlaceholder('Message #general').waitFor();
+  await newVoice(ada, 'Lounge');
+  await newVoice(ada, 'Attic');
+  const space = ada.url().split('/')[4];
+  const members = async (name) => {
+    const page = await signUp(name);
+    sql(`insert into invites (id, space, account) select gen_random_uuid(), '${space}', owner from spaces where id = '${space}' and not exists (select from invites)`);
+    await page.goto(`${origin}/invite/${sql('select id from invites limit 1')}`);
+    await button(page, 'Join').click();
+    await page.locator('.composer').waitFor();
+    return page;
+  };
+  const [bo, cy] = await Promise.all(['bo', 'cy'].map(members));
+  assert(!(await ada.evaluate(() => performance.getEntriesByType('resource').some(({ name }) => /livekit|call\.js/.test(name)))), 'the kit is only fetched for a call');
+
+  await enter(ada, 'Lounge');
+  await insideIs(ada, 'Lounge', ['ada']);
+  await insideIs(cy, 'Lounge', ['ada']);
+  await enter(bo, 'Lounge');
+  await insideIs(cy, 'Lounge', ['ada', 'bo']);
+  await Promise.all([speaks(ada, 'bo'), speaks(bo, 'ada')]);
+  step('two people hear each other, and a third sees who is there');
+
+  await control(ada, 'Mute').click();
+  await tile(bo, 'ada').getByLabel('Muted').waitFor();
+  await control(ada, 'Unmute').click();
+  await tile(bo, 'ada').getByLabel('Muted').waitFor({ state: 'detached' });
+  await speaks(bo, 'ada');
+  await control(ada, 'Deafen: hear nobody').click();
+  await eventually(() => ada.evaluate(() => window.sounds.length && window.sounds.every((sound) => sound.muted)), 'nothing is heard');
+  await tile(bo, 'ada').getByLabel('Muted').waitFor();
+  await control(ada, 'Hear the call again').click();
+  await eventually(() => ada.evaluate(() => window.sounds.some((sound) => !sound.muted && !sound.paused)), 'they are heard again');
+  await speaks(bo, 'ada');
+  await member(ada, 'bo');
+  await ada.getByLabel('How loud they are for you').fill('30');
+  await eventually(() => ada.evaluate(() => window.sounds.some((sound) => Math.abs(sound.volume - 0.3) < 0.01)), 'they are quieter');
+  await ada.keyboard.press('Escape');
+  step('mute, deafen and how loud someone is');
+
+  await control(ada, 'Turn the camera on').click();
+  await moving(ada, 'You');
+  await moving(bo, 'ada');
+  await control(bo, 'Turn the camera on').click();
+  await moving(ada, 'bo');
+  await shot(ada, 'call-cameras');
+  await control(bo, 'Share a screen').click();
+  const size = await moving(ada, "bo's screen");
+  await ada.locator('.tile[data-big][data-screen]').waitFor();
+  await shot(ada, 'call-screen');
+  // Small ones are sent small.
+  await eventually(async () => (await moving(ada, 'bo'))[0] <= 640, 'a small picture is a small stream');
+  await button(ada, "Show everyone the same size").click();
+  await ada.locator('.tile[data-big]').waitFor({ state: 'detached' });
+  await control(bo, 'Stop sharing').click();
+  await tile(ada, "bo's screen").waitFor({ state: 'detached' });
+  step(`cameras and a shared screen (${size.join(' by ')})`);
+
+  await member(ada, 'bo');
+  await ada.getByRole('switch', { name: 'Muted by a moderator' }).click();
+  await control(bo, 'A moderator muted you').waitFor();
+  await tile(ada, 'bo').getByLabel('Muted').waitFor();
+  // Whatever their app does, LiveKit takes no more sound from them.
+  await ada.getByRole('switch', { name: 'Muted by a moderator' }).click();
+  await control(bo, 'Unmute').click();
+  await speaks(ada, 'bo');
+  step('muted by a moderator, and not any more');
+
+  await field(ada, 'In the call of').selectOption({ label: 'Attic' });
+  await insideIs(cy, 'Attic', ['bo']);
+  await bo.locator('.stage .tile').first().waitFor();
+  assert.equal(await bo.locator('.chat > header h2').textContent(), 'Attic', 'the screen goes along');
+  await insideIs(cy, 'Lounge', ['ada']);
+  await button(ada, 'Take them out of the call').click();
+  await told(bo, 'You were taken out of the call.');
+  await insideIs(cy, 'Attic', []);
+  await ada.keyboard.press('Escape');
+  step('moved, and taken out');
+
+  // A key to talk.
+  await button(bo, 'You and your settings').click();
+  await bo.getByRole('tab', { name: 'Calls' }).click();
+  await field(bo, 'Microphone').waitFor();
+  await bo.getByRole('switch', { name: 'Hold a key to talk' }).click();
+  await button(bo, 'Change the key').click();
+  await bo.keyboard.press('KeyG');
+  await bo.locator('dialog b', { hasText: /^G$/ }).waitFor();
+  await shot(bo, 'call-settings');
+  await bo.keyboard.press('Escape');
+  await enter(bo, 'Lounge');
+  await tile(ada, 'bo').getByLabel('Muted').waitFor();
+  await wait(1500);
+  assert.equal(await tile(ada, 'bo').getByLabel('Muted').count(), 1, 'silent until the key is held');
+  await bo.keyboard.down('KeyG');
+  await speaks(ada, 'bo');
+  await bo.keyboard.up('KeyG');
+  await tile(ada, 'bo').getByLabel('Muted').waitFor();
+  await bo.locator('.composer textarea').press('KeyG');
+  assert.equal(await bo.locator('.composer textarea').inputValue(), 'g', 'a letter in a message is a letter');
+  step('a key to talk');
+
+  // The same person on another device.
+  const second = await bo.context().newPage();
+  await second.goto(bo.url());
+  await button(second, 'Join here instead').click();
+  await second.locator('.stage .tile').nth(1).waitFor();
+  await told(bo, 'You joined the call on another device');
+  await insideIs(cy, 'Lounge', ['ada', 'bo']);
+  // As when its window is closed: Playwright's own way of closing doesn't tell the page.
+  await second.goto('about:blank');
+  await insideIs(cy, 'Lounge', ['ada']);
+  step('on one device at a time, and gone when it closes');
+
+  // LiveKit falls over.
+  execFileSync('docker', ['compose', '-f', join(import.meta.dirname, 'compose.yml'), 'restart', '-t', '1', 'livekit'], { stdio: 'ignore' });
+  await enter(cy, 'Lounge');
+  await eventually(async () => (await ada.locator('.tile').count()) === 2 && (await cy.locator('.tile').count()) === 2, 'the call comes back', 60);
+  await speaks(cy, 'ada');
+  await insideIs(ada, 'Lounge', ['ada', 'cy']);
+  step('back by itself after LiveKit was restarted');
+
+  // The channel becomes private while someone is in it.
+  await channel(ada, 'Lounge').hover();
+  await button(ada, 'Settings of Lounge').click();
+  await ada.getByRole('tab', { name: 'Who may do what' }).click();
+  await field(ada, 'Join voice channels').selectOption('deny');
+  await told(cy, 'You were taken out of the call.');
+  await insideIs(ada, 'Lounge', ['ada']);
+  await ada.keyboard.press('Escape');
+  await button(ada, 'Leave the call').click();
+  await insideIs(ada, 'Lounge', []);
+  assert.equal(sql('select count(*) from calls'), '0');
+  step('put out when they may not be there any more, and leaving');
+
+  // On a phone.
+  const phone = await device('ada', { viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true });
+  await phone.goto(origin);
+  await field(phone, 'Name').fill('ada');
+  await field(phone, 'Password').fill('correct horse battery');
+  await button(phone, 'Sign in').click();
+  await phone.locator('.shell').waitFor();
+  await enter(phone, 'Lounge');
+  assert.equal(await phone.locator('.composer').count(), 0, 'the call has the screen to itself');
+  await control(phone, 'Turn the camera on').click();
+  await moving(phone, 'You');
+  await shot(phone, 'call-phone');
+  await button(phone, 'Back to the channels').click();
+  await shot(phone, 'call-phone-list');
+  await open(phone, 'general');
+  await phone.locator('.chat .callbar').waitFor();
+  await shot(phone, 'call-phone-chat');
+  step('on a phone');
+} catch (error) {
+  console.error(error);
+  process.exitCode = 1;
+  if (process.env.SHOTS) await Promise.all(browser.contexts().flatMap((context, at) => context.pages().map((page) => page.screenshot({ path: join(process.env.SHOTS, `end-${at}.png`) }).catch(() => {}))));
+} finally {
+  for (const line of new Set(wrong)) console.log('the page said:', line);
+  if (wrong.length) process.exitCode = 1;
+  await browser.close();
+  await server.drop();
+  rmSync(folder, { recursive: true });
+}

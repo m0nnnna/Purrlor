@@ -7,6 +7,7 @@ mod mentions;
 mod notify;
 mod roles;
 mod spaces;
+mod voice;
 
 use purrlor_protocol::{Action, Change, Channel, Code, Embed, File, Id, Kind, LogId, MAX_FILES, MAX_TEXT, Message, Permission, decode, encode, is_hash, text};
 use sqlx::{FromRow, types::Uuid};
@@ -125,6 +126,8 @@ impl Doing<'_> {
                 self.message_send(space, channel, new).await
             }
             Action::MessageUnembed { space, channel, message, url } => self.message_unembed(space, channel, message, url).await,
+            Action::VoiceMute { space, account, muted } => self.voice_mute(space, account, muted).await,
+            Action::VoiceMove { space, account, channel } => self.voice_move(space, account, channel).await,
             Action::EmoteAdd { space, emote, name, media } => self.emote_add(space, emote, name, media).await,
             Action::EmoteRename { space, emote, name } => self.emote_rename(space, emote, name).await,
             Action::EmoteDelete { space, emote } => self.emote_delete(space, emote).await,

@@ -52,7 +52,7 @@ pub async fn check(app: &App, account: Id, code: &str) -> Result<bool> {
 
 /// Tells the person's other devices. `session` is the one that used the code, which needn't be told.
 pub async fn recovery_used(app: &App, account: Id, session: Id) -> Result<()> {
-    let who = app.who_is(account).await?;
+    let who = app.who_is(&app.db, account).await?;
     let mut write = Write::begin(&app.db).await?;
     super::tell(&mut write, account, &who, Some(session), "recovery.used").await?;
     write.commit(app).await

@@ -156,6 +156,17 @@ pub enum Action {
     /// Lets someone only read for so many minutes. 0 ends it.
     #[serde(rename = "member.timeout")]
     MemberTimeout { space: Id, account: Id, minutes: u32, #[serde(default)] reason: String },
+    /// Whether a member is kept from speaking in this Space's voice channels.
+    #[serde(rename = "voice.mute")]
+    VoiceMute { space: Id, account: Id, muted: bool },
+    /// Asks a member's app to go to another voice channel, or takes them out of the one they are in.
+    #[serde(rename = "voice.move")]
+    VoiceMove {
+        space: Id,
+        account: Id,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        channel: Option<Id>,
+    },
     #[serde(rename = "member.kick")]
     MemberKick { space: Id, account: Id, #[serde(default)] reason: String },
     /// Also for someone who isn't in the Space.
@@ -240,6 +251,9 @@ pub enum Query {
     /// Permission to upload one file without the session, for the desktop app's page.
     #[serde(rename = "upload")]
     Upload { upload: Id, size: u64 },
+    /// The way into a voice channel's call. It is good for a few minutes.
+    #[serde(rename = "voice")]
+    Voice { space: Id, channel: Id },
     /// Messages in the channels this person can see, newest first. `before` is the number of the last one seen.
     #[serde(rename = "search")]
     Search {
@@ -296,6 +310,9 @@ pub enum Answer {
     },
     #[serde(rename = "upload")]
     Upload { query: String },
+    /// LiveKit's address and what lets this person into one call there.
+    #[serde(rename = "voice")]
+    Voice { address: String, token: String },
     #[serde(rename = "search")]
     Search { hits: Vec<Hit>, more: bool },
     /// From a later version.
@@ -306,6 +323,8 @@ pub enum Answer {
 /// What a server sends.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
+// A snapshot is the largest, and there is never more than one of these at a time.
+#[allow(clippy::large_enum_variant)]
 pub enum FromServer {
     Welcome { protocol: u32, session: Id, #[serde(default)] features: Vec<String>, time: i64, limits: Limits },
     /// Everything from `from` to `to` in a log. Events left out (a channel that isn't open, or one this
@@ -352,6 +371,8 @@ pub enum FromServer {
     Pong,
     /// Something to show as a notification.
     Notice(Notice),
+    /// A moderator wants this person in another voice channel. An app that isn't in a call ignores it.
+    Move { space: Id, channel: Id },
     #[serde(other)]
     Unknown,
 }

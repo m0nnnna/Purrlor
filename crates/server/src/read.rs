@@ -1,7 +1,7 @@
 //! Reading for a connection: where a log is, what a Space looks like now, pages of messages.
 use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 
-use purrlor_protocol::{Account, Channel, Code, Counts, Emote, Event, Id, Kind, Level, LevelSet, LogId, MAX_JOIN, Member, Message, PAGE, Permission, Permissions, Role, Rule, SecurityNote, Snapshot, Space, Standing, decode};
+use purrlor_protocol::{Account, Channel, Code, Counts, Emote, Event, Id, InCall, Kind, Level, LevelSet, LogId, MAX_JOIN, Member, Message, PAGE, Permission, Permissions, Role, Rule, SecurityNote, Snapshot, Space, Standing, decode};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction, types::Uuid};
 
 use crate::{App, actions::Stored, auth::sessions::Who, error::{Error, Result}, hub::Entry};
@@ -72,9 +72,10 @@ impl Shape {
         self.channels.iter().filter(|channel| standing.can(Permission::ChannelSee, Some(&channel.rules), 0)).map(|channel| channel.id).collect()
     }
 
-    pub fn snapshot(&self, me: &Member, counts: &BTreeMap<Id, Counts>, emotes: Vec<Emote>) -> Snapshot {
+    pub fn snapshot(&self, me: &Member, counts: &BTreeMap<Id, Counts>, emotes: Vec<Emote>, mut calls: Vec<InCall>) -> Snapshot {
+        calls.retain(|person| counts.contains_key(&person.channel));
         let channels = self.channels.iter().filter(|channel| counts.contains_key(&channel.id)).cloned().collect();
-        Snapshot::Space { space: self.space.clone(), roles: self.roles.clone(), me: me.clone(), channels, counts: counts.clone(), emotes }
+        Snapshot::Space { space: self.space.clone(), roles: self.roles.clone(), me: me.clone(), channels, counts: counts.clone(), emotes, calls }
     }
 }
 
@@ -98,6 +99,12 @@ pub async fn space(db: &mut PgConnection, id: Id) -> Result<Option<Space>> {
 pub async fn emotes(app_domain: &str, db: &mut PgConnection, space: Id) -> Result<Vec<Emote>> {
     let rows: Vec<(Uuid, String, String)> = sqlx::query_as("select id, name, media from emotes where space = $1 order by name").bind(space.0).fetch_all(db).await?;
     Ok(rows.into_iter().map(|(id, name, hash)| Emote { id: Id(id), name, media: format!("{app_domain}/{hash}") }).collect())
+}
+
+/// Everyone in a Space's voice channels, hidden ones included.
+pub async fn calls(app: &App, db: &mut PgConnection, space: Id) -> Result<Vec<InCall>> {
+    let rows: Vec<(Uuid, Uuid, String)> = sqlx::query_as("select c.channel, c.account, a.name from calls c join accounts a on a.id = c.account where c.space = $1 order by c.account").bind(space.0).fetch_all(db).await?;
+    Ok(rows.into_iter().map(|(channel, account, name)| InCall { channel: Id(channel), account: Id(account), name: app.full_name(&name) }).collect())
 }
 
 /// A Space's roles, lowest first.
@@ -136,14 +143,15 @@ pub async fn member(app: &App, db: &mut PgConnection, space: Id, account: Id) ->
 
 /// A page of a Space's members by account, or only one of them.
 pub async fn members(app: &App, db: &mut PgConnection, space: Id, only: Option<Id>, after: Option<Id>, most: i64) -> Result<Vec<(Member, i64)>> {
-    let rows: Vec<(Uuid, String, i64, i64, Vec<Uuid>)> = sqlx::query_as(
+    let rows: Vec<(Uuid, String, i64, i64, bool, Vec<Uuid>)> = sqlx::query_as(
         "select m.account, a.name, m.changed, coalesce((select until from timeouts t where t.space = m.space and t.account = m.account), 0),
+            exists (select from voice_mutes v where v.space = m.space and v.account = m.account),
             array(select role from member_roles r where r.space = m.space and r.account = m.account order by role)
          from members m join accounts a on a.id = m.account
          where m.space = $1 and ($2::uuid is null or m.account = $2) and ($3::uuid is null or m.account > $3) order by m.account limit $4",
     ).bind(space.0).bind(only.map(|id| id.0)).bind(after.map(|id| id.0)).bind(most).fetch_all(db).await?;
-    Ok(rows.into_iter().map(|(account, name, changed, timeout, roles)| {
-        (Member { account: Id(account), name: app.full_name(&name), roles: roles.into_iter().map(Id).collect(), timeout }, changed)
+    Ok(rows.into_iter().map(|(account, name, changed, timeout, muted, roles)| {
+        (Member { account: Id(account), name: app.full_name(&name), roles: roles.into_iter().map(Id).collect(), timeout, muted }, changed)
     }).collect())
 }
 

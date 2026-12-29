@@ -18,8 +18,21 @@ pub struct Config {
     pub limits: Limits,
     /// The folder for uploaded files.
     pub media: PathBuf,
+    /// Without it there are no calls.
+    pub voice: Option<Livekit>,
     /// The folder with the web app, if this server is to serve it.
     pub web: Option<PathBuf>,
+}
+
+/// The LiveKit that carries calls.
+#[derive(Clone)]
+pub struct Livekit {
+    /// Where apps reach it: `wss://calls.purr.example`.
+    pub address: Url,
+    /// Where this server does: `http://livekit:7880`.
+    pub inside: Url,
+    pub key: String,
+    pub secret: String,
 }
 
 #[derive(Clone, Copy)]
@@ -72,7 +85,16 @@ impl Config {
             Some("on") => Ok(true),
             Some(other) => Err(format!("{name} is \"{other}\", and can be on or off")),
         };
+        let address = |name: &str, kinds: [&str; 2]| match Url::parse(&need(name)?) {
+            Ok(url) if kinds.contains(&url.scheme()) && url.has_host() => Ok(url),
+            _ => Err(format!("{name} is not an address that starts with {}:// or {}://", kinds[0], kinds[1])),
+        };
+        let voice = match get("PURRLOR_LIVEKIT") {
+            None => None,
+            Some(_) => Some(Livekit { address: address("PURRLOR_LIVEKIT", ["wss", "ws"])?, inside: address("PURRLOR_LIVEKIT_INSIDE", ["http", "https"])?, key: need("PURRLOR_LIVEKIT_KEY")?, secret: need("PURRLOR_LIVEKIT_SECRET")? }),
+        };
         Ok(Self {
+            voice,
             domain: need("PURRLOR_DOMAIN")?.to_lowercase(),
             origin,
             sign_up: on("PURRLOR_SIGN_UP")?,

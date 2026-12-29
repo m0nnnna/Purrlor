@@ -60,7 +60,7 @@ impl Doing<'_> {
         let (here, last) = self.enter(space).await?;
         here.need(Permission::MemberBan, None)?;
         let member = self.beneath(&here, account, false).await?;
-        let name = self.app.who_is(account).await?;
+        let name = self.app.who_is(self.write.db(), account).await?;
         let at = self.write.at;
         let made = sqlx::query("insert into bans (space, account, by, reason, at) values ($1, $2, $3, $4, $5) on conflict do nothing")
             .bind(space.0).bind(account.0).bind(&self.who.name).bind(reason).bind(at).execute(self.write.db()).await?;
@@ -77,7 +77,7 @@ impl Doing<'_> {
         here.need(Permission::MemberBan, None)?;
         let gone = sqlx::query("delete from bans where space = $1 and account = $2").bind(space.0).bind(account.0).execute(self.write.db()).await?;
         if gone.rows_affected() == 1 {
-            let name = self.app.who_is(account).await?;
+            let name = self.app.who_is(self.write.db(), account).await?;
             self.note(space, "member.unban", &name, "").await?;
         }
         Ok((LogId::Space(space), last))

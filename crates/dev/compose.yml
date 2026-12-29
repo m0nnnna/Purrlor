@@ -13,3 +13,15 @@ services:
       test: ["CMD", "pg_isready", "-U", "postgres"]
       interval: 1s
       retries: 30
+  # Calls, for the tests that make real ones. It tells whoever started it who came and went.
+  livekit:
+    image: livekit/livekit-server:v1.13.10
+    command: --dev --bind 127.0.0.1 --node-ip 127.0.0.1
+    network_mode: host
+    environment:
+      LIVEKIT_CONFIG: |
+        port: 57880
+        rtc: { udp_port: 57882, tcp_port: 57881 }
+        room: { empty_timeout: 5, departure_timeout: 5, max_participants: 50 }
+        webhook: { api_key: dev-key, urls: ["http://127.0.0.1:57883/api/v1/voice/news"] }
+        keys: { dev-key: dev-secret-that-is-long-enough-for-livekit }

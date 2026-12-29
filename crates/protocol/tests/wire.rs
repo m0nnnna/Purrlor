@@ -36,8 +36,12 @@ fn a_role() -> Role {
     Role { id: id(6), name: "Helper".into(), color: "#7fb2ff".into(), position: 1, can: [Permission::MessagePin, Permission::Admin].into() }
 }
 
+fn in_call() -> InCall {
+    InCall { channel: id(2), account: id(4), name: "@mochi:purr.example".into() }
+}
+
 fn a_member() -> Member {
-    Member { account: id(4), name: "@mochi:purr.example".into(), roles: vec![id(6)], timeout: 9 }
+    Member { account: id(4), name: "@mochi:purr.example".into(), roles: vec![id(6)], timeout: 9, muted: false }
 }
 
 fn same<T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug>(frame: T) {
@@ -88,11 +92,13 @@ fn every_frame_reads_back() {
         Action::Read { space, channel, n: 3 },
         Action::NotifyLevel { space, channel: None, level: Some(Level::All) },
         Action::SecuritySeen { n: 3 },
+        Action::VoiceMute { space, account: id(4), muted: true },
+        Action::VoiceMove { space, account: id(4), channel: Some(channel) },
     ] {
         same(FromApp::Do { id: 3, action });
     }
 
-    for query in [Query::Members { space, after: Some(id(4)) }, Query::Invites { space }, Query::Invite { invite: id(5) }, Query::Bans { space }, Query::Audit { space, before: Some(9) }, Query::Media { media: vec!["ab".into()] }, Query::Upload { upload: id(3), size: 5 }, Query::Search { space, channel: Some(channel), text: "cat".into(), author: Some("@mochi:x".into()), files: true, links: false, before: Some((3, id(4))) }] {
+    for query in [Query::Voice { space, channel }, Query::Members { space, after: Some(id(4)) }, Query::Invites { space }, Query::Invite { invite: id(5) }, Query::Bans { space }, Query::Audit { space, before: Some(9) }, Query::Media { media: vec!["ab".into()] }, Query::Upload { upload: id(3), size: 5 }, Query::Search { space, channel: Some(channel), text: "cat".into(), author: Some("@mochi:x".into()), files: true, links: false, before: Some((3, id(4))) }] {
         same(FromApp::Get { id: 4, query });
     }
     let (by, at) = ("@mochi:purr.example".to_owned(), 7);
@@ -101,6 +107,7 @@ fn every_frame_reads_back() {
         Answer::Invites { invites: vec![Invite { id: id(5), by: by.clone(), used: 1, uses: Some(2), until: None }] },
         Answer::Invite { space: a_space(), members: 3 },
         Answer::Bans { bans: vec![Ban { account: id(4), name: by.clone(), by: by.clone(), reason: "hissing".into(), at }] },
+        Answer::Voice { address: "wss://calls.example".into(), token: "t".into() },
         Answer::Audit { lines: vec![Audit { id: 1, at, by: by.clone(), action: "member.kick".into(), about: by.clone(), detail: String::new() }], more: false },
     ] {
         same(FromServer::Got { id: 4, answer });
@@ -111,7 +118,7 @@ fn every_frame_reads_back() {
     let event = Event { n: 5, at: 7, by: "@mochi:purr.example".into(), channel: Some(channel), kind, data };
     same(FromServer::Welcome { protocol: 1, session: id(5), features: vec![], time: 1, limits: Limits { message: MAX_TEXT, upload: 5 } });
     same(FromServer::Batch { log: LogId::Space(space), epoch: 1, from: 5, to: 6, events: vec![event], counts: counts.clone() });
-    let state = Snapshot::Space { space: a_space(), roles: vec![a_role()], me: a_member(), channels: vec![a_channel()], counts, emotes: vec![Emote { id: id(8), name: "blep".into(), media: a_file().media }] };
+    let state = Snapshot::Space { space: a_space(), roles: vec![a_role()], me: a_member(), channels: vec![a_channel()], counts, emotes: vec![Emote { id: id(8), name: "blep".into(), media: a_file().media }], calls: vec![in_call()] };
     same(FromServer::Snapshot { log: LogId::Space(space), at: Position { epoch: 1, n: 6 }, state });
     same(FromServer::Gone { log: LogId::Space(space) });
     same(FromServer::Opened { id: 1, channel, at: 6, joined: true, messages: vec![message()] });
@@ -120,6 +127,7 @@ fn every_frame_reads_back() {
     same(FromServer::Error { id: Some(3), failure: Failure { code: Code::SlowDown, wait: Some(5), reference: None } });
     same(FromServer::Error { id: None, failure: Code::TooOld.into() });
     same(FromServer::Going { wait: 1000 });
+    same(FromServer::Move { space, channel });
     same(FromApp::Use { active: true, notices: true, channel: Some(channel) });
     same(FromApp::Shown { message: message_id });
     same(FromServer::Notice(Notice { title: "t".into(), body: "b".into(), url: "/s".into(), tag: "c".into(), message: Some(message_id), quiet: true }));
@@ -142,6 +150,8 @@ fn every_change_reads_back() {
         Change::MessageNew(message()),
         Change::MessageEdited(message()),
         Change::MessageDeleted { id: id(9) },
+        Change::VoiceJoined(in_call()),
+        Change::VoiceLeft { channel: id(2), account: id(4) },
         Change::SpaceJoined { space: id(1) },
         Change::SpaceGone { space: id(1) },
         Change::Read { channel: id(2), n: 4 },

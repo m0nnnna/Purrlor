@@ -295,7 +295,7 @@ async fn message_sent(app: &App, space_id: Id, channel_id: Id, message: Id) -> R
     let ring = notice((space_id, &space.name), (channel_id, &channel.name), &said, message, 1);
     let (now, delay, gather) = (Instant::now(), app.config.limits.push_delay, app.config.limits.push_gather);
     for (account, held) in candidates {
-        let member = Member { account: Id(account), name: String::new(), roles: held.into_iter().map(Id).collect(), timeout: 0 };
+        let member = Member { account: Id(account), name: String::new(), roles: held.into_iter().map(Id).collect(), timeout: 0, muted: false };
         if !space.standing(&roles, &member).can(Permission::ChannelSee, Some(&channel.rules), 0) {
             continue;
         }

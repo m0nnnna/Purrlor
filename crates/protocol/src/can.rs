@@ -213,7 +213,7 @@ mod tests {
                 role(Id::new(), 2, [MessageDelete, MemberKick].into()),
                 role(Id::new(), 3, [Admin].into()),
             ];
-            let member = Member { account: Id::new(), name: String::new(), roles: held.iter().map(|at| roles[*at].id).collect(), timeout: 0 };
+            let member = Member { account: Id::new(), name: String::new(), roles: held.iter().map(|at| roles[*at].id).collect(), timeout: 0, muted: false };
             Self { space, owner, roles, member }
         }
 

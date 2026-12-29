@@ -10,7 +10,7 @@ use axum::{
     http::HeaderMap,
     response::Response,
 };
-use purrlor_protocol::{Change, Code, Counts, FromApp, FromServer, Id, Event, Limits, LogId, MAX_CATCH_UP, MAX_FRAME, MAX_TEXT, Member, PROTOCOL, Position, decode, encode};
+use purrlor_protocol::{Change, Code, Counts, FromApp, FromServer, Id, Event, Kind, Limits, LogId, MAX_CATCH_UP, MAX_FRAME, MAX_TEXT, Member, PROTOCOL, Position, decode, encode};
 use tokio::time::timeout;
 
 use crate::{App, actions, auth::sessions::{self, Who}, error::{Error, Result}, hub::{Attention, Entry, Stop, Wire}, log::now, queries, read};
@@ -132,7 +132,7 @@ async fn run(app: &App, socket: &mut Socket, token: Option<String>, logs: BTreeM
         return Err(End::Told(Code::NeedsSecond.into()));
     }
     let limits = Limits { message: MAX_TEXT, upload: app.config.limits.upload };
-    live.socket.send(&FromServer::Welcome { protocol: PROTOCOL, session: live.who.session, features: vec![], time: now(), limits }).await?;
+    live.socket.send(&FromServer::Welcome { protocol: PROTOCOL, session: live.who.session, features: if app.voice.on() { vec!["voice".into()] } else { vec![] }, time: now(), limits }).await?;
     live.start(logs).await?;
 
     let (mut ping, mut used) = (tokio::time::interval(PING), Instant::now());
@@ -212,12 +212,18 @@ impl Live<'_> {
         let shape = read::shape(self.app, &mut db, space, &place).await?;
         let counts = read::counts(&mut db, self.who.account, &self.who.name, space, shape.visible(&me), place.last).await?;
         let frame_counts = counts.clone();
-        let state = shape.snapshot(&me, &counts, read::emotes(&self.app.config.domain, &mut db, space).await?);
-        self.spaces.insert(space, Following { at: place.last, epoch: place.epoch, me, shape, counts, open: BTreeSet::new() });
+        let state = shape.snapshot(&me, &counts, read::emotes(&self.app.config.domain, &mut db, space).await?, read::calls(self.app, &mut db, space).await?);
+        let sees = |entry: &Arc<Entry>| entry.change.as_ref().and_then(Change::call).is_none_or(|channel| counts.contains_key(&channel));
         // What they could see when they were last here isn't known, so after a change to that they get it all.
-        match can_catch_up(&place, have).filter(|from| *from >= place.shaped.max(changed)) {
+        let from = can_catch_up(&place, have).filter(|from| *from >= place.shaped.max(changed));
+        let events = match from {
+            // That hasn't changed since, so who was in a channel that is hidden now was hidden all along.
+            Some(from) => read::events(&mut db, log, from, place.last, true).await?.into_iter().filter(sees).collect(),
+            None => Vec::new(),
+        };
+        self.spaces.insert(space, Following { at: place.last, epoch: place.epoch, me, shape, counts, open: BTreeSet::new() });
+        match from {
             Some(from) => {
-                let events = read::events(&mut db, log, from, place.last, true).await?;
                 self.batch(log, place.epoch, from, place.last, events, frame_counts).await
             }
             None => {
@@ -241,6 +247,9 @@ impl Live<'_> {
         }
         if self.wire.asked() {
             self.socket.ping().await?;
+        }
+        if let Some((space, channel)) = self.wire.going() && self.spaces.get(&space).is_some_and(|following| following.counts.contains_key(&channel)) {
+            self.socket.send(&FromServer::Move { space, channel }).await?;
         }
         for notice in self.wire.notices() {
             // Never about a channel they can't see, even if they could a moment ago.
@@ -334,7 +343,7 @@ impl Live<'_> {
                 _ => {}
             }
         }
-        let (mut now_there, mut recount) = (Vec::new(), BTreeSet::new());
+        let (mut now_there, mut recount, mut voices) = (Vec::new(), BTreeSet::new(), BTreeSet::new());
         if let Some(shape) = shape {
             following.shape = shape;
         }
@@ -348,6 +357,9 @@ impl Live<'_> {
                     // Counted below, and not taken for 0: some of it may be from before they could see it.
                     following.counts.insert(channel.id, Counts::default());
                     recount.insert(channel.id);
+                    if channel.kind == Kind::Voice {
+                        voices.insert(channel.id);
+                    }
                 }
                 if new || touched.contains(&channel.id) {
                     now_there.push(Change::ChannelChanged(channel.clone()));
@@ -358,6 +370,12 @@ impl Live<'_> {
                 following.open.remove(&channel);
                 now_there.push(Change::ChannelDeleted { channel });
             }
+        }
+
+        if !voices.is_empty() {
+            // Who came before they could see it. If that is newer than `to`, the events that say so change nothing.
+            let mut db = self.app.db.acquire().await.map_err(Error::from)?;
+            now_there.extend(read::calls(self.app, &mut db, space).await?.into_iter().filter(|person| voices.contains(&person.channel)).map(Change::VoiceJoined));
         }
 
         if recount_all {
@@ -387,7 +405,8 @@ impl Live<'_> {
                 Some(Change::MessageDeleted { .. }) => recount.extend(entry.event.channel.filter(|channel| following.counts.contains_key(channel))),
                 _ => {}
             }
-            if entry.event.channel.is_none_or(|channel| following.open.contains(&channel)) {
+            let hidden = entry.change.as_ref().and_then(Change::call).is_some_and(|channel| !following.counts.contains_key(&channel));
+            if !hidden && entry.event.channel.is_none_or(|channel| following.open.contains(&channel)) {
                 wanted.push(entry);
             }
         }

@@ -14,6 +14,7 @@ mod push;
 mod queries;
 mod read;
 mod tries;
+mod voice;
 mod web;
 
 use std::{net::SocketAddr, ops::Deref, sync::Arc, time::Duration};
@@ -25,7 +26,7 @@ use tokio::net::TcpListener;
 use webauthn_rs::prelude::{Webauthn, WebauthnBuilder};
 
 pub use auth::make_admin;
-pub use config::{Config, Limits};
+pub use config::{Config, Limits, Livekit};
 pub use error::Error;
 pub use log::{drop_old, restored};
 
@@ -48,6 +49,7 @@ pub struct Inner {
     embeds: embed::Embeds,
     push: push::Push,
     notifier: notify::Notifier,
+    voice: voice::Voice,
 }
 
 impl Deref for App {
@@ -68,8 +70,10 @@ impl App {
         let embeds = embed::Embeds::new()?;
         let push = push::Push::new(&config.secret, &config.origin, embeds.sites.clone())?;
         let (notifier, jobs) = notify::Notifier::new();
-        let app = Self(Arc::new(Inner { config, db, hub: Default::default(), webauthn, tickets: Default::default(), buckets: Default::default(), guesses: Default::default(), nobody, shaping: Default::default(), files, embeds, push, notifier }));
+        let (voice, rooms) = voice::Voice::new(config.voice.clone())?;
+        let app = Self(Arc::new(Inner { config, db, hub: Default::default(), webauthn, tickets: Default::default(), buckets: Default::default(), guesses: Default::default(), nobody, shaping: Default::default(), files, embeds, push, notifier, voice }));
         notify::start(app.clone(), jobs);
+        voice::start(app.clone(), rooms);
         Ok(app)
     }
 
@@ -77,8 +81,10 @@ impl App {
         format!("@{name}:{}", self.config.domain)
     }
 
-    async fn who_is(&self, account: Id) -> error::Result<String> {
-        let name: Option<String> = sqlx::query_scalar("select name from accounts where id = $1").bind(account.0).fetch_optional(&self.db).await?;
+    /// Takes the connection to look with: in the middle of a change that has to be the change's own. Waiting for a
+    /// second one while holding the first stops everything once enough do it at once.
+    async fn who_is(&self, db: impl sqlx::PgExecutor<'_>, account: Id) -> error::Result<String> {
+        let name: Option<String> = sqlx::query_scalar("select name from accounts where id = $1").bind(account.0).fetch_optional(db).await?;
         Ok(self.full_name(&name.ok_or(Code::NotFound)?))
     }
 
@@ -114,12 +120,14 @@ impl App {
     }
 
     fn router(self) -> Router {
-        let web = self.config.web.as_deref().map(web::files).unwrap_or_default();
+        let web = self.config.web.as_deref().map(|folder| web::files(folder, self.config.voice.as_ref())).unwrap_or_default();
         Router::new()
             .route("/api/v1/server", get(about))
             .route("/api/v1/live", get(live::connect))
             .route("/healthz", get(healthy))
             .nest("/api/v1/auth", auth::routes())
+            .route("/api/v1/voice/news", post(voice::news))
+            .route("/api/v1/voice/leave", post(voice::gone))
             .nest("/api/v1/push", push::routes())
             .route("/api/v1/media", post(media::upload).options(media::preflight))
             .route("/media/{server}/{hash}", get(media::serve))

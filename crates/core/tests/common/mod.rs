@@ -20,7 +20,7 @@ pub async fn serve(db: &PgPool) -> Server {
         sign_up: true,
         behind_proxy: false,
         secret: [7; 32],
-        limits: Limits { actions: (1e6, 1e6), messages: (1e6, 1e6), reads: (1e6, 1e6), ..Limits::default() }, web: None,
+        limits: Limits { actions: (1e6, 1e6), messages: (1e6, 1e6), reads: (1e6, 1e6), ..Limits::default() }, web: None, voice: None,
         // Nothing here uploads anything.
         media: std::env::temp_dir().join("purrlor-core-tests"),
     };

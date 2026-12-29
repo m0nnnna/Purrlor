@@ -2,7 +2,7 @@
 use dioxus::prelude::*;
 use purrlor_core::{Place, now, protocol::{Action, Id, Member, Permission, Role}};
 
-use crate::{state::{Ask, Open, color, may, use_app, use_crowd}, ui::{Avatar, Dialog, Field, Icon, Pick, Switch, named}, words};
+use crate::{call::VoiceOf, state::{Ask, Open, color, may, use_app, use_crowd}, ui::{Avatar, Dialog, Field, Icon, Pick, Switch, named}, words};
 
 /// Drawn at once. The rest can be searched for.
 const MOST: usize = 200;
@@ -123,6 +123,7 @@ pub fn MemberCard(space: Id, account: Id) -> Element {
                         p { class: "quiet", "This Space has no roles yet." }
                     }
                 }
+                VoiceOf { space, member: member.clone(), me, above }
                 if timeout || kick || ban {
                     fieldset { class: "picks apart",
                         legend { "Moderation" }

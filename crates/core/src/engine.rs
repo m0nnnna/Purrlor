@@ -88,6 +88,10 @@ pub struct Engine {
     /// How the app says it is being used, to say again on each connection.
     attention: Option<(bool, bool, Option<Id>)>,
     notices: Vec<Notice>,
+    /// Whether the server has calls, as it last said.
+    voice: bool,
+    /// Where a moderator wants this person to be: a Space and its voice channel.
+    moved: Option<(Id, Id)>,
 }
 
 impl Engine {
@@ -110,6 +114,8 @@ impl Engine {
             session: None,
             attention: None,
             notices: Vec::new(),
+            voice: false,
+            moved: None,
         }
     }
 
@@ -153,6 +159,16 @@ impl Engine {
         if self.greeted {
             self.out.push(FromApp::Shown { message });
         }
+    }
+
+    /// Whether the server has calls.
+    pub fn voice(&self) -> bool {
+        self.voice
+    }
+
+    /// Where to go on with the call, if a moderator asked for that since last looked.
+    pub fn moved(&mut self) -> Option<(Id, Id)> {
+        self.moved.take()
     }
 
     /// Notices the server sent, for the app to show.
@@ -435,7 +451,8 @@ impl Engine {
     /// Takes in a frame.
     pub fn receive(&mut self, frame: FromServer, now: i64) -> Stored<Verdict> {
         match frame {
-            FromServer::Welcome { session, .. } => {
+            FromServer::Welcome { session, features, .. } => {
+                self.voice = features.iter().any(|feature| feature == "voice");
                 self.greeted = true;
                 self.session = Some(session);
                 self.store.set_session(session)?;
@@ -505,6 +522,7 @@ impl Engine {
                     self.notices.push(notice);
                 }
             }
+            FromServer::Move { space, channel } => self.moved = Some((space, channel)),
             FromServer::Pong | FromServer::Unknown => {}
         }
         Ok(Verdict::Go)
@@ -599,7 +617,7 @@ impl Engine {
                 // The first time, there was no account to note this session at when the server greeted us.
                 self.session.map_or(Ok(()), |session| self.store.set_session(session))
             }
-            Snapshot::Space { space, roles, me, channels, counts, emotes } => {
+            Snapshot::Space { space, roles, me, channels, counts, emotes, calls } => {
                 let id = space.id;
                 self.store.write(|change| {
                     // After a restored backup the same numbers mean other things, so messages held by them are no use.
@@ -613,6 +631,7 @@ impl Engine {
                         change.set_role(id, role)?;
                     }
                     change.set_emotes(id, &emotes)?;
+                    change.set_calls(id, &calls)?;
                     for old in change.channel_ids(id)? {
                         if !channels.iter().any(|channel| channel.id == old) {
                             change.forget_channel(old)?;
@@ -726,6 +745,8 @@ fn apply(change: &Change, log: LogId, event: &Event) -> Stored<()> {
         (What::ChannelDeleted { channel }, _) => change.forget_channel(channel),
         (What::EmoteChanged(emote), _) => change.set_emote(space, &emote),
         (What::EmoteDeleted { emote }, _) => change.forget_emote(emote),
+        (What::VoiceJoined(person), _) => change.set_in_call(space, &person),
+        (What::VoiceLeft { channel, account }, _) => change.forget_in_call(channel, account),
         (What::MessageEmbeds { id, embeds }, _) => change.set_embeds(id, event.n, &embeds),
         (What::MessageNew(message) | What::MessageEdited(message), Some(channel)) => {
             match change.held(channel)? {

@@ -165,7 +165,7 @@ reconnect with the same ID.
 
 **Looking something up** that isn't kept on every device goes the same way: `{ "t": "get", "id": 32, "get":
 "members", "data": { "space": "<id>" } }`, answered by `got`. There are `members` (500 a page), `invites`,
-`invite` (which Space one leads to, before joining), `bans` and `audit` (100 a page, newest first). `media`,
+`invite` (which Space one leads to, before joining), `voice` (see [Voice](#voice)), `bans` and `audit` (100 a page, newest first). `media`,
 `upload` (see [Media](#media)) and `search` (see [Search](#search)) go this way too.
 
 **Things that only matter now** (typing, who is online, who is speaking) are `now` frames. They have
@@ -487,10 +487,35 @@ like lives with the post it is about.
 
 ## Voice
 
-`voice.join` answers with a LiveKit address and token, good for ten minutes and one room. The server
-makes it after `can`, for the Space's home LiveKit, so someone from another server connects to the
-Space's own. LiveKit tells the server who joined and left through its webhook, and the server puts it
-in the Space's log. A kick, ban or lost permission also removes them from the call.
+A channel of the kind `voice` has a call, and messages like any other. A server that has calls says `voice`
+among the `features` of its `welcome`.
+
+**Getting in.** `get voice { space, channel }` is answered by `{ "address", "token" }`: where the Space's own
+LiveKit is, and a token for one room and one account, good for ten minutes. The server makes it after `can`,
+with `voice.join`, and it says what they may send: `voice.speak` the microphone, `voice.video` a camera and
+`voice.screen` a screen with its sound. The room is the channel's ID, and the name in it the account's. Someone
+from another server connects to the Space's own LiveKit too. An account is in one call at a time: joining
+another, or the same from another device, ends the first.
+
+**Who is in** comes as `voice.joined { channel, account, name }` and `voice.left { channel, account }` in the
+Space's log, only to those who can see the channel, and as `calls` in its snapshot. LiveKit's webhook
+(`POST /api/v1/voice/news`, signed by it) only tells the server where to look. The server then asks LiveKit who
+is there, and looks at everything once a minute besides, so lost or late news leaves nothing wrong for long. An
+app that is being closed says so with `POST /api/v1/voice/leave { "channel" }`: LiveKit alone would wait
+a while for it to come back.
+
+**Losing it.** Whoever may not be in the call any more is taken out: kicked, banned, timed out, signed out of
+the app they are in it with, or without `channel.see` or `voice.join`. Losing one of the other three takes away
+what it lets them send, at once.
+
+**Moderating.** `voice.mute { space, account, muted }` keeps a member from speaking in all the Space's calls,
+and `muted` is part of the member. Leaving and coming back doesn't end it. Taking it back doesn't turn their
+microphone on: they do that. `voice.move { space, account, channel? }` sends the person's apps a frame
+`{ "t": "move", "space", "channel" }`, and the one that is in the call goes on in that channel; without
+`channel` it takes them out. They have to be allowed into the channel themselves. Both go in the audit log, and
+neither works on someone at or above one's own role.
+
+Calls are encrypted between each device and LiveKit, and not beyond it: the server's owner could listen in.
 
 ## Media
 

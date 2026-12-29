@@ -2,6 +2,9 @@
 //! and hold no logic of their own.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod call;
+#[cfg(all(target_os = "linux", feature = "desktop"))]
+mod call_linux;
 mod chat;
 #[cfg(not(target_family = "wasm"))]
 mod desktop;
@@ -36,7 +39,12 @@ fn main() {
     {
         use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
         let window = WindowBuilder::new().with_title("Purrlor").with_inner_size(LogicalSize::new(1280.0, 820.0)).with_min_inner_size(LogicalSize::new(360.0, 480.0));
-        let head = format!("<style>{}</style><script>{}</script>", include_str!("../web/app.css"), include_str!("../web/page.js"));
+        #[cfg(target_os = "linux")]
+        let calls = [include_str!("../web/call_linux.js")];
+        // The kit first: what follows doesn't look for it then.
+        #[cfg(not(target_os = "linux"))]
+        let calls = [include_str!("../web/livekit/livekit-client.umd.js"), include_str!("../web/call.js")];
+        let head = format!("<style>{}</style><script>{}</script><script>{}</script>", include_str!("../web/app.css"), include_str!("../web/page.js"), calls.join("</script><script>"));
         LaunchBuilder::desktop().with_cfg(Config::new().with_window(window).with_menu(None).with_disable_drag_drop_handler(true).with_custom_head(head).with_background_color((5, 6, 7, 255))).launch(Root);
     }
     #[cfg(not(feature = "desktop"))]
@@ -48,6 +56,7 @@ fn Root() -> Element {
     let app = App::provide();
     files::provide_addresses();
     embeds::provide_playing();
+    call::Calls::provide(app);
     let (mut looking, mut narrow, mut at, mut idle) = (app.looking, app.narrow, app.at, app.idle);
     // Whether there is anyone to connect as. In a browser only the server knows.
     let mut signed_in = use_signal(|| None::<bool>);

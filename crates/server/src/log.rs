@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use purrlor_protocol::{Change, Code, Event, Id, LogId, encode};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
-use crate::{App, error::{Error, Result}, notify::Job};
+use crate::{App, error::{Error, Result}, notify::Job, voice};
 
 /// Events are kept for this long. An app that was away longer gets snapshots.
 const KEEP_DAYS: i64 = 30;
@@ -23,12 +23,14 @@ pub struct Write {
     events: Vec<(LogId, Event)>,
     /// What to notify about once this is stored.
     pub jobs: Vec<Job>,
+    /// Calls to look at once this is stored, apart from those its events are about.
+    pub rooms: Vec<voice::Job>,
     pub at: i64,
 }
 
 impl Write {
     pub async fn begin(pool: &PgPool) -> Result<Self> {
-        Ok(Self { tx: pool.begin().await?, events: Vec::new(), jobs: Vec::new(), at: now() })
+        Ok(Self { tx: pool.begin().await?, events: Vec::new(), jobs: Vec::new(), rooms: Vec::new(), at: now() })
     }
 
     pub fn db(&mut self) -> &mut PgConnection {
@@ -83,6 +85,9 @@ impl Write {
         // A task of its own, so that a visitor hanging up can't come between the two.
         let done = tokio::spawn(async move {
             self.tx.commit().await?;
+            for job in self.rooms.into_iter().chain(self.events.iter().filter_map(|(log, event)| voice::Job::after(*log, event))) {
+                app.voice.tell(job);
+            }
             for (log, event) in self.events {
                 app.hub.publish(log, event);
             }

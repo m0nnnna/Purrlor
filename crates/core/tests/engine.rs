@@ -54,10 +54,10 @@ impl Test {
         let state = Snapshot::Space {
             space: Space { id: self.space, name: "Cats".into(), description: String::new(), owner: Id::new(), public: false },
             roles: vec![role(self.space, 0, &[Permission::ChannelSee, Permission::MessageSend])],
-            me: Member { account: self.account, name: ME.into(), roles: vec![], timeout: 0 },
+            me: Member { account: self.account, name: ME.into(), roles: vec![], timeout: 0, muted: false },
             channels: vec![channel(self.channel, "general", 0)],
             counts: BTreeMap::new(),
-            emotes: vec![],
+            emotes: vec![], calls: vec![],
         };
         self.take(FromServer::Snapshot { log: LogId::Space(self.space), at: Position { epoch, n }, state });
     }
@@ -341,8 +341,8 @@ fn roles_and_channels_follow_their_events() {
     let place = |test: &Test| test.engine.store.place(space).unwrap().unwrap();
     assert!(!place(&test).can(Permission::MessagePin, None, 0));
 
-    let me = |roles: Vec<Id>| Change::MemberChanged(Member { account, name: ME.into(), roles, timeout: 0 });
-    let other = Change::MemberChanged(Member { account: Id::new(), name: "@luna:purr.example".into(), roles: vec![boss], timeout: 0 });
+    let me = |roles: Vec<Id>| Change::MemberChanged(Member { account, name: ME.into(), roles, timeout: 0, muted: false });
+    let other = Change::MemberChanged(Member { account: Id::new(), name: "@luna:purr.example".into(), roles: vec![boss], timeout: 0, muted: false });
     let events = [Change::RoleChanged(role(helper, 1, &[Permission::MessagePin])), Change::RoleChanged(role(boss, 1, &[Permission::Admin])), Change::RoleOrdered { roles: vec![boss, helper] }, me(vec![helper]), other];
     test.batch(11, 15, events.into_iter().zip(11..).map(|(change, n)| event(n, None, change)).collect());
     let now = place(&test);
@@ -390,7 +390,7 @@ fn lookups_are_answered_or_refused() {
 }
 
 fn person(name: &str) -> Member {
-    Member { account: Id::new(), name: format!("@{name}:purr.example"), roles: vec![], timeout: 0 }
+    Member { account: Id::new(), name: format!("@{name}:purr.example"), roles: vec![], timeout: 0, muted: false }
 }
 
 /// The number of the last request for members, and after whom.
@@ -603,11 +603,59 @@ fn a_saved_copy_from_before_files_is_brought_up_to_date() {
     drop(Store::open(&path).unwrap());
     // As version 1 left it.
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("alter table messages drop column files; alter table messages drop column embeds; drop table emotes; alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; pragma user_version = 1; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("alter table messages drop column files; alter table messages drop column embeds; drop table emotes; alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; drop table calls; pragma user_version = 1; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     let store = Store::open(&path).unwrap();
     assert_eq!(store.note("at").unwrap().as_deref(), Some("here"));
     assert!(store.emotes(Id::new()).unwrap().is_empty() && store.messages(Id::new(), None, 9).unwrap().is_empty());
+}
+
+/// Version 3 knew of no calls.
+#[test]
+fn a_saved_copy_from_before_calls_is_brought_up_to_date() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("store.db");
+    drop(Store::open(&path).unwrap());
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("drop table calls; pragma user_version = 3; insert into notes values ('at', 'here')").unwrap();
+    drop(db);
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(store.note("at").unwrap().as_deref(), Some("here"));
+    let (space, person) = (Id::new(), InCall { channel: Id::new(), account: Id::new(), name: "@luna:purr.example".into() });
+    store.write(|change| change.set_in_call(space, &person)).unwrap();
+    assert_eq!(store.calls(space).unwrap(), [person]);
+}
+
+#[test]
+fn who_is_in_a_call_follows_its_events() {
+    let mut test = Test::new();
+    let (lounge, attic) = (Id::new(), Id::new());
+    let made = |id, name| Change::ChannelChanged(Channel { kind: Kind::Voice, ..channel(id, name, 1) });
+    let luna = |channel| InCall { channel, account: Id(uuid::Uuid::from_bytes([7; 16])), name: "@luna:purr.example".into() };
+    test.batch(10, 13, vec![event(11, Some(lounge), made(lounge, "Lounge")), event(12, Some(attic), made(attic, "Attic")), event(13, None, Change::VoiceJoined(luna(lounge)))]);
+    assert_eq!(test.engine.store.calls(test.space).unwrap(), [luna(lounge)]);
+    // From one to the other, and out.
+    let out = Change::VoiceLeft { channel: lounge, account: luna(lounge).account };
+    test.batch(13, 15, vec![event(14, None, out.clone()), event(15, None, Change::VoiceJoined(luna(attic)))]);
+    assert_eq!(test.engine.store.calls(test.space).unwrap(), [luna(attic)]);
+    // Word that they left where they aren't any more changes nothing.
+    test.batch(15, 16, vec![event(16, None, out)]);
+    assert_eq!(test.engine.store.calls(test.space).unwrap(), [luna(attic)]);
+    // A whole Space from the server says who is there now.
+    test.snapshot(2, 20);
+    assert!(test.engine.store.calls(test.space).unwrap().is_empty());
+}
+
+#[test]
+fn a_move_is_told_once_and_calls_are_there_if_the_server_says_so() {
+    let mut test = Test::new();
+    assert!(!test.engine.voice());
+    test.engine.hello(None).unwrap();
+    test.take(FromServer::Welcome { protocol: 1, session: Id::new(), features: vec!["voice".into()], time: 0, limits: Limits { message: MAX_TEXT, upload: 1 } });
+    assert!(test.engine.voice());
+    let to = (test.space, Id::new());
+    test.take(FromServer::Move { space: to.0, channel: to.1 });
+    assert_eq!((test.engine.moved(), test.engine.moved()), (Some(to), None));
 }
 
 /// Version 2 knew of no mentions, levels or security notes. A copy of it is brought up to date, keeping what it
@@ -619,7 +667,7 @@ fn a_saved_copy_from_before_notifications_is_brought_up_to_date() {
     drop(Store::open(&path).unwrap());
     // As version 2 left it.
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; pragma user_version = 2; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; drop table calls; pragma user_version = 2; insert into notes values ('at', 'here')").unwrap();
     db.execute("insert into messages (id, channel, n, changed, at, author, text, edited, deleted) values (?1, ?2, 1, 1, 1, '@luna:x', 'old', 0, 0)", [vec![1u8; 16], vec![2u8; 16]]).unwrap();
     drop(db);
     let mut store = Store::open(&path).unwrap();
