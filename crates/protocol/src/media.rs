@@ -1,0 +1,223 @@
+//! Files, custom emotes and link embeds, as messages and Spaces carry them.
+
+use serde::{Deserialize, Serialize};
+
+use crate::Id;
+
+/// Files in one message.
+pub const MAX_FILES: usize = 10;
+/// Embeds under one message.
+pub const MAX_EMBEDS: usize = 3;
+/// A file over this goes up in parts, none larger.
+pub const PART: u64 = 8 * 1024 * 1024;
+/// Custom emotes in a Space.
+pub const MAX_EMOTES: usize = 200;
+/// An emote's picture, in bytes.
+pub const MAX_EMOTE_SIZE: u64 = 512 * 1024;
+/// A search's text, in characters.
+pub const MAX_SEARCH: usize = 200;
+
+/// A file on a server: what it is and how much room it takes, so a list never jumps when it loads.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct File {
+    /// `purr.example/<BLAKE3 of the file>`
+    pub media: String,
+    #[serde(default)]
+    pub name: String,
+    /// The server's own reading of the content.
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    #[serde(default)]
+    pub size: u64,
+    /// 0 when not known.
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
+    /// A blurhash of a picture, to show while it loads.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub blur: String,
+}
+
+impl File {
+    pub fn hash(&self) -> &str {
+        hash_of(&self.media)
+    }
+
+    /// Whether it is a picture, sound or video that a page may show by itself.
+    pub fn shown_as(&self) -> Shows {
+        shows(&self.kind)
+    }
+}
+
+/// The hash in a `server/hash` reference.
+pub fn hash_of(media: &str) -> &str {
+    media.rsplit('/').next().unwrap_or(media)
+}
+
+/// Whether this is how a file's hash is written: 64 small hex digits.
+pub fn is_hash(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shows {
+    Picture,
+    Video,
+    Audio,
+    /// Sent as a download.
+    Nothing,
+}
+
+/// Only these open in a page. SVG and HTML never do.
+pub fn shows(kind: &str) -> Shows {
+    match kind {
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp" => Shows::Picture,
+        "video/mp4" | "video/webm" | "video/ogg" => Shows::Video,
+        "audio/mpeg" | "audio/ogg" | "audio/wav" | "audio/flac" | "audio/mp4" | "audio/webm" => Shows::Audio,
+        _ => Shows::Nothing,
+    }
+}
+
+/// A Space's own emote, written `<:name:hash>` in a message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Emote {
+    pub id: Id,
+    /// Small letters, digits and `_`.
+    pub name: String,
+    /// `purr.example/<hash>`
+    pub media: String,
+}
+
+/// Whether an emote can be called this.
+pub fn is_emote_name(name: &str) -> bool {
+    (2..=32).contains(&name.len()) && name.bytes().all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_'))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EmbedKind {
+    #[default]
+    Card,
+    Post,
+    Player,
+    Image,
+    Video,
+    Audio,
+    #[serde(other)]
+    Unknown,
+}
+
+/// A player that loads when someone presses play, built from a fixed table: [`player_address`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Player {
+    pub provider: String,
+    pub id: String,
+}
+
+/// What a linked page says about itself, as the server read it. All of it is plain text.
+/// `docs/embeds.md` has the kinds; here the pictures are files on the server.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Embed {
+    /// The link as it is in the message.
+    pub url: String,
+    pub kind: EmbedKind,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub site: String,
+    /// `#rrggbb`, or empty.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub color: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub author: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub handle: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub author_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<File>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<File>,
+    /// For `video` and `audio`: the file itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media: Option<File>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub player: Option<Player>,
+    /// When a linked post was made, in milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub published: Option<i64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sensitive: bool,
+}
+
+impl Embed {
+    /// The files it shows.
+    pub fn files(&self) -> impl Iterator<Item = &File> {
+        [&self.avatar, &self.image, &self.media].into_iter().flatten()
+    }
+}
+
+/// The frames a page may load for players, and no others: its content policy names exactly these.
+pub const FRAMES: [&str; 7] = [
+    "https://www.youtube-nocookie.com",
+    "https://player.vimeo.com",
+    "https://open.spotify.com",
+    "https://w.soundcloud.com",
+    "https://clips.twitch.tv",
+    "https://player.twitch.tv",
+    "https://streamable.com",
+];
+
+/// The address of a player's frame, or `None` for a provider or ID that isn't in the table. `host` is the
+/// name of the page it goes in, which Twitch asks for.
+pub fn player_address(player: &Player, host: &str) -> Option<String> {
+    let id = player.id.as_str();
+    let all = |text: &str, good: fn(u8) -> bool| !text.is_empty() && text.len() <= 200 && text.bytes().all(good);
+    let digits = |text: &str| all(text, |byte| byte.is_ascii_digit());
+    let word = |text: &str| all(text, |byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+    let small = |text: &str| all(text, |byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_');
+    let host = if all(host, |byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'.') { host } else { "localhost" };
+    Some(match player.provider.as_str() {
+        "youtube" if id.len() == 11 && word(id) => format!("https://www.youtube-nocookie.com/embed/{id}?autoplay=1"),
+        "vimeo" if digits(id) => format!("https://player.vimeo.com/video/{id}?dnt=1&autoplay=1"),
+        "spotify" => {
+            let (what, which) = id.split_once('/')?;
+            let known = ["track", "album", "playlist", "episode", "show", "artist"].contains(&what);
+            (known && which.len() == 22 && all(which, |byte| byte.is_ascii_alphanumeric())).then(|| format!("https://open.spotify.com/embed/{id}"))?
+        }
+        "soundcloud" => {
+            let parts: Vec<&str> = id.split('/').collect();
+            let good = match parts[..] {
+                [user, track] => small(user) && small(track),
+                [user, "sets", track] => small(user) && small(track),
+                _ => false,
+            };
+            good.then(|| format!("https://w.soundcloud.com/player/?url=https://soundcloud.com/{id}&auto_play=true"))?
+        }
+        "twitch-clip" if word(id) => format!("https://clips.twitch.tv/embed?clip={id}&parent={host}&autoplay=true"),
+        "twitch-video" if digits(id) => format!("https://player.twitch.tv/?video={id}&parent={host}&autoplay=true"),
+        "streamable" if all(id, |byte| byte.is_ascii_lowercase() || byte.is_ascii_digit()) => format!("https://streamable.com/e/{id}?autoplay=1"),
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_player_comes_only_from_the_table() {
+        let player = |provider: &str, id: &str| player_address(&Player { provider: provider.into(), id: id.into() }, "purr.example");
+        for (provider, id) in [("youtube", "dQw4w9WgXcQ"), ("vimeo", "1234"), ("spotify", "track/4uLU6hMCjMI75M1A2tKUQC"), ("soundcloud", "a/sets/b"), ("twitch-clip", "Abc-1"), ("twitch-video", "9"), ("streamable", "abc12")] {
+            let address = player(provider, id).expect(provider);
+            assert!(FRAMES.iter().any(|frame| address.starts_with(&format!("{frame}/"))), "{address}");
+        }
+        for (provider, id) in [("youtube", "../../etc?x"), ("youtube", "short"), ("vimeo", "1a"), ("spotify", "user/4uLU6hMCjMI75M1A2tKUQC"), ("soundcloud", "a/b/c"), ("soundcloud", "a/b?x=1"), ("evil", "1"), ("twitch-clip", "a&b=1")] {
+            assert_eq!(player(provider, id), None, "{provider} {id}");
+        }
+    }
+}

@@ -124,7 +124,7 @@ async fn run(app: &App, socket: &mut Socket, token: Option<String>, logs: BTreeM
     if live.who.needs_second {
         return Err(End::Told(Code::NeedsSecond.into()));
     }
-    let limits = Limits { message: MAX_TEXT };
+    let limits = Limits { message: MAX_TEXT, upload: app.config.limits.upload };
     live.socket.send(&FromServer::Welcome { protocol: PROTOCOL, session: live.who.session, features: vec![], time: now(), limits }).await?;
     live.start(logs).await?;
 
@@ -206,7 +206,7 @@ impl Live<'_> {
         let shape = read::shape(self.app, &mut db, space, &place).await?;
         let counts = read::counts(&mut db, &self.who, space, shape.visible(&me), place.last).await?;
         let frame_counts = counts.clone();
-        let state = shape.snapshot(&me, &counts);
+        let state = shape.snapshot(&me, &counts, read::emotes(&self.app.config.domain, &mut db, space).await?);
         self.spaces.insert(space, Following { at: place.last, epoch: place.epoch, me, shape, counts, open: BTreeSet::new() });
         // What they could see when they were last here isn't known, so after a change to that they get it all.
         match can_catch_up(&place, have).filter(|from| *from >= place.shaped.max(changed)) {
@@ -380,7 +380,8 @@ impl Live<'_> {
         let (mut start, mut size, mut part) = (from + 1, 0, Vec::new());
         for entry in events {
             let weight = 200 + match &entry.change {
-                Some(Change::MessageNew(message) | Change::MessageEdited(message)) => message.text.len(),
+                Some(Change::MessageNew(message) | Change::MessageEdited(message)) => message.weight(),
+                Some(Change::MessageEmbeds { embeds, .. }) => embeds.iter().map(|embed| 1000 + embed.title.len() + embed.description.len() + embed.url.len() + embed.author_url.len()).sum(),
                 Some(Change::ChannelChanged(channel)) => channel.topic.len() + channel.rules.len() * 400,
                 _ => 0,
             };
@@ -403,9 +404,9 @@ impl Live<'_> {
                 self.space_news(space).await?;
                 (id, self.open(id, space, channel, have).await)
             }
-            FromApp::History { id, space, channel, before } => {
+            FromApp::History { id, space, channel, before, after, around } => {
                 self.space_news(space).await?;
-                (id, self.history(id, space, channel, before).await)
+                (id, self.history(id, space, channel, before, after, around).await)
             }
             FromApp::Get { id, query } => (id, queries::answer(self.app, &self.who, query).await.map(|answer| FromServer::Got { id, answer })),
             FromApp::Close { channel } => {
@@ -436,12 +437,12 @@ impl Live<'_> {
         Ok(FromServer::Opened { id, channel, at, joined, messages })
     }
 
-    async fn history(&mut self, id: u64, space: Id, channel: Id, before: i64) -> Result<FromServer> {
+    async fn history(&mut self, id: u64, space: Id, channel: Id, before: i64, after: Option<i64>, around: Option<i64>) -> Result<FromServer> {
         self.app.buckets.take(format!("read {}", self.who.account), self.app.config.limits.reads)?;
         self.spaces.get(&space).filter(|following| following.counts.contains_key(&channel)).ok_or(Code::NotFound)?;
         let mut db = self.app.db.acquire().await?;
-        let (messages, start) = read::history(&mut db, channel, before).await?;
-        Ok(FromServer::History { id, channel, start, messages })
+        let (messages, start, end) = read::history(&mut db, channel, before, after, around).await?;
+        Ok(FromServer::History { id, channel, start, end, messages })
     }
 }
 

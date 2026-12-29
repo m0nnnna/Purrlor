@@ -136,6 +136,11 @@ mod here {
         web_sys::window().and_then(|window| window.location().origin().ok()).unwrap_or_default()
     }
 
+    /// The name a player is told it is shown on.
+    pub fn host_name() -> String {
+        web_sys::window().and_then(|window| window.location().hostname().ok()).unwrap_or_default()
+    }
+
     pub fn path() -> String {
         web_sys::window().and_then(|window| window.location().pathname().ok()).unwrap_or_default()
     }
@@ -294,6 +299,13 @@ mod here {
 
     pub fn origin() -> String {
         session().map(|session| session.origin).unwrap_or_default()
+    }
+
+    /// The name a player is told it is shown on.
+    pub fn host_name() -> String {
+        let origin = origin();
+        let host = origin.split_once("://").map_or("", |(_, host)| host);
+        host.split([':', '/']).next().unwrap_or_default().to_owned()
     }
 
     pub fn path() -> String {

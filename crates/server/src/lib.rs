@@ -2,10 +2,12 @@
 mod actions;
 mod auth;
 mod config;
+mod embed;
 mod error;
 mod hub;
 mod live;
 mod log;
+mod media;
 mod queries;
 mod read;
 mod tries;
@@ -13,7 +15,7 @@ mod web;
 
 use std::{net::SocketAddr, ops::Deref, sync::Arc, time::Duration};
 
-use axum::{Router, middleware, routing::get, serve::ListenerExt};
+use axum::{Router, middleware, routing::{get, post}, serve::ListenerExt};
 use purrlor_protocol::{Code, Id};
 use sqlx::PgPool;
 use tokio::net::TcpListener;
@@ -39,6 +41,8 @@ pub struct Inner {
     nobody: String,
     /// Held while reading a Space's shape again, so that everyone connected doesn't do it at once.
     shaping: tokio::sync::Mutex<()>,
+    files: media::Files,
+    embeds: embed::Embeds,
 }
 
 impl Deref for App {
@@ -55,7 +59,9 @@ impl App {
         let host = config.origin.host_str().ok_or("PURRLOR_ORIGIN has no host")?;
         let webauthn = WebauthnBuilder::new(host, &config.origin).and_then(|builder| builder.rp_name("Purrlor").build()).map_err(|error| format!("passkeys can't be set up: {error}"))?;
         let nobody = auth::nobody().await.map_err(|error| format!("{:?}", error.0))?;
-        Ok(Self(Arc::new(Inner { config, db, hub: Default::default(), webauthn, tickets: Default::default(), buckets: Default::default(), guesses: Default::default(), nobody, shaping: Default::default() })))
+        let files = media::Files::new(&config.media)?;
+        let embeds = embed::Embeds::new()?;
+        Ok(Self(Arc::new(Inner { config, db, hub: Default::default(), webauthn, tickets: Default::default(), buckets: Default::default(), guesses: Default::default(), nobody, shaping: Default::default(), files, embeds })))
     }
 
     fn full_name(&self, name: &str) -> String {
@@ -65,6 +71,13 @@ impl App {
     async fn who_is(&self, account: Id) -> error::Result<String> {
         let name: Option<String> = sqlx::query_scalar("select name from accounts where id = $1").bind(account.0).fetch_optional(&self.db).await?;
         Ok(self.full_name(&name.ok_or(Code::NotFound)?))
+    }
+
+    /// Lets embeds reach one test page on this machine, under a made-up name. Only builds for tests have this:
+    /// the feature is off in the server that ships.
+    #[cfg(feature = "test-sites")]
+    pub fn add_test_site(&self, name: &str, address: SocketAddr) {
+        self.embeds.sites.add(name, address);
     }
 
     pub fn connected(&self) -> usize {
@@ -98,6 +111,8 @@ impl App {
             .route("/api/v1/live", get(live::connect))
             .route("/healthz", get(healthy))
             .nest("/api/v1/auth", auth::routes())
+            .route("/api/v1/media", post(media::upload).options(media::preflight))
+            .route("/media/{server}/{hash}", get(media::serve))
             .nest("/api", Router::new().fallback(async || error::Error::from(Code::NotFound)))
             .merge(web)
             .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
@@ -108,7 +123,8 @@ impl App {
     /// Clears out what is too old. Run it every hour or so.
     pub async fn tidy(&self) -> sqlx::Result<()> {
         let (events, sessions) = (drop_old(&self.db).await?, auth::sessions::drop_old(&self.db).await?);
-        tracing::info!(events, sessions, "dropped what was too old");
+        let files = media::tidy(self).await.map_err(|error| sqlx::Error::Protocol(format!("{error:?}")))?;
+        tracing::info!(events, sessions, files, "dropped what was too old");
         Ok(())
     }
 }

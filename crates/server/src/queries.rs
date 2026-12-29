@@ -1,11 +1,16 @@
 //! What people can look up: lists that aren't kept on every device.
-use purrlor_protocol::{Answer, Audit, Ban, Code, Id, Invite, Permission, Query};
-use sqlx::{FromRow, types::Uuid};
+use purrlor_protocol::{Address, Answer, Audit, Ban, Code, Hit, Id, Invite, MAX_SEARCH, Message, Permission, Query, is_hash};
+use sqlx::{FromRow, PgConnection, Postgres, QueryBuilder, types::Uuid};
 
-use crate::{App, auth::sessions::Who, error::Result, log::now, read::{self, Here}};
+use crate::{App, actions::Stored, auth::sessions::Who, error::Result, log::now, media, read::{self, FITS, Here}};
 
 const MEMBERS: usize = 500;
 const LINES: usize = 100;
+/// Addresses in one question.
+const ADDRESSES: usize = 100;
+const HITS: usize = 25;
+/// Words of a search.
+const WORDS: usize = 8;
 
 #[derive(FromRow)]
 struct Line {
@@ -66,5 +71,114 @@ pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
             let lines = rows.into_iter().map(|Line { id, at, by, action, about, detail }| Audit { id, at, by, action, about, detail }).collect();
             Ok(Answer::Audit { lines, more })
         }
+        Query::Media { media } => {
+            if media.len() > ADDRESSES {
+                return Err(Code::TooLarge.into());
+            }
+            let (mut sight, until) = (media::Sight::new(who.account), media::until());
+            let mut addresses = Vec::new();
+            for asked in media {
+                let Some((_, hash)) = asked.split_once('/').filter(|(server, hash)| *server == app.config.domain && is_hash(hash)) else { continue };
+                if sight.find(app, &mut db, hash).await?.is_some() {
+                    let query = media::address(app, who.account, hash, until);
+                    addresses.push(Address { media: asked, query });
+                }
+            }
+            Ok(Answer::Media { addresses, seconds: (until - now() / 1000).max(0) as u64 })
+        }
+        Query::Upload { upload, size } => {
+            if size > app.config.limits.upload {
+                return Err(Code::TooLarge.into());
+            }
+            Ok(Answer::Upload { query: media::ticket(app, who.account, upload, size) })
+        }
+        Query::Search { space, channel, text, author, files, links, before } => {
+            let words = words(&text)?;
+            if words.is_empty() && author.is_none() && !files && !links {
+                return Err(Code::BadRequest.into());
+            }
+            app.buckets.take(format!("search {}", who.account), app.config.limits.searches)?;
+            // Only where they can look now, by the same rule as everything else.
+            let here = Here::find(app, &mut db, who, space, now()).await?;
+            let mut channels = read::channels(&mut db, space, None).await?;
+            channels.retain(|each| here.can(Permission::ChannelSee, Some(each)) && channel.is_none_or(|only| only == each.id));
+            if channel.is_some() && channels.is_empty() {
+                return Err(Code::NotFound.into());
+            }
+            let channels: Vec<Uuid> = channels.iter().map(|channel| channel.id.0).collect();
+            search(&mut db, Search { channels, words, author, files, links, before }).await
+        }
     }
+}
+
+/// The words to look for, at most a few.
+fn words(text: &str) -> Result<Vec<String>> {
+    if text.chars().count() > MAX_SEARCH {
+        return Err(Code::TooLarge.into());
+    }
+    let all: Vec<String> = text.split_whitespace().filter(|word| word.chars().any(char::is_alphanumeric)).map(str::to_owned).collect();
+    // Something that was typed and holds no word, such as `!!`, finds nothing and not everything.
+    if all.is_empty() && !text.trim().is_empty() {
+        return Err(Code::BadRequest.into());
+    }
+    if all.len() > WORDS { Err(Code::TooLarge.into()) } else { Ok(all) }
+}
+
+struct Search {
+    channels: Vec<Uuid>,
+    words: Vec<String>,
+    author: Option<String>,
+    files: bool,
+    links: bool,
+    before: Option<(i64, Id)>,
+}
+
+#[derive(FromRow)]
+struct Found {
+    channel: Uuid,
+    #[sqlx(flatten)]
+    message: Stored,
+}
+
+async fn search(db: &mut PgConnection, by: Search) -> Result<Answer> {
+    // However it is asked, it may not take long.
+    sqlx::query("set local statement_timeout = '3s'").execute(&mut *db).await?;
+    let mut query = QueryBuilder::<Postgres>::new("select * from messages where not deleted and channel = any(");
+    query.push_bind(by.channels).push(")");
+    for word in by.words {
+        // The word as it is written, and, from three letters up, as the start of a longer one. That finds forms
+        // of a word without knowing the language.
+        let begins = word.chars().count() >= 3;
+        // `nullif`: what PostgreSQL sees no word in finds nothing, and isn't an error.
+        query.push(" and search @@ (nullif(phraseto_tsquery('simple', search_words(").push_bind(word).push("))::text, '')");
+        if begins {
+            query.push(" || ':*'");
+        }
+        query.push(")::tsquery");
+    }
+    if let Some(author) = by.author {
+        query.push(" and by = ").push_bind(author);
+    }
+    if by.files {
+        query.push(" and files is not null");
+    }
+    if by.links {
+        query.push(" and linked");
+    }
+    if let Some((at, id)) = by.before {
+        query.push(" and (at, id) < (").push_bind(at).push(", ").push_bind(id.0).push(")");
+    }
+    query.push(" order by at desc, id desc limit ").push_bind(HITS as i64 + 1);
+    let rows: Vec<Found> = query.build_query_as().fetch_all(db).await?;
+    let (mut hits, mut size, mut more) = (Vec::new(), 0, false);
+    for row in rows {
+        let message = Message::from(row.message);
+        size += message.weight();
+        if hits.len() == HITS || size > FITS {
+            more = true;
+            break;
+        }
+        hits.push(Hit { channel: Id(row.channel), message });
+    }
+    Ok(Answer::Search { hits, more })
 }

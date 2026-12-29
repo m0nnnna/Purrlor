@@ -9,7 +9,15 @@ fn id(n: u128) -> Id {
 }
 
 fn message() -> Message {
-    Message { id: id(9), n: 5, changed: 6, at: 7, by: "@mochi:purr.example".into(), text: "hi".into(), reply: Some(id(8)), edited: true, deleted: false }
+    Message { id: id(9), n: 5, changed: 6, at: 7, by: "@mochi:purr.example".into(), text: "hi".into(), reply: Some(id(8)), edited: true, deleted: false, files: vec![a_file()], embeds: vec![an_embed()] }
+}
+
+fn a_file() -> File {
+    File { media: format!("purr.example/{}", "ab".repeat(32)), name: "cat.png".into(), kind: "image/png".into(), size: 5, width: 2, height: 3, blur: "x".into() }
+}
+
+fn an_embed() -> Embed {
+    Embed { url: "https://a.example".into(), kind: EmbedKind::Player, title: "t".into(), image: Some(a_file()), player: Some(Player { provider: "vimeo".into(), id: "1".into() }), published: Some(3), sensitive: true, ..Default::default() }
 }
 
 fn rule() -> Rule {
@@ -45,7 +53,8 @@ fn every_frame_reads_back() {
     same(FromApp::Hello { protocol: 1, app: "test".into(), token: Some("t".into()), features: vec![], logs });
     same(FromApp::Open { id: 1, space, channel, have: 4 });
     same(FromApp::Close { channel });
-    same(FromApp::History { id: 2, space, channel, before: 50 });
+    same(FromApp::History { id: 2, space, channel, before: 50, after: None, around: None });
+    same(FromApp::History { id: 2, space, channel, before: 0, after: Some(3), around: Some(4) });
     for action in [
         Action::SpaceCreate { space, name: "Cats".into() },
         Action::SpaceChange { space, name: None, description: Some("Meow".into()), public: Some(true) },
@@ -69,7 +78,11 @@ fn every_frame_reads_back() {
         Action::MemberUnban { space, account: id(4) },
         Action::InviteCreate { space, invite: id(5), uses: Some(1), hours: None },
         Action::InviteDelete { space, invite: id(5) },
-        Action::MessageSend { space, channel, message: message_id, text: "hi".into(), reply: None },
+        Action::MessageSend { space, channel, message: message_id, text: "hi".into(), reply: None, files: vec![a_file()] },
+        Action::MessageUnembed { space, channel, message: message_id, url: "https://a.example".into() },
+        Action::EmoteAdd { space, emote: id(8), name: "blep".into(), media: a_file().media },
+        Action::EmoteRename { space, emote: id(8), name: "blop".into() },
+        Action::EmoteDelete { space, emote: id(8) },
         Action::MessageEdit { space, channel, message: message_id, text: "hi".into() },
         Action::MessageDelete { space, channel, message: message_id },
         Action::Read { space, channel, n: 3 },
@@ -77,7 +90,7 @@ fn every_frame_reads_back() {
         same(FromApp::Do { id: 3, action });
     }
 
-    for query in [Query::Members { space, after: Some(id(4)) }, Query::Invites { space }, Query::Invite { invite: id(5) }, Query::Bans { space }, Query::Audit { space, before: Some(9) }] {
+    for query in [Query::Members { space, after: Some(id(4)) }, Query::Invites { space }, Query::Invite { invite: id(5) }, Query::Bans { space }, Query::Audit { space, before: Some(9) }, Query::Media { media: vec!["ab".into()] }, Query::Upload { upload: id(3), size: 5 }, Query::Search { space, channel: Some(channel), text: "cat".into(), author: Some("@mochi:x".into()), files: true, links: false, before: Some((3, id(4))) }] {
         same(FromApp::Get { id: 4, query });
     }
     let (by, at) = ("@mochi:purr.example".to_owned(), 7);
@@ -94,13 +107,13 @@ fn every_frame_reads_back() {
     let counts = BTreeMap::from([(channel, Counts { unread: 1, read: 2, last: 3 })]);
     let (kind, data) = Change::MessageNew(message()).parts();
     let event = Event { n: 5, at: 7, by: "@mochi:purr.example".into(), channel: Some(channel), kind, data };
-    same(FromServer::Welcome { protocol: 1, session: id(5), features: vec![], time: 1, limits: Limits { message: MAX_TEXT } });
+    same(FromServer::Welcome { protocol: 1, session: id(5), features: vec![], time: 1, limits: Limits { message: MAX_TEXT, upload: 5 } });
     same(FromServer::Batch { log: LogId::Space(space), epoch: 1, from: 5, to: 6, events: vec![event], counts: counts.clone() });
-    let state = Snapshot::Space { space: a_space(), roles: vec![a_role()], me: a_member(), channels: vec![a_channel()], counts };
+    let state = Snapshot::Space { space: a_space(), roles: vec![a_role()], me: a_member(), channels: vec![a_channel()], counts, emotes: vec![Emote { id: id(8), name: "blep".into(), media: a_file().media }] };
     same(FromServer::Snapshot { log: LogId::Space(space), at: Position { epoch: 1, n: 6 }, state });
     same(FromServer::Gone { log: LogId::Space(space) });
     same(FromServer::Opened { id: 1, channel, at: 6, joined: true, messages: vec![message()] });
-    same(FromServer::History { id: 1, channel, start: true, messages: vec![message()] });
+    same(FromServer::History { id: 1, channel, start: true, end: false, messages: vec![message()] });
     same(FromServer::Done { id: 3, log: LogId::Space(space), n: 7 });
     same(FromServer::Error { id: Some(3), failure: Failure { code: Code::SlowDown, wait: Some(5), reference: None } });
     same(FromServer::Error { id: None, failure: Code::TooOld.into() });
@@ -141,7 +154,7 @@ fn version_1_still_reads() {
         "data" => { "space" => "00000000-0000-0000-0000-000000000001", "channel" => "00000000-0000-0000-0000-000000000002",
                     "message" => "00000000-0000-0000-0000-000000000003", "text" => "morning **all**" }
     }).expect("a value");
-    let action = Action::MessageSend { space: id(1), channel: id(2), message: id(3), text: "morning **all**".into(), reply: None };
+    let action = Action::MessageSend { space: id(1), channel: id(2), message: id(3), text: "morning **all**".into(), reply: None, files: vec![] };
     assert_eq!(decode::<FromApp>(&encode(&sent)), Ok(FromApp::Do { id: 31, action }));
 }
 

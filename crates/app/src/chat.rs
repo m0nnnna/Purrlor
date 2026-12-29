@@ -1,9 +1,12 @@
 //! A channel: its messages and the box to write in.
 use dioxus::prelude::*;
-use purrlor_core::{Place, Shown, now, protocol::{Action, Channel, Id, MAX_TEXT, Message, Permission}, text::{self, Block, Span}};
+use purrlor_core::{Place, Shown, now, protocol::{Action, Channel, Id, MAX_FILES, MAX_TEXT, Message, Permission}, text::{self, Block, Span}};
 use serde_json::json;
 
-use crate::{page::{self, use_page}, shell::icon, state::{Ask, At, Open, color, may, use_app, use_crowd}, ui::{Avatar, Icon}, words};
+use crate::{
+    embeds::Embeds, emotes::{self, Drawn, Emotes, Picker, Suggestions}, files::{self, Files},
+    page::{self, use_page}, shell::icon, state::{Ask, At, Found, Open, color, may, use_app, use_crowd}, ui::{Avatar, Icon}, upload::use_uploads, words,
+};
 
 /// Drawn before a channel shows. The rest comes once it is on the screen.
 const FIRST: usize = 14;
@@ -31,6 +34,8 @@ struct Talk {
     before: Signal<Option<i64>>,
     /// The first message after this number was new.
     mark: Signal<Option<i64>>,
+    /// The first and last number drawn from the middle of the channel, while it is shown from there.
+    was: CopyValue<Option<(i64, i64)>>,
 }
 
 impl Talk {
@@ -45,32 +50,52 @@ impl Talk {
     fn to_newest(mut self) {
         let app = use_app_now();
         let low = app.now().and_then(|client| client.store(|store| store.step(self.channel, i64::MAX, FIRST, true)).ok().flatten());
-        if self.before.peek().is_some() {
+        let away = self.was.write().take().is_some();
+        if let Some(client) = app.now().filter(|client| client.past(self.channel).ok().flatten().is_some()) {
+            client.leave_past();
+        }
+        if away || self.before.peek().is_some() {
             self.low.set(low.unwrap_or(NONE_YET));
             self.before.set(None);
         }
         page::call("bottom", &[json!(self.list())]);
     }
 
-    /// Shows one message, if this device has it.
+    /// Shows one message. If this device doesn't hold that part of the channel, the server is asked for it.
     fn show(mut self, message: Id) {
         let app = use_app_now();
         let found = app.now().and_then(|client| {
             client.store(|store| {
                 let Some(there) = store.message(message)? else { return Ok(None) };
+                let held = store.held(self.channel)?.unwrap_or_default();
                 let low = store.step(self.channel, there.n, FIRST, true)?.unwrap_or(there.n);
                 let last = store.step(self.channel, there.n, 2 * FIRST, false)?.unwrap_or(there.n);
                 let more = store.step(self.channel, last, 1, false)?.is_some();
-                Ok::<_, purrlor_core::Broken>(Some((there.n, low, more.then_some(last + 1))))
+                let whole = held.start || (held.have > 0 && there.n >= held.low);
+                Ok::<_, purrlor_core::Broken>(Some((there.n, low, more.then_some(last + 1), whole)))
             }).ok().flatten()
         });
-        let Some((n, low, before)) = found else { return app.say("That message is further back. Scroll up to find it.") };
-        let drawn = n >= *self.low.peek() && self.before.peek().is_none_or(|before| n < before);
+        let Some((n, low, before, whole)) = found else { return app.say("That message can't be opened here.") };
+        let drawn = app.now().is_some_and(|client| client.past(self.channel).ok().flatten().is_some_and(|(all, _, _)| all.iter().any(|shown| shown.message.id == message)));
         if !drawn {
-            self.low.set(low);
-            self.before.set(before);
+            if !whole {
+                return self.go_to(Found { channel: self.channel, message, n, asked: false });
+            }
+            self.was.set(None);
+            if let Some(client) = app.now() {
+                client.leave_past();
+            }
+            if n < *self.low.peek() || self.before.peek().is_some_and(|before| n >= before) {
+                self.low.set(low);
+                self.before.set(before);
+            }
         }
         page::call("show", &[json!(self.list()), json!(format!("m-{message}"))]);
+    }
+
+    fn go_to(self, found: Found) {
+        let mut goto = use_app_now().goto;
+        goto.set(Some(found));
     }
 }
 
@@ -95,9 +120,12 @@ pub fn Chat(space: Id, channel: Id) -> Element {
             low: Signal::new(first.unwrap_or(NONE_YET)),
             before: Signal::new(None),
             mark: Signal::new((counts.unread > 0).then_some(counts.read)),
+            was: CopyValue::new(None),
         }
     });
     use_context_provider(|| talk);
+    let emotes = use_memo(move || app.look(|store| store.emotes(space)));
+    use_context_provider(|| Emotes(emotes));
 
     // The server sends a channel's messages for as long as it is open.
     use_effect(move || {
@@ -106,7 +134,13 @@ pub fn Chat(space: Id, channel: Id) -> Element {
         }
     });
     use_drop(move || {
+        // Someone who went elsewhere before they got there isn't taken there later.
+        let mut goto = app.goto;
+        if goto.peek().is_some_and(|found| found.channel == channel) {
+            goto.set(None);
+        }
         if let Some(client) = app.now() {
+            client.leave_past();
             let _ = client.close_channel(channel);
         }
     });
@@ -126,10 +160,11 @@ pub fn Chat(space: Id, channel: Id) -> Element {
                 }
                 h2 { Icon { name: icon(&kind, &rules, space) } "{name}" }
                 p { class: "topic", title: "{topic}", "{topic}" }
+                button { class: "plain", title: "Search this channel", "aria-label": "Search this channel", onclick: move |_| app.show(Open::Search(space, Some(channel))), Icon { name: "search" } }
                 button { class: "plain", title: "Members", "aria-label": "Members", "aria-pressed": if members() { "true" } else { "false" }, onclick: move |_| members.toggle(), Icon { name: "people" } }
             }
             Timeline { space, channel, name: name.clone() }
-            Composer { space, channel, name: name.clone(), slowmode, allowed: may(&there, Permission::MessageSend, Some(&badge.channel)), timeout: there.me.timeout }
+            Composer { space, channel, name: name.clone(), slowmode, allowed: may(&there, Permission::MessageSend, Some(&badge.channel)), attach: may(&there, Permission::MessageFiles, Some(&badge.channel)), timeout: there.me.timeout }
         }
     }
 }
@@ -172,9 +207,73 @@ fn Timeline(space: Id, channel: Id, name: String) -> Element {
     // The page wants older messages that aren't here yet.
     let mut wants = use_signal(|| false);
 
+    // The middle of the channel, when someone was taken there.
+    let past = use_memo(move || {
+        app.changed();
+        app.now().and_then(|client| client.past(channel).ok().flatten()).filter(|(all, _, _)| !all.is_empty())
+    });
+    let mut was = talk.was;
     // What is held, and whether nothing comes before what is drawn.
-    let all = use_memo(move || app.look(|store| store.window(channel, low(), before())));
+    let all = use_memo(move || {
+        let (low, before) = (low(), before());
+        if let Some((all, _, _)) = past() {
+            let numbers = || all.iter().map(|shown| shown.message.n).filter(|n| *n > 0);
+            was.set(numbers().next().zip(numbers().next_back()));
+            return all;
+        }
+        // It has just become one stretch with what is stored: the same rows stay.
+        let left = *was.peek();
+        app.look(|store| match left {
+            Some((first, last)) => {
+                let before = store.step(channel, last, 1, false)?.map(|_| last + 1);
+                store.window(channel, first, before)
+            }
+            None => store.window(channel, low, before),
+        })
+    });
+    // And then the window in the store is where the page is.
+    use_effect(move || {
+        if past().is_none() && let Some((first, last)) = was.write().take() {
+            let next = app.now().and_then(|client| client.store(|store| store.step(channel, last, 1, false)).ok().flatten());
+            low.set(first);
+            before.set(next.map(|_| last + 1));
+        }
+    });
+    // Someone was taken to a message.
+    use_effect(move || {
+        app.changed();
+        let Some(found) = (app.goto)().filter(|found| found.channel == channel) else { return };
+        let Some(client) = app.now() else { return };
+        let mut goto = app.goto;
+        if !found.asked {
+            let whole = client.store(|store| {
+                let held = store.held(channel)?.unwrap_or_default();
+                Ok::<_, purrlor_core::Broken>(store.message(found.message)?.is_some() && (held.start || (held.have > 0 && found.n >= held.low)))
+            });
+            if whole.unwrap_or_default() {
+                goto.set(None);
+                talk.show(found.message);
+            } else if client.jump(space, channel, found.n) {
+                goto.set(Some(Found { asked: true, ..found }));
+            }
+        } else {
+            match client.past(channel).ok().flatten() {
+                Some((all, _, _)) if all.is_empty() => {}
+                Some(_) => {
+                    goto.set(None);
+                    page::call("show", &[json!(talk.list()), json!(format!("m-{}", found.message))]);
+                }
+                None => {
+                    goto.set(None);
+                    talk.show(found.message);
+                }
+            }
+        }
+    });
     let known = use_memo(move || {
+        if let Some((_, start, _)) = past() {
+            return (true, start);
+        }
         let from = all.read().iter().map(|shown| shown.message.n).find(|n| *n > 0).unwrap_or(i64::MAX);
         app.look(|store| {
             let held = store.held(channel)?.unwrap_or_default();
@@ -190,8 +289,13 @@ fn Timeline(space: Id, channel: Id, name: String) -> Element {
         }
     });
 
+    let ends = use_memo(move || past().map_or_else(|| before().is_none(), |(_, _, end)| end));
     let mut older = move || {
         let Some(client) = app.now() else { return };
+        if past.peek().is_some() {
+            client.past_more(true);
+            return;
+        }
         let numbers: Vec<i64> = all.peek().iter().map(|shown| shown.message.n).filter(|n| *n > 0).collect();
         let from = numbers.first().copied().unwrap_or(i64::MAX);
         match client.store(|store| store.step(channel, from, STEP, true)) {
@@ -212,6 +316,10 @@ fn Timeline(space: Id, channel: Id, name: String) -> Element {
     };
     let mut newer = move || {
         let Some(client) = app.now() else { return };
+        if past.peek().is_some() {
+            client.past_more(false);
+            return;
+        }
         let numbers: Vec<i64> = all.peek().iter().map(|shown| shown.message.n).filter(|n| *n > 0).collect();
         let from = numbers.last().copied().unwrap_or(0);
         let next = client.store(|store| {
@@ -243,7 +351,7 @@ fn Timeline(space: Id, channel: Id, name: String) -> Element {
     // A long talk while someone watches would fill the page.
     use_effect(move || {
         let all = all.read();
-        if pinned() && before().is_none() && all.len() > MOST + 40 && let Some(first) = all.get(all.len() - MOST).filter(|first| first.message.n > 0) {
+        if pinned() && past().is_none() && before().is_none() && all.len() > MOST + 40 && let Some(first) = all.get(all.len() - MOST).filter(|first| first.message.n > 0) {
             low.set(first.message.n);
         }
     });
@@ -251,7 +359,7 @@ fn Timeline(space: Id, channel: Id, name: String) -> Element {
     // Read is what someone had in front of them.
     use_effect(move || {
         let counts = app.look(|store| store.channels(space)).into_iter().find(|badge| badge.channel.id == channel).map(|badge| badge.counts).unwrap_or_default();
-        if (app.looking)() && pinned() && before().is_none() && known().0 && counts.unread > 0 {
+        if (app.looking)() && pinned() && past().is_none() && before().is_none() && known().0 && counts.unread > 0 {
             app.act(Action::Read { space, channel, n: counts.last });
         }
     });
@@ -271,7 +379,7 @@ fn Timeline(space: Id, channel: Id, name: String) -> Element {
     let (loaded, first) = known();
     rsx! {
         div { class: "timeline",
-            div { id: talk.list(), class: "scroller", tabindex: "0", role: "log", "aria-label": "Messages in {name}", "data-first": "{first}", "data-last": "{before().is_none()}",
+            div { id: talk.list(), class: "scroller", tabindex: "0", role: "log", "aria-label": "Messages in {name}", "data-first": "{first}", "data-last": "{ends}",
                 onmouseleave: move |_| chosen.set(None),
                 div { class: "rows",
                     if first {
@@ -284,7 +392,7 @@ fn Timeline(space: Id, channel: Id, name: String) -> Element {
                     }
                 }
             }
-            if !pinned() || before().is_some() {
+            if !pinned() || !ends() {
                 button { class: "jump", onclick: move |_| talk.to_newest(), Icon { name: "down" } "To the newest" }
             }
         }
@@ -304,6 +412,7 @@ fn Row(line: Line) -> Element {
     let on = use_memo(move || *talk.chosen.read() == Some(id));
     let mut chosen = talk.chosen;
     let account = crowd.read().0.get(&message.by).map(|member| member.account);
+    let mine = app.account().is_some_and(|account| account.name == message.by);
     let retry = move |_| drop(pending.zip(app.now()).map(|(seq, client)| client.retry(seq)));
     let discard = move |_| drop(pending.zip(app.now()).map(|(seq, client)| client.drop_unsent(seq)));
     rsx! {
@@ -339,7 +448,15 @@ fn Row(line: Line) -> Element {
                 } else if editing() {
                     Editor { message: message.clone() }
                 } else {
-                    Text { text: message.text.clone(), edited: message.edited }
+                    if !message.text.is_empty() {
+                        Text { text: message.text.clone(), edited: message.edited }
+                    }
+                    if !message.files.is_empty() {
+                        Files { files: message.files.clone() }
+                    }
+                    if !message.embeds.is_empty() {
+                        Embeds { space: talk.space, channel: talk.channel, message: id, embeds: message.embeds.clone(), mine }
+                    }
                 }
                 if let Some(code) = failed {
                     p { class: "failed", role: "alert", Icon { name: "warn" } "Not sent. {words::why(code)}"
@@ -363,9 +480,17 @@ fn Quoted(message: Id) -> Element {
     let found = use_memo(move || app.look(|store| store.message(message)));
     rsx! {
         button { class: "quoted", onclick: move |_| talk.show(message), Icon { name: "reply" }
-            if let Some(Message { by, text, deleted, .. }) = found() {
+            if let Some(Message { by, text, deleted, files, .. }) = found() {
                 b { {words::short(&by)} }
-                span { if deleted { "Deleted" } else { {text::plain(&text).chars().take(120).collect::<String>()} } }
+                span {
+                    if deleted {
+                        "Deleted"
+                    } else if text.is_empty() {
+                        {files::list(&files)}
+                    } else {
+                        {text::plain(&text).chars().take(120).collect::<String>()}
+                    }
+                }
             } else {
                 span { "An earlier message" }
             }
@@ -381,6 +506,7 @@ fn Tools(message: Message) -> Element {
     let (mut reply, mut editing) = (talk.reply, talk.editing);
     let Talk { space, channel, .. } = talk;
     let id = message.id;
+    let emotes = use_context::<Emotes>().0;
     let mine = app.account().is_some_and(|account| account.name == message.by);
     let place = app.place(space);
     let there = app.channels(space).into_iter().find(|badge| badge.channel.id == channel).map(|badge| badge.channel);
@@ -391,7 +517,9 @@ fn Tools(message: Message) -> Element {
             if can(Permission::MessageSend) {
                 button { title: "Reply", "aria-label": "Reply", onclick: move |_| { reply.set(Some(id)); page::call("focus", &[json!(talk.field())]); }, Icon { name: "reply" } }
             }
-            button { title: "Copy the text", "aria-label": "Copy the text", onclick: move |_| { page::call("copy", &[json!(message.text)]); app.say("Copied."); }, Icon { name: "copy" } }
+            if !message.text.is_empty() {
+                button { title: "Copy the text", "aria-label": "Copy the text", onclick: move |_| { page::call("copy", &[json!(text::without_emotes(&message.text, &emotes.peek()))]); app.say("Copied."); }, Icon { name: "copy" } }
+            }
             if mine && can(Permission::MessageSend) {
                 button { title: "Edit", "aria-label": "Edit", onclick: move |_| editing.set(Some(id)), Icon { name: "pencil" } }
             }
@@ -405,9 +533,10 @@ fn Tools(message: Message) -> Element {
 #[component]
 fn Text(text: String, edited: bool) -> Element {
     let blocks = text::parse(&text);
+    let large = text::only_emotes(&blocks);
     let (last, ends_in_text) = (blocks.len().saturating_sub(1), matches!(blocks.last(), Some(Block::Text(_))));
     rsx! {
-        div { class: "text",
+        div { class: if large { "text large" } else { "text" },
             for (at, block) in blocks.into_iter().enumerate() {
                 match block {
                     Block::Text(spans) => rsx! { p { Spans { spans } if edited && at == last { small { " edited" } } } },
@@ -434,7 +563,8 @@ fn Spans(spans: Vec<Span>) -> Element {
                 Span::Strike(spans) => rsx! { s { Spans { spans } } },
                 Span::Spoiler(spans) => rsx! { Spoiler { spans } },
                 Span::Code(text) => rsx! { code { "{text}" } },
-                Span::Link { to, text } => rsx! { a { href: "{to}", title: "{to}", target: "_blank", rel: "noopener noreferrer nofollow", Spans { spans: text } } },
+                Span::Emote { name, hash } => rsx! { Drawn { name, hash } },
+                Span::Link { to, text, .. } => rsx! { a { href: "{to}", title: "{to}", target: "_blank", rel: "noopener noreferrer nofollow", Spans { spans: text } } },
                 Span::Break => rsx! { br {} },
             }
         }
@@ -461,18 +591,19 @@ fn Editor(message: Message) -> Element {
     let app = use_app();
     let talk = use_context::<Talk>();
     let mut editing = talk.editing;
-    let (id, old) = (message.id, message.text.clone());
+    let emotes = use_context::<Emotes>().0;
+    let first = use_hook(|| text::without_emotes(&message.text, &emotes.peek()));
+    let (id, old, has_files) = (message.id, message.text.clone(), !message.files.is_empty());
     let field = format!("edit-{id}");
-    let mut text = use_signal(|| message.text.clone());
+    let mut text = use_signal(|| first.clone());
     let save = use_callback(move |()| {
-        let new = text.peek().trim().to_owned();
-        if !new.is_empty() && new != old {
+        let new = text::with_emotes(text.peek().trim(), &emotes.peek());
+        if (!new.is_empty() || has_files) && new != old {
             app.act(Action::MessageEdit { space: talk.space, channel: talk.channel, message: id, text: new });
         }
         editing.set(None);
         page::call("focus", &[json!(talk.field())]);
     });
-    let first = message.text.clone();
     use_effect({
         let field = field.clone();
         move || page::call("fill", &[json!(field), json!(first)])
@@ -502,13 +633,23 @@ fn Editor(message: Message) -> Element {
 }
 
 #[component]
-fn Composer(space: Id, channel: Id, name: String, slowmode: u32, allowed: bool, timeout: i64) -> Element {
+fn Composer(space: Id, channel: Id, name: String, slowmode: u32, allowed: bool, attach: bool, timeout: i64) -> Element {
     let app = use_app();
     let talk = use_context::<Talk>();
     let (mut reply, mut editing, mut mark) = (talk.reply, talk.editing, talk.mark);
     let draft = format!("draft {channel}");
     let mut text = use_signal(|| app.note(&draft).unwrap_or_default());
     let field = talk.field();
+    let emotes = use_context::<Emotes>().0;
+    // Files dropped on or pasted into the box, or picked with the button.
+    let form = format!("compose-{channel}");
+    let mut files = use_uploads(form.clone(), MAX_FILES);
+    use_effect(move || {
+        if !attach && !files.read().is_empty() {
+            files.write().clear();
+            app.say_bad("You can't attach files here.");
+        }
+    });
     use_effect({
         let field = field.clone();
         move || page::call("fill", &[json!(field), json!(*text.peek())])
@@ -516,11 +657,16 @@ fn Composer(space: Id, channel: Id, name: String, slowmode: u32, allowed: bool, 
     let send = use_callback({
         let (field, draft) = (field.clone(), draft.clone());
         move |()| {
-            let now = text.peek().trim().to_owned();
-            if now.is_empty() || now.chars().count() > MAX_TEXT {
+            let now = text::with_emotes(text.peek().trim(), &emotes.peek());
+            if files.peek().iter().any(|one| one.file.is_none()) {
+                return app.say("Wait for the files, or remove them.");
+            }
+            let sent: Vec<_> = files.peek().iter().filter_map(|one| one.file.clone()).collect();
+            if (now.is_empty() && sent.is_empty()) || now.chars().count() > MAX_TEXT {
                 return;
             }
-            app.act(Action::MessageSend { space, channel, message: Id::new(), text: now, reply: reply.take() });
+            app.act(Action::MessageSend { space, channel, message: Id::new(), text: now, reply: reply.take(), files: sent });
+            files.write().clear();
             text.set(String::new());
             app.set_note(&draft, "");
             page::call("fill", &[json!(field), json!("")]);
@@ -529,6 +675,9 @@ fn Composer(space: Id, channel: Id, name: String, slowmode: u32, allowed: bool, 
         }
     });
     let left = MAX_TEXT as i64 - text.read().chars().count() as i64;
+    let waiting = files.read().iter().any(|one| one.file.is_none());
+    let nothing = text.read().trim().is_empty() && files.read().is_empty();
+    let begun = text::emote_begun(&text.read()).map(str::to_owned);
     if !allowed {
         let until = (timeout > now()).then(|| words::moment(timeout, now()));
         return rsx! {
@@ -538,11 +687,40 @@ fn Composer(space: Id, channel: Id, name: String, slowmode: u32, allowed: bool, 
         };
     }
     rsx! {
-        form { class: "composer", onsubmit: move |event| { event.prevent_default(); send.call(()); },
+        form { id: "{form}", class: "composer", onsubmit: move |event| { event.prevent_default(); send.call(()); },
             if let Some(message) = reply() {
                 div { class: "replying", Quoted { message } button { class: "plain", r#type: "button", "aria-label": "Don't reply", onclick: move |_| reply.set(None), Icon { name: "close" } } }
             }
+            if let Some(begun) = begun.clone() {
+                Suggestions { field: field.clone(), begun }
+            }
+            if !files.read().is_empty() {
+                ul { class: "chosen", "aria-label": "Files to send",
+                    for one in files() {
+                        li { key: "{one.key}", "data-failed": if one.failed.is_some() { "true" },
+                            span { class: "called", "{one.name}" }
+                            if let Some(why) = &one.failed {
+                                small { class: "wrong", role: "alert", "{why}" }
+                            } else if one.file.is_some() {
+                                small { {files::bytes(one.size)} }
+                            } else {
+                                progress { max: "{one.size}", value: "{one.sent}", "aria-label": "Sending {one.name}" }
+                            }
+                            button { class: "plain", r#type: "button", "aria-label": "Remove {one.name}",
+                                onclick: move |_| {
+                                    page::call("unpick", &[json!(one.key)]);
+                                    files.write().retain(|there| there.key != one.key);
+                                },
+                                Icon { name: "close" }
+                            }
+                        }
+                    }
+                }
+            }
             div { class: "box",
+                if attach {
+                    button { class: "tool", r#type: "button", title: "Attach files", "aria-label": "Attach files", "data-pick": "{form}", Icon { name: "attach" } }
+                }
                 textarea { id: "{field}", rows: 1, placeholder: "Message #{name}", "aria-label": "Message #{name}", autocomplete: "off",
                     oninput: {
                         let (field, draft) = (field.clone(), draft.clone());
@@ -552,8 +730,15 @@ fn Composer(space: Id, channel: Id, name: String, slowmode: u32, allowed: bool, 
                             page::call("grow", &[json!(field)]);
                         }
                     },
-                    onkeydown: move |event| {
-                        if done(&event, (app.narrow)()) {
+                    onkeydown: {
+                    let field = field.clone();
+                    move |event: KeyboardEvent| {
+                        let begun = text::emote_begun(&text.peek()).map(str::to_owned);
+                        let first = begun.as_deref().and_then(|begun| emotes::matching(&emotes.peek(), begun).into_iter().next());
+                        if let (true, Some(begun), Some(first)) = (event.key() == Key::Tab || done(&event, (app.narrow)()), &begun, first) {
+                            event.prevent_default();
+                            emotes::complete(&field, begun, &first.name);
+                        } else if done(&event, (app.narrow)()) {
                             event.prevent_default();
                             send.call(());
                         } else if event.key() == Key::Escape {
@@ -567,12 +752,13 @@ fn Composer(space: Id, channel: Id, name: String, slowmode: u32, allowed: bool, 
                                 editing.set(Some(last.message.id));
                             }
                         }
-                    },
+                    }},
                 }
+                Picker { field: field.clone() }
                 if left < 500 {
                     small { class: if left < 0 { "left over" } else { "left" }, "{left}" }
                 }
-                button { class: "send", "aria-label": "Send", disabled: text.read().trim().is_empty() || left < 0, Icon { name: "send" } }
+                button { class: "send", "aria-label": "Send", disabled: nothing || waiting || left < 0, Icon { name: "send" } }
             }
             if slowmode > 0 {
                 small { class: "slow", "Slowmode: one message every {words::length(i64::from(slowmode) * 1000)}. What you write sooner is sent when it can be." }

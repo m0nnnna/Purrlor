@@ -134,7 +134,10 @@ impl FromRequestParts<App> for Address {
 /// Browsers say which site a request comes from. Only ours may change anything or open the live connection.
 pub async fn only_our_site(State(app): State<App>, request: Request, next: Next) -> Response {
     let from = request.headers().get(header::ORIGIN);
-    let harmless = request.method().is_safe() && !request.headers().contains_key(header::UPGRADE);
+    // An upload with a ticket in its address comes from the desktop app's page, which is another site. It goes by
+    // the ticket and not by any cookie.
+    let ticket = request.uri().path() == "/api/v1/media" && request.uri().query().is_some_and(|query| query.split('&').any(|part| part.starts_with("sig=")));
+    let harmless = ticket || (request.method().is_safe() && !request.headers().contains_key(header::UPGRADE));
     let ours = app.config.origin.origin().ascii_serialization();
     if from.is_some_and(|from| from.as_bytes() != ours.as_bytes()) && !harmless {
         return crate::Error::from(Code::Forbidden).into_response();

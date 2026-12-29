@@ -1,0 +1,490 @@
+//! Files: taking them, giving them out, and deleting the ones nothing shows any more. `docs/protocol.md`,
+//! "Media".
+//!
+//! A hash is no key to anything. A file is given to someone who can see it now: they uploaded it in the last
+//! day, it is an emote of a Space of theirs, or a message in a channel they can see shows it.
+mod picture;
+mod video;
+
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, SystemTime},
+};
+
+use axum::{
+    Json,
+    body::Body,
+    extract::{Path as Parts, Query, Request, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use data_encoding::BASE64URL_NOPAD;
+use futures_util::StreamExt;
+use hmac::{Hmac, KeyInit, Mac};
+use purrlor_protocol::{Code, File, Id, LogId, PART, Shows, is_hash, shows};
+use serde::Deserialize;
+use serde_json::json;
+use sha2::Sha256;
+use sqlx::PgConnection;
+use subtle::ConstantTimeEq;
+use tokio::{fs, io::AsyncWriteExt, sync::{RwLock, Semaphore}};
+use tower::ServiceExt;
+use tower_http::services::ServeFile;
+
+use crate::{App, auth::sessions::{self, SignedIn}, error::{Error, Result}, log::now, read};
+
+/// How many pictures are decoded at once. Each may take a few hundred megabytes for a moment.
+const DECODING: usize = 2;
+/// Unfinished uploads of one person.
+const UNFINISHED: usize = 10;
+/// A part that says nothing for this long is given up.
+const STALLED: Duration = Duration::from_secs(30);
+/// An address lasts this long at the least, and at most twice that.
+const HOUR: i64 = 3600;
+/// The least an upload counts for: a tiny file can still be a picture that is work to decode.
+const LEAST: u64 = 2 * 1024 * 1024;
+/// The longest side a video may claim.
+const MOST_SIDE: u32 = 16_384;
+
+pub struct Files {
+    folder: PathBuf,
+    /// Held for reading while a file is put away and something made to refer to it, and for writing while
+    /// files that nothing refers to are deleted.
+    pub keeping: RwLock<()>,
+    busy: Mutex<HashSet<(Id, Id)>>,
+    decoding: Arc<Semaphore>,
+}
+
+impl Files {
+    pub fn new(folder: &Path) -> std::result::Result<Self, String> {
+        let tmp = folder.join("tmp");
+        std::fs::create_dir_all(&tmp).map_err(|error| format!("{}: {error}", tmp.display()))?;
+        Ok(Self { folder: folder.into(), keeping: Default::default(), busy: Default::default(), decoding: Arc::new(Semaphore::new(DECODING)) })
+    }
+
+    fn path(&self, hash: &str) -> PathBuf {
+        self.folder.join(&hash[..2]).join(hash)
+    }
+
+    fn thumb(&self, hash: &str) -> PathBuf {
+        self.folder.join(&hash[..2]).join(format!("{hash}.thumb"))
+    }
+
+    /// A new place to write something that isn't finished.
+    pub fn scratch(&self) -> PathBuf {
+        self.folder.join("tmp").join(Id::new().to_string())
+    }
+}
+
+/// A file that has been looked at and cleaned, and waits to be put away.
+pub struct Ready {
+    hash: String,
+    pub kind: &'static str,
+    pub size: u64,
+    pub width: u32,
+    pub height: u32,
+    blur: String,
+    animated: bool,
+    /// The file and its small copy, in the scratch folder.
+    file: PathBuf,
+    thumb: Option<PathBuf>,
+}
+
+impl Drop for Ready {
+    fn drop(&mut self) {
+        // Whatever wasn't moved into place.
+        let _ = std::fs::remove_file(&self.file);
+        if let Some(thumb) = &self.thumb {
+            let _ = std::fs::remove_file(thumb);
+        }
+    }
+}
+
+/// Reads what was written to `file`, which is in the scratch folder and is taken over.
+pub async fn prepare(app: &App, file: PathBuf) -> Result<Ready> {
+    let permit = app.files.decoding.clone().acquire_owned().await.map_err(Error::ours)?;
+    let (small, scratch) = (app.files.scratch(), file.clone());
+    let done = tokio::task::spawn_blocking(move || {
+        // Held until the work is over, also if nobody waits for it any more.
+        let _permit = permit;
+        let mut ready = Ready { hash: String::new(), kind: "", size: 0, width: 0, height: 0, blur: String::new(), animated: false, file, thumb: None };
+        let mut start = [0; 512];
+        let length = std::io::Read::read(&mut std::fs::File::open(&ready.file)?, &mut start)?;
+        let Some(kind) = picture::sniff(&start[..length]) else { return Ok(Err(Code::BadRequest)) };
+        ready.kind = kind;
+        ready.size = std::fs::metadata(&ready.file)?.len();
+        let mut hasher = blake3::Hasher::new();
+        if shows(kind) == Shows::Picture {
+            if ready.size > picture::MOST_BYTES {
+                return Ok(Err(Code::TooLarge));
+            }
+            let Some(made) = picture::prepare(kind, &std::fs::read(&ready.file)?) else { return Ok(Err(Code::BadRequest)) };
+            std::fs::write(&ready.file, &made.bytes)?;
+            hasher.update(&made.bytes);
+            (ready.size, ready.width, ready.height, ready.blur, ready.animated) = (made.bytes.len() as u64, made.width, made.height, made.blur, made.animated);
+            if let Some(thumb) = made.thumb {
+                std::fs::write(&small, thumb)?;
+                ready.thumb = Some(small);
+            }
+        } else {
+            if matches!(kind, "video/mp4" | "video/quicktime" | "audio/mp4") && !video::clean(&mut std::fs::File::options().read(true).write(true).open(&ready.file)?)? {
+                return Ok(Err(Code::BadRequest));
+            }
+            hasher.update_reader(std::fs::File::open(&ready.file)?)?;
+        }
+        ready.hash = hasher.finalize().to_hex().to_string();
+        Ok::<_, std::io::Error>(Ok(ready))
+    });
+    // A decoder that trips over a crafted file ends its own thread's task and nothing else.
+    match done.await {
+        Ok(Ok(Ok(ready))) => Ok(ready),
+        Ok(Ok(Err(code))) => Err(code.into()),
+        Ok(Err(error)) => Err(Error::ours(format!("a file: {error}"))),
+        Err(_) => {
+            let _ = fs::remove_file(scratch).await;
+            Err(Code::BadRequest.into())
+        }
+    }
+}
+
+/// Puts a file away. Hold `keeping` for reading, and make something refer to it before letting go.
+pub async fn keep(app: &App, db: &mut PgConnection, ready: &Ready) -> Result<File> {
+    let hash = &ready.hash;
+    let path = app.files.path(hash);
+    fs::create_dir_all(path.parent().ok_or_else(|| Error::ours("no folder"))?).await.map_err(Error::ours)?;
+    // Always, also when it is there: how long this takes says nothing about whether someone has it.
+    fs::rename(&ready.file, &path).await.map_err(Error::ours)?;
+    if let Some(thumb) = &ready.thumb {
+        fs::rename(thumb, app.files.thumb(hash)).await.map_err(Error::ours)?;
+    }
+    sqlx::query("insert into media (hash, type, size, width, height, blur, thumb, animated) values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict do nothing")
+        .bind(hash).bind(ready.kind).bind(ready.size as i64).bind(ready.width as i32).bind(ready.height as i32).bind(&ready.blur).bind(ready.thumb.is_some()).bind(ready.animated)
+        .execute(db).await?;
+    Ok(File { media: format!("{}/{hash}", app.config.domain), name: String::new(), kind: ready.kind.into(), size: ready.size, width: ready.width, height: ready.height, blur: ready.blur.clone() })
+}
+
+/// What one person can see, looked up once per Space.
+pub struct Sight {
+    account: Id,
+    channels: HashMap<Id, BTreeSet<Id>>,
+}
+
+impl Sight {
+    pub fn new(account: Id) -> Self {
+        Self { account, channels: HashMap::new() }
+    }
+
+    /// The channels of a Space they can see, by the same rule as everything else. None if they aren't in it.
+    async fn channels(&mut self, app: &App, db: &mut PgConnection, space: Id) -> Result<&BTreeSet<Id>> {
+        if !self.channels.contains_key(&space) {
+            let place = read::place(db, LogId::Space(space)).await?;
+            let member = read::member(app, db, space, self.account).await?;
+            let found = match (place, member) {
+                (Some(place), Some((me, _))) => read::shape(app, db, space, &place).await?.visible(&me),
+                _ => BTreeSet::new(),
+            };
+            self.channels.insert(space, found);
+        }
+        Ok(&self.channels[&space])
+    }
+
+    /// The file, if they can see it now.
+    pub async fn find(&mut self, app: &App, db: &mut PgConnection, hash: &str) -> Result<Option<File>> {
+        type Row = (String, i64, i32, i32, String);
+        let Some((kind, size, width, height, blur)) = sqlx::query_as::<_, Row>("select type, size, width, height, blur from media where hash = $1").bind(hash).fetch_optional(&mut *db).await? else {
+            return Ok(None);
+        };
+        let mut file = File { media: format!("{}/{hash}", app.config.domain), name: String::new(), kind, size: size as u64, width: width as u32, height: height as u32, blur };
+        let own: Option<(i32, i32)> = sqlx::query_as("select width, height from uploads where account = $1 and hash = $2").bind(self.account.0).bind(hash).fetch_optional(&mut *db).await?;
+        if let Some((width, height)) = own {
+            if file.width == 0 {
+                (file.width, file.height) = (width as u32, height as u32);
+            }
+            return Ok(Some(file));
+        }
+        let emote: bool = sqlx::query_scalar("select exists (select from emotes e join members m on m.space = e.space where e.media = $1 and m.account = $2)")
+            .bind(hash).bind(self.account.0).fetch_one(&mut *db).await?;
+        if emote {
+            return Ok(Some(file));
+        }
+        let shown: Vec<(sqlx::types::Uuid, sqlx::types::Uuid)> = sqlx::query_as(
+            "select distinct c.space, c.id from message_media r join messages m on m.id = r.message join channels c on c.id = m.channel
+             join members b on b.space = c.space and b.account = $2 where r.hash = $1",
+        ).bind(hash).bind(self.account.0).fetch_all(&mut *db).await?;
+        for (space, channel) in shown {
+            if self.channels(app, db, Id(space)).await?.contains(&Id(channel)) {
+                return Ok(Some(file));
+            }
+        }
+        Ok(None)
+    }
+}
+
+fn mac(app: &App, parts: &[&str]) -> Hmac<Sha256> {
+    // The key also serves for other things, so what is signed here begins with what it is for.
+    let mut mac = Hmac::<Sha256>::new_from_slice(&app.config.secret).expect("any length of key will do");
+    for part in ["media"].iter().chain(parts) {
+        mac.update(part.as_bytes());
+        mac.update(&[0]);
+    }
+    mac
+}
+
+fn signed(app: &App, parts: &[&str], sig: &str) -> bool {
+    let expected = mac(app, parts).finalize().into_bytes();
+    BASE64URL_NOPAD.decode(sig.as_bytes()).is_ok_and(|sig| bool::from(sig.ct_eq(&expected)))
+}
+
+fn sign(app: &App, parts: &[&str]) -> String {
+    BASE64URL_NOPAD.encode(&mac(app, parts).finalize().into_bytes())
+}
+
+/// When an address made now stops working, in seconds. The same for a whole hour, so that a browser can keep
+/// what it fetched.
+pub fn until() -> i64 {
+    (now() / 1000 / HOUR + 2) * HOUR
+}
+
+/// The query string that opens one file for one person.
+pub fn address(app: &App, account: Id, hash: &str, until: i64) -> String {
+    let (account, until) = (account.to_string(), until.to_string());
+    let sig = sign(app, &["get", &account, hash, &until]);
+    format!("a={account}&until={until}&sig={sig}")
+}
+
+/// The query string that lets one upload through without a session.
+pub fn ticket(app: &App, account: Id, upload: Id, size: u64) -> String {
+    let (account, until) = (account.to_string(), (now() / 1000 + HOUR).to_string());
+    let sig = sign(app, &["put", &account, &upload.to_string(), &size.to_string(), &until]);
+    format!("a={account}&until={until}&sig={sig}")
+}
+
+#[derive(Deserialize)]
+pub struct Up {
+    upload: Id,
+    size: u64,
+    #[serde(default)]
+    at: u64,
+    #[serde(default)]
+    width: u32,
+    #[serde(default)]
+    height: u32,
+    a: Option<Id>,
+    until: Option<i64>,
+    sig: Option<String>,
+}
+
+/// Takes a file, or a part of one. The answer is the file once it is whole, and before that how much is here.
+pub async fn upload(State(app): State<App>, Query(up): Query<Up>, headers: HeaderMap, body: Body) -> Response {
+    // A ticket stands for itself, and whatever cookie came with it counts for nothing.
+    let ticket = up.sig.is_some();
+    let account = match (&up.sig, up.a, up.until) {
+        (Some(sig), Some(account), Some(until)) => {
+            let good = until > now() / 1000 && signed(&app, &["put", &account.to_string(), &up.upload.to_string(), &up.size.to_string(), &until.to_string()], sig);
+            good.then_some(account).ok_or_else(|| Code::Forbidden.into())
+        }
+        (Some(_), ..) => Err(Code::Forbidden.into()),
+        _ => match sessions::token(&app, &headers) {
+            Some(token) => sessions::find(&app, &token).await.and_then(|who| if who.needs_second { Err(Code::NeedsSecond.into()) } else { Ok(SignedIn(who).0.account) }),
+            None => Err(Code::SignedOut.into()),
+        },
+    };
+    let answer = match account {
+        Ok(account) => part(&app, account, &up, body).await,
+        Err(error) => Err(error),
+    };
+    let mut answer = answer.into_response();
+    if ticket {
+        // The desktop app's page is another site. The ticket in the address is all this goes by.
+        answer.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+    }
+    answer
+}
+
+/// What a browser asks before sending from another site.
+pub async fn preflight() -> impl IntoResponse {
+    (StatusCode::NO_CONTENT, [(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"), (header::ACCESS_CONTROL_ALLOW_METHODS, "POST"), (header::ACCESS_CONTROL_ALLOW_HEADERS, "content-type"), (header::ACCESS_CONTROL_MAX_AGE, "86400")])
+}
+
+/// Lets go of an upload being worked on.
+struct Busy<'a>(&'a Files, (Id, Id));
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.0.busy.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.1);
+    }
+}
+
+async fn part(app: &App, account: Id, up: &Up, body: Body) -> Result<Json<serde_json::Value>> {
+    if up.size == 0 {
+        return Err(Code::BadRequest.into());
+    }
+    if up.size > app.config.limits.upload {
+        return Err(Code::TooLarge.into());
+    }
+    let key = (account, up.upload);
+    if !app.files.busy.lock().unwrap_or_else(PoisonError::into_inner).insert(key) {
+        return Err(Code::Conflict.into());
+    }
+    let _busy = Busy(&app.files, key);
+    // With its size, which the first part paid for: a later part that names another size is another upload.
+    let name = format!("{account}-{}-{}", up.upload, up.size);
+    let path = app.files.folder.join("tmp").join(&name);
+    let have = fs::metadata(&path).await.map_or(0, |found| found.len());
+    if up.at != have && up.at != 0 {
+        // A part got lost, or its answer. The app goes on from here.
+        return Ok(Json(json!({ "have": have })));
+    }
+    if up.at == 0 {
+        app.buckets.take_many(format!("upload {account}"), app.config.limits.uploads, up.size.max(LEAST) as f64)?;
+        if have == 0 && unfinished(&app.files, account).await >= UNFINISHED {
+            return Err(Code::SlowDown.into());
+        }
+    }
+    let mut options = fs::OpenOptions::new();
+    options.create(true).write(true);
+    if up.at == 0 { options.truncate(true) } else { options.append(true) };
+    let mut file = options.open(&path).await.map_err(Error::ours)?;
+    let (mut total, mut chunks) = (up.at, body.into_data_stream());
+    loop {
+        // What came before a broken connection stays, and is gone on from.
+        let Ok(next) = tokio::time::timeout(STALLED, chunks.next()).await else { break };
+        let Some(Ok(chunk)) = next else { break };
+        total += chunk.len() as u64;
+        if total > up.size || total - up.at > PART {
+            drop(file);
+            let _ = fs::remove_file(&path).await;
+            return Err(Code::TooLarge.into());
+        }
+        file.write_all(&chunk).await.map_err(Error::ours)?;
+    }
+    file.flush().await.map_err(Error::ours)?;
+    drop(file);
+    if total < up.size {
+        return Ok(Json(json!({ "have": total })));
+    }
+    // Under a name of its own, so the upload can be sent again while this one is looked at.
+    let whole = app.files.scratch();
+    fs::rename(&path, &whole).await.map_err(Error::ours)?;
+    let ready = prepare(app, whole).await?;
+    let _keeping = app.files.keeping.read().await;
+    let mut tx = app.db.begin().await?;
+    let mut file = keep(app, &mut tx, &ready).await?;
+    // A video's size is only what the app says. Within reason it is believed, for this person.
+    let claim = |side: u32| if side <= MOST_SIDE { side } else { 0 };
+    let (width, height) = if file.width > 0 { (file.width, file.height) } else { (claim(up.width), claim(up.height)) };
+    sqlx::query("insert into uploads (account, hash, width, height) values ($1, $2, $3, $4) on conflict (account, hash) do update set width = $3, height = $4, at = now()")
+        .bind(account.0).bind(file.hash()).bind(width as i32).bind(height as i32).execute(&mut *tx).await?;
+    tx.commit().await?;
+    (file.width, file.height) = (width, height);
+    Ok(Json(serde_json::to_value(file).map_err(Error::ours)?))
+}
+
+async fn unfinished(files: &Files, account: Id) -> usize {
+    let prefix = format!("{account}-");
+    let Ok(mut all) = fs::read_dir(files.folder.join("tmp")).await else { return 0 };
+    let mut count = 0;
+    while let Ok(Some(entry)) = all.next_entry().await {
+        count += usize::from(entry.file_name().to_string_lossy().starts_with(&prefix));
+    }
+    count
+}
+
+#[derive(Deserialize)]
+pub struct Get {
+    a: Id,
+    until: i64,
+    sig: String,
+    #[serde(default)]
+    size: String,
+    #[serde(default)]
+    name: String,
+}
+
+/// `GET /media/<server>/<hash>`, with ranges for sound and video.
+pub async fn serve(State(app): State<App>, Parts((server, hash)): Parts<(String, String)>, Query(get): Query<Get>, request: Request) -> Response {
+    give(&app, &server, &hash, get, request).await.unwrap_or_else(IntoResponse::into_response)
+}
+
+async fn give(app: &App, server: &str, hash: &str, get: Get, request: Request) -> Result<Response> {
+    let left = get.until - now() / 1000;
+    if server != app.config.domain || !is_hash(hash) || left <= 0 || !signed(app, &["get", &get.a.to_string(), hash, &get.until.to_string()], &get.sig) {
+        return Err(Code::NotFound.into());
+    }
+    // Also with a good address: someone who has lost access since it was made gets nothing.
+    let mut db = read::still(&app.db).await?;
+    let file = Sight::new(get.a).find(app, &mut db, hash).await?.ok_or(Code::NotFound)?;
+    let thumb: bool = sqlx::query_scalar("select thumb from media where hash = $1").bind(hash).fetch_one(&mut *db).await?;
+    drop(db);
+    let (path, kind) = if get.size == "thumb" && thumb {
+        let path = app.files.thumb(hash);
+        let mut start = [0; 8];
+        tokio::io::AsyncReadExt::read_exact(&mut fs::File::open(&path).await.map_err(Error::ours)?, &mut start).await.map_err(Error::ours)?;
+        (path, if start.starts_with(b"\x89PNG") { "image/png" } else { "image/jpeg" }.to_owned())
+    } else {
+        (app.files.path(hash), file.kind)
+    };
+    let shown = shows(&kind) != Shows::Nothing;
+    let mime = if shown { kind.parse().map_err(Error::ours)? } else { mime::APPLICATION_OCTET_STREAM };
+    let mut answer = ServeFile::new_with_mime(path, &mime).oneshot(request).await.map_err(Error::ours)?.map(Body::new);
+    let headers = answer.headers_mut();
+    let mut set = |name, value: String| {
+        if let Ok(value) = HeaderValue::from_str(&value) {
+            headers.insert(name, value);
+        }
+    };
+    set(header::X_CONTENT_TYPE_OPTIONS, "nosniff".into());
+    // Nothing runs, whatever it is. A video opened by itself may still play.
+    set(header::CONTENT_SECURITY_POLICY, "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; sandbox".into());
+    set(header::REFERRER_POLICY, "no-referrer".into());
+    set(header::CACHE_CONTROL, format!("private, max-age={left}"));
+    let name: String = get.name.chars().take(200).flat_map(|letter| letter.to_string().into_bytes()).map(|byte| if byte.is_ascii_alphanumeric() || b".-_".contains(&byte) { char::from(byte).to_string() } else { format!("%{byte:02X}") }).collect();
+    let how = if shown { "inline" } else { "attachment" };
+    set(header::CONTENT_DISPOSITION, if name.is_empty() { how.into() } else { format!("{how}; filename*=UTF-8''{name}") });
+    Ok(answer)
+}
+
+/// Deletes those of these files that nothing shows and nobody is about to.
+pub async fn sweep(app: &App, hashes: &[String]) -> Result<()> {
+    if hashes.is_empty() {
+        return Ok(());
+    }
+    let _alone = app.files.keeping.write().await;
+    let gone: Vec<String> = sqlx::query_scalar(
+        "delete from media m where ($1::text[] is null or hash = any($1)) and not exists (select from uploads where hash = m.hash)
+         and not exists (select from message_media where hash = m.hash) and not exists (select from emotes where media = m.hash) returning hash",
+    ).bind(hashes).fetch_all(&app.db).await?;
+    remove(&app.files, &gone).await;
+    Ok(())
+}
+
+async fn remove(files: &Files, hashes: &[String]) {
+    for hash in hashes {
+        let _ = fs::remove_file(files.path(hash)).await;
+        let _ = fs::remove_file(files.thumb(hash)).await;
+    }
+}
+
+/// Every hour: what was uploaded a day ago and isn't shown anywhere goes, and so do uploads never finished.
+pub async fn tidy(app: &App) -> Result<u64> {
+    sqlx::query("delete from uploads where at < now() - interval '1 day'").execute(&app.db).await?;
+    let gone = {
+        let _alone = app.files.keeping.write().await;
+        let gone: Vec<String> = sqlx::query_scalar(
+            "delete from media m where not exists (select from uploads where hash = m.hash)
+             and not exists (select from message_media where hash = m.hash) and not exists (select from emotes where media = m.hash) returning hash",
+        ).fetch_all(&app.db).await?;
+        remove(&app.files, &gone).await;
+        gone.len() as u64
+    };
+    let old = SystemTime::now() - Duration::from_secs(24 * 60 * 60);
+    let mut all = fs::read_dir(app.files.folder.join("tmp")).await.map_err(Error::ours)?;
+    while let Some(entry) = all.next_entry().await.map_err(Error::ours)? {
+        if entry.metadata().await.and_then(|found| found.modified()).is_ok_and(|at| at < old) {
+            let _ = fs::remove_file(entry.path()).await;
+        }
+    }
+    Ok(gone)
+}

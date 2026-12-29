@@ -36,6 +36,16 @@ opt-level = 3
 lto = "thin"
 codegen-units = 4
 
+# The same for looking into pictures, and for naming files by what they hold.
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.blake3]
+opt-level = 3
+
 # The web build: small first, since it is downloaded.
 [profile.web]
 inherits = "release"

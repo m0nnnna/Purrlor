@@ -9,23 +9,29 @@ use crate::error::{Error, Result};
 
 /// Lets so many through at once, and then so many a second.
 #[derive(Default)]
-pub struct Buckets(Mutex<HashMap<String, (f64, Instant, f64)>>);
+pub struct Buckets(Mutex<HashMap<String, (f64, Instant, f64, f64)>>);
 
 impl Buckets {
-    pub fn take(&self, key: String, (rate, most): (f64, f64)) -> Result<()> {
+    pub fn take(&self, key: String, limit: (f64, f64)) -> Result<()> {
+        self.take_many(key, limit, 1.0)
+    }
+
+    /// For things that don't all cost the same, such as bytes.
+    pub fn take_many(&self, key: String, (rate, most): (f64, f64), cost: f64) -> Result<()> {
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
         if all.len() > 10_000 {
             // Whoever would be full again by now is as good as unknown.
-            all.retain(|_, (left, then, rate)| *left + then.elapsed().as_secs_f64() * *rate < most);
+            all.retain(|_, (left, then, rate, most)| *left + then.elapsed().as_secs_f64() * *rate < *most);
         }
-        let (left, then, _) = all.entry(key).or_insert((most, now, rate));
+        let (left, then, ..) = all.entry(key).or_insert((most, now, rate, most));
+        let cost = cost.min(most);
         *left = (*left + then.elapsed().as_secs_f64() * rate).min(most);
         *then = now;
-        if *left < 1.0 {
-            return Err(Error::wait(((1.0 - *left) / rate * 1000.0).ceil() as u64));
+        if *left < cost {
+            return Err(Error::wait(((cost - *left) / rate * 1000.0).ceil() as u64));
         }
-        *left -= 1.0;
+        *left -= cost;
         Ok(())
     }
 

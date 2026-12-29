@@ -8,12 +8,17 @@ publish.workspace = true
 [dependencies]
 purrlor-protocol.workspace = true
 argon2 = "0.6"
+blake3 = "1"
 axum = { version = "0.8", features = ["ws"] }
 chacha20poly1305 = "0.11"
 data-encoding = "2"
+encoding_rs = "0.8"
 futures-util.workspace = true
 hmac = "0.13"
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+mime = "0.3"
 rand = "0.10"
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 serde.workspace = true
 serde_json.workspace = true
 sha1 = "0.11"
@@ -21,6 +26,7 @@ sha2 = "0.11"
 sqlx = { version = "0.9", default-features = false, features = ["json", "macros", "migrate", "postgres", "runtime-tokio", "uuid"] }
 subtle = "2"
 tokio = { workspace = true, features = ["signal"] }
+tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["fs", "set-header"] }
 tracing.workspace = true
 tracing-subscriber = "0.3"
@@ -28,7 +34,17 @@ uuid.workspace = true
 webauthn-rs = { version = "0.6", features = ["conditional-ui"] }
 webauthn-rs-proto = "0.6"
 
+[features]
+# Lets tests point embeds at a page on this machine. Never on in what ships.
+test-sites = []
+
+[[example]]
+name = "test-server"
+required-features = ["test-sites"]
+
 [dev-dependencies]
+purrlor-server = { path = ".", features = ["test-sites"] }
+axum = "0.8"
 tempfile = "3"
 tokio-tungstenite = "0.30"
 reqwest = { version = "0.13", default-features = false, features = ["cookies", "json"] }

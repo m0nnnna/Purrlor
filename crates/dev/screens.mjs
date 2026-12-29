@@ -1,17 +1,46 @@
 // The real screens in a real browser against the real server: people signing up, talking and running a Space.
 //
 //   docker compose -f crates/dev/compose.yml up -d --wait
-//   cargo build -p purrlor-server && node dev/web.mjs     (in crates/)
+//   cargo build -p purrlor-server --features test-sites --example test-server && cargo build -p purrlor-server
+//   node dev/web.mjs                                       (all in crates/)
 //   node crates/dev/screens.mjs [part]                    (needs apps/web's npm ci, for Playwright)
 //
 // Each part is a story with people of its own, and they run side by side. SHOTS=folder keeps pictures.
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
+import { crc32, deflateSync } from 'node:zlib';
 import { chromium, passkeyDevice, seed, start } from './server.mjs';
 
 const only = process.argv[2];
-const server = await start('screens', { PURRLOR_WEB: join(import.meta.dirname, '../target/web') });
+
+/** A picture of a shape: a square grid in two colours. */
+function png(width, height) {
+  const line = (y) => [0, ...Array.from({ length: width }, (_, x) => (((x >> 5) + (y >> 5)) % 2 ? [212, 235, 255] : [200, 90, 130])).flat()];
+  const chunk = (kind, data) => {
+    const body = Buffer.concat([Buffer.from(kind), data]);
+    const [size, sum] = [Buffer.alloc(4), Buffer.alloc(4)];
+    size.writeUInt32BE(data.length);
+    sum.writeUInt32BE(crc32(body));
+    return Buffer.concat([size, body, sum]);
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(width, 0);
+  head.writeUInt32BE(height, 4);
+  head.set([8, 2], 8);
+  const pixels = Buffer.from(Array.from({ length: height }, (_, y) => line(y)).flat());
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', head), chunk('IDAT', deflateSync(pixels)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+// The one site link previews can reach: `http://cats.test/`, as the server built for this knows it.
+const site = createServer((request, answer) => {
+  if (request.url === '/cat.png') return answer.writeHead(200, { 'content-type': 'image/png' }).end(png(600, 315));
+  answer.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(`<!doctype html><head><meta property="og:site_name" content="Cats"><meta property="og:title" content="A cat on a <b>wall</b>">
+    <meta property="og:description" content="It sits there &amp; looks."><meta property="og:image" content="/cat.png"></head>`);
+});
+await new Promise((done) => site.listen(0, '127.0.0.1', done));
+const server = await start('screens', { PURRLOR_WEB: join(import.meta.dirname, '../target/web'), PURRLOR_TEST_SITE: `127.0.0.1:${site.address().port}`, PURRLOR_UPLOAD_LIMIT: '20', PURRLOR_BEHIND_PROXY: 'on' });
 const { origin, sql } = server;
 const browser = await chromium.launch();
 const password = 'correct horse battery';
@@ -19,8 +48,10 @@ const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 const wrong = [];
 
 /** A device of one person's. Anything the page complains about fails the test. */
+let devices = 0;
 async function device(name, options = {}) {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: 'dark', ...options });
+  // Each from an address of its own, as if behind a proxy: only so many accounts are made from one.
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: 'dark', extraHTTPHeaders: { 'x-forwarded-for': `10.0.0.${++devices}` }, ...options });
   context.setDefaultTimeout(8000);
   const page = await context.newPage();
   listen(name, page);
@@ -88,10 +119,10 @@ const parts = {
     await join_(pepper, link);
     await pepper.getByPlaceholder('Message #general').waitFor();
 
-    await say(mochi, 'Hello **there**, see https://example.com and `code`');
+    await say(mochi, 'Hello **there**, see https://example.invalid and `code`');
     await seen(pepper, 'Hello there');
     assert.equal(await message(pepper, 'Hello there').locator('.text b').textContent(), 'there');
-    assert.equal(await message(pepper, 'Hello there').locator('.text a').getAttribute('href'), 'https://example.com');
+    assert.equal(await message(pepper, 'Hello there').locator('.text a').getAttribute('href'), 'https://example.invalid');
     await say(pepper, '<img src=x onerror=alert(1)> ||secret||');
     await seen(mochi, '<img src=x');
     assert.equal(await mochi.locator('.text img').count(), 0);
@@ -388,6 +419,232 @@ const parts = {
     await page.locator('.channels').waitFor();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'nothing sticks out');
   },
+
+  /** Files: picked, pasted and dropped, shown with their room kept, and gone with their message. */
+  async files() {
+    const anise = await signUp('anise');
+    await makeSpace(anise, 'Studio');
+    const link = await invite(anise);
+    const dill = await signUp('dill');
+    await join_(dill, link);
+    await dill.getByPlaceholder('Message #general').waitFor();
+
+    const choose = async (...files) => {
+      const chooser = anise.waitForEvent('filechooser');
+      await button(anise, 'Attach files').click();
+      await (await chooser).setFiles(files.map(([name, mimeType, buffer]) => ({ name, mimeType, buffer })));
+    };
+    // Nine megabytes go in two parts, and more than the server takes is refused.
+    const notes = Buffer.alloc(9 * 1024 * 1024, 'notes ');
+    await choose(['wall.png', 'image/png', png(800, 500)], ['notes.txt', 'text/plain', notes], ['purr.wav', 'audio/wav', wav()], ['huge.bin', 'application/octet-stream', Buffer.alloc(21 * 1024 * 1024)]);
+    const chosen = anise.locator('.chosen li');
+    await chosen.filter({ hasText: 'huge.bin' }).getByText('Too large for this server.').waitFor();
+    await chosen.filter({ hasText: 'notes.txt' }).getByText('9.0 MB').waitFor();
+    assert.equal(await button(anise, 'Send').isDisabled(), true, 'not while one has failed');
+    await shot(anise, 'attaching');
+    await button(anise, 'Remove huge.bin').click();
+    await say(anise, 'Look at this');
+    await seen(dill, 'Look at this');
+    const row = message(dill, 'Look at this');
+    const box = () => row.locator('.picture').boundingBox();
+    const before = await box();
+    assert.equal(Math.round((before.width / before.height) * 10), 16, `its own shape, ${before.width} by ${before.height}`);
+    await dill.waitForFunction(() => document.querySelector('.files img')?.naturalWidth > 0);
+    assert.deepEqual(await box(), before, 'nothing moved when it came');
+    await row.locator('audio[src]').waitFor({ state: 'attached' });
+    const download = row.locator('a.download');
+    await download.getByText('notes.txt').waitFor();
+    await dill.waitForFunction(() => document.querySelector('a.download')?.getAttribute('href'));
+    const got = await dill.request.get(new URL(await download.getAttribute('href'), origin).href);
+    assert.equal((await got.body()).equals(notes), true, 'all of it, as it was');
+    assert.match(got.headers()['content-disposition'], /^attachment/);
+    await shot(dill, 'files');
+    await button(dill, 'Look at wall.png').click();
+    await dill.waitForFunction(() => document.querySelector('.viewer img')?.naturalWidth === 800);
+    await shot(dill, 'viewer');
+    await dill.keyboard.press('Escape');
+    await dill.locator('dialog').waitFor({ state: 'detached' });
+
+    // Dropped on the box, and pasted into it.
+    const hand = (type) => anise.locator('.composer textarea').evaluate((field, [type, bytes]) => {
+      const data = new DataTransfer();
+      data.items.add(new File([new Uint8Array(bytes)], `${type}.png`, { type: 'image/png' }));
+      field.dispatchEvent(type === 'paste' ? new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }) : new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }));
+    }, [type, [...png(64, 64)]]);
+    await hand('drop');
+    await hand('paste');
+    await chosen.filter({ hasText: 'drop.png' }).locator('small').waitFor();
+    await chosen.filter({ hasText: 'paste.png' }).locator('small').waitFor();
+    await button(anise, 'Remove drop.png').click();
+    await button(anise, 'Send').click();
+    await dill.locator('.line .row').nth(1).locator('.picture img').waitFor();
+
+    // With its message goes the file.
+    const address = await row.locator('.picture img').getAttribute('src');
+    await message(anise, 'Look at this').hover();
+    await button(anise, 'Delete').click();
+    await button(anise, 'Delete it').click();
+    await dill.locator('.text.gone').waitFor();
+    assert.equal((await dill.request.get(new URL(address, origin).href)).status(), 404);
+  },
+
+  /** A Space's own emotes: added, written, chosen, renamed and deleted. */
+  async emotes() {
+    const sage = await signUp('sage');
+    await makeSpace(sage, 'Meadow');
+    const link = await invite(sage);
+    const rue = await signUp('rue');
+    await join_(rue, link);
+
+    const settings = async () => {
+      await sage.locator('.channels .title').click();
+      await sage.getByRole('tab', { name: 'Emotes' }).click();
+    };
+    await settings();
+    const chooser = sage.waitForEvent('filechooser');
+    await button(sage, 'Choose a picture').click();
+    await (await chooser).setFiles({ name: 'Blob Cat.png', mimeType: 'image/png', buffer: png(64, 64) });
+    await sage.waitForFunction(() => document.querySelector('dialog input:not([type])')?.value === 'blob_cat' || document.querySelector('dialog input[type="text"]')?.value === 'blob_cat');
+    await field(sage, 'Name').fill('blob');
+    await button(sage, 'Add the emote').click();
+    await sage.locator('.things li', { hasText: ':blob:' }).waitFor();
+    await sage.waitForFunction(() => document.querySelector('.things .emote img')?.naturalWidth > 0);
+    await shot(sage, 'emote-settings');
+    await sage.keyboard.press('Escape');
+
+    // Completed from its first letters, and chosen from the list.
+    const box = sage.locator('.composer textarea');
+    await box.pressSequentially('hello :bl');
+    await sage.getByRole('option', { name: ':blob:' }).waitFor();
+    await box.press('Enter');
+    await sage.waitForFunction(() => document.querySelector('.composer textarea').value === 'hello :blob: ');
+    await box.press('Enter');
+    await rue.locator('.line .emote img[alt=":blob:"]').waitFor();
+    await button(sage, 'Emotes').click();
+    await button(sage, 'blob').click();
+    await sage.waitForFunction(() => document.querySelector('.composer textarea').value === ':blob: ');
+    await box.press('Enter');
+    await rue.locator('.text.large .emote img').waitFor();
+    assert.equal((await rue.locator('.text.large .emote').boundingBox()).width, 44, 'larger on their own');
+    await shot(rue, 'emotes');
+    // What is edited is written by name, and stays an emote.
+    await box.press('ArrowUp');
+    assert.equal(await sage.locator('.editor textarea').inputValue(), ':blob:');
+    await sage.locator('.editor textarea').press('Escape');
+
+    await settings();
+    await button(sage, 'Rename blob').click();
+    await field(sage, 'New name').fill('round');
+    await button(sage, 'Save').click();
+    await rue.locator('.line .emote img[alt=":round:"]').first().waitFor();
+    await button(sage, 'Delete round').click();
+    await sage.getByText('0 of').waitFor();
+    await rue.locator('.line .emote').first().waitFor({ state: 'detached' });
+    assert.equal((await texts(rue)).filter((text) => text.includes(':blob:')).length, 2, 'its name between colons');
+    await sage.getByRole('tab', { name: 'Audit log' }).click();
+    await sage.getByText('deleted the emote round').waitFor();
+  },
+
+  /** A link's preview: read by the server, so that a reader's browser never asks the site. */
+  async embeds() {
+    const bay = await signUp('bay');
+    await makeSpace(bay, 'Harbour');
+    const link = await invite(bay);
+    const kelp = await signUp('kelp');
+    await join_(kelp, link);
+    const asked = [];
+    for (const page of [bay, kelp]) page.on('request', (request) => /cats\.test/.test(request.url()) && asked.push(request.url()));
+
+    await say(bay, 'See http://cats.test/cat');
+    const embed = message(kelp, 'See').locator('.embed');
+    await embed.locator('.title', { hasText: 'A cat on a <b>wall</b>' }).waitFor();
+    await embed.getByText('It sits there & looks.').waitFor();
+    await kelp.waitForFunction(() => document.querySelector('.embed .picture img')?.naturalWidth > 0);
+    assert.equal(await embed.locator('.title b').count(), 0, 'text, never HTML');
+    assert.equal(await button(kelp, 'Remove this preview').count(), 0, "only the writer's to remove");
+    assert.deepEqual(asked, []);
+    await shot(kelp, 'embed');
+    await say(bay, 'Not this one <http://cats.test/cat>');
+    await seen(kelp, 'Not this one');
+    await button(bay, 'Remove this preview').click();
+    await embed.waitFor({ state: 'detached' });
+    assert.equal(await kelp.locator('.embed').count(), 0);
+  },
+
+  /** Finding an old message and being taken to it, in the middle of a long channel. */
+  async search() {
+    const page = await signUp('cress');
+    await makeSpace(page, 'Library');
+    const [, , , , space, channel] = page.url().split('/');
+    seed(sql, space, channel, 'cress', 700);
+    sql(`update messages set text = 'Message 120. A zebra went by.' where channel = '${channel}' and text like 'Message 120.%'`);
+    const context = await browser.newContext({ viewport: { width: 1000, height: 700 }, colorScheme: 'dark', storageState: await page.context().storageState() });
+    context.setDefaultTimeout(8000);
+    const reader = await context.newPage();
+    listen('cress, searching', reader);
+    await reader.goto(`${origin}/s/${space}/${channel}`);
+    await seen(reader, 'Message 700.');
+
+    await button(reader, 'Search this Space').click();
+    await field(reader, 'Words').fill('zebr');
+    await button(reader, 'Search').click();
+    const hit = reader.locator('.hits button');
+    await hit.filter({ hasText: 'A zebra went by.' }).waitFor();
+    assert.equal(await hit.count(), 1);
+    await shot(reader, 'search');
+    await hit.click();
+    await seen(reader, 'Message 120.');
+    await reader.waitForFunction(() => {
+      const row = [...document.querySelectorAll('.line .row')].find((row) => row.textContent.includes('zebra'));
+      const list = document.querySelector('.scroller').getBoundingClientRect();
+      const at = row?.getBoundingClientRect();
+      return at && at.top >= list.top && at.bottom <= list.bottom;
+    });
+    await shot(reader, 'found');
+    // Older from there, to the start, and then on to the newest, with nothing missing and nothing jumping.
+    const back = await reader.evaluate(scrollBack);
+    assert.equal(back.numbers[0], 1);
+    assert.deepEqual(back.numbers, back.numbers.map((_, at) => at + 1), 'in order');
+    assert.deepEqual(back.jumps, [], 'nothing jumps going back');
+    const on = await reader.evaluate(scrollOn);
+    assert.equal(on.numbers.at(-1), 700);
+    assert.equal(on.numbers.length, 700, `all of them, ${on.numbers.length}`);
+    assert(on.most <= 220, `${on.most} messages in the page at once`);
+    assert.deepEqual(on.jumps, [], 'nothing jumps going on');
+
+    // And from there back to an old one, and straight to the newest.
+    await button(reader, 'Search this channel').click();
+    await field(reader, 'Words').fill('zebra');
+    await button(reader, 'Search').click();
+    await hit.click();
+    await seen(reader, 'A zebra went by.');
+    await button(reader, 'To the newest').click();
+    await seen(reader, 'Message 700.');
+    await say(reader, 'Back again');
+    await seen(reader, 'Back again');
+    await context.close();
+  },
+
+  /** The new screens on a phone, in the light. */
+  async pocket() {
+    const page = await signUp('lovage', { viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true, colorScheme: 'light' });
+    await makeSpace(page, 'Pocket');
+    const chooser = page.waitForEvent('filechooser');
+    await button(page, 'Attach files').click();
+    await (await chooser).setFiles([{ name: 'a very long name of a picture of a wall.png', mimeType: 'image/png', buffer: png(900, 1400) }, { name: 'list.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4') }]);
+    await page.locator('.chosen li small').nth(1).waitFor();
+    await shot(page, 'phone-attaching');
+    await page.locator('.composer textarea').fill('See http://cats.test/cat');
+    await button(page, 'Send').click();
+    await page.waitForFunction(() => [...document.querySelectorAll('.files img, .embed img')].length === 2 && [...document.images].every((image) => image.naturalWidth > 0));
+    await shot(page, 'phone-files');
+    assert.equal(await page.evaluate(() => [...document.querySelectorAll('.files *, .embed, .embed *')].every((part) => part.getBoundingClientRect().right <= innerWidth)), true, 'nothing sticks out');
+    await button(page, 'Search this channel').click();
+    await field(page, 'Words').fill('cat');
+    await button(page, 'Search').click();
+    await page.locator('.hits li').waitFor();
+    await shot(page, 'phone-search');
+  },
 };
 
 /** In the page: scrolls up to the start at a steady pace, and notes every message and every jump. */
@@ -418,6 +675,51 @@ async function scrollBack() {
   return { numbers: [...numbers].sort((a, b) => a - b), jumps, most };
 }
 
+/** In the page: scrolls down to the newest, and notes the same. */
+async function scrollOn() {
+  const list = document.querySelector('.scroller');
+  const numbers = new Set();
+  const jumps = [];
+  let most = 0;
+  const frame = () => new Promise((done) => requestAnimationFrame(done));
+  const rows = () => new Map([...list.querySelectorAll('.line .text')].map((row) => [Number(row.textContent.match(/^Message (\d+)\./)?.[1]), row.getBoundingClientRect().top]));
+  for (const number of rows().keys()) numbers.add(number);
+  // From the start again.
+  let still = 0;
+  while (still < 60) {
+    const before = rows();
+    const top = list.scrollTop;
+    list.scrollTop = top + 160;
+    const moved = top - list.scrollTop;
+    still = list.dataset.last === 'true' && moved === 0 ? still + 1 : 0;
+    await frame();
+    await frame();
+    const after = rows();
+    most = Math.max(most, after.size);
+    for (const [number, at] of after) {
+      if (number) numbers.add(number);
+      const was = before.get(number);
+      if (was !== undefined && at > 0 && at < innerHeight && Math.abs(at - was - moved) > 1 && jumps.length < 5) jumps.push([number, Math.round(at - was - moved)]);
+    }
+  }
+  return { numbers: [...numbers].sort((a, b) => a - b), jumps, most };
+}
+
+/** A second of a quiet tone. */
+function wav() {
+  const head = Buffer.alloc(44);
+  head.write('RIFF');
+  head.writeUInt32LE(36 + 8000, 4);
+  head.write('WAVEfmt ', 8);
+  [16, 0x10001].forEach((value, at) => head.writeUInt32LE(value, 16 + at * 4));
+  head.writeUInt32LE(8000, 24);
+  head.writeUInt32LE(8000, 28);
+  head.writeUInt32LE(0x80001, 32);
+  head.write('data', 36);
+  head.writeUInt32LE(8000, 40);
+  return Buffer.concat([head, Buffer.alloc(8000, 128)]);
+}
+
 /** The code an authenticator app shows for a secret now. */
 function totp(secret) {
   const bits = [...secret.replaceAll(/[\s=]/g, '')].map((letter) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(letter).toString(2).padStart(5, '0')).join('');
@@ -439,4 +741,5 @@ try {
 } finally {
   await browser.close();
   await server.drop();
+  site.close();
 }

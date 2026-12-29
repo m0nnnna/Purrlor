@@ -6,10 +6,11 @@ Purrlor servers, built from the same parts. It replaces Matrix. The plan is the 
 `purrlor-core` are built from it. Where the code and this page disagree, fix one of them in the same
 change.
 
-**What runs** (milestone 1 and R7, 2026-12-29): signing in, second steps and devices; Space and account
+**What runs** (milestone 1, R7 and R9, 2026-12-29): signing in, second steps and devices; Space and account
 logs, batches, snapshots, opening channels, history and badges; Spaces, channels, categories, roles,
 channel rules, invites, timeouts, kicks, bans and the audit log; and sending, editing, deleting and reading
-messages, with slowmode. The types are in `crates/protocol`. The rest of this page is still only a design.
+messages, with slowmode; uploads and media, custom emotes, link embeds and search. The types are in
+`crates/protocol`. The rest of this page is still only a design.
 
 ## The rules everything follows from
 
@@ -108,8 +109,13 @@ The answer (`opened`) holds messages as they are now, not events, and says with 
 it is true. Long ones are cut to fit a frame. Only the answer to the **last** `open` of a channel makes it
 live: one closed and opened again in between has a stretch the server didn't send.
 
-`history` takes a channel, `before` or `around` a number, and a limit of up to 100. Reactions, edits
-and deletions are already applied to what it returns.
+`history` takes a channel and `before`, `after` or `around` a number (`after` and `around` go before
+`before`). The answer is up to 50 messages, oldest first, with `start` (nothing comes before these) and `end`
+(nothing comes after). `around` gives the message with that number and about as many on each side. Edits and
+deletions are already applied to what it returns, and so will reactions be.
+
+An app that opens a channel in the middle keeps those pages apart from its stored messages until the two
+reach each other, and then stores them as one stretch.
 
 ### When permissions change
 
@@ -157,7 +163,8 @@ reconnect with the same ID.
 
 **Looking something up** that isn't kept on every device goes the same way: `{ "t": "get", "id": 32, "get":
 "members", "data": { "space": "<id>" } }`, answered by `got`. There are `members` (500 a page), `invites`,
-`invite` (which Space one leads to, before joining), `bans` and `audit` (100 a page, newest first).
+`invite` (which Space one leads to, before joining), `bans` and `audit` (100 a page, newest first). `media`,
+`upload` (see [Media](#media)) and `search` (see [Search](#search)) go this way too.
 
 **Things that only matter now** (typing, who is online, who is speaking) are `now` frames. They have
 no number, aren't stored, and are lost if you are away. Who is **in** a voice channel is Space state
@@ -194,15 +201,54 @@ things you may not know exist), `conflict`, `too_large`, `slow_down` (with `wait
   the same. Raw HTML is text. It knows `**bold**`, `*italic*`, `~~struck~~`, `||spoiler||`, `` `code` ``, code
   blocks, `> quotes`, `- lists`, `[text](address)` and bare addresses, `http` and `https` only. A link whose
   text looks like another address shows its real one.
-- The server works out `mentions` from the text and drops those the sender may not make. It also adds
-  `embeds` afterwards, as a `message.embeds` event, following [embeds.md](embeds.md)'s rules on which
-  addresses it may fetch.
+- The server will work out `mentions` from the text and drop those the sender may not make (not built yet).
+- `message.send` takes `files`: up to 10, each one the sender uploaded or can see already, and only with
+  `message.files`. The server fills in type, size, shape and blur itself; a file's name and a video's width
+  and height are the app's word, cut to length (names at 200 characters, sides at 16,384). A message with
+  files may have no text.
+- `<:name:hash>` is a custom emote (see [Emotes](#emotes)). `<https://…>` is a link without an embed.
 - Files carry their size and shape, so a list never jumps when a picture loads.
 
 Actions: `message.send`, `.edit`, `.delete`, `.react`, `.unreact`, `.pin`, `.unpin`, `.report`. A
 deletion removes the text and files from the database, with the events that held them, and leaves a
 marker. Edits keep the older texts
-for moderators for 30 days.
+for moderators for 30 days (not built yet).
+
+### Embeds
+
+After a message is stored, the server reads up to 3 of its links and adds what they show with a
+`message.embeds` event, following [embeds.md](embeds.md)'s rules on what it may fetch and its kinds. The
+message never waits for this. Links in code and spoilers, and ones written `<https://…>`, are left alone.
+
+```json
+{ "url": "https://…", "kind": "card", "site": "", "title": "", "description": "", "author": "", "handle": "",
+  "color": "#rrggbb", "image": { "media": "purr.example/<hash>", "width": 600, "height": 315, "blur": "…" },
+  "media": null, "player": { "provider": "youtube", "id": "…" }, "published": null, "sensitive": false }
+```
+
+- All text is plain text. Pictures, and linked video and sound files, are stored by the server, so a
+  reader's app never contacts the linked site.
+- A `player` is a provider from a fixed table and an ID. The app makes the frame's address from those alone
+  (`player_address`), and loads it only when the person presses play. The page's `frame-src` lists exactly
+  those sites.
+- An edit reads the links again. `message.unembed { space, channel, message, url }`, for the sender only,
+  removes one for good.
+- A link is fetched once per message; nothing is cached. One that is being read when the server stops gets
+  no embed until the message is edited.
+
+### Search
+
+`get search { space, channel?, text, author?, files, links, before? }` answers `{ "hits": [{ "channel",
+"message" }], "more" }`, newest first, 25 a page. The next page takes the last hit's `[at, id]` as `before`.
+
+- Only channels the person can see **now** are looked in, by the same `can` as everything else. A named
+  channel they can't see is `not_found`. Deleted messages and the older texts of edited ones are never found.
+- A message matches if it holds **all** the words. From 3 letters up a word also matches the start of a
+  longer one. No stemming, so it works alike for every language; in Chinese, Japanese, Thai, Lao, Burmese and
+  Khmer each character counts as a word, and the characters of a word must be in a row.
+- `author` is a full name. `files` keeps messages with files, `links` those with a link. There must be words,
+  an author or a filter.
+- Text of at most 200 characters and 8 words, a query that takes 3 seconds at most.
 
 ### Unread counts and notifications
 
@@ -350,14 +396,50 @@ in the Space's log. A kick, ban or lost permission also removes them from the ca
 
 ## Media
 
-`POST /api/v1/media` takes a file, in parts if it is over 8 MB, and answers with its reference and
-shape. The server checks the type from the content, strips location data from pictures, and makes
-thumbnails. `GET /media/<server>/<hash>?size=…` serves it: public files to anyone, and others only with
-a signed address made for someone who may see them. Files in DMs are encrypted by the app first and
-have no thumbnails. Uploads that nothing refers to are deleted after a day.
+**Uploading.** First `get upload { upload: <new id>, size }`, which answers with a signed query, good for an
+hour for that account, upload and size. Then `POST /api/v1/media?upload=&size=&at=&width=&height=&<query>`
+with the bytes from `at` on, at most 8 MB a request. The query alone signs it in (so the desktop app can
+send from its own page), and a signed request is taken from any origin. The answer is `{ "have": n }` while
+there is more to send, also when `at` isn't where the server is, and the file's `{ "media", "type", "size",
+"width", "height", "blur" }` at the end. `width` and `height` are only used for video. An account may upload 1 GB
+at once and then about 1 GB an hour, a file counting as 2 MB at the least. It has at most 10 unfinished
+uploads, and a request that sends nothing for 30 seconds is ended.
 
-Media is served with `nosniff` and a policy that allows no scripts, and only pictures, sound and video
-open in the page.
+The server decides the type from the content. It removes metadata from JPEG, PNG, GIF and WebP pictures
+(keeping colour profiles and which way up), without compressing them again, so animations keep playing, and
+makes a thumbnail and a blurhash. It refuses pictures over 25 MB, 40 million pixels or 16,384 a side,
+animations over 2,000 frames or 600 million pixels in all, damaged ones, and HEIC, AVIF and TIFF, whose
+metadata it can't remove. In MP4 and QuickTime files it blanks the parts that say where and with what they
+were made; a track that a camera adds for that, as some action cameras do for GPS, stays. Two pictures are
+decoded at a time. Anything it doesn't know, SVG and HTML among
+them, is `application/octet-stream`.
+
+A file is stored once, under its BLAKE3 hash, however many upload it, and the answer is the same whether
+the server had it already.
+
+**Fetching.** `get media { media: [up to 100] }` answers `{ "addresses": [{ "media", "query" }], "seconds" }`
+for those the person may see now, and nothing for the rest. A person may see a file that they uploaded
+within the last day, that is an emote of a Space they're in, or that is in a message (or its embed) in a
+channel they can see. `GET /media/<server>/<hash>?<query>[&size=thumb&name=]` serves it, with ranges. An
+address works for one to two hours, and the server checks on **every** request that its account may still
+see the file. There are no public files yet.
+
+Files are served with `nosniff` and a policy that allows no scripts. Only pictures, sound and video open in
+the page; the rest is a download. Files in DMs, when there are DMs, are encrypted by the app first and have
+no thumbnails.
+
+**Keeping.** A file is deleted when nothing refers to it: no message, embed or emote, and no upload from
+the last day. Deleting a message deletes its files at once, if nothing else uses them.
+
+## Emotes
+
+A Space has up to 200 custom emotes, each with an ID, a name (2 to 32 of `a-z`, `0-9` and `_`, unique in the
+Space) and a picture of at most 512 KB. With `emote.manage`: `emote.add { space, emote, name, media }`,
+`emote.rename { space, emote, name }` and `emote.delete { space, emote }`. They are Space state like roles
+(`emote.changed`, `emote.deleted`, and in snapshots), and each change is in the audit log.
+
+In a message an emote is `<:name:hash>`. It is drawn if the Space has an emote with that file, whatever it
+is now called, and otherwise as `:name:`. A message of nothing but up to 27 emotes draws them larger.
 
 ## Between servers
 
@@ -437,6 +519,12 @@ Moving a Space or an account to another server isn't in version 1.
 | Messages | 5 in 5 seconds per person per channel |
 | Opening channels and fetching history | 10 a second per person, bursts of 50 |
 | Channels in a Space, roles in a Space | 500, 100 |
+| An upload | 100 MB (`PURRLOR_UPLOAD_LIMIT`, in MB) |
+| Uploaded by one person | 1 GB at once, then about 1 GB an hour |
+| Files in a message, embeds of a message | 10, 3 |
+| Custom emotes in a Space, size of one | 200, 512 KB |
+| Searches | 1 a second per person, bursts of 10 |
+| Links read for embeds | 30 at once per person, then 1 in 2 seconds; 8 at once on the server, 2 per person |
 | People in a group DM | 25 |
 | Events from one peer | 200 a second, then it waits |
 | Failed sign-ins per address | 20 in 15 minutes |
@@ -449,3 +537,5 @@ An admin can change these.
 - **Events are kept for 30 days**, so an app away longer gets snapshots.
 - **An archive for old DMs**, which gives up some of MLS's protection to never lose history.
 - **DM files have no server thumbnails**, because the server can't see them.
+- **Every file needs a signed address**, checked again on each request, until there is something public.
+- **No disk quota per person** yet, only the rate at which they can upload.

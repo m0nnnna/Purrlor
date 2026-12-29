@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Audit, Ban, Counts, Event, Id, Invite, Kind, LogId, Member, Message, Permissions, Position, Rule, Snapshot, Space};
+use crate::{Audit, Ban, Counts, Event, File, Id, Invite, Kind, LogId, Member, Message, Permissions, Position, Rule, Snapshot, Space};
 
 /// What an app sends.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -24,8 +24,19 @@ pub enum FromApp {
     /// Start sending this channel's messages. `have` is the number up to which the app holds it whole.
     Open { id: u64, space: Id, channel: Id, have: i64 },
     Close { channel: Id },
-    /// Messages before a number, for scrolling back.
-    History { id: u64, space: Id, channel: Id, before: i64 },
+    /// A page of messages: before a number, for scrolling back; after one, for scrolling on; or around one, to
+    /// look at what was found. `after` and `around` go before `before`.
+    History {
+        id: u64,
+        space: Id,
+        channel: Id,
+        #[serde(default)]
+        before: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        around: Option<i64>,
+    },
     Do { id: u64, #[serde(flatten)] action: Action },
     /// Something to look at that isn't kept up to date by itself.
     Get { id: u64, #[serde(flatten)] query: Query },
@@ -159,11 +170,24 @@ pub enum Action {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reply: Option<Id>,
+        /// Uploaded before. The server takes `media` and `name` from these and says the rest itself.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<File>,
     },
     #[serde(rename = "message.edit")]
     MessageEdit { space: Id, channel: Id, message: Id, text: String },
     #[serde(rename = "message.delete")]
     MessageDelete { space: Id, channel: Id, message: Id },
+    /// The sender takes one link's embed away.
+    #[serde(rename = "message.unembed")]
+    MessageUnembed { space: Id, channel: Id, message: Id, url: String },
+    /// `media` is a picture uploaded before.
+    #[serde(rename = "emote.add")]
+    EmoteAdd { space: Id, emote: Id, name: String, media: String },
+    #[serde(rename = "emote.rename")]
+    EmoteRename { space: Id, emote: Id, name: String },
+    #[serde(rename = "emote.delete")]
+    EmoteDelete { space: Id, emote: Id },
     #[serde(rename = "read")]
     Read { space: Id, channel: Id, n: i64 },
 }
@@ -185,6 +209,45 @@ pub enum Query {
     /// The audit log, newest first.
     #[serde(rename = "audit")]
     Audit { space: Id, #[serde(default)] before: Option<i64> },
+    /// Signed addresses for files, by hash. Those this person can't see are left out.
+    #[serde(rename = "media")]
+    Media { media: Vec<String> },
+    /// Permission to upload one file without the session, for the desktop app's page.
+    #[serde(rename = "upload")]
+    Upload { upload: Id, size: u64 },
+    /// Messages in the channels this person can see, newest first. `before` is the number of the last one seen.
+    #[serde(rename = "search")]
+    Search {
+        space: Id,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        channel: Option<Id>,
+        #[serde(default)]
+        text: String,
+        /// Their full name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        author: Option<String>,
+        #[serde(default)]
+        files: bool,
+        #[serde(default)]
+        links: bool,
+        /// When the last one seen was sent, and which it was.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<(i64, Id)>,
+    },
+}
+
+/// A message that was found.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Hit {
+    pub channel: Id,
+    pub message: Message,
+}
+
+/// The query string that opens one file for a while.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Address {
+    pub media: String,
+    pub query: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -200,6 +263,16 @@ pub enum Answer {
     Bans { bans: Vec<Ban> },
     #[serde(rename = "audit")]
     Audit { lines: Vec<Audit>, more: bool },
+    #[serde(rename = "media")]
+    Media {
+        addresses: Vec<Address>,
+        /// In how many seconds they stop working, at the soonest.
+        seconds: u64,
+    },
+    #[serde(rename = "upload")]
+    Upload { query: String },
+    #[serde(rename = "search")]
+    Search { hits: Vec<Hit>, more: bool },
     /// From a later version.
     #[serde(other)]
     Unknown,
@@ -228,8 +301,15 @@ pub enum FromServer {
     /// Answers `open`: the messages that changed since `have`, or, if that is too many, the newest ones
     /// with `joined` false, meaning there is a hole before them. True up to number `at`.
     Opened { id: u64, channel: Id, at: i64, joined: bool, messages: Vec<Message> },
-    /// Answers `history`, oldest first. `start` says nothing comes before these.
-    History { id: u64, channel: Id, start: bool, messages: Vec<Message> },
+    /// Answers `history`, oldest first. `start` says nothing comes before these, `end` nothing after.
+    History {
+        id: u64,
+        channel: Id,
+        start: bool,
+        #[serde(default)]
+        end: bool,
+        messages: Vec<Message>,
+    },
     /// Answers `get`.
     Got { id: u64, #[serde(flatten)] answer: Answer },
     /// The action is done, as this number in this log.
@@ -253,6 +333,9 @@ pub enum FromServer {
 pub struct Limits {
     /// Characters in a message.
     pub message: usize,
+    /// Bytes in one file.
+    #[serde(default)]
+    pub upload: u64,
 }
 
 /// Why something wasn't done.

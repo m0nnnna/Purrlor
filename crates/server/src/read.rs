@@ -1,7 +1,7 @@
 //! Reading for a connection: where a log is, what a Space looks like now, pages of messages.
 use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 
-use purrlor_protocol::{Account, Channel, Code, Counts, Event, Id, Kind, LogId, MAX_JOIN, Member, Message, PAGE, Permission, Permissions, Role, Rule, Snapshot, Space, Standing, decode};
+use purrlor_protocol::{Account, Channel, Code, Counts, Emote, Event, Id, Kind, LogId, MAX_JOIN, Member, Message, PAGE, Permission, Permissions, Role, Rule, Snapshot, Space, Standing, decode};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction, types::Uuid};
 
 use crate::{App, actions::Stored, auth::sessions::Who, error::{Error, Result}, hub::Entry};
@@ -65,9 +65,9 @@ impl Shape {
         self.channels.iter().filter(|channel| standing.can(Permission::ChannelSee, Some(&channel.rules), 0)).map(|channel| channel.id).collect()
     }
 
-    pub fn snapshot(&self, me: &Member, counts: &BTreeMap<Id, Counts>) -> Snapshot {
+    pub fn snapshot(&self, me: &Member, counts: &BTreeMap<Id, Counts>, emotes: Vec<Emote>) -> Snapshot {
         let channels = self.channels.iter().filter(|channel| counts.contains_key(&channel.id)).cloned().collect();
-        Snapshot::Space { space: self.space.clone(), roles: self.roles.clone(), me: me.clone(), channels, counts: counts.clone() }
+        Snapshot::Space { space: self.space.clone(), roles: self.roles.clone(), me: me.clone(), channels, counts: counts.clone(), emotes }
     }
 }
 
@@ -85,6 +85,12 @@ pub async fn shape(app: &App, db: &mut PgConnection, id: Id, place: &Place) -> R
 pub async fn space(db: &mut PgConnection, id: Id) -> Result<Option<Space>> {
     let row: Option<(String, String, Uuid, bool)> = sqlx::query_as("select name, description, owner, public from spaces where id = $1").bind(id.0).fetch_optional(db).await?;
     Ok(row.map(|(name, description, owner, public)| Space { id, name, description, owner: Id(owner), public }))
+}
+
+/// A Space's emotes by name.
+pub async fn emotes(app_domain: &str, db: &mut PgConnection, space: Id) -> Result<Vec<Emote>> {
+    let rows: Vec<(Uuid, String, String)> = sqlx::query_as("select id, name, media from emotes where space = $1 order by name").bind(space.0).fetch_all(db).await?;
+    Ok(rows.into_iter().map(|(id, name, hash)| Emote { id: Id(id), name, media: format!("{app_domain}/{hash}") }).collect())
 }
 
 /// A Space's roles, lowest first.
@@ -185,30 +191,56 @@ pub async fn counts(db: &mut PgConnection, who: &Who, space: Id, channels: impl 
     Ok(rows.into_iter().map(|(id, read, last, unread)| (Id(id), Counts { unread, read, last })).collect())
 }
 
-/// Keeps as many as fit in a frame, newest first, and says whether that was all.
-fn fit(newest_first: Vec<Stored>, most: usize) -> (Vec<Message>, bool) {
-    let (all, mut size) = (newest_first.len(), 0);
-    let mut kept: Vec<Message> = newest_first.into_iter().take(most).map_while(|row| {
-        size += row.text.len();
-        (size <= FITS).then(|| row.into())
+/// Keeps as many of these as fit in this much, in the order given, and says whether that was all.
+fn fit(rows: Vec<Stored>, most: usize, room: usize) -> (Vec<Message>, bool) {
+    let (all, mut size) = (rows.len(), 0);
+    let kept: Vec<Message> = rows.into_iter().take(most).map(Message::from).map_while(|message| {
+        size += message.weight();
+        (size <= room).then_some(message)
     }).collect();
     let whole = kept.len() == all;
-    kept.reverse();
     (kept, whole)
+}
+
+fn turned(mut messages: Vec<Message>) -> Vec<Message> {
+    messages.reverse();
+    messages
 }
 
 /// What an app needs to have a channel whole, oldest first. False if there is a hole before them.
 pub async fn opened(db: &mut PgConnection, channel: Id, have: i64) -> Result<(Vec<Message>, bool)> {
     let rows: Vec<Stored> = sqlx::query_as("select * from messages where channel = $1 and changed > $2 order by n desc limit $3").bind(channel.0).bind(have).bind(MAX_JOIN + 1).fetch_all(&mut *db).await?;
-    if rows.len() as i64 <= MAX_JOIN && let (messages, true) = fit(rows, usize::MAX) {
-        return Ok((messages, true));
+    if rows.len() as i64 <= MAX_JOIN && let (messages, true) = fit(rows, usize::MAX, FITS) {
+        return Ok((turned(messages), true));
     }
     let rows: Vec<Stored> = sqlx::query_as("select * from messages where channel = $1 order by n desc limit $2").bind(channel.0).bind(PAGE).fetch_all(db).await?;
-    Ok((fit(rows, usize::MAX).0, false))
+    Ok((turned(fit(rows, usize::MAX, FITS).0), false))
 }
 
-/// A page of messages before a number, oldest first. True if nothing comes before them.
-pub async fn history(db: &mut PgConnection, channel: Id, before: i64) -> Result<(Vec<Message>, bool)> {
-    let rows: Vec<Stored> = sqlx::query_as("select * from messages where channel = $1 and n < $2 order by n desc limit $3").bind(channel.0).bind(before).bind(PAGE + 1).fetch_all(db).await?;
-    Ok(fit(rows, PAGE as usize))
+/// Up to `most` messages before a number, newest first. True if nothing comes before them.
+async fn older(db: &mut PgConnection, channel: Id, before: i64, most: i64, room: usize) -> Result<(Vec<Message>, bool)> {
+    let rows: Vec<Stored> = sqlx::query_as("select * from messages where channel = $1 and n < $2 order by n desc limit $3").bind(channel.0).bind(before).bind(most + 1).fetch_all(db).await?;
+    Ok(fit(rows, most as usize, room))
+}
+
+/// Up to `most` messages from a number on, oldest first. True if nothing comes after them.
+async fn newer(db: &mut PgConnection, channel: Id, from: i64, most: i64, room: usize) -> Result<(Vec<Message>, bool)> {
+    let rows: Vec<Stored> = sqlx::query_as("select * from messages where channel = $1 and n >= $2 order by n limit $3").bind(channel.0).bind(from).bind(most + 1).fetch_all(db).await?;
+    Ok(fit(rows, most as usize, room))
+}
+
+/// A page of messages, oldest first: around a number, after it, or before it. Then whether nothing comes
+/// before them, and whether nothing comes after.
+pub async fn history(db: &mut PgConnection, channel: Id, before: i64, after: Option<i64>, around: Option<i64>) -> Result<(Vec<Message>, bool, bool)> {
+    if let Some(n) = around {
+        let (first, start) = older(db, channel, n, PAGE / 2, FITS / 2).await?;
+        let (rest, end) = newer(db, channel, n, PAGE / 2 + 1, FITS / 2).await?;
+        return Ok((turned(first).into_iter().chain(rest).collect(), start, end));
+    }
+    if let Some(n) = after {
+        let (messages, end) = newer(db, channel, n.saturating_add(1), PAGE, FITS).await?;
+        return Ok((messages, false, end));
+    }
+    let (messages, start) = older(db, channel, before, PAGE, FITS).await?;
+    Ok((turned(messages), start, false))
 }

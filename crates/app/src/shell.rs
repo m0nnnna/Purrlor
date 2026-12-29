@@ -2,7 +2,7 @@
 use dioxus::prelude::*;
 use purrlor_core::{Badge, Status, now, protocol::{Action, Answer, Channel, Id, Kind, Permission, Query, Rule}};
 
-use crate::{
+use crate::{files::Viewer, search::Search, 
     chat::Chat, me::Me, members::{Members, MemberCard}, space::{ChannelSettings, SpaceSettings},
     state::{Ask, At, Open, may, provide_crowd, use_app}, ui::{Avatar, Dialog, Field, Icon, Pick, Spinner, Switch}, words,
 };
@@ -82,6 +82,8 @@ pub fn Shell() -> Element {
             Some(Open::Member(space, account)) => rsx! { MemberCard { space, account } },
             Some(Open::Me) => rsx! { Me {} },
             Some(Open::Ask(ask)) => rsx! { Asked { ask } },
+            Some(Open::View(file)) => rsx! { Viewer { key: "{file.media}", file } },
+            Some(Open::Search(space, channel)) => rsx! { Search { space, channel } },
             None => rsx! {},
         }
     }
@@ -175,6 +177,7 @@ fn Channels(space: Id, open: Option<Id>) -> Element {
                 button { class: "title", onclick: move |_| app.show(Open::Space(space)), title: "About this Space", h2 { "{place.space.name}" } Icon { name: "down" } }
             }
             div { class: "list",
+                button { class: "find", r#type: "button", onclick: move |_| app.show(Open::Search(space, None)), Icon { name: "search" } "Search this Space" }
                 for Badge { channel, counts } in shown {
                     if channel.kind == Kind::Category {
                         div { key: "{channel.id}", class: "category",

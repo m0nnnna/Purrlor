@@ -3,7 +3,7 @@ use dioxus::prelude::*;
 use purrlor_core::{Place, now, protocol::{Action, Answer, Audit, Ban, Channel, Code, Id, Invite, Kind, Permission, Permissions, Query, Role}};
 use serde_json::json;
 
-use crate::{host, page, shell::{Under, when}, state::{Ask, Open, may, use_app}, ui::{Dialog, Field, Icon, Pick, Switch, Tabs, named}, words};
+use crate::{emotes::EmoteSettings, host, page, shell::{Under, when}, state::{Ask, Open, may, use_app}, ui::{Dialog, Field, Icon, Pick, Switch, Tabs, named}, words};
 
 #[component]
 pub fn SpaceSettings(space: Id) -> Element {
@@ -15,6 +15,7 @@ pub fn SpaceSettings(space: Id) -> Element {
     let mut tabs = vec!["Overview"];
     tabs.extend(can(Permission::RoleManage).then_some("Roles"));
     tabs.extend((can(Permission::InviteCreate) || can(Permission::SpaceManage)).then_some("Invites"));
+    tabs.extend(can(Permission::EmoteManage).then_some("Emotes"));
     tabs.extend(can(Permission::MemberBan).then_some("Bans"));
     tabs.extend(can(Permission::AuditRead).then_some("Audit log"));
     let shown = if tabs.contains(&at()) { at() } else { "Overview" };
@@ -29,6 +30,7 @@ pub fn SpaceSettings(space: Id) -> Element {
                         "Roles" => rsx! { Roles { space } },
                         "Invites" => rsx! { Invites { space } },
                         "Bans" => rsx! { Bans { space } },
+                        "Emotes" => rsx! { EmoteSettings { space } },
                         "Audit log" => rsx! { AuditLog { space } },
                         _ => rsx! { Overview { space } },
                     }

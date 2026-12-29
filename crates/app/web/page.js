@@ -178,6 +178,153 @@ window.purrlor = (() => {
     focus(id);
   }
 
+  // --- Files ------------------------------------------------------------------------------------------------
+  // The page holds the files and sends them: chosen, pasted or dropped. Rust is told about them and says where
+  // each may go.
+  const PART = 8 * 1024 * 1024;
+  const picked = new Map();
+  const choosers = new Map();
+  let keys = 0;
+
+  /** A video's size is for the page to find out: the server takes it as a claim and no more. */
+  const measure = (file) => new Promise((yes) => {
+    if (!file.type.startsWith('video/')) return yes({});
+    const video = document.createElement('video');
+    const url = URL.createObjectURL(file);
+    const done = () => {
+      clearTimeout(late);
+      URL.revokeObjectURL(url);
+      yes({ width: video.videoWidth || 0, height: video.videoHeight || 0 });
+    };
+    const late = setTimeout(done, 3000);
+    video.preload = 'metadata';
+    video.onloadedmetadata = video.onerror = done;
+    video.src = url;
+  });
+
+  /** Takes files for an element: what is pasted into it or dropped on it, and what `pick` chooses. */
+  function attach(id, tell) {
+    const box = by(id);
+    if (!box) return () => {};
+    const own = new Set();
+    const take = async (files) => {
+      const add = [];
+      for (const file of files) {
+        const key = ++keys;
+        picked.set(key, { file, tell });
+        own.add(key);
+        add.push({ key, name: file.name, size: file.size, type: file.type, ...(await measure(file)) });
+      }
+      if (add.length) tell({ add });
+    };
+    // Not in the page, so the desktop app leaves its clicks alone.
+    const chooser = document.createElement('input');
+    chooser.type = 'file';
+    chooser.multiple = true;
+    chooser.onchange = () => {
+      take([...chooser.files]);
+      chooser.value = '';
+    };
+    choosers.set(id, chooser);
+    const paste = (event) => {
+      const files = [...(event.clipboardData?.files ?? [])];
+      // Text copied along with a picture of it, as from a document, is pasted as text.
+      if (!files.length || event.clipboardData.getData('text/plain')) return;
+      event.preventDefault();
+      take(files);
+    };
+    const over = (event) => {
+      if (!event.dataTransfer.types.includes('Files')) return;
+      event.preventDefault();
+      box.dataset.drop = 'true';
+    };
+    const leave = (event) => box.contains(event.relatedTarget) || delete box.dataset.drop;
+    const drop = (event) => {
+      delete box.dataset.drop;
+      if (!event.dataTransfer.files.length) return;
+      event.preventDefault();
+      take([...event.dataTransfer.files]);
+    };
+    const on = [['paste', paste], ['dragover', over], ['dragleave', leave], ['drop', drop]];
+    for (const [what, then] of on) box.addEventListener(what, then);
+    return () => {
+      on.forEach(([what, then]) => box.removeEventListener(what, then));
+      own.forEach(unpick);
+      if (choosers.get(id) === chooser) choosers.delete(id);
+    };
+  }
+
+  // A chooser opens only from the click itself, which in the desktop app Rust hears too late. So a button says
+  // what it picks for, and the page opens it.
+  addEventListener('click', (event) => {
+    const button = event.target.closest?.('[data-pick]');
+    const chooser = button && choosers.get(button.dataset.pick);
+    if (!chooser) return;
+    chooser.multiple = !button.dataset.one;
+    chooser.accept = button.dataset.accept ?? '';
+    chooser.click();
+  }, true);
+
+  const unpick = (key) => {
+    picked.get(key)?.sending?.abort();
+    picked.delete(key);
+  };
+
+  const part = (item, url, key, at) => new Promise((yes) => {
+    const request = (item.sending = new XMLHttpRequest());
+    request.open('POST', `${url}&at=${at}`);
+    request.upload.onprogress = (event) => picked.has(key) && item.tell({ key, sent: at + event.loaded });
+    request.onload = () => {
+      let body = null;
+      try {
+        body = JSON.parse(request.responseText);
+      } catch {}
+      yes({ status: request.status, body });
+    };
+    request.onerror = () => yes({ status: 0 });
+    request.onabort = () => yes(null);
+    request.send(item.file.slice(at, at + PART));
+  });
+
+  /** Sends a file in parts, going on from where the server is after a lost connection. */
+  async function upload(key, url) {
+    const item = picked.get(key);
+    if (!item) return;
+    let [at, failures] = [0, 0];
+    while (picked.has(key)) {
+      const answer = await part(item, url, key, at);
+      if (!answer || !picked.has(key)) return;
+      if (answer.status === 200 && answer.body?.media) {
+        picked.delete(key);
+        return item.tell({ key, done: answer.body });
+      }
+      const have = answer.status === 200 ? answer.body?.have : undefined;
+      if (have > at) [at, failures] = [have, 0];
+      else if ((have !== undefined || answer.status === 0 || answer.status === 409) && ++failures < 6) {
+        at = have ?? at;
+        await new Promise((yes) => setTimeout(yes, failures * 1000));
+      } else return item.tell({ key, failed: answer.body?.code ?? (answer.status === 0 ? 'home_offline' : 'server_error') });
+    }
+  }
+
+  // A file dropped beside the box must not take the page away.
+  for (const what of ['dragover', 'drop']) addEventListener(what, (event) => event.dataTransfer?.types.includes('Files') && event.preventDefault());
+
+  /** Writes into a field where the cursor is, and lets Rust hear it. With `over`, in place of that many characters
+   *  before the cursor. */
+  function insert(id, text, over = 0) {
+    const field = by(id);
+    if (!field) return;
+    const end = field.selectionEnd ?? field.value.length;
+    const start = over ? Math.max(0, end - over) : (field.selectionStart ?? end);
+    field.setRangeText(text, start, end, 'end');
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    field.focus();
+  }
+
+  /** One video or sound at a time. */
+  addEventListener('play', (event) => document.querySelectorAll('video, audio').forEach((other) => other !== event.target && other.pause()), true);
+
   // --- The page itself -------------------------------------------------------------------------------------
   /** Says when the page is looked at, when the network is back, where the back button went, and whether there
    *  is room for one pane or more. */
@@ -311,7 +458,7 @@ window.purrlor = (() => {
   }
 
   // --- How Rust listens ------------------------------------------------------------------------------------
-  const listeners = { keep, dialog, watch, claim };
+  const listeners = { keep, dialog, watch, claim, attach };
   const stops = new Map();
   let next = 0;
   /** Starts one of the above that go on telling. `tell` gets JSON text. The number is for `stop`. */
@@ -330,5 +477,5 @@ window.purrlor = (() => {
     stops.delete(number);
   }
 
-  return { listen, stop, bottom, show, focus, grow, fill, put, raise, go, title, look, copy, hold, call, passkey, passkeys, load, save, forget };
+  return { listen, stop, unpick, upload, insert, bottom, show, focus, grow, fill, put, raise, go, title, look, copy, hold, call, passkey, passkeys, load, save, forget };
 })();

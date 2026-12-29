@@ -6,7 +6,7 @@ use std::{
 };
 
 use futures_util::future::{AbortHandle, abortable};
-use purrlor_protocol::{Account, Action, Answer, Code, FromApp, FromServer, Id, Member, Query, decode, encode};
+use purrlor_protocol::{Account, Action, Answer, Code, Emote, FromApp, FromServer, Id, Member, Query, decode, encode};
 use tokio::sync::{Notify, oneshot, watch};
 
 use crate::{Badge, Engine, Place, Shown, Store, Verdict, net::{In, Out, connect, now, sleep, spawn, within}, protocol::Space};
@@ -207,6 +207,41 @@ impl Client {
             self.shared.send.notify_one();
         }
         Ok(asked)
+    }
+
+    /// Fetches the messages around one, apart from what is stored. False without a connection.
+    pub fn jump(&self, space: Id, channel: Id, n: i64) -> bool {
+        let asked = self.shared.engine().jump(space, channel, n);
+        self.shared.send.notify_one();
+        self.shared.change();
+        asked
+    }
+
+    /// The window from the middle of a channel, if there is one: its messages with what is unsent for them,
+    /// then whether nothing comes before them, and nothing after.
+    pub fn past(&self, channel: Id) -> rusqlite::Result<Option<(Vec<Shown>, bool, bool)>> {
+        let engine = self.shared.engine();
+        let Some(past) = engine.past(channel) else { return Ok(None) };
+        let (messages, start, end) = (past.messages.clone(), past.start, past.end);
+        Ok(Some((engine.store.with_unsent(channel, messages, false)?, start, end)))
+    }
+
+    /// A page further in the window. False if there is none or one is on its way.
+    pub fn past_more(&self, older: bool) -> bool {
+        let asked = self.shared.engine().past_more(older);
+        if asked {
+            self.shared.send.notify_one();
+        }
+        asked
+    }
+
+    pub fn leave_past(&self) {
+        self.shared.engine().leave_past();
+        self.shared.change();
+    }
+
+    pub fn emotes(&self, space: Id) -> rusqlite::Result<Vec<Emote>> {
+        self.shared.engine().store.emotes(space)
     }
 
     /// Looks something up on the server: `home_offline` if it can't be reached.

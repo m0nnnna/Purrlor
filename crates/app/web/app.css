@@ -254,6 +254,68 @@ time { font: 12px/1.4 var(--mono); color: var(--faint); }
 .note { max-width: 460px; padding: 10px 16px; background: var(--high); border: 1px solid var(--accent); pointer-events: auto; }
 .note.bad { border-color: var(--danger); }
 
+/* Files, emotes and previews. What comes later keeps its room, so nothing moves. */
+.composer[data-drop] .box { border-style: dashed; border-color: var(--accent); }
+.drop[data-drop] { outline: 2px dashed var(--accent); outline-offset: 6px; }
+.tool { display: grid; place-items: center; width: 40px; height: 40px; flex: none; color: var(--faint); }
+.tool:hover, .tool[aria-expanded="true"] { color: var(--text); }
+.composer { position: relative; }
+.chosen { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 0; max-height: 30vh; overflow-y: auto; }
+.chosen li { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; padding: 2px 2px 2px 10px; background: var(--raised); border: 1px solid var(--line); }
+.chosen li[data-failed] { border-color: var(--danger); }
+.chosen .called { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; font-size: 13px; }
+.chosen progress { width: 80px; height: 6px; accent-color: var(--accent); }
+.files { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; padding-top: 4px; min-width: 0; }
+.view { display: block; max-width: 100%; }
+.picture { display: block; max-width: 100%; background: var(--raised) center / 100% 100% no-repeat; overflow: hidden; }
+.picture img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.video { display: block; max-width: 100%; height: auto; background: #000; }
+.sound { display: grid; gap: 4px; width: min(360px, 100%); }
+.sound span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--soft); }
+audio { width: min(360px, 100%); height: 40px; }
+.download { display: flex; align-items: center; gap: 10px; width: min(360px, 100%); min-height: 52px; padding: 6px 12px; background: var(--panel); border: 1px solid var(--line); text-decoration: none; }
+.download span { flex: 1; min-width: 0; }
+.download b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.download small { display: block; }
+.viewer { display: grid; justify-items: center; gap: 10px; padding: 14px; overflow: auto; min-height: 0; }
+.viewer img { max-width: 100%; max-height: calc(100dvh - 170px); object-fit: contain; }
+.emote { display: inline-block; width: 22px; height: 22px; vertical-align: text-bottom; }
+.emote img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.text.large .emote { width: 44px; height: 44px; }
+.picker, .suggestions { position: absolute; inset-block-end: 100%; inset-inline-end: 16px; z-index: 2; max-height: 220px; overflow-y: auto; background: var(--raised); border: 1px solid var(--line); }
+.picker { display: flex; flex-wrap: wrap; gap: 2px; width: min(320px, calc(100% - 32px)); padding: 6px; }
+.picker button { display: grid; place-items: center; width: 40px; height: 40px; }
+.picker button:hover { background: var(--high); }
+.picker .emote { width: 30px; height: 30px; }
+.suggestions { inset-inline: 16px auto; min-width: 220px; }
+.suggestions button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 0 12px; }
+.suggestions button:hover, .suggestions button:first-child { background: var(--high); }
+.things .rename { flex: 1; align-items: flex-end; }
+.embed { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 8px; width: min(432px, 100%); margin-top: 6px; padding: 10px 40px 12px 12px; background: var(--panel); border: 1px solid var(--line); border-inline-start: 3px solid var(--line); }
+.embed.bare { width: fit-content; max-width: 100%; padding: 0 36px 0 0; background: none; border: 0; }
+.embed .about { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.embed .by { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.embed .title { font-weight: 600; }
+.embed p { font-size: 14px; color: var(--soft); white-space: pre-line; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; }
+.embed .remove { position: absolute; inset-block-start: 2px; inset-inline-end: 2px; }
+.covered { display: grid; place-items: center; min-height: 100px; background: var(--high); color: var(--soft); text-align: center; }
+.player { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #000; overflow: hidden; }
+.player.low { aspect-ratio: auto; height: 152px; }
+.player > button, .player iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+.player .picture { width: 100% !important; height: 100%; aspect-ratio: auto !important; }
+.player .go { position: absolute; inset: 0; margin: auto; display: grid; place-items: center; width: 56px; height: 56px; background: rgb(0 0 0 / 0.72); color: #fff; }
+.player .go .icon { width: 26px; height: 26px; }
+
+/* Search */
+.find { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 0 10px; background: var(--bg); border: 1px solid var(--line); color: var(--faint); font-size: 14px; }
+.search .row { align-items: flex-end; }
+.search .row > .field { min-width: 160px; }
+.hits { display: grid; }
+.hits button { display: grid; gap: 3px; width: 100%; padding: 10px 6px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.hits button:hover { background: var(--raised); }
+.hits .head span { color: var(--faint); font-size: 13px; }
+.hits .preview { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+
 @media (max-width: 1000px) {
   .members { position: absolute; inset-block: 0; inset-inline-end: 0; z-index: 3; width: min(300px, 100vw); box-shadow: -20px 0 40px rgb(0 0 0 / 0.4); }
   .members > header .plain { display: inline-grid; }
@@ -269,6 +331,7 @@ time { font: 12px/1.4 var(--mono); color: var(--faint); }
   .composer { padding-inline: 8px; padding-bottom: max(8px, env(safe-area-inset-bottom)); }
   input:not([type="checkbox"], [type="color"]), textarea, select { font-size: 16px; }
   .tools button { width: 42px; height: 38px; }
+  .line > .row > .files, .line > .row > .embed { grid-column: 1 / -1; }
   .settings { flex-direction: column; }
   .tabs { display: flex; width: auto; padding: 0; overflow-x: auto; border-inline-end: 0; border-bottom: 1px solid var(--line); }
   .tabs button { width: auto; padding: 12px 16px; white-space: nowrap; }

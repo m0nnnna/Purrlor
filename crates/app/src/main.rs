@@ -3,15 +3,20 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod chat;
+mod embeds;
+mod emotes;
+mod files;
 mod host;
 mod me;
 mod members;
 mod page;
+mod search;
 mod shell;
 mod sign_in;
 mod space;
 mod state;
 mod ui;
+mod upload;
 mod words;
 
 use dioxus::prelude::*;
@@ -27,7 +32,7 @@ fn main() {
         use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
         let window = WindowBuilder::new().with_title("Purrlor").with_inner_size(LogicalSize::new(1280.0, 820.0)).with_min_inner_size(LogicalSize::new(360.0, 480.0));
         let head = format!("<style>{}</style><script>{}</script>", include_str!("../web/app.css"), include_str!("../web/page.js"));
-        LaunchBuilder::desktop().with_cfg(Config::new().with_window(window).with_menu(None).with_custom_head(head).with_background_color((5, 6, 7, 255))).launch(Root);
+        LaunchBuilder::desktop().with_cfg(Config::new().with_window(window).with_menu(None).with_disable_drag_drop_handler(true).with_custom_head(head).with_background_color((5, 6, 7, 255))).launch(Root);
     }
     #[cfg(not(feature = "desktop"))]
     dioxus::launch(Root);
@@ -36,6 +41,8 @@ fn main() {
 #[component]
 fn Root() -> Element {
     let app = App::provide();
+    files::provide_addresses();
+    embeds::provide_playing();
     let (mut looking, mut narrow, mut at) = (app.looking, app.narrow, app.at);
     // Whether there is anyone to connect as. In a browser only the server knows.
     let mut signed_in = use_signal(|| None::<bool>);

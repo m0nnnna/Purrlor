@@ -20,6 +20,7 @@ pub struct Server {
     pub app: App,
     pub http: Client,
     stop: Option<oneshot::Sender<()>>,
+    pub media: tempfile::TempDir,
 }
 
 pub async fn server(db: PgPool) -> Server {
@@ -27,13 +28,15 @@ pub async fn server(db: PgPool) -> Server {
 }
 
 pub async fn server_with(db: PgPool, change: impl FnOnce(&mut Config)) -> Server {
+    let media = tempfile::tempdir().unwrap();
     let mut config = Config {
         domain: "purr.example".into(),
         origin: "http://localhost:8080".parse().unwrap(),
         sign_up: true,
         behind_proxy: true,
         secret: [7; 32],
-        limits: Limits { actions: (1e6, 1e6), messages: (1e6, 1e6), reads: (1e6, 1e6) }, web: None
+        limits: Limits { actions: (1e6, 1e6), messages: (1e6, 1e6), reads: (1e6, 1e6), uploads: (1e9, 1e12), searches: (1e6, 1e6), embeds: (1e6, 1e6), ..Limits::default() }, web: None,
+        media: media.path().into(),
     };
     change(&mut config);
     let app = App::new(config, db.clone()).await.unwrap();
@@ -41,7 +44,7 @@ pub async fn server_with(db: PgPool, change: impl FnOnce(&mut Config)) -> Server
     let address = listener.local_addr().unwrap().to_string();
     let (stop, stopped) = oneshot::channel();
     tokio::spawn(app.clone().serve(listener, async { drop(stopped.await) }));
-    Server { address, db, app, http: Client::new(), stop: Some(stop) }
+    Server { address, db, app, http: Client::new(), stop: Some(stop), media }
 }
 
 impl Server {
@@ -190,7 +193,7 @@ impl Live {
 
     pub async fn say(&mut self, space: Id, channel: Id, text: &str) -> (Id, i64) {
         let message = Id::new();
-        let n = self.act(Action::MessageSend { space, channel, message, text: text.into(), reply: None }).await.unwrap();
+        let n = self.act(Action::MessageSend { space, channel, message, text: text.into(), reply: None, files: vec![] }).await.unwrap();
         (message, n)
     }
 
@@ -198,6 +201,71 @@ impl Live {
         match self.ask(|id| FromApp::Open { id, space, channel, have }).await {
             FromServer::Opened { at, joined, messages, .. } => (at, joined, messages),
             other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// Sends one part of an upload.
+pub async fn part(server: &Server, token: &str, query: &str, body: Vec<u8>) -> (StatusCode, Value) {
+    let request = server.http.post(format!("http://{}/api/v1/media?{query}", server.address)).bearer_auth(token).body(body);
+    let answer = request.send().await.unwrap();
+    (answer.status(), answer.json().await.unwrap_or(Value::Null))
+}
+
+/// Uploads a small file whole, and gives what the server says it is.
+pub async fn upload(server: &Server, token: &str, bytes: &[u8]) -> File {
+    let (status, answer) = part(server, token, &format!("upload={}&size={}", Id::new(), bytes.len()), bytes.to_vec()).await;
+    assert!(status.is_success(), "{status} {answer}");
+    serde_json::from_value(answer).unwrap()
+}
+
+/// A picture, different for each shade.
+pub fn png(width: u32, height: u32, shade: u8) -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    let pixels = image::RgbImage::from_fn(width, height, |x, y| image::Rgb([x as u8, y as u8, shade]));
+    pixels.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+impl Live {
+    pub async fn attach(&mut self, space: Id, channel: Id, text: &str, files: Vec<File>) -> Result<Id, Code> {
+        let message = Id::new();
+        self.act(Action::MessageSend { space, channel, message, text: text.into(), reply: None, files }).await?;
+        Ok(message)
+    }
+
+    /// The query that opens a file, if this person gets one.
+    pub async fn address(&mut self, media: &str) -> Option<String> {
+        match self.get(Query::Media { media: vec![media.into()] }).await {
+            Ok(Answer::Media { addresses, .. }) => addresses.into_iter().next().map(|address| address.query),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+impl Server {
+    /// Asks for a file, with no session at all.
+    pub async fn fetch(&self, media: &str, query: &str) -> reqwest::Response {
+        self.http.get(format!("http://{}/media/{media}?{query}", self.address)).send().await.unwrap()
+    }
+
+    pub async fn stored(&self) -> i64 {
+        sqlx::query_scalar("select count(*) from media").fetch_one(&self.db).await.unwrap()
+    }
+}
+
+impl Live {
+    /// Waits for the embeds the server makes of a message's links, in a channel that is open.
+    pub async fn embeds(&mut self, message: Id) -> Vec<Embed> {
+        loop {
+            let FromServer::Batch { events, .. } = self.next().await else { continue };
+            for event in events {
+                if let Some(Change::MessageEmbeds { id, embeds }) = event.change()
+                    && id == message
+                {
+                    return embeds;
+                }
+            }
         }
     }
 }

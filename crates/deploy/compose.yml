@@ -8,7 +8,9 @@
 # then: docker compose up -d --build, and send that domain to port 8080 through a proxy with HTTPS that sets
 # X-Forwarded-For. Make the first admin with: docker compose exec purrlor purrlor-server admin <name>
 #
-# Back up both volumes. Without `keys`, nobody's authenticator or recovery codes work.
+# Back up all three volumes. Without `keys`, nobody's authenticator or recovery codes work; `media` holds the
+# uploaded files. PURRLOR_UPLOAD_LIMIT in .env is the largest one, in MB (100 without it). A proxy in front has to
+# let requests of 9 MB through: files come in parts of 8.
 name: purrlor-next
 services:
   purrlor:
@@ -21,8 +23,9 @@ services:
       PURRLOR_ORIGIN: ${PURRLOR_ORIGIN:?}
       PURRLOR_SIGN_UP: ${PURRLOR_SIGN_UP:-off}
       PURRLOR_BEHIND_PROXY: "on"
+      PURRLOR_UPLOAD_LIMIT: ${PURRLOR_UPLOAD_LIMIT:-}
     ports: ["127.0.0.1:${PURRLOR_PORT:-8080}:8080"]
-    volumes: ["keys:/data"]
+    volumes: ["keys:/data", "media:/media"]
   postgres:
     image: postgres:18-alpine
     restart: unless-stopped
@@ -36,3 +39,4 @@ services:
 volumes:
   database:
   keys:
+  media:

@@ -8,7 +8,13 @@ use tower_http::{services::{ServeDir, ServeFile}, set_header::SetResponseHeaderL
 /// Only our own code runs, and nobody can put the app inside their page. `wasm-unsafe-eval` allows WebAssembly
 /// and nothing else.
 const POLICY: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; \
-    media-src 'self' blob:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+    media-src 'self' blob:; connect-src 'self'; {frames} manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+/// The players of link embeds are the only pages that may be put inside ours, and only these.
+fn policy() -> HeaderValue {
+    let frames = format!("frame-src {}; ", purrlor_protocol::FRAMES.join(" "));
+    HeaderValue::from_str(&POLICY.replace("{frames}", &frames)).expect("the policy is plain text")
+}
 
 /// Everything that isn't the server's own address. One that isn't a file gets the app, which knows what to show.
 pub fn files<S: Clone + Send + Sync + 'static>(folder: &Path) -> Router<S> {
@@ -24,7 +30,7 @@ pub fn files<S: Clone + Send + Sync + 'static>(folder: &Path) -> Router<S> {
         .nest_service("/app", hashed)
         .fallback_service(ServeDir::new(folder).precompressed_br().fallback(app))
         .layer(SetResponseHeaderLayer::if_not_present(header::CACHE_CONTROL, keep))
-        .layer(header(header::CONTENT_SECURITY_POLICY, POLICY))
+        .layer(SetResponseHeaderLayer::overriding(header::CONTENT_SECURITY_POLICY, policy()))
         .layer(header(header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
         .layer(header(header::REFERRER_POLICY, "no-referrer"))
 }

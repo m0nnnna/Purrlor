@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, rc::Rc};
 
 use dioxus::prelude::*;
 use futures_channel::oneshot;
-use purrlor_core::{Badge, Client, Place, Status, Store, now, protocol::{Account, Action, Channel, Code, Failure, Id, Kind, Member, Permission}};
+use purrlor_core::{Badge, Client, Place, Status, Store, now, protocol::{Account, Action, Channel, Code, Failure, File, Id, Kind, Member, Permission}};
 use serde_json::{Value, json};
 
 use crate::{host, page, words};
@@ -53,6 +53,20 @@ pub enum Open {
     Member(Id, Id),
     Me,
     Ask(Ask),
+    /// A picture, as large as there is room.
+    View(File),
+    /// Looking through a Space, starting in one channel or in all.
+    Search(Id, Option<Id>),
+}
+
+/// A message someone wants to be taken to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Found {
+    pub channel: Id,
+    pub message: Id,
+    pub n: i64,
+    /// The server has been asked for what is around it.
+    pub asked: bool,
 }
 
 /// A question before something that can't be undone.
@@ -81,6 +95,7 @@ pub struct App {
     pub status: Signal<Status>,
     pub at: Signal<At>,
     pub open: Signal<Option<Open>>,
+    pub goto: Signal<Option<Found>>,
     pub notes: Signal<Vec<Note>>,
     /// The page is in front of someone.
     pub looking: Signal<bool>,
@@ -144,6 +159,7 @@ impl App {
             status: use_signal(|| Status::Connecting),
             at: use_signal(|| At::read(&host::path())),
             open: use_signal(|| None),
+            goto: use_signal(|| None),
             notes: use_signal(Vec::new),
             looking: use_signal(|| true),
             narrow: use_signal(|| false),
@@ -158,6 +174,7 @@ impl App {
         let client = Rc::new(Client::start(store, host::options()));
         self.status.set(Status::Connecting);
         self.open.set(None);
+        self.goto.set(None);
         let before = self.now();
         self.client.set(Some(Rc::new(Handle(client.clone()))));
         if let Some(before) = before {

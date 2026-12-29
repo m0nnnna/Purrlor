@@ -20,7 +20,33 @@ pub enum Verdict {
     Stop(Code),
 }
 
+/// Messages from the middle of a channel, for looking at one that was found. They are not stored: the store
+/// holds one unbroken stretch up to the newest, and these are apart from it until scrolling on reaches it.
+pub struct Past {
+    pub space: Id,
+    pub channel: Id,
+    /// The one asked for.
+    pub at: i64,
+    /// Oldest first. Empty until the server answers.
+    pub messages: Vec<Message>,
+    pub start: bool,
+    pub end: bool,
+    /// A page is on its way.
+    asked: bool,
+}
+
+/// The most that is held of it. Past that, the far side is dropped.
+const PAST_MOST: usize = 150;
+
+#[derive(Clone, Copy)]
+enum Page {
+    Around,
+    Older,
+    Newer,
+}
+
 enum Asked {
+    Past(Page),
     Open(Id),
     History { channel: Id, before: i64 },
     Do(Pending),
@@ -56,6 +82,7 @@ pub struct Engine {
     out: Vec<FromApp>,
     got: Vec<(u64, Result<Answer, Code>)>,
     people: HashMap<Id, People>,
+    past: Option<Past>,
 }
 
 impl Engine {
@@ -74,6 +101,7 @@ impl Engine {
             out: Vec::new(),
             got: Vec::new(),
             people: HashMap::new(),
+            past: None,
         }
     }
 
@@ -84,6 +112,9 @@ impl Engine {
         self.live.clear();
         self.asked.clear();
         self.out.clear();
+        if let Some(past) = &mut self.past {
+            past.asked = false;
+        }
         let logs = self.store.logs()?.into_iter().collect();
         Ok(FromApp::Hello { protocol: PROTOCOL, app: self.app.clone(), token, features: vec![], logs })
     }
@@ -130,8 +161,115 @@ impl Engine {
             return Ok(false);
         }
         let id = self.ask(Asked::History { channel, before: low });
-        self.out.push(FromApp::History { id, space, channel, before: low });
+        self.out.push(FromApp::History { id, space, channel, before: low, after: None, around: None });
         Ok(true)
+    }
+
+    /// Fetches the messages around one of a channel that is open, apart from what is stored. False without a
+    /// connection.
+    pub fn jump(&mut self, space: Id, channel: Id, n: i64) -> bool {
+        if !self.greeted {
+            return false;
+        }
+        self.past = Some(Past { space, channel, at: n, messages: Vec::new(), start: false, end: false, asked: false });
+        self.past_page(Page::Around);
+        true
+    }
+
+    /// The window from the middle of this channel, if there is one.
+    pub fn past(&self, channel: Id) -> Option<&Past> {
+        self.past.as_ref().filter(|past| past.channel == channel)
+    }
+
+    pub fn leave_past(&mut self) {
+        self.past = None;
+        self.asked.retain(|_, asked| !matches!(asked, Asked::Past(_)));
+    }
+
+    /// The page before or after what the window holds. False if there is none or one is on its way.
+    pub fn past_more(&mut self, older: bool) -> bool {
+        let wanted = self.past.as_ref().is_some_and(|past| !past.asked && !past.messages.is_empty() && !if older { past.start } else { past.end });
+        if wanted && self.greeted {
+            self.past_page(if older { Page::Older } else { Page::Newer });
+        }
+        wanted && self.greeted
+    }
+
+    fn past_page(&mut self, page: Page) {
+        let Some(past) = &mut self.past else { return };
+        past.asked = true;
+        let (space, channel) = (past.space, past.channel);
+        let (mut before, mut after, mut around) = (0, None, None);
+        match page {
+            Page::Around => around = Some(past.at),
+            Page::Older => before = past.messages.first().map_or(past.at, |message| message.n),
+            Page::Newer => after = Some(past.messages.last().map_or(past.at, |message| message.n)),
+        }
+        let id = self.ask(Asked::Past(page));
+        self.out.push(FromApp::History { id, space, channel, before, after, around });
+    }
+
+    fn past_came(&mut self, page: Page, channel: Id, start: bool, end: bool, messages: Vec<Message>) -> Stored<()> {
+        let Some(past) = self.past.as_mut().filter(|past| past.channel == channel) else { return Ok(()) };
+        past.asked = false;
+        match page {
+            Page::Around => (past.messages, past.start, past.end) = (messages, start, end),
+            Page::Older => {
+                past.messages.splice(0..0, messages);
+                past.start = start;
+                if past.messages.len() > PAST_MOST {
+                    past.messages.truncate(PAST_MOST);
+                    past.end = false;
+                }
+            }
+            Page::Newer => {
+                past.messages.extend(messages);
+                past.end = end;
+                if past.messages.len() > PAST_MOST {
+                    past.messages.drain(..past.messages.len() - PAST_MOST);
+                    past.start = false;
+                }
+            }
+        }
+        // Where the window reaches what is stored, the two are one stretch: it goes in the store, and the window
+        // is over.
+        let Some(held) = self.store.held(channel)? else { return Ok(()) };
+        let joins = held.start || past.messages.last().is_some_and(|last| held.have > 0 && last.n >= held.low);
+        if joins && let Some(past) = self.past.take() {
+            let below = !held.start && past.messages.first().is_some_and(|first| first.n < held.low);
+            self.store.write(|change| {
+                for message in &past.messages {
+                    change.set_message(channel, message)?;
+                }
+                if below {
+                    change.hold(channel, Held { low: past.messages.first().map_or(held.low, |first| first.n), start: past.start, ..held })?;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Keeps the window right when something happens to one of its messages.
+    fn follow_past(&mut self, event: &Event, change: &What) {
+        let Some(past) = self.past.as_mut().filter(|past| event.channel == Some(past.channel)) else { return };
+        // The one an event is about, unless it has been told something newer.
+        let n = event.n;
+        let id = match change {
+            What::MessageEdited(new) => new.id,
+            What::MessageDeleted { id } | What::MessageEmbeds { id, .. } => *id,
+            _ => return,
+        };
+        let Some(old) = past.messages.iter_mut().find(|message| message.id == id && message.changed < n) else { return };
+        match change {
+            What::MessageEdited(new) => *old = new.clone(),
+            What::MessageDeleted { .. } => {
+                (old.text, old.deleted, old.changed) = (String::new(), true, n);
+                (old.files, old.embeds) = (Vec::new(), Vec::new());
+            }
+            What::MessageEmbeds { embeds, .. } => (old.embeds, old.changed) = (embeds.clone(), n),
+            _ => {}
+        }
     }
 
     /// Looks something up. `None` without a connection. The answer comes from [`Engine::answers`] under this
@@ -273,11 +411,11 @@ impl Engine {
                     self.opened(id, channel, at, joined, &messages)?;
                 }
             }
-            FromServer::History { id, channel, start, messages } => {
-                if let Some(Asked::History { channel: asked, before }) = self.asked.remove(&id) && asked == channel {
-                    self.history(channel, before, start, &messages)?;
-                }
-            }
+            FromServer::History { id, channel, start, end, messages } => match self.asked.remove(&id) {
+                Some(Asked::History { channel: asked, before }) if asked == channel => self.history(channel, before, start, &messages)?,
+                Some(Asked::Past(page)) => self.past_came(page, channel, start, end, messages)?,
+                _ => {}
+            },
             FromServer::Got { id, answer } => match (self.asked.remove(&id), answer) {
                 (Some(Asked::Get), answer) => self.got.push((id, Ok(answer))),
                 (Some(Asked::People(space)), Answer::Members { members, more }) => self.came(space, members, more),
@@ -299,6 +437,15 @@ impl Engine {
                     self.flush(now)?;
                 }
                 Some(Asked::Get) => self.got.push((id, Err(failure.code))),
+                // The window can't be had: back to where they were.
+                Some(Asked::Past(_)) => {
+                    if let Some(past) = &mut self.past {
+                        past.asked = false;
+                        if past.messages.is_empty() {
+                            self.past = None;
+                        }
+                    }
+                }
                 // Without this the channel would stand still until something else broke the connection.
                 Some(Asked::Open(_) | Asked::People(_)) if failure.code.may_pass() => return Ok(Verdict::Again(failure.wait)),
                 _ => {}
@@ -348,11 +495,18 @@ impl Engine {
         }
         if let LogId::Space(space) = log {
             self.hear(space)?;
-            for change in events.iter().filter_map(Event::change) {
+            for event in &events {
+                let Some(change) = event.change() else { continue };
                 self.follow_people(space, &change);
+                self.follow_past(event, &change);
                 match change {
                     // The server has stopped sending it.
-                    What::ChannelDeleted { channel } => drop(self.live.remove(&channel)),
+                    What::ChannelDeleted { channel } => {
+                        self.live.remove(&channel);
+                        if self.past(channel).is_some() {
+                            self.leave_past();
+                        }
+                    }
                     What::ChannelChanged(channel) => self.back(space, channel.id)?,
                     _ => {}
                 }
@@ -391,7 +545,7 @@ impl Engine {
                 change.set_spaces(&spaces)?;
                 change.move_to(log, at)
             }),
-            Snapshot::Space { space, roles, me, channels, counts } => {
+            Snapshot::Space { space, roles, me, channels, counts, emotes } => {
                 let id = space.id;
                 self.store.write(|change| {
                     // After a restored backup the same numbers mean other things, so messages held by them are no use.
@@ -404,6 +558,7 @@ impl Engine {
                     for role in &roles {
                         change.set_role(id, role)?;
                     }
+                    change.set_emotes(id, &emotes)?;
                     for old in change.channel_ids(id)? {
                         if !channels.iter().any(|channel| channel.id == old) {
                             change.forget_channel(old)?;
@@ -479,11 +634,11 @@ impl Engine {
     /// The server has it. A message is put with the others now, so it doesn't vanish until its event comes.
     fn done(&mut self, pending: &Pending, n: i64) -> Stored<()> {
         self.store.write(|change| {
-            if let Action::MessageSend { channel, message: id, text, reply, .. } = &pending.action
+            if let Action::MessageSend { channel, message: id, text, reply, files, .. } = &pending.action
                 && let Some(account) = change.account()?
                 && change.held(*channel)?.is_some_and(|held| held.start || n >= held.low)
             {
-                let message = Message { id: *id, n, changed: n, at: pending.at, by: account.name, text: text.clone(), reply: *reply, edited: false, deleted: false };
+                let message = Message { id: *id, n, changed: n, at: pending.at, by: account.name, text: text.clone(), reply: *reply, edited: false, deleted: false, files: files.clone(), embeds: Vec::new() };
                 change.set_message_if_new(*channel, &message)?;
             }
             change.unqueue(pending.seq)
@@ -509,6 +664,9 @@ fn apply(change: &Change, log: LogId, event: &Event) -> Stored<()> {
         (What::MemberChanged(member), _) => change.set_me(space, &member).map(|_| ()),
         (What::ChannelChanged(channel), _) => change.set_channel(space, &channel),
         (What::ChannelDeleted { channel }, _) => change.forget_channel(channel),
+        (What::EmoteChanged(emote), _) => change.set_emote(space, &emote),
+        (What::EmoteDeleted { emote }, _) => change.forget_emote(emote),
+        (What::MessageEmbeds { id, embeds }, _) => change.set_embeds(id, event.n, &embeds),
         (What::MessageNew(message) | What::MessageEdited(message), Some(channel)) => {
             match change.held(channel)? {
                 Some(held) if held.start || message.n >= held.low => change.set_message(channel, &message),

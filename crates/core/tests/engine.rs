@@ -14,7 +14,7 @@ struct Test {
 }
 
 fn message(n: i64, text: &str) -> Message {
-    Message { id: Id::new(), n, changed: n, at: n, by: "@luna:purr.example".into(), text: text.into(), reply: None, edited: false, deleted: false }
+    Message { id: Id::new(), n, changed: n, at: n, by: "@luna:purr.example".into(), text: text.into(), reply: None, edited: false, deleted: false, files: vec![], embeds: vec![] }
 }
 
 fn role(id: Id, position: i64, can: &[Permission]) -> Role {
@@ -46,7 +46,7 @@ impl Test {
 
     fn greet(&mut self) -> BTreeMap<LogId, Position> {
         let FromApp::Hello { logs, .. } = self.engine.hello(None).unwrap() else { panic!() };
-        self.take(FromServer::Welcome { protocol: 1, session: Id::new(), features: vec![], time: 0, limits: Limits { message: MAX_TEXT } });
+        self.take(FromServer::Welcome { protocol: 1, session: Id::new(), features: vec![], time: 0, limits: Limits { message: MAX_TEXT, upload: 1 } });
         logs
     }
 
@@ -57,6 +57,7 @@ impl Test {
             me: Member { account: self.account, name: ME.into(), roles: vec![], timeout: 0 },
             channels: vec![channel(self.channel, "general", 0)],
             counts: BTreeMap::new(),
+            emotes: vec![],
         };
         self.take(FromServer::Snapshot { log: LogId::Space(self.space), at: Position { epoch, n }, state });
     }
@@ -84,7 +85,7 @@ impl Test {
 
     fn send(&mut self, text: &str) -> (Id, i64) {
         let message = Id::new();
-        let seq = self.engine.act(Action::MessageSend { space: self.space, channel: self.channel, message, text: text.into(), reply: None }, 5).unwrap();
+        let seq = self.engine.act(Action::MessageSend { space: self.space, channel: self.channel, message, text: text.into(), reply: None, files: vec![] }, 5).unwrap();
         (message, seq)
     }
 
@@ -214,7 +215,7 @@ fn a_long_absence_keeps_no_holes() {
     let edited = Message { changed: 5001, edited: true, ..message(4950, "edited") };
     test.batch(5001, 5001, vec![event(5001, Some(channel), Change::MessageEdited(edited.clone()))]);
     assert_eq!(test.shown().len(), 50);
-    test.take(FromServer::History { id, channel, start: true, messages: vec![message(4949, "first"), edited] });
+    test.take(FromServer::History { id, channel, start: true, end: false, messages: vec![message(4949, "first"), edited] });
     assert_eq!(test.shown()[..2], ["first", "edited"]);
     assert!(!test.engine.older(space, channel).unwrap(), "that was the start");
 }
@@ -239,7 +240,7 @@ fn nothing_overtakes_making_its_space() {
     let (space, channel) = (Id::new(), Id::new());
     test.engine.act(Action::SpaceCreate { space, name: "New".into() }, 0).unwrap();
     test.engine.act(Action::ChannelCreate { space, channel, name: "general".into(), kind: Kind::Text, parent: None, rules: vec![] }, 0).unwrap();
-    test.engine.act(Action::MessageSend { space, channel, message: Id::new(), text: "first!".into(), reply: None }, 0).unwrap();
+    test.engine.act(Action::MessageSend { space, channel, message: Id::new(), text: "first!".into(), reply: None, files: vec![] }, 0).unwrap();
     test.send("elsewhere");
     let mut seen = Vec::new();
     for _ in 0..4 {
@@ -508,4 +509,103 @@ fn a_window_moves_through_a_channel() {
     let step = |from, count, older| store.step(test.channel, from, count, older).unwrap();
     assert_eq!((step(i64::MAX, 4, true), step(7, 4, true), step(3, 4, true), step(1, 4, true)), (Some(7), Some(3), Some(1), None));
     assert_eq!((step(3, 4, false), step(8, 4, false), step(10, 4, false)), (Some(7), Some(10), None));
+}
+
+fn a_file() -> File {
+    File { media: format!("purr.example/{}", "a".repeat(64)), name: "cat.png".into(), kind: "image/png".into(), size: 9, width: 4, height: 3, blur: String::new() }
+}
+
+fn an_embed(url: &str) -> Embed {
+    Embed { url: url.into(), title: "A page".into(), ..Default::default() }
+}
+
+#[test]
+fn files_embeds_and_emotes_follow_their_events() {
+    let mut test = Test::new();
+    test.open(10, true, vec![]);
+    let (space, channel) = (test.space, test.channel);
+    let with = Message { files: vec![a_file()], ..message(11, "http://a.example/ http://b.example/") };
+    let embeds = vec![an_embed("http://a.example/"), an_embed("http://b.example/")];
+    let emote = Emote { id: Id::new(), name: "blep".into(), media: a_file().media };
+    test.batch(11, 13, vec![
+        event(11, Some(channel), Change::MessageNew(with.clone())),
+        event(12, Some(channel), Change::MessageEmbeds { id: with.id, embeds: embeds.clone() }),
+        event(13, None, Change::EmoteChanged(emote.clone())),
+    ]);
+    let held = |test: &Test| test.engine.store.message(with.id).unwrap().unwrap();
+    assert_eq!((held(&test).files, held(&test).embeds), (with.files.clone(), embeds));
+    assert_eq!(test.engine.store.emotes(space).unwrap(), std::slice::from_ref(&emote));
+    // Taking one away shows at once.
+    test.engine.act(Action::MessageUnembed { space, channel, message: with.id, url: "http://a.example/".into() }, 0).unwrap();
+    assert_eq!(test.engine.store.messages(channel, None, 9).unwrap()[0].message.embeds, [an_embed("http://b.example/")]);
+
+    test.batch(14, 15, vec![event(14, Some(channel), Change::MessageDeleted { id: with.id }), event(15, None, Change::EmoteDeleted { emote: emote.id })]);
+    assert!(held(&test).files.is_empty() && held(&test).embeds.is_empty() && test.engine.store.emotes(space).unwrap().is_empty());
+}
+
+/// The history frame the engine asked for, answered.
+fn page(test: &mut Test, start: bool, end: bool, messages: Vec<Message>) -> (i64, Option<i64>, Option<i64>) {
+    let out = test.engine.outgoing();
+    let Some(&FromApp::History { id, before, after, around, .. }) = out.iter().find(|frame| matches!(frame, FromApp::History { .. })) else { panic!("{out:?}") };
+    test.take(FromServer::History { id, channel: test.channel, start, end, messages });
+    (before, after, around)
+}
+
+#[test]
+fn a_channel_opens_in_the_middle_and_joins_up_again() {
+    let mut test = Test::new();
+    let some = |from: i64, to: i64| (from..=to).map(|n| message(n, &format!("m{n}"))).collect::<Vec<_>>();
+    test.snapshot(1, 1000);
+    let newest = some(951, 1000);
+    test.open(1000, false, newest.clone());
+    let (space, channel) = (test.space, test.channel);
+    assert!(test.engine.jump(space, channel, 500));
+    assert!(test.engine.past(channel).unwrap().messages.is_empty());
+    let middle = some(475, 525);
+    let found = middle[25].clone();
+    assert_eq!(page(&mut test, false, false, middle), (0, None, Some(500)));
+    let window = |test: &Test| test.engine.past(channel).map(|past| (past.messages.first().unwrap().n, past.messages.last().unwrap().n));
+    assert_eq!(window(&test), Some((475, 525)));
+    assert_eq!(test.shown().first().unwrap(), "m951", "what is stored is as it was");
+
+    // What happens to one of them shows.
+    assert_eq!(test.batch(1001, 1001, vec![event(1001, Some(channel), Change::MessageEdited(Message { text: "new".into(), changed: 1001, ..found.clone() }))]), Verdict::Go);
+    assert_eq!(test.engine.past(channel).unwrap().messages[25].text, "new");
+
+    // Scrolling both ways. The far side is dropped, so it stays small.
+    assert!(test.engine.past_more(true));
+    assert!(!test.engine.past_more(true), "once is enough");
+    assert_eq!(page(&mut test, false, false, some(425, 474)), (475, None, None));
+    assert_eq!(window(&test), Some((425, 525)));
+    for from in [526, 576] {
+        assert!(test.engine.past_more(false));
+        page(&mut test, false, false, some(from, from + 49));
+    }
+    assert_eq!(window(&test), Some((476, 625)));
+
+    // Reaching what is stored, the two are one.
+    for from in [626, 676, 726, 776, 826, 876] {
+        assert!(test.engine.past_more(false));
+        page(&mut test, false, false, some(from, from + 49));
+    }
+    assert!(test.engine.past_more(false));
+    page(&mut test, false, false, [some(926, 950), newest[..10].to_vec()].concat());
+    assert!(test.engine.past(channel).is_none());
+    let held = test.engine.store.held(channel).unwrap().unwrap();
+    assert_eq!((held.low, held.start), (811, false), "one unbroken stretch from there to the newest");
+    assert_eq!(test.engine.store.window(channel, held.low, None).unwrap().len(), 190);
+}
+
+#[test]
+fn a_saved_copy_from_before_files_is_brought_up_to_date() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("store.db");
+    drop(Store::open(&path).unwrap());
+    // As version 1 left it.
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("alter table messages drop column files; alter table messages drop column embeds; drop table emotes; pragma user_version = 1; insert into notes values ('at', 'here')").unwrap();
+    drop(db);
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.note("at").unwrap().as_deref(), Some("here"));
+    assert!(store.emotes(Id::new()).unwrap().is_empty() && store.messages(Id::new(), None, 9).unwrap().is_empty());
 }

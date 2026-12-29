@@ -55,6 +55,7 @@ impl Write {
         }
         let message = match &change {
             Change::MessageNew(message) | Change::MessageEdited(message) => Some(message.id.0),
+            Change::MessageEmbeds { id, .. } => Some(id.0),
             _ => None,
         };
         let (kind, data) = change.parts();

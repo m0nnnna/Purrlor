@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use ciborium::Value;
 use serde::{Deserialize, Serialize};
 
-use crate::{Id, Permissions, can::Standing};
+use crate::{Embed, Emote, File, Id, Permissions, can::Standing};
 
 /// How far along a log an app is. The epoch goes up when a server is restored from a backup, which makes
 /// the old numbers mean something else.
@@ -59,6 +59,11 @@ pub enum Change {
     /// It is gone, or this person can't see it any more. Which of the two isn't said.
     #[serde(rename = "channel.deleted")]
     ChannelDeleted { channel: Id },
+    /// An emote, new or renamed.
+    #[serde(rename = "emote.changed")]
+    EmoteChanged(Emote),
+    #[serde(rename = "emote.deleted")]
+    EmoteDeleted { emote: Id },
     #[serde(rename = "member.joined")]
     MemberJoined(Member),
     #[serde(rename = "member.changed")]
@@ -72,6 +77,9 @@ pub enum Change {
     MessageEdited(Message),
     #[serde(rename = "message.deleted")]
     MessageDeleted { id: Id },
+    /// What the server made of a message's links, or what is left after one was removed.
+    #[serde(rename = "message.embeds")]
+    MessageEmbeds { id: Id, embeds: Vec<Embed> },
 
     // In an account's log.
     #[serde(rename = "space.joined")]
@@ -246,6 +254,19 @@ pub struct Message {
     pub edited: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deleted: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<File>,
+    /// Added by the server after the message is sent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub embeds: Vec<Embed>,
+}
+
+impl Message {
+    /// About how many bytes it takes in a frame.
+    pub fn weight(&self) -> usize {
+        let embed = |embed: &Embed| [&embed.url, &embed.title, &embed.description, &embed.author, &embed.author_url].iter().map(|text| text.len()).sum::<usize>() + 400 + embed.files().count() * 200;
+        200 + self.text.len() + self.files.iter().map(|file| 200 + file.name.len()).sum::<usize>() + self.embeds.iter().map(embed).sum::<usize>()
+    }
 }
 
 /// What a channel's badge shows.
@@ -265,7 +286,15 @@ pub struct Counts {
 pub enum Snapshot {
     Account { account: Account, spaces: Vec<Id> },
     /// Only the channels this person can see. `me` is their own membership.
-    Space { space: Space, roles: Vec<Role>, me: Member, channels: Vec<Channel>, counts: BTreeMap<Id, Counts> },
+    Space {
+        space: Space,
+        roles: Vec<Role>,
+        me: Member,
+        channels: Vec<Channel>,
+        counts: BTreeMap<Id, Counts>,
+        #[serde(default)]
+        emotes: Vec<Emote>,
+    },
 }
 
 impl Space {

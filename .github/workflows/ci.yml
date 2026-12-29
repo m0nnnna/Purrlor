@@ -100,6 +100,8 @@ jobs:
           version=$(grep -A1 'name = "wasm-bindgen"' Cargo.lock | sed -n 's/version = "\(.*\)"/\1/p')
           wasm-bindgen --version | grep -qw "$version" || cargo install --locked --force wasm-bindgen-cli --version "$version"
       - run: node dev/web.mjs
+      # With what the tests need to reach their own pages for link previews, and then the server as it is.
+      - run: cargo build --locked -p purrlor-server --features test-sites --example test-server && cargo build --locked -p purrlor-server
       - run: npm ci && npx playwright install --with-deps chromium
         working-directory: apps/web
       - run: node dev/passkeys.mjs

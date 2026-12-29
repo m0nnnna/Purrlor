@@ -7,10 +7,13 @@ mod can;
 mod frames;
 mod id;
 mod log;
+mod media;
+pub mod text;
 
 pub use can::{Permission, Permissions, Standing};
-pub use frames::{Action, Answer, Code, Failure, FromApp, FromServer, Limits, Query};
+pub use frames::{Action, Address, Answer, Code, Failure, FromApp, FromServer, Hit, Limits, Query};
 pub use id::{Id, LogId, ParseError};
+pub use media::{Embed, EmbedKind, Emote, FRAMES, File, MAX_EMBEDS, MAX_EMOTE_SIZE, MAX_EMOTES, MAX_FILES, MAX_SEARCH, PART, Player, Shows, hash_of, is_emote_name, is_hash, player_address, shows};
 pub use log::{Account, Audit, Ban, Change, Channel, Counts, Event, Invite, Kind, Member, Message, Position, Role, Rule, Snapshot, Space};
 
 use serde::{Serialize, de::DeserializeOwned};

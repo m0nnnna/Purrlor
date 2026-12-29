@@ -138,8 +138,8 @@ pub fn permission(permission: Permission) -> (&'static str, &'static str) {
 pub fn in_use(permission: Permission) -> bool {
     !matches!(
         permission,
-        Permission::MessageReact | Permission::MessageFiles | Permission::VoiceJoin | Permission::VoiceSpeak | Permission::VoiceVideo | Permission::VoiceScreen | Permission::MessagePin
-            | Permission::MentionEveryone | Permission::VoiceMute | Permission::VoiceMove | Permission::ReportReview | Permission::NewsEdit | Permission::EmoteManage
+        Permission::MessageReact | Permission::VoiceJoin | Permission::VoiceSpeak | Permission::VoiceVideo | Permission::VoiceScreen | Permission::MessagePin
+            | Permission::MentionEveryone | Permission::VoiceMute | Permission::VoiceMove | Permission::ReportReview | Permission::NewsEdit
     )
 }
 
@@ -173,6 +173,9 @@ pub fn audit(line: &Audit) -> String {
         "member.unban" => "lifted the ban of",
         "message.delete" => "deleted a message of",
         "invite.delete" => "withdrew an invite of",
+        "emote.add" => "added the emote",
+        "emote.rename" => "renamed the emote",
+        "emote.delete" => "deleted the emote",
         other => other,
     };
     let about = if line.about.starts_with('@') { short(&line.about) } else { &line.about };

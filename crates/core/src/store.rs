@@ -2,13 +2,20 @@
 //! it gets us, so stopping at any moment leaves a copy that is behind and never one that is wrong.
 use std::{collections::HashMap, fs, path::Path};
 
-use purrlor_protocol::{Account, Action, Channel, Code, Counts, Event, Id, LogId, Member, Message, Permission, Position, Role, Space, Standing, decode, encode};
+use purrlor_protocol::{Account, Action, Channel, Code, Counts, Embed, Emote, Event, Id, LogId, Member, Message, Permission, Position, Role, Space, Standing, decode, encode};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, params};
 use uuid::Uuid;
 
 type Result<T> = rusqlite::Result<T>;
 
-const VERSION: i32 = 1;
+const VERSION: i32 = 2;
+/// What a copy from version 1 lacks. It has no message with files: there were none to be had.
+const TO_2: &str = "
+alter table messages add files blob;
+alter table messages add embeds blob;
+create table emotes (id blob primary key, space blob not null, data blob not null) without rowid;
+create index emotes_space on emotes (space);
+";
 const TABLES: &str = "
 create table logs (id text primary key, epoch integer not null, n integer not null) without rowid;
 create table account (only_row integer primary key check (only_row = 1), id blob not null, name text not null);
@@ -215,9 +222,12 @@ impl Store {
         // Losing power can cost the last few frames, which the server sends again. Not so for the outbox: see `queue`.
         db.pragma_update(None, "synchronous", "normal")?;
         let version: i32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version == 0 {
+        if version < VERSION {
             let tx = db.transaction()?;
-            tx.execute_batch(TABLES)?;
+            if version == 0 {
+                tx.execute_batch(TABLES)?;
+            }
+            tx.execute_batch(TO_2)?;
             tx.pragma_update(None, "user_version", VERSION)?;
             tx.commit()?;
         }
@@ -262,6 +272,14 @@ impl Store {
         let found = self.db.query_row("select data, me from spaces where id = ?1 and me is not null", [space.0], |row| Ok((read(row, 0)?, read(row, 1)?))).optional()?;
         let Some((there, me)) = found else { return Ok(None) };
         Ok(Some(Place { space: there, roles: roles(&self.db, space)?, me }))
+    }
+
+    /// A Space's custom emotes by name.
+    pub fn emotes(&self, space: Id) -> Result<Vec<Emote>> {
+        let mut found = self.db.prepare_cached("select data from emotes where space = ?1")?;
+        let mut emotes: Vec<Emote> = found.query_map([space.0], |row| read(row, 0))?.collect::<Result<_>>()?;
+        emotes.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(emotes)
     }
 
     /// A Space's channels from top to bottom, each category followed by what is under it.
@@ -320,7 +338,7 @@ impl Store {
         self.with_unsent(channel, all, before.is_none())
     }
 
-    fn with_unsent(&self, channel: Id, messages: Vec<Message>, newest: bool) -> Result<Vec<Shown>> {
+    pub(crate) fn with_unsent(&self, channel: Id, messages: Vec<Message>, newest: bool) -> Result<Vec<Shown>> {
         let shown = |message| Shown { message, sending: false, failed: None, pending: None };
         let mut all: Vec<Shown> = messages.into_iter().map(shown).collect();
         let me = self.account()?.map_or(String::new(), |account| account.name);
@@ -328,8 +346,8 @@ impl Store {
             let Pending { seq, action, at, failed } = pending;
             let mark = |shown: &mut Shown| (shown.sending, shown.failed, shown.pending) = (failed.is_none(), failed, Some(seq));
             match action {
-                Action::MessageSend { message: id, text, reply, .. } if newest => {
-                    let mut new = shown(Message { id, n: 0, changed: 0, at, by: me.clone(), text, reply, edited: false, deleted: false });
+                Action::MessageSend { message: id, text, reply, files, .. } if newest => {
+                    let mut new = shown(Message { id, n: 0, changed: 0, at, by: me.clone(), text, reply, edited: false, deleted: false, files, embeds: Vec::new() });
                     mark(&mut new);
                     all.push(new);
                 }
@@ -344,8 +362,15 @@ impl Store {
                         // One the server refused to delete is still there.
                         if failed.is_none() {
                             (old.message.text, old.message.deleted) = (String::new(), true);
+                            old.message.files.clear();
+                            old.message.embeds.clear();
                         }
                         mark(old);
+                    }
+                }
+                Action::MessageUnembed { message: id, url, .. } if failed.is_none() => {
+                    if let Some(old) = all.iter_mut().find(|old| old.message.id == id) {
+                        old.message.embeds.retain(|embed| embed.url != url);
                     }
                 }
                 _ => {}
@@ -400,19 +425,26 @@ impl Store {
 /// The Space, channel and message something is about.
 pub fn about(action: &Action) -> (Id, Option<Id>, Option<Id>) {
     match *action {
-        Action::MessageSend { space, channel, message, .. } | Action::MessageEdit { space, channel, message, .. } | Action::MessageDelete { space, channel, message } => (space, Some(channel), Some(message)),
+        Action::MessageSend { space, channel, message, .. } | Action::MessageEdit { space, channel, message, .. } | Action::MessageDelete { space, channel, message }
+        | Action::MessageUnembed { space, channel, message, .. } => (space, Some(channel), Some(message)),
         Action::Read { space, channel, .. } => (space, Some(channel), None),
         Action::SpaceCreate { space, .. } | Action::SpaceChange { space, .. } | Action::SpaceGive { space, .. } | Action::SpaceDelete { space } | Action::SpaceJoin { space, .. } | Action::SpaceLeave { space }
         | Action::ChannelCreate { space, .. } | Action::ChannelChange { space, .. } | Action::ChannelMove { space, .. } | Action::ChannelRole { space, .. } | Action::ChannelDelete { space, .. }
         | Action::RoleCreate { space, .. } | Action::RoleChange { space, .. } | Action::RoleOrder { space, .. } | Action::RoleDelete { space, .. }
         | Action::MemberRole { space, .. } | Action::MemberTimeout { space, .. } | Action::MemberKick { space, .. } | Action::MemberBan { space, .. } | Action::MemberUnban { space, .. }
-        | Action::InviteCreate { space, .. } | Action::InviteDelete { space, .. } => (space, None, None),
+        | Action::InviteCreate { space, .. } | Action::InviteDelete { space, .. } | Action::EmoteAdd { space, .. } | Action::EmoteRename { space, .. } | Action::EmoteDelete { space, .. } => (space, None, None),
     }
 }
 
 /// Something kept as the server sent it.
 fn read<T: serde::de::DeserializeOwned>(row: &Row, column: usize) -> Result<T> {
     decode(&row.get::<_, Vec<u8>>(column)?).map_err(|error| rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Blob, error.into()))
+}
+
+/// A list that may be nothing.
+fn list<T: serde::de::DeserializeOwned>(row: &Row, column: &str) -> Result<Vec<T>> {
+    let bytes: Option<Vec<u8>> = row.get(column)?;
+    Ok(bytes.and_then(|bytes| decode(&bytes).ok()).unwrap_or_default())
 }
 
 fn roles(db: &Connection, space: Id) -> Result<Vec<Role>> {
@@ -441,6 +473,8 @@ fn message(row: &Row) -> Result<Message> {
         reply: row.get::<_, Option<Uuid>>("reply")?.map(Id),
         edited: row.get("edited")?,
         deleted: row.get("deleted")?,
+        files: list(row, "files")?,
+        embeds: list(row, "embeds")?,
     })
 }
 
@@ -480,7 +514,7 @@ impl Change<'_> {
     pub fn set_account(&self, account: &Account) -> Result<()> {
         let before: Option<Uuid> = self.0.query_row("select id from account", [], |row| row.get(0)).optional()?;
         if before.is_some_and(|before| before != account.id.0) {
-            for table in ["logs", "spaces", "roles", "channels", "messages", "unknown_events", "outbox", "notes"] {
+            for table in ["logs", "spaces", "roles", "channels", "messages", "emotes", "unknown_events", "outbox", "notes"] {
                 self.0.execute(&format!("delete from {table}"), [])?;
             }
         }
@@ -559,7 +593,22 @@ impl Change<'_> {
         self.0.execute("delete from outbox where space = ?1", [space.0])?;
         self.0.execute("delete from coming where space = ?1", [space.0])?;
         self.0.execute("delete from roles where space = ?1", [space.0])?;
+        self.0.execute("delete from emotes where space = ?1", [space.0])?;
         self.0.execute("delete from spaces where id = ?1", [space.0]).map(|_| ())
+    }
+
+    pub fn set_emote(&self, space: Id, emote: &Emote) -> Result<()> {
+        self.0.execute("insert into emotes (id, space, data) values (?1, ?2, ?3) on conflict do update set data = ?3", params![emote.id.0, space.0, encode(emote)]).map(|_| ())
+    }
+
+    pub fn forget_emote(&self, emote: Id) -> Result<()> {
+        self.0.execute("delete from emotes where id = ?1", [emote.0]).map(|_| ())
+    }
+
+    /// All of a Space's emotes, in place of what was there.
+    pub fn set_emotes(&self, space: Id, emotes: &[Emote]) -> Result<()> {
+        self.0.execute("delete from emotes where space = ?1", [space.0])?;
+        emotes.iter().try_for_each(|emote| self.set_emote(space, emote))
     }
 
     pub fn set_channel(&self, space: Id, channel: &Channel) -> Result<()> {
@@ -597,11 +646,13 @@ impl Change<'_> {
     /// Stores a message as it is now, unless what is there is newer.
     pub fn set_message(&self, channel: Id, message: &Message) -> Result<()> {
         let mut set = self.0.prepare_cached(
-            "insert into messages (id, channel, n, changed, at, author, text, reply, edited, deleted) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-             on conflict do update set n = ?3, changed = ?4, at = ?5, author = ?6, text = ?7, reply = ?8, edited = ?9, deleted = ?10 where changed <= ?4",
+            "insert into messages (id, channel, n, changed, at, author, text, reply, edited, deleted, files, embeds) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             on conflict do update set n = ?3, changed = ?4, at = ?5, author = ?6, text = ?7, reply = ?8, edited = ?9, deleted = ?10, files = ?11, embeds = ?12 where changed <= ?4",
         )?;
-        let Message { id, n, changed, at, by, text, reply, edited, deleted } = message;
-        set.execute(params![id.0, channel.0, n, changed, at, by, text, reply.map(|id| id.0), edited, deleted]).map(|_| ())
+        let Message { id, n, changed, at, by, text, reply, edited, deleted, files, embeds } = message;
+        let files = (!files.is_empty()).then(|| encode(files));
+        let embeds = (!embeds.is_empty()).then(|| encode(embeds));
+        set.execute(params![id.0, channel.0, n, changed, at, by, text, reply.map(|id| id.0), edited, deleted, files, embeds]).map(|_| ())
     }
 
     /// Stores our own message when the server took it, before its event says the same. That event, or a later
@@ -612,8 +663,14 @@ impl Change<'_> {
     }
 
     pub fn delete_message(&self, id: Id, changed: i64) -> Result<()> {
-        let mut set = self.0.prepare_cached("update messages set text = '', deleted = 1, changed = ?2 where id = ?1 and changed < ?2")?;
+        let mut set = self.0.prepare_cached("update messages set text = '', deleted = 1, changed = ?2, files = null, embeds = null where id = ?1 and changed < ?2")?;
         set.execute(params![id.0, changed]).map(|_| ())
+    }
+
+    pub fn set_embeds(&self, id: Id, changed: i64, embeds: &[Embed]) -> Result<()> {
+        let embeds = (!embeds.is_empty()).then(|| encode(&embeds));
+        let mut set = self.0.prepare_cached("update messages set embeds = ?3, changed = ?2 where id = ?1 and changed < ?2 and not deleted")?;
+        set.execute(params![id.0, changed, embeds]).map(|_| ())
     }
 
     pub fn unqueue(&self, seq: i64) -> Result<()> {

@@ -25,16 +25,18 @@ export async function start(what, more = {}, build = 'debug') {
   const folder = mkdtempSync(join(tmpdir(), `purrlor-${what}-`));
   const database = `${what}_${process.pid}`;
   const sql = (text, on = database) => execFileSync('docker', ['compose', '-f', join(here, 'compose.yml'), 'exec', '-T', 'postgres', 'psql', '-U', 'postgres', '-d', on, '-qAtv', 'ON_ERROR_STOP=1'], { input: text, encoding: 'utf8' }).trim();
+  // With a site of the test's own for link previews, the server is the one built to reach it.
+  const serving = more.PURRLOR_TEST_SITE ? join(here, `../target/${build}/examples/test-server`) : program;
   const env = {
     ...process.env,
     DATABASE_URL: `postgres://postgres:purrlor@127.0.0.1:55432/${database}`,
     PURRLOR_DOMAIN: 'localhost', PURRLOR_ORIGIN: origin, PURRLOR_LISTEN: `127.0.0.1:${port}`,
-    PURRLOR_SIGN_UP: 'on', PURRLOR_SECRET_FILE: join(folder, 'secret.key'), ...more,
+    PURRLOR_SIGN_UP: 'on', PURRLOR_SECRET_FILE: join(folder, 'secret.key'), PURRLOR_MEDIA: join(folder, 'media'), ...more,
   };
   sql(`create database ${database}`, 'postgres');
   let running;
   const up = async () => {
-    running = spawn(program, { env, stdio: ['ignore', 'inherit', 'inherit'] });
+    running = spawn(serving, { env, stdio: ['ignore', 'inherit', 'inherit'] });
     for (let tries = 0; !(await fetch(`${origin}/healthz`).catch(() => null))?.ok; tries++) {
       assert(tries < 100, 'the server starts');
       await new Promise((done) => setTimeout(done, 100));

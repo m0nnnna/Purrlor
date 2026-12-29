@@ -16,6 +16,8 @@ pub struct Config {
     /// Encrypts authenticator secrets and keys the hashes of recovery codes.
     pub secret: [u8; 32],
     pub limits: Limits,
+    /// The folder for uploaded files.
+    pub media: PathBuf,
     /// The folder with the web app, if this server is to serve it.
     pub web: Option<PathBuf>,
 }
@@ -28,11 +30,28 @@ pub struct Limits {
     pub messages: (f64, f64),
     /// Channels opened and pages of history a second per person, and how many at once.
     pub reads: (f64, f64),
+    /// The largest file, in bytes.
+    pub upload: u64,
+    /// Bytes uploaded a second per person, and how many at once.
+    pub uploads: (f64, f64),
+    /// Searches a second per person, and how many at once.
+    pub searches: (f64, f64),
+    /// Links read for embeds a second per person, and how many at once.
+    pub embeds: (f64, f64),
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { actions: (10.0, 30.0), messages: (1.0, 5.0), reads: (10.0, 50.0) }
+        Self {
+            actions: (10.0, 30.0),
+            messages: (1.0, 5.0),
+            reads: (10.0, 50.0),
+            upload: 100 * 1024 * 1024,
+            // A gigabyte at once, and then about that much an hour.
+            uploads: (300_000.0, 1024.0 * 1024.0 * 1024.0),
+            searches: (1.0, 10.0),
+            embeds: (0.5, 30.0),
+        }
     }
 }
 
@@ -53,7 +72,14 @@ impl Config {
             sign_up: on("PURRLOR_SIGN_UP")?,
             behind_proxy: on("PURRLOR_BEHIND_PROXY")?,
             secret: secret(Path::new(&need("PURRLOR_SECRET_FILE")?))?,
-            limits: Limits::default(),
+            limits: match get("PURRLOR_UPLOAD_LIMIT") {
+                None => Limits::default(),
+                Some(megabytes) => {
+                    let megabytes: u64 = megabytes.parse().ok().filter(|most| (1..=4096).contains(most)).ok_or("PURRLOR_UPLOAD_LIMIT is a number of megabytes, at most 4096")?;
+                    Limits { upload: megabytes * 1024 * 1024, ..Limits::default() }
+                }
+            },
+            media: need("PURRLOR_MEDIA")?.into(),
             web: get("PURRLOR_WEB").map(Into::into),
         })
     }
