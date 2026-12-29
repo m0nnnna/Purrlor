@@ -57,7 +57,7 @@ impl Test {
             me: Member { account: self.account, name: ME.into(), roles: vec![], timeout: 0, muted: false },
             channels: vec![channel(self.channel, "general", 0)],
             counts: BTreeMap::new(),
-            emotes: vec![], calls: vec![],
+            emotes: vec![], calls: vec![], posts: PostsAt { last: 40, seen: 30 },
         };
         self.take(FromServer::Snapshot { log: LogId::Space(self.space), at: Position { epoch, n }, state });
     }
@@ -624,7 +624,7 @@ fn a_saved_copy_from_before_files_is_brought_up_to_date() {
     drop(Store::open(&path).unwrap());
     // As version 1 left it.
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("alter table messages drop column secret; drop table kept; drop table pins; alter table messages drop column files; alter table messages drop column embeds; drop table emotes; alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; drop table calls; pragma user_version = 1; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("alter table messages drop column secret; drop table kept; drop table pins; drop table posts_at; alter table messages drop column files; alter table messages drop column embeds; drop table emotes; alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; drop table calls; pragma user_version = 1; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     let store = Store::open(&path).unwrap();
     assert_eq!(store.note("at").unwrap().as_deref(), Some("here"));
@@ -638,7 +638,7 @@ fn a_saved_copy_from_before_calls_is_brought_up_to_date() {
     let path = folder.path().join("store.db");
     drop(Store::open(&path).unwrap());
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("alter table messages drop column secret; drop table kept; drop table pins; drop table calls; pragma user_version = 3; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("alter table messages drop column secret; drop table kept; drop table pins; drop table posts_at; drop table calls; pragma user_version = 3; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     let mut store = Store::open(&path).unwrap();
     assert_eq!(store.note("at").unwrap().as_deref(), Some("here"));
@@ -688,7 +688,7 @@ fn a_saved_copy_from_before_notifications_is_brought_up_to_date() {
     drop(Store::open(&path).unwrap());
     // As version 2 left it.
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("alter table messages drop column secret; drop table kept; drop table pins; alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; drop table calls; pragma user_version = 2; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("alter table messages drop column secret; drop table kept; drop table pins; drop table posts_at; alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; drop table calls; pragma user_version = 2; insert into notes values ('at', 'here')").unwrap();
     db.execute("insert into messages (id, channel, n, changed, at, author, text, edited, deleted) values (?1, ?2, 1, 1, 1, '@luna:x', 'old', 0, 0)", [vec![1u8; 16], vec![2u8; 16]]).unwrap();
     drop(db);
     let mut store = Store::open(&path).unwrap();
@@ -771,4 +771,78 @@ fn how_the_app_is_used_is_said_again_on_each_connection() {
     let notice = Notice { title: "luna in #general · Cats".into(), ..Default::default() };
     test.take(FromServer::Notice(notice.clone()));
     assert_eq!((test.engine.notices(), test.engine.notices()), (vec![notice], vec![]));
+}
+
+#[test]
+fn a_saved_copy_from_before_posts_is_brought_up_to_date() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("purrlor.db");
+    let space = Id::new();
+    drop(Store::open(&path).unwrap());
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("drop table posts_at; pragma user_version = 5; insert into notes values ('at', 'here')").unwrap();
+    drop(db);
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.note("at").unwrap().as_deref(), Some("here"), "nothing was thrown away");
+    assert_eq!(store.posts_at(space).unwrap(), PostsAt::default());
+}
+
+#[test]
+fn new_posts_in_a_space_are_known_until_seen() {
+    let mut test = Test::new();
+    test.snapshot(1, 1);
+    let (space, mine) = (test.space, LogId::Account(test.account));
+    let at = |test: &Test| { let at = test.engine.store.posts_at(space).unwrap(); (at.last, at.seen) };
+    assert_eq!(at(&test), (40, 30));
+    let by = |n, last, name: &str| Event { by: name.into(), ..event(n, None, Change::SpacePosts { last }) };
+    test.batch(2, 2, vec![by(2, 50, "@luna:purr.example")]);
+    test.batch(3, 3, vec![by(3, 60, ME)]);
+    assert_eq!(at(&test), (50, 30), "one's own isn't new");
+    // At once on this device, and never back.
+    let seq = test.engine.act(Action::PostsSeen { space, n: 50 }, 1).unwrap();
+    assert_eq!(at(&test), (50, 50));
+    test.take(FromServer::Batch { log: mine, epoch: 1, from: 1, to: 1, events: vec![event(1, None, Change::PostsSeen { space, n: 45 })], counts: BTreeMap::new() });
+    assert_eq!(at(&test), (50, 50));
+    // Refused, it is of no more use, and there is nothing to show the person.
+    let id = dos(test.engine.outgoing()).last().unwrap().0;
+    test.take(FromServer::Error { id: Some(id), failure: Code::NotFound.into() });
+    assert!(test.engine.store.outbox().unwrap().iter().all(|pending| pending.seq != seq));
+    // Leaving takes it along.
+    test.take(FromServer::Gone { log: LogId::Space(space) });
+    assert_eq!(at(&test), (0, 0));
+}
+
+#[test]
+fn a_feed_is_watched_again_on_each_connection() {
+    let mut test = Test::new();
+    test.engine.outgoing();
+    let said = FromApp::Watch { feed: Some(Feed::Home), after: 7 };
+    test.engine.watch(Some(Feed::Home), 7);
+    assert_eq!(test.engine.outgoing(), std::slice::from_ref(&said));
+    test.take(FromServer::Now { feed: Some((Feed::Home, 3)), activity: None });
+    test.take(FromServer::Now { feed: None, activity: Some(2) });
+    // About one that was on the screen before.
+    test.take(FromServer::Now { feed: Some((Feed::Everyone, 9)), activity: None });
+    assert_eq!((test.engine.new_posts(), test.engine.unseen()), (3, 2));
+    test.greet();
+    assert!(test.engine.outgoing().contains(&said));
+    assert_eq!(test.engine.unseen(), 0, "the server says so if there is any");
+    test.engine.watch(None, 0);
+    assert_eq!(test.engine.new_posts(), 0);
+}
+
+#[test]
+fn what_is_done_to_a_post_goes_in_order_and_holds_up_nothing_else() {
+    let mut test = Test::new();
+    dos(test.engine.outgoing());
+    let (post, other) = (Id::new(), Id::new());
+    let make = |post| Action::PostCreate { post, audience: Audience::Public, text: "hi".into(), files: vec![], repost: None };
+    test.engine.act(make(post), 1).unwrap();
+    test.engine.act(Action::PostLike { post, liked: true }, 1).unwrap();
+    test.engine.act(make(other), 1).unwrap();
+    let sent = test.engine.outgoing().into_iter().filter_map(|frame| match frame { FromApp::Do { action, .. } => Some(action), _ => None }).collect::<Vec<_>>();
+    assert!(sent.iter().any(|action| matches!(action, Action::PostCreate { post: id, .. } if *id == other)), "{sent:?}");
+    let place = |wanted: fn(&Action) -> bool| sent.iter().position(wanted);
+    let (made, liked) = (place(|action| matches!(action, Action::PostCreate { .. })), place(|action| matches!(action, Action::PostLike { .. })));
+    assert!(made.is_some() && liked.is_none_or(|liked| made.unwrap() < liked), "{sent:?}");
 }

@@ -1,5 +1,5 @@
 //! Link embeds. After a message is stored, the server reads what its links lead to and adds that with a
-//! `message.embeds` event, pictures and all, so that a reader's app never asks the linked site anything.
+//! `message.embeds` event (a post just has them the next time it is read), pictures and all, so that a reader's app never asks the linked site anything.
 //! `docs/embeds.md` has the kinds; `guard` says what is fetched at all.
 mod fetch;
 pub mod html;
@@ -47,8 +47,15 @@ pub fn wanted(said: &str, unembed: &[String]) -> Vec<String> {
     text::links(said).into_iter().take(MAX_EMBEDS).filter(|link| !unembed.contains(link)).collect()
 }
 
-/// Reads a message's links in the background, and adds what they say when that is done.
-pub fn later(app: &App, account: Id, space: Id, message: Id) {
+/// What the links are in.
+#[derive(Clone, Copy)]
+pub enum On {
+    Message { space: Id, message: Id },
+    Post(Id),
+}
+
+/// Reads the links of something in the background, and adds what they say when that is done.
+pub fn later(app: &App, account: Id, on: On) {
     let turns = {
         let mut people = app.embeds.people.lock().unwrap_or_else(PoisonError::into_inner);
         let (turns, waiting) = people.entry(account).or_insert_with(|| (Arc::new(Semaphore::new(AT_ONCE_EACH)), 0));
@@ -63,7 +70,7 @@ pub fn later(app: &App, account: Id, space: Id, message: Id) {
         let done = async {
             let _mine = turns.acquire().await.map_err(Error::ours)?;
             let _one = app.embeds.running.acquire().await.map_err(Error::ours)?;
-            add(&app, account, space, message).await
+            add(&app, account, on).await
         }.await;
         if let Err(error) = done {
             tracing::warn!("an embed: {error:?}");
@@ -97,14 +104,57 @@ pub struct Draft {
     file: Option<Vec<u8>>,
 }
 
-async fn add(app: &App, account: Id, space: Id, message: Id) -> Result<()> {
-    let row: Option<(String, Vec<String>)> = sqlx::query_as("select text, unembed from messages where id = $1 and not deleted").bind(message.0).fetch_optional(&app.db).await?;
+async fn add(app: &App, account: Id, on: On) -> Result<()> {
+    let (query, id) = match on {
+        On::Message { message, .. } => ("select text, unembed from messages where id = $1 and not deleted", message),
+        On::Post(post) => ("select text, unembed from posts where id = $1", post),
+    };
+    let row: Option<(String, Vec<String>)> = sqlx::query_as(query).bind(id.0).fetch_optional(&app.db).await?;
     let Some((said, unembed)) = row else { return Ok(()) };
     let mut links = wanted(&said, &unembed);
     links.retain(|_| app.buckets.take(format!("embed {account}"), app.config.limits.embeds).is_ok());
     let all = futures_util::future::join_all(links.iter().map(|link| async move { timeout(TIME, resolve(app, link)).await.ok().flatten() }));
     let made: Vec<Made> = all.await.into_iter().flatten().collect();
-    store(app, space, message, &said, made).await
+    match on {
+        On::Message { space, message } => store(app, space, message, &said, made).await,
+        On::Post(post) => store_post(app, post, &said, made).await,
+    }
+}
+
+/// Puts the files of embeds away. Hold `keeping` until something refers to them.
+async fn keep(app: &App, write: &mut Write, made: Vec<Made>, unembed: &[String]) -> Result<Vec<Embed>> {
+    let mut embeds = Vec::new();
+    for mut each in made.into_iter().filter(|made| !unembed.contains(&made.embed.url)) {
+        for (ready, place) in [(&each.image, &mut each.embed.image), (&each.media, &mut each.embed.media), (&each.avatar, &mut each.embed.avatar)] {
+            if let Some(ready) = ready {
+                *place = Some(media::keep(app, write.db(), ready).await?);
+            }
+        }
+        embeds.push(each.embed);
+    }
+    Ok(embeds)
+}
+
+async fn store_post(app: &App, post: Id, said: &str, made: Vec<Made>) -> Result<()> {
+    let mut write = Write::begin(&app.db).await?;
+    let row: Option<(String, Vec<String>)> = sqlx::query_as("select text, unembed from posts where id = $1 for update").bind(post.0).fetch_optional(write.db()).await?;
+    let Some((_, unembed)) = row.filter(|row| row.0 == said) else { return Ok(()) };
+    let keeping = app.files.keeping.read().await;
+    let embeds = keep(app, &mut write, made, &unembed).await?;
+    let old = set_post(&mut write, post, &embeds).await?;
+    write.commit(app).await?;
+    drop(keeping);
+    media::sweep(app, &old).await
+}
+
+/// Puts a post's embeds in place of what it had. Returns the hashes of the old ones' files.
+pub async fn set_post(write: &mut Write, post: Id, embeds: &[Embed]) -> Result<Vec<String>> {
+    let old: Vec<String> = sqlx::query_scalar("delete from post_media where post = $1 and embed returning hash").bind(post.0).fetch_all(write.db()).await?;
+    let hashes: Vec<&str> = embeds.iter().flat_map(Embed::files).map(purrlor_protocol::File::hash).collect();
+    sqlx::query("insert into post_media (post, hash, embed) select $1, unnest($2::text[]), true").bind(post.0).bind(hashes).execute(write.db()).await?;
+    let bytes = (!embeds.is_empty()).then(|| purrlor_protocol::encode(&embeds));
+    sqlx::query("update posts set embeds = $2 where id = $1").bind(post.0).bind(bytes).execute(write.db()).await?;
+    Ok(old)
 }
 
 /// Writes them, if the message still says what it did.
@@ -118,15 +168,7 @@ async fn store(app: &App, space: Id, message: Id, said: &str, made: Vec<Made>) -
     let Some((_, unembed, by, channel, had)) = row.filter(|row| row.0 == said) else { return Ok(()) };
     let had: Vec<Embed> = had.and_then(|bytes| purrlor_protocol::decode(&bytes).ok()).unwrap_or_default();
     let keeping = app.files.keeping.read().await;
-    let mut embeds = Vec::new();
-    for mut each in made.into_iter().filter(|made| !unembed.contains(&made.embed.url)) {
-        for (ready, place) in [(&each.image, &mut each.embed.image), (&each.media, &mut each.embed.media), (&each.avatar, &mut each.embed.avatar)] {
-            if let Some(ready) = ready {
-                *place = Some(media::keep(app, write.db(), ready).await?);
-            }
-        }
-        embeds.push(each.embed);
-    }
+    let embeds = keep(app, &mut write, made, &unembed).await?;
     if embeds == had {
         return Ok(());
     }

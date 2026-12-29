@@ -41,8 +41,14 @@ pub fn decode(text: &str) -> String {
     out + rest
 }
 
+/// Characters that show nothing themselves, or turn around how what follows them is read.
+fn trick(letter: char) -> bool {
+    matches!(letter, '\u{200b}' | '\u{2060}' | '\u{feff}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 /// One line of at most `most` characters, with control characters and runs of space gone.
 pub fn line(text: &str, most: usize) -> String {
+    let text = text.replace(trick, "");
     let words: Vec<&str> = text.split(|letter: char| letter.is_whitespace() || letter.is_control()).filter(|word| !word.is_empty()).collect();
     words.join(" ").chars().take(most).collect()
 }

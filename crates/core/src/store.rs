@@ -2,13 +2,13 @@
 //! it gets us, so stopping at any moment leaves a copy that is behind and never one that is wrong.
 use std::{collections::HashMap, fs, path::Path};
 
-use purrlor_protocol::{Account, Action, Channel, Code, Counts, Dm, Embed, Emote, Event, Id, InCall, Level, LevelSet, LogId, Member, Message, Permission, Position, Role, Secret, SecurityNote, Space, Standing, decode, encode};
+use purrlor_protocol::{Account, Action, Channel, Code, Counts, Dm, Embed, Emote, Event, Id, InCall, Level, LevelSet, LogId, Member, Message, Permission, Position, PostsAt, Role, Secret, SecurityNote, Space, Standing, decode, encode};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, params};
 use uuid::Uuid;
 
 type Result<T> = rusqlite::Result<T>;
 
-const VERSION: i32 = 5;
+const VERSION: i32 = 6;
 /// What a copy from version 1 lacks. It has no message with files: there were none to be had.
 const TO_2: &str = "
 alter table messages add files blob;
@@ -90,6 +90,11 @@ create table outbox (
     failed text
 );
 create index outbox_channel on outbox (channel);
+";
+
+/// What a copy from version 5 lacks: how far a Space's posts are.
+const TO_6: &str = "
+create table posts_at (space blob primary key, last integer not null default 0, seen integer not null default 0) without rowid;
 ";
 
 /// Something waiting to be sent.
@@ -316,7 +321,10 @@ impl Store {
             if version < 4 {
                 tx.execute_batch(TO_4)?;
             }
-            tx.execute_batch(TO_5)?;
+            if version < 5 {
+                tx.execute_batch(TO_5)?;
+            }
+            tx.execute_batch(TO_6)?;
             tx.pragma_update(None, "user_version", VERSION)?;
             tx.commit()?;
         }
@@ -342,6 +350,12 @@ impl Store {
 
     pub fn account(&self) -> Result<Option<Account>> {
         self.db.query_row("select id, name from account", [], |row| Ok(Account { id: Id(row.get(0)?), name: row.get(1)? })).optional()
+    }
+
+    /// How far a Space's posts are: there are new ones if `last` is over `seen`.
+    pub fn posts_at(&self, space: Id) -> Result<PostsAt> {
+        let found = self.db.prepare_cached("select last, seen from posts_at where space = ?1")?.query_row([space.0], |row| Ok(PostsAt { last: row.get(0)?, seen: row.get(1)? })).optional()?;
+        Ok(found.unwrap_or_default())
     }
 
     fn all_spaces(&self) -> Result<Vec<Space>> {
@@ -553,6 +567,7 @@ impl Store {
             match *action {
                 Action::NotifyLevel { space, channel, level } => change.set_level(space, channel, level)?,
                 Action::SecuritySeen { n } => change.security_seen(n)?,
+                Action::PostsSeen { space, n } => change.set_posts_at(space, PostsAt { last: 0, seen: n })?,
                 _ => {}
             }
             change.0.execute(
@@ -595,7 +610,12 @@ pub fn about(action: &Action) -> (Id, Option<Id>, Option<Id>) {
         | Action::MessageUnembed { space, channel, message, .. } => (space, Some(channel), Some(message)),
         Action::Read { space, channel, .. } => (space, Some(channel), None),
         // It is about the account, and waits for nothing else.
-        Action::SecuritySeen { .. } | Action::KeysCreate { .. } | Action::KeysDevice { .. } | Action::KeysAsk { .. } | Action::KeysGive { .. } | Action::KeysGot { .. } => (Id(Uuid::nil()), None, None),
+        Action::SecuritySeen { .. } | Action::KeysCreate { .. } | Action::KeysDevice { .. } | Action::KeysAsk { .. } | Action::KeysGive { .. } | Action::KeysGot { .. }
+        | Action::ProfileChange { .. } | Action::ActivitySeen { .. } => (Id(Uuid::nil()), None, None),
+        // What is done to one post, or about one person, goes in order and holds up nothing else.
+        Action::PostCreate { post, .. } | Action::PostEdit { post, .. } | Action::PostAudience { post, .. } | Action::PostDelete { post } | Action::PostUnembed { post, .. } | Action::PostLike { post, .. }
+        | Action::CommentCreate { post, .. } | Action::CommentEdit { post, .. } | Action::CommentDelete { post, .. } => (post, None, None),
+        Action::FollowPerson { account, .. } => (account, None, None),
         // Not under its channel: a later read of that channel would take its place.
         Action::NotifyLevel { space, .. } => (space, None, None),
         Action::SpaceCreate { space, .. } | Action::SpaceChange { space, .. } | Action::SpaceGive { space, .. } | Action::SpaceDelete { space } | Action::SpaceJoin { space, .. } | Action::SpaceLeave { space }
@@ -603,7 +623,8 @@ pub fn about(action: &Action) -> (Id, Option<Id>, Option<Id>) {
         | Action::RoleCreate { space, .. } | Action::RoleChange { space, .. } | Action::RoleOrder { space, .. } | Action::RoleDelete { space, .. }
         | Action::MemberRole { space, .. } | Action::MemberTimeout { space, .. } | Action::MemberKick { space, .. } | Action::MemberBan { space, .. } | Action::MemberUnban { space, .. }
         | Action::InviteCreate { space, .. } | Action::InviteDelete { space, .. } | Action::EmoteAdd { space, .. } | Action::EmoteRename { space, .. } | Action::EmoteDelete { space, .. }
-        | Action::VoiceMute { space, .. } | Action::VoiceMove { space, .. } | Action::DmStart { space, .. } | Action::DmAdd { space, .. } => (space, None, None),
+        | Action::VoiceMute { space, .. } | Action::VoiceMove { space, .. } | Action::DmStart { space, .. } | Action::DmAdd { space, .. }
+        | Action::FollowSpace { space, .. } | Action::PostsSeen { space, .. } => (space, None, None),
     }
 }
 
@@ -684,7 +705,7 @@ impl Change<'_> {
     }
 
     fn erase(&self) -> Result<()> {
-        for table in ["logs", "spaces", "roles", "channels", "messages", "emotes", "unknown_events", "outbox", "notes", "levels", "security", "calls", "kept", "pins"] {
+        for table in ["logs", "spaces", "roles", "channels", "messages", "emotes", "unknown_events", "outbox", "notes", "levels", "security", "calls", "kept", "pins", "posts_at"] {
             self.0.execute(&format!("delete from {table}"), [])?;
         }
         Ok(())
@@ -825,7 +846,19 @@ impl Change<'_> {
         self.0.execute("delete from emotes where space = ?1", [space.0])?;
         self.0.execute("delete from levels where space = ?1", [space.0])?;
         self.0.execute("delete from calls where space = ?1", [space.0])?;
+        self.0.execute("delete from posts_at where space = ?1", [space.0])?;
         self.0.execute("delete from spaces where id = ?1", [space.0]).map(|_| ())
+    }
+
+    /// Notes how far a Space's posts are. Neither number goes back.
+    pub fn set_posts_at(&self, space: Id, PostsAt { last, seen }: PostsAt) -> Result<()> {
+        self.0.execute("insert into posts_at (space, last, seen) values (?1, ?2, ?3) on conflict do update set last = max(last, ?2), seen = max(seen, ?3)", params![space.0, last, seen]).map(|_| ())
+    }
+
+    /// The same as the server has it, in place of what was there.
+    pub fn start_posts_at(&self, space: Id, at: PostsAt) -> Result<()> {
+        self.0.execute("delete from posts_at where space = ?1", [space.0])?;
+        self.set_posts_at(space, at)
     }
 
     pub fn set_emote(&self, space: Id, emote: &Emote) -> Result<()> {

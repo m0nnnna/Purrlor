@@ -3,11 +3,11 @@
 //! Nothing here is needed to be right: a connection knows its number in each log and reads on from there,
 //! from here if it can and from the database if not. Losing all of this loses nothing.
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, atomic::{AtomicU64, Ordering}},
 };
 
-use purrlor_protocol::{Change, Event, Id, LogId, Notice};
+use purrlor_protocol::{Change, Event, Feed, Id, LogId, Notice};
 use tokio::{sync::Notify, time::Instant};
 
 use crate::read::Shape;
@@ -48,6 +48,17 @@ pub struct Attention {
 /// Notices waiting to leave on one connection, and messages it says it has shown: the newest of each.
 const NOTICES: usize = 20;
 const SHOWN: usize = 50;
+/// New posts are counted up to this.
+const FRESH: usize = 100;
+
+/// A feed on someone's screen.
+struct Watching {
+    feed: Feed,
+    /// Posts in it that came since.
+    fresh: BTreeSet<Id>,
+    /// Their number changed since it was last told.
+    changed: bool,
+}
 
 struct Told {
     attention: Attention,
@@ -59,6 +70,9 @@ struct Told {
     shown: VecDeque<Id>,
     /// A voice channel a moderator wants them in, and its Space.
     go: Option<(Id, Id)>,
+    watching: Option<Watching>,
+    /// What happened to their posts is to be counted again.
+    unseen: bool,
 }
 
 /// One connection, as the rest of the server sees it.
@@ -122,6 +136,52 @@ impl Wire {
         lock(&self.told).go.take()
     }
 
+    /// Which feed it has on the screen, if any.
+    pub fn watch(&self, feed: Option<Feed>) {
+        lock(&self.told).watching = feed.map(|feed| Watching { feed, fresh: BTreeSet::new(), changed: false });
+    }
+
+    pub fn watching(&self) -> Option<Feed> {
+        lock(&self.told).watching.as_ref().map(|watching| watching.feed)
+    }
+
+    /// A post in a feed that wasn't there when it looked, if it still watches that one.
+    pub fn fresh(&self, feed: Feed, post: Id) {
+        if let Some(watching) = &mut lock(&self.told).watching
+            && watching.feed == feed && watching.fresh.len() < FRESH && watching.fresh.insert(post)
+        {
+            watching.changed = true;
+            self.news.notify_one();
+        }
+    }
+
+    pub fn not_fresh(&self, post: Id) {
+        if let Some(watching) = &mut lock(&self.told).watching
+            && watching.fresh.remove(&post)
+        {
+            watching.changed = true;
+            self.news.notify_one();
+        }
+    }
+
+    /// How many new posts there are, if that hasn't been told.
+    pub fn freshness(&self) -> Option<(Feed, i64)> {
+        let mut told = lock(&self.told);
+        let watching = told.watching.as_mut().filter(|watching| watching.changed)?;
+        watching.changed = false;
+        Some((watching.feed, watching.fresh.len() as i64))
+    }
+
+    /// Has it count again what happened to their posts.
+    pub fn recount(&self) {
+        lock(&self.told).unseen = true;
+        self.news.notify_one();
+    }
+
+    pub fn recounts(&self) -> bool {
+        std::mem::take(&mut lock(&self.told).unseen)
+    }
+
     pub fn shown(&self, message: Id) {
         let mut told = lock(&self.told);
         if told.shown.len() == SHOWN {
@@ -157,7 +217,7 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Hub {
     pub fn connect(&self, account: Id, session: Id) -> Arc<Wire> {
         let number = self.next.fetch_add(1, Ordering::Relaxed);
-        let wire = Arc::new(Wire { number, account, session, news: Notify::new(), stop: OnceLock::new(), told: Mutex::new(Told { attention: Attention::default(), heard: Instant::now(), ask: false, outbox: VecDeque::new(), shown: VecDeque::new(), go: None }) });
+        let wire = Arc::new(Wire { number, account, session, news: Notify::new(), stop: OnceLock::new(), told: Mutex::new(Told { attention: Attention::default(), heard: Instant::now(), ask: false, outbox: VecDeque::new(), shown: VecDeque::new(), go: None, watching: None, unseen: false }) });
         lock(&self.wires).insert(number, wire.clone());
         wire
     }

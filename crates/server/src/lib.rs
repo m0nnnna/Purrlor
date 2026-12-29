@@ -10,6 +10,7 @@ mod live;
 mod log;
 mod media;
 mod notify;
+mod posts;
 mod push;
 mod queries;
 mod read;
@@ -79,6 +80,21 @@ impl App {
 
     fn full_name(&self, name: &str) -> String {
         format!("@{name}:{}", self.config.domain)
+    }
+
+    /// A file of ours as others name it.
+    fn media_name(&self, hash: &str) -> String {
+        format!("{}/{hash}", self.config.domain)
+    }
+
+    /// The name of an account here from how it may be written: `mochi`, `@mochi` or `@mochi:purr.example`.
+    fn own_name(&self, name: &str) -> Option<String> {
+        let name = name.trim_start_matches('@');
+        let name = match name.split_once(':') {
+            Some((name, server)) => (server == self.config.domain).then_some(name)?,
+            None => name,
+        };
+        Some(name.to_lowercase())
     }
 
     /// Takes the connection to look with: in the middle of a change that has to be the change's own. Waiting for a

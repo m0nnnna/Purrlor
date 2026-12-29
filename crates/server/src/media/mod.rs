@@ -2,7 +2,8 @@
 //! "Media".
 //!
 //! A hash is no key to anything. A file is given to someone who can see it now: they uploaded it in the last
-//! day, it is an emote of a Space of theirs, or a message in a channel they can see shows it.
+//! day, it is an emote of a Space of theirs, or a message in a channel they can see, a post they can see or a
+//! profile shows it.
 mod picture;
 mod video;
 
@@ -33,7 +34,7 @@ use tokio::{fs, io::AsyncWriteExt, sync::{RwLock, Semaphore}};
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
-use crate::{App, auth::sessions::{self, SignedIn}, error::{Error, Result}, log::now, read};
+use crate::{App, auth::sessions::{self, SignedIn}, error::{Error, Result}, log::now, posts::seen, read};
 
 /// How many pictures are decoded at once. Each may take a few hundred megabytes for a moment.
 const DECODING: usize = 2;
@@ -207,6 +208,13 @@ impl Sight {
         let emote: bool = sqlx::query_scalar("select exists (select from emotes e join members m on m.space = e.space where e.media = $1 and m.account = $2)")
             .bind(hash).bind(self.account.0).fetch_one(&mut *db).await?;
         if emote {
+            return Ok(Some(file));
+        }
+        // Profiles are for everyone with an account.
+        let posted: bool = sqlx::query_scalar(concat!(
+            "select exists (select from profile_media where hash = $2) or exists (select from post_media x join posts p on p.id = x.post where x.hash = $2 and ", seen!("p", "$1"), ")"
+        )).bind(self.account.0).bind(hash).fetch_one(&mut *db).await?;
+        if posted {
             return Ok(Some(file));
         }
         let shown: Vec<(sqlx::types::Uuid, sqlx::types::Uuid)> = sqlx::query_as(
@@ -448,16 +456,22 @@ async fn give(app: &App, server: &str, hash: &str, get: Get, request: Request) -
     Ok(answer)
 }
 
+/// Whether nothing shows the file `m` and nobody is about to.
+macro_rules! unused {
+    () => {
+        "not exists (select from uploads where hash = m.hash) and not exists (select from message_media where hash = m.hash)
+         and not exists (select from emotes where media = m.hash) and not exists (select from post_media where hash = m.hash)
+         and not exists (select from profile_media where hash = m.hash)"
+    };
+}
+
 /// Deletes those of these files that nothing shows and nobody is about to.
 pub async fn sweep(app: &App, hashes: &[String]) -> Result<()> {
     if hashes.is_empty() {
         return Ok(());
     }
     let _alone = app.files.keeping.write().await;
-    let gone: Vec<String> = sqlx::query_scalar(
-        "delete from media m where ($1::text[] is null or hash = any($1)) and not exists (select from uploads where hash = m.hash)
-         and not exists (select from message_media where hash = m.hash) and not exists (select from emotes where media = m.hash) returning hash",
-    ).bind(hashes).fetch_all(&app.db).await?;
+    let gone: Vec<String> = sqlx::query_scalar(concat!("delete from media m where hash = any($1) and ", unused!(), " returning hash")).bind(hashes).fetch_all(&app.db).await?;
     remove(&app.files, &gone).await;
     Ok(())
 }
@@ -474,10 +488,7 @@ pub async fn tidy(app: &App) -> Result<u64> {
     sqlx::query("delete from uploads where at < now() - interval '1 day'").execute(&app.db).await?;
     let gone = {
         let _alone = app.files.keeping.write().await;
-        let gone: Vec<String> = sqlx::query_scalar(
-            "delete from media m where not exists (select from uploads where hash = m.hash)
-             and not exists (select from message_media where hash = m.hash) and not exists (select from emotes where media = m.hash) returning hash",
-        ).fetch_all(&app.db).await?;
+        let gone: Vec<String> = sqlx::query_scalar(concat!("delete from media m where ", unused!(), " returning hash")).fetch_all(&app.db).await?;
         remove(&app.files, &gone).await;
         gone.len() as u64
     };

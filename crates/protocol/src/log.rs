@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use ciborium::Value;
 use serde::{Deserialize, Serialize};
 
-use crate::{Dm, Embed, Emote, File, Id, Level, LevelSet, Mentions, Permissions, Secret, SecurityNote, can::Standing};
+use crate::{Dm, Embed, Emote, File, Id, Level, LevelSet, Mentions, Permissions, PostsAt, Secret, SecurityNote, can::Standing};
 
 /// How far along a log an app is. The epoch goes up when a server is restored from a backup, which makes
 /// the old numbers mean something else.
@@ -64,6 +64,9 @@ pub enum Change {
     EmoteChanged(Emote),
     #[serde(rename = "emote.deleted")]
     EmoteDeleted { emote: Id },
+    /// Someone put a post in this Space. `last` is its number.
+    #[serde(rename = "space.posts")]
+    SpacePosts { last: i64 },
     #[serde(rename = "member.joined")]
     MemberJoined(Member),
     #[serde(rename = "member.changed")]
@@ -93,6 +96,9 @@ pub enum Change {
     SpaceGone { space: Id },
     #[serde(rename = "read")]
     Read { channel: Id, n: i64 },
+    /// They have looked at a Space's posts up to this number.
+    #[serde(rename = "posts.seen")]
+    PostsSeen { space: Id, n: i64 },
     /// Something about signing in changed: shown to the person, so they notice if it wasn't them.
     #[serde(rename = "security")]
     Security {
@@ -363,6 +369,8 @@ pub enum Snapshot {
         /// Who is in those channels' calls.
         #[serde(default)]
         calls: Vec<InCall>,
+        #[serde(default)]
+        posts: PostsAt,
     },
 }
 

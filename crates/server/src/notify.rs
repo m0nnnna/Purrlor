@@ -11,11 +11,11 @@ use std::{
 };
 
 use futures_util::future::join_all;
-use purrlor_protocol::{Id, Level, Member, Notice, Permission, Space, security_words, text};
+use purrlor_protocol::{Activity, Happened, Id, Level, Member, Notice, Permission, Space, security_words};
 use sqlx::types::Uuid;
 use tokio::{sync::{Notify, Semaphore, mpsc}, time::{Instant, sleep_until, timeout}};
 
-use crate::{App, error::Result, hub::Wire, push::{Sent, Subscription}, read};
+use crate::{App, error::Result, hub::Wire, posts, push::{Sent, Subscription}, read};
 
 /// Messages and changes waiting to be looked at.
 const JOBS: usize = 10_000;
@@ -27,29 +27,41 @@ const GATHERED: usize = 100;
 /// Pushes on their way at once, and only one of those for any one person.
 const AT_ONCE: usize = 32;
 const TRIES: u8 = 3;
+/// Likes are gathered for this many times as long.
+const QUIETER: u32 = 20;
 /// For all the devices of one person.
 const TIME: Duration = Duration::from_secs(60);
-/// Characters of a message in a notice.
-const PREVIEW: usize = 160;
 
 pub enum Job {
     Message { space: Id, channel: Id, message: Id },
+    /// A post is in, for those who watch a feed.
+    Post(Id),
+    /// It is gone, or for other people now.
+    PostGone(Id),
+    /// Something happened to someone's post, as number `n`.
+    Activity { account: Id, post: Id, n: i64, quiet: bool },
+    /// What someone hasn't seen of that is less than it was.
+    Unseen(Id),
     /// `to` is read while the change is made: it may sign those devices out.
     Security { account: Id, what: String, session: Option<Id>, to: Vec<Subscription> },
 }
 
 /// What one waiting push is for, which is what more of the same is gathered into.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Key {
     account: Id,
-    /// A channel, or nothing for a security change.
+    /// A channel or a post, or nothing for a security change.
     channel: Option<Id>,
+    /// Likes and the like. They wait longer, and hold up nothing that matters more.
+    quiet: bool,
     /// Only this device: it is being tried again.
     only: Option<Uuid>,
 }
 
 enum What {
     Messages { space: Id, ids: Vec<Id>, seen: Seen },
+    /// What happened on a post from number `from` on.
+    Activity { post: Id, from: i64, seen: Seen },
     Security { what: String, to: Box<Subscription> },
 }
 
@@ -86,7 +98,7 @@ struct Queue {
     order: BTreeSet<(Instant, Id)>,
     count: usize,
     /// When someone was last rung for a channel, or is to be.
-    rang: HashMap<(Id, Id), Instant>,
+    rang: HashMap<Key, Instant>,
     /// Forget the old ones of those when there are this many.
     tidy_at: usize,
 }
@@ -145,10 +157,10 @@ impl Queue {
         self.place(account);
     }
 
-    fn rung(&mut self, about: (Id, Id), at: Instant, gather: Duration) {
+    fn rung(&mut self, about: Key, at: Instant, gather: Duration) {
         if self.rang.len() > self.tidy_at.max(1000) {
             let now = Instant::now();
-            self.rang.retain(|_, then| *then + gather > now);
+            self.rang.retain(|_, then| *then + gather * QUIETER > now);
             self.tidy_at = self.rang.len() * 2;
         }
         self.rang.insert(about, at);
@@ -192,6 +204,16 @@ pub fn start(app: App, mut jobs: mpsc::Receiver<Job>) {
         while let Some(job) = jobs.recv().await {
             let done = match job {
                 Job::Message { space, channel, message } => message_sent(&deciding, space, channel, message).await,
+                Job::Post(post) => posts::announce(&deciding, post).await,
+                Job::PostGone(post) => {
+                    deciding.hub.wires().iter().for_each(|wire| wire.not_fresh(post));
+                    Ok(())
+                }
+                Job::Activity { account, post, n, quiet } => happened(&deciding, account, post, n, quiet).await,
+                Job::Unseen(account) => {
+                    deciding.hub.wires().iter().filter(|wire| wire.account == account).for_each(|wire| wire.recount());
+                    Ok(())
+                }
                 Job::Security { account, what, session, to } => {
                     security(&deciding, account, &what, session, to);
                     Ok(())
@@ -226,17 +248,10 @@ fn short(name: &str) -> &str {
     name.trim_start_matches('@').split(':').next().unwrap_or(name)
 }
 
-/// What a notice says of a message: plain words, spoilers hidden, not too long.
+/// What a notice says of a message.
 fn preview(said: &Said) -> String {
-    let line = text::plain(&said.text);
-    let line = line.trim();
-    if line.is_empty() {
-        return if said.files.is_some() { "sent a file".into() } else { String::new() };
-    }
-    match line.char_indices().nth(PREVIEW) {
-        Some((end, _)) => format!("{}…", &line[..end]),
-        None => line.into(),
-    }
+    let line = posts::preview(&said.text);
+    if line.is_empty() && said.files.is_some() { "sent a file".into() } else { line }
 }
 
 /// How a notice about `count` new messages reads, the newest being this one.
@@ -309,60 +324,122 @@ async fn message_sent(app: &App, space_id: Id, channel_id: Id, message: Id) -> R
     let reachable: BTreeSet<Uuid> = reachable.into_iter().collect();
     drop(db);
     let ring = notice(&space, (channel_id, &channel.name), &said, message, 1);
-    let (now, delay, gather) = (Instant::now(), app.config.limits.push_delay, app.config.limits.push_gather);
     for (account, held) in candidates {
         let member = Member { account: Id(account), name: String::new(), roles: held.into_iter().map(Id).collect(), timeout: 0, muted: false };
         if !space.standing(&roles, &member).can(Permission::ChannelSee, Some(&channel.rules), 0) {
             continue;
         }
         let theirs = wires.get(&Id(account)).map_or(&[][..], Vec::as_slice);
-        let active: Vec<_> = theirs.iter().filter(|wire| wire.attention().active).collect();
-        let looking = active.iter().any(|wire| wire.attention().channel == Some(channel_id));
-        let tell = if looking {
-            Vec::new()
-        } else if active.is_empty() {
-            one_each(theirs.iter())
-        } else {
-            // At one device: that one says so, and the others stay quiet.
-            one_each(active.iter().copied())
-        };
-        let key = Key { account: Id(account), channel: Some(channel_id), only: None };
-        let push = reachable.contains(&account);
-        if tell.is_empty() && !push {
-            continue;
-        }
-        let seen = Seen { at: Instant::now(), by: active.into_iter().cloned().collect() };
-        if push {
-            seen.by.iter().for_each(|wire| wire.ask());
-        }
-        let mut queue = app.notifier.queue();
-        let last = queue.rang.get(&(key.account, channel_id)).copied();
-        for wire in tell {
-            wire.notice(Notice { quiet: last.is_some_and(|last| last + gather > now), ..ring.clone() });
-        }
-        if !push {
-            queue.rung((key.account, channel_id), now, gather);
-            continue;
-        }
-        if let Some(Waiting { what: What::Messages { ids, seen: before, .. }, .. }) = queue.waiting(&key) {
-            // Gathered: it goes out when it was going to, and speaks of this one too.
-            if ids.len() >= GATHERED {
-                ids.remove(0);
-            }
-            ids.push(message);
-            *before = seen;
-        } else {
-            // Not sooner than a while after the last.
-            let due = last.map_or(now + delay, |last| (last + gather).max(now + delay));
-            if queue.wait(key, Waiting { due, tries: 0, what: What::Messages { space: space_id, ids: vec![message], seen } }) {
-                if !looking {
-                    queue.rung((key.account, channel_id), due, gather);
-                }
-                app.notifier.wake.notify_one();
-            }
-        }
+        let key = Key { account: Id(account), channel: Some(channel_id), quiet: false, only: None };
+        ring_for(app, key, theirs, reachable.contains(&account), &ring, |seen| What::Messages { space: space_id, ids: vec![message], seen });
     }
     Ok(())
+}
+
+/// Tells one person of something: at once where they are connected, and with a push later if that may not do.
+/// `more` makes what to say then.
+fn ring_for(app: &App, key: Key, theirs: &[Arc<Wire>], push: bool, ring: &Notice, more: impl FnOnce(Seen) -> What) {
+    let (now, delay) = (Instant::now(), app.config.limits.push_delay);
+    let gather = app.config.limits.push_gather * if key.quiet { QUIETER } else { 1 };
+    let active: Vec<_> = theirs.iter().filter(|wire| wire.attention().active).collect();
+    let looking = active.iter().any(|wire| wire.attention().channel == key.channel);
+    let tell = if looking {
+        Vec::new()
+    } else if active.is_empty() {
+        one_each(theirs.iter())
+    } else {
+        // At one device: that one says so, and the others stay quiet.
+        one_each(active.iter().copied())
+    };
+    if tell.is_empty() && !push {
+        return;
+    }
+    let seen = Seen { at: Instant::now(), by: active.into_iter().cloned().collect() };
+    if push {
+        seen.by.iter().for_each(|wire| wire.ask());
+    }
+    let mut queue = app.notifier.queue();
+    let last = queue.rang.get(&key).copied();
+    for wire in tell {
+        wire.notice(Notice { quiet: ring.quiet || last.is_some_and(|last| last + gather > now), ..ring.clone() });
+    }
+    if !push {
+        queue.rung(key, now, app.config.limits.push_gather);
+        return;
+    }
+    let new = more(seen);
+    if let Some(waiting) = queue.waiting(&key) {
+        // Gathered: it goes out when it was going to, and speaks of this one too.
+        match (&mut waiting.what, new) {
+            (What::Messages { ids, seen, .. }, What::Messages { ids: new, seen: newest, .. }) => {
+                if ids.len() >= GATHERED {
+                    ids.remove(0);
+                }
+                ids.extend(new);
+                *seen = newest;
+            }
+            (What::Activity { seen, .. }, What::Activity { seen: newest, .. }) => *seen = newest,
+            _ => {}
+        }
+        return;
+    }
+    // Not sooner than a while after the last.
+    let due = last.map_or(now + delay, |last| (last + gather).max(now + delay));
+    if queue.wait(key, Waiting { due, tries: 0, what: new }) {
+        if !looking {
+            queue.rung(key, due, app.config.limits.push_gather);
+        }
+        app.notifier.wake.notify_one();
+    }
+}
+
+/// Decides about one thing that happened to someone's post.
+async fn happened(app: &App, account: Id, post: Id, n: i64, quiet: bool) -> Result<()> {
+    let theirs: Vec<Arc<Wire>> = app.hub.wires().into_iter().filter(|wire| wire.account == account).collect();
+    theirs.iter().for_each(|wire| wire.recount());
+    let push: bool = sqlx::query_scalar("select exists (select from push_subscriptions where account = $1)").bind(account.0).fetch_one(&app.db).await?;
+    if theirs.is_empty() && !push {
+        return Ok(());
+    }
+    let Some(ring) = about_post(app, account, post, n, quiet).await? else { return Ok(()) };
+    ring_for(app, Key { account, channel: Some(post), quiet, only: None }, &theirs, push, &ring, |seen| What::Activity { post, from: n, seen });
+    Ok(())
+}
+
+/// What to say of what happened on a post from a number on, if they haven't seen it and it is still so.
+async fn about_post(app: &App, account: Id, post: Id, from: i64, quiet: bool) -> Result<Option<Notice>> {
+    let mut db = app.db.acquire().await?;
+    let new = posts::unseen_on(app, &mut db, account, post, from, quiet).await?;
+    let Some(newest) = new.first() else { return Ok(None) };
+    let (by, count) = (short(&newest.by.name), new.len());
+    let title = if quiet {
+        // Whoever likes it and reposts it is one person.
+        let did = if newest.what == Happened::Repost { "reposted" } else { "liked" };
+        let others = new.iter().filter(|each| each.what == newest.what && each.by.account != newest.by.account).map(|each| each.by.account).collect::<BTreeSet<_>>().len();
+        match others {
+            0 => format!("{by} {did} your post"),
+            1 => format!("{by} and 1 other {did} your post"),
+            99.. => format!("{by} and 99+ others {did} your post"),
+            _ => format!("{by} and {others} others {did} your post"),
+        }
+    } else if count > 1 {
+        format!("{} new on a post", if count >= 100 { "100+".into() } else { count.to_string() })
+    } else {
+        said(newest, by)
+    };
+    let text = if newest.text.is_empty() { "A picture or video".into() } else { newest.text.clone() };
+    let body = if !quiet && count > 1 { format!("{by}: {text}") } else { text };
+    let tag = if quiet { format!("likes-{post}") } else { format!("post-{post}") };
+    Ok(Some(Notice { title, body, url: format!("/p/{post}"), tag, message: Some(newest.id), quiet }))
+}
+
+fn said(what: &Activity, by: &str) -> String {
+    match (what.what, what.about) {
+        (Happened::Reply, _) => format!("{by} replied to your comment"),
+        (Happened::Mention, Some(_)) => format!("{by} mentioned you in a comment"),
+        (Happened::Mention, None) => format!("{by} mentioned you in a post"),
+        _ => format!("{by} commented on your post"),
+    }
 }
 
 fn security_notice(app: &App, what: &str) -> Notice {
@@ -378,7 +455,7 @@ fn security(app: &App, account: Id, what: &str, session: Option<Id>, to: Vec<Sub
         wire.notice(notice.clone());
     }
     for to in to.into_iter().filter(|to| told.iter().all(|wire| wire.session.0 != to.session)) {
-        let key = Key { account, channel: None, only: Some(to.id) };
+        let key = Key { account, channel: None, quiet: false, only: Some(to.id) };
         app.notifier.wait(key, Waiting { due: Instant::now(), tries: 0, what: What::Security { what: what.into(), to: Box::new(to) } });
     }
 }
@@ -452,8 +529,7 @@ async fn deliver(app: &App, key: Key, waiting: Waiting) -> Result<()> {
     let wires: Vec<_> = app.hub.wires().into_iter().filter(|wire| wire.account == key.account).collect();
     let (notice, devices) = match &what {
         What::Security { what, to } => (security_notice(app, what), vec![(**to).clone()]),
-        What::Messages { space, ids, seen } => {
-            let Some(channel) = key.channel else { return Ok(()) };
+        What::Messages { seen, .. } | What::Activity { seen, .. } => {
             // They were at a device, or have come to one since, and see it there.
             let there: Vec<Arc<Wire>> = seen.by.iter().cloned().chain(wires.iter().filter(|wire| wire.attention().active).cloned()).collect();
             if there.iter().any(|wire| wire.heard() > seen.at) {
@@ -465,7 +541,12 @@ async fn deliver(app: &App, key: Key, waiting: Waiting) -> Result<()> {
                 app.notifier.wait(key, Waiting { due, tries, what });
                 return Ok(());
             }
-            let Some(notice) = still_worth_it(app, key, channel, *space, ids).await? else { return Ok(()) };
+            let notice = match (&what, key.channel) {
+                (What::Messages { space, ids, .. }, Some(channel)) => still_worth_it(app, key, channel, *space, ids).await?,
+                (What::Activity { post, from, .. }, _) => about_post(app, key.account, *post, *from, key.quiet).await?,
+                _ => None,
+            };
+            let Some(notice) = notice else { return Ok(()) };
             // Read just before sending: a session that has ended has no row, or is too old. One that may only
             // set up a second step isn't told what is in a channel.
             let devices: Vec<Subscription> = sqlx::query_as(
@@ -509,6 +590,7 @@ async fn deliver(app: &App, key: Key, waiting: Waiting) -> Result<()> {
             let key = Key { only: Some(to.id), ..key };
             let what = match &what {
                 What::Messages { space, ids, seen } => What::Messages { space: *space, ids: ids.clone(), seen: seen.clone() },
+                What::Activity { post, from, seen } => What::Activity { post: *post, from: *from, seen: seen.clone() },
                 What::Security { what, .. } => What::Security { what: what.clone(), to: Box::new(to) },
             };
             app.notifier.wait(key, Waiting { due, tries: tries + 1, what });

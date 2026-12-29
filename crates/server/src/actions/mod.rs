@@ -6,6 +6,7 @@ mod emotes;
 mod members;
 mod mentions;
 mod notify;
+mod posts;
 mod roles;
 mod spaces;
 mod voice;
@@ -34,7 +35,7 @@ pub struct Stored {
     pub secret: Option<Vec<u8>>,
 }
 
-fn list<T: serde::de::DeserializeOwned>(bytes: Option<Vec<u8>>) -> Vec<T> {
+pub fn list<T: serde::de::DeserializeOwned>(bytes: Option<Vec<u8>>) -> Vec<T> {
     bytes.and_then(|bytes| decode(&bytes).ok()).unwrap_or_default()
 }
 
@@ -70,12 +71,17 @@ pub async fn act(app: &App, who: &Who, action: Action) -> Result<(LogId, i64)> {
     if let Action::MessageSend { channel, .. } = &action {
         app.buckets.take(format!("say {} {channel}", who.account), app.config.limits.messages)?;
     }
+    match action {
+        Action::PostCreate { .. } => app.buckets.take(format!("post {}", who.account), app.config.limits.posts)?,
+        Action::CommentCreate { .. } => app.buckets.take(format!("comment {}", who.account), app.config.limits.comments)?,
+        _ => {}
+    }
     let mut write = Write::begin(&app.db).await?;
     let (mut links, mut freed) = (None, Vec::new());
     let done = Doing { app, who, write: &mut write, links: &mut links, freed: &mut freed }.perform(action).await?;
     write.commit(app).await?;
-    if let Some((space, message)) = links {
-        embed::later(app, who.account, space, message);
+    if let Some(on) = links {
+        embed::later(app, who.account, on);
     }
     if let Err(error) = media::sweep(app, &freed).await {
         // Done is done. The hourly tidying gets them.
@@ -89,8 +95,8 @@ struct Doing<'a> {
     app: &'a App,
     who: &'a Who,
     write: &'a mut Write,
-    /// A message whose links are to be read once this is stored.
-    links: &'a mut Option<(Id, Id)>,
+    /// What has links that are to be read once this is stored.
+    links: &'a mut Option<embed::On>,
     /// Files that may have nothing left that shows them.
     freed: &'a mut Vec<String>,
 }
@@ -146,6 +152,20 @@ impl Doing<'_> {
             Action::KeysAsk { key } => self.keys_ask(key).await,
             Action::KeysGive { session, sealed } => self.keys_give(session, sealed).await,
             Action::KeysGot { recovered } => self.keys_got(recovered).await,
+            Action::PostCreate { post, audience, text, files, repost } => self.post_create(post, audience, text, files, repost).await,
+            Action::PostEdit { post, text } => self.post_edit(post, text).await,
+            Action::PostAudience { post, audience } => self.post_audience(post, audience).await,
+            Action::PostDelete { post } => self.post_delete(post).await,
+            Action::PostUnembed { post, url } => self.post_unembed(post, url).await,
+            Action::PostLike { post, liked } => self.post_like(post, liked).await,
+            Action::CommentCreate { post, comment, text, reply, files } => self.comment_create(post, comment, text, reply, files).await,
+            Action::CommentEdit { post, comment, text } => self.comment_edit(post, comment, text).await,
+            Action::CommentDelete { post, comment } => self.comment_delete(post, comment).await,
+            Action::FollowPerson { account, following } => self.follow_person(account, following).await,
+            Action::FollowSpace { space, following } => self.follow_space(space, following).await,
+            Action::ProfileChange { display, bio, color, avatar, banner, page } => self.profile_change(display, bio, color, avatar, banner, page).await,
+            Action::PostsSeen { space, n } => self.posts_seen(space, n).await,
+            Action::ActivitySeen { n } => self.activity_seen(n).await,
         }
     }
 
@@ -228,7 +248,7 @@ impl Doing<'_> {
             sqlx::query("insert into message_media (message, hash, embed) values ($1, $2, false) on conflict do nothing").bind(new.id.0).bind(file.hash()).execute(self.write.db()).await?;
         }
         if !embed::wanted(&new.text, &[]).is_empty() {
-            *self.links = Some((space, new.id));
+            *self.links = Some(embed::On::Message { space, message: new.id });
         }
         self.write.jobs.push(Job::Message { space, channel, message: new.id });
         Ok((log, self.write.add(log, &self.who.name, Some(channel), |_| Change::MessageNew(new)).await?))
@@ -284,7 +304,7 @@ impl Doing<'_> {
         sqlx::query("update messages set text = $2, edited = true, linked = $3, mentions = $4, mentioned = $5, secret = $6 where id = $1")
             .bind(id.0).bind(&said).bind(text::has_link(&said)).bind(mentions).bind(mentioned).bind(kept(secret.as_deref())).execute(self.write.db()).await?;
         if !wanted.is_empty() {
-            *self.links = Some((space, id));
+            *self.links = Some(embed::On::Message { space, message: id });
         }
         let new = Message { text: said, edited: true, changed: last + 1, embeds, mentions: found.mentions, secret, ..row.into() };
         Ok((log, self.write.add(log, &self.who.name, Some(channel), |_| Change::MessageEdited(new)).await?))

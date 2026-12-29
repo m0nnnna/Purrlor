@@ -3,7 +3,7 @@
 | Folder | What it is |
 |---|---|
 | `protocol` | What apps and servers say to each other, as types. [docs/protocol.md](../docs/protocol.md) explains it |
-| `server` | `purrlor-server`: accounts, Spaces and their logs, files, link embeds, search, mentions and notifications (with Web Push), who may be in which call, and DMs it can't read, on PostgreSQL. LiveKit carries the calls |
+| `server` | `purrlor-server`: accounts, Spaces and their logs, files, link embeds, search, posts with their feeds and profiles, mentions and notifications (with Web Push), who may be in which call, and DMs it can't read, on PostgreSQL. LiveKit carries the calls |
 | `core` | `purrlor-core`: the app's own database, catching up, the queue of unsent messages, and the encryption of DMs |
 | `app` | `purrlor-app`: the screens, in Dioxus, for the browser and the desktop. `app/web` is what only a page can do |
 | `deploy` | An image and a compose file for a test server, web app included |
@@ -53,8 +53,16 @@ under its own label, rather than kept in a second file: there is one thing to ba
 subscriptions, and the key can't get lost apart from the rest. Changing the secret changes the key, and apps make
 new subscriptions when they next start. The server's own origin is the VAPID subject.
 
-`server/src/notify.rs` decides who is told of a message, apart from sending it, and holds what waits to be pushed.
+`server/src/notify.rs` decides who is told of a message or of what happened to their post, apart from sending it, and holds what waits to be pushed.
 `server/src/guard.rs` is what keeps both link previews and push away from addresses that aren't public.
+
+## Posts
+
+`server/src/posts.rs` reads them and `server/src/actions/posts.rs` changes them. Who sees one is a single piece of SQL,
+`seen!`, that every query about posts uses: never write that condition out again. A post takes its number from
+`feed_clock` after every other lock, so numbers turn up in order. Each part of the home feed is read from an
+index that is in order, only as far as a page goes. `server/tests/posts.rs` tries that with 100,000 posts, and with
+everyone changing the same few posts at once.
 
 ## The app
 

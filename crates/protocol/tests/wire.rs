@@ -65,6 +65,33 @@ fn a_member() -> Member {
     Member { account: id(4), name: "@mochi:purr.example".into(), roles: vec![id(6)], timeout: 9, muted: false }
 }
 
+fn a_person() -> Person {
+    Person { account: id(4), name: "@mochi:purr.example".into(), display: "Mochi".into(), avatar: Some(a_file().media) }
+}
+
+fn a_post() -> Post {
+    let original = Post { id: id(20), n: 4, at: 7, by: a_person(), audience: Audience::Public, text: "meow".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 0, comments: 0, reposts: 1, liked: false, reposted: None, repost: false, original: None };
+    Post { id: id(21), n: 5, audience: Audience::Space(id(1)), edited: true, files: vec![a_file()], embeds: vec![an_embed()], mentions: vec!["@tom:purr.example".into()], likes: 3, comments: 2, liked: true, reposted: Some(id(22)), repost: true, original: Some(Box::new(original.clone())), ..original }
+}
+
+fn a_comment() -> Comment {
+    Comment { id: id(23), n: 2, at: 7, by: a_person(), text: "purr".into(), edited: true, reply: Some(Answered { comment: id(24), by: a_person() }), files: vec![a_file()], mentions: vec!["@tom:purr.example".into()] }
+}
+
+fn a_page() -> Page {
+    let a_file = || File { key: None, ..a_file() };
+    Page(vec![
+        PageBlock::Text { title: "Me".into(), text: "A cat".into() },
+        PageBlock::Links { links: vec![PageLink { title: "Naps".into(), url: "https://a.example".into() }] },
+        PageBlock::Picture { file: a_file(), caption: "Me".into() },
+        PageBlock::Gallery { files: vec![a_file()] },
+    ])
+}
+
+fn files() -> Addresses {
+    Addresses { addresses: vec![Address { media: a_file().media, query: "a=1".into() }], seconds: 5 }
+}
+
 fn same<T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug>(frame: T) {
     assert_eq!(decode::<T>(&encode(&frame)).expect("CBOR reads back"), frame);
     let json = serde_json::to_string(&frame).expect("JSON writes");
@@ -121,17 +148,38 @@ fn every_frame_reads_back() {
         Action::KeysGive { session: id(5), sealed: bytes() },
         Action::KeysGot { recovered: true },
         Action::VoiceMute { space, account: id(4), muted: true },
+        Action::PostCreate { post: id(21), audience: Audience::Space(space), text: "meow".into(), files: vec![a_file()], repost: Some(id(20)) },
+        Action::PostEdit { post: id(21), text: "mew".into() },
+        Action::PostAudience { post: id(21), audience: Audience::OnlyMe },
+        Action::PostDelete { post: id(21) },
+        Action::PostUnembed { post: id(21), url: "https://a.example".into() },
+        Action::PostLike { post: id(21), liked: true },
+        Action::CommentCreate { post: id(21), comment: id(23), text: "purr".into(), reply: Some(id(24)), files: vec![a_file()] },
+        Action::CommentEdit { post: id(21), comment: id(23), text: "prr".into() },
+        Action::CommentDelete { post: id(21), comment: id(23) },
+        Action::FollowPerson { account: id(4), following: true },
+        Action::FollowSpace { space, following: false },
+        Action::ProfileChange { display: Some("Mochi".into()), bio: None, color: Some("#7fb2ff".into()), avatar: Some(a_file().media), banner: Some(String::new()), page: Some(a_page()) },
+        Action::PostsSeen { space, n: 5 },
+        Action::ActivitySeen { n: 5 },
         Action::VoiceMove { space, account: id(4), channel: Some(channel) },
     ] {
         same(FromApp::Do { id: 3, action });
     }
 
-    for query in [Query::Keys {}, Query::DmKeys { space, claim: true }, Query::Voice { space, channel }, Query::Members { space, after: Some(id(4)) }, Query::Invites { space }, Query::Invite { invite: id(5) }, Query::Bans { space }, Query::Audit { space, before: Some(9) }, Query::Media { media: vec!["ab".into()] }, Query::Upload { upload: id(3), size: 5 }, Query::Search { space, channel: Some(channel), text: "cat".into(), author: Some("@mochi:x".into()), files: true, links: false, before: Some((3, id(4))) }] {
+    for query in [Query::Feed { feed: Feed::Person(id(4)), before: Some(5), files: true }, Query::Post { post: id(21) }, Query::Comments { post: id(21), before: 5 }, Query::Profile { name: "@mochi:purr.example".into() }, Query::People { accounts: vec![id(4)] }, Query::Follows {}, Query::Activity { before: Some(5) }, Query::Keys {}, Query::DmKeys { space, claim: true }, Query::Voice { space, channel }, Query::Members { space, after: Some(id(4)) }, Query::Invites { space }, Query::Invite { invite: id(5) }, Query::Bans { space }, Query::Audit { space, before: Some(9) }, Query::Media { media: vec!["ab".into()] }, Query::Upload { upload: id(3), size: 5 }, Query::Search { space, channel: Some(channel), text: "cat".into(), author: Some("@mochi:x".into()), files: true, links: false, before: Some((3, id(4))) }] {
         same(FromApp::Get { id: 4, query });
     }
     let (by, at) = ("@mochi:purr.example".to_owned(), 7);
     for answer in [
         Answer::Members { members: vec![a_member()], more: true },
+        Answer::Feed { posts: vec![a_post()], more: true, at: 9, files: files() },
+        Answer::Post { post: Box::new(a_post()), comments: vec![a_comment()], more: false, files: files() },
+        Answer::Comments { comments: vec![a_comment()], more: true, files: files() },
+        Answer::Profile { profile: Box::new(Profile { person: a_person(), bio: "A cat".into(), color: "#7fb2ff".into(), banner: Some(a_file()), page: a_page(), following: true }), files: files() },
+        Answer::People { people: vec![a_person()], files: files() },
+        Answer::Follows { people: vec![a_person()], spaces: vec![space], files: files() },
+        Answer::Activity { activity: vec![Activity { id: id(25), n: 1, at, what: Happened::Reply, by: a_person(), post: id(21), about: Some(id(23)), text: "purr".into(), seen: true }], more: false, files: files() },
         Answer::Invites { invites: vec![Invite { id: id(5), by: by.clone(), used: 1, uses: Some(2), until: None }] },
         Answer::Invite { space: a_space(), members: 3 },
         Answer::Bans { bans: vec![Ban { account: id(4), name: by.clone(), by: by.clone(), reason: "hissing".into(), at }] },
@@ -150,7 +198,7 @@ fn every_frame_reads_back() {
     let event = Event { n: 5, at: 7, by: "@mochi:purr.example".into(), channel: Some(channel), kind, data };
     same(FromServer::Welcome { protocol: 1, session: id(5), features: vec![], time: 1, limits: Limits { message: MAX_TEXT, upload: 5 } });
     same(FromServer::Batch { log: LogId::Space(space), epoch: 1, from: 5, to: 6, events: vec![event], counts: counts.clone() });
-    let state = Snapshot::Space { space: a_space(), roles: vec![a_role()], me: a_member(), channels: vec![a_channel()], counts, emotes: vec![Emote { id: id(8), name: "blep".into(), media: a_file().media }], calls: vec![in_call()] };
+    let state = Snapshot::Space { space: a_space(), roles: vec![a_role()], me: a_member(), channels: vec![a_channel()], counts, emotes: vec![Emote { id: id(8), name: "blep".into(), media: a_file().media }], calls: vec![in_call()], posts: PostsAt { last: 5, seen: 4 } };
     same(FromServer::Snapshot { log: LogId::Space(space), at: Position { epoch: 1, n: 6 }, state });
     same(FromServer::Gone { log: LogId::Space(space) });
     same(FromServer::Opened { id: 1, channel, at: 6, joined: true, messages: vec![message()] });
@@ -160,6 +208,10 @@ fn every_frame_reads_back() {
     same(FromServer::Error { id: None, failure: Code::TooOld.into() });
     same(FromServer::Going { wait: 1000 });
     same(FromServer::Move { space, channel });
+    same(FromServer::Now { feed: Some((Feed::Home, 3)), activity: None });
+    same(FromServer::Now { feed: None, activity: Some(3) });
+    same(FromApp::Watch { feed: Some(Feed::Space(space)), after: 5 });
+    same(FromApp::Watch { feed: None, after: 0 });
     same(FromApp::Use { active: true, notices: true, channel: Some(channel) });
     same(FromApp::Shown { message: message_id });
     same(FromServer::Notice(Notice { title: "t".into(), body: "b".into(), url: "/s".into(), tag: "c".into(), message: Some(message_id), quiet: true }));
@@ -190,6 +242,8 @@ fn every_change_reads_back() {
         Change::Security { what: "password".into(), session: Some(id(5)) },
         Change::SecuritySeen { n: 3 },
         Change::KeysChanged {},
+        Change::SpacePosts { last: 5 },
+        Change::PostsSeen { space: id(1), n: 5 },
         Change::Level { space: id(1), channel: Some(id(2)), level: None },
     ] {
         let (kind, data) = change.parts();
@@ -227,6 +281,9 @@ fn a_later_version_can_add_things() {
     assert_eq!(role.deserialized::<Role>().expect("still reads").can, [Permission::Admin].into(), "a permission we don't know");
     let channel = cbor!({ "id" => "00000000-0000-0000-0000-000000000002", "name" => "cinema", "kind" => "cinema", "position" => 1 }).expect("a value");
     assert_eq!(channel.deserialized::<Channel>().expect("still reads").kind, Kind::Unknown);
+
+    let page = cbor!([{ "block" => "guestbook", "data" => { "open" => true } }, { "block" => "text", "data" => { "text" => "hi" } }]).expect("a value");
+    assert_eq!(page.deserialized::<Page>().ok(), Some(Page(vec![PageBlock::Unknown, PageBlock::Text { title: String::new(), text: "hi".into() }])));
 
     let event = Event { n: 1, at: 1, by: String::new(), channel: None, kind: "cat.sat".into(), data: Value::Text("on the mat".into()) };
     assert_eq!(event.change(), None);

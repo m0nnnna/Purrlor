@@ -167,9 +167,11 @@ reconnect with the same ID.
 **Looking something up** that isn't kept on every device goes the same way: `{ "t": "get", "id": 32, "get":
 "members", "data": { "space": "<id>" } }`, answered by `got`. There are `members` (500 a page), `invites`,
 `invite` (which Space one leads to, before joining), `voice` (see [Voice](#voice)), `bans` and `audit` (100 a page, newest first). `media`,
-`upload` (see [Media](#media)) and `search` (see [Search](#search)) go this way too.
+`upload` (see [Media](#media)), `search` (see [Search](#search)), and `feed`, `post`, `comments`, `profile`, `people`,
+`follows` and `activity` (see [Posts and feeds](#posts-and-feeds)) go this way too.
 
-**Things that only matter now** (typing, who is online, who is speaking) are `now` frames. They have
+**Things that only matter now** are `now` frames: how many new posts there are in the feed on the screen and how much
+happened to one's own, and later typing and who is online. They have
 no number, aren't stored, and are lost if you are away. Who is **in** a voice channel is Space state
 and is numbered, so nothing polls for it.
 
@@ -380,7 +382,7 @@ permission in that channel is no.
 
 | Group | Permissions |
 |---|---|
-| Everyone by default | `channel.see`, `message.send`, `message.react`, `message.files`, `voice.join`, `voice.speak`, `voice.video`, `voice.screen`, `invite.create` |
+| Everyone by default | `channel.see`, `message.send`, `message.react`, `message.files`, `voice.join`, `voice.speak`, `voice.video`, `voice.screen`, `invite.create`, `post.create` (in the Space, not per channel) |
 | Moderating | `message.delete`, `message.pin`, `message.slowmode_exempt`, `mention.everyone`, `member.timeout`, `member.kick`, `member.ban`, `voice.mute`, `voice.move`, `report.review`, `news.edit` |
 | Running it | `channel.manage`, `role.manage`, `space.manage`, `emote.manage`, `audit.read`, `admin` |
 
@@ -520,19 +522,83 @@ An app keeps 40 key packages on the server and adds more when fewer than 20 are 
 **Not built:** blocking a person, searching DMs (the server can't, and apps don't yet), reactions, and calls in DMs.
 Messages an app has opened are in its own database as any others, so whoever can read a device's files can read them.
 
-## Posts, the feed, videos and streams
+## Posts and feeds
 
-Posts, comments, likes, follows, stories and videos live on their author's home server. A comment or
-like lives with the post it is about.
+Posts, comments, likes, follows and profiles live on their author's home server. A comment or like lives with
+the post it is about. Posts aren't in a log and apps keep no copy of them: a feed is asked for a page at a time.
 
-- **Feeds** are `GET /api/v1/feed?kind=home|everyone|space:<id>|person:<name>&after=<cursor>`. Order
-  is newest first by the time the server showing the feed got the post, then ID. The cursor is that
-  pair, so pages never repeat or skip as new posts arrive.
-- New posts are announced as a `now` frame with a count. The app shows "3 new posts" and **never
-  moves the page by itself**.
-- One answer holds the posts, their authors, counts and whether you liked them: one request a page.
-- Who may see a post is a field, checked by the server: `public`, `followers`, `space:<id>` or
-  `only_me`. Changing it keeps the post, its likes and its comments.
+**Who sees a post** is a field, `audience`:
+
+| Audience | Who |
+|---|---|
+| `public` | Everyone with an account here. The only ones in the feed of everyone |
+| `followers` | Those who follow the author |
+| `space:<id>` | Members of that Space. The author too only while they are one |
+| `only_me` | The author |
+
+Anyone may follow anyone without asking, so `followers` keeps a post out of everyone's feed and is **not a
+way to keep it from someone**. Comments, likes, files and what is told about a post go by the same rule, which
+is written once (`seen!` in `server/src/posts.rs`). A post one can't see is `not_found`.
+
+**Doing things:**
+
+- `post.create { post, audience, text, files, repost? }`. Up to 4 pictures and videos. `repost` is a post to
+  show inside this one. Without text and files it is a *bare* repost: one per person and post, and reposting it
+  reposts what it shows. A repost never reaches more people than its original could: a public post can be reposted
+  to anyone, a Space's only in that Space, and the others not at all. An original that is deleted or not visible is left out, and `repost` stays true.
+- `post.edit { post, text }`, `post.unembed { post, url }`, `post.like { post, liked }`.
+- `post.audience { post, audience }` keeps the likes and comments. Once someone else has commented it can only
+  go to fewer people, since they wrote for those who were there.
+- `post.delete { post }` takes its comments, files and bare reposts along. The author can, also when they have left the Space;
+  in a Space whoever has `message.delete` (it is in the audit log); elsewhere an admin of the server, for a post
+  they can see. A deleted ID is remembered for 30 days, so that one sent again late doesn't come back.
+- `comment.create { post, comment, text, reply?, files }`, `comment.edit`, `comment.delete`: up to 2,000
+  characters. A post's author may delete any comment on it.
+- `follow.person { account, following }` and `follow.space { space, following }`. Leaving a Space ends the latter.
+
+In a Space, posting takes `post.create`, commenting `message.send`, liking `message.react` and attaching
+`message.files`. A timeout stops all of it there. DMs have no posts.
+
+**Reading** is `get feed { feed, before?, files? }`, 20 at a time and newest first:
+
+| Feed | What is in it |
+|---|---|
+| `home` | One's own, those of people one follows, and those of Spaces one follows |
+| `everyone` | Public ones |
+| `space:<id>` | That Space's |
+| `person:<id>` | One person's. `files` leaves only those with pictures or videos |
+
+An answer holds the posts with their authors, counts, whether you liked or reposted them, their originals, and
+`files`, the [addresses](#media) of every picture in it: **one request a page**. `get post { post }` gives one with
+its newest 50 comments, and `get comments { post, before }` those before.
+
+**Order.** Each post has a number `n`: the milliseconds when this server got it, or one more than the last if
+that is taken. Taking a number waits for the post before it to be stored, so numbers turn up in order. `before`
+is the last `n` of the page before, and pages neither repeat nor skip while people post.
+
+**New ones.** An app says which feed is on its screen with `{ "t": "watch", "feed": "home", "after": <at> }`,
+where `at` came with the page. The server tells it of newer posts by others with
+`{ "t": "now", "feed": ["home", 3] }`, up to 100. The app shows "3 new posts" and **never moves the page by itself**.
+A Space's log has `space.posts { last }` when someone posts there, and `posts.seen { space, n }` notes how far one has
+looked, on all devices, so that a Space can show that it has new posts.
+
+**What others did** (`like`, `repost`, `comment`, `reply`, `mention`) is `get activity { before? }`, 50 at a
+time, and kept for 90 days. It is only there while it is so: an unlike or a deletion takes it away. Each thing is
+told once, as what concerns the person most (a reply, then a mention, then a comment). `activity.seen { n }`
+notes how far, and `{ "t": "now", "activity": 4 }` says how many are unseen, on connecting if there are any and when it changes.
+Notices and pushes go by [the same decision](#unread-counts-and-notifications) as a message's: comments, replies
+and mentions like a message, with the post's page as the address. Likes and reposts make no sound, are gathered for
+twenty times as long, and hold up nothing else. An edit tells nobody.
+
+**Profiles.** `get profile { name }` gives anyone's to anyone with an account here: display name, bio, colour,
+avatar, banner and a page of up to 40 blocks (`text`, `links`, `picture`, `gallery`), of which an app skips the
+kinds it doesn't know. `profile.change` sets what it names and leaves the rest. Links are only `https:`. `get people { accounts }` gives the names and avatars of up to 100. Notices use the account's name, because
+anyone can call themselves anything.
+
+## Videos, stories and streams
+
+Not built yet.
+
 - **Videos** are uploaded in parts that can be resumed, and are played from signed addresses that
   last an hour. Views are counted by the server, as in [watch.md](watch.md).
 - **Stories** are deleted by the server after 24 hours, files included.
@@ -597,8 +663,8 @@ the server had it already.
 
 **Fetching.** `get media { media: [up to 100] }` answers `{ "addresses": [{ "media", "query" }], "seconds" }`
 for those the person may see now, and nothing for the rest. A person may see a file that they uploaded
-within the last day, that is an emote of a Space they're in, or that is in a message (or its embed) in a
-channel they can see. `GET /media/<server>/<hash>?<query>[&size=thumb&name=]` serves it, with ranges. An
+within the last day, that is an emote of a Space they're in, that is in a message (or its embed) in a
+channel they can see, that is in a post they can see or its comments, or that is on a profile. `GET /media/<server>/<hash>?<query>[&size=thumb&name=]` serves it, with ranges. An
 address works for one to two hours, and the server checks on **every** request that its account may still
 see the file. There are no public files yet.
 
@@ -607,7 +673,7 @@ the page; the rest is a download. Files in [DMs](#dms) are encrypted by the app 
 no thumbnails. Answers may be read by any page (`Access-Control-Allow-Origin: *`): the address is what lets someone in,
 and the desktop app's page is another site.
 
-**Keeping.** A file is deleted when nothing refers to it: no message, embed or emote, and no upload from
+**Keeping.** A file is deleted when nothing refers to it: no message, embed, emote, post, comment or profile, and no upload from
 the last day. Deleting a message deletes its files at once, if nothing else uses them.
 
 ## Emotes
@@ -708,6 +774,11 @@ Moving a Space or an account to another server isn't in version 1.
 | Registering a push subscription | 1 in 5 seconds per person, bursts of 20 |
 | Pushes being sent | 32 at once on the server, 1 per person |
 | Pushes waiting | 20,000 on the server, 50 per person, 100 messages gathered into one; more are dropped |
+| Posts | 10 per person, then 3 a minute |
+| Comments | 10 per person, then 30 a minute |
+| Files in a post or comment, characters in a comment | 4, 2,000 |
+| People one person follows | 2,000 |
+| A profile's page | 40 blocks, 20 pictures, 128 KB |
 | Links read for embeds | 30 at once per person, then 1 in 2 seconds; 8 at once on the server, 2 per person |
 | People in a group DM | 25 |
 | Starting DMs and adding to them | 20 per person, then 1 in 50 seconds |
@@ -728,4 +799,7 @@ An admin can change these.
 - **No disk quota per person** yet, only the rate at which they can upload.
 - **A Space is at `mentions`** until someone chooses otherwise, so joining a busy one is quiet.
 - **Pushes say who, where and a short preview**, since only the device can read them.
+- **Anyone can follow anyone.** Approving followers and blocking people are in no task yet.
+- **Comments have no link previews**, and don't appear by themselves while a post is open.
+- **Nobody signed out sees a post.** Public pages come with a decision about what is on them.
 - **A push that is waiting is lost on a restart.** The message is still unread when the app is next opened.

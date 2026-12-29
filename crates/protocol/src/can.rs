@@ -31,6 +31,7 @@ permissions! {
     VoiceVideo = "voice.video",
     VoiceScreen = "voice.screen",
     InviteCreate = "invite.create",
+    PostCreate = "post.create",
     // Moderating.
     MessageDelete = "message.delete",
     MessagePin = "message.pin",
@@ -55,14 +56,14 @@ permissions! {
 impl Permission {
     /// What everyone in a new Space may do.
     pub const EVERYONE: &[Self] = &[
-        Self::ChannelSee, Self::MessageSend, Self::MessageReact, Self::MessageFiles, Self::VoiceJoin, Self::VoiceSpeak, Self::VoiceVideo, Self::VoiceScreen, Self::InviteCreate,
+        Self::ChannelSee, Self::MessageSend, Self::MessageReact, Self::MessageFiles, Self::VoiceJoin, Self::VoiceSpeak, Self::VoiceVideo, Self::VoiceScreen, Self::InviteCreate, Self::PostCreate,
     ];
 
     /// Whether a channel can have its own answer. The others are about the whole Space.
     pub fn per_channel(self) -> bool {
         !matches!(
             self,
-            Self::InviteCreate | Self::MemberTimeout | Self::MemberKick | Self::MemberBan | Self::ReportReview | Self::NewsEdit
+            Self::InviteCreate | Self::PostCreate | Self::MemberTimeout | Self::MemberKick | Self::MemberBan | Self::ReportReview | Self::NewsEdit
                 | Self::RoleManage | Self::SpaceManage | Self::EmoteManage | Self::AuditRead | Self::Admin
         )
     }

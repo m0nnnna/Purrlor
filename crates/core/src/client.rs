@@ -6,7 +6,7 @@ use std::{
 };
 
 use futures_util::future::{AbortHandle, abortable};
-use purrlor_protocol::{Account, AccountKeys, Action, Answer, Code, Emote, FromApp, FromServer, Id, Member, Notice, Query, decode, encode};
+use purrlor_protocol::{Account, AccountKeys, Action, Answer, Code, Emote, Feed, FromApp, FromServer, Id, Member, Notice, Query, decode, encode};
 use tokio::sync::{Notify, oneshot, watch};
 
 use crate::{Badge, Engine, Place, Privacy, Recovery, Shown, Store, Verdict, net::{In, Out, connect, now, sleep, spawn, within}, protocol::Space};
@@ -264,6 +264,22 @@ impl Client {
     pub fn shown(&self, message: Id) {
         self.shared.engine().shown(message);
         self.shared.send.notify_one();
+    }
+
+    /// See [`Engine::watch`].
+    pub fn watch(&self, feed: Option<Feed>, after: i64) {
+        self.shared.engine().watch(feed, after);
+        self.shared.send.notify_one();
+    }
+
+    /// See [`Engine::new_posts`].
+    pub fn new_posts(&self) -> i64 {
+        self.shared.engine().new_posts()
+    }
+
+    /// See [`Engine::unseen`].
+    pub fn unseen(&self) -> i64 {
+        self.shared.engine().unseen()
     }
 
     /// Whether the server has calls.

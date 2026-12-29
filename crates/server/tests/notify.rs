@@ -803,3 +803,83 @@ async fn a_dm_is_told_of_without_a_word_of_it(db: PgPool) {
     let quiet = timeout(Duration::from_millis(500), async { loop { if let FromServer::Notice(notice) = den.luna.live.next().await { break notice } } }).await;
     assert!(quiet.is_err(), "{quiet:?}");
 }
+
+fn posted(post: Id, text: &str) -> Action {
+    Action::PostCreate { post, audience: Audience::Public, text: text.into(), files: vec![], repost: None }
+}
+
+fn commented(post: Id, text: &str) -> Action {
+    Action::CommentCreate { post, comment: Id::new(), text: text.into(), reply: None, files: vec![] }
+}
+
+#[sqlx::test]
+async fn what_happens_to_a_post_is_told_and_pushed(db: PgPool) {
+    let mut den = Den::new(db).await;
+    let mut service = PushService::new(&den.server).await;
+    let phone = Device::new("phone");
+    phone.subscribe(&den.server, &den.mochi.token).await;
+    using(&mut den.mochi.live, false, None).await;
+    let post = Id::new();
+    den.mochi.ok(posted(post, "my ||secret|| cat")).await;
+    // Gathered: two comments are one push. The first is told at once where Mochi is connected.
+    den.luna.ok(commented(post, "so *sweet*")).await;
+    let notice = next_notice(&mut den.mochi.live).await;
+    assert_eq!((notice.title.as_str(), notice.body.as_str(), notice.url, notice.tag, notice.quiet), ("luna commented on your post", "so sweet", format!("/p/{post}"), format!("post-{post}"), false));
+    den.tofu.ok(commented(post, "aww")).await;
+    let push = phone.read(&service.next().await);
+    assert_eq!((push.title.as_str(), push.body.as_str(), push.quiet), ("2 new on a post", "tofu: aww", false));
+    assert!(push.message.is_some());
+    // Likes keep to themselves, and give away nothing hidden.
+    den.luna.ok(Action::PostLike { post, liked: true }).await;
+    let push = phone.read(&service.next().await);
+    assert_eq!((push.title.as_str(), push.tag, push.quiet), ("luna liked your post", format!("likes-{post}"), true));
+    assert!(!push.body.contains("secret"), "{}", push.body);
+    // However many of those there are, a comment before them isn't lost.
+    sleep(GATHER).await;
+    den.luna.ok(commented(post, "still here")).await;
+    let count = "insert into activity (id, account, at, what, by, post) select gen_random_uuid(), $1, 0, 'like', $2, $3 from generate_series(1, 150)";
+    sqlx::query(count).bind(den.mochi.id.0).bind(den.tofu.id.0).bind(post.0).execute(&den.server.db).await.unwrap();
+    let push = phone.read(&service.next().await);
+    assert_eq!((push.title.as_str(), push.body.as_str()), ("luna commented on your post", "still here"));
+    // The next like waits much longer, and a comment doesn't wait for it.
+    den.tofu.ok(Action::PostLike { post, liked: true }).await;
+    den.luna.ok(commented(post, "more")).await;
+    assert_eq!(phone.read(&service.next().await).title, "luna commented on your post");
+    service.quiet(GATHER).await;
+}
+
+#[sqlx::test]
+async fn nothing_is_pushed_of_a_post_that_was_seen_or_undone(db: PgPool) {
+    let mut den = Den::new(db).await;
+    let mut service = PushService::new(&den.server).await;
+    let phone = Device::new("phone");
+    phone.subscribe(&den.server, &den.mochi.token).await;
+    let (post, comment) = (Id::new(), Id::new());
+    den.mochi.ok(posted(post, "hi")).await;
+    // Liked by mistake, and a comment taken back.
+    den.luna.ok(Action::PostLike { post, liked: true }).await;
+    den.luna.ok(Action::PostLike { post, liked: false }).await;
+    den.luna.ok(Action::CommentCreate { post, comment, text: "oops".into(), reply: None, files: vec![] }).await;
+    den.luna.ok(Action::CommentDelete { post, comment }).await;
+    service.quiet(DELAY * 3).await;
+    // Seen on another device before it went out.
+    sleep(GATHER).await;
+    den.luna.ok(commented(post, "look")).await;
+    den.mochi.ok(Action::ActivitySeen { n: i64::MAX }).await;
+    service.quiet(DELAY * 3).await;
+    // At a device, that one says it and the phone stays quiet.
+    sleep(GATHER).await;
+    using(&mut den.mochi.live, true, None).await;
+    den.luna.ok(commented(post, "again")).await;
+    assert_eq!(next_notice(&mut den.mochi.live).await.body, "again");
+    den.mochi.live.send(FromApp::Ping).await;
+    service.quiet(DELAY * 3).await;
+    // A post for fewer people by then tells nobody who can't see it.
+    sleep(GATHER).await;
+    let luna = Device::new("luna");
+    luna.subscribe(&den.server, &den.luna.token).await;
+    let post = Id::new();
+    den.mochi.ok(posted(post, "hey @luna")).await;
+    den.mochi.ok(Action::PostAudience { post, audience: Audience::OnlyMe }).await;
+    service.quiet(DELAY * 3).await;
+}

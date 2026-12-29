@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use purrlor_protocol::{AccountKeys, Address, Answer, Asking, Audit, Ban, ByteBuf, Code, Device, DeviceKeys, Hit, Id, Invite, MAX_SEARCH, Message, MyKeys, Permission, PersonKeys, Query, Starts, is_hash};
 use sqlx::{FromRow, PgConnection, Postgres, QueryBuilder, types::Uuid};
 
-use crate::{App, actions::Stored, auth::sessions::Who, error::Result, log::now, media, read::{self, FITS, Here}};
+use crate::{App, actions::Stored, auth::sessions::Who, error::Result, log::now, media, posts, read::{self, FITS, Here}};
 
 const MEMBERS: usize = 500;
 const LINES: usize = 100;
@@ -79,6 +79,13 @@ pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
             let lines = rows.into_iter().map(|Line { id, at, by, action, about, detail }| Audit { id, at, by, action, about, detail }).collect();
             Ok(Answer::Audit { lines, more })
         }
+        Query::Feed { feed, before, files } => posts::feed(app, &mut db, who, feed, before, files).await,
+        Query::Post { post } => posts::one(app, &mut db, who, post).await,
+        Query::Comments { post, before } => posts::comments(app, &mut db, who, post, before).await,
+        Query::Profile { name } => posts::profile(app, &mut db, who, &name).await,
+        Query::People { accounts } => posts::people(app, &mut db, who, &accounts).await,
+        Query::Follows {} => posts::follows(app, &mut db, who).await,
+        Query::Activity { before } => posts::activity(app, &mut db, who, before).await,
         Query::Media { media } => {
             if media.len() > ADDRESSES {
                 return Err(Code::TooLarge.into());

@@ -1,0 +1,408 @@
+//! Posts, comments, feeds, profiles and what is told of them. `docs/protocol.md`, "Posts and feeds".
+use std::{convert::Infallible, fmt, str::FromStr};
+
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::{Address, Embed, File, Id, id::as_text};
+
+/// Pictures and videos in one post or comment.
+pub const MAX_POST_FILES: usize = 4;
+/// The longest comment, in characters. A post can be as long as a message.
+pub const MAX_COMMENT: usize = 2000;
+/// Posts in one page of a feed, and comments in one page of a post.
+pub const POSTS: usize = 20;
+pub const COMMENTS: usize = 50;
+/// Of a profile, in characters.
+pub const MAX_DISPLAY: usize = 50;
+pub const MAX_BIO: usize = 500;
+/// Of a profile's page.
+pub const MAX_BLOCKS: usize = 40;
+pub const MAX_PAGE_PICTURES: usize = 20;
+pub const MAX_PAGE_LINKS: usize = 20;
+/// People one account can follow.
+pub const MAX_FOLLOWS: i64 = 2000;
+
+/// Who may see a post, its comments and its files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Audience {
+    /// Everyone with an account, and one day everyone.
+    Public,
+    /// Whoever follows the author. Anyone can, without asking.
+    Followers,
+    /// The members of a Space. Someone who leaves it doesn't see it any more, the author included.
+    Space(Id),
+    OnlyMe,
+    /// From a later version.
+    Unknown,
+}
+
+impl Audience {
+    /// Whether everyone who sees a post with this audience also sees one with that.
+    fn within(self, wider: Self) -> bool {
+        self == wider || wider == Self::Public || self == Self::OnlyMe
+    }
+
+    /// Whether a post for these may repost one that is for `original`: only what is public anyway, or within
+    /// the same Space.
+    pub fn may_repost(self, original: Self) -> bool {
+        self != Self::Unknown && (original == Self::Public || (matches!(original, Self::Space(_)) && self == original))
+    }
+
+    /// Whether a post others have commented on can go from this to that. What they wrote for a few is never
+    /// shown to more.
+    pub fn may_become(self, new: Self) -> bool {
+        new != Self::Unknown && new.within(self)
+    }
+}
+
+impl fmt::Display for Audience {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Public => f.write_str("public"),
+            Self::Followers => f.write_str("followers"),
+            Self::Space(id) => write!(f, "space:{id}"),
+            Self::OnlyMe => f.write_str("only_me"),
+            Self::Unknown => f.write_str("unknown"),
+        }
+    }
+}
+
+impl FromStr for Audience {
+    type Err = Infallible;
+    fn from_str(text: &str) -> Result<Self, Infallible> {
+        Ok(match (text, text.strip_prefix("space:").map(str::parse)) {
+            ("public", _) => Self::Public,
+            ("followers", _) => Self::Followers,
+            ("only_me", _) => Self::OnlyMe,
+            (_, Some(Ok(id))) => Self::Space(id),
+            _ => Self::Unknown,
+        })
+    }
+}
+as_text!(Audience);
+
+/// A list of posts, newest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Feed {
+    /// Their own posts, and those of the people and Spaces they follow.
+    Home,
+    /// Every public post.
+    Everyone,
+    Space(Id),
+    /// One person's posts, by account.
+    Person(Id),
+    /// From a later version.
+    Unknown,
+}
+
+impl fmt::Display for Feed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Home => f.write_str("home"),
+            Self::Everyone => f.write_str("everyone"),
+            Self::Space(id) => write!(f, "space:{id}"),
+            Self::Person(id) => write!(f, "person:{id}"),
+            Self::Unknown => f.write_str("unknown"),
+        }
+    }
+}
+
+impl FromStr for Feed {
+    type Err = Infallible;
+    fn from_str(text: &str) -> Result<Self, Infallible> {
+        Ok(match text.split_once(':').map(|(what, id)| (what, id.parse())) {
+            None if text == "home" => Self::Home,
+            None if text == "everyone" => Self::Everyone,
+            Some(("space", Ok(id))) => Self::Space(id),
+            Some(("person", Ok(id))) => Self::Person(id),
+            _ => Self::Unknown,
+        })
+    }
+}
+as_text!(Feed);
+
+/// Someone, as shown beside what they wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Person {
+    pub account: Id,
+    /// `@mochi:purr.example`
+    pub name: String,
+    /// What they like to be called. Anyone can call themselves anything, so show the name too.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub display: String,
+    /// `purr.example/<hash>`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
+}
+
+/// A post as it is now, for the person who asked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Post {
+    pub id: Id,
+    /// Its place in every feed of this server. Higher is newer.
+    pub n: i64,
+    pub at: i64,
+    pub by: Person,
+    pub audience: Audience,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub edited: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<File>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub embeds: Vec<Embed>,
+    /// Full names of the people it mentions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<String>,
+    #[serde(default)]
+    pub likes: i64,
+    #[serde(default)]
+    pub comments: i64,
+    #[serde(default)]
+    pub reposts: i64,
+    /// This person likes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub liked: bool,
+    /// Their own repost of it without a word, to take back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reposted: Option<Id>,
+    /// It reposts another. Without `original` that one is gone, or not for this person.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub repost: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original: Option<Box<Post>>,
+}
+
+impl Post {
+    /// About how many bytes it takes in a frame.
+    pub fn weight(&self) -> usize {
+        let embed = |embed: &Embed| [&embed.url, &embed.title, &embed.description, &embed.author, &embed.author_url].iter().map(|text| text.len()).sum::<usize>() + 400 + embed.files().count() * 500;
+        // Each file comes with its address.
+        900 + self.text.len() + self.files.iter().map(|file| 500 + file.name.len()).sum::<usize>() + self.embeds.iter().map(embed).sum::<usize>()
+            + self.mentions.iter().map(|name| name.len() + 4).sum::<usize>() + self.original.as_ref().map_or(0, |original| original.weight())
+    }
+}
+
+/// The comment another one answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Answered {
+    pub comment: Id,
+    /// Whose it is.
+    pub by: Person,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Comment {
+    pub id: Id,
+    /// Its place among the post's comments.
+    pub n: i64,
+    pub at: i64,
+    pub by: Person,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub edited: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<Answered>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<File>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<String>,
+}
+
+/// What opens the files of an answer, so that nobody has to ask again.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Addresses {
+    #[serde(default)]
+    pub addresses: Vec<Address>,
+    /// In how many seconds they stop working, at the soonest.
+    #[serde(default)]
+    pub seconds: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Profile {
+    pub person: Person,
+    #[serde(default)]
+    pub bio: String,
+    /// `#rrggbb`, or empty.
+    #[serde(default)]
+    pub color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banner: Option<File>,
+    #[serde(default)]
+    pub page: Page,
+    /// Whoever asked follows them. Nobody else is told, and neither are they.
+    #[serde(default)]
+    pub following: bool,
+}
+
+/// A part of a profile's page. For files the server takes `media` from these and says the rest itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "block", content = "data", rename_all = "snake_case")]
+pub enum PageBlock {
+    Text {
+        #[serde(default)]
+        title: String,
+        text: String,
+    },
+    Links { links: Vec<PageLink> },
+    Picture {
+        file: File,
+        #[serde(default)]
+        caption: String,
+    },
+    Gallery { files: Vec<File> },
+    /// From a later version.
+    Unknown,
+}
+
+/// A page's parts, in order. One this version doesn't know is `Unknown`, and the others still read.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+#[serde(transparent)]
+pub struct Page(pub Vec<PageBlock>);
+
+impl<'de> Deserialize<'de> for Page {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let blocks = Vec::<ciborium::Value>::deserialize(from)?;
+        Ok(Self(blocks.into_iter().map(|block| block.deserialized().unwrap_or(PageBlock::Unknown)).collect()))
+    }
+}
+
+impl PageBlock {
+    pub fn files(&self) -> &[File] {
+        match self {
+            Self::Picture { file, .. } => std::slice::from_ref(file),
+            Self::Gallery { files } => files,
+            _ => &[],
+        }
+    }
+
+    pub fn files_mut(&mut self) -> &mut [File] {
+        match self {
+            Self::Picture { file, .. } => std::slice::from_mut(file),
+            Self::Gallery { files } => files,
+            _ => &mut [],
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageLink {
+    pub title: String,
+    /// Always `https://`.
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Happened {
+    Like,
+    Repost,
+    Comment,
+    /// To a comment of theirs.
+    Reply,
+    /// In a post or a comment.
+    Mention,
+    #[serde(other)]
+    Unknown,
+}
+
+impl Happened {
+    pub const ALL: &[Self] = &[Self::Like, Self::Repost, Self::Comment, Self::Reply, Self::Mention];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Like => "like",
+            Self::Repost => "repost",
+            Self::Comment => "comment",
+            Self::Reply => "reply",
+            Self::Mention => "mention",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Self {
+        Self::ALL.iter().copied().find(|what| what.name() == name).unwrap_or(Self::Unknown)
+    }
+
+    /// Shown without a sound.
+    pub fn quiet(self) -> bool {
+        matches!(self, Self::Like | Self::Repost | Self::Unknown)
+    }
+}
+
+/// Something others did with someone's posts and comments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Activity {
+    pub id: Id,
+    /// Higher is newer.
+    pub n: i64,
+    pub at: i64,
+    pub what: Happened,
+    pub by: Person,
+    /// The post it is on.
+    pub post: Id,
+    /// Which comment, or the repost.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<Id>,
+    /// How that begins, or the post itself for a like. Plain text.
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub seen: bool,
+}
+
+/// How far a Space's posts are, for the dot beside them: there are new ones if `last` is over `seen`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PostsAt {
+    /// The newest by someone else.
+    pub last: i64,
+    pub seen: i64,
+}
+
+/// Whether a page may link to this.
+pub fn is_page_link(url: &str) -> bool {
+    url.len() <= 2000 && url.strip_prefix("https://").is_some_and(|rest| rest.starts_with(|c: char| c.is_alphanumeric())) && !url.chars().any(|c| c.is_whitespace() || c.is_control() || "<>\"`\\".contains(c))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_post_never_reaches_more_through_a_repost_or_after_a_comment() {
+        use Audience::*;
+        let (a, b) = (Space(Id::new()), Space(Id::new()));
+        let all = [Public, Followers, a, b, OnlyMe];
+        for original in all {
+            for by in all {
+                assert_eq!(by.may_repost(original), original == Public || (original == by && matches!(by, Space(_))), "{by} of {original}");
+                let narrower = original == by || original == Public || by == OnlyMe;
+                assert_eq!(original.may_become(by), narrower, "{original} to {by}");
+            }
+            assert!(!Unknown.may_repost(original) && !original.may_become(Unknown));
+        }
+    }
+
+    #[test]
+    fn feeds_and_audiences_are_text() {
+        let id = Id::new();
+        for feed in [Feed::Home, Feed::Everyone, Feed::Space(id), Feed::Person(id), Feed::Unknown] {
+            assert_eq!(feed.to_string().parse(), Ok(feed));
+        }
+        for audience in [Audience::Public, Audience::Followers, Audience::Space(id), Audience::OnlyMe, Audience::Unknown] {
+            assert_eq!(audience.to_string().parse(), Ok(audience));
+        }
+        assert_eq!(("home:x".parse(), "space:cats".parse()), (Ok(Feed::Unknown), Ok(Audience::Unknown)));
+    }
+
+    #[test]
+    fn a_page_links_only_to_sites() {
+        assert!(is_page_link("https://a.example/x?y=1#z"));
+        for bad in ["http://a.example", "javascript:alert(1)", "https://", "https:///x", "https://a.example/ x", "https://a.example/\"onclick", "//a.example"] {
+            assert!(!is_page_link(bad), "{bad}");
+        }
+    }
+}

@@ -96,6 +96,9 @@ impl Doing<'_> {
         for call in read::calls(self.app, self.write.db(), id).await? {
             self.write.rooms.push(Job::Room { channel: call.channel, gone: None });
         }
+        // Its posts go with it, and don't count any more where they reposted something.
+        sqlx::query("select from posts where id in (select original from posts where space = $1) order by id for update").bind(id.0).execute(self.write.db()).await?;
+        sqlx::query("update posts o set reposts = o.reposts - p.gone from (select original, count(*) as gone from posts where space = $1 and original is not null group by original) p where o.id = p.original").bind(id.0).execute(self.write.db()).await?;
         sqlx::query("delete from spaces where id = $1").bind(id.0).execute(self.write.db()).await?;
         sqlx::query("delete from logs where id = $1").bind(LogId::Space(id).to_string()).execute(self.write.db()).await?;
         Ok((mine, done))
@@ -132,6 +135,8 @@ impl Doing<'_> {
         let member = Member { account: me, name: name.into(), roles: vec![], timeout: timeout.unwrap_or(0), muted };
         let (_, n) = self.tell(id, Change::MemberJoined(member)).await?;
         sqlx::query("insert into members (space, account, since, changed) values ($1, $2, $3, $3)").bind(id.0).bind(me.0).bind(n).execute(self.write.db()).await?;
+        // Posts from before they came aren't new to them.
+        sqlx::query("insert into posts_seen (space, account, n) select $1, $2, n from posts where space = $1 order by n desc limit 1").bind(id.0).bind(me.0).execute(self.write.db()).await?;
         self.write.add(LogId::Account(me), &self.who.name, None, |_| Change::SpaceJoined { space: id }).await?;
         Ok(n)
     }

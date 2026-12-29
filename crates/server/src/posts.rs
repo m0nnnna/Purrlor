@@ -1,0 +1,457 @@
+//! Reading posts: feeds, comments, profiles, and who hears of what. `docs/protocol.md`, "Posts and feeds".
+use std::{collections::{BTreeMap, HashMap}, sync::Arc};
+
+use purrlor_protocol::{Activity, Address, Addresses, Answer, Answered, Audience, COMMENTS, Code, Comment, Embed, Feed, File, Happened, Id, MAX_FOLLOWS, POSTS, Page, Person, Post, PostsAt, Profile, decode, text};
+use sqlx::{FromRow, PgConnection, types::Uuid};
+
+use crate::{App, actions::list, auth::sessions::Who, error::Result, hub::Wire, log::now, media, read::{self, FITS, Here}};
+
+/// The one rule about who may see a post, for every query: `seen!("p", "$1")` is whether account `$1` may see
+/// the post `p`. Its comments, files and what happened to it go by the same.
+macro_rules! seen {
+    ($post:literal, $who:literal) => {
+        concat!(
+            "(", $post, ".audience = 'public' or (", $post, ".account = ", $who, " and ", $post, ".audience <> 'space')
+              or (", $post, ".audience = 'followers' and exists (select from follows sf where sf.account = ", $who, " and sf.person = ", $post, ".account))
+              or (", $post, ".audience = 'space' and exists (select from members sm where sm.space = ", $post, ".space and sm.account = ", $who, ")))"
+        )
+    };
+}
+pub(crate) use seen;
+
+/// What a page of activity holds at most.
+const HAPPENED: usize = 50;
+/// People looked up at once.
+const PEOPLE: usize = 100;
+/// The most a count goes up to.
+const MANY: i64 = 100;
+/// Characters of what a line about something begins with.
+pub const PREVIEW: usize = 160;
+
+pub fn audience(name: &str, space: Option<Uuid>) -> Audience {
+    match (name, space) {
+        ("space", Some(space)) => Audience::Space(Id(space)),
+        ("space", None) => Audience::Unknown,
+        _ => name.parse().unwrap_or(Audience::Unknown),
+    }
+}
+
+/// Plain words, spoilers hidden, not too long.
+pub fn preview(said: &str) -> String {
+    let line = text::plain(said);
+    let line = line.trim();
+    match line.char_indices().nth(PREVIEW) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line.into(),
+    }
+}
+
+/// Someone as a row holds them.
+#[derive(FromRow)]
+struct Someone {
+    account: Uuid,
+    name: String,
+    display: Option<String>,
+    avatar: Option<String>,
+}
+
+impl Someone {
+    fn person(self, app: &App) -> Person {
+        Person { account: Id(self.account), name: app.full_name(&self.name), display: self.display.unwrap_or_default(), avatar: self.avatar.map(|hash| app.media_name(&hash)) }
+    }
+}
+
+#[derive(FromRow)]
+struct Row {
+    id: Uuid,
+    n: i64,
+    at: i64,
+    #[sqlx(flatten)]
+    by: Someone,
+    audience: String,
+    space: Option<Uuid>,
+    text: String,
+    edited: bool,
+    files: Option<Vec<u8>>,
+    embeds: Option<Vec<u8>>,
+    mentions: Option<Vec<u8>>,
+    repost: bool,
+    original: Option<Uuid>,
+    likes: i64,
+    comments: i64,
+    reposts: i64,
+    liked: bool,
+    reposted: Option<Uuid>,
+}
+
+async fn rows(db: &mut PgConnection, viewer: Id, ids: &[Uuid]) -> Result<Vec<Row>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(sqlx::query_as(concat!(
+        "select p.*, a.name, o.display, o.avatar,
+            exists (select from post_likes l where l.post = p.id and l.account = $1) as liked,
+            (select b.id from posts b where b.original = p.id and b.account = $1 and b.bare) as reposted
+         from posts p join accounts a on a.id = p.account left join profiles o on o.account = p.account
+         where p.id = any($2) and ", seen!("p", "$1")
+    )).bind(viewer.0).bind(ids).fetch_all(db).await?)
+}
+
+/// These posts for one person, newest first, with what they repost. Ones they can't see are left out.
+async fn load(app: &App, db: &mut PgConnection, viewer: Id, ids: &[Uuid]) -> Result<Vec<Post>> {
+    let mut found = rows(db, viewer, ids).await?;
+    found.sort_by_key(|row| std::cmp::Reverse(row.n));
+    let mut wanted: Vec<Uuid> = found.iter().filter_map(|row| row.original).collect();
+    wanted.sort_unstable();
+    wanted.dedup();
+    let originals: HashMap<Uuid, Post> = rows(db, viewer, &wanted).await?.into_iter().map(|row| (row.id, post(app, row).0)).collect();
+    Ok(found.into_iter().map(|row| {
+        let (mut post, original) = post(app, row);
+        post.original = original.and_then(|id| originals.get(&id)).cloned().map(Box::new);
+        post
+    }).collect())
+}
+
+fn post(app: &App, row: Row) -> (Post, Option<Uuid>) {
+    let post = Post {
+        id: Id(row.id), n: row.n, at: row.at, by: row.by.person(app), audience: audience(&row.audience, row.space), text: row.text, edited: row.edited,
+        files: list(row.files), embeds: list(row.embeds), mentions: list(row.mentions), likes: row.likes, comments: row.comments, reposts: row.reposts,
+        liked: row.liked, reposted: row.reposted.map(Id), repost: row.repost, original: None,
+    };
+    (post, row.original)
+}
+
+/// Gathers what opens the files of an answer.
+struct Opens<'a> {
+    app: &'a App,
+    viewer: Id,
+    until: i64,
+    all: BTreeMap<String, String>,
+}
+
+impl<'a> Opens<'a> {
+    fn new(app: &'a App, viewer: Id) -> Self {
+        Self { app, viewer, until: media::until(), all: BTreeMap::new() }
+    }
+
+    fn add(&mut self, media: &str) {
+        if !self.all.contains_key(media) {
+            let query = media::address(self.app, self.viewer, purrlor_protocol::hash_of(media), self.until);
+            self.all.insert(media.to_owned(), query);
+        }
+    }
+
+    fn files<'b>(&mut self, files: impl IntoIterator<Item = &'b File>) {
+        files.into_iter().for_each(|file| self.add(&file.media));
+    }
+
+    fn person(&mut self, person: &Person) {
+        if let Some(avatar) = &person.avatar {
+            self.add(avatar);
+        }
+    }
+
+    fn post(&mut self, post: &Post) {
+        self.person(&post.by);
+        self.files(&post.files);
+        self.files(post.embeds.iter().flat_map(Embed::files));
+        if let Some(original) = &post.original {
+            self.post(original);
+        }
+    }
+
+    fn comment(&mut self, comment: &Comment) {
+        self.person(&comment.by);
+        self.files(&comment.files);
+    }
+
+    fn done(self) -> Addresses {
+        let addresses = self.all.into_iter().map(|(media, query)| Address { media, query }).collect();
+        Addresses { addresses, seconds: (self.until - now() / 1000).max(0) as u64 }
+    }
+}
+
+/// A post's place, ID and author.
+type Place = (i64, Uuid, Uuid);
+
+/// The newest posts of a feed before a number, newest first. Each part of the home feed is read from an index
+/// that is in order already, and only as far as a page goes, so that it doesn't matter how much there is.
+async fn newest(db: &mut PgConnection, viewer: Id, feed: Feed, before: i64, files: bool, most: i64) -> Result<Vec<Place>> {
+    let (query, whose) = match feed {
+        Feed::Home => (concat!(
+            "select n, id, account from (
+                select x.* from (select $1::uuid as account union select person from follows where account = $1) who
+                    cross join lateral (select p.n, p.id, p.account from posts p where p.account = who.account and p.n < $2 and ", seen!("p", "$1"), " order by p.n desc limit $3) x
+                union
+                select x.* from space_follows s
+                    cross join lateral (select p.n, p.id, p.account from posts p where p.space = s.space and p.n < $2 order by p.n desc limit $3) x where s.account = $1
+             ) found order by n desc limit $3"
+        ), None),
+        Feed::Everyone => ("select n, id, account from posts where audience = 'public' and n < $2 and $1::uuid is not null order by n desc limit $3", None),
+        Feed::Space(space) => ("select n, id, account from posts where space = $4 and n < $2 and $1::uuid is not null order by n desc limit $3", Some(space)),
+        Feed::Person(person) if files => (concat!("select p.n, p.id, p.account from posts p where p.account = $4 and p.files is not null and p.n < $2 and ", seen!("p", "$1"), " order by p.n desc limit $3"), Some(person)),
+        Feed::Person(person) => (concat!("select p.n, p.id, p.account from posts p where p.account = $4 and p.n < $2 and ", seen!("p", "$1"), " order by p.n desc limit $3"), Some(person)),
+        Feed::Unknown => return Err(Code::BadRequest.into()),
+    };
+    let mut query = sqlx::query_as(query).bind(viewer.0).bind(before).bind(most);
+    if let Some(whose) = whose {
+        query = query.bind(whose.0);
+    }
+    Ok(query.fetch_all(db).await?)
+}
+
+/// `not_found` for the posts of a Space they aren't in.
+async fn may_read(app: &App, db: &mut PgConnection, who: &Who, feed: Feed) -> Result<()> {
+    if let Feed::Space(space) = feed {
+        Here::find(app, db, who, space, now()).await?;
+    }
+    Ok(())
+}
+
+pub async fn feed(app: &App, db: &mut PgConnection, who: &Who, feed: Feed, before: Option<i64>, files: bool) -> Result<Answer> {
+    // However it is asked, it may not take long.
+    sqlx::query("set local statement_timeout = '3s'").execute(&mut *db).await?;
+    may_read(app, db, who, feed).await?;
+    let at: i64 = sqlx::query_scalar("select last from feed_clock").fetch_one(&mut *db).await?;
+    let places = newest(db, who.account, feed, before.unwrap_or(i64::MAX), files, POSTS as i64 + 1).await?;
+    let mut more = places.len() > POSTS;
+    let ids: Vec<Uuid> = places.iter().take(POSTS).map(|place| place.1).collect();
+    let (mut posts, mut size, mut opens) = (Vec::new(), 0, Opens::new(app, who.account));
+    for post in load(app, db, who.account, &ids).await? {
+        size += post.weight();
+        if size > FITS && !posts.is_empty() {
+            more = true;
+            break;
+        }
+        opens.post(&post);
+        posts.push(post);
+    }
+    Ok(Answer::Feed { posts, more, at, files: opens.done() })
+}
+
+#[derive(FromRow)]
+struct CommentRow {
+    id: Uuid,
+    n: i64,
+    at: i64,
+    #[sqlx(flatten)]
+    by: Someone,
+    text: String,
+    edited: bool,
+    files: Option<Vec<u8>>,
+    mentions: Option<Vec<u8>>,
+    reply: Option<Uuid>,
+    to_account: Option<Uuid>,
+    to_name: Option<String>,
+    to_display: Option<String>,
+    to_avatar: Option<String>,
+}
+
+/// A page of a post's comments, oldest first, and whether there are some before them. It doesn't check that
+/// they can see the post.
+async fn some_comments(app: &App, db: &mut PgConnection, post: Id, before: i64) -> Result<(Vec<Comment>, bool)> {
+    let mut rows: Vec<CommentRow> = sqlx::query_as(
+        "select c.*, a.name, o.display, o.avatar, t.account as to_account, ta.name as to_name, tp.display as to_display, tp.avatar as to_avatar
+         from comments c join accounts a on a.id = c.account left join profiles o on o.account = c.account
+         left join comments t on t.id = c.reply left join accounts ta on ta.id = t.account left join profiles tp on tp.account = t.account
+         where c.post = $1 and c.n < $2 order by c.n desc limit $3",
+    ).bind(post.0).bind(before).bind(COMMENTS as i64 + 1).fetch_all(db).await?;
+    let more = rows.len() > COMMENTS;
+    rows.truncate(COMMENTS);
+    let comment = |row: CommentRow| {
+        let to = row.to_account.zip(row.to_name).map(|(account, name)| Someone { account, name, display: row.to_display, avatar: row.to_avatar });
+        let reply = row.reply.zip(to).map(|(comment, to)| Answered { comment: Id(comment), by: to.person(app) });
+        Comment { id: Id(row.id), n: row.n, at: row.at, by: row.by.person(app), text: row.text, edited: row.edited, reply, files: list(row.files), mentions: list(row.mentions) }
+    };
+    Ok((rows.into_iter().rev().map(comment).collect(), more))
+}
+
+pub async fn one(app: &App, db: &mut PgConnection, who: &Who, id: Id) -> Result<Answer> {
+    let post = load(app, db, who.account, &[id.0]).await?.pop().ok_or(Code::NotFound)?;
+    let (comments, more) = some_comments(app, db, id, i64::MAX).await?;
+    let mut opens = Opens::new(app, who.account);
+    opens.post(&post);
+    comments.iter().for_each(|comment| opens.comment(comment));
+    Ok(Answer::Post { post: Box::new(post), comments, more, files: opens.done() })
+}
+
+/// Whether someone may see a post.
+pub async fn sees(db: &mut PgConnection, viewer: Id, post: Id) -> Result<bool> {
+    Ok(sqlx::query_scalar(concat!("select exists (select from posts p where p.id = $2 and ", seen!("p", "$1"), ")")).bind(viewer.0).bind(post.0).fetch_one(db).await?)
+}
+
+pub async fn comments(app: &App, db: &mut PgConnection, who: &Who, post: Id, before: i64) -> Result<Answer> {
+    if !sees(db, who.account, post).await? {
+        return Err(Code::NotFound.into());
+    }
+    let (comments, more) = some_comments(app, db, post, before).await?;
+    let mut opens = Opens::new(app, who.account);
+    comments.iter().for_each(|comment| opens.comment(comment));
+    Ok(Answer::Comments { comments, more, files: opens.done() })
+}
+
+#[derive(FromRow)]
+struct ProfileRow {
+    #[sqlx(flatten)]
+    person: Someone,
+    bio: Option<String>,
+    color: Option<String>,
+    banner: Option<Vec<u8>>,
+    page: Option<Vec<u8>>,
+    following: bool,
+}
+
+pub async fn profile(app: &App, db: &mut PgConnection, who: &Who, name: &str) -> Result<Answer> {
+    let name = app.own_name(name).ok_or(Code::NotFound)?;
+    let row: Option<ProfileRow> = sqlx::query_as(
+        "select a.id as account, a.name, o.display, o.avatar, o.bio, o.color, o.banner, o.page, exists (select from follows where account = $1 and person = a.id) as following
+         from accounts a left join profiles o on o.account = a.id where a.name = $2",
+    ).bind(who.account.0).bind(name).fetch_optional(db).await?;
+    let row = row.ok_or(Code::NotFound)?;
+    let banner: Option<File> = row.banner.and_then(|bytes| decode(&bytes).ok());
+    let page: Page = row.page.and_then(|bytes| decode(&bytes).ok()).unwrap_or_default();
+    let profile = Profile { person: row.person.person(app), bio: row.bio.unwrap_or_default(), color: row.color.unwrap_or_default(), banner, page, following: row.following };
+    let mut opens = Opens::new(app, who.account);
+    opens.person(&profile.person);
+    opens.files(&profile.banner);
+    opens.files(profile.page.0.iter().flat_map(|block| block.files()));
+    Ok(Answer::Profile { profile: Box::new(profile), files: opens.done() })
+}
+
+fn shown(app: &App, viewer: Id, rows: Vec<Someone>) -> (Vec<Person>, Addresses) {
+    let mut opens = Opens::new(app, viewer);
+    let people: Vec<Person> = rows.into_iter().map(|row| row.person(app)).collect();
+    people.iter().for_each(|person| opens.person(person));
+    (people, opens.done())
+}
+
+pub async fn people(app: &App, db: &mut PgConnection, who: &Who, accounts: &[Id]) -> Result<Answer> {
+    if accounts.len() > PEOPLE {
+        return Err(Code::TooLarge.into());
+    }
+    let rows = sqlx::query_as("select a.id as account, a.name, o.display, o.avatar from accounts a left join profiles o on o.account = a.id where a.id = any($1) order by a.name")
+        .bind(accounts.iter().map(|id| id.0).collect::<Vec<_>>()).fetch_all(db).await?;
+    let (people, files) = shown(app, who.account, rows);
+    Ok(Answer::People { people, files })
+}
+
+pub async fn follows(app: &App, db: &mut PgConnection, who: &Who) -> Result<Answer> {
+    let rows = sqlx::query_as("select a.id as account, a.name, o.display, o.avatar from follows f join accounts a on a.id = f.person left join profiles o on o.account = a.id where f.account = $1 order by a.name limit $2")
+        .bind(who.account.0).bind(MAX_FOLLOWS).fetch_all(&mut *db).await?;
+    let spaces: Vec<Uuid> = sqlx::query_scalar("select space from space_follows where account = $1 order by space").bind(who.account.0).fetch_all(db).await?;
+    let (people, files) = shown(app, who.account, rows);
+    Ok(Answer::Follows { people, spaces: spaces.into_iter().map(Id).collect(), files })
+}
+
+#[derive(FromRow)]
+struct Line {
+    n: i64,
+    id: Uuid,
+    at: i64,
+    what: String,
+    #[sqlx(flatten)]
+    by: Someone,
+    post: Uuid,
+    about: Option<Uuid>,
+    text: String,
+    seen: bool,
+}
+
+/// What others did with someone's posts and comments, from tables that hold it only while it is so. What is on a
+/// post they can't see any more isn't theirs to know.
+macro_rules! happened {
+    ($more:literal) => {
+        concat!(
+            "select x.n, x.id, x.at, x.what, x.by as account, a.name, o.display, o.avatar, x.post, coalesce(x.comment, x.repost) as about,
+                case when c.id is not null then c.text when r.text <> '' then r.text else p.text end as text, x.seen
+             from activity x join posts p on p.id = x.post join accounts a on a.id = x.by left join profiles o on o.account = x.by
+             left join comments c on c.id = x.comment left join posts r on r.id = x.repost
+             where x.account = $1 and ", seen!("p", "$1"), " and (x.repost is null or ", seen!("r", "$1"), ") ", $more
+        )
+    };
+}
+
+fn line(app: &App, row: Line) -> Activity {
+    Activity { id: Id(row.id), n: row.n, at: row.at, what: Happened::from_name(&row.what), by: row.by.person(app), post: Id(row.post), about: row.about.map(Id), text: preview(&row.text), seen: row.seen }
+}
+
+pub async fn activity(app: &App, db: &mut PgConnection, who: &Who, before: Option<i64>) -> Result<Answer> {
+    let mut rows: Vec<Line> = sqlx::query_as(happened!("and x.n < $2 order by x.n desc limit $3")).bind(who.account.0).bind(before.unwrap_or(i64::MAX)).bind(HAPPENED as i64 + 1).fetch_all(db).await?;
+    let more = rows.len() > HAPPENED;
+    rows.truncate(HAPPENED);
+    let activity: Vec<Activity> = rows.into_iter().map(|row| line(app, row)).collect();
+    let mut opens = Opens::new(app, who.account);
+    activity.iter().for_each(|each| opens.person(&each.by));
+    Ok(Answer::Activity { activity, more, files: opens.done() })
+}
+
+/// What someone hasn't seen of what happened on one post from a number on, newest first: either likes and
+/// reposts, or the rest.
+pub async fn unseen_on(app: &App, db: &mut PgConnection, account: Id, post: Id, from: i64, quiet: bool) -> Result<Vec<Activity>> {
+    let rows: Vec<Line> = sqlx::query_as(happened!("and not x.seen and x.post = $2 and x.n >= $3 and (x.what = any($5)) = $6 order by x.n desc limit $4")).bind(account.0).bind(post.0).bind(from).bind(MANY).bind([Happened::Like.name(), Happened::Repost.name()]).bind(quiet).fetch_all(db).await?;
+    Ok(rows.into_iter().map(|row| line(app, row)).collect())
+}
+
+/// How much they haven't seen, up to a hundred.
+pub async fn unseen(db: &mut PgConnection, account: Id) -> Result<i64> {
+    Ok(sqlx::query_scalar(concat!(
+        "select count(*) from (select from activity x join posts p on p.id = x.post left join posts r on r.id = x.repost
+            where x.account = $1 and not x.seen and ", seen!("p", "$1"), " and (x.repost is null or ", seen!("r", "$1"), ") limit $2) few"
+    )).bind(account.0).bind(MANY).fetch_one(db).await?)
+}
+
+/// How far a Space's posts are for one member.
+pub async fn posts_at(db: &mut PgConnection, account: Id, space: Id) -> Result<PostsAt> {
+    let (last, seen) = sqlx::query_as(
+        "select coalesce((select n from posts where space = $1 and account <> $2 order by n desc limit 1), 0), coalesce((select n from posts_seen where space = $1 and account = $2), 0)",
+    ).bind(space.0).bind(account.0).fetch_one(db).await?;
+    Ok(PostsAt { last, seen })
+}
+
+/// Starts telling a connection of new posts in a feed, beginning with those after a number.
+pub async fn watch(app: &App, wire: &Arc<Wire>, who: &Who, feed: Option<Feed>, after: i64) -> Result<()> {
+    // First, so that one that comes while this reads isn't missed. Counting it twice does nothing.
+    wire.watch(feed);
+    let Some(feed) = feed else { return Ok(()) };
+    let mut db = read::still(&app.db).await?;
+    sqlx::query("set local statement_timeout = '3s'").execute(&mut *db).await?;
+    may_read(app, &mut db, who, feed).await?;
+    for (_, id, account) in newest(&mut db, who.account, feed, i64::MAX, false, MANY).await?.into_iter().take_while(|place| place.0 > after) {
+        if account != who.account.0 {
+            wire.fresh(feed, Id(id));
+        }
+    }
+    Ok(())
+}
+
+/// Tells those who watch a feed that a post is in, with one query however many they are.
+pub async fn announce(app: &App, post: Id) -> Result<()> {
+    let watching: Vec<(Arc<Wire>, Feed)> = app.hub.wires().into_iter().filter_map(|wire| wire.watching().map(|feed| (wire, feed))).collect();
+    if watching.is_empty() {
+        return Ok(());
+    }
+    let mut accounts: Vec<Uuid> = watching.iter().map(|(wire, _)| wire.account.0).collect();
+    accounts.sort_unstable();
+    accounts.dedup();
+    type Theirs = (Uuid, Uuid, Option<Uuid>, bool, bool);
+    let rows: Vec<Theirs> = sqlx::query_as(concat!(
+        "select v.id, p.account, p.space, p.audience = 'public',
+            exists (select from follows where account = v.id and person = p.account) or exists (select from space_follows where account = v.id and space = p.space)
+         from posts p cross join unnest($2::uuid[]) v(id) where p.id = $1 and p.account <> v.id and ", seen!("p", "v.id")
+    )).bind(post.0).bind(&accounts).fetch_all(&app.db).await?;
+    let of: HashMap<Uuid, Theirs> = rows.into_iter().map(|row| (row.0, row)).collect();
+    for (wire, feed) in watching {
+        let Some((_, by, space, public, followed)) = of.get(&wire.account.0) else { continue };
+        let there = match feed {
+            Feed::Home => *followed,
+            Feed::Everyone => *public,
+            Feed::Space(id) => *space == Some(id.0),
+            Feed::Person(id) => *by == id.0,
+            Feed::Unknown => false,
+        };
+        if there {
+            wire.fresh(feed, post);
+        }
+    }
+    Ok(())
+}

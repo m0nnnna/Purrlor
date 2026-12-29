@@ -2,7 +2,7 @@
 //! network or a clock itself, so everything it does can be tested.
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use purrlor_protocol::{Account, AccountKeys, Action, Answer, Asking, ByteBuf, Device, File, LOW_PACKAGES, MyKeys, PersonKeys, Secret, Starts, Change as What, Code, Counts, Event, FromApp, FromServer, Id, LogId, Member, Message, Notice, PROTOCOL, Position, Query, SecurityNote, Snapshot};
+use purrlor_protocol::{Account, AccountKeys, Action, Answer, Asking, ByteBuf, Change as What, Code, Counts, Device, Event, Feed, File, FromApp, FromServer, Id, LogId, LOW_PACKAGES, Member, Message, MyKeys, Notice, PersonKeys, Position, PostsAt, PROTOCOL, Query, Secret, SecurityNote, Snapshot, Starts};
 type Stored<T> = rusqlite::Result<T>;
 
 #[path = "privacy.rs"]
@@ -120,6 +120,10 @@ pub struct Engine {
     voice: bool,
     /// Where a moderator wants this person to be: a Space and its voice channel.
     moved: Option<(Id, Id)>,
+    /// The feed on the screen, the newest number there, and how many posts came since.
+    watching: Option<(Feed, i64, i64)>,
+    /// How much of what others did with this person's posts they haven't seen.
+    unseen: i64,
     keys: Keys,
     /// What the server last said of this account's keys on this connection.
     mine: Option<MyKeys>,
@@ -188,6 +192,8 @@ impl Engine {
             notices: Vec::new(),
             voice: false,
             moved: None,
+            watching: None,
+            unseen: 0,
         }
     }
 
@@ -234,6 +240,31 @@ impl Engine {
         if self.greeted {
             self.out.push(FromApp::Shown { message });
         }
+    }
+
+    /// Says which feed is on the screen, with everything up to a number, so that the server tells of newer posts.
+    /// It is said again on each connection.
+    pub fn watch(&mut self, feed: Option<Feed>, after: i64) {
+        self.watching = feed.map(|feed| (feed, after, 0));
+        if self.greeted {
+            self.out.push(FromApp::Watch { feed, after });
+        }
+    }
+
+    fn say_watching(&mut self) {
+        if let Some((feed, after, _)) = self.watching {
+            self.out.push(FromApp::Watch { feed: Some(feed), after });
+        }
+    }
+
+    /// How many new posts there are in the feed on the screen, up to 100.
+    pub fn new_posts(&self) -> i64 {
+        self.watching.map_or(0, |(_, _, count)| count)
+    }
+
+    /// How much others did with this person's posts and comments that they haven't seen, up to 100.
+    pub fn unseen(&self) -> i64 {
+        self.unseen
     }
 
     /// Whether the server has calls.
@@ -552,6 +583,9 @@ impl Engine {
                 self.session = Some(session);
                 self.store.set_session(session)?;
                 self.say_attention();
+                self.say_watching();
+                // Nothing said is none.
+                self.unseen = 0;
                 if self.keys.account().is_some() {
                     self.ask_keys();
                 }
@@ -598,7 +632,7 @@ impl Engine {
                         // It goes once the server has said who is there now.
                     } else if failure.code.may_pass() {
                         self.later.insert(pending.seq, now + failure.wait.map_or(AGAIN, |ms| ms as i64));
-                    } else if matches!(pending.action, Action::NotifyLevel { .. } | Action::SecuritySeen { .. }) {
+                    } else if matches!(pending.action, Action::NotifyLevel { .. } | Action::SecuritySeen { .. } | Action::PostLike { .. } | Action::PostsSeen { .. } | Action::ActivitySeen { .. }) {
                         // There is nothing of theirs to keep, and nowhere to show it.
                         self.store.unqueue(pending.seq)?;
                     } else {
@@ -647,6 +681,14 @@ impl Engine {
                 if self.notices.len() < 20 {
                     self.notices.push(notice);
                 }
+            }
+            FromServer::Now { feed, activity } => {
+                if let (Some((feed, count)), Some(watching)) = (feed, &mut self.watching)
+                    && watching.0 == feed
+                {
+                    watching.2 = count;
+                }
+                self.unseen = activity.unwrap_or(self.unseen);
             }
             FromServer::Move { space, channel } => self.moved = Some((space, channel)),
             FromServer::Pong | FromServer::Unknown => {}
@@ -760,7 +802,7 @@ impl Engine {
                 }
                 Ok(())
             }
-            Snapshot::Space { space, roles, me, channels, counts, emotes, calls } => {
+            Snapshot::Space { space, roles, me, channels, counts, emotes, calls, posts } => {
                 let id = space.id;
                 self.store.write(|change| {
                     // After a restored backup the same numbers mean other things, so messages held by them are no use.
@@ -775,6 +817,7 @@ impl Engine {
                     }
                     change.set_emotes(id, &emotes)?;
                     change.set_calls(id, &calls)?;
+                    change.start_posts_at(id, posts)?;
                     for old in change.channel_ids(id)? {
                         if !channels.iter().any(|channel| channel.id == old) {
                             change.forget_channel(old)?;
@@ -879,6 +922,7 @@ fn apply(change: &Change, log: LogId, event: &Event, what: Option<What>) -> Stor
             What::Level { space, channel, level } => change.set_level(space, channel, level),
             What::Security { what, session } => change.add_security(&SecurityNote { n: event.n, at: event.at, what, session }),
             What::SecuritySeen { n } => change.security_seen(n),
+            What::PostsSeen { space, n } => change.set_posts_at(space, PostsAt { last: 0, seen: n }),
             _ => Ok(()),
         };
     };
@@ -896,6 +940,8 @@ fn apply(change: &Change, log: LogId, event: &Event, what: Option<What>) -> Stor
         (What::MemberChanged(member), _) => change.set_me(space, &member).map(|_| ()),
         (What::ChannelChanged(channel), _) => change.set_channel(space, &channel),
         (What::ChannelDeleted { channel }, _) => change.forget_channel(channel),
+        // One's own aren't new.
+        (What::SpacePosts { last }, _) if change.account()?.is_none_or(|me| me.name != event.by) => change.set_posts_at(space, PostsAt { last, seen: 0 }),
         (What::EmoteChanged(emote), _) => change.set_emote(space, &emote),
         (What::EmoteDeleted { emote }, _) => change.forget_emote(emote),
         (What::VoiceJoined(person), _) => change.set_in_call(space, &person),

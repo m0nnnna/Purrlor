@@ -216,3 +216,35 @@ async fn hidden_channels_keep_their_embeds_to_themselves(db: PgPool) {
     let (_again, frames) = den.server.hello(&den.token, &[], 1).await;
     assert!(!format!("{frames:?}").contains("cats.test"));
 }
+
+#[sqlx::test]
+async fn links_in_posts_have_embeds_too(db: PgPool) {
+    let Den { server, mut mochi, seen, .. } = den(db).await;
+    let post = Id::new();
+    mochi.act(Action::PostCreate { post, audience: Audience::Public, text: "see http://cats.test/page and http://cats.test/other".into(), files: vec![], repost: None }).await.unwrap();
+    let mut read = async || {
+        let Ok(Answer::Post { post, files, .. }) = mochi.get(Query::Post { post }).await else { panic!() };
+        (post.embeds, files)
+    };
+    let mut found = read().await;
+    for _ in 0..100 {
+        if found.0.len() == 2 { break }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        found = read().await;
+    }
+    let (embeds, files) = found;
+    assert_eq!(embeds.iter().map(|embed| embed.title.as_str()).collect::<Vec<_>>(), ["A cat", "Another"]);
+    let picture = embeds[0].image.clone().unwrap();
+    let query = &files.addresses.iter().find(|address| address.media == picture.media).unwrap().query;
+    assert_eq!(server.fetch(&picture.media, query).await.status(), StatusCode::OK);
+    // The author takes one away, and it doesn't come back with an edit. A link that goes takes its embed along.
+    let first = "http://cats.test/page";
+    mochi.act(Action::PostUnembed { post, url: first.into() }).await.unwrap();
+    let asked_before = asked(&seen).len();
+    mochi.act(Action::PostEdit { post, text: format!("only {first}") }).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let Ok(Answer::Post { post: now, .. }) = mochi.get(Query::Post { post }).await else { panic!() };
+    assert!(now.embeds.is_empty(), "{:?}", now.embeds);
+    assert_eq!(asked(&seen).len(), asked_before);
+    assert_eq!(server.stored().await, 0, "and nothing keeps their pictures");
+}

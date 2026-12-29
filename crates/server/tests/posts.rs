@@ -1,0 +1,674 @@
+//! Posts, feeds, comments, follows and profiles.
+#![allow(clippy::unwrap_used)]
+mod common;
+
+use std::{collections::{BTreeMap, BTreeSet}, sync::{Arc, Mutex}, time::{Duration, Instant}};
+
+use common::{Live, Server, png, server, server_with, upload};
+use purrlor_protocol::*;
+use reqwest::StatusCode;
+use sqlx::PgPool;
+
+struct Cat {
+    id: Id,
+    name: String,
+    token: String,
+    live: Live,
+}
+
+impl Cat {
+    async fn new(server: &Server, name: &str) -> Self {
+        let token = server.sign_up(name).await;
+        let (live, frames) = server.hello(&token, &[], 0).await;
+        let FromServer::Snapshot { state: Snapshot::Account { account, .. }, .. } = &frames[0] else { panic!("{frames:?}") };
+        Self { id: account.id, name: account.name.clone(), token, live }
+    }
+
+    async fn ok(&mut self, action: Action) {
+        let what = format!("{action:?}");
+        self.live.act(action).await.unwrap_or_else(|code| panic!("{what}: {code:?}"));
+    }
+
+    async fn no(&mut self, action: Action) -> Code {
+        let what = format!("{action:?}");
+        self.live.act(action).await.err().unwrap_or_else(|| panic!("{what} worked"))
+    }
+
+    async fn post(&mut self, audience: Audience, text: &str) -> Id {
+        let post = Id::new();
+        self.ok(make(post, audience, text)).await;
+        post
+    }
+
+    async fn repost(&mut self, audience: Audience, text: &str, repost: Id) -> Result<Id, Code> {
+        let post = Id::new();
+        self.live.act(Action::PostCreate { post, audience, text: text.into(), files: vec![], repost: Some(repost) }).await.map(|_| post)
+    }
+
+    async fn comment(&mut self, post: Id, text: &str, reply: Option<Id>) -> Id {
+        let comment = Id::new();
+        self.ok(Action::CommentCreate { post, comment, text: text.into(), reply, files: vec![] }).await;
+        comment
+    }
+
+    async fn page(&mut self, feed: Feed, before: Option<i64>) -> (Vec<Post>, bool, i64) {
+        match self.live.get(Query::Feed { feed, before, files: false }).await.unwrap() {
+            Answer::Feed { posts, more, at, .. } => (posts, more, at),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn feed(&mut self, feed: Feed) -> Vec<String> {
+        self.page(feed, None).await.0.into_iter().map(|post| post.text).collect()
+    }
+
+    async fn one(&mut self, post: Id) -> Result<(Post, Vec<Comment>), Code> {
+        match self.live.get(Query::Post { post }).await? {
+            Answer::Post { post, comments, .. } => Ok((*post, comments)),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn sees(&mut self, post: Id) -> bool {
+        match self.one(post).await {
+            Ok(_) => true,
+            Err(code) => { assert_eq!(code, Code::NotFound); false }
+        }
+    }
+
+    async fn activity(&mut self) -> Vec<Activity> {
+        match self.live.get(Query::Activity { before: None }).await.unwrap() {
+            Answer::Activity { activity, .. } => activity,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn profile(&mut self, name: &str) -> Result<Profile, Code> {
+        match self.live.get(Query::Profile { name: name.into() }).await? {
+            Answer::Profile { profile, .. } => Ok(*profile),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn follow(&mut self, account: Id) {
+        self.ok(Action::FollowPerson { account, following: true }).await;
+    }
+}
+
+fn make(post: Id, audience: Audience, text: &str) -> Action {
+    Action::PostCreate { post, audience, text: text.into(), files: vec![], repost: None }
+}
+
+struct Den {
+    server: Server,
+    space: Id,
+    mochi: Cat,
+    luna: Cat,
+    /// In no Space.
+    tofu: Cat,
+}
+
+async fn den(db: PgPool) -> Den {
+    let server = server(db).await;
+    let (mut mochi, mut luna, tofu) = (Cat::new(&server, "mochi").await, Cat::new(&server, "luna").await, Cat::new(&server, "tofu").await);
+    let (space, _) = mochi.live.space().await;
+    luna.ok(Action::SpaceJoin { space, invite: None }).await;
+    Den { server, space, mochi, luna, tofu }
+}
+
+/// The next counts of what is new.
+async fn now(live: &mut Live) -> (Option<(Feed, i64)>, Option<i64>) {
+    loop {
+        if let FromServer::Now { feed, activity } = live.next().await {
+            return (feed, activity);
+        }
+    }
+}
+
+/// Waits for the count of what they haven't seen to be this. It may be told more than once.
+async fn unseen(live: &mut Live, count: i64) {
+    while now(live).await.1 != Some(count) {}
+}
+
+async fn heard(live: &mut Live) {
+    live.send(FromApp::Ping).await;
+    while !matches!(live.next().await, FromServer::Pong) {}
+}
+
+#[sqlx::test]
+async fn each_audience_sees_what_it_should(db: PgPool) {
+    let Den { server, space, mut mochi, mut luna, mut tofu } = den(db).await;
+    let (author, token) = (mochi.id, mochi.token.clone());
+    tofu.follow(mochi.id).await;
+    // Who sees it: the author, a member who doesn't follow, a follower who isn't a member.
+    let audiences = [(Audience::Public, [true, true, true]), (Audience::Followers, [true, false, true]), (Audience::Space(space), [true, true, false]), (Audience::OnlyMe, [true, false, false])];
+    for (at, (audience, sees)) in audiences.into_iter().enumerate() {
+        let (post, comment, text) = (Id::new(), Id::new(), format!("{audience}"));
+        let shown = upload(&server, &token, &png(40, 30, 10 + at as u8)).await;
+        let said = upload(&server, &token, &png(40, 30, 20 + at as u8)).await;
+        mochi.ok(Action::PostCreate { post, audience, text: text.clone(), files: vec![shown.clone()], repost: None }).await;
+        mochi.ok(Action::CommentCreate { post, comment, text: "mine".into(), reply: None, files: vec![said.clone()] }).await;
+        for (cat, sees) in [&mut mochi, &mut luna, &mut tofu].into_iter().zip(sees) {
+            let who = format!("{} and {audience}", cat.name);
+            assert_eq!(cat.sees(post).await, sees, "{who}");
+            assert_eq!(cat.feed(Feed::Person(author)).await.contains(&text), sees, "{who}: a person's posts");
+            assert_eq!(cat.feed(Feed::Everyone).await.contains(&text), audience == Audience::Public, "{who}: everyone's");
+            assert_eq!(cat.live.get(Query::Comments { post, before: i64::MAX }).await.is_ok(), sees, "{who}: comments");
+            for file in [&shown, &said] {
+                assert_eq!(cat.live.address(&file.media).await.is_some(), sees, "{who}: files");
+            }
+            for action in [Action::PostLike { post, liked: true }, Action::CommentCreate { post, comment: Id::new(), text: "hi".into(), reply: None, files: vec![] }] {
+                assert_eq!(cat.live.act(action).await.err(), (!sees).then_some(Code::NotFound), "{who}");
+            }
+        }
+    }
+    assert!(luna.live.get(Query::Feed { feed: Feed::Space(space), before: None, files: false }).await.is_ok());
+    assert_eq!(tofu.live.get(Query::Feed { feed: Feed::Space(space), before: None, files: false }).await, Err(Code::NotFound));
+    assert_eq!(tofu.no(make(Id::new(), Audience::Space(space), "let me in")).await, Code::NotFound);
+    assert_eq!(tofu.live.get(Query::Feed { feed: Feed::Unknown, before: None, files: false }).await, Err(Code::BadRequest));
+    // What isn't followed any more is gone, and so is a Space's once one has left: also one's own.
+    tofu.ok(Action::FollowPerson { account: mochi.id, following: false }).await;
+    assert!(!tofu.feed(Feed::Person(mochi.id)).await.contains(&"followers".into()));
+    let mine = luna.post(Audience::Space(space), "luna's").await;
+    luna.ok(Action::SpaceLeave { space }).await;
+    assert!(!luna.sees(mine).await);
+    assert!(luna.feed(Feed::Person(luna.id)).await.is_empty());
+    assert_eq!(luna.no(Action::PostEdit { post: mine, text: "still mine".into() }).await, Code::NotFound);
+    // They may still take it away.
+    luna.ok(Action::PostDelete { post: mine }).await;
+    assert!(!mochi.sees(mine).await);
+}
+
+#[sqlx::test]
+async fn a_post_is_checked_and_made_once(db: PgPool) {
+    let Den { server, space, mut mochi, mut luna, .. } = den(db).await;
+    assert_eq!(mochi.no(make(Id::new(), Audience::Public, " \n")).await, Code::BadRequest);
+    assert_eq!(mochi.no(make(Id::new(), Audience::Unknown, "hi")).await, Code::BadRequest);
+    assert_eq!(mochi.no(make(Id::new(), Audience::Public, &"x".repeat(MAX_TEXT + 1))).await, Code::TooLarge);
+    let picture = upload(&server, &mochi.token, &png(40, 30, 1)).await;
+    let words = upload(&server, &mochi.token, b"just some words").await;
+    let with = |files| Action::PostCreate { post: Id::new(), audience: Audience::Public, text: String::new(), files, repost: None };
+    assert_eq!(mochi.no(with(vec![words])).await, Code::BadRequest, "only pictures and videos");
+    assert_eq!(mochi.no(with(vec![picture.clone(); MAX_POST_FILES + 1])).await, Code::TooLarge);
+    assert!(luna.live.act(with(vec![picture.clone()])).await.is_err(), "it isn't hers to show");
+    mochi.ok(with(vec![picture])).await;
+
+    let post = mochi.post(Audience::Public, "once").await;
+    mochi.ok(make(post, Audience::Public, "once")).await;
+    assert_eq!(luna.no(make(post, Audience::Public, "taken")).await, Code::Conflict);
+    assert_eq!(mochi.feed(Feed::Everyone).await, ["once", ""]);
+    mochi.ok(Action::PostDelete { post }).await;
+    mochi.ok(Action::PostDelete { post }).await;
+    // The first try, arriving late.
+    mochi.ok(make(post, Audience::Public, "once")).await;
+    assert_eq!(mochi.feed(Feed::Everyone).await, [""]);
+
+    // In a Space it takes the permission. A DM has no posts.
+    
+    mochi.ok(Action::RoleChange { space, role: space, name: None, color: None, add: Permissions::default(), remove: [Permission::PostCreate, Permission::MessageReact].into_iter().collect() }).await;
+    assert_eq!(luna.no(make(Id::new(), Audience::Space(space), "hi")).await, Code::Forbidden);
+    let out = luna.post(Audience::Public, "hi").await;
+    assert_eq!(luna.no(Action::PostAudience { post: out, audience: Audience::Space(space) }).await, Code::Forbidden);
+    let theirs = mochi.post(Audience::Space(space), "from the owner").await;
+    assert_eq!(luna.no(Action::PostLike { post: theirs, liked: true }).await, Code::Forbidden);
+    luna.comment(theirs, "but I may talk", None).await;
+    let (add, remove) = ([Permission::PostCreate].into_iter().collect(), [Permission::MessageFiles].into_iter().collect());
+    mochi.ok(Action::RoleChange { space, role: space, name: None, color: None, add, remove }).await;
+    let files = vec![upload(&server, &luna.token, &png(40, 30, 9)).await];
+    assert_eq!(luna.no(Action::PostCreate { post: Id::new(), audience: Audience::Space(space), text: "look".into(), files: files.clone(), repost: None }).await, Code::Forbidden);
+    assert_eq!(luna.no(Action::CommentCreate { post: theirs, comment: Id::new(), text: "look".into(), reply: None, files: files.clone() }).await, Code::Forbidden);
+    let out = Id::new();
+    luna.ok(Action::PostCreate { post: out, audience: Audience::Public, text: "look".into(), files, repost: None }).await;
+    assert_eq!(luna.no(Action::PostAudience { post: out, audience: Audience::Space(space) }).await, Code::Forbidden, "nor by moving it there");
+    luna.post(Audience::Space(space), "words are fine").await;
+}
+
+#[sqlx::test]
+async fn reposts_show_what_they_may(db: PgPool) {
+    let Den { server: _server, space, mut mochi, mut luna, mut tofu, .. } = den(db).await;
+    let post = mochi.post(Audience::Public, "look at this").await;
+    let bare = luna.repost(Audience::Public, "", post).await.unwrap();
+    assert_eq!(luna.repost(Audience::Public, "", post).await, Err(Code::Conflict), "once each");
+    let quote = tofu.repost(Audience::Public, "wow", bare).await.unwrap();
+    let (shown, _) = tofu.one(quote).await.unwrap();
+    assert_eq!(shown.original.as_ref().map(|post| (post.id, post.text.as_str())), Some((post, "look at this")), "through a bare one to what it shows");
+    let (seen, _) = luna.one(post).await.unwrap();
+    assert_eq!((seen.reposts, seen.reposted), (2, Some(bare)));
+
+    // It never goes to more people than the original.
+    let ours = mochi.post(Audience::Space(space), "just us").await;
+    for audience in [Audience::Public, Audience::Followers] {
+        assert_eq!(luna.repost(audience, "psst", ours).await, Err(Code::Forbidden));
+    }
+    let inside = luna.repost(Audience::Space(space), "for us", ours).await.unwrap();
+    assert_eq!(luna.no(Action::PostAudience { post: inside, audience: Audience::Public }).await, Code::Forbidden);
+    assert_eq!(tofu.repost(Audience::Public, "", ours).await, Err(Code::NotFound));
+    // The original went to fewer people: the repost stays, without it.
+    mochi.ok(Action::PostAudience { post, audience: Audience::OnlyMe }).await;
+    let (shown, _) = tofu.one(quote).await.unwrap();
+    assert!(shown.repost && shown.original.is_none());
+    mochi.ok(Action::PostAudience { post, audience: Audience::Public }).await;
+    assert!(tofu.one(quote).await.unwrap().0.original.is_some());
+
+    tofu.ok(Action::PostDelete { post: quote }).await;
+    assert_eq!(luna.one(post).await.unwrap().0.reposts, 1);
+    let quote = tofu.repost(Audience::Public, "again", post).await.unwrap();
+    // With it go the reposts that said nothing.
+    mochi.ok(Action::PostDelete { post }).await;
+    assert!(!luna.sees(bare).await);
+    let (shown, _) = tofu.one(quote).await.unwrap();
+    assert!(shown.repost && shown.original.is_none() && shown.text == "again");
+    // A Space that goes takes its reposts out of the count.
+    let post = mochi.post(Audience::Public, "count me").await;
+    luna.repost(Audience::Space(space), "", post).await.unwrap();
+    assert_eq!(tofu.one(post).await.unwrap().0.reposts, 1);
+    mochi.ok(Action::SpaceDelete { space }).await;
+    assert_eq!(tofu.one(post).await.unwrap().0.reposts, 0);
+}
+
+#[sqlx::test]
+async fn after_others_commented_it_only_goes_to_fewer(db: PgPool) {
+    let Den { server: _server, space, mut mochi, mut luna, .. } = den(db).await;
+    let post = mochi.post(Audience::Space(space), "ours").await;
+    mochi.comment(post, "my own", None).await;
+    let to = |audience| Action::PostAudience { post, audience };
+    mochi.ok(to(Audience::Public)).await;
+    mochi.ok(to(Audience::Space(space))).await;
+    let comment = luna.comment(post, "said among us", None).await;
+    assert_eq!(mochi.no(to(Audience::Public)).await, Code::Forbidden);
+    assert_eq!(luna.no(to(Audience::OnlyMe)).await, Code::Forbidden);
+    mochi.ok(to(Audience::OnlyMe)).await;
+    assert_eq!(mochi.no(to(Audience::Public)).await, Code::Forbidden, "nor by a detour");
+    assert!(!luna.sees(post).await);
+    // Whoever wrote it may take it back, though they can't see it.
+    luna.ok(Action::CommentDelete { post, comment }).await;
+    mochi.ok(to(Audience::Public)).await;
+}
+
+#[sqlx::test]
+async fn deleting_leaves_nothing(db: PgPool) {
+    let Den { server, space, mut mochi, mut luna, mut tofu } = den(db).await;
+    let (shown, said) = (upload(&server, &mochi.token, &png(400, 300, 1)).await, upload(&server, &luna.token, &png(400, 300, 2)).await);
+    let (post, comment) = (Id::new(), Id::new());
+    mochi.ok(Action::PostCreate { post, audience: Audience::Public, text: String::new(), files: vec![shown], repost: None }).await;
+    luna.ok(Action::CommentCreate { post, comment, text: String::new(), reply: None, files: vec![said] }).await;
+    luna.ok(Action::PostLike { post, liked: true }).await;
+    assert_eq!(mochi.activity().await.len(), 2);
+    assert_eq!(tofu.no(Action::CommentDelete { post, comment }).await, Code::Forbidden);
+    assert_eq!(tofu.no(Action::PostDelete { post }).await, Code::Forbidden);
+    let before = server.stored().await;
+    // One's own post is one's own to tidy.
+    mochi.ok(Action::CommentDelete { post, comment }).await;
+    luna.ok(Action::CommentCreate { post, comment, text: "late".into(), reply: None, files: vec![] }).await;
+    let (now, comments) = tofu.one(post).await.unwrap();
+    assert_eq!((now.comments, comments.len(), now.likes), (0, 0, 1));
+    mochi.ok(Action::PostDelete { post }).await;
+    assert!(mochi.activity().await.is_empty());
+    for table in ["select count(*) from post_likes", "select count(*) from comments", "select count(*) from post_media"] {
+        assert_eq!(sqlx::query_scalar::<_, i64>(table).fetch_one(&server.db).await.unwrap(), 0, "{table}");
+    }
+    // The one who deleted Luna's comment isn't who uploaded its picture, but nothing shows it now.
+    for _ in 0..50 {
+        if server.stored().await == before - 2 { break }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(server.stored().await, before - 2);
+
+    // Moderators delete in their Space, and it is noted. Elsewhere it takes an admin.
+    let (inside, outside) = (luna.post(Audience::Space(space), "rude").await, luna.post(Audience::Public, "rude").await);
+    let comment = luna.comment(inside, "ruder", None).await;
+    let hidden = luna.post(Audience::OnlyMe, "secret").await;
+    mochi.ok(Action::CommentDelete { post: inside, comment }).await;
+    mochi.ok(Action::PostDelete { post: inside }).await;
+    assert!(!luna.sees(inside).await);
+    let Answer::Audit { lines, .. } = mochi.live.get(Query::Audit { space, before: None }).await.unwrap() else { panic!() };
+    let noted: Vec<&str> = lines.iter().map(|line| line.action.as_str()).collect();
+    assert!(noted.contains(&"post.delete") && noted.contains(&"comment.delete"), "{noted:?}");
+    assert_eq!(mochi.no(Action::PostDelete { post: outside }).await, Code::Forbidden);
+    assert!(purrlor_server::make_admin(&server.db, "tofu").await.unwrap());
+    let (mut admin, _) = server.hello(&tofu.token, &[], 0).await;
+    admin.act(Action::PostDelete { post: outside }).await.unwrap();
+    assert!(!luna.sees(outside).await);
+    // What they can't see they can't tell from what isn't there.
+    admin.act(Action::PostDelete { post: hidden }).await.unwrap();
+    assert!(luna.sees(hidden).await);
+}
+
+#[sqlx::test]
+async fn comments_come_in_pages_and_answer_each_other(db: PgPool) {
+    let Den { server: _server, mut mochi, mut luna, .. } = den(db).await;
+    let post = mochi.post(Audience::Public, "talk").await;
+    let first = luna.comment(post, "0", None).await;
+    for at in 1..COMMENTS + 5 {
+        luna.comment(post, &at.to_string(), None).await;
+    }
+    let reply = mochi.comment(post, "to the first", Some(first)).await;
+    let Answer::Post { post: seen, comments, more, .. } = luna.live.get(Query::Post { post }).await.unwrap() else { panic!() };
+    assert_eq!((seen.comments as usize, comments.len(), more), (COMMENTS + 6, COMMENTS, true));
+    let last = comments.last().unwrap();
+    assert_eq!((last.id, last.reply.as_ref().map(|to| (to.comment, to.by.name.clone()))), (reply, Some((first, luna.name.clone()))));
+    let Answer::Comments { comments: older, more, .. } = luna.live.get(Query::Comments { post, before: comments[0].n }).await.unwrap() else { panic!() };
+    assert!(!more);
+    let all: Vec<String> = older.iter().chain(&comments).map(|comment| comment.text.clone()).take(COMMENTS + 5).collect();
+    assert_eq!(all, (0..COMMENTS + 5).map(|at| at.to_string()).collect::<Vec<_>>());
+
+    let other = mochi.post(Audience::Public, "elsewhere").await;
+    let to = |post, reply| Action::CommentCreate { post, comment: Id::new(), text: "hm".into(), reply: Some(reply), files: vec![] };
+    assert_eq!(luna.no(to(other, first)).await, Code::BadRequest);
+    assert_eq!(luna.no(Action::CommentEdit { post, comment: reply, text: "no".into() }).await, Code::Forbidden);
+    luna.ok(Action::CommentEdit { post, comment: first, text: "zero".into() }).await;
+    luna.ok(Action::CommentDelete { post, comment: first }).await;
+    luna.ok(to(post, first)).await;
+    let (_, comments) = luna.one(post).await.unwrap();
+    assert!(comments.iter().all(|comment| comment.reply.is_none()), "what they answered is gone");
+}
+
+#[sqlx::test]
+async fn the_home_feed_is_who_one_follows(db: PgPool) {
+    let Den { server, space, mut mochi, mut luna, mut tofu } = den(db).await;
+    tofu.post(Audience::Public, "stranger").await;
+    mochi.post(Audience::Public, "one").await;
+    mochi.post(Audience::Space(space), "two").await;
+    luna.post(Audience::OnlyMe, "three").await;
+    assert_eq!(luna.feed(Feed::Home).await, ["three"]);
+    luna.follow(mochi.id).await;
+    assert_eq!(luna.feed(Feed::Home).await, ["three", "two", "one"]);
+    // Followed twice over, it is still one post.
+    luna.ok(Action::FollowSpace { space, following: true }).await;
+    assert_eq!(luna.feed(Feed::Home).await, ["three", "two", "one"]);
+    luna.ok(Action::FollowPerson { account: mochi.id, following: false }).await;
+    assert_eq!(luna.feed(Feed::Home).await, ["three", "two"]);
+    let Answer::Follows { people, spaces, .. } = luna.live.get(Query::Follows {}).await.unwrap() else { panic!() };
+    assert_eq!((people.len(), spaces), (0, vec![space]));
+    luna.ok(Action::SpaceLeave { space }).await;
+    luna.ok(Action::SpaceJoin { space, invite: None }).await;
+    assert_eq!(luna.feed(Feed::Home).await, ["three"], "leaving ended it");
+    assert_eq!(luna.no(Action::FollowPerson { account: luna.id, following: true }).await, Code::BadRequest);
+    assert_eq!(luna.no(Action::FollowPerson { account: Id::new(), following: true }).await, Code::NotFound);
+    assert_eq!(tofu.no(Action::FollowSpace { space, following: true }).await, Code::NotFound);
+    // Only those with something to look at.
+    let picture = upload(&server, &tofu.token, &png(40, 30, 1)).await;
+    tofu.ok(Action::PostCreate { post: Id::new(), audience: Audience::Public, text: "a picture".into(), files: vec![picture.clone()], repost: None }).await;
+    let Answer::Feed { posts, files, .. } = luna.live.get(Query::Feed { feed: Feed::Person(tofu.id), before: None, files: true }).await.unwrap() else { panic!() };
+    assert_eq!(posts.len(), 1);
+    assert_eq!(server.fetch(&picture.media, &files.addresses[0].query).await.status(), StatusCode::OK, "it comes with what opens it");
+}
+
+/// Everything posted while others read turns up exactly once, in order, whichever way it is read.
+#[sqlx::test]
+async fn pages_miss_and_repeat_nothing_while_people_post(db: PgPool) {
+    const EACH: usize = 40;
+    let server = server(db).await;
+    let mut cats = Vec::new();
+    for name in ["a", "b", "c", "d", "e", "f"] {
+        cats.push(Cat::new(&server, &format!("cat{name}")).await);
+    }
+    let mut reader = cats.pop().unwrap();
+    let posting: Vec<_> = cats.into_iter().map(|mut cat| tokio::spawn(async move {
+        for _ in 0..EACH {
+            cat.post(Audience::Public, "meow").await;
+        }
+    })).collect();
+    // Reads what is new since the last time, over and over.
+    let (mut seen, mut had, total) = (Vec::new(), 0, posting.len() * EACH);
+    while seen.len() < total {
+        let (mut new, mut before, mut top) = (Vec::new(), None, None);
+        loop {
+            let (posts, more, at) = reader.page(Feed::Everyone, before).await;
+            top.get_or_insert(at);
+            before = posts.last().map(|post| post.n);
+            let fresh: Vec<_> = posts.iter().filter(|post| post.n > had).map(|post| (post.n, post.id)).collect();
+            let through = fresh.len() < posts.len();
+            new.extend(fresh);
+            if through || !more { break }
+        }
+        new.retain(|(n, _)| *n <= top.unwrap());
+        had = top.unwrap();
+        new.reverse();
+        seen.extend(new);
+    }
+    for each in posting {
+        each.await.unwrap();
+    }
+    assert_eq!(seen.len(), total);
+    assert!(seen.is_sorted() && seen.iter().map(|(_, id)| *id).collect::<BTreeSet<_>>().len() == total);
+}
+
+#[sqlx::test]
+async fn a_watched_feed_says_what_is_new(db: PgPool) {
+    let Den { server: _server, space, mut mochi, mut luna, mut tofu, .. } = den(db).await;
+    luna.follow(mochi.id).await;
+    let (_, _, at) = luna.page(Feed::Home, None).await;
+    // Posted between reading and watching.
+    let early = mochi.post(Audience::Followers, "early").await;
+    luna.live.send(FromApp::Watch { feed: Some(Feed::Home), after: at }).await;
+    assert_eq!(now(&mut luna.live).await, (Some((Feed::Home, 1)), None));
+    mochi.post(Audience::Space(space), "ours").await;
+    assert_eq!(now(&mut luna.live).await, (Some((Feed::Home, 2)), None));
+    tofu.post(Audience::Public, "a stranger's").await;
+    luna.post(Audience::Public, "my own").await;
+    mochi.post(Audience::OnlyMe, "a secret").await;
+    mochi.ok(Action::PostDelete { post: early }).await;
+    assert_eq!(now(&mut luna.live).await, (Some((Feed::Home, 1)), None), "none of those counted");
+    // Not one's to watch: nothing comes, and nothing breaks.
+    tofu.live.send(FromApp::Watch { feed: Some(Feed::Space(space)), after: 0 }).await;
+    heard(&mut tofu.live).await;
+    mochi.post(Audience::Space(space), "still ours").await;
+    assert_eq!(now(&mut luna.live).await, (Some((Feed::Home, 2)), None));
+    tofu.live.quiet().await;
+    luna.live.send(FromApp::Watch { feed: None, after: 0 }).await;
+    heard(&mut luna.live).await;
+    mochi.post(Audience::Public, "unwatched").await;
+    luna.live.quiet().await;
+}
+
+#[sqlx::test]
+async fn a_space_has_new_posts_until_they_are_seen(db: PgPool) {
+    let Den { server, space, mut mochi, mut luna, mut tofu } = den(db).await;
+    let at = async |cat: &Cat| {
+        let (_live, frames) = server.hello(&cat.token, &[], 1).await;
+        let Some(FromServer::Snapshot { state: Snapshot::Space { posts, .. }, .. }) = frames.into_iter().nth(1) else { panic!() };
+        posts
+    };
+    let post = mochi.post(Audience::Space(space), "news").await;
+    let n = luna.one(post).await.unwrap().0.n;
+    assert_eq!(at(&luna).await, PostsAt { last: n, seen: 0 });
+    assert_eq!(at(&mochi).await.last, 0, "one's own isn't new");
+    tofu.ok(Action::SpaceJoin { space, invite: None }).await;
+    assert_eq!(at(&tofu).await, PostsAt { last: n, seen: n }, "nor what was there before");
+    luna.ok(Action::PostsSeen { space, n: i64::MAX }).await;
+    assert_eq!(at(&luna).await, PostsAt { last: n, seen: n }, "never further than there is");
+    luna.ok(Action::PostsSeen { space, n: 1 }).await;
+    assert_eq!(at(&luna).await.seen, n);
+}
+
+#[sqlx::test]
+async fn people_hear_once_what_concerns_them(db: PgPool) {
+    let Den { server, space, mut mochi, mut luna, mut tofu } = den(db).await;
+    let post = mochi.post(Audience::Space(space), "hello @luna and @tofu").await;
+    let (shown, _) = luna.one(post).await.unwrap();
+    assert_eq!(shown.mentions, [luna.name.clone()], "Tofu can't see it");
+    assert!(tofu.activity().await.is_empty());
+    assert_eq!(luna.activity().await[0].what, Happened::Mention);
+
+    let mine = mochi.post(Audience::Public, "mine").await;
+    let first = luna.comment(mine, "one", None).await;
+    // It is a comment on Mochi's post too, but heard of once.
+    luna.comment(mine, "@mochi yes", None).await;
+    mochi.comment(mine, "@luna right", Some(first)).await;
+    tofu.ok(Action::PostLike { post: mine, liked: true }).await;
+    tofu.ok(Action::PostLike { post: mine, liked: true }).await;
+    luna.repost(Audience::OnlyMe, "for later", mine).await.unwrap();
+    luna.repost(Audience::Public, "nice", mine).await.unwrap();
+    let what = |all: Vec<Activity>| all.into_iter().map(|each| (each.what, each.text)).collect::<Vec<_>>();
+    assert_eq!(what(mochi.activity().await), [(Happened::Repost, "nice".into()), (Happened::Like, "mine".into()), (Happened::Mention, "@mochi yes".into()), (Happened::Comment, "one".into())]);
+    assert_eq!(luna.activity().await[0].what, Happened::Reply);
+    let noted: i64 = sqlx::query_scalar("select count(*) from activity where what = 'repost'").fetch_one(&server.db).await.unwrap();
+    assert_eq!(noted, 1, "a repost for nobody is noted for nobody");
+
+    // The count is there on arriving, goes with an unlike, and with having seen it.
+    let (mut live, _) = server.hello(&mochi.token, &[], 1).await;
+    unseen(&mut live, 4).await;
+    tofu.ok(Action::PostLike { post: mine, liked: false }).await;
+    unseen(&mut live, 3).await;
+    let n = mochi.activity().await[1].n;
+    mochi.ok(Action::ActivitySeen { n }).await;
+    unseen(&mut live, 1).await;
+    // What happened on what they can't see any more isn't theirs to read.
+    luna.ok(Action::SpaceLeave { space }).await;
+    assert!(luna.activity().await.iter().all(|each| each.post != post));
+}
+
+#[sqlx::test]
+async fn edits_mention_without_telling(db: PgPool) {
+    let Den { server: _server, mut mochi, mut luna, .. } = den(db).await;
+    let post = mochi.post(Audience::Public, "hello").await;
+    assert_eq!(luna.no(Action::PostEdit { post, text: "mine".into() }).await, Code::Forbidden);
+    assert_eq!(mochi.no(Action::PostEdit { post, text: " ".into() }).await, Code::BadRequest);
+    mochi.ok(Action::PostEdit { post, text: "hello @luna".into() }).await;
+    let (shown, _) = luna.one(post).await.unwrap();
+    assert!(shown.edited && shown.mentions == [luna.name.clone()]);
+    assert!(luna.activity().await.is_empty());
+    let bare = luna.repost(Audience::Public, "", post).await.unwrap();
+    assert_eq!(luna.no(Action::PostEdit { post: bare, text: "words".into() }).await, Code::BadRequest);
+}
+
+#[sqlx::test]
+async fn profiles_show_what_was_put_there(db: PgPool) {
+    let Den { server, mut mochi, mut luna, .. } = den(db).await;
+    let empty = |display: Option<&str>| Action::ProfileChange { display: display.map(Into::into), bio: None, color: None, avatar: None, banner: None, page: None };
+    let (face, wide, art) = (upload(&server, &mochi.token, &png(64, 64, 1)).await, upload(&server, &mochi.token, &png(300, 100, 2)).await, upload(&server, &mochi.token, &png(100, 100, 3)).await);
+    let page = Page(vec![
+        PageBlock::Text { title: "Hi".into(), text: "I nap".into() },
+        PageBlock::Links { links: vec![PageLink { title: "Home".into(), url: "https://cats.example/".into() }] },
+        PageBlock::Gallery { files: vec![art.clone()] },
+    ]);
+    mochi.ok(Action::ProfileChange { display: Some("  Mochi\u{202e} the\nCat ".into()), bio: Some("Naps".into()), color: Some("#ff8800".into()), avatar: Some(face.media.clone()), banner: Some(wide.media.clone()), page: Some(page.clone()) }).await;
+    let seen = luna.profile("@mochi:purr.example").await.unwrap();
+    assert!(!seen.person.display.contains(['\u{202e}', '\n']), "{:?}", seen.person.display);
+    assert_eq!((seen.bio.as_str(), seen.color.as_str(), seen.person.avatar.as_ref(), seen.page.0.len()), ("Naps", "#ff8800", Some(&face.media), 3));
+    assert_eq!(seen.page.0[2].files()[0].hash(), art.hash());
+    for file in [&face, &wide, &art] {
+        assert!(luna.live.address(&file.media).await.is_some());
+    }
+    assert_eq!(luna.profile("nobody").await, Err(Code::NotFound));
+    assert_eq!(luna.profile("@mochi:else.example").await, Err(Code::NotFound));
+    let post = mochi.post(Audience::Public, "hi").await;
+    assert_eq!(luna.one(post).await.unwrap().0.by, seen.person, "posts show it");
+    // What isn't said stays, and what an old picture was for is gone.
+    mochi.ok(empty(Some(""))).await;
+    mochi.ok(Action::ProfileChange { display: None, bio: None, color: None, avatar: Some(String::new()), banner: None, page: None }).await;
+    let seen = luna.profile("mochi").await.unwrap();
+    assert!(seen.person.display.is_empty() && seen.person.avatar.is_none() && seen.banner.is_some() && seen.bio == "Naps");
+    assert!(luna.live.address(&face.media).await.is_none());
+
+    let change = |page| Action::ProfileChange { display: None, bio: None, color: None, avatar: None, banner: None, page: Some(Page(page)) };
+    let link = |url: &str| change(vec![PageBlock::Links { links: vec![PageLink { title: "x".into(), url: url.into() }] }]);
+    assert_eq!(mochi.no(link("javascript:alert(1)")).await, Code::BadRequest);
+    assert_eq!(mochi.no(change(vec![PageBlock::Text { title: "x".into(), text: "y".into() }; MAX_BLOCKS + 1])).await, Code::TooLarge);
+    assert_eq!(mochi.no(change(vec![PageBlock::Gallery { files: vec![] }])).await, Code::BadRequest);
+    let unshown = upload(&server, &mochi.token, &png(100, 100, 4)).await;
+    assert!(luna.live.act(change(vec![PageBlock::Picture { file: unshown, caption: String::new() }])).await.is_err(), "someone else's upload");
+    assert_eq!(mochi.no(empty(Some(&"x".repeat(MAX_DISPLAY + 1)))).await, Code::TooLarge);
+    assert_eq!(mochi.no(Action::ProfileChange { display: None, bio: None, color: Some("red; x".into()), avatar: None, banner: None, page: None }).await, Code::BadRequest);
+    let Answer::People { people, .. } = luna.live.get(Query::People { accounts: vec![mochi.id, luna.id, Id::new()] }).await.unwrap() else { panic!() };
+    assert_eq!(people.len(), 2);
+    assert_eq!(luna.live.get(Query::People { accounts: vec![mochi.id; 101] }).await, Err(Code::TooLarge));
+}
+
+#[sqlx::test]
+async fn posting_has_a_pace(db: PgPool) {
+    let server = server_with(db, |config| (config.limits.posts, config.limits.comments) = ((0.001, 2.0), (0.001, 1.0))).await;
+    let mut mochi = Cat::new(&server, "mochi").await;
+    let post = mochi.post(Audience::Public, "1").await;
+    mochi.post(Audience::Public, "2").await;
+    assert_eq!(mochi.no(make(Id::new(), Audience::Public, "3")).await, Code::SlowDown);
+    mochi.comment(post, "1", None).await;
+    assert_eq!(mochi.no(Action::CommentCreate { post, comment: Id::new(), text: "2".into(), reply: None, files: vec![] }).await, Code::SlowDown);
+}
+
+/// With 100,000 posts by 2,000 people, of whom this one follows 500, any page still comes at once.
+#[sqlx::test]
+async fn a_hundred_thousand_posts_are_no_slower(db: PgPool) {
+    let Den { server, space, mut mochi, mut luna, .. } = den(db).await;
+    mochi.post(Audience::Space(space), "ours").await;
+    for query in [
+        "insert into accounts (id, name, password) select gen_random_uuid(), 'kitten' || at, '' from generate_series(1, 2000) at",
+        "insert into posts (id, account, n, at, audience, text) select gen_random_uuid(), a.id, at, at, case when at % 10 = 0 then 'only_me' when at % 3 = 0 then 'followers' else 'public' end, 'meow ' || at
+         from generate_series(1, 100000) at join (select id, row_number() over () - 1 as place from accounts where name like 'kitten%') a on a.place = at * 7919 % 2000",
+        "insert into follows (account, person) select l.id, k.id from accounts l, (select id from accounts where name like 'kitten%' limit 500) k where l.name = 'luna'",
+        "analyze",
+    ] {
+        sqlx::query(query).execute(&server.db).await.unwrap();
+    }
+    let busy = Id(sqlx::query_scalar("select account from posts where n = 5000").fetch_one(&server.db).await.unwrap());
+    luna.ok(Action::FollowSpace { space, following: true }).await;
+    for feed in [Feed::Home, Feed::Everyone, Feed::Space(space), Feed::Person(busy)] {
+        for before in [None, Some(50_000)] {
+            let mut best = Duration::MAX;
+            for _ in 0..3 {
+                let start = Instant::now();
+                let (posts, ..) = luna.page(feed, before).await;
+                best = best.min(start.elapsed());
+                assert!(posts.len() == POSTS || matches!(feed, Feed::Space(_) | Feed::Person(_)), "{feed}: {}", posts.len());
+                assert!(posts.iter().all(|post| post.audience != Audience::OnlyMe) && posts.is_sorted_by(|a, b| a.n > b.n));
+            }
+            println!("{feed} before {before:?}: {best:?}");
+            assert!(best < Duration::from_millis(100), "{feed} before {before:?} took {best:?}");
+        }
+    }
+}
+
+/// Everyone does everything to the same few posts at once: nothing gets stuck, and every count is right after.
+#[sqlx::test]
+async fn counts_hold_when_everyone_acts_at_once(db: PgPool) {
+    let Den { server, space, mochi, luna, .. } = den(db).await;
+    let mut cats = vec![mochi, luna];
+    for name in ["ada", "bo", "cy", "di"] {
+        let mut cat = Cat::new(&server, name).await;
+        cat.ok(Action::SpaceJoin { space, invite: None }).await;
+        cats.push(cat);
+    }
+    // The posts and comments there are lately. A new one takes the place of another.
+    let ids = |count| Arc::new(Mutex::new((0..count).map(|_| Id::new()).collect::<Vec<_>>()));
+    let (posts, comments) = (ids(8), ids(8));
+    let done = Arc::new(Mutex::new(BTreeMap::<String, usize>::new()));
+    let all: Vec<_> = cats.into_iter().map(|mut cat| {
+        let (posts, comments, done) = (posts.clone(), comments.clone(), done.clone());
+        tokio::spawn(async move {
+            for _ in 0..300 {
+                let of = |all: &Mutex<Vec<Id>>| { let all = all.lock().unwrap(); all[rand::random_range(0..all.len())] };
+                let new = |all: &Mutex<Vec<Id>>| { let (mut all, id) = (all.lock().unwrap(), Id::new()); let at = rand::random_range(0..all.len()); all[at] = id; id };
+                let (post, comment) = (of(&posts), of(&comments));
+                let audience = [Audience::Public, Audience::Followers, Audience::Space(space), Audience::OnlyMe][rand::random_range(0..4)];
+                let action = match rand::random_range(0..12) {
+                    0 | 1 => make(new(&posts), Audience::Public, "hi @mochi @ada"),
+                    2 => Action::PostCreate { post: new(&posts), audience: Audience::Public, text: "look".into(), files: vec![], repost: Some(of(&posts)) },
+                    3 => Action::PostCreate { post: Id::new(), audience, text: String::new(), files: vec![], repost: Some(post) },
+                    4 | 5 => Action::PostLike { post, liked: rand::random() },
+                    6 | 7 => Action::CommentCreate { post, comment: new(&comments), text: "@bo hm".into(), reply: rand::random::<bool>().then(|| of(&comments)), files: vec![] },
+                    8 => Action::CommentDelete { post, comment },
+                    9 => Action::PostAudience { post, audience },
+                    10 => Action::PostEdit { post, text: format!("changed {}", rand::random::<u8>()) },
+                    _ => Action::PostDelete { post },
+                };
+                let what = format!("{action:?}");
+                match cat.live.act(action).await {
+                    Ok(_) => *done.lock().unwrap().entry(what.split(' ').next().unwrap().into()).or_default() += 1,
+                    Err(code) => assert!(matches!(code, Code::NotFound | Code::Forbidden | Code::Conflict | Code::BadRequest | Code::SlowDown), "{what}: {code:?}"),
+                }
+            }
+        })
+    }).collect();
+    for each in all {
+        each.await.unwrap();
+    }
+    let wrong: i64 = sqlx::query_scalar(
+        "select count(*) from posts p where likes <> (select count(*) from post_likes where post = p.id) or comments <> (select count(*) from comments where post = p.id)
+            or reposts <> (select count(*) from posts where original = p.id) or (bare and original is null)",
+    ).fetch_one(&server.db).await.unwrap();
+    assert_eq!(wrong, 0);
+    let left: i64 = sqlx::query_scalar("select count(*) from posts").fetch_one(&server.db).await.unwrap();
+    println!("{left} posts left, done: {:?}", done.lock().unwrap());
+    assert!(left > 20 && done.lock().unwrap().len() == 7 && done.lock().unwrap().values().all(|count| *count > 5), "it did too little");
+}

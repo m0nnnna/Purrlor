@@ -9,6 +9,7 @@ mod id;
 mod log;
 mod media;
 mod notify;
+mod posts;
 mod secret;
 pub mod text;
 
@@ -18,6 +19,7 @@ pub use id::{Id, LogId, ParseError};
 pub use media::{Embed, EmbedKind, Emote, FRAMES, File, MAX_EMBEDS, MAX_EMOTE_SIZE, MAX_EMOTES, MAX_FILES, MAX_SEARCH, PART, Player, Shows, hash_of, is_emote_name, is_hash, player_address, shows};
 pub use secret::{AccountKeys, Asking, ByteBuf, Device, DeviceKeys, Dm, LOW_PACKAGES, MAX_BODY, MAX_DM, MAX_PACKAGES, MAX_WELCOME, Mls, MyKeys, PersonKeys, Seal, Secret, Starts};
 pub use notify::{Level, LevelSet, MAX_PEOPLE, MAX_ROLES, Mentions, Notice, SecurityNote, security_words};
+pub use posts::{Activity, Addresses, Answered, Audience, COMMENTS, Comment, Feed, Happened, MAX_BIO, MAX_BLOCKS, MAX_COMMENT, MAX_DISPLAY, MAX_FOLLOWS, MAX_PAGE_LINKS, MAX_PAGE_PICTURES, MAX_POST_FILES, POSTS, Page, PageBlock, PageLink, Person, Post, PostsAt, Profile, is_page_link};
 pub use log::{Account, Audit, Ban, Change, Channel, Counts, Event, InCall, Invite, Kind, Member, Message, Position, Role, Rule, Snapshot, Space};
 
 use serde::{Serialize, de::DeserializeOwned};

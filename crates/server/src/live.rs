@@ -13,7 +13,7 @@ use axum::{
 use purrlor_protocol::{Change, Code, Counts, FromApp, FromServer, Id, Event, Kind, Limits, LogId, MAX_CATCH_UP, MAX_FRAME, MAX_TEXT, Member, Message, PROTOCOL, Position, decode, encode};
 use tokio::time::timeout;
 
-use crate::{App, actions, auth::sessions::{self, Who}, error::{Error, Result}, hub::{Attention, Entry, Stop, Wire}, log::now, queries, read};
+use crate::{App, actions, auth::sessions::{self, Who}, error::{Error, Result}, hub::{Attention, Entry, Stop, Wire}, log::now, posts, queries, read};
 
 const PING: Duration = Duration::from_secs(25);
 const SILENCE: Duration = Duration::from_secs(60);
@@ -198,6 +198,11 @@ impl Live<'_> {
         for log in logs.into_keys() {
             self.socket.send(&FromServer::Gone { log }).await?;
         }
+        // Nothing said is none.
+        let mut db = self.app.db.acquire().await.map_err(Error::from)?;
+        if posts::unseen(&mut db, self.who.account).await? > 0 {
+            self.wire.recount();
+        }
         Ok(())
     }
 
@@ -215,7 +220,7 @@ impl Live<'_> {
         let floor = read::floor(&mut db, &shape.space, self.who.account).await?;
         let counts = read::counts(&mut db, self.who.account, &self.who.name, space, shape.visible(&me), place.last).await?;
         let frame_counts = counts.clone();
-        let state = shape.snapshot(&me, &counts, read::emotes(&self.app.config.domain, &mut db, space).await?, read::calls(self.app, &mut db, space).await?);
+        let state = shape.snapshot(&me, &counts, read::emotes(&self.app.config.domain, &mut db, space).await?, read::calls(self.app, &mut db, space).await?, posts::posts_at(&mut db, self.who.account, space).await?);
         let sees = |entry: &Arc<Entry>| entry.change.as_ref().and_then(Change::call).is_none_or(|channel| counts.contains_key(&channel));
         // What they could see when they were last here isn't known, so after a change to that they get it all.
         let from = can_catch_up(&place, have).filter(|from| *from >= place.shaped.max(changed));
@@ -253,6 +258,15 @@ impl Live<'_> {
         }
         if let Some((space, channel)) = self.wire.going() && self.spaces.get(&space).is_some_and(|following| following.counts.contains_key(&channel)) {
             self.socket.send(&FromServer::Move { space, channel }).await?;
+        }
+        if let Some(feed) = self.wire.freshness() {
+            self.socket.send(&FromServer::Now { feed: Some(feed), activity: None }).await?;
+        }
+        if self.wire.recounts() {
+            let mut db = self.app.db.acquire().await.map_err(Error::from)?;
+            let activity = posts::unseen(&mut db, self.who.account).await?;
+            drop(db);
+            self.socket.send(&FromServer::Now { feed: None, activity: Some(activity) }).await?;
         }
         for notice in self.wire.notices() {
             // Never about a channel they can't see, even if they could a moment ago.
@@ -475,6 +489,15 @@ impl Live<'_> {
             }
             FromApp::Shown { message } => {
                 self.wire.shown(message);
+                return Ok(());
+            }
+            FromApp::Watch { feed, after } => {
+                // It has no answer. One that can't be watched just has no news.
+                let read = feed.map_or(Ok(()), |_| self.app.buckets.take(format!("read {}", self.who.account), self.app.config.limits.reads));
+                if let Err(error) = async { read?; posts::watch(self.app, &self.wire, &self.who, feed, after).await }.await {
+                    tracing::debug!("watching: {error:?}");
+                    self.wire.watch(None);
+                }
                 return Ok(());
             }
             FromApp::Hello { .. } | FromApp::Unknown => return Ok(()),

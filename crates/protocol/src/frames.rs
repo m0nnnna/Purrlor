@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AccountKeys, Audit, Ban, ByteBuf, Counts, Device, Event, File, Id, Invite, Kind, Level, LogId, Member, Message, MyKeys, Notice, Permissions, PersonKeys, Position, Rule, Secret, Snapshot, Space, Starts};
+use crate::{AccountKeys, Activity, Addresses, Audience, Audit, Ban, ByteBuf, Comment, Counts, Device, Event, Feed, File, Id, Invite, Kind, Level, LogId, Member, Message, MyKeys, Notice, Page, Permissions, Person, PersonKeys, Position, Post, Profile, Rule, Secret, Snapshot, Space, Starts};
 
 /// What an app sends.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -55,6 +55,14 @@ pub enum FromApp {
     },
     /// A notice for this message was shown, so it needn't be pushed.
     Shown { message: Id },
+    /// A feed is on the screen, with everything up to number `after`: `now` says when there is more. Without
+    /// one there is none. It is forgotten with the connection.
+    Watch {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feed: Option<Feed>,
+        #[serde(default)]
+        after: i64,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -236,6 +244,76 @@ pub enum Action {
     /// Security notices up to this number have been seen.
     #[serde(rename = "security.seen")]
     SecuritySeen { n: i64 },
+    /// `repost` is a post to show inside it. Without text and files it is a bare repost, and a person has at
+    /// most one of those of a post.
+    #[serde(rename = "post.create")]
+    PostCreate {
+        post: Id,
+        audience: Audience,
+        #[serde(default)]
+        text: String,
+        /// Uploaded before, as in a message. Pictures and videos.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<File>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repost: Option<Id>,
+    },
+    #[serde(rename = "post.edit")]
+    PostEdit { post: Id, text: String },
+    /// Once others have commented, only to fewer people.
+    #[serde(rename = "post.audience")]
+    PostAudience { post: Id, audience: Audience },
+    #[serde(rename = "post.delete")]
+    PostDelete { post: Id },
+    /// The author takes one link's embed away.
+    #[serde(rename = "post.unembed")]
+    PostUnembed { post: Id, url: String },
+    #[serde(rename = "post.like")]
+    PostLike { post: Id, liked: bool },
+    /// `reply` is the comment it answers.
+    #[serde(rename = "comment.create")]
+    CommentCreate {
+        post: Id,
+        comment: Id,
+        #[serde(default)]
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply: Option<Id>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<File>,
+    },
+    #[serde(rename = "comment.edit")]
+    CommentEdit { post: Id, comment: Id, text: String },
+    #[serde(rename = "comment.delete")]
+    CommentDelete { post: Id, comment: Id },
+    #[serde(rename = "follow.person")]
+    FollowPerson { account: Id, following: bool },
+    /// Has its posts in the home feed. Leaving the Space ends it.
+    #[serde(rename = "follow.space")]
+    FollowSpace { space: Id, following: bool },
+    /// What is left out stays as it is. An empty text takes something away.
+    #[serde(rename = "profile.change")]
+    ProfileChange {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bio: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+        /// Pictures uploaded before.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        avatar: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        banner: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        page: Option<Page>,
+    },
+    /// A Space's posts have been seen up to this number.
+    #[serde(rename = "posts.seen")]
+    PostsSeen { space: Id, n: i64 },
+    /// What happened up to this number has been seen.
+    #[serde(rename = "activity.seen")]
+    ActivitySeen { n: i64 },
     /// Starts a DM, whose ID is a Space's. With one person there is only ever one, which this then finds.
     #[serde(rename = "dm.start")]
     DmStart { space: Id, channel: Id, people: Vec<Id> },
@@ -298,6 +376,37 @@ pub enum Query {
     /// The way into a voice channel's call. It is good for a few minutes.
     #[serde(rename = "voice")]
     Voice { space: Id, channel: Id },
+    /// A page of a feed. `before` is the number of the last post of the page before it.
+    #[serde(rename = "feed")]
+    Feed {
+        feed: Feed,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<i64>,
+        /// Only posts with pictures or videos. For one person's.
+        #[serde(default)]
+        files: bool,
+    },
+    /// One post with its newest comments.
+    #[serde(rename = "post")]
+    Post { post: Id },
+    /// Comments before this one.
+    #[serde(rename = "comments")]
+    Comments { post: Id, before: i64 },
+    /// By name, with or without the server.
+    #[serde(rename = "profile")]
+    Profile { name: String },
+    /// How to show these accounts, at most 100. Ones there aren't are left out.
+    #[serde(rename = "people")]
+    People { accounts: Vec<Id> },
+    /// Who and which Spaces they follow.
+    #[serde(rename = "follows")]
+    Follows {},
+    /// What others did with their posts and comments, newest first.
+    #[serde(rename = "activity")]
+    Activity {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<i64>,
+    },
     /// Messages in the channels this person can see, newest first. `before` is the number of the last one seen.
     #[serde(rename = "search")]
     Search {
@@ -369,6 +478,33 @@ pub enum Answer {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         starts: Option<Starts>,
     },
+    #[serde(rename = "feed")]
+    Feed {
+        posts: Vec<Post>,
+        more: bool,
+        /// The newest number there was. Say it in `watch` to hear of newer ones.
+        at: i64,
+        files: Addresses,
+    },
+    #[serde(rename = "post")]
+    Post {
+        post: Box<Post>,
+        /// Oldest first.
+        comments: Vec<Comment>,
+        /// There are some before these.
+        more: bool,
+        files: Addresses,
+    },
+    #[serde(rename = "comments")]
+    Comments { comments: Vec<Comment>, more: bool, files: Addresses },
+    #[serde(rename = "profile")]
+    Profile { profile: Box<Profile>, files: Addresses },
+    #[serde(rename = "people")]
+    People { people: Vec<Person>, files: Addresses },
+    #[serde(rename = "follows")]
+    Follows { people: Vec<Person>, spaces: Vec<Id>, files: Addresses },
+    #[serde(rename = "activity")]
+    Activity { activity: Vec<Activity>, more: bool, files: Addresses },
     /// From a later version.
     #[serde(other)]
     Unknown,
@@ -425,6 +561,15 @@ pub enum FromServer {
     Pong,
     /// Something to show as a notification.
     Notice(Notice),
+    /// Counts as they are at this moment, both up to 100. They are in no log.
+    Now {
+        /// New posts by others in the feed that is watched.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feed: Option<(Feed, i64)>,
+        /// Things others did with their posts and comments that they haven't seen.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        activity: Option<i64>,
+    },
     /// A moderator wants this person in another voice channel. An app that isn't in a call ignores it.
     Move { space: Id, channel: Id },
     #[serde(other)]

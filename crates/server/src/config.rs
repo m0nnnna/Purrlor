@@ -41,6 +41,9 @@ pub struct Limits {
     pub actions: (f64, f64),
     /// Messages a second per person in one channel, and how many at once.
     pub messages: (f64, f64),
+    /// Posts a second per person, and how many at once. Then the same for comments.
+    pub posts: (f64, f64),
+    pub comments: (f64, f64),
     /// Channels opened and pages of history a second per person, and how many at once.
     pub reads: (f64, f64),
     /// The largest file, in bytes.
@@ -66,6 +69,8 @@ impl Default for Limits {
         Self {
             actions: (10.0, 30.0),
             messages: (1.0, 5.0),
+            posts: (0.05, 10.0),
+            comments: (0.5, 10.0),
             reads: (10.0, 50.0),
             upload: 100 * 1024 * 1024,
             // A gigabyte at once, and then about that much an hour.

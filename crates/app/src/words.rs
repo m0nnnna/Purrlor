@@ -114,6 +114,7 @@ pub fn permission(permission: Permission) -> (&'static str, &'static str) {
         Permission::VoiceVideo => ("Use a camera", ""),
         Permission::VoiceScreen => ("Share a screen", ""),
         Permission::InviteCreate => ("Invite people", ""),
+        Permission::PostCreate => ("Post in the Space", ""),
         Permission::MessageDelete => ("Delete others' messages", ""),
         Permission::MessagePin => ("Pin messages", ""),
         Permission::SlowmodeExempt => ("Ignore slowmode", ""),

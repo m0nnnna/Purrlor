@@ -1,7 +1,7 @@
 //! Reading for a connection: where a log is, what a Space looks like now, pages of messages.
 use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 
-use purrlor_protocol::{Account, Dm, Channel, Code, Counts, Emote, Event, Id, InCall, Kind, Level, LevelSet, LogId, MAX_JOIN, Member, Message, PAGE, Permission, Permissions, Role, Rule, SecurityNote, Snapshot, Space, Standing, decode};
+use purrlor_protocol::{Account, Dm, Channel, Code, Counts, Emote, Event, Id, InCall, Kind, Level, LevelSet, LogId, MAX_JOIN, Member, Message, PAGE, Permission, Permissions, PostsAt, Role, Rule, SecurityNote, Snapshot, Space, Standing, decode};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction, types::Uuid};
 
 use crate::{App, actions::Stored, auth::sessions::Who, error::{Error, Result}, hub::Entry};
@@ -72,10 +72,10 @@ impl Shape {
         self.channels.iter().filter(|channel| standing.can(Permission::ChannelSee, Some(&channel.rules), 0)).map(|channel| channel.id).collect()
     }
 
-    pub fn snapshot(&self, me: &Member, counts: &BTreeMap<Id, Counts>, emotes: Vec<Emote>, mut calls: Vec<InCall>) -> Snapshot {
+    pub fn snapshot(&self, me: &Member, counts: &BTreeMap<Id, Counts>, emotes: Vec<Emote>, mut calls: Vec<InCall>, posts: PostsAt) -> Snapshot {
         calls.retain(|person| counts.contains_key(&person.channel));
         let channels = self.channels.iter().filter(|channel| counts.contains_key(&channel.id)).cloned().collect();
-        Snapshot::Space { space: self.space.clone(), roles: self.roles.clone(), me: me.clone(), channels, counts: counts.clone(), emotes, calls }
+        Snapshot::Space { space: self.space.clone(), roles: self.roles.clone(), me: me.clone(), channels, counts: counts.clone(), emotes, calls, posts }
     }
 }
 

@@ -5,7 +5,7 @@ use purrlor_protocol::{Permissions, Role};
 const MAX_ROLES: usize = 100;
 
 /// `#rrggbb` or nothing.
-fn color(text: &str) -> Result<()> {
+pub(super) fn color(text: &str) -> Result<()> {
     let good = text.is_empty() || (text.len() == 7 && text.starts_with('#') && text[1..].bytes().all(|byte| byte.is_ascii_hexdigit()));
     if good { Ok(()) } else { Err(Code::BadRequest.into()) }
 }
