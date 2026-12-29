@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Audit, Ban, Counts, Event, File, Id, Invite, Kind, LogId, Member, Message, Permissions, Position, Rule, Snapshot, Space};
+use crate::{Audit, Ban, Counts, Event, File, Id, Invite, Kind, Level, LogId, Member, Message, Notice, Permissions, Position, Rule, Snapshot, Space};
 
 /// What an app sends.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42,6 +42,19 @@ pub enum FromApp {
     Get { id: u64, #[serde(flatten)] query: Query },
     /// Anyone there? A browser doesn't show a page the pings of the connection itself.
     Ping,
+    /// How the app is being used, said after `welcome` and whenever it changes.
+    Use {
+        /// Someone is at it: the window is the one in front, and they did something lately.
+        active: bool,
+        /// It can show notifications.
+        #[serde(default)]
+        notices: bool,
+        /// The channel on the screen.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        channel: Option<Id>,
+    },
+    /// A notice for this message was shown, so it needn't be pushed.
+    Shown { message: Id },
     #[serde(other)]
     Unknown,
 }
@@ -190,6 +203,18 @@ pub enum Action {
     EmoteDelete { space: Id, emote: Id },
     #[serde(rename = "read")]
     Read { space: Id, channel: Id, n: i64 },
+    /// How much to be told about a Space, or one channel. Without a level it goes back to the default.
+    #[serde(rename = "notify.level")]
+    NotifyLevel {
+        space: Id,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        channel: Option<Id>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        level: Option<Level>,
+    },
+    /// Security notices up to this number have been seen.
+    #[serde(rename = "security.seen")]
+    SecuritySeen { n: i64 },
 }
 
 /// Something to look at. Lists come in pages: ask again after the last one.
@@ -325,6 +350,8 @@ pub enum FromServer {
     Going { wait: u64 },
     /// Answers `ping`.
     Pong,
+    /// Something to show as a notification.
+    Notice(Notice),
     #[serde(other)]
     Unknown,
 }

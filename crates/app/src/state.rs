@@ -51,6 +51,8 @@ pub enum Open {
     Space(Id),
     Channel(Id, Id),
     Member(Id, Id),
+    /// What to be told about in a channel.
+    Notify(Id, Id),
     Me,
     Ask(Ask),
     /// A picture, as large as there is room.
@@ -99,6 +101,10 @@ pub struct App {
     pub notes: Signal<Vec<Note>>,
     /// The page is in front of someone.
     pub looking: Signal<bool>,
+    /// Nobody has touched anything for a while.
+    pub idle: Signal<bool>,
+    /// Whether this device shows notifications: "on", "off", or why it can't.
+    pub notify: Signal<&'static str>,
     /// There is room for one pane only.
     pub narrow: Signal<bool>,
     pub members: Signal<bool>,
@@ -162,6 +168,8 @@ impl App {
             goto: use_signal(|| None),
             notes: use_signal(Vec::new),
             looking: use_signal(|| true),
+            idle: use_signal(|| false),
+            notify: use_signal(|| "off"),
             narrow: use_signal(|| false),
             members: use_signal(|| true),
             confirming: use_signal(|| None),

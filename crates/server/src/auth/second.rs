@@ -23,12 +23,13 @@ pub async fn steps(app: &App, account: Id) -> Result<Vec<&'static str>> {
 
 /// Checks an authenticator or recovery code and uses it up. Wrong ones slow the account down wherever they
 /// come from: six digits could be guessed from enough addresses, and only someone with the password gets
-/// this far. A passkey still works meanwhile.
-pub async fn check(app: &App, account: Id, code: &str) -> Result<()> {
+/// this far. A passkey still works meanwhile. True if it was a recovery code, which the person is to be told of
+/// with [`recovery_used`].
+pub async fn check(app: &App, account: Id, code: &str) -> Result<bool> {
     let guesser = format!("second {account}");
     app.guesses.guess(&guesser)?;
     let sealed: Option<Vec<u8>> = sqlx::query_scalar("select secret from authenticators where account = $1").bind(account.0).fetch_optional(&app.db).await?;
-    let mut right = false;
+    let (mut right, mut recovery) = (false, false);
     if let Some(sealed) = sealed {
         let secret = codes::unseal(&app.config.secret, &sealed).ok_or_else(|| Error::ours("an authenticator secret doesn't open: is this the server's key?"))?;
         if let Some(step) = codes::step_of(&secret, code, now() / 1000) {
@@ -40,18 +41,21 @@ pub async fn check(app: &App, account: Id, code: &str) -> Result<()> {
         let hash = codes::hash_recovery(&app.config.secret, account.0.as_bytes(), code);
         let used = sqlx::query("update recovery_codes set used_at = now() where account = $1 and code = $2 and used_at is null").bind(account.0).bind(hash).execute(&app.db).await?;
         right = used.rows_affected() == 1;
-        if right {
-            let who = app.who_is(account).await?;
-            let mut write = Write::begin(&app.db).await?;
-            write.add(purrlor_protocol::LogId::Account(account), &who, None, |_| purrlor_protocol::Change::Security { what: "recovery.used".into() }).await?;
-            write.commit(app).await?;
-        }
+        recovery = right;
     }
     if !right {
         return Err(Code::SignedOut.into());
     }
     app.guesses.right(&guesser);
-    Ok(())
+    Ok(recovery)
+}
+
+/// Tells the person's other devices. `session` is the one that used the code, which needn't be told.
+pub async fn recovery_used(app: &App, account: Id, session: Id) -> Result<()> {
+    let who = app.who_is(account).await?;
+    let mut write = Write::begin(&app.db).await?;
+    super::tell(&mut write, account, &who, Some(session), "recovery.used").await?;
+    write.commit(app).await
 }
 
 /// Ten new recovery codes in place of any old ones.
@@ -67,7 +71,7 @@ async fn make_codes(app: &App, db: &mut PgConnection, account: Id) -> Result<Vec
 pub async fn added(app: &App, write: &mut Write, who: &Who, what: &str) -> Result<Response> {
     let have: bool = sqlx::query_scalar("select exists (select from recovery_codes where account = $1)").bind(who.account.0).fetch_one(write.db()).await?;
     let codes = if have { None } else { Some(make_codes(app, write.db(), who.account).await?) };
-    tell(write, who, what).await?;
+    tell(write, who.account, &who.name, Some(who.session), what).await?;
     Ok(Json(json!({ "recovery_codes": codes })).into_response())
 }
 
@@ -80,7 +84,7 @@ pub async fn removed(app: &App, write: &mut Write, who: &Who, what: &str) -> Res
         }
         sqlx::query("delete from recovery_codes where account = $1").bind(who.account.0).execute(write.db()).await?;
     }
-    tell(write, who, what).await
+    tell(write, who.account, &who.name, Some(who.session), what).await
 }
 
 pub async fn add_start(State(app): State<App>, AnySession(who): AnySession) -> Result<Response> {
@@ -134,7 +138,7 @@ pub async fn new_codes(State(app): State<App>, AnySession(who): AnySession) -> R
     }
     let mut write = Write::begin(&app.db).await?;
     let made = make_codes(&app, write.db(), who.account).await?;
-    tell(&mut write, &who, "recovery.new").await?;
+    tell(&mut write, who.account, &who.name, Some(who.session), "recovery.new").await?;
     write.commit(&app).await?;
     Ok(Json(json!({ "recovery_codes": made })).into_response())
 }

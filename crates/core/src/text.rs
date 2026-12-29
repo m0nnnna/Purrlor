@@ -63,6 +63,14 @@ pub fn without_emotes(text: &str, emotes: &[Emote]) -> String {
     out
 }
 
+/// A mention someone has begun at the end of what they are writing: what follows the `@`, which may be nothing yet.
+pub fn mention_begun(text: &str) -> Option<&str> {
+    let at = text.rfind('@')?;
+    let (before, begun) = (&text[..at], &text[at + 1..]);
+    let alone = before.is_empty() || before.ends_with(|c: char| c.is_whitespace() || c == '(');
+    (alone && begun.len() <= 64 && !begun.contains(char::is_whitespace)).then_some(begun)
+}
+
 /// The name someone has begun to write at the end of this, such as `na` of `hi :na`.
 pub fn emote_begun(text: &str) -> Option<&str> {
     let colon = text.rfind(':')?;
@@ -87,5 +95,11 @@ mod tests {
         assert_eq!(with_emotes(&long, &emotes), long);
         assert_eq!(without_emotes(&format!("hi {long}"), &emotes), "hi :blep:");
         assert_eq!((emote_begun("hi :bl"), emote_begun("hi:bl"), emote_begun(":b"), emote_begun(":bl ")), (Some("bl"), None, None, None));
+    }
+
+    #[test]
+    fn a_mention_is_begun() {
+        assert_eq!((mention_begun("@"), mention_begun("hi @lu"), mention_begun("(@lu")), (Some(""), Some("lu"), Some("lu")));
+        assert_eq!((mention_begun("a@lu"), mention_begun("@lu "), mention_begun("hi")), (None, None, None));
     }
 }

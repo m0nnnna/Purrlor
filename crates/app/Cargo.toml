@@ -34,5 +34,13 @@ serde = { workspace = true }
 sha2 = "0.11"
 tokio = { workspace = true, features = ["io-util"] }
 
+# The system's notification service. gio comes with the window's toolkit already.
+[target.'cfg(target_os = "linux")'.dependencies]
+gio = "0.18"
+
+[target.'cfg(windows)'.dependencies]
+tauri-winrt-notification = "0.7"
+windows-registry = "0.5"
+
 [lints.clippy]
 unwrap_used = "warn"

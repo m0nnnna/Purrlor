@@ -40,7 +40,7 @@ rmSync(join(to, 'app'), { recursive: true, force: true });
 mkdirSync(join(to, 'app'), { recursive: true });
 cpSync(made, join(to, 'app', code), { recursive: true });
 cpSync(join(from, 'fonts'), join(to, 'app', fonts), { recursive: true });
-for (const file of readdirSync(from).filter((file) => /\.(png|webmanifest)$/.test(file))) copyFileSync(join(from, file), join(to, file));
+for (const file of readdirSync(from).filter((file) => /\.(png|webmanifest)$/.test(file) || file === 'sw.js')) copyFileSync(join(from, file), join(to, file));
 writeFileSync(join(to, 'index.html'), readFileSync(join(from, 'index.html'), 'utf8').replaceAll('{app}', `/app/${code}`));
 
 let sent = 0;

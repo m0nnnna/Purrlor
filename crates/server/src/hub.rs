@@ -7,8 +7,8 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, atomic::{AtomicU64, Ordering}},
 };
 
-use purrlor_protocol::{Change, Event, Id, LogId};
-use tokio::sync::Notify;
+use purrlor_protocol::{Change, Event, Id, LogId, Notice};
+use tokio::{sync::Notify, time::Instant};
 
 use crate::read::Shape;
 
@@ -34,14 +34,94 @@ pub enum Stop {
     Going,
 }
 
+/// How an app says it is being used.
+#[derive(Clone, Copy, Default)]
+pub struct Attention {
+    /// Someone is at it.
+    pub active: bool,
+    /// It can show notifications.
+    pub notices: bool,
+    /// The channel on its screen.
+    pub channel: Option<Id>,
+}
+
+/// Notices waiting to leave on one connection, and messages it says it has shown: the newest of each.
+const NOTICES: usize = 20;
+const SHOWN: usize = 50;
+
+struct Told {
+    attention: Attention,
+    /// When anything last came from it.
+    heard: Instant,
+    /// Whether to ask if it is still there.
+    ask: bool,
+    outbox: VecDeque<Notice>,
+    shown: VecDeque<Id>,
+}
+
 /// One connection, as the rest of the server sees it.
 pub struct Wire {
     number: u64,
-    account: Id,
-    session: Id,
+    pub account: Id,
+    pub session: Id,
     /// Something it follows has news, or it should stop.
     pub news: Notify,
     pub stop: OnceLock<Stop>,
+    told: Mutex<Told>,
+}
+
+impl Wire {
+    pub fn attention(&self) -> Attention {
+        lock(&self.told).attention
+    }
+
+    pub fn attend(&self, attention: Attention) {
+        lock(&self.told).attention = attention;
+    }
+
+    pub fn hear(&self) {
+        lock(&self.told).heard = Instant::now();
+    }
+
+    pub fn heard(&self) -> Instant {
+        lock(&self.told).heard
+    }
+
+    /// Finds out whether it is still there: if so, `heard` is soon later than now.
+    pub fn ask(&self) {
+        lock(&self.told).ask = true;
+        self.news.notify_one();
+    }
+
+    pub fn asked(&self) -> bool {
+        std::mem::take(&mut lock(&self.told).ask)
+    }
+
+    /// Hands it a notice to send.
+    pub fn notice(&self, notice: Notice) {
+        let mut told = lock(&self.told);
+        if told.outbox.len() == NOTICES {
+            told.outbox.pop_front();
+        }
+        told.outbox.push_back(notice);
+        self.news.notify_one();
+    }
+
+    pub fn notices(&self) -> VecDeque<Notice> {
+        std::mem::take(&mut lock(&self.told).outbox)
+    }
+
+    pub fn shown(&self, message: Id) {
+        let mut told = lock(&self.told);
+        if told.shown.len() == SHOWN {
+            told.shown.pop_front();
+        }
+        told.shown.push_back(message);
+    }
+
+    pub fn has_shown(&self, message: Id) -> bool {
+        lock(&self.told).shown.contains(&message)
+    }
 }
 
 #[derive(Default)]
@@ -66,7 +146,7 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Hub {
     pub fn connect(&self, account: Id, session: Id) -> Arc<Wire> {
         let number = self.next.fetch_add(1, Ordering::Relaxed);
-        let wire = Arc::new(Wire { number, account, session, news: Notify::new(), stop: OnceLock::new() });
+        let wire = Arc::new(Wire { number, account, session, news: Notify::new(), stop: OnceLock::new(), told: Mutex::new(Told { attention: Attention::default(), heard: Instant::now(), ask: false, outbox: VecDeque::new(), shown: VecDeque::new() }) });
         lock(&self.wires).insert(number, wire.clone());
         wire
     }
@@ -140,6 +220,11 @@ impl Hub {
         }
     }
 
+    /// Every connection there is now.
+    pub fn wires(&self) -> Vec<Arc<Wire>> {
+        lock(&self.wires).values().cloned().collect()
+    }
+
     pub fn connected(&self) -> usize {
         lock(&self.wires).len()
     }
@@ -150,7 +235,7 @@ mod tests {
     use super::*;
 
     fn event(n: i64) -> Event {
-        let (kind, data) = Change::Security { what: n.to_string() }.parts();
+        let (kind, data) = Change::Security { what: n.to_string(), session: None }.parts();
         Event { n, at: 0, by: String::new(), channel: None, kind, data }
     }
 

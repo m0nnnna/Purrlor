@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use ciborium::Value;
 use serde::{Deserialize, Serialize};
 
-use crate::{Embed, Emote, File, Id, Permissions, can::Standing};
+use crate::{Embed, Emote, File, Id, Level, LevelSet, Mentions, Permissions, SecurityNote, can::Standing};
 
 /// How far along a log an app is. The epoch goes up when a server is restored from a backup, which makes
 /// the old numbers mean something else.
@@ -90,7 +90,23 @@ pub enum Change {
     Read { channel: Id, n: i64 },
     /// Something about signing in changed: shown to the person, so they notice if it wasn't them.
     #[serde(rename = "security")]
-    Security { what: String },
+    Security {
+        what: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<Id>,
+    },
+    /// Security notices up to this number have been seen.
+    #[serde(rename = "security.seen")]
+    SecuritySeen { n: i64 },
+    /// How much they want to hear from a Space or a channel. Without one it goes back to the default.
+    #[serde(rename = "notify.level")]
+    Level {
+        space: Id,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        channel: Option<Id>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        level: Option<Level>,
+    },
 }
 
 impl Change {
@@ -256,6 +272,9 @@ pub struct Message {
     pub deleted: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<File>,
+    /// Who it mentions, as the server worked out from the text.
+    #[serde(default, skip_serializing_if = "Mentions::is_empty")]
+    pub mentions: Mentions,
     /// Added by the server after the message is sent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub embeds: Vec<Embed>,
@@ -265,7 +284,8 @@ impl Message {
     /// About how many bytes it takes in a frame.
     pub fn weight(&self) -> usize {
         let embed = |embed: &Embed| [&embed.url, &embed.title, &embed.description, &embed.author, &embed.author_url].iter().map(|text| text.len()).sum::<usize>() + 400 + embed.files().count() * 200;
-        200 + self.text.len() + self.files.iter().map(|file| 200 + file.name.len()).sum::<usize>() + self.embeds.iter().map(embed).sum::<usize>()
+        let mentions = self.mentions.people.iter().map(|name| name.len() + 4).sum::<usize>() + self.mentions.roles.len() * 40;
+        200 + mentions + self.text.len() + self.files.iter().map(|file| 200 + file.name.len()).sum::<usize>() + self.embeds.iter().map(embed).sum::<usize>()
     }
 }
 
@@ -278,13 +298,23 @@ pub struct Counts {
     pub read: i64,
     /// The newest message.
     pub last: i64,
+    /// Those of the unread that mention them, up to 100.
+    #[serde(default)]
+    pub mentions: i64,
 }
 
 /// A log's subject as it is now, for an app that is new to it or too far behind.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "of", rename_all = "snake_case")]
 pub enum Snapshot {
-    Account { account: Account, spaces: Vec<Id> },
+    Account {
+        account: Account,
+        spaces: Vec<Id>,
+        #[serde(default)]
+        levels: Vec<LevelSet>,
+        #[serde(default)]
+        security: Vec<SecurityNote>,
+    },
     /// Only the channels this person can see. `me` is their own membership.
     Space {
         space: Space,

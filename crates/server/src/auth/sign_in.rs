@@ -129,9 +129,14 @@ pub struct Second {
 /// The second step with an authenticator or recovery code. A passkey goes through `passkey/start`.
 pub async fn second(State(app): State<App>, headers: HeaderMap, Json(asked): Json<Second>) -> Result<Response> {
     let Ticket::Second(account) = app.tickets.see(&asked.ticket)? else { return Err(Code::BadRequest.into()) };
-    second::check(&app, account, &asked.code).await?;
+    let recovery = second::check(&app, account, &asked.code).await?;
     app.tickets.take(&asked.ticket)?;
-    sessions::start(&app, &headers, account, &asked.app, Confirmed::Now).await
+    let session = Id::new();
+    let started = sessions::start_as(&app, &headers, account, &asked.app, Confirmed::Now, session).await?;
+    if recovery {
+        second::recovery_used(&app, account, session).await?;
+    }
+    Ok(started)
 }
 
 #[derive(Deserialize)]
@@ -152,7 +157,11 @@ pub async fn step_up(State(app): State<App>, AnySession(who): AnySession, Addres
             let (name, hash): (String, String) = sqlx::query_as("select name, password from accounts where id = $1").bind(who.account.0).fetch_one(&app.db).await?;
             check_password(&app, &address, &name, password, hash).await?;
         }
-        StepUp::Code { code } => second::check(&app, who.account, &code).await?,
+        StepUp::Code { code } => {
+            if second::check(&app, who.account, &code).await? {
+                second::recovery_used(&app, who.account, who.session).await?;
+            }
+        }
         StepUp::Passkey { ticket, credential } => {
             let Ticket::StepUp(account, state) = app.tickets.take(&ticket)? else { return Err(Code::BadRequest.into()) };
             if account != who.account {
@@ -223,8 +232,8 @@ pub async fn password(State(app): State<App>, AnySession(who): AnySession, Json(
     let hash = hash(asked.password).await?;
     let mut write = Write::begin(&app.db).await?;
     sqlx::query("update accounts set password = $2 where id = $1").bind(who.account.0).bind(hash).execute(write.db()).await?;
+    tell(&mut write, who.account, &who.name, Some(who.session), "password").await?;
     sqlx::query("delete from sessions where account = $1 and id <> $2").bind(who.account.0).bind(who.session.0).execute(write.db()).await?;
-    tell(&mut write, &who, "password").await?;
     write.commit(&app).await?;
     app.hub.stop(Stop::SignedOut, |account, session| account == who.account && session != who.session);
     Ok(StatusCode::NO_CONTENT)

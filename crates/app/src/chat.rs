@@ -1,11 +1,13 @@
 //! A channel: its messages and the box to write in.
+use std::rc::Rc;
+
 use dioxus::prelude::*;
-use purrlor_core::{Place, Shown, now, protocol::{Action, Channel, Id, MAX_FILES, MAX_TEXT, Message, Permission}, text::{self, Block, Span}};
+use purrlor_core::{Place, Shown, now, protocol::{Action, Channel, Id, MAX_FILES, MAX_TEXT, Level, Message, Permission}, text::{self, Block, Span}};
 use serde_json::json;
 
 use crate::{
     embeds::Embeds, emotes::{self, Drawn, Emotes, Picker, Suggestions}, files::{self, Files},
-    page::{self, use_page}, shell::icon, state::{Ask, At, Found, Open, color, may, use_app, use_crowd}, ui::{Avatar, Icon}, upload::use_uploads, words,
+    mentions::{self, Marks, Offers}, page::{self, use_page}, shell::icon, state::{Ask, At, Found, Open, color, may, use_app, use_crowd}, ui::{Avatar, Icon}, upload::use_uploads, words,
 };
 
 /// Drawn before a channel shows. The rest comes once it is on the screen.
@@ -144,13 +146,9 @@ pub fn Chat(space: Id, channel: Id) -> Element {
             let _ = client.close_channel(channel);
         }
     });
-    use_effect(move || {
-        let name = badge.read().as_ref().map(|badge| format!("#{} · Purrlor", badge.channel.name));
-        page::call("title", &[json!(name.unwrap_or("Purrlor".into()))]);
-    });
-
     let (Some(there), Some(badge)) = (place(), badge()) else { return rsx! { main { class: "chat" } } };
     let Channel { name, topic, kind, rules, slowmode, .. } = badge.channel.clone();
+    let bell: &'static str = if badge.level == Level::Nothing { "bell-off" } else { "bell" };
     let mut members = app.members;
     rsx! {
         main { class: "chat", "aria-label": "{name}",
@@ -161,6 +159,7 @@ pub fn Chat(space: Id, channel: Id) -> Element {
                 h2 { Icon { name: icon(&kind, &rules, space) } "{name}" }
                 p { class: "topic", title: "{topic}", "{topic}" }
                 button { class: "plain", title: "Search this channel", "aria-label": "Search this channel", onclick: move |_| app.show(Open::Search(space, Some(channel))), Icon { name: "search" } }
+                button { class: "plain", title: "Notifications", "aria-label": "Notifications", onclick: move |_| app.show(Open::Notify(space, channel)), Icon { name: bell } }
                 button { class: "plain", title: "Members", "aria-label": "Members", "aria-pressed": if members() { "true" } else { "false" }, onclick: move |_| members.toggle(), Icon { name: "people" } }
             }
             Timeline { space, channel, name: name.clone() }
@@ -412,7 +411,16 @@ fn Row(line: Line) -> Element {
     let on = use_memo(move || *talk.chosen.read() == Some(id));
     let mut chosen = talk.chosen;
     let account = crowd.read().0.get(&message.by).map(|member| member.account);
-    let mine = app.account().is_some_and(|account| account.name == message.by);
+    let me = app.account().map(|account| account.name).unwrap_or_default();
+    let mine = me == message.by;
+    // What it mentions, with what that is drawn by.
+    let marks = (!message.mentions.is_empty()).then(|| app.place(talk.space)).flatten().map(|place| Rc::new(Marks {
+        mentions: message.mentions.clone(),
+        roles: place.roles.iter().map(|role| (role.name.clone(), role.id)).collect(),
+        me: me.clone(),
+        mine: place.me.roles,
+    }));
+    let mentioned = !mine && !message.deleted && marks.as_ref().is_some_and(|marks| marks.mentions.is_for(&me, &marks.mine));
     let retry = move |_| drop(pending.zip(app.now()).map(|(seq, client)| client.retry(seq)));
     let discard = move |_| drop(pending.zip(app.now()).map(|(seq, client)| client.drop_unsent(seq)));
     rsx! {
@@ -429,6 +437,7 @@ fn Row(line: Line) -> Element {
                 "data-sending": if sending { "true" },
                 "data-failed": if failed.is_some() { "true" },
                 "data-on": if on() { "true" },
+                "data-mentioned": if mentioned { "true" },
                 onmouseover: move |_| if *chosen.peek() != Some(id) { chosen.set(Some(id)) },
                 onclick: move |_| chosen.set(Some(id)),
                 if let Some(reply) = message.reply {
@@ -449,7 +458,7 @@ fn Row(line: Line) -> Element {
                     Editor { message: message.clone() }
                 } else {
                     if !message.text.is_empty() {
-                        Text { text: message.text.clone(), edited: message.edited }
+                        Text { text: message.text.clone(), edited: message.edited, marks }
                     }
                     if !message.files.is_empty() {
                         Files { files: message.files.clone() }
@@ -531,7 +540,7 @@ fn Tools(message: Message) -> Element {
 }
 
 #[component]
-fn Text(text: String, edited: bool) -> Element {
+fn Text(text: String, edited: bool, marks: Option<Rc<Marks>>) -> Element {
     let blocks = text::parse(&text);
     let large = text::only_emotes(&blocks);
     let (last, ends_in_text) = (blocks.len().saturating_sub(1), matches!(blocks.last(), Some(Block::Text(_))));
@@ -539,9 +548,9 @@ fn Text(text: String, edited: bool) -> Element {
         div { class: if large { "text large" } else { "text" },
             for (at, block) in blocks.into_iter().enumerate() {
                 match block {
-                    Block::Text(spans) => rsx! { p { Spans { spans } if edited && at == last { small { " edited" } } } },
-                    Block::Quote(spans) => rsx! { blockquote { Spans { spans } } },
-                    Block::List(items) => rsx! { ul { for spans in items { li { Spans { spans } } } } },
+                    Block::Text(spans) => rsx! { p { Spans { spans, marks: marks.clone() } if edited && at == last { small { " edited" } } } },
+                    Block::Quote(spans) => rsx! { blockquote { Spans { spans, marks: marks.clone() } } },
+                    Block::List(items) => rsx! { ul { for spans in items { li { Spans { spans, marks: marks.clone() } } } } },
                     Block::Code { text, .. } => rsx! { pre { code { "{text}" } } },
                 }
             }
@@ -553,15 +562,25 @@ fn Text(text: String, edited: bool) -> Element {
 }
 
 #[component]
-fn Spans(spans: Vec<Span>) -> Element {
+fn Spans(spans: Vec<Span>, marks: Option<Rc<Marks>>) -> Element {
     rsx! {
         for span in spans {
             match span {
-                Span::Text(text) => rsx! { "{text}" },
-                Span::Bold(spans) => rsx! { b { Spans { spans } } },
-                Span::Italic(spans) => rsx! { i { Spans { spans } } },
-                Span::Strike(spans) => rsx! { s { Spans { spans } } },
-                Span::Spoiler(spans) => rsx! { Spoiler { spans } },
+                Span::Text(text) => match &marks {
+                    Some(marks) => rsx! {
+                        for (piece, chip) in mentions::marked(&text, marks) {
+                            match chip {
+                                Some(mine) => rsx! { span { class: if mine { "mention me" } else { "mention" }, "{piece}" } },
+                                None => rsx! { "{piece}" },
+                            }
+                        }
+                    },
+                    None => rsx! { "{text}" },
+                },
+                Span::Bold(spans) => rsx! { b { Spans { spans, marks: marks.clone() } } },
+                Span::Italic(spans) => rsx! { i { Spans { spans, marks: marks.clone() } } },
+                Span::Strike(spans) => rsx! { s { Spans { spans, marks: marks.clone() } } },
+                Span::Spoiler(spans) => rsx! { Spoiler { spans, marks: marks.clone() } },
                 Span::Code(text) => rsx! { code { "{text}" } },
                 Span::Emote { name, hash } => rsx! { Drawn { name, hash } },
                 Span::Link { to, text, .. } => rsx! { a { href: "{to}", title: "{to}", target: "_blank", rel: "noopener noreferrer nofollow", Spans { spans: text } } },
@@ -572,10 +591,10 @@ fn Spans(spans: Vec<Span>) -> Element {
 }
 
 #[component]
-fn Spoiler(spans: Vec<Span>) -> Element {
+fn Spoiler(spans: Vec<Span>, marks: Option<Rc<Marks>>) -> Element {
     let mut open = use_signal(|| false);
     if open() {
-        return rsx! { span { class: "spoiler open", Spans { spans } } };
+        return rsx! { span { class: "spoiler open", Spans { spans, marks } } };
     }
     // What is hidden isn't in the page either, so a screen reader doesn't give it away.
     rsx! { button { class: "spoiler", "aria-label": "Show the spoiler", onclick: move |_| open.set(true), "spoiler" } }
@@ -678,6 +697,17 @@ fn Composer(space: Id, channel: Id, name: String, slowmode: u32, allowed: bool, 
     let waiting = files.read().iter().any(|one| one.file.is_none());
     let nothing = text.read().trim().is_empty() && files.read().is_empty();
     let begun = text::emote_begun(&text.read()).map(str::to_owned);
+    let crowd = use_crowd();
+    let offers = move |text: &str| {
+        let begun = text::mention_begun(text)?.to_owned();
+        let place = app.place(space)?;
+        let channel = app.channels(space).into_iter().find(|badge| badge.channel.id == channel)?.channel;
+        let me = app.account()?.name;
+        let found = mentions::offers(&begun, &place, &channel, &crowd.peek(), &me);
+        (!found.is_empty()).then_some((begun, found))
+    };
+    // Again when the members arrive.
+    let offered = { let _ = crowd.read(); offers(&text.read()) };
     if !allowed {
         let until = (timeout > now()).then(|| words::moment(timeout, now()));
         return rsx! {
@@ -693,6 +723,9 @@ fn Composer(space: Id, channel: Id, name: String, slowmode: u32, allowed: bool, 
             }
             if let Some(begun) = begun.clone() {
                 Suggestions { field: field.clone(), begun }
+            }
+            if let Some((begun, found)) = offered {
+                Offers { field: field.clone(), begun, found }
             }
             if !files.read().is_empty() {
                 ul { class: "chosen", "aria-label": "Files to send",
@@ -735,9 +768,14 @@ fn Composer(space: Id, channel: Id, name: String, slowmode: u32, allowed: bool, 
                     move |event: KeyboardEvent| {
                         let begun = text::emote_begun(&text.peek()).map(str::to_owned);
                         let first = begun.as_deref().and_then(|begun| emotes::matching(&emotes.peek(), begun).into_iter().next());
+                        // Enter sends what is written after a bare @, or once a name is written out.
+                        let person = offers(&text.peek()).filter(|(begun, found)| event.key() == Key::Tab || (!begun.is_empty() && !found.iter().any(|one| one.write.eq_ignore_ascii_case(begun))));
                         if let (true, Some(begun), Some(first)) = (event.key() == Key::Tab || done(&event, (app.narrow)()), &begun, first) {
                             event.prevent_default();
                             emotes::complete(&field, begun, &first.name);
+                        } else if let (true, Some((begun, found))) = (event.key() == Key::Tab || done(&event, (app.narrow)()), person) {
+                            event.prevent_default();
+                            mentions::complete(&field, &begun, &found[0]);
                         } else if done(&event, (app.narrow)()) {
                             event.prevent_default();
                             send.call(());

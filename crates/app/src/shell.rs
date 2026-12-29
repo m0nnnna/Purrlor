@@ -1,9 +1,9 @@
 //! The frame: Spaces on the rail, a Space's channels, and what is in the open one.
 use dioxus::prelude::*;
-use purrlor_core::{Badge, Status, now, protocol::{Action, Answer, Channel, Id, Kind, Permission, Query, Rule}};
+use purrlor_core::{Badge, Status, now, protocol::{Action, Answer, Channel, Id, Kind, Level, Permission, Query, Rule}};
 
 use crate::{files::Viewer, search::Search, 
-    chat::Chat, me::Me, members::{Members, MemberCard}, space::{ChannelSettings, SpaceSettings},
+    chat::Chat, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify}, space::{ChannelSettings, SpaceSettings},
     state::{Ask, At, Open, may, provide_crowd, use_app}, ui::{Avatar, Dialog, Field, Icon, Pick, Spinner, Switch}, words,
 };
 
@@ -11,6 +11,7 @@ use crate::{files::Viewer, search::Search,
 pub fn Shell() -> Element {
     let app = use_app();
     provide_crowd();
+    use_notify();
     let spaces = use_memo(move || app.look(|store| store.spaces()));
     let at = (app.at)();
 
@@ -80,12 +81,14 @@ pub fn Shell() -> Element {
             Some(Open::Space(space)) => rsx! { SpaceSettings { space } },
             Some(Open::Channel(space, channel)) => rsx! { ChannelSettings { space, channel } },
             Some(Open::Member(space, account)) => rsx! { MemberCard { space, account } },
+            Some(Open::Notify(space, channel)) => rsx! { ChannelNotify { space, channel } },
             Some(Open::Me) => rsx! { Me {} },
             Some(Open::Ask(ask)) => rsx! { Asked { ask } },
             Some(Open::View(file)) => rsx! { Viewer { key: "{file.media}", file } },
             Some(Open::Search(space, channel)) => rsx! { Search { space, channel } },
             None => rsx! {},
         }
+        SecurityAlert {}
     }
 }
 
@@ -129,17 +132,20 @@ fn Rail() -> Element {
     rsx! {
         nav { class: "rail", "aria-label": "Spaces",
             div { class: "spaces",
-                for space in spaces() {
+                for (space, unread, mentions) in spaces().into_iter().map(|space| { let (unread, mentions) = unread.read().get(&space.id).copied().unwrap_or_default(); (space, unread, mentions) }) {
                     button {
                         key: "{space.id}",
                         class: "space",
                         title: "{space.name}",
-                        "aria-label": if unread.read().contains_key(&space.id) { "{space.name}, unread messages" } else { "{space.name}" },
+                        "aria-label": if mentions > 0 { "{space.name}, {mentions} mentions" } else if unread > 0 { "{space.name}, unread messages" } else { "{space.name}" },
                         "aria-current": if here == Some(space.id) { "true" },
-                        "data-unread": if unread.read().contains_key(&space.id) { "true" },
+                        "data-unread": if unread > 0 { "true" },
                         style: "--hue:{words::hue(&space.id.to_string())}",
                         onclick: move |_| app.go_to(space.id),
                         {words::initials(&space.name)}
+                        if mentions > 0 {
+                            b { class: "count", "aria-hidden": "true", if mentions > 99 { "99+" } else { "{mentions}" } }
+                        }
                     }
                 }
                 button { class: "space add", title: "Make or join a Space", "aria-label": "Make or join a Space", onclick: move |_| app.show(Open::NewSpace), Icon { name: "plus" } }
@@ -166,10 +172,10 @@ fn Channels(space: Id, open: Option<Id>) -> Element {
     let Some(place) = place() else { return rsx! { nav { class: "channels" } } };
     let everyone = place.space.id;
     let manage = may(&place, Permission::ChannelManage, None);
-    let shown = channels().into_iter().filter(|Badge { channel, counts }| {
+    let shown = channels().into_iter().filter(|Badge { channel, counts, level, .. }| {
         // A folded category still shows what is unread in it.
         let in_folded = channel.parent.is_some_and(|parent| folded.read().contains(&parent));
-        !in_folded || counts.unread > 0 || open == Some(channel.id)
+        !in_folded || (counts.unread > 0 && *level != Level::Nothing) || open == Some(channel.id)
     });
     rsx! {
         nav { class: "channels", "aria-label": "Channels",
@@ -178,7 +184,7 @@ fn Channels(space: Id, open: Option<Id>) -> Element {
             }
             div { class: "list",
                 button { class: "find", r#type: "button", onclick: move |_| app.show(Open::Search(space, None)), Icon { name: "search" } "Search this Space" }
-                for Badge { channel, counts } in shown {
+                for Badge { channel, counts, level, .. } in shown {
                     if channel.kind == Kind::Category {
                         div { key: "{channel.id}", class: "category",
                             button { "aria-expanded": if folded.read().contains(&channel.id) { "false" } else { "true" }, onclick: move |_| fold(channel.id), Icon { name: "down" } span { "{channel.name}" } }
@@ -190,7 +196,7 @@ fn Channels(space: Id, open: Option<Id>) -> Element {
                             }
                         }
                     } else {
-                        div { key: "{channel.id}", class: "channel", "data-on": if open == Some(channel.id) { "true" }, "data-unread": if counts.unread > 0 { "true" },
+                        div { key: "{channel.id}", class: "channel", "data-on": if open == Some(channel.id) { "true" }, "data-unread": if counts.unread > 0 && level != Level::Nothing { "true" }, "data-quiet": if level == Level::Nothing { "true" },
                             button {
                                 disabled: channel.kind != Kind::Text,
                                 title: if channel.kind == Kind::Voice { "Voice comes later" },
@@ -198,7 +204,11 @@ fn Channels(space: Id, open: Option<Id>) -> Element {
                                 onclick: move |_| app.go(At::Space(space, Some(channel.id))),
                                 Icon { name: icon(&channel.kind, &channel.rules, everyone) }
                                 span { "{channel.name}" }
-                                if counts.unread > 0 {
+                                if level == Level::Nothing {
+                                    small { class: "muted", title: "Nothing from here is notified", "aria-label": "Quiet", Icon { name: "bell-off" } }
+                                } else if counts.mentions > 0 {
+                                    b { class: "badge mentions", "aria-label": "{counts.mentions} mentions", "@{counts.mentions}" }
+                                } else if counts.unread > 0 {
                                     b { class: "badge", "aria-label": "{counts.unread} unread", if counts.unread > 99 { "99+" } else { "{counts.unread}" } }
                                 }
                             }

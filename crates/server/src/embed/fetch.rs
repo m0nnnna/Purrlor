@@ -3,10 +3,10 @@
 use std::{sync::Arc, time::Duration};
 
 use purrlor_protocol::{Shows, shows};
-use reqwest::{Client, Url, header, redirect};
+use reqwest::{Client, Url, header};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use super::guard::{self, Resolver, TestSites};
+use crate::guard::{self, TestSites};
 
 pub const PAGE: u64 = 1024 * 1024;
 pub const IMAGE: u64 = 8 * 1024 * 1024;
@@ -56,15 +56,7 @@ pub fn page_or_file(kind: &str) -> u64 {
 
 impl Fetcher {
     pub fn new(sites: TestSites) -> std::result::Result<Self, String> {
-        let client = Client::builder()
-            .dns_resolver(Arc::new(Resolver(sites)))
-            .redirect(redirect::Policy::none())
-            // A proxy from the environment would look names up itself, past the check.
-            .no_proxy()
-            .referer(false)
-            // Every request connects anew, to an address just checked.
-            .pool_max_idle_per_host(0)
-            .connect_timeout(Duration::from_secs(5))
+        let client = guard::client(sites)
             .user_agent(AGENT)
             .build()
             .map_err(|error| error.to_string())?;

@@ -7,7 +7,7 @@
 //
 // Each part is a story with people of its own, and they run side by side. SHOTS=folder keeps pictures.
 import assert from 'node:assert/strict';
-import { createHmac } from 'node:crypto';
+import { createDecipheriv, createECDH, createHmac, hkdfSync, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
@@ -34,7 +34,17 @@ function png(width, height) {
 }
 
 // The one site link previews can reach: `http://cats.test/`, as the server built for this knows it.
+// It is also the one push service there is: what is posted to it is kept, by address.
+const pushed = new Map();
 const site = createServer((request, answer) => {
+  if (request.url.startsWith('/push/')) {
+    const parts = [];
+    request.on('data', (part) => parts.push(part));
+    return request.on('end', () => {
+      pushed.set(request.url, [...(pushed.get(request.url) ?? []), Buffer.concat(parts)]);
+      answer.writeHead(201).end();
+    });
+  }
   if (request.url === '/cat.png') return answer.writeHead(200, { 'content-type': 'image/png' }).end(png(600, 315));
   answer.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(`<!doctype html><head><meta property="og:site_name" content="Cats"><meta property="og:title" content="A cat on a <b>wall</b>">
     <meta property="og:description" content="It sits there &amp; looks."><meta property="og:image" content="/cat.png"></head>`);
@@ -46,12 +56,14 @@ const browser = await chromium.launch();
 const password = 'correct horse battery';
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 const wrong = [];
+/** A second browser, which the story about notifications needs. */
+let whole;
 
 /** A device of one person's. Anything the page complains about fails the test. */
 let devices = 0;
-async function device(name, options = {}) {
+async function device(name, { on = browser, ...options } = {}) {
   // Each from an address of its own, as if behind a proxy: only so many accounts are made from one.
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: 'dark', extraHTTPHeaders: { 'x-forwarded-for': `10.0.0.${++devices}` }, ...options });
+  const context = await on.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: 'dark', extraHTTPHeaders: { 'x-forwarded-for': `10.0.0.${++devices}` }, ...options });
   context.setDefaultTimeout(8000);
   const page = await context.newPage();
   listen(name, page);
@@ -108,7 +120,235 @@ const message = (page, text) => page.locator('.line .row').filter({ has: page.lo
 const seen = (page, text) => message(page, text).first().waitFor();
 const texts = (page) => page.locator('.line .text').allTextContents();
 
+/** A browser's side of Web Push: the keys it would make, an address on the test's own service, and how to read what
+ *  arrives there. A real browser would ask a real push service for one, which a test must never do. */
+async function fakePush(page, address) {
+  const keys = createECDH('prime256v1');
+  keys.generateKeys();
+  const auth = randomBytes(16);
+  const subscription = { endpoint: `http://cats.test${address}`, p256dh: keys.getPublicKey().toString('base64url'), auth: auth.toString('base64url') };
+  await page.context().addInitScript(({ endpoint, p256dh, auth }) => {
+    let current = null;
+    PushManager.prototype.getSubscription = async () => current;
+    PushManager.prototype.subscribe = async (options) => (current = { endpoint, options, toJSON: () => ({ endpoint, keys: { p256dh, auth } }), unsubscribe: async () => !(current = null) });
+  }, subscription);
+  await page.reload();
+  await page.locator('.shell').waitFor();
+  const derive = (ikm, salt, info, length) => Buffer.from(hkdfSync('sha256', ikm, salt, info, length));
+  return (body) => {
+    const [salt, their] = [body.subarray(0, 16), body.subarray(21, 21 + body[20])];
+    const shared = derive(keys.computeSecret(their), auth, Buffer.concat([Buffer.from('WebPush: info\0'), keys.getPublicKey(), their]), 32);
+    const opener = createDecipheriv('aes-128-gcm', derive(shared, salt, 'Content-Encoding: aes128gcm\0', 16), derive(shared, salt, 'Content-Encoding: nonce\0', 12));
+    const sealed = body.subarray(21 + body[20]);
+    opener.setAuthTag(sealed.subarray(-16));
+    const plain = Buffer.concat([opener.update(sealed.subarray(0, -16)), opener.final()]);
+    return JSON.parse(plain.subarray(0, plain.lastIndexOf(2)).toString());
+  };
+}
+
+/** The notifications the browser is showing for this page. */
+const notifications = (page) => page.evaluate(async () => {
+  const registration = await navigator.serviceWorker.getRegistration();
+  return ((await registration?.getNotifications()) ?? []).map(({ title, body, tag, data }) => ({ title, body, tag, url: data?.url }));
+});
+const eventually = async (look, what) => {
+  for (let tries = 0; tries < 200; tries++) {
+    const found = await look();
+    if (found) return found;
+    await wait(100);
+  }
+  assert.fail(what);
+};
+/** As if another window were in front, or this one again. */
+const lookAway = (page, away) => page.evaluate((away) => {
+  document.hasFocus = () => !away;
+  dispatchEvent(new Event(away ? 'blur' : 'focus'));
+}, away);
+
+async function turnOnNotifications(page) {
+  await button(page, 'You and your settings').click();
+  await page.getByRole('tab', { name: 'Notifications' }).click();
+  await page.getByRole('switch', { name: 'Notify me on this device' }).click();
+  await page.waitForFunction(() => document.querySelector('.dialog [role=switch]').checked);
+}
+
 const parts = {
+  /** Mentions: offered while writing, drawn as chips, counted, and how much someone hears of. */
+  async mentions() {
+    const mochi = await signUp('yarrow');
+    await makeSpace(mochi, 'Meadow');
+    const link = await invite(mochi);
+    const pepper = await signUp('borage');
+    await join_(pepper, link);
+    await pepper.getByPlaceholder('Message #general').waitFor();
+    await button(mochi, 'New channel').click();
+    await field(mochi, 'Name').fill('pond');
+    await button(mochi, 'Make it').click();
+    await mochi.getByPlaceholder('Message #pond').waitFor();
+    await pepper.locator('.channel button', { hasText: 'pond' }).first().click();
+    await mochi.locator('.channel button', { hasText: 'general' }).first().click();
+
+    // Whoever may mention everyone is offered that, and others only people.
+    const box = mochi.locator('.composer textarea');
+    await box.pressSequentially('Come on @');
+    const offers = mochi.getByRole('listbox', { name: 'Mentions' });
+    await offers.getByRole('option', { name: /@everyone/ }).waitFor();
+    await shot(mochi, 'mention-offers');
+    await box.pressSequentially('bor');
+    await offers.getByRole('option', { name: '@borage' }).waitFor();
+    await box.press('Enter');
+    assert.equal(await box.inputValue(), 'Come on @borage ');
+    await box.press('Enter');
+    await seen(mochi, 'Come on');
+    await message(mochi, 'Come on').locator('.mention', { hasText: '@borage' }).waitFor();
+    assert.equal(await message(mochi, 'Come on').getAttribute('data-mentioned'), null);
+
+    await pepper.getByLabel('1 mentions', { exact: true }).waitFor();
+    await button(pepper, 'Meadow, 1 mentions').waitFor();
+    await pepper.waitForFunction(() => document.title === '(1) #pond · Purrlor');
+    await shot(pepper, 'mention-count');
+    await pepper.locator('.composer textarea').pressSequentially('@');
+    const theirs = pepper.getByRole('listbox', { name: 'Mentions' });
+    await theirs.getByRole('option', { name: '@yarrow' }).waitFor();
+    assert.equal(await theirs.getByRole('option').count(), 1, 'no everyone for them');
+    await pepper.locator('.composer textarea').fill('');
+    await pepper.locator('.channel button', { hasText: 'general' }).first().click();
+    await pepper.locator('.row[data-mentioned] .mention.me', { hasText: '@borage' }).waitFor();
+    await pepper.waitForFunction(() => document.title === '#general · Purrlor');
+    await shot(pepper, 'mentioned');
+    // Everyone, and a name in code, which is only code.
+    await say(mochi, '@everyone look, `@borage`');
+    await message(pepper, 'look').locator('.mention.me', { hasText: '@everyone' }).waitFor();
+    assert.equal(await message(pepper, 'look').locator('.mention').count(), 1);
+    await say(pepper, '@everyone me too');
+    await seen(mochi, 'me too');
+    assert.equal(await message(mochi, 'me too').locator('.mention').count(), 0, 'not theirs to use');
+
+    // Nothing from pond: it goes quiet, and counts nothing.
+    await pepper.locator('.channel button', { hasText: 'pond' }).first().click();
+    await pepper.getByPlaceholder('Message #pond').waitFor();
+    await button(pepper, 'Notifications').click();
+    await pepper.getByLabel('Notify me about').selectOption({ label: 'Nothing' });
+    await shot(pepper, 'channel-level');
+    await pepper.keyboard.press('Escape');
+    await pepper.locator('.channel[data-quiet]', { hasText: 'pond' }).waitFor();
+    await pepper.locator('.channel button', { hasText: 'general' }).first().click();
+    await mochi.locator('.channel button', { hasText: 'pond' }).first().click();
+    await say(mochi, '@borage in the pond');
+    await seen(mochi, 'in the pond');
+    await wait(500);
+    assert.equal(await pepper.locator('.channel[data-unread], .badge, .count').count(), 0);
+    await shot(pepper, 'quiet');
+    // For the whole Space, and the choice is the same on their other devices.
+    await pepper.locator('.channels .title').click();
+    await pepper.getByLabel('Notify me about').selectOption({ label: 'All messages' });
+    await shot(pepper, 'space-level');
+    await pepper.keyboard.press('Escape');
+    const second = await device('borage-2');
+    await second.goto(origin);
+    await field(second, 'Name').fill('borage');
+    await field(second, 'Password').fill(password);
+    await button(second, 'Sign in').click();
+    await second.locator('.channel[data-quiet]', { hasText: 'pond' }).waitFor();
+    await second.locator('.channels .title').click();
+    await eventually(async () => (await second.getByLabel('Notify me about').inputValue()) === 'all', 'the Space is at all messages');
+    await second.keyboard.press('Escape');
+    // A change to how one signs in can't be missed on the other devices.
+    await button(second, 'You and your settings').click();
+    await button(second, 'Add a passkey').click();
+    const alert = pepper.getByRole('dialog', { name: "Your account's security changed" });
+    await alert.getByText('A passkey was added to your account.').waitFor();
+    await shot(pepper, 'security');
+    assert.equal(await second.getByRole('dialog', { name: "Your account's security changed" }).count(), 0, 'not where it was done');
+    await button(pepper, "I've seen this").click();
+    await alert.waitFor({ state: 'detached' });
+    // Sent, and in the saved copy.
+    await wait(1000);
+    await pepper.reload();
+    await pepper.locator('.shell .composer').waitFor();
+    assert.equal(await alert.count(), 0);
+  },
+
+  /** Notifications: from an open page that isn't looked at, and by push when it is closed. */
+  async notices() {
+    const mochi = await signUp('tansy');
+    await makeSpace(mochi, 'Herbs');
+    const link = await invite(mochi);
+    // The usual headless browser shows no notifications. The whole one does.
+    whole = await chromium.launch({ channel: 'chromium' });
+    const pepper = await signUp('hyssop', { on: whole, permissions: ['notifications'] });
+    await join_(pepper, link);
+    await pepper.getByPlaceholder('Message #general').waitFor();
+    const read = await fakePush(pepper, '/push/hyssop');
+    await turnOnNotifications(pepper);
+    await shot(pepper, 'notification-settings');
+    await pepper.keyboard.press('Escape');
+    await eventually(() => sql("select count(*) from push_subscriptions where endpoint = 'http://cats.test/push/hyssop'") === '1', 'subscribed');
+    const address = pepper.url();
+
+    await lookAway(pepper, true);
+    await wait(300);
+    await say(mochi, 'Are you there, @hyssop?');
+    const [shown] = await eventually(async () => ((await notifications(pepper)).length ? notifications(pepper) : null), 'a notification is shown');
+    assert.equal(shown.title, 'tansy in #general · Herbs');
+    assert.equal(shown.body, 'Are you there, @hyssop?');
+    assert.equal(shown.url, new URL(address).pathname);
+    // Never two for one message: it was shown, so nothing is pushed.
+    await wait(6000);
+    assert.equal(pushed.get('/push/hyssop'), undefined);
+    // Looked at again, it has been read, and the notification goes.
+    await lookAway(pepper, false);
+    await eventually(async () => !(await notifications(pepper)).length, 'the notification is closed');
+
+    // With no page open, the push service is what reaches them.
+    const context = pepper.context();
+    await pepper.goto(`${origin}/manifest.webmanifest`);
+    await say(mochi, 'Now? @hyssop');
+    const body = await eventually(() => pushed.get('/push/hyssop')?.at(-1), 'a push arrives');
+    const notice = read(body);
+    assert.equal(notice.title, 'tansy in #general · Herbs');
+    assert.equal(notice.body, 'Now? @hyssop');
+    // Hand it to the service worker as the browser would.
+    const devtools = await context.newCDPSession(pepper);
+    let registration;
+    devtools.on('ServiceWorker.workerRegistrationUpdated', ({ registrations }) => (registration ??= registrations.find((one) => !one.isDeleted)?.registrationId));
+    await devtools.send('ServiceWorker.enable');
+    await eventually(() => registration, 'the worker is there');
+    await devtools.send('ServiceWorker.deliverPushMessage', { origin, registrationId: registration, data: JSON.stringify(notice) });
+    const [arrived] = await eventually(async () => ((await notifications(pepper)).length ? notifications(pepper) : null), 'the worker shows it');
+    assert.deepEqual([arrived.title, arrived.url], ['tansy in #general · Herbs', new URL(address).pathname]);
+    // An address elsewhere is never followed, whatever a push says.
+    await devtools.send('ServiceWorker.deliverPushMessage', { origin, registrationId: registration, data: JSON.stringify({ title: 'x', tag: 'other', url: 'https://elsewhere.invalid/a' }) });
+    await eventually(async () => (await notifications(pepper)).some((one) => one.tag === 'other' && one.url === '/'), 'only our own addresses');
+    // A click opens the channel in the tab that is there.
+    await pepper.goto(`${origin}/`);
+    await button(pepper, 'Make or join a Space').first().waitFor();
+    await button(pepper, 'Make or join a Space').first().click();
+    await field(pepper, 'Name of a new Space').fill('Elsewhere');
+    await button(pepper, 'Make it').click();
+    await pepper.getByPlaceholder('Message #general').waitFor();
+    await eventually(async () => context.serviceWorkers()[0], 'a worker');
+    await devtools.send('ServiceWorker.deliverPushMessage', { origin, registrationId: registration, data: JSON.stringify({ ...notice, tag: 'clicked' }) });
+    await eventually(async () => (await notifications(pepper)).some((one) => one.tag === 'clicked'), 'shown');
+    // Not in one with only a file in it, though that was looked at last.
+    const file = await context.newPage();
+    await file.goto(`${origin}/media/nowhere/nothing`);
+    await file.bringToFront();
+    await context.serviceWorkers()[0].evaluate(async () => {
+      const [notification] = await registration.getNotifications({ tag: 'clicked' });
+      dispatchEvent(new NotificationEvent('notificationclick', { notification }));
+    });
+    await pepper.waitForURL(address);
+    await seen(pepper, 'Now?');
+    await file.close();
+
+    // Signing out ends the subscription.
+    await button(pepper, 'You and your settings').click();
+    await button(pepper, 'Sign out').click();
+    await button(pepper, 'Sign in').waitFor();
+    assert.equal(sql("select count(*) from push_subscriptions where endpoint = 'http://cats.test/push/hyssop'"), '0');
+  },
+
   /** Two people talk: formatting, replies, edits, deletions, unread badges and what is new. */
   async talk() {
     const mochi = await signUp('mochi');
@@ -325,6 +565,11 @@ const parts = {
       await button(page, 'Sign out').click();
       await field(page, 'Password').waitFor();
     };
+    // A later session is told of what was changed in an earlier one, until the person has seen it.
+    const seenIt = async () => {
+      await button(page, "I've seen this").click();
+      await page.getByRole('dialog', { name: "Your account's security changed" }).waitFor({ state: 'detached' });
+    };
     const enter = async () => {
       await field(page, 'Name').fill('sorrel');
       await field(page, 'Password').fill(password);
@@ -354,6 +599,7 @@ const parts = {
     await field(page, 'Recovery code').fill(codes[0]);
     await button(page, 'Continue').click();
     await page.locator('.shell').waitFor();
+    await seenIt();
 
     await settings();
     await button(page, 'Add a passkey').click();
@@ -368,6 +614,8 @@ const parts = {
     await leave();
     await button(page, 'Use a passkey').click();
     await page.locator('.shell').waitFor();
+    await page.getByText('A passkey was added to your account.').waitFor();
+    await seenIt();
   },
 
   /** Scrolling back through a long channel: everything in order, nothing missing, and nothing jumps. */
@@ -644,6 +892,25 @@ const parts = {
     await button(page, 'Search').click();
     await page.locator('.hits li').waitFor();
     await shot(page, 'phone-search');
+    await button(page, 'Close').click();
+    await page.locator('.composer textarea').fill('Hello @');
+    await page.getByRole('option', { name: /@everyone/ }).waitFor();
+    await shot(page, 'phone-offers');
+    await page.getByRole('option', { name: /@everyone/ }).click();
+    await button(page, 'Send').click();
+    await page.locator('.mention', { hasText: '@everyone' }).waitFor();
+    await button(page, 'Notifications').click();
+    await page.getByLabel('Notify me about').waitFor();
+    await shot(page, 'phone-level');
+    await button(page, 'Your settings').click();
+    await page.getByRole('tab', { name: 'Notifications' }).click();
+    await page.getByRole('switch', { name: 'Notify me on this device' }).waitFor();
+    await shot(page, 'phone-notifications');
+    await button(page, 'Close').click();
+    await button(page, 'Back to the channels').click();
+    await page.locator('.channels .title').click();
+    await page.getByLabel('Notify me about').waitFor();
+    await shot(page, 'phone-space-level');
   },
 };
 
@@ -740,6 +1007,7 @@ try {
   process.exitCode = results.every((result) => result.status === 'fulfilled') && !wrong.length ? 0 : 1;
 } finally {
   await browser.close();
+  await whole?.close();
   await server.drop();
   site.close();
 }

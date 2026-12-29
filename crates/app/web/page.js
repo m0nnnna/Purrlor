@@ -326,8 +326,11 @@ window.purrlor = (() => {
   addEventListener('play', (event) => document.querySelectorAll('video, audio').forEach((other) => other !== event.target && other.pause()), true);
 
   // --- The page itself -------------------------------------------------------------------------------------
-  /** Says when the page is looked at, when the network is back, where the back button went, and whether there
-   *  is room for one pane or more. */
+  /** How long without a touch before nobody is taken to be there. */
+  const IDLE = 5 * 60 * 1000;
+
+  /** Says when the page is looked at, when nobody has touched it for a while, when the network is back, where
+   *  the back button went, and whether there is room for one pane or more. */
   function watch(_, tell) {
     const narrow = matchMedia('(max-width: 760px)');
     const wide = () => tell({ narrow: narrow.matches });
@@ -336,9 +339,21 @@ window.purrlor = (() => {
     const moved = () => tell({ moved: location.pathname });
     const on = [[document, 'visibilitychange', seen], [window, 'focus', seen], [window, 'blur', seen], [window, 'pageshow', seen], [window, 'online', online], [window, 'popstate', moved], [narrow, 'change', wide]];
     for (const [where, what, then] of on) where.addEventListener(what, then);
+    let [last, idle] = [Date.now(), false];
+    const stir = () => {
+      last = Date.now();
+      if (idle) tell({ idle: (idle = false) });
+    };
+    const still = setInterval(() => !idle && Date.now() - last > IDLE && tell({ idle: (idle = true) }), 30000);
+    const touches = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart'];
+    for (const what of touches) addEventListener(what, stir, { capture: true, passive: true });
     seen();
     wide();
-    return () => on.forEach(([where, what, then]) => where.removeEventListener(what, then));
+    return () => {
+      clearInterval(still);
+      touches.forEach((what) => removeEventListener(what, stir, { capture: true }));
+      on.forEach(([where, what, then]) => where.removeEventListener(what, then));
+    };
   }
 
   const go = (path, replace) => {
@@ -457,8 +472,126 @@ window.purrlor = (() => {
     return () => {};
   }
 
+  // --- Notifications ----------------------------------------------------------------------------------------
+  // The browser's own. While the app is open the server tells it what to show; otherwise a push wakes the
+  // service worker (sw.js). Whether this device shows any is the person's choice, kept here under their name.
+  let watcher = null;
+  let person = '';
+  const chosen = () => {
+    try {
+      return localStorage.getItem('notify') === person;
+    } catch {
+      return false;
+    }
+  };
+  const choose = (on) => {
+    try {
+      on ? localStorage.setItem('notify', person) : localStorage.removeItem('notify');
+    } catch {}
+  };
+  const apple = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const state = () => {
+    if (apple() && !navigator.standalone && !matchMedia('(display-mode: standalone)').matches) return 'install';
+    if (!('Notification' in window)) return 'unsupported';
+    if (Notification.permission === 'denied') return 'denied';
+    return Notification.permission === 'granted' && chosen() ? 'on' : 'off';
+  };
+  const report = (more) => watcher?.({ state: state(), ...more });
+  const worker = () => navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready);
+  const registered = async () => ('serviceWorker' in navigator ? navigator.serviceWorker.getRegistration() : undefined);
+
+  /** Has the server push to this browser. Without push, notices still come while the app is open. */
+  async function subscribe() {
+    if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
+    const registration = await worker();
+    const { key } = await (await fetch('/api/v1/push/key')).json();
+    const bytes = Uint8Array.from(atob(key.replaceAll('-', '+').replaceAll('_', '/')), (letter) => letter.charCodeAt(0));
+    let subscription = await registration.pushManager.getSubscription();
+    // Made for a key the server no longer has.
+    const theirs = subscription?.options.applicationServerKey;
+    if (theirs && String(new Uint8Array(theirs)) !== String(bytes)) {
+      await subscription.unsubscribe();
+      subscription = null;
+    }
+    subscription ??= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes });
+    const { endpoint, keys } = subscription.toJSON();
+    const answer = await fetch('/api/v1/push/subscription', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ endpoint, p256dh: keys.p256dh, auth: keys.auth }) });
+    if (!answer.ok) throw new Error(`the server answered ${answer.status}`);
+  }
+  // A push service that can't be reached is no reason to complain at every start.
+  const resubscribe = () => subscribe().catch((error) => console.info('no push:', error.message));
+
+  async function forgetNotices(keepChoice) {
+    if (!keepChoice) choose(false);
+    const registration = await registered();
+    if (!registration) return;
+    for (const notification of await registration.getNotifications()) notification.close();
+    const subscription = await registration.pushManager?.getSubscription();
+    if (!subscription) return;
+    // Signed out, the server has dropped it already and says no.
+    await fetch('/api/v1/push/subscription', { method: 'DELETE' }).catch(() => {});
+    await subscription.unsubscribe();
+  }
+
+  function notices(who, tell) {
+    person = who;
+    watcher = tell;
+    const heard = (event) => typeof event.data?.open === 'string' && tell({ open: event.data.open });
+    // Someone may have changed what the site may do, in the browser's settings.
+    const again = () => report();
+    navigator.serviceWorker?.addEventListener('message', heard);
+    addEventListener('focus', again);
+    report();
+    if (state() === 'on') resubscribe();
+    return () => {
+      navigator.serviceWorker?.removeEventListener('message', heard);
+      removeEventListener('focus', again);
+      if (watcher === tell) watcher = null;
+    };
+  }
+
+  /** Called from the click itself: only then does a browser ask. */
+  function turnNotices(on) {
+    if (!on) {
+      choose(false);
+      report();
+      return forgetNotices(true).catch((error) => console.info('push stays:', error.message));
+    }
+    Notification.requestPermission().then(async (answer) => {
+      let failed = false;
+      if (answer === 'granted') {
+        choose(true);
+        await subscribe().catch((error) => {
+          failed = !!error.message.startsWith('the server');
+          console.info('no push:', error.message);
+        });
+      }
+      report({ failed });
+    });
+  }
+
+  async function notify({ title, body, url, tag, quiet }) {
+    const options = { body, tag, renotify: !quiet, silent: !!quiet, icon: '/icon-192.png', data: { url } };
+    try {
+      if ('serviceWorker' in navigator) return await (await worker()).showNotification(title, options);
+      const shown = new Notification(title, options);
+      shown.onclick = () => {
+        window.focus();
+        watcher?.({ open: url });
+        shown.close();
+      };
+    } catch (error) {
+      console.info('not shown:', error.message);
+    }
+  }
+
+  async function unnotify(tags) {
+    const registration = await registered();
+    for (const notification of (await registration?.getNotifications()) ?? []) if (tags.includes(notification.tag)) notification.close();
+  }
+
   // --- How Rust listens ------------------------------------------------------------------------------------
-  const listeners = { keep, dialog, watch, claim, attach };
+  const listeners = { keep, dialog, watch, claim, attach, notices };
   const stops = new Map();
   let next = 0;
   /** Starts one of the above that go on telling. `tell` gets JSON text. The number is for `stop`. */
@@ -477,5 +610,5 @@ window.purrlor = (() => {
     stops.delete(number);
   }
 
-  return { listen, stop, unpick, upload, insert, bottom, show, focus, grow, fill, put, raise, go, title, look, copy, hold, call, passkey, passkeys, load, save, forget };
+  return { listen, stop, unpick, upload, insert, bottom, show, focus, grow, fill, put, raise, go, title, look, copy, hold, call, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices };
 })();

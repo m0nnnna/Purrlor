@@ -3,7 +3,7 @@ use dioxus::prelude::*;
 use purrlor_core::now;
 use serde_json::{Value, json};
 
-use crate::{host, page, sign_in::Gate, state::{App, use_app}, ui::{Dialog, Field, Icon, Tabs}, words};
+use crate::{host, notify::NotifySettings, page, sign_in::Gate, state::{App, use_app}, ui::{Dialog, Field, Icon, Tabs}, words};
 
 #[component]
 pub fn Me() -> Element {
@@ -19,6 +19,7 @@ pub fn Me() -> Element {
         // Not in this window's own time: it goes away once the server says who is signed out.
         dioxus::core::spawn_forever(async move {
             if host::sign_out().await {
+                crate::system::forget(false);
                 host::reload();
             } else {
                 app.say_bad("The server can't be reached, so you can't be signed out now.");
@@ -28,12 +29,13 @@ pub fn Me() -> Element {
     rsx! {
         Dialog { title: "You", wide: true, onclose: move |()| app.close(),
             div { class: "settings",
-                Tabs { names: vec!["Signing in", "Devices", "Look"], at }
+                Tabs { names: vec!["Signing in", "Devices", "Notifications", "Look"], at }
                 div { class: "body",
                     p { class: "quiet", "Signed in as {name}" }
                     match at() {
                         "Devices" => rsx! { Devices {} },
                         "Look" => rsx! { Look {} },
+                        "Notifications" => rsx! { NotifySettings {} },
                         _ => rsx! { Security {} },
                     }
                     hr {}

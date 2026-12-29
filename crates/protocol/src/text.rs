@@ -190,6 +190,106 @@ pub fn links(text: &str) -> Vec<String> {
     found
 }
 
+/// What may be a mention, as written. Whether it is one is for the server to say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mention {
+    Everyone,
+    /// Which of the roles given.
+    Role(usize),
+    /// `mochi`, or `mochi:purr.example`, in small letters.
+    Name(String),
+    /// A role's name that could also be a person's: the person, if there is one by it.
+    Either(String, usize),
+}
+
+/// The most `@`s of one text that are looked at.
+const ATS: usize = 100;
+
+/// The mentions in a run of plain text, each with where it is. `roles` are the names that can be mentioned.
+pub fn mentions_in(text: &str, roles: &[&str]) -> Vec<(std::ops::Range<usize>, Mention)> {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut found = Vec::new();
+    let mut after = 0;
+    for (at, _) in text.match_indices('@').take(ATS) {
+        // Not in the middle of a word, such as an address.
+        if at < after || text[..at].chars().next_back().is_some_and(|c| word(c) || c == '.' || c == '-') {
+            continue;
+        }
+        let rest = &text[at + 1..];
+        let ends = |length: usize| !rest[length..].starts_with(word);
+        let person = name(rest).filter(|length| ends(*length));
+        let role = roles.iter().enumerate().filter_map(|(which, role)| Some((same_start(rest, role)?, which))).filter(|(length, _)| ends(*length)).max_by_key(|(length, _)| *length);
+        let (length, mention) = match (person, role) {
+            (Some(8), _) if rest[..8].eq_ignore_ascii_case("everyone") => (8, Mention::Everyone),
+            (person, Some((length, which))) if person.is_none_or(|person| length > person) => (length, Mention::Role(which)),
+            // A role never takes over a person's name.
+            (Some(person), Some((length, which))) if person == length => (person, Mention::Either(rest[..person].to_ascii_lowercase(), which)),
+            (Some(person), _) => (person, Mention::Name(rest[..person].to_ascii_lowercase())),
+            _ => continue,
+        };
+        after = at + 1 + length;
+        found.push((at..after, mention));
+    }
+    found
+}
+
+/// How long the name at the start of this is, with its server if it says one.
+fn name(text: &str) -> Option<usize> {
+    let run = |text: &str, more: &str| text.bytes().take_while(|byte| byte.is_ascii_alphanumeric() || more.as_bytes().contains(byte)).count();
+    let trimmed = |text: &str| text.trim_end_matches(['.', '-']).len();
+    if !text.starts_with(|c: char| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let mut length = run(&text[..text.len().min(33)], "._-");
+    if let Some(server) = text[length..].strip_prefix(':') {
+        let host = trimmed(&server[..run(server, ".-")]);
+        if host > 0 {
+            let port = server[host..].strip_prefix(':').map_or(0, |port| port.bytes().take_while(u8::is_ascii_digit).count());
+            return Some(length + 1 + host + if port > 0 { port + 1 } else { 0 });
+        }
+    }
+    length = trimmed(&text[..length]);
+    Some(length)
+}
+
+/// If the text starts with this word, whatever the capitals, how many bytes of the text that is.
+fn same_start(text: &str, start: &str) -> Option<usize> {
+    let mut chars = text.char_indices();
+    for wanted in start.chars() {
+        let (_, found) = chars.next()?;
+        if found != wanted && !found.to_lowercase().eq(wanted.to_lowercase()) {
+            return None;
+        }
+    }
+    (!start.is_empty()).then(|| chars.next().map_or(text.len(), |(at, _)| at))
+}
+
+/// Everything in a message that may be a mention: in its words, never in code or inside a link.
+pub fn mentions(text: &str, roles: &[&str]) -> Vec<Mention> {
+    fn add(spans: &[Span], roles: &[&str], to: &mut Vec<Mention>) {
+        for span in spans {
+            match span {
+                Span::Text(text) => to.extend(mentions_in(text, roles).into_iter().map(|(_, mention)| mention)),
+                Span::Bold(spans) | Span::Italic(spans) | Span::Strike(spans) | Span::Spoiler(spans) => add(spans, roles, to),
+                _ => {}
+            }
+        }
+    }
+    let mut found = Vec::new();
+    // Most messages mention nobody.
+    if !text.contains('@') {
+        return found;
+    }
+    for block in parse(text) {
+        match block {
+            Block::Text(spans) | Block::Quote(spans) => add(&spans, roles, &mut found),
+            Block::List(items) => items.iter().for_each(|spans| add(spans, roles, &mut found)),
+            Block::Code { .. } => {}
+        }
+    }
+    found
+}
+
 /// Whether there is any link at all, for search's "has a link".
 pub fn has_link(text: &str) -> bool {
     fn any(spans: &[Span]) -> bool {
@@ -330,6 +430,24 @@ mod tests {
     }
 
     #[test]
+    fn mentions() {
+        use super::Mention::{Either, Everyone, Name, Role};
+        let cat = || Either("cat".into(), 1);
+        let roles = ["Cat Wranglers", "Cat", "Éclair"];
+        let found = |text: &str| super::mentions(text, &roles);
+        assert_eq!(found("hi @Mochi, @mochi:purr.example. and @tom-cat_2!"), [Name("mochi".into()), Name("mochi:purr.example".into()), Name("tom-cat_2".into())]);
+        assert_eq!(found("@cat wranglers @Cat: @CAT wran @éclair @everyone, @Everyone."), [Role(0), cat(), cat(), Role(2), Everyone, Everyone]);
+        assert_eq!(found("**@a1** ||@b1|| > @c1\n- @d1"), [Name("a1".into()), Name("b1".into()), Name("c1".into()), Name("d1".into())]);
+        assert_eq!(found("`@mochi` https://a.example/@mochi me@mochi.example [@mochi](https://a.example) @ @_ @@"), []);
+        assert_eq!(found("```\n@everyone\n```"), []);
+        assert_eq!(found("@everyones @everyone_"), [Name("everyones".into()), Name("everyone_".into())]);
+        assert_eq!(found("mail me@cat.example"), []);
+        // A role with a person's name doesn't take it over.
+        assert_eq!(super::mentions("@mochi", &["mochi"]), [Either("mochi".into(), 0)]);
+        assert_eq!(super::mentions("@mochi:x", &["mochi"]), [Name("mochi:x".into())]);
+    }
+
+    #[test]
     fn emotes() {
         let hash = "0f".repeat(32);
         let emote = |name: &str| Span::Emote { name: name.into(), hash: hash.clone() };
@@ -363,6 +481,11 @@ mod tests {
         let start = std::time::Instant::now();
         for piece in ["*", "_", "**a", "*a ", "~~", "||", "`", "[", "[a](", "> ", "- ", "```\n", "**_~~||", "é*", "🐈_", "https://a", "*a**", "\\", "<:", "<:aé", "<https://a"] {
             parse(&piece.repeat(8000 / piece.chars().count()));
+        }
+        let roles: Vec<String> = (0..1000).map(|at| format!("role {at}")).collect();
+        let roles: Vec<&str> = roles.iter().map(String::as_str).collect();
+        for piece in ["@", "@a ", "@role 9", "@é", "@a:", "@a:b:"] {
+            super::mentions(&piece.repeat(8000 / piece.chars().count()), &roles);
         }
         assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
     }

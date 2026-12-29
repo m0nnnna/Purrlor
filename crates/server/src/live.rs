@@ -13,7 +13,7 @@ use axum::{
 use purrlor_protocol::{Change, Code, Counts, FromApp, FromServer, Id, Event, Limits, LogId, MAX_CATCH_UP, MAX_FRAME, MAX_TEXT, Member, PROTOCOL, Position, decode, encode};
 use tokio::time::timeout;
 
-use crate::{App, actions, auth::sessions::{self, Who}, error::{Error, Result}, hub::{Entry, Stop, Wire}, log::now, queries, read};
+use crate::{App, actions, auth::sessions::{self, Who}, error::{Error, Result}, hub::{Attention, Entry, Stop, Wire}, log::now, queries, read};
 
 const PING: Duration = Duration::from_secs(25);
 const SILENCE: Duration = Duration::from_secs(60);
@@ -62,6 +62,13 @@ struct Socket(WebSocket);
 impl Socket {
     async fn send(&mut self, frame: &FromServer) -> Going {
         match timeout(SLOW, self.0.send(Frame::Binary(encode(frame).into()))).await {
+            Ok(Ok(())) => Ok(()),
+            _ => Err(End::Lost),
+        }
+    }
+
+    async fn ping(&mut self) -> Going {
+        match timeout(SLOW, self.0.send(Frame::Ping(Default::default()))).await {
             Ok(Ok(())) => Ok(()),
             _ => Err(End::Lost),
         }
@@ -128,7 +135,7 @@ async fn run(app: &App, socket: &mut Socket, token: Option<String>, logs: BTreeM
     live.socket.send(&FromServer::Welcome { protocol: PROTOCOL, session: live.who.session, features: vec![], time: now(), limits }).await?;
     live.start(logs).await?;
 
-    let (mut ping, mut heard, mut used) = (tokio::time::interval(PING), Instant::now(), Instant::now());
+    let (mut ping, mut used) = (tokio::time::interval(PING), Instant::now());
     loop {
         if let Some(stop) = live.wire.stop.get() {
             if *stop == Stop::Going {
@@ -139,7 +146,7 @@ async fn run(app: &App, socket: &mut Socket, token: Option<String>, logs: BTreeM
         }
         tokio::select! {
             frame = live.socket.0.recv() => {
-                heard = Instant::now();
+                live.wire.hear();
                 match frame {
                     Some(Ok(Frame::Binary(bytes))) => live.answer(read_frame(&bytes)).await?,
                     Some(Ok(Frame::Close(_)) | Err(_)) | None => return Err(End::Lost),
@@ -148,7 +155,7 @@ async fn run(app: &App, socket: &mut Socket, token: Option<String>, logs: BTreeM
             }
             () = live.wire.news.notified() => live.news().await?,
             _ = ping.tick() => {
-                if heard.elapsed() > SILENCE {
+                if live.wire.heard().elapsed() > SILENCE {
                     return Err(End::Lost);
                 }
                 // Being connected is using it, so it doesn't run out under someone.
@@ -156,9 +163,7 @@ async fn run(app: &App, socket: &mut Socket, token: Option<String>, logs: BTreeM
                     used = Instant::now();
                     sessions::find(app, &token).await?;
                 }
-                if !matches!(timeout(SLOW, live.socket.0.send(Frame::Ping(Default::default()))).await, Ok(Ok(()))) {
-                    return Err(End::Lost);
-                }
+                live.socket.ping().await?;
             }
         }
     }
@@ -180,7 +185,8 @@ impl Live<'_> {
             }
             None => {
                 let at = Position { epoch: place.epoch, n: place.last };
-                self.socket.send(&FromServer::Snapshot { log: mine, at, state: read::account(&self.who, &spaces) }).await?;
+                let state = read::account(&mut db, &self.who, &spaces).await?;
+                self.socket.send(&FromServer::Snapshot { log: mine, at, state }).await?;
             }
         }
         drop(db);
@@ -204,7 +210,7 @@ impl Live<'_> {
             return self.leave(space).await;
         };
         let shape = read::shape(self.app, &mut db, space, &place).await?;
-        let counts = read::counts(&mut db, &self.who, space, shape.visible(&me), place.last).await?;
+        let counts = read::counts(&mut db, self.who.account, &self.who.name, space, shape.visible(&me), place.last).await?;
         let frame_counts = counts.clone();
         let state = shape.snapshot(&me, &counts, read::emotes(&self.app.config.domain, &mut db, space).await?);
         self.spaces.insert(space, Following { at: place.last, epoch: place.epoch, me, shape, counts, open: BTreeSet::new() });
@@ -232,6 +238,16 @@ impl Live<'_> {
         self.my_news().await?;
         for space in self.spaces.keys().copied().collect::<Vec<_>>() {
             self.space_news(space).await?;
+        }
+        if self.wire.asked() {
+            self.socket.ping().await?;
+        }
+        for notice in self.wire.notices() {
+            // Never about a channel they can't see, even if they could a moment ago.
+            let hidden = notice.tag.parse().is_ok_and(|channel: Id| !self.spaces.values().any(|following| following.counts.contains_key(&channel)));
+            if !hidden {
+                self.socket.send(&FromServer::Notice(notice)).await?;
+            }
         }
         Ok(())
     }
@@ -267,7 +283,7 @@ impl Live<'_> {
     async fn recount(&mut self, channel: Id) -> Result<Option<(Id, Counts)>> {
         let Some((space, following)) = self.spaces.iter_mut().find(|(_, following)| following.counts.contains_key(&channel)) else { return Ok(None) };
         let mut db = self.app.db.acquire().await?;
-        let found = read::counts(&mut db, &self.who, *space, [channel], following.at).await?.remove(&channel);
+        let found = read::counts(&mut db, self.who.account, &self.who.name, *space, [channel], following.at).await?.remove(&channel);
         if let Some(counts) = found {
             following.counts.insert(channel, counts);
         }
@@ -299,16 +315,21 @@ impl Live<'_> {
         let Some(following) = self.spaces.get_mut(&space) else { return Ok(()) };
         following.at = to;
 
-        let (mut reshaped, mut touched) = (shape.is_some(), BTreeSet::new());
+        let (mut reshaped, mut touched, mut recount_all) = (shape.is_some(), BTreeSet::new(), false);
         for entry in &events {
             match &entry.change {
                 // They are out: nothing after this is theirs to see.
                 Some(Change::MemberLeft { account }) if *account == self.who.account => return self.leave(space).await,
                 Some(Change::MemberChanged(me)) if me.account == self.who.account => {
+                    // Other roles, other mentions.
+                    recount_all |= me.roles != following.me.roles;
                     following.me = me.clone();
                     reshaped = true;
                 }
-                Some(Change::RoleDeleted { role }) => following.me.roles.retain(|held| held != role),
+                Some(Change::RoleDeleted { role }) if following.me.roles.contains(role) => {
+                    following.me.roles.retain(|held| held != role);
+                    recount_all = true;
+                }
                 Some(Change::ChannelChanged(channel)) => drop(touched.insert(channel.id)),
                 _ => {}
             }
@@ -339,6 +360,9 @@ impl Live<'_> {
             }
         }
 
+        if recount_all {
+            recount.extend(following.counts.keys().copied());
+        }
         let (mut wanted, mut counted) = (Vec::new(), BTreeSet::new());
         let (at, by) = events.last().map_or((0, String::new()), |entry| (entry.event.at, entry.event.by.clone()));
         for entry in events {
@@ -349,10 +373,17 @@ impl Live<'_> {
                         counts.last = message.n;
                         if message.by != self.who.name && message.n > counts.read {
                             counts.unread = (counts.unread + 1).min(100);
+                            if message.mentions.is_for(&self.who.name, &following.me.roles) {
+                                counts.mentions = (counts.mentions + 1).min(100);
+                            }
                         }
                         counted.insert(channel);
                     }
                 }
+                // An edit can add a mention or take one away.
+                Some(Change::MessageEdited(message)) => recount.extend(entry.event.channel.filter(|channel| {
+                    following.counts.get(channel).is_some_and(|counts| message.n > counts.read && (counts.mentions > 0 || message.mentions.is_for(&self.who.name, &following.me.roles)))
+                })),
                 Some(Change::MessageDeleted { .. }) => recount.extend(entry.event.channel.filter(|channel| following.counts.contains_key(channel))),
                 _ => {}
             }
@@ -416,6 +447,14 @@ impl Live<'_> {
                 return Ok(());
             }
             FromApp::Ping => return self.socket.send(&FromServer::Pong).await,
+            FromApp::Use { active, notices, channel } => {
+                self.wire.attend(Attention { active, notices, channel });
+                return Ok(());
+            }
+            FromApp::Shown { message } => {
+                self.wire.shown(message);
+                return Ok(());
+            }
             FromApp::Hello { .. } | FromApp::Unknown => return Ok(()),
         };
         let frame = answer.unwrap_or_else(|error| FromServer::Error { id: Some(id), failure: error.0 });

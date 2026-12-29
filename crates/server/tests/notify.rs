@@ -1,0 +1,772 @@
+//! Mentions, how much someone wants to hear, who is told and where, and the pushes themselves, against a push
+//! service of the test's own on this machine.
+#![allow(clippy::unwrap_used)]
+mod common;
+
+use std::{collections::BTreeMap, sync::{Arc, Mutex}, time::{Duration, Instant}};
+
+use aes_gcm::{Aes128Gcm, KeyInit, aead::Aead};
+use axum::{Router, body::Bytes, extract::{Path, State}, http::{HeaderMap, StatusCode}, routing::post};
+use common::{Live, PASSWORD, Server, server_with};
+use data_encoding::BASE64URL_NOPAD;
+use hkdf::Hkdf;
+use p256::{PublicKey, SecretKey, ecdsa::{Signature, VerifyingKey, signature::Verifier}};
+use purrlor_protocol::*;
+use reqwest::Method;
+use serde_json::{Value, json};
+use sha2::Sha256;
+use sqlx::PgPool;
+use tokio::{sync::mpsc, time::{sleep, timeout}};
+
+const DELAY: Duration = Duration::from_millis(300);
+const GATHER: Duration = Duration::from_millis(1500);
+
+async fn server(db: PgPool) -> Server {
+    server_with(db, |config| (config.limits.push_delay, config.limits.push_gather) = (DELAY, GATHER)).await
+}
+
+struct Cat {
+    id: Id,
+    name: String,
+    token: String,
+    live: Live,
+}
+
+impl Cat {
+    async fn new(server: &Server, name: &str) -> Self {
+        let token = server.sign_up(name).await;
+        let (live, frames) = server.hello(&token, &[], 0).await;
+        let FromServer::Snapshot { state: Snapshot::Account { account, .. }, .. } = &frames[0] else { panic!("{frames:?}") };
+        Self { id: account.id, name: account.name.clone(), token, live }
+    }
+
+    async fn ok(&mut self, action: Action) -> i64 {
+        let what = format!("{action:?}");
+        self.live.act(action).await.unwrap_or_else(|code| panic!("{what}: {code:?}"))
+    }
+}
+
+/// Mochi's Space with a public channel, and Luna and Tofu in it.
+struct Den {
+    server: Server,
+    space: Id,
+    channel: Id,
+    mochi: Cat,
+    luna: Cat,
+    tofu: Cat,
+}
+
+impl Den {
+    async fn new(db: PgPool) -> Self {
+        let server = server(db).await;
+        let mut mochi = Cat::new(&server, "mochi").await;
+        let (space, channel) = mochi.live.space().await;
+        let (mut luna, mut tofu) = (Cat::new(&server, "luna").await, Cat::new(&server, "tofu").await);
+        for cat in [&mut luna, &mut tofu] {
+            cat.ok(Action::SpaceJoin { space, invite: None }).await;
+        }
+        Self { server, space, channel, mochi, luna, tofu }
+    }
+
+    async fn role(&mut self, name: &str, holders: &[Id], can: &[Permission]) -> Id {
+        let (space, role) = (self.space, Id::new());
+        self.mochi.ok(Action::RoleCreate { space, role, name: name.into(), color: String::new(), can: can.iter().copied().collect() }).await;
+        for account in holders {
+            self.mochi.ok(Action::MemberRole { space, account: *account, role, has: true }).await;
+        }
+        role
+    }
+
+    /// A channel only Mochi and those holding the role see.
+    async fn hidden(&mut self, role: Id) -> Id {
+        let (space, channel) = (self.space, Id::new());
+        let rule = |role, allow: &[Permission], deny: &[Permission]| Rule { role, allow: allow.iter().copied().collect(), deny: deny.iter().copied().collect() };
+        let rules = vec![rule(space, &[], &[Permission::ChannelSee]), rule(role, &[Permission::ChannelSee], &[])];
+        self.mochi.ok(Action::ChannelCreate { space, channel, name: "plans".into(), kind: Kind::Text, parent: None, rules }).await;
+        channel
+    }
+
+    /// A message by Mochi as it is stored.
+    async fn said(&mut self, channel: Id, text: &str) -> Message {
+        let (id, n) = self.mochi.live.say(self.space, channel, text).await;
+        self.message(channel, id, n).await
+    }
+
+    async fn message(&mut self, channel: Id, id: Id, n: i64) -> Message {
+        let space = self.space;
+        match self.mochi.live.ask(|request| FromApp::History { id: request, space, channel, before: 0, after: None, around: Some(n) }).await {
+            FromServer::History { messages, .. } => messages.into_iter().find(|message| message.id == id).unwrap(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Someone's counts for a channel, as an app that just arrived is told.
+    async fn counts(&self, token: &str, channel: Id) -> Option<Counts> {
+        let (_live, frames) = self.server.hello(token, &[], 1).await;
+        frames.into_iter().find_map(|frame| match frame {
+            FromServer::Snapshot { state: Snapshot::Space { counts, .. }, .. } => counts.get(&channel).copied(),
+            _ => None,
+        })
+    }
+
+    async fn mentions(&self, token: &str, channel: Id) -> i64 {
+        self.counts(token, channel).await.unwrap().mentions
+    }
+}
+
+/// The next counts a connection is told for a channel.
+async fn next_counts(live: &mut Live, channel: Id) -> Counts {
+    loop {
+        if let FromServer::Batch { counts, .. } = live.next().await
+            && let Some(counts) = counts.get(&channel)
+        {
+            return *counts;
+        }
+    }
+}
+
+/// The next notice a connection is sent.
+async fn next_notice(live: &mut Live) -> Notice {
+    loop {
+        if let FromServer::Notice(notice) = live.next().await {
+            return notice;
+        }
+    }
+}
+
+/// No notice comes for a while, whatever else does.
+async fn no_notice(live: &mut Live) {
+    let got = timeout(Duration::from_millis(500), next_notice(live)).await;
+    assert!(got.is_err(), "didn't expect {got:?}");
+}
+
+/// Says how the app is used, and waits for the server to have heard it.
+async fn using(live: &mut Live, active: bool, channel: Option<Id>) {
+    live.send(FromApp::Use { active, notices: true, channel }).await;
+    live.send(FromApp::Ping).await;
+    while !matches!(live.next().await, FromServer::Pong) {}
+}
+
+struct Got {
+    path: String,
+    headers: HeaderMap,
+    body: Vec<u8>,
+}
+
+#[derive(Clone)]
+struct Service {
+    got: mpsc::UnboundedSender<Got>,
+    /// What to answer for a path, and after how long. 201 at once if nothing is said.
+    answers: Arc<Mutex<BTreeMap<String, (u16, Duration)>>>,
+}
+
+/// A push service on this machine, which the server knows as `push.test`.
+struct PushService {
+    got: mpsc::UnboundedReceiver<Got>,
+    answers: Arc<Mutex<BTreeMap<String, (u16, Duration)>>>,
+}
+
+async fn take(State(service): State<Service>, Path(path): Path<String>, headers: HeaderMap, body: Bytes) -> StatusCode {
+    let (status, wait) = service.answers.lock().unwrap().get(&path).copied().unwrap_or((201, Duration::ZERO));
+    let _ = service.got.send(Got { path, headers, body: body.to_vec() });
+    sleep(wait).await;
+    StatusCode::from_u16(status).unwrap()
+}
+
+impl PushService {
+    async fn new(server: &Server) -> Self {
+        let (got, rest) = mpsc::unbounded_channel();
+        let answers: Arc<Mutex<BTreeMap<String, (u16, Duration)>>> = Default::default();
+        let router = Router::new().route("/{path}", post(take)).with_state(Service { got, answers: answers.clone() });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        server.app.add_test_site("push.test", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        Self { got: rest, answers }
+    }
+
+    fn answer(&self, path: &str, status: u16, after: Duration) {
+        self.answers.lock().unwrap().insert(path.into(), (status, after));
+    }
+
+    async fn next(&mut self) -> Got {
+        timeout(Duration::from_secs(10), self.got.recv()).await.expect("a push in time").unwrap()
+    }
+
+    async fn quiet(&mut self, time: Duration) {
+        if let Ok(Some(got)) = timeout(time, self.got.recv()).await {
+            panic!("didn't expect a push to {}", got.path);
+        }
+    }
+}
+
+/// A device that pushes can be sent to, with keys of its own: a browser, or a UnifiedPush distributor's app.
+struct Device {
+    path: String,
+    key: SecretKey,
+    auth: [u8; 16],
+}
+
+impl Device {
+    fn new(path: &str) -> Self {
+        let key = std::iter::repeat_with(rand::random::<[u8; 32]>).find_map(|bytes| SecretKey::from_slice(&bytes).ok()).unwrap();
+        Self { path: path.into(), key, auth: rand::random() }
+    }
+
+    fn asks(&self, endpoint: &str) -> Value {
+        json!({ "endpoint": endpoint, "p256dh": BASE64URL_NOPAD.encode(&self.key.public_key().to_sec1_bytes()), "auth": BASE64URL_NOPAD.encode(&self.auth) })
+    }
+
+    async fn subscribe(&self, server: &Server, token: &str) {
+        let endpoint = format!("http://push.test/{}", self.path);
+        assert_eq!(push_call(server, Method::PUT, token, self.asks(&endpoint)).await, StatusCode::NO_CONTENT);
+    }
+
+    /// Opens a push as the device would.
+    fn read(&self, got: &Got) -> Notice {
+        let body = &got.body;
+        let (salt, rest) = body.split_at(16);
+        assert_eq!(rest[..4], 4096u32.to_be_bytes());
+        let (theirs, sealed) = rest[5..].split_at(rest[4] as usize);
+        let shared = p256::ecdh::diffie_hellman(self.key.to_nonzero_scalar(), PublicKey::from_sec1_bytes(theirs).unwrap().as_affine());
+        let ours = self.key.public_key().to_sec1_bytes();
+        let mut input = [0; 32];
+        Hkdf::<Sha256>::new(Some(&self.auth), shared.raw_secret_bytes()).expand(&[b"WebPush: info\0", &ours[..], theirs].concat(), &mut input).unwrap();
+        let keys = Hkdf::<Sha256>::new(Some(salt), &input);
+        let (mut key, mut nonce) = ([0; 16], [0; 12]);
+        keys.expand(b"Content-Encoding: aes128gcm\0", &mut key).unwrap();
+        keys.expand(b"Content-Encoding: nonce\0", &mut nonce).unwrap();
+        let mut plain = Aes128Gcm::new_from_slice(&key).unwrap().decrypt(&nonce.into(), sealed).unwrap();
+        assert_eq!(plain.pop(), Some(2));
+        serde_json::from_slice(&plain).unwrap()
+    }
+}
+
+async fn push_call(server: &Server, method: Method, token: &str, body: Value) -> StatusCode {
+    let mut request = server.http.request(method, format!("http://{}/api/v1/push/subscription", server.address)).bearer_auth(token);
+    if !body.is_null() {
+        request = request.json(&body);
+    }
+    request.send().await.unwrap().status()
+}
+
+async fn subscriptions(server: &Server) -> i64 {
+    sqlx::query_scalar("select count(*) from push_subscriptions").fetch_one(&server.db).await.unwrap()
+}
+
+/// Waits for something in the database to become true.
+async fn until(server: &Server, count: i64) {
+    for _ in 0..100 {
+        if subscriptions(server).await == count {
+            return;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(subscriptions(server).await, count);
+}
+
+#[sqlx::test]
+async fn mentions_are_worked_out_from_the_words(db: PgPool) {
+    let mut den = Den::new(db).await;
+    let (space, channel) = (den.space, den.channel);
+    let (luna, tofu) = (den.luna.name.clone(), den.tofu.name.clone());
+    let cats = den.role("Cat Wranglers", &[den.luna.id], &[]).await;
+
+    let said = den.said(channel, "@luna and @tofu:purr.example, not @tofu:else.example or @nobody").await;
+    assert_eq!(said.mentions, Mentions { people: vec![luna.clone(), tofu.clone()], roles: vec![], everyone: false });
+    assert_eq!(den.said(channel, "`@luna` https://a.example/@tofu\n```\n@everyone\n```").await.mentions, Mentions::default());
+    assert_eq!(den.said(channel, "@cat wranglers, @everyone").await.mentions, Mentions { people: vec![], roles: vec![cats], everyone: true });
+    // Member is everyone.
+    assert!(den.said(channel, "@Member").await.mentions.everyone);
+
+    // Without the permission, roles and everyone are only words. People are still mentioned.
+    let (id, n) = den.tofu.live.say(space, channel, "@everyone @Cat Wranglers @luna").await;
+    assert_eq!(den.message(channel, id, n).await.mentions, Mentions { people: vec![luna.clone()], roles: vec![], everyone: false });
+    den.role("Herald", &[den.tofu.id], &[Permission::MentionEveryone]).await;
+    let (id, n) = den.tofu.live.say(space, channel, "@everyone").await;
+    assert!(den.message(channel, id, n).await.mentions.everyone);
+
+    // An edit works them out again, by what the sender may do then.
+    let (id, n) = den.tofu.live.say(space, channel, "hello").await;
+    let edited = den.tofu.ok(Action::MessageEdit { space, channel, message: id, text: "hello @luna".into() }).await;
+    assert_eq!(den.message(channel, id, n).await.mentions.people, std::slice::from_ref(&luna));
+    assert!(edited > n);
+    den.tofu.ok(Action::MessageDelete { space, channel, message: id }).await;
+    assert_eq!(den.message(channel, id, n).await.mentions, Mentions::default());
+}
+
+#[sqlx::test]
+async fn a_message_mentions_only_so_many(db: PgPool) {
+    let mut den = Den::new(db).await;
+    let (space, channel) = (den.space, den.channel);
+    let mut roles = String::new();
+    for at in 0..MAX_ROLES + 2 {
+        den.role(&format!("r{at}x"), &[], &[]).await;
+        roles.push_str(&format!("@r{at}x "));
+    }
+    // A litter of them, put straight into the database: signing up that fast is refused.
+    sqlx::query("insert into accounts (id, name, password) select gen_random_uuid(), 'kitten' || at, '' from generate_series(0, $1) at").bind(MAX_PEOPLE as i32 + 2).execute(&den.server.db).await.unwrap();
+    sqlx::query("insert into members (space, account, since) select $1, id, 0 from accounts where name like 'kitten%'").bind(space.0).execute(&den.server.db).await.unwrap();
+    let people: String = (0..MAX_PEOPLE + 3).map(|at| format!("@kitten{at} @kitten{at} ")).collect();
+    let said = den.said(channel, &format!("{people}{roles}")).await;
+    assert_eq!((said.mentions.people.len(), said.mentions.roles.len()), (MAX_PEOPLE, MAX_ROLES));
+    // As much as a message can hold is read in no time.
+    let start = Instant::now();
+    den.said(channel, &"@a ".repeat(2600)).await;
+    assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+}
+
+#[sqlx::test]
+async fn mention_counts_stay_right(db: PgPool) {
+    let mut den = Den::new(db).await;
+    let (space, channel) = (den.space, den.channel);
+    let luna = den.luna.token.clone();
+    let cats = den.role("cats", &[], &[]).await;
+    let (mut watching, _) = den.server.hello(&luna, &[], 1).await;
+
+    let (one, _) = den.mochi.live.say(space, channel, "@luna look").await;
+    let counts = next_counts(&mut watching, channel).await;
+    assert_eq!((counts.unread, counts.mentions), (1, 1));
+    den.mochi.live.say(space, channel, "and this").await;
+    assert_eq!(next_counts(&mut watching, channel).await.mentions, 1);
+    assert_eq!(den.counts(&luna, channel).await.map(|counts| (counts.unread, counts.mentions)), Some((2, 1)));
+
+    // An edit that takes the mention away, and one that brings it back.
+    den.mochi.ok(Action::MessageEdit { space, channel, message: one, text: "look".into() }).await;
+    assert_eq!(next_counts(&mut watching, channel).await.mentions, 0);
+    den.mochi.ok(Action::MessageEdit { space, channel, message: one, text: "@everyone look".into() }).await;
+    assert_eq!(next_counts(&mut watching, channel).await.mentions, 1);
+    den.mochi.ok(Action::MessageDelete { space, channel, message: one }).await;
+    assert_eq!(next_counts(&mut watching, channel).await.mentions, 0);
+
+    // A role's mention counts for whoever holds it now.
+    let (_, n) = den.mochi.live.say(space, channel, "@cats").await;
+    assert_eq!(next_counts(&mut watching, channel).await.mentions, 0);
+    den.mochi.ok(Action::MemberRole { space, account: den.luna.id, role: cats, has: true }).await;
+    assert_eq!(next_counts(&mut watching, channel).await.mentions, 1);
+    assert_eq!(den.mentions(&luna, channel).await, 1);
+
+    // Reading ends it.
+    den.luna.ok(Action::Read { space, channel, n }).await;
+    assert_eq!(next_counts(&mut watching, channel).await.mentions, 0);
+    // One's own mention of oneself never counts.
+    den.luna.live.say(space, channel, "@luna").await;
+    assert_eq!(den.mentions(&luna, channel).await, 0);
+}
+
+#[sqlx::test]
+async fn whoever_cannot_see_a_channel_hears_nothing(db: PgPool) {
+    let mut den = Den::new(db).await;
+    let mut push = PushService::new(&den.server).await;
+    let (space, open) = (den.space, den.channel);
+    let insiders = den.role("insiders", &[den.luna.id], &[]).await;
+    let secret = den.hidden(insiders).await;
+    let phone = Device::new("tofu");
+    phone.subscribe(&den.server, &den.tofu.token).await;
+    let (mut tofu, _) = den.server.hello(&den.tofu.token, &[], 1).await;
+    using(&mut tofu, false, None).await;
+    // Even set to hear everything from the Space.
+    den.tofu.ok(Action::NotifyLevel { space, channel: None, level: Some(Level::All) }).await;
+
+    let said = den.said(secret, "@tofu @luna @everyone @insiders").await;
+    assert_eq!(said.mentions.people, [den.luna.name.clone()]);
+    push.quiet(DELAY * 3).await;
+    no_notice(&mut tofu).await;
+    assert_eq!(den.counts(&den.tofu.token, secret).await, None);
+    assert_eq!(den.mentions(&den.tofu.token, open).await, 0);
+    // Nor can a level be set for it, or its being there found out that way.
+    let level = |channel| Action::NotifyLevel { space, channel: Some(channel), level: Some(Level::All) };
+    assert_eq!(den.tofu.live.act(level(secret)).await, Err(Code::NotFound));
+    assert_eq!(den.tofu.live.act(level(Id::new())).await, Err(Code::NotFound));
+    // Someone outside the Space has no levels there at all.
+    let mut pip = Cat::new(&den.server, "pip").await;
+    assert_eq!(pip.live.act(Action::NotifyLevel { space, channel: None, level: Some(Level::All) }).await, Err(Code::NotFound));
+
+    // Losing sight of it takes its mentions away too.
+    let (mut luna, _) = den.server.hello(&den.luna.token, &[], 1).await;
+    assert_eq!(den.mentions(&den.luna.token, secret).await, 1);
+    den.mochi.ok(Action::MemberRole { space, account: den.luna.id, role: insiders, has: false }).await;
+    loop {
+        let FromServer::Batch { events, .. } = luna.next().await else { continue };
+        if events.iter().any(|event| event.change() == Some(Change::ChannelDeleted { channel: secret })) {
+            break;
+        }
+    }
+    assert_eq!(den.counts(&den.luna.token, secret).await, None);
+}
+
+#[sqlx::test]
+async fn levels_are_kept_in_the_account_log(db: PgPool) {
+    let mut den = Den::new(db).await;
+    let (space, channel) = (den.space, den.channel);
+    let (mut other, _) = den.server.hello(&den.luna.token, &[], 1).await;
+    let level = |channel, level| Action::NotifyLevel { space, channel, level };
+    den.luna.ok(level(None, Some(Level::Nothing))).await;
+    let n = den.luna.ok(level(Some(channel), Some(Level::All))).await;
+    assert_eq!(den.luna.ok(level(Some(channel), Some(Level::All))).await, n, "twice is once");
+    let mut heard = Vec::new();
+    while heard.len() < 2 {
+        let FromServer::Batch { events, .. } = other.next().await else { continue };
+        heard.extend(events.iter().filter_map(Event::change));
+    }
+    assert_eq!(heard, [
+        Change::Level { space, channel: None, level: Some(Level::Nothing) },
+        Change::Level { space, channel: Some(channel), level: Some(Level::All) },
+    ]);
+    let levels = async |den: &Den| {
+        let (_live, frames) = den.server.hello(&den.luna.token, &[], 1).await;
+        let Some(FromServer::Snapshot { state: Snapshot::Account { levels, .. }, .. }) = frames.into_iter().next() else { panic!() };
+        levels
+    };
+    assert_eq!(levels(&den).await, [LevelSet { space, channel: None, level: Level::Nothing }, LevelSet { space, channel: Some(channel), level: Level::All }]);
+    den.luna.ok(level(Some(channel), None)).await;
+    assert_eq!(levels(&den).await, [LevelSet { space, channel: None, level: Level::Nothing }]);
+    // Leaving forgets them.
+    den.luna.ok(Action::SpaceLeave { space }).await;
+    let left: i64 = sqlx::query_scalar("select count(*) from space_levels").fetch_one(&den.server.db).await.unwrap();
+    assert_eq!(left, 0);
+}
+
+#[sqlx::test]
+async fn a_push_says_who_and_where(db: PgPool) {
+    let mut den = Den::new(db).await;
+    let mut push = PushService::new(&den.server).await;
+    let (space, channel) = (den.space, den.channel);
+    let phone = Device::new("luna-phone");
+    phone.subscribe(&den.server, &den.luna.token).await;
+    // Her apps are all closed.
+    drop(std::mem::replace(&mut den.luna.live, den.server.live().await));
+    sleep(Duration::from_millis(100)).await;
+
+    // Mentions only, unless she says otherwise.
+    den.mochi.live.say(space, channel, "not for you").await;
+    push.quiet(DELAY * 3).await;
+    let start = Instant::now();
+    let (message, _) = den.mochi.live.say(space, channel, "**hey** @luna the ||secret|| is out").await;
+    let got = push.next().await;
+    assert!(start.elapsed() >= DELAY, "it waits, in case she reads it");
+    assert_eq!(got.path, "luna-phone");
+    assert_eq!(phone.read(&got), Notice { title: "mochi in #general · Cats".into(), body: "hey @luna the … is out".into(), url: format!("/s/{space}/{channel}"), tag: channel.to_string(), message: Some(message), quiet: false });
+
+    // What the push service sees: no words, no channel, and who the server is.
+    let header = |name: &str| got.headers.get(name).and_then(|value| value.to_str().ok()).unwrap().to_owned();
+    assert_eq!((header("content-encoding").as_str(), header("ttl").as_str()), ("aes128gcm", "86400"));
+    let topic = header("topic");
+    assert!(topic.len() == 32 && !topic.contains(&channel.to_string()[..8]), "{topic}");
+    let authorization = header("authorization");
+    let (token, key) = authorization.strip_prefix("vapid t=").unwrap().split_once(", k=").unwrap();
+    let published: Value = den.server.http.get(format!("http://{}/api/v1/push/key", den.server.address)).send().await.unwrap().json().await.unwrap();
+    assert_eq!(published["key"], key);
+    let (signed, signature) = token.rsplit_once('.').unwrap();
+    let decode = |text: &str| BASE64URL_NOPAD.decode(text.as_bytes()).unwrap();
+    let key = VerifyingKey::from_sec1_bytes(&decode(key)).unwrap();
+    key.verify(signed.as_bytes(), &Signature::from_slice(&decode(signature)).unwrap()).unwrap();
+    let claims: Value = serde_json::from_slice(&decode(signed.split_once('.').unwrap().1)).unwrap();
+    assert_eq!((&claims["aud"], &claims["sub"]), (&json!("http://push.test"), &json!("http://localhost:8080")));
+
+    // Her own messages are never for her.
+    den.luna.live = den.server.hello(&den.luna.token, &[], 1).await.0;
+    den.luna.live.say(space, channel, "@luna me").await;
+    push.quiet(DELAY * 3).await;
+}
+
+#[sqlx::test]
+async fn nothing_is_pushed_about_what_is_read_deleted_or_hidden(db: PgPool) {
+    let mut den = Den::new(db).await;
+    let mut push = PushService::new(&den.server).await;
+    let (space, channel) = (den.space, den.channel);
+    Device::new("luna").subscribe(&den.server, &den.luna.token).await;
+
+    // Read in time.
+    let (_, n) = den.mochi.live.say(space, channel, "@luna one").await;
+    den.luna.ok(Action::Read { space, channel, n }).await;
+    push.quiet(DELAY * 3).await;
+    // Deleted in time.
+    sleep(GATHER).await;
+    let (message, _) = den.mochi.live.say(space, channel, "@luna two").await;
+    den.mochi.ok(Action::MessageDelete { space, channel, message }).await;
+    push.quiet(DELAY * 3).await;
+    // Turned off in time.
+    sleep(GATHER).await;
+    den.mochi.live.say(space, channel, "@luna three").await;
+    den.luna.ok(Action::NotifyLevel { space, channel: Some(channel), level: Some(Level::Nothing) }).await;
+    push.quiet(DELAY * 3).await;
+    den.luna.ok(Action::NotifyLevel { space, channel: Some(channel), level: None }).await;
+    // Put out of the channel in time.
+    sleep(GATHER).await;
+    den.mochi.live.say(space, channel, "@luna four").await;
+    let hide = Action::ChannelRole { space, channel, role: space, allow: Permissions::default(), deny: [Permission::ChannelSee].into(), clear: Permissions::default() };
+    den.mochi.ok(hide).await;
+    push.quiet(DELAY * 3).await;
+}
+
+#[sqlx::test]
+async fn an_app_in_use_is_told_and_the_rest_stay_quiet(db: PgPool) {
+    let mut den = Den::new(db).await;
+    let mut push = PushService::new(&den.server).await;
+    let (space, channel) = (den.space, den.channel);
+    let phone = Device::new("phone");
+    // The phone is a session of its own, with no app open.
+    let (_, signed) = den.server.login("luna", PASSWORD).await;
+    let phone_token = signed["session"].as_str().unwrap().to_owned();
+    phone.subscribe(&den.server, &phone_token).await;
+    let (mut desk, _) = den.server.hello(&den.luna.token, &[], 1).await;
+    den.luna.live = den.server.live().await;
+
+    // Looking at the channel: nothing anywhere.
+    using(&mut desk, true, Some(channel)).await;
+    den.mochi.live.say(space, channel, "@luna see this").await;
+    no_notice(&mut desk).await;
+    push.quiet(DELAY * 2).await;
+
+    // At the desk but elsewhere: the desk says so, the phone doesn't.
+    using(&mut desk, true, None).await;
+    den.mochi.live.say(space, channel, "@luna and this").await;
+    assert_eq!(next_notice(&mut desk).await.body, "@luna and this");
+    push.quiet(DELAY * 3).await;
+
+    // Open but not looked at: the desk says so at once, and the phone a moment later.
+    sleep(GATHER).await;
+    using(&mut desk, false, Some(channel)).await;
+    let (message, _) = den.mochi.live.say(space, channel, "@luna away?").await;
+    let notice = next_notice(&mut desk).await;
+    assert_eq!((notice.message, notice.quiet), (Some(message), false));
+    let got = push.next().await;
+    // With the two from before still unread, it says how many.
+    assert_eq!((phone.read(&got).title.as_str(), phone.read(&got).body.as_str()), ("3 new in #general · Cats", "mochi: @luna away?"));
+
+    // The same session never twice: once it has shown it, no push for it.
+    let both = Device::new("desk");
+    both.subscribe(&den.server, &den.luna.token).await;
+    sleep(GATHER).await;
+    let (message, _) = den.mochi.live.say(space, channel, "@luna once").await;
+    assert_eq!(next_notice(&mut desk).await.message, Some(message));
+    desk.send(FromApp::Shown { message }).await;
+    assert_eq!(push.next().await.path, "phone");
+    push.quiet(DELAY * 3).await;
+}
+
+/// A laptop that was in use and lost its network still counts as in use for a while. The phone has to ring.
+#[sqlx::test]
+async fn an_app_that_is_gone_keeps_nothing_quiet(db: PgPool) {
+    let mut den = Den::new(db).await;
+    let mut push = PushService::new(&den.server).await;
+    let (space, channel) = (den.space, den.channel);
+    let phone = Device::new("phone");
+    let (_, signed) = den.server.login("luna", PASSWORD).await;
+    phone.subscribe(&den.server, signed["session"].as_str().unwrap()).await;
+    let (mut desk, _) = den.server.hello(&den.luna.token, &[], 1).await;
+    den.luna.live = den.server.live().await;
+    for at in [None, Some(channel)] {
+        using(&mut desk, true, at).await;
+        // Nothing reads from the desk's connection now, so nothing answers on it either.
+        let (message, _) = den.mochi.live.say(space, channel, "@luna are you there?").await;
+        assert_eq!(phone.read(&push.next().await).message, Some(message));
+        sleep(GATHER).await;
+    }
+}
+
+/// Each device is asked at the same time: some that don't answer hold up none of the others.
+#[sqlx::test]
+async fn a_dead_device_holds_up_no_other(db: PgPool) {
+    let mut den = Den::new(db).await;
+    let mut push = PushService::new(&den.server).await;
+    let (space, channel) = (den.space, den.channel);
+    for path in ["dead1", "dead2", "dead3", "phone"] {
+        push.answer(path, 201, Duration::from_secs(if path == "phone" { 0 } else { 30 }));
+        let (_, signed) = den.server.login("luna", PASSWORD).await;
+        Device::new(path).subscribe(&den.server, signed["session"].as_str().unwrap()).await;
+    }
+    den.luna.live = den.server.live().await;
+    den.mochi.live.say(space, channel, "@luna").await;
+    let start = Instant::now();
+    while push.next().await.path != "phone" {}
+    assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+}
+
+#[sqlx::test]
+async fn many_are_gathered_into_one(db: PgPool) {
+    let mut den = Den::new(db).await;
+    let mut push = PushService::new(&den.server).await;
+    let (space, channel) = (den.space, den.channel);
+    let phone = Device::new("luna");
+    phone.subscribe(&den.server, &den.luna.token).await;
+    den.luna.ok(Action::NotifyLevel { space, channel: None, level: Some(Level::All) }).await;
+    den.luna.live = den.server.live().await;
+    sleep(Duration::from_millis(100)).await;
+
+    for text in ["one", "two", "three"] {
+        den.mochi.live.say(space, channel, text).await;
+    }
+    let first = phone.read(&push.next().await);
+    assert_eq!((first.title.as_str(), first.body.as_str()), ("3 new in #general · Cats", "mochi: three"));
+    // The next comes no sooner than a while after, and speaks of all that is unread.
+    let start = Instant::now();
+    for at in 0..20 {
+        den.mochi.live.say(space, channel, &format!("more {at}")).await;
+    }
+    let next = phone.read(&push.next().await);
+    assert!(start.elapsed() >= GATHER - DELAY - Duration::from_millis(200), "{:?}", start.elapsed());
+    assert_eq!((next.title.as_str(), next.body.as_str()), ("23 new in #general · Cats", "mochi: more 19"));
+    push.quiet(GATHER + DELAY).await;
+}
+
+#[sqlx::test]
+async fn a_push_service_that_is_slow_or_down_holds_nothing_up(db: PgPool) {
+    let mut den = Den::new(db).await;
+    let mut push = PushService::new(&den.server).await;
+    let (space, channel) = (den.space, den.channel);
+    push.answer("slow", 201, Duration::from_secs(30));
+    push.answer("down", 500, Duration::ZERO);
+    Device::new("slow").subscribe(&den.server, &den.luna.token).await;
+    Device::new("down").subscribe(&den.server, &den.tofu.token).await;
+    (den.luna.live, den.tofu.live) = (den.server.live().await, den.server.live().await);
+    sleep(Duration::from_millis(100)).await;
+
+    den.mochi.live.say(space, channel, "@luna @tofu").await;
+    let mut tries = 0;
+    let start = Instant::now();
+    // Three tries for the one that is down, each waiting longer, and then it is left.
+    while tries < 3 {
+        if push.next().await.path == "down" {
+            tries += 1;
+        }
+    }
+    assert!(start.elapsed() >= DELAY * 6, "{:?}", start.elapsed());
+    let start = Instant::now();
+    for at in 0..10 {
+        den.mochi.live.say(space, channel, &format!("{at}")).await;
+    }
+    assert!(start.elapsed() < Duration::from_secs(2), "sending waits for no push service: {:?}", start.elapsed());
+    push.quiet(DELAY * 10).await;
+    assert_eq!(subscriptions(&den.server).await, 2);
+}
+
+#[sqlx::test]
+async fn whose_subscriptions_are(db: PgPool) {
+    let mut den = Den::new(db).await;
+    let mut push = PushService::new(&den.server).await;
+    let (space, channel) = (den.space, den.channel);
+    let (luna, tofu) = (den.luna.token.clone(), den.tofu.token.clone());
+    let device = Device::new("luna");
+    let good = "http://push.test/luna";
+
+    for endpoint in ["http://push.example/x", "https://127.0.0.1/x", "https://localhost/x", "https://192.168.1.1/x", "https://[::1]/x", "https://db/x", "https://a.example:22/x", "file:///etc/passwd", "nonsense"] {
+        assert_eq!(push_call(&den.server, Method::PUT, &luna, device.asks(endpoint)).await, StatusCode::BAD_REQUEST, "{endpoint}");
+    }
+    let long = format!("https://a.example/{}", "x".repeat(1100));
+    assert_eq!(push_call(&den.server, Method::PUT, &luna, device.asks(&long)).await, StatusCode::BAD_REQUEST);
+    for (field, value) in [("p256dh", "AAAA"), ("auth", "AAAA"), ("p256dh", "!!")] {
+        let mut asked = device.asks(good);
+        asked[field] = json!(value);
+        assert_eq!(push_call(&den.server, Method::PUT, &luna, asked).await, StatusCode::BAD_REQUEST, "{field} {value}");
+    }
+    assert_eq!(push_call(&den.server, Method::PUT, "nobody", device.asks(good)).await, StatusCode::UNAUTHORIZED);
+    // Another site's page can't register for someone who is signed in here.
+    let from_elsewhere = den.server.http.put(format!("http://{}/api/v1/push/subscription", den.server.address)).bearer_auth(&luna).header("origin", "https://evil.example").json(&device.asks(good)).send().await.unwrap();
+    assert_eq!(from_elsewhere.status(), StatusCode::FORBIDDEN);
+    assert_eq!(subscriptions(&den.server).await, 0);
+
+    device.subscribe(&den.server, &luna).await;
+    device.subscribe(&den.server, &luna).await;
+    assert_eq!(subscriptions(&den.server).await, 1);
+    // Knowing the address gets nobody else anything: not her notices, and not removing it. The answers are the
+    // same as for one nobody has.
+    let stranger = Device::new("luna");
+    assert_eq!(push_call(&den.server, Method::PUT, &tofu, stranger.asks(good)).await, StatusCode::NO_CONTENT);
+    assert_eq!(push_call(&den.server, Method::DELETE, &tofu, Value::Null).await, StatusCode::NO_CONTENT);
+    assert_eq!(push_call(&den.server, Method::DELETE, &tofu, Value::Null).await, StatusCode::NO_CONTENT);
+    assert_eq!(subscriptions(&den.server).await, 1);
+    // The same browser, signed in as someone else, stops getting the first one's.
+    assert_eq!(push_call(&den.server, Method::PUT, &tofu, device.asks(good)).await, StatusCode::NO_CONTENT);
+    assert_eq!(subscriptions(&den.server).await, 1);
+    assert_eq!(push_call(&den.server, Method::DELETE, &tofu, Value::Null).await, StatusCode::NO_CONTENT);
+
+    // Signing out ends it, and so does ending the session from another device.
+    for way in ["out", "from elsewhere", "expired"] {
+        let (_, signed) = den.server.login("luna", PASSWORD).await;
+        let (token, id) = (signed["session"].as_str().unwrap().to_owned(), signed["id"].as_str().unwrap().to_owned());
+        device.subscribe(&den.server, &token).await;
+        assert_eq!(subscriptions(&den.server).await, 1, "{way}");
+        match way {
+            "out" => drop(den.server.ok("logout", &token, Value::Null).await),
+            "from elsewhere" => assert!(den.server.call(Method::DELETE, &format!("sessions/{id}"), &luna, Value::Null).await.0.is_success()),
+            _ => {
+                sqlx::query("update sessions set used_at = now() - interval '91 days' where id = $1").bind(id.parse::<Id>().unwrap().0).execute(&den.server.db).await.unwrap();
+                // Not even before tidying up has removed it.
+                den.luna.live = den.server.live().await;
+                sleep(Duration::from_millis(100)).await;
+                den.mochi.live.say(space, channel, "@luna").await;
+                push.quiet(DELAY * 3).await;
+                den.server.app.tidy().await.unwrap();
+            }
+        }
+        until(&den.server, 0).await;
+    }
+
+    // A device that is gone is forgotten.
+    for status in [404, 410] {
+        push.answer("luna", status, Duration::ZERO);
+        device.subscribe(&den.server, &luna).await;
+        sleep(GATHER).await;
+        den.mochi.live.say(space, channel, "@luna").await;
+        push.next().await;
+        until(&den.server, 0).await;
+    }
+
+    // Only so many for one person, the newest.
+    for at in 0..12 {
+        let (_, signed) = den.server.login("tofu", PASSWORD).await;
+        Device::new(&format!("t{at}")).subscribe(&den.server, signed["session"].as_str().unwrap()).await;
+    }
+    assert_eq!(subscriptions(&den.server).await, 10);
+    let oldest: i64 = sqlx::query_scalar("select count(*) from push_subscriptions where endpoint in ('http://push.test/t0', 'http://push.test/t1')").fetch_one(&den.server.db).await.unwrap();
+    assert_eq!(oldest, 0);
+}
+
+#[sqlx::test]
+async fn a_security_change_cannot_be_missed(db: PgPool) {
+    let den = Den::new(db).await;
+    let mut push = PushService::new(&den.server).await;
+    let (_, signed) = den.server.login("luna", PASSWORD).await;
+    let phone_token = signed["session"].as_str().unwrap().to_owned();
+    let phone = Device::new("phone");
+    phone.subscribe(&den.server, &phone_token).await;
+    let desk = Device::new("desk");
+    desk.subscribe(&den.server, &den.luna.token).await;
+    let (_, signed) = den.server.login("luna", PASSWORD).await;
+    let (mut laptop, _) = den.server.hello(signed["session"].as_str().unwrap(), &[], 1).await;
+    using(&mut laptop, false, None).await;
+
+    // Changing the password signs the others out. They are told all the same.
+    den.server.ok("password", &den.luna.token, json!({ "password": "a new one entirely" })).await;
+    let got = push.next().await;
+    assert_eq!(got.path, "phone", "not the device it was done on");
+    let notice = phone.read(&got);
+    assert_eq!((notice.title.as_str(), notice.body.as_str(), notice.tag.as_str()), ("Your account on purr.example", "Your password was changed.", "security"));
+    push.quiet(DELAY * 3).await;
+
+    let notes = async |token: &str| {
+        let (live, frames) = den.server.hello(token, &[], 1).await;
+        let Some(FromServer::Snapshot { state: Snapshot::Account { security, .. }, .. }) = frames.into_iter().next() else { panic!() };
+        (live, security)
+    };
+    let (mut again, found) = notes(&den.luna.token).await;
+    assert_eq!(found.iter().map(|note| note.what.as_str()).collect::<Vec<_>>(), ["password"]);
+    assert!(found[0].session.is_some());
+    again.act(Action::SecuritySeen { n: found[0].n }).await.unwrap();
+    assert!(notes(&den.luna.token).await.1.is_empty());
+    // Nobody else's "seen" touches it.
+    let admin = den.server.sign_up("root").await;
+    den.server.app.tidy().await.unwrap();
+    sqlx::query("update accounts set admin = true where name = 'root'").execute(&den.server.db).await.unwrap();
+    assert!(den.server.call(Method::POST, "admin/accounts/luna/remove-second-steps", &admin, json!({})).await.0.is_success());
+    let got = push.next().await;
+    assert_eq!(desk.read(&got).body, "An admin of this server removed your second step.");
+    let (_, signed) = den.server.login("luna", "a new one entirely").await;
+    let (mut back, found) = notes(signed["session"].as_str().unwrap()).await;
+    assert_eq!(found.iter().map(|note| note.what.as_str()).collect::<Vec<_>>(), ["second.removed"]);
+    let mut other = Cat::new(&den.server, "nix").await;
+    other.live.act(Action::SecuritySeen { n: i64::MAX }).await.unwrap();
+    assert_eq!(notes(signed["session"].as_str().unwrap()).await.1.len(), 1);
+    back.act(Action::SecuritySeen { n: found[0].n }).await.unwrap();
+}

@@ -117,7 +117,7 @@ pub fn permission(permission: Permission) -> (&'static str, &'static str) {
         Permission::MessageDelete => ("Delete others' messages", ""),
         Permission::MessagePin => ("Pin messages", ""),
         Permission::SlowmodeExempt => ("Ignore slowmode", ""),
-        Permission::MentionEveryone => ("Mention everyone", ""),
+        Permission::MentionEveryone => ("Mention everyone and roles", ""),
         Permission::MemberTimeout => ("Time members out", "They can only read until it ends."),
         Permission::MemberKick => ("Kick members", "They can come back with an invite."),
         Permission::MemberBan => ("Ban members", "They can't come back."),
@@ -139,7 +139,7 @@ pub fn in_use(permission: Permission) -> bool {
     !matches!(
         permission,
         Permission::MessageReact | Permission::VoiceJoin | Permission::VoiceSpeak | Permission::VoiceVideo | Permission::VoiceScreen | Permission::MessagePin
-            | Permission::MentionEveryone | Permission::VoiceMute | Permission::VoiceMove | Permission::ReportReview | Permission::NewsEdit
+            | Permission::VoiceMute | Permission::VoiceMove | Permission::ReportReview | Permission::NewsEdit
     )
 }
 

@@ -16,7 +16,7 @@ use super::{codes::sha256, new_token};
 use crate::{App, error::Result};
 
 /// A session ends this long after it was last used.
-const DAYS: i32 = 90;
+pub const DAYS: i32 = 90;
 /// Changing how you sign in needs a sign-in step this recent.
 const FRESH_MINUTES: i32 = 10;
 
@@ -155,7 +155,12 @@ pub enum Confirmed {
 
 /// Starts a session. A browser gets a cookie its scripts can't read, and an app gets the token.
 pub async fn start(app: &App, headers: &HeaderMap, account: Id, label: &str, confirmed: Confirmed) -> Result<Response> {
-    let (token, session) = (new_token(), Id::new());
+    start_as(app, headers, account, label, confirmed, Id::new()).await
+}
+
+/// The same, where the caller needs to know which session it is.
+pub async fn start_as(app: &App, headers: &HeaderMap, account: Id, label: &str, confirmed: Confirmed, session: Id) -> Result<Response> {
+    let token = new_token();
     let label: String = label.chars().take(100).collect();
     let like = match confirmed {
         Confirmed::Now => None,

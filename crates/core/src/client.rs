@@ -6,7 +6,7 @@ use std::{
 };
 
 use futures_util::future::{AbortHandle, abortable};
-use purrlor_protocol::{Account, Action, Answer, Code, Emote, FromApp, FromServer, Id, Member, Query, decode, encode};
+use purrlor_protocol::{Account, Action, Answer, Code, Emote, FromApp, FromServer, Id, Member, Notice, Query, decode, encode};
 use tokio::sync::{Notify, oneshot, watch};
 
 use crate::{Badge, Engine, Place, Shown, Store, Verdict, net::{In, Out, connect, now, sleep, spawn, within}, protocol::Space};
@@ -174,6 +174,23 @@ impl Client {
     /// Goes up when what [`Client::members`] gives for a Space may have changed.
     pub fn members_changed(&self, space: Id) -> u64 {
         self.shared.engine().members_changed(space)
+    }
+
+    /// See [`Engine::attend`].
+    pub fn attend(&self, active: bool, notices: bool, channel: Option<Id>) {
+        self.shared.engine().attend(active, notices, channel);
+        self.shared.send.notify_one();
+    }
+
+    /// See [`Engine::shown`].
+    pub fn shown(&self, message: Id) {
+        self.shared.engine().shown(message);
+        self.shared.send.notify_one();
+    }
+
+    /// Notices the server sent since last asked. [`Client::changed`] says when there may be some.
+    pub fn notices(&self) -> Vec<Notice> {
+        self.shared.engine().notices()
     }
 
     /// Does something. It is stored when this returns, and is sent when it can be.

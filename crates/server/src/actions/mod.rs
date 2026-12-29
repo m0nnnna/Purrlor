@@ -3,13 +3,15 @@
 mod channels;
 mod emotes;
 mod members;
+mod mentions;
+mod notify;
 mod roles;
 mod spaces;
 
 use purrlor_protocol::{Action, Change, Channel, Code, Embed, File, Id, Kind, LogId, MAX_FILES, MAX_TEXT, Message, Permission, decode, encode, is_hash, text};
 use sqlx::{FromRow, types::Uuid};
 
-use crate::{App, auth::sessions::Who, embed, error::{Error, Result}, log::Write, media, read::{self, FITS, Here}};
+use crate::{App, auth::sessions::Who, embed, error::{Error, Result}, log::Write, media, notify::Job, read::{self, FITS, Here}};
 
 /// A message as it is stored.
 #[derive(FromRow)]
@@ -25,6 +27,7 @@ pub struct Stored {
     pub deleted: bool,
     pub files: Option<Vec<u8>>,
     pub embeds: Option<Vec<u8>>,
+    pub mentions: Option<Vec<u8>>,
 }
 
 fn list<T: serde::de::DeserializeOwned>(bytes: Option<Vec<u8>>) -> Vec<T> {
@@ -33,8 +36,8 @@ fn list<T: serde::de::DeserializeOwned>(bytes: Option<Vec<u8>>) -> Vec<T> {
 
 impl From<Stored> for Message {
     fn from(row: Stored) -> Self {
-        let Stored { id, n, changed, at, by, text, reply, edited, deleted, files, embeds } = row;
-        Self { id: Id(id), n, changed, at, by, text, reply: reply.map(Id), edited, deleted, files: list(files), embeds: list(embeds) }
+        let Stored { id, n, changed, at, by, text, reply, edited, deleted, files, embeds, mentions } = row;
+        Self { id: Id(id), n, changed, at, by, text, reply: reply.map(Id), edited, deleted, files: list(files), embeds: list(embeds), mentions: mentions.and_then(|bytes| decode(&bytes).ok()).unwrap_or_default() }
     }
 }
 
@@ -118,7 +121,7 @@ impl Doing<'_> {
             Action::MemberBan { space, account, reason } => self.member_ban(space, account, &reason).await,
             Action::MemberUnban { space, account } => self.member_unban(space, account).await,
             Action::MessageSend { space, channel, message, text, reply, files } => {
-                let new = Message { id: message, n: 0, changed: 0, at: 0, by: self.who.name.clone(), text, reply, edited: false, deleted: false, files, embeds: Vec::new() };
+                let new = Message { id: message, n: 0, changed: 0, at: 0, by: self.who.name.clone(), text, reply, edited: false, deleted: false, files, mentions: Default::default(), embeds: Vec::new() };
                 self.message_send(space, channel, new).await
             }
             Action::MessageUnembed { space, channel, message, url } => self.message_unembed(space, channel, message, url).await,
@@ -128,6 +131,8 @@ impl Doing<'_> {
             Action::MessageEdit { space, channel, message, text } => self.message_edit(space, channel, message, text).await,
             Action::MessageDelete { space, channel, message } => self.message_delete(space, channel, message).await,
             Action::Read { space, channel, n } => self.read(space, channel, n).await,
+            Action::NotifyLevel { space, channel, level } => self.notify_level(space, channel, level).await,
+            Action::SecuritySeen { n } => self.security_seen(n).await,
         }
     }
 
@@ -191,9 +196,12 @@ impl Doing<'_> {
             new.files = self.files(std::mem::take(&mut new.files)).await?;
         }
         (new.n, new.changed, new.at) = (last + 1, last + 1, at);
+        let found = mentions::find(self.app, self.write.db(), &here, &there, &new.text).await?;
+        let (mentions, mentioned) = found.columns();
+        new.mentions = found.mentions;
         let files = (!new.files.is_empty()).then(|| encode(&new.files));
-        let made = sqlx::query("insert into messages (id, channel, n, changed, at, by, text, reply, files, linked) values ($1, $2, $3, $3, $4, $5, $6, $7, $8, $9) on conflict (id) do nothing")
-            .bind(new.id.0).bind(channel.0).bind(new.n).bind(at).bind(&new.by).bind(&new.text).bind(new.reply.map(|id| id.0)).bind(files).bind(text::has_link(&new.text))
+        let made = sqlx::query("insert into messages (id, channel, n, changed, at, by, text, reply, files, linked, mentions, mentioned) values ($1, $2, $3, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict (id) do nothing")
+            .bind(new.id.0).bind(channel.0).bind(new.n).bind(at).bind(&new.by).bind(&new.text).bind(new.reply.map(|id| id.0)).bind(files).bind(text::has_link(&new.text)).bind(mentions).bind(mentioned)
             .execute(self.write.db()).await?;
         if made.rows_affected() == 0 {
             return Err(Code::Conflict.into());
@@ -204,6 +212,7 @@ impl Doing<'_> {
         if !embed::wanted(&new.text, &[]).is_empty() {
             *self.links = Some((space, new.id));
         }
+        self.write.jobs.push(Job::Message { space, channel, message: new.id });
         Ok((log, self.write.add(log, &self.who.name, Some(channel), |_| Change::MessageNew(new)).await?))
     }
 
@@ -250,11 +259,15 @@ impl Doing<'_> {
         let mut embeds: Vec<Embed> = list(row.embeds.clone());
         embeds.retain(|embed| wanted.contains(&embed.url));
         self.freed.extend(embed::set(self.write, id, last + 1, &embeds).await?);
-        sqlx::query("update messages set text = $2, edited = true, linked = $3 where id = $1").bind(id.0).bind(&said).bind(text::has_link(&said)).execute(self.write.db()).await?;
+        // An edit changes who is mentioned, and never notifies anyone again.
+        let found = mentions::find(self.app, self.write.db(), &here, &there, &said).await?;
+        let (mentions, mentioned) = found.columns();
+        sqlx::query("update messages set text = $2, edited = true, linked = $3, mentions = $4, mentioned = $5 where id = $1")
+            .bind(id.0).bind(&said).bind(text::has_link(&said)).bind(mentions).bind(mentioned).execute(self.write.db()).await?;
         if !wanted.is_empty() {
             *self.links = Some((space, id));
         }
-        let new = Message { text: said, edited: true, changed: last + 1, embeds, ..row.into() };
+        let new = Message { text: said, edited: true, changed: last + 1, embeds, mentions: found.mentions, ..row.into() };
         Ok((log, self.write.add(log, &self.who.name, Some(channel), |_| Change::MessageEdited(new)).await?))
     }
 
@@ -299,7 +312,7 @@ impl Doing<'_> {
         if !mine {
             self.note(space, "message.delete", &row.by, &there.name).await?;
         }
-        sqlx::query("update messages set text = '', deleted = true, changed = $2, files = null, embeds = null, unembed = '{}', linked = false where id = $1")
+        sqlx::query("update messages set text = '', deleted = true, changed = $2, files = null, embeds = null, unembed = '{}', linked = false, mentions = null, mentioned = null where id = $1")
             .bind(id.0).bind(last + 1).execute(self.write.db()).await?;
         let files: Vec<String> = sqlx::query_scalar("delete from message_media where message = $1 returning hash").bind(id.0).fetch_all(self.write.db()).await?;
         // Its writer's upload of them is over too, so that they go now if nothing else shows them.

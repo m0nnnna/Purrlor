@@ -1,6 +1,6 @@
 //! What a server's admin decides about signing in.
 use axum::{Json, extract::{Path, State}, http::StatusCode};
-use purrlor_protocol::{Change, Code, Id, LogId};
+use purrlor_protocol::{Code, Id};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, types::Uuid};
 
@@ -61,9 +61,9 @@ pub async fn remove_second_steps(State(app): State<App>, Admin(who): Admin, Path
     sqlx::query("delete from passkeys where account = $1").bind(account.0).execute(write.db()).await?;
     sqlx::query("delete from authenticators where account = $1").bind(account.0).execute(write.db()).await?;
     sqlx::query("delete from recovery_codes where account = $1").bind(account.0).execute(write.db()).await?;
-    sqlx::query("delete from sessions where account = $1").bind(account.0).execute(write.db()).await?;
     sqlx::query("insert into server_audit (by, action, about) values ($1, 'second steps removed', $2)").bind(who.account.0).bind(account.0).execute(write.db()).await?;
-    write.add(LogId::Account(account), &who.name, None, |_| Change::Security { what: "second.removed".into() }).await?;
+    super::tell(&mut write, account, &who.name, None, "second.removed").await?;
+    sqlx::query("delete from sessions where account = $1").bind(account.0).execute(write.db()).await?;
     write.commit(&app).await?;
     app.hub.stop(Stop::SignedOut, |whose, _| whose == account);
     Ok(StatusCode::NO_CONTENT)

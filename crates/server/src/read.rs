@@ -1,7 +1,7 @@
 //! Reading for a connection: where a log is, what a Space looks like now, pages of messages.
 use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 
-use purrlor_protocol::{Account, Channel, Code, Counts, Emote, Event, Id, Kind, LogId, MAX_JOIN, Member, Message, PAGE, Permission, Permissions, Role, Rule, Snapshot, Space, Standing, decode};
+use purrlor_protocol::{Account, Channel, Code, Counts, Emote, Event, Id, Kind, Level, LevelSet, LogId, MAX_JOIN, Member, Message, PAGE, Permission, Permissions, Role, Rule, SecurityNote, Snapshot, Space, Standing, decode};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction, types::Uuid};
 
 use crate::{App, actions::Stored, auth::sessions::Who, error::{Error, Result}, hub::Entry};
@@ -45,8 +45,15 @@ pub async fn spaces(db: &mut PgConnection, account: Id) -> Result<Vec<Id>> {
     Ok(ids.into_iter().map(Id).collect())
 }
 
-pub fn account(who: &Who, spaces: &[Id]) -> Snapshot {
-    Snapshot::Account { account: Account { id: who.account, name: who.name.clone() }, spaces: spaces.to_vec() }
+pub async fn account(db: &mut PgConnection, who: &Who, spaces: &[Id]) -> Result<Snapshot> {
+    let levels: Vec<(Uuid, Option<Uuid>, String)> = sqlx::query_as(
+        "select space, null::uuid, level from space_levels where account = $1
+         union all select space, channel, level from channel_levels where account = $1",
+    ).bind(who.account.0).fetch_all(&mut *db).await?;
+    let levels = levels.into_iter().filter_map(|(space, channel, level)| Some(LevelSet { space: Id(space), channel: channel.map(Id), level: Level::from_name(&level)? })).collect();
+    let notes: Vec<(i64, i64, String, Option<Uuid>)> = sqlx::query_as("select n, at, what, session from security_notes where account = $1 order by n").bind(who.account.0).fetch_all(db).await?;
+    let security = notes.into_iter().map(|(n, at, what, session)| SecurityNote { n, at, what, session: session.map(Id) }).collect();
+    Ok(Snapshot::Account { account: Account { id: who.account, name: who.name.clone() }, spaces: spaces.to_vec(), levels, security })
 }
 
 /// A Space's roles and channels.
@@ -180,15 +187,17 @@ impl Here {
 
 /// Badges for some of a Space's channels, as of a number in its log. Empty for someone who isn't in the
 /// Space. It doesn't check that they can see these.
-pub async fn counts(db: &mut PgConnection, who: &Who, space: Id, channels: impl IntoIterator<Item = Id>, at: i64) -> Result<BTreeMap<Id, Counts>> {
-    let rows: Vec<(Uuid, i64, i64, i64)> = sqlx::query_as(
+pub async fn counts(db: &mut PgConnection, account: Id, name: &str, space: Id, channels: impl IntoIterator<Item = Id>, at: i64) -> Result<BTreeMap<Id, Counts>> {
+    let rows: Vec<(Uuid, i64, i64, i64, i64)> = sqlx::query_as(
         "select c.id, r.n, (select coalesce(max(n), 0) from messages where channel = c.id and n <= $4),
-            (select count(*) from (select from messages where channel = c.id and n > r.n and n <= $4 and by <> $5 and not deleted limit 100) unread)
+            (select count(*) from (select from messages where channel = c.id and n > r.n and n <= $4 and by <> $5 and not deleted limit 100) unread),
+            (select count(*) from (select from messages where channel = c.id and n > r.n and n <= $4 and mentioned is not null and mentioned && mine.ids and by <> $5 and not deleted limit 100) mentions)
          from channels c join members m on m.space = c.space and m.account = $2
          cross join lateral (select greatest(m.since, (select n from read_markers where account = m.account and channel = c.id)) as n) r
+         cross join lateral (select array(select role from member_roles where space = c.space and account = m.account) || array[c.space, m.account] as ids) mine
          where c.space = $1 and c.id = any($3)",
-    ).bind(space.0).bind(who.account.0).bind(channels.into_iter().map(|id| id.0).collect::<Vec<_>>()).bind(at).bind(&who.name).fetch_all(db).await?;
-    Ok(rows.into_iter().map(|(id, read, last, unread)| (Id(id), Counts { unread, read, last })).collect())
+    ).bind(space.0).bind(account.0).bind(channels.into_iter().map(|id| id.0).collect::<Vec<_>>()).bind(at).bind(name).fetch_all(db).await?;
+    Ok(rows.into_iter().map(|(id, read, last, unread, mentions)| (Id(id), Counts { unread, read, last, mentions })).collect())
 }
 
 /// Keeps as many of these as fit in this much, in the order given, and says whether that was all.

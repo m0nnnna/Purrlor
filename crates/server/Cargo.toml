@@ -33,6 +33,9 @@ tracing-subscriber = "0.3"
 uuid.workspace = true
 webauthn-rs = { version = "0.6", features = ["conditional-ui"] }
 webauthn-rs-proto = "0.6"
+p256 = { version = "0.14", default-features = false, features = ["ecdh", "ecdsa", "alloc"] }
+aes-gcm = "0.11"
+hkdf = "0.13"
 
 [features]
 # Lets tests point embeds at a page on this machine. Never on in what ships.

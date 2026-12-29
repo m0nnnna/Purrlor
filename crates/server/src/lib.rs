@@ -4,10 +4,13 @@ mod auth;
 mod config;
 mod embed;
 mod error;
+mod guard;
 mod hub;
 mod live;
 mod log;
 mod media;
+mod notify;
+mod push;
 mod queries;
 mod read;
 mod tries;
@@ -43,6 +46,8 @@ pub struct Inner {
     shaping: tokio::sync::Mutex<()>,
     files: media::Files,
     embeds: embed::Embeds,
+    push: push::Push,
+    notifier: notify::Notifier,
 }
 
 impl Deref for App {
@@ -61,7 +66,11 @@ impl App {
         let nobody = auth::nobody().await.map_err(|error| format!("{:?}", error.0))?;
         let files = media::Files::new(&config.media)?;
         let embeds = embed::Embeds::new()?;
-        Ok(Self(Arc::new(Inner { config, db, hub: Default::default(), webauthn, tickets: Default::default(), buckets: Default::default(), guesses: Default::default(), nobody, shaping: Default::default(), files, embeds })))
+        let push = push::Push::new(&config.secret, &config.origin, embeds.sites.clone())?;
+        let (notifier, jobs) = notify::Notifier::new();
+        let app = Self(Arc::new(Inner { config, db, hub: Default::default(), webauthn, tickets: Default::default(), buckets: Default::default(), guesses: Default::default(), nobody, shaping: Default::default(), files, embeds, push, notifier }));
+        notify::start(app.clone(), jobs);
+        Ok(app)
     }
 
     fn full_name(&self, name: &str) -> String {
@@ -111,6 +120,7 @@ impl App {
             .route("/api/v1/live", get(live::connect))
             .route("/healthz", get(healthy))
             .nest("/api/v1/auth", auth::routes())
+            .nest("/api/v1/push", push::routes())
             .route("/api/v1/media", post(media::upload).options(media::preflight))
             .route("/media/{server}/{hash}", get(media::serve))
             .nest("/api", Router::new().fallback(async || error::Error::from(Code::NotFound)))

@@ -9,7 +9,7 @@ fn id(n: u128) -> Id {
 }
 
 fn message() -> Message {
-    Message { id: id(9), n: 5, changed: 6, at: 7, by: "@mochi:purr.example".into(), text: "hi".into(), reply: Some(id(8)), edited: true, deleted: false, files: vec![a_file()], embeds: vec![an_embed()] }
+    Message { id: id(9), n: 5, changed: 6, at: 7, by: "@mochi:purr.example".into(), text: "hi".into(), reply: Some(id(8)), edited: true, deleted: false, files: vec![a_file()], mentions: Mentions { people: vec!["@tom:purr.example".into()], roles: vec![id(6)], everyone: true }, embeds: vec![an_embed()] }
 }
 
 fn a_file() -> File {
@@ -86,6 +86,8 @@ fn every_frame_reads_back() {
         Action::MessageEdit { space, channel, message: message_id, text: "hi".into() },
         Action::MessageDelete { space, channel, message: message_id },
         Action::Read { space, channel, n: 3 },
+        Action::NotifyLevel { space, channel: None, level: Some(Level::All) },
+        Action::SecuritySeen { n: 3 },
     ] {
         same(FromApp::Do { id: 3, action });
     }
@@ -104,7 +106,7 @@ fn every_frame_reads_back() {
         same(FromServer::Got { id: 4, answer });
     }
 
-    let counts = BTreeMap::from([(channel, Counts { unread: 1, read: 2, last: 3 })]);
+    let counts = BTreeMap::from([(channel, Counts { unread: 1, read: 2, last: 3, mentions: 1 })]);
     let (kind, data) = Change::MessageNew(message()).parts();
     let event = Event { n: 5, at: 7, by: "@mochi:purr.example".into(), channel: Some(channel), kind, data };
     same(FromServer::Welcome { protocol: 1, session: id(5), features: vec![], time: 1, limits: Limits { message: MAX_TEXT, upload: 5 } });
@@ -118,6 +120,11 @@ fn every_frame_reads_back() {
     same(FromServer::Error { id: Some(3), failure: Failure { code: Code::SlowDown, wait: Some(5), reference: None } });
     same(FromServer::Error { id: None, failure: Code::TooOld.into() });
     same(FromServer::Going { wait: 1000 });
+    same(FromApp::Use { active: true, notices: true, channel: Some(channel) });
+    same(FromApp::Shown { message: message_id });
+    same(FromServer::Notice(Notice { title: "t".into(), body: "b".into(), url: "/s".into(), tag: "c".into(), message: Some(message_id), quiet: true }));
+    let state = Snapshot::Account { account: Account { id: id(4), name: "@mochi:purr.example".into() }, spaces: vec![space], levels: vec![LevelSet { space, channel: None, level: Level::Nothing }], security: vec![SecurityNote { n: 1, at: 2, what: "password".into(), session: None }] };
+    same(FromServer::Snapshot { log: LogId::Account(id(4)), at: Position { epoch: 1, n: 1 }, state });
 }
 
 #[test]
@@ -138,7 +145,9 @@ fn every_change_reads_back() {
         Change::SpaceJoined { space: id(1) },
         Change::SpaceGone { space: id(1) },
         Change::Read { channel: id(2), n: 4 },
-        Change::Security { what: "password".into() },
+        Change::Security { what: "password".into(), session: Some(id(5)) },
+        Change::SecuritySeen { n: 3 },
+        Change::Level { space: id(1), channel: Some(id(2)), level: None },
     ] {
         let (kind, data) = change.parts();
         let event = Event { n: 1, at: 1, by: String::new(), channel: None, kind, data };

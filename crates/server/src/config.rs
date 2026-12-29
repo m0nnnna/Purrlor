@@ -1,4 +1,4 @@
-use std::{env, fs, io::Write, os::unix::fs::OpenOptionsExt, path::{Path, PathBuf}};
+use std::{env, fs, io::Write, os::unix::fs::OpenOptionsExt, path::{Path, PathBuf}, time::Duration};
 
 use webauthn_rs::prelude::Url;
 
@@ -38,6 +38,10 @@ pub struct Limits {
     pub searches: (f64, f64),
     /// Links read for embeds a second per person, and how many at once.
     pub embeds: (f64, f64),
+    /// How long after a message a push about it is sent, so that one read by then is never pushed.
+    pub push_delay: Duration,
+    /// The shortest time between two pushes to one person about one channel. What comes between is gathered.
+    pub push_gather: Duration,
 }
 
 impl Default for Limits {
@@ -51,6 +55,8 @@ impl Default for Limits {
             uploads: (300_000.0, 1024.0 * 1024.0 * 1024.0),
             searches: (1.0, 10.0),
             embeds: (0.5, 30.0),
+            push_delay: Duration::from_secs(5),
+            push_gather: Duration::from_secs(30),
         }
     }
 }

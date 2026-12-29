@@ -14,7 +14,7 @@ struct Test {
 }
 
 fn message(n: i64, text: &str) -> Message {
-    Message { id: Id::new(), n, changed: n, at: n, by: "@luna:purr.example".into(), text: text.into(), reply: None, edited: false, deleted: false, files: vec![], embeds: vec![] }
+    Message { id: Id::new(), n, changed: n, at: n, by: "@luna:purr.example".into(), text: text.into(), reply: None, edited: false, deleted: false, files: vec![], embeds: vec![], mentions: Mentions::default() }
 }
 
 fn role(id: Id, position: i64, can: &[Permission]) -> Role {
@@ -38,7 +38,7 @@ impl Test {
         test.take(FromServer::Snapshot {
             log: LogId::Account(test.account),
             at: Position { epoch: 1, n: 1 },
-            state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![test.space] },
+            state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![test.space], levels: vec![], security: vec![] },
         });
         test.snapshot(1, 10);
         test
@@ -271,7 +271,7 @@ fn someone_else_signing_in_finds_nothing() {
     let mut test = Test::new();
     test.open(10, true, vec![message(10, "private")]);
     let account = Account { id: Id::new(), name: "@luna:purr.example".into() };
-    test.take(FromServer::Snapshot { log: LogId::Account(account.id), at: Position { epoch: 1, n: 1 }, state: Snapshot::Account { account, spaces: vec![] } });
+    test.take(FromServer::Snapshot { log: LogId::Account(account.id), at: Position { epoch: 1, n: 1 }, state: Snapshot::Account { account, spaces: vec![], levels: vec![], security: vec![] } });
     assert!(test.engine.store.spaces().unwrap().is_empty() && test.shown().is_empty());
     assert_eq!(test.engine.store.logs().unwrap().len(), 1);
 }
@@ -483,14 +483,14 @@ fn a_space_on_its_way_is_known() {
     let account = |n, spaces| FromServer::Snapshot {
         log: LogId::Account(test.account),
         at: Position { epoch: 1, n },
-        state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces },
+        state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces, levels: vec![], security: vec![] },
     };
     let (two, one) = (account(2, vec![space, other]), account(3, vec![space]));
     test.take(two);
     assert_eq!(known(&test), (false, true));
     test.take(one);
     assert_eq!(known(&test), (false, false));
-    let both = FromServer::Snapshot { log: LogId::Account(test.account), at: Position { epoch: 1, n: 4 }, state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![other] } };
+    let both = FromServer::Snapshot { log: LogId::Account(test.account), at: Position { epoch: 1, n: 4 }, state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![other], levels: vec![], security: vec![] } };
     test.take(both);
     assert_eq!(known(&test), (false, true));
     test.take(FromServer::Gone { log: LogId::Space(other) });
@@ -603,9 +603,103 @@ fn a_saved_copy_from_before_files_is_brought_up_to_date() {
     drop(Store::open(&path).unwrap());
     // As version 1 left it.
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("alter table messages drop column files; alter table messages drop column embeds; drop table emotes; pragma user_version = 1; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("alter table messages drop column files; alter table messages drop column embeds; drop table emotes; alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; pragma user_version = 1; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     let store = Store::open(&path).unwrap();
     assert_eq!(store.note("at").unwrap().as_deref(), Some("here"));
     assert!(store.emotes(Id::new()).unwrap().is_empty() && store.messages(Id::new(), None, 9).unwrap().is_empty());
+}
+
+/// Version 2 knew of no mentions, levels or security notes. A copy of it is brought up to date, keeping what it
+/// had, and then takes them in.
+#[test]
+fn a_saved_copy_from_before_notifications_is_brought_up_to_date() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("store.db");
+    drop(Store::open(&path).unwrap());
+    // As version 2 left it.
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; pragma user_version = 2; insert into notes values ('at', 'here')").unwrap();
+    db.execute("insert into messages (id, channel, n, changed, at, author, text, edited, deleted) values (?1, ?2, 1, 1, 1, '@luna:x', 'old', 0, 0)", [vec![1u8; 16], vec![2u8; 16]]).unwrap();
+    drop(db);
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(store.note("at").unwrap().as_deref(), Some("here"));
+    let old = store.messages(Id(uuid::Uuid::from_bytes([2; 16])), None, 9).unwrap();
+    assert_eq!((old[0].message.text.as_str(), old[0].message.mentions.clone()), ("old", Mentions::default()));
+    assert!(store.security().unwrap().is_empty() && store.unread().unwrap().is_empty() && store.level(Id::new()).unwrap().is_none());
+    let space = Id::new();
+    store.write(|change| change.set_level(space, None, Some(Level::All))).unwrap();
+    assert_eq!(store.level(space).unwrap(), Some(Level::All));
+}
+
+#[test]
+fn levels_and_mentions_are_kept() {
+    let mut test = Test::new();
+    let (space, channel) = (test.space, test.channel);
+    let badge = |test: &Test| test.engine.store.channels(test.space).unwrap().remove(0);
+    let batch = |test: &mut Test, from, events, counts: Counts| {
+        let counts = BTreeMap::from([(test.channel, counts)]);
+        test.take(FromServer::Batch { log: LogId::Space(test.space), epoch: 1, from, to: from, events, counts });
+    };
+    test.open(10, true, vec![]);
+    let said = Message { mentions: Mentions { people: vec![ME.into()], roles: vec![], everyone: false }, ..message(11, "@mochi") };
+    batch(&mut test, 11, vec![event(11, Some(channel), Change::MessageNew(said.clone()))], Counts { unread: 1, read: 0, last: 11, mentions: 1 });
+    assert_eq!(test.engine.store.messages(channel, None, 9).unwrap()[0].message.mentions, said.mentions);
+    assert_eq!(badge(&test).counts.mentions, 1);
+    assert_eq!(test.engine.store.unread().unwrap().get(&space), Some(&(1, 1)));
+
+    // A level shows at once, before the server has it. A channel goes by its Space until it has its own.
+    assert_eq!((badge(&test).level, badge(&test).chosen), (Level::Mentions, None));
+    test.engine.act(Action::NotifyLevel { space, channel: None, level: Some(Level::Nothing) }, 1).unwrap();
+    assert_eq!((badge(&test).level, badge(&test).chosen), (Level::Nothing, None));
+    assert!(test.engine.store.unread().unwrap().is_empty(), "nothing is heard of");
+    test.engine.act(Action::NotifyLevel { space, channel: Some(channel), level: Some(Level::All) }, 1).unwrap();
+    assert_eq!((badge(&test).level, badge(&test).chosen), (Level::All, Some(Level::All)));
+    // Reading the channel doesn't take the place of a level still waiting.
+    test.engine.act(Action::Read { space, channel, n: 11 }, 2).unwrap();
+    assert_eq!(test.engine.store.outbox().unwrap().len(), 3);
+    assert_eq!(badge(&test).counts.mentions, 0);
+
+    // Another device's choice arrives in the account's log.
+    let log = LogId::Account(test.account);
+    let events = vec![event(2, None, Change::Level { space, channel: Some(channel), level: None })];
+    test.take(FromServer::Batch { log, epoch: 1, from: 2, to: 2, events, counts: BTreeMap::new() });
+    assert_eq!(badge(&test).chosen, None);
+    // A snapshot says them all.
+    let state = Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![space], levels: vec![LevelSet { space, channel: Some(channel), level: Level::Mentions }], security: vec![] };
+    test.take(FromServer::Snapshot { log, at: Position { epoch: 1, n: 3 }, state });
+    assert_eq!((badge(&test).level, test.engine.store.level(space).unwrap()), (Level::Mentions, None));
+}
+
+#[test]
+fn security_notes_stay_until_seen_and_not_on_the_device_that_did_it() {
+    let mut test = Test::new();
+    let log = LogId::Account(test.account);
+    let mine = Id::new();
+    test.take(FromServer::Welcome { protocol: 1, session: mine, features: vec![], time: 0, limits: Limits { message: MAX_TEXT, upload: 1 } });
+    let change = |what: &str, session| Change::Security { what: what.into(), session };
+    let events = vec![event(2, None, change("password", Some(mine))), event(3, None, change("second.removed", None)), event(4, None, change("passkey.added", Some(Id::new())))];
+    test.take(FromServer::Batch { log, epoch: 1, from: 2, to: 4, events, counts: BTreeMap::new() });
+    let shown = |test: &Test| test.engine.store.security().unwrap().into_iter().map(|note| note.what).collect::<Vec<_>>();
+    assert_eq!(shown(&test), ["second.removed", "passkey.added"]);
+    test.engine.act(Action::SecuritySeen { n: 3 }, 1).unwrap();
+    assert_eq!(shown(&test), ["passkey.added"]);
+    test.take(FromServer::Batch { log, epoch: 1, from: 5, to: 5, events: vec![event(5, None, Change::SecuritySeen { n: 4 })], counts: BTreeMap::new() });
+    assert!(shown(&test).is_empty());
+}
+
+#[test]
+fn how_the_app_is_used_is_said_again_on_each_connection() {
+    let mut test = Test::new();
+    test.engine.outgoing();
+    let channel = Some(test.channel);
+    let said = FromApp::Use { active: true, notices: true, channel };
+    test.engine.attend(true, true, channel);
+    test.engine.attend(true, true, channel);
+    assert_eq!(test.engine.outgoing(), std::slice::from_ref(&said), "once is enough");
+    test.greet();
+    assert!(test.engine.outgoing().contains(&said));
+    let notice = Notice { title: "luna in #general · Cats".into(), ..Default::default() };
+    test.take(FromServer::Notice(notice.clone()));
+    assert_eq!((test.engine.notices(), test.engine.notices()), (vec![notice], vec![]));
 }

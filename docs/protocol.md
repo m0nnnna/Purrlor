@@ -161,6 +161,8 @@ A sent message is drawn at once, greyed. It is confirmed by `done` or by its own
 comes first. Unsent ones wait in the app's store, in order per channel, and go out again after a
 reconnect with the same ID.
 
+`notify.level` and `security.seen` are actions too.
+
 **Looking something up** that isn't kept on every device goes the same way: `{ "t": "get", "id": 32, "get":
 "members", "data": { "space": "<id>" } }`, answered by `got`. There are `members` (500 a page), `invites`,
 `invite` (which Space one leads to, before joining), `bans` and `audit` (100 a page, newest first). `media`,
@@ -201,7 +203,7 @@ things you may not know exist), `conflict`, `too_large`, `slow_down` (with `wait
   the same. Raw HTML is text. It knows `**bold**`, `*italic*`, `~~struck~~`, `||spoiler||`, `` `code` ``, code
   blocks, `> quotes`, `- lists`, `[text](address)` and bare addresses, `http` and `https` only. A link whose
   text looks like another address shows its real one.
-- The server will work out `mentions` from the text and drop those the sender may not make (not built yet).
+- The server works out `mentions` from the text (see [Mentions](#mentions)). It is left out when a message mentions nobody.
 - `message.send` takes `files`: up to 10, each one the sender uploaded or can see already, and only with
   `message.files`. The server fills in type, size, shape and blur itself; a file's name and a video's width
   and height are the app's word, cut to length (names at 200 characters, sides at 16,384). A message with
@@ -250,17 +252,113 @@ message never waits for this. Links in code and spoilers, and ones written `<htt
   an author or a filter.
 - Text of at most 200 characters and 8 words, a query that takes 3 seconds at most.
 
+### Mentions
+
+The server works these out when a message is stored or edited, from its words as the app draws them: never
+inside code or a link, and not in the middle of a word, such as an email address.
+
+| Written | Mentions |
+|---|---|
+| `@name`, or `@name:server` | that member |
+| `@Role name` | everyone with that role; capitals don't matter |
+| `@everyone`, or the name of the Member role | everyone who can see the channel |
+
+- Roles and everyone need `mention.everyone` in that channel. Without it, the words stay words.
+- Only someone who can see the channel can be mentioned. Others aren't told, counted or listed.
+- Where a role is called what a person is, the person is meant.
+- A message mentions at most 25 people and 10 roles. No more than 100 `@` signs in a stretch of text are looked at.
+- An edit works them out again and the counts follow, but **an edit never notifies**.
+- `mentions` holds full names, role IDs and whether everyone is meant. An app draws only those as chips.
+
 ### Unread counts and notifications
 
 The server keeps a marker per person per channel, moved by `read { channel, n }`. It only moves
 forward, unless the person chooses "mark unread". Unread is the number of messages after it from other
-people (shown up to 99+), and mentions are counted apart. The marker is in the account log, so
-reading on one device clears the others.
+people, and `mentions` those of them that mention the person (each shown up to 99+). The marker is in the
+account log, so reading on one device clears the others. Nothing is stored per member for a mention of
+everyone or of a role: a message says whom it is to, and counting looks at that.
 
-Each channel, DM and Space has a level: **all**, **mentions** or **nothing**. A channel follows its
-Space unless set. The server decides once per message who to notify, and that one decision feeds
-the badge, the live notification and push. Push carries the channel and a number, never the text of
-a DM.
+**Levels.** Each Space and channel has a level: **all**, **mentions** or **nothing**. A channel follows its
+Space unless it has its own. **A Space nobody has chosen for is at `mentions`.** `notify.level { space,
+channel?, level? }` sets one, and no `level` takes the choice back. The account log carries it
+(`notify.level`, and `levels` in its snapshot), so every device agrees. At `nothing` an app draws the channel
+quietly and shows no count for it.
+
+**One decision.** After a message is stored, and apart from sending it, the server decides once whom to
+notify: members other than the sender who want it by their level and can see the channel.
+
+1. A person with any app in use that shows this channel gets nothing.
+2. With an app in use elsewhere, that app is told (a `notice` frame), and nothing is pushed.
+
+   An app that lost its network counts as in use until the server notices, which can take a minute. So in both
+   cases the server pings those connections, and if none answers within 5 seconds the message is pushed as in 3.
+3. Otherwise every open app that can show notices is told, and a push waits 5 seconds. Before it is sent, the
+   server checks again that the message is still there and unread, that the person can still see the channel and
+   still wants to hear of it, and that nobody is using an app. An app that showed the notice says so
+   (`shown`), and nothing is pushed to its session: never two notices for one message on one device.
+
+A channel rings at most once in 30 seconds. What comes sooner is gathered into the next push ("3 new in …"),
+and a notice says it is `quiet`, to be shown without a sound.
+
+An app says how it is being used, after `welcome` and whenever that changes:
+
+```json
+→ { "t": "use", "active": true, "notices": true, "channel": "<id>" }
+→ { "t": "shown", "message": "<id>" }
+← { "t": "notice", "title": "mochi in #general · Cats", "body": "@luna are you there?",
+    "url": "/s/<space>/<channel>", "tag": "<channel id>", "message": "<id>", "quiet": false }
+```
+
+`active` means its window is in front and someone touched it in the last 5 minutes; `notices` that it can
+show one; `channel` what is on its screen. A notice's text is plain text. `url` is a path on the app's own
+screens, `tag` is the same for all of a channel's (a newer one takes its place), and a notice without
+`message` isn't about a message.
+
+### Push
+
+Web Push ([RFC 8030](https://www.rfc-editor.org/rfc/rfc8030), [8291](https://www.rfc-editor.org/rfc/rfc8291),
+[8292](https://www.rfc-editor.org/rfc/rfc8292)), sent by the server itself to browsers and, through
+UnifiedPush, to Android. A push holds a `notice` as JSON, encrypted for that device, so the push service
+sees only its size and time. It may say who wrote, where, and the first 160 characters. **The text of a DM
+will never be in one.**
+
+| Address (`/api/v1/push/…`) | |
+|---|---|
+| `GET key` | `{ "key" }`, the server's VAPID public key (base64url), which a subscription is made for |
+| `PUT subscription` | `{ "endpoint", "p256dh", "auth" }`, signed in; `204` |
+| `DELETE subscription` | signed in, no body; removes this session's; `204` whether there was one or not |
+
+- A subscription belongs to the session that made it, and a session has one. Signing out, ending the session
+  from another device, or the session running out ends it. A person has at most 10; the oldest goes.
+- The endpoint is at most 1,024 characters, `https`, on a normal port and a public address. The server
+  connects under the same rules as for link previews: the address is checked as it is connected to, and
+  redirects aren't followed. A LAN-only push server can't be used.
+- Nobody can read a subscription back, and `DELETE` only removes the asking session's own. Registering an
+  address removes what else holds it only if that has the same `auth` secret or is the same person's: a
+  device that signs in again, perhaps as someone else, stops getting the old notices, and knowing an address
+  alone removes nothing. No answer says whether an address was known.
+- The VAPID `sub` is the server's own origin, never an email address. `aud` is the push service's origin.
+- `TTL` is a day, `Urgency` high, and `Topic` a keyed hash of the person and the tag, so a push service
+  keeps one waiting message per channel and learns no channel IDs.
+- `404` or `410` removes the subscription. A `429`, a `5xx` or no answer is tried 3 times, further apart each
+  time, within 10 seconds each. Other answers aren't tried again. What waits is bounded, and is lost if the
+  server restarts.
+
+**The Android app** (when it exists) uses UnifiedPush's `WEB_PUSH` form, which is this same encryption:
+
+1. It fetches `push/key` and registers with the person's distributor, giving that as the VAPID key.
+2. The distributor gives it an endpoint; the app makes the P-256 key pair and 16-byte auth secret (its
+   UnifiedPush library does), and sends all three with `PUT push/subscription`.
+3. On a new endpoint it sends it again. When the distributor unregisters it, it sends `DELETE`.
+4. A push decrypts to the `notice` JSON above. It shows it under `tag`, and opens `url` when tapped.
+
+### Security notes
+
+A change to how an account is signed in to (password, passkey, authenticator, recovery codes, a recovery
+code used, or an admin removing the second step) goes in the account log as `security { what, session? }`,
+and the snapshot holds the last 20 the person hasn't dismissed. Apps show them until `security.seen { n }`
+says they were seen; the app whose `session` made the change shows nothing. The other devices are also
+notified, including the ones that the change signs out.
 
 ## Permissions
 
@@ -524,6 +622,11 @@ Moving a Space or an account to another server isn't in version 1.
 | Files in a message, embeds of a message | 10, 3 |
 | Custom emotes in a Space, size of one | 200, 512 KB |
 | Searches | 1 a second per person, bursts of 10 |
+| People and roles one message mentions | 25, 10 |
+| Push subscriptions of one person, of one session | 10, 1 |
+| Registering a push subscription | 1 in 5 seconds per person, bursts of 20 |
+| Pushes being sent | 32 at once on the server, 1 per person |
+| Pushes waiting | 20,000 on the server, 50 per person, 100 messages gathered into one; more are dropped |
 | Links read for embeds | 30 at once per person, then 1 in 2 seconds; 8 at once on the server, 2 per person |
 | People in a group DM | 25 |
 | Events from one peer | 200 a second, then it waits |
@@ -539,3 +642,6 @@ An admin can change these.
 - **DM files have no server thumbnails**, because the server can't see them.
 - **Every file needs a signed address**, checked again on each request, until there is something public.
 - **No disk quota per person** yet, only the rate at which they can upload.
+- **A Space is at `mentions`** until someone chooses otherwise, so joining a busy one is quiet.
+- **Pushes say who, where and a short preview**, since only the device can read them.
+- **A push that is waiting is lost on a restart.** The message is still unread when the app is next opened.

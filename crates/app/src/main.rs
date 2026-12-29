@@ -3,18 +3,23 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod chat;
+#[cfg(not(target_family = "wasm"))]
+mod desktop;
 mod embeds;
 mod emotes;
 mod files;
 mod host;
 mod me;
 mod members;
+mod mentions;
+mod notify;
 mod page;
 mod search;
 mod shell;
 mod sign_in;
 mod space;
 mod state;
+mod system;
 mod ui;
 mod upload;
 mod words;
@@ -43,7 +48,7 @@ fn Root() -> Element {
     let app = App::provide();
     files::provide_addresses();
     embeds::provide_playing();
-    let (mut looking, mut narrow, mut at) = (app.looking, app.narrow, app.at);
+    let (mut looking, mut narrow, mut at, mut idle) = (app.looking, app.narrow, app.at, app.idle);
     // Whether there is anyone to connect as. In a browser only the server knows.
     let mut signed_in = use_signal(|| None::<bool>);
 
@@ -57,6 +62,9 @@ fn Root() -> Element {
                     spawn(async move { host::save_now(&client).await });
                 }
             }
+        }
+        if let Some(now) = news["idle"].as_bool() {
+            idle.set(now);
         }
         if let Some(now) = news["narrow"].as_bool() {
             narrow.set(now);
@@ -84,6 +92,13 @@ fn Root() -> Element {
             start.call(store);
         });
     };
+
+    // Signed out from elsewhere: nothing more about them is shown here.
+    use_effect(move || {
+        if (app.status)() == Status::Stopped(Code::SignedOut) {
+            system::forget(true);
+        }
+    });
 
     let status = (app.status)();
     let known = app.account().is_some();

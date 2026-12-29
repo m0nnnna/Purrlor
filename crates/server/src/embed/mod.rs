@@ -2,7 +2,6 @@
 //! `message.embeds` event, pictures and all, so that a reader's app never asks the linked site anything.
 //! `docs/embeds.md` has the kinds; `guard` says what is fetched at all.
 mod fetch;
-mod guard;
 pub mod html;
 mod providers;
 
@@ -18,7 +17,7 @@ use sqlx::types::Uuid;
 use tokio::{sync::Semaphore, time::timeout};
 
 use crate::{App, error::{Error, Result}, log::Write, media};
-pub use guard::TestSites;
+use crate::guard::{self, TestSites};
 
 /// Messages whose links are being read at once, for everyone together and for one person.
 const AT_ONCE: usize = 8;

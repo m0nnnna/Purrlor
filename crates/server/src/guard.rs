@@ -1,13 +1,14 @@
-//! What the server will fetch. Anyone who can post a message chooses the addresses, so they must be the
-//! public web and nothing else: every name is looked up once, every address it gives is checked, and the
-//! connection goes to one of those. The same rules again for every redirect.
+//! Where the server will connect because a stranger said so: a link in a message, or where to push someone's
+//! notifications. It must be the public web and nothing else: every name is looked up once, every address it
+//! gives is checked, and the connection goes to one of those. The same rules again for every redirect.
 use std::{
     collections::HashMap,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     sync::{Arc, RwLock},
+    time::Duration,
 };
 
-use reqwest::{Url, dns};
+use reqwest::{Client, ClientBuilder, Url, dns, redirect};
 
 const PORTS: [u16; 4] = [80, 443, 8080, 8443];
 const PRIVATE_ENDINGS: [&str; 6] = [".local", ".localhost", ".internal", ".lan", ".home", ".arpa"];
@@ -65,9 +66,27 @@ impl TestSites {
         self.0.write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(name.to_owned(), address);
     }
 
+    /// Whether this is one of them. Never, in what ships.
+    pub fn has(&self, name: &str) -> bool {
+        self.get(name).is_some()
+    }
+
     fn get(&self, name: &str) -> Option<SocketAddr> {
         self.0.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(name).copied()
     }
+}
+
+/// A client for such addresses. It follows no redirect by itself, so that each can be checked.
+pub fn client(sites: TestSites) -> ClientBuilder {
+    Client::builder()
+        .dns_resolver(Arc::new(Resolver(sites)))
+        .redirect(redirect::Policy::none())
+        // A proxy from the environment would look names up itself, past the check.
+        .no_proxy()
+        .referer(false)
+        // Every request connects anew, to an address just checked.
+        .pool_max_idle_per_host(0)
+        .connect_timeout(Duration::from_secs(5))
 }
 
 /// The address of a page, if it may be asked for at all. Where its name leads is checked when connecting.

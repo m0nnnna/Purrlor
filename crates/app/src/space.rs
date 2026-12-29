@@ -3,7 +3,7 @@ use dioxus::prelude::*;
 use purrlor_core::{Place, now, protocol::{Action, Answer, Audit, Ban, Channel, Code, Id, Invite, Kind, Permission, Permissions, Query, Role}};
 use serde_json::json;
 
-use crate::{emotes::EmoteSettings, host, page, shell::{Under, when}, state::{Ask, Open, may, use_app}, ui::{Dialog, Field, Icon, Pick, Switch, Tabs, named}, words};
+use crate::{emotes::EmoteSettings, host, notify::LevelPick, page, shell::{Under, when}, state::{Ask, Open, may, use_app}, ui::{Dialog, Field, Icon, Pick, Switch, Tabs, named}, words};
 
 #[component]
 pub fn SpaceSettings(space: Id) -> Element {
@@ -72,6 +72,8 @@ fn Overview(space: Id) -> Element {
         } else {
             p { if there.space.description.is_empty() { "This Space has no description." } else { "{there.space.description}" } }
         }
+        hr {}
+        LevelPick { space }
         hr {}
         if owner {
             p { class: "quiet", "You own this Space. To leave it, first give it to another member: open them in the list of members." }

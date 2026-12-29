@@ -9,14 +9,13 @@ mod tickets;
 
 use axum::{Router, routing::{delete, get, post}};
 use data_encoding::BASE64URL_NOPAD;
-use purrlor_protocol::Change;
+use purrlor_protocol::{Change, Id};
 
 pub use admin::make_admin;
 pub use sign_in::nobody;
 pub use tickets::Tickets;
 
-use crate::{App, error::Result, log::Write};
-use sessions::Who;
+use crate::{App, error::Result, log::Write, notify::Job, push::Subscription};
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -50,8 +49,18 @@ fn new_token() -> String {
     BASE64URL_NOPAD.encode(&rand::random::<[u8; 32]>())
 }
 
-/// Puts a change to how someone signs in where all their devices show it.
-async fn tell(write: &mut Write, who: &Who, what: &str) -> Result<()> {
-    write.add(purrlor_protocol::LogId::Account(who.account), &who.name, None, |_| Change::Security { what: what.into() }).await?;
+/// Puts a change to how someone signs in where all their devices show it, and tells the others. Call it
+/// before ending any session, so that those are told too. `session` is the one it was done from.
+async fn tell(write: &mut Write, account: Id, name: &str, session: Option<Id>, what: &str) -> Result<()> {
+    let change = Change::Security { what: what.into(), session };
+    let n = write.add(purrlor_protocol::LogId::Account(account), name, None, |_| change).await?;
+    let at = write.at;
+    sqlx::query("insert into security_notes (account, n, at, what, session) values ($1, $2, $3, $4, $5)")
+        .bind(account.0).bind(n).bind(at).bind(what).bind(session.map(|id| id.0)).execute(write.db()).await?;
+    sqlx::query("delete from security_notes where account = $1 and n in (select n from security_notes where account = $1 order by n desc offset 20)")
+        .bind(account.0).execute(write.db()).await?;
+    let to: Vec<Subscription> = sqlx::query_as("select id, session, endpoint, p256dh, auth from push_subscriptions where account = $1 and session is distinct from $2")
+        .bind(account.0).bind(session.map(|id| id.0)).fetch_all(write.db()).await?;
+    write.jobs.push(Job::Security { account, what: what.into(), session, to });
     Ok(())
 }

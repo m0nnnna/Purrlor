@@ -133,6 +133,14 @@ input[type="color"] { width: 48px; height: 34px; padding: 2px; background: var(-
 .channel > .plain .icon, .category > .plain .icon { width: 15px; height: 15px; }
 :is(.channel, .category):is(:hover, :focus-within, [data-on]) > .plain { opacity: 1; }
 .badge { padding: 0 6px; font-size: 12px; line-height: 18px; background: var(--accent); color: var(--on-accent); }
+.badge.mentions, .count { background: var(--danger); color: var(--bg); }
+.count { position: absolute; inset-block-end: -4px; inset-inline-end: -6px; min-width: 18px; padding: 0 4px; font-size: 11px; line-height: 17px; text-align: center; border: 1px solid var(--side); }
+.channel[data-quiet] { opacity: 0.55; }
+.channel[data-quiet][data-on] { opacity: 1; }
+.channel .muted .icon { width: 13px; height: 13px; }
+.mention { padding: 0 3px; background: rgb(from var(--accent) r g b / 0.14); color: var(--accent); }
+.mention.me { background: rgb(from var(--warning) r g b / 0.2); color: var(--text); }
+.line > .row[data-mentioned] { background: rgb(from var(--warning) r g b / 0.09); box-shadow: inset 3px 0 var(--warning); }
 .empty { grid-column: 2 / -1; grid-row: 2; display: grid; place-content: center; justify-items: center; gap: 14px; padding: 24px; text-align: center; }
 .channels ~ .empty { grid-column: 3 / -1; }
 
@@ -223,6 +231,7 @@ time { font: 12px/1.4 var(--mono); color: var(--faint); }
 .inside > header { display: flex; align-items: center; justify-content: space-between; padding: 12px 12px 12px 20px; border-bottom: 1px solid var(--line); }
 .inside > header h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .body { display: flex; flex-direction: column; gap: 14px; padding: 18px 20px 22px; overflow-y: auto; }
+.body > .field { flex: none; }
 .body form { display: grid; gap: 14px; }
 .body form > .main, .body form > .wide { justify-self: start; }
 .settings { display: flex; min-height: 0; flex: 1; }
@@ -290,6 +299,7 @@ audio { width: min(360px, 100%); height: 40px; }
 .suggestions { inset-inline: 16px auto; min-width: 220px; }
 .suggestions button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 0 12px; }
 .suggestions button:hover, .suggestions button:first-child { background: var(--high); }
+.suggestions small { margin-inline-start: auto; }
 .things .rename { flex: 1; align-items: flex-end; }
 .embed { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 8px; width: min(432px, 100%); margin-top: 6px; padding: 10px 40px 12px 12px; background: var(--panel); border: 1px solid var(--line); border-inline-start: 3px solid var(--line); }
 .embed.bare { width: fit-content; max-width: 100%; padding: 0 36px 0 0; background: none; border: 0; }

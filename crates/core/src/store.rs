@@ -2,19 +2,29 @@
 //! it gets us, so stopping at any moment leaves a copy that is behind and never one that is wrong.
 use std::{collections::HashMap, fs, path::Path};
 
-use purrlor_protocol::{Account, Action, Channel, Code, Counts, Embed, Emote, Event, Id, LogId, Member, Message, Permission, Position, Role, Space, Standing, decode, encode};
+use purrlor_protocol::{Account, Action, Channel, Code, Counts, Embed, Emote, Event, Id, Level, LevelSet, LogId, Member, Message, Permission, Position, Role, SecurityNote, Space, Standing, decode, encode};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, params};
 use uuid::Uuid;
 
 type Result<T> = rusqlite::Result<T>;
 
-const VERSION: i32 = 2;
+const VERSION: i32 = 3;
 /// What a copy from version 1 lacks. It has no message with files: there were none to be had.
 const TO_2: &str = "
 alter table messages add files blob;
 alter table messages add embeds blob;
 create table emotes (id blob primary key, space blob not null, data blob not null) without rowid;
 create index emotes_space on emotes (space);
+";
+/// What a copy from version 2 lacks. None of its messages says whom it mentions: the server had no mentions.
+const TO_3: &str = "
+alter table messages add mentions blob;
+alter table channels add mentions integer not null default 0;
+-- `target` is a channel, or a Space for what goes for the whole of it.
+create table levels (target blob primary key, space blob not null, level text not null) without rowid;
+create table security (n integer primary key, data blob not null);
+-- This app's own session, so that it isn't told of what it did itself.
+alter table account add session blob;
 ";
 const TABLES: &str = "
 create table logs (id text primary key, epoch integer not null, n integer not null) without rowid;
@@ -95,6 +105,10 @@ pub struct Shown {
 pub struct Badge {
     pub channel: Channel,
     pub counts: Counts,
+    /// How much they want to hear from it: what was chosen for it, else for its Space, else mentions.
+    pub level: Level,
+    /// What was chosen for this channel itself.
+    pub chosen: Option<Level>,
 }
 
 /// What is held of a channel's messages.
@@ -227,7 +241,10 @@ impl Store {
             if version == 0 {
                 tx.execute_batch(TABLES)?;
             }
-            tx.execute_batch(TO_2)?;
+            if version < 2 {
+                tx.execute_batch(TO_2)?;
+            }
+            tx.execute_batch(TO_3)?;
             tx.pragma_update(None, "user_version", VERSION)?;
             tx.commit()?;
         }
@@ -284,9 +301,12 @@ impl Store {
 
     /// A Space's channels from top to bottom, each category followed by what is under it.
     pub fn channels(&self, space: Id) -> Result<Vec<Badge>> {
-        let mut found = self.db.prepare_cached("select data, unread, read, last from channels where space = ?1")?;
+        let mut found = self.db.prepare_cached("select data, unread, read, last, mentions, (select level from levels where target = channels.id) from channels where space = ?1")?;
+        let whole = self.level(space)?;
         let all: Vec<Badge> = found.query_map([space.0], |row| {
-            Ok(Badge { channel: read(row, 0)?, counts: Counts { unread: row.get(1)?, read: row.get(2)?, last: row.get(3)? } })
+            let chosen = row.get::<_, Option<String>>(5)?.and_then(|name| Level::from_name(&name));
+            let counts = Counts { unread: row.get(1)?, read: row.get(2)?, last: row.get(3)?, mentions: row.get(4)? };
+            Ok(Badge { channel: read(row, 0)?, counts, level: Level::of(chosen, whole), chosen })
         })?.collect::<Result<_>>()?;
         let place: HashMap<Id, (i64, Id)> = all.iter().map(|badge| (badge.channel.id, (badge.channel.position, badge.channel.id))).collect();
         let mut all = all;
@@ -298,10 +318,44 @@ impl Store {
         Ok(all)
     }
 
-    /// How many unread messages each Space has, those with none left out.
-    pub fn unread(&self) -> Result<HashMap<Id, i64>> {
-        let mut found = self.db.prepare_cached("select space, sum(unread) from channels group by space having sum(unread) > 0")?;
-        found.query_map([], |row| Ok((Id(row.get(0)?), row.get(1)?)))?.collect()
+    /// How many unread messages each Space has, and how many of them mention this person, those with none left
+    /// out. What is set to nothing doesn't count.
+    pub fn unread(&self) -> Result<HashMap<Id, (i64, i64)>> {
+        let mut found = self.db.prepare_cached(
+            "select space, sum(unread), sum(mentions) from channels c
+             where coalesce((select level from levels where target = c.id), (select level from levels where target = c.space), '') <> 'nothing'
+             group by space having sum(unread) > 0",
+        )?;
+        found.query_map([], |row| Ok((Id(row.get(0)?), (row.get(1)?, row.get(2)?))))?.collect()
+    }
+
+    /// The channels with something unread that this person wants to hear of.
+    pub fn unread_channels(&self) -> Result<Vec<Id>> {
+        let mut found = self.db.prepare_cached(
+            "select id from channels c where unread > 0
+             and coalesce((select level from levels where target = c.id), (select level from levels where target = c.space), '') <> 'nothing'",
+        )?;
+        found.query_map([], |row| row.get(0).map(Id))?.collect()
+    }
+
+    /// What was chosen for a Space, or for one channel.
+    pub fn level(&self, target: Id) -> Result<Option<Level>> {
+        let mut found = self.db.prepare_cached("select level from levels where target = ?1")?;
+        let name: Option<String> = found.query_row([target.0], |row| row.get(0)).optional()?;
+        Ok(name.and_then(|name| Level::from_name(&name)))
+    }
+
+    /// Security changes this person hasn't said they've seen, oldest first, without those made here.
+    pub fn security(&self) -> Result<Vec<SecurityNote>> {
+        let session: Option<Uuid> = self.db.query_row("select session from account", [], |row| row.get(0)).optional()?.flatten();
+        let mut found = self.db.prepare_cached("select data from security order by n")?;
+        let all: Vec<SecurityNote> = found.query_map([], |row| read(row, 0))?.collect::<Result<_>>()?;
+        Ok(all.into_iter().filter(|note| note.session.is_none_or(|by| Some(by.0) != session)).collect())
+    }
+
+    /// Which session this app is, as the server said.
+    pub fn set_session(&mut self, session: Id) -> Result<()> {
+        self.db.execute("update account set session = ?1", [session.0]).map(|_| ())
     }
 
     pub fn message(&self, id: Id) -> Result<Option<Message>> {
@@ -347,7 +401,7 @@ impl Store {
             let mark = |shown: &mut Shown| (shown.sending, shown.failed, shown.pending) = (failed.is_none(), failed, Some(seq));
             match action {
                 Action::MessageSend { message: id, text, reply, files, .. } if newest => {
-                    let mut new = shown(Message { id, n: 0, changed: 0, at, by: me.clone(), text, reply, edited: false, deleted: false, files, embeds: Vec::new() });
+                    let mut new = shown(Message { id, n: 0, changed: 0, at, by: me.clone(), text, reply, edited: false, deleted: false, files, embeds: Vec::new(), mentions: Default::default() });
                     mark(&mut new);
                     all.push(new);
                 }
@@ -387,7 +441,13 @@ impl Store {
             if let Action::Read { n, .. } = action {
                 // Only the furthest matters. The badge clears now, and the server's own count follows.
                 change.0.execute("delete from outbox where channel = ?1 and message is null", [channel.map(|id| id.0)])?;
-                change.0.execute("update channels set read = max(read, ?2), unread = case when ?2 >= last then 0 else unread end where id = ?1", params![channel.map(|id| id.0), n])?;
+                change.0.execute("update channels set read = max(read, ?2), unread = case when ?2 >= last then 0 else unread end, mentions = case when ?2 >= last then 0 else mentions end where id = ?1", params![channel.map(|id| id.0), n])?;
+            }
+            // These show at once, as they will be once the server has them.
+            match *action {
+                Action::NotifyLevel { space, channel, level } => change.set_level(space, channel, level)?,
+                Action::SecuritySeen { n } => change.security_seen(n)?,
+                _ => {}
             }
             change.0.execute(
                 "insert into outbox (space, channel, message, action, at) values (?1, ?2, ?3, ?4, ?5)",
@@ -428,6 +488,10 @@ pub fn about(action: &Action) -> (Id, Option<Id>, Option<Id>) {
         Action::MessageSend { space, channel, message, .. } | Action::MessageEdit { space, channel, message, .. } | Action::MessageDelete { space, channel, message }
         | Action::MessageUnembed { space, channel, message, .. } => (space, Some(channel), Some(message)),
         Action::Read { space, channel, .. } => (space, Some(channel), None),
+        // It is about the account, and waits for nothing else.
+        Action::SecuritySeen { .. } => (Id(Uuid::nil()), None, None),
+        // Not under its channel: a later read of that channel would take its place.
+        Action::NotifyLevel { space, .. } => (space, None, None),
         Action::SpaceCreate { space, .. } | Action::SpaceChange { space, .. } | Action::SpaceGive { space, .. } | Action::SpaceDelete { space } | Action::SpaceJoin { space, .. } | Action::SpaceLeave { space }
         | Action::ChannelCreate { space, .. } | Action::ChannelChange { space, .. } | Action::ChannelMove { space, .. } | Action::ChannelRole { space, .. } | Action::ChannelDelete { space, .. }
         | Action::RoleCreate { space, .. } | Action::RoleChange { space, .. } | Action::RoleOrder { space, .. } | Action::RoleDelete { space, .. }
@@ -475,6 +539,7 @@ fn message(row: &Row) -> Result<Message> {
         deleted: row.get("deleted")?,
         files: list(row, "files")?,
         embeds: list(row, "embeds")?,
+        mentions: row.get::<_, Option<Vec<u8>>>("mentions")?.and_then(|bytes| decode(&bytes).ok()).unwrap_or_default(),
     })
 }
 
@@ -514,11 +579,38 @@ impl Change<'_> {
     pub fn set_account(&self, account: &Account) -> Result<()> {
         let before: Option<Uuid> = self.0.query_row("select id from account", [], |row| row.get(0)).optional()?;
         if before.is_some_and(|before| before != account.id.0) {
-            for table in ["logs", "spaces", "roles", "channels", "messages", "emotes", "unknown_events", "outbox", "notes"] {
+            for table in ["logs", "spaces", "roles", "channels", "messages", "emotes", "unknown_events", "outbox", "notes", "levels", "security"] {
                 self.0.execute(&format!("delete from {table}"), [])?;
             }
         }
-        self.0.execute("insert or replace into account (only_row, id, name) values (1, ?1, ?2)", params![account.id.0, account.name]).map(|_| ())
+        self.0.execute("insert into account (only_row, id, name) values (1, ?1, ?2) on conflict do update set session = case when id = ?1 then session end, id = ?1, name = ?2", params![account.id.0, account.name]).map(|_| ())
+    }
+
+    pub fn set_level(&self, space: Id, channel: Option<Id>, level: Option<Level>) -> Result<()> {
+        let target = channel.unwrap_or(space);
+        match level {
+            Some(level) => self.0.execute("insert into levels (target, space, level) values (?1, ?2, ?3) on conflict do update set level = ?3", params![target.0, space.0, level.name()]).map(|_| ()),
+            None => self.0.execute("delete from levels where target = ?1", [target.0]).map(|_| ()),
+        }
+    }
+
+    /// All of them, in place of what was there.
+    pub fn set_levels(&self, levels: &[LevelSet]) -> Result<()> {
+        self.0.execute("delete from levels", [])?;
+        levels.iter().try_for_each(|set| self.set_level(set.space, set.channel, Some(set.level)))
+    }
+
+    pub fn add_security(&self, note: &SecurityNote) -> Result<()> {
+        self.0.execute("insert or replace into security (n, data) values (?1, ?2)", params![note.n, encode(note)]).map(|_| ())
+    }
+
+    pub fn set_security(&self, notes: &[SecurityNote]) -> Result<()> {
+        self.0.execute("delete from security", [])?;
+        notes.iter().try_for_each(|note| self.add_security(note))
+    }
+
+    pub fn security_seen(&self, n: i64) -> Result<()> {
+        self.0.execute("delete from security where n <= ?1", [n]).map(|_| ())
     }
 
     pub fn space_ids(&self) -> Result<Vec<Id>> {
@@ -594,6 +686,7 @@ impl Change<'_> {
         self.0.execute("delete from coming where space = ?1", [space.0])?;
         self.0.execute("delete from roles where space = ?1", [space.0])?;
         self.0.execute("delete from emotes where space = ?1", [space.0])?;
+        self.0.execute("delete from levels where space = ?1", [space.0])?;
         self.0.execute("delete from spaces where id = ?1", [space.0]).map(|_| ())
     }
 
@@ -620,12 +713,13 @@ impl Change<'_> {
     pub fn forget_channel(&self, channel: Id) -> Result<()> {
         self.0.execute("delete from outbox where channel = ?1", [channel.0])?;
         self.0.execute("delete from messages where channel = ?1", [channel.0])?;
+        self.0.execute("delete from levels where target = ?1", [channel.0])?;
         self.0.execute("delete from channels where id = ?1", [channel.0]).map(|_| ())
     }
 
     pub fn set_counts(&self, channel: Id, counts: Counts) -> Result<()> {
-        let mut set = self.0.prepare_cached("update channels set unread = ?2, read = ?3, last = ?4 where id = ?1")?;
-        set.execute(params![channel.0, counts.unread, counts.read, counts.last]).map(|_| ())
+        let mut set = self.0.prepare_cached("update channels set unread = ?2, read = ?3, last = ?4, mentions = ?5 where id = ?1")?;
+        set.execute(params![channel.0, counts.unread, counts.read, counts.last, counts.mentions]).map(|_| ())
     }
 
     pub fn held(&self, channel: Id) -> Result<Option<Held>> {
@@ -646,13 +740,14 @@ impl Change<'_> {
     /// Stores a message as it is now, unless what is there is newer.
     pub fn set_message(&self, channel: Id, message: &Message) -> Result<()> {
         let mut set = self.0.prepare_cached(
-            "insert into messages (id, channel, n, changed, at, author, text, reply, edited, deleted, files, embeds) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
-             on conflict do update set n = ?3, changed = ?4, at = ?5, author = ?6, text = ?7, reply = ?8, edited = ?9, deleted = ?10, files = ?11, embeds = ?12 where changed <= ?4",
+            "insert into messages (id, channel, n, changed, at, author, text, reply, edited, deleted, files, embeds, mentions) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+             on conflict do update set n = ?3, changed = ?4, at = ?5, author = ?6, text = ?7, reply = ?8, edited = ?9, deleted = ?10, files = ?11, embeds = ?12, mentions = ?13 where changed <= ?4",
         )?;
-        let Message { id, n, changed, at, by, text, reply, edited, deleted, files, embeds } = message;
+        let Message { id, n, changed, at, by, text, reply, edited, deleted, files, embeds, mentions } = message;
+        let mentions = (!mentions.is_empty()).then(|| encode(mentions));
         let files = (!files.is_empty()).then(|| encode(files));
         let embeds = (!embeds.is_empty()).then(|| encode(embeds));
-        set.execute(params![id.0, channel.0, n, changed, at, by, text, reply.map(|id| id.0), edited, deleted, files, embeds]).map(|_| ())
+        set.execute(params![id.0, channel.0, n, changed, at, by, text, reply.map(|id| id.0), edited, deleted, files, embeds, mentions]).map(|_| ())
     }
 
     /// Stores our own message when the server took it, before its event says the same. That event, or a later
@@ -663,7 +758,7 @@ impl Change<'_> {
     }
 
     pub fn delete_message(&self, id: Id, changed: i64) -> Result<()> {
-        let mut set = self.0.prepare_cached("update messages set text = '', deleted = 1, changed = ?2, files = null, embeds = null where id = ?1 and changed < ?2")?;
+        let mut set = self.0.prepare_cached("update messages set text = '', deleted = 1, changed = ?2, files = null, embeds = null, mentions = null where id = ?1 and changed < ?2")?;
         set.execute(params![id.0, changed]).map(|_| ())
     }
 

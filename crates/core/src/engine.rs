@@ -2,7 +2,7 @@
 //! network or a clock itself, so everything it does can be tested.
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use purrlor_protocol::{Action, Answer, Change as What, Code, Counts, Event, FromApp, FromServer, Id, LogId, Member, Message, PROTOCOL, Position, Query, Snapshot};
+use purrlor_protocol::{Action, Answer, Change as What, Code, Counts, Event, FromApp, FromServer, Id, LogId, Member, Message, Notice, PROTOCOL, Position, Query, SecurityNote, Snapshot};
 type Stored<T> = rusqlite::Result<T>;
 
 use crate::store::{Change, Held, Pending, Store, about};
@@ -83,6 +83,11 @@ pub struct Engine {
     got: Vec<(u64, Result<Answer, Code>)>,
     people: HashMap<Id, People>,
     past: Option<Past>,
+    /// Which session this is, once the server has said.
+    session: Option<Id>,
+    /// How the app says it is being used, to say again on each connection.
+    attention: Option<(bool, bool, Option<Id>)>,
+    notices: Vec<Notice>,
 }
 
 impl Engine {
@@ -102,6 +107,9 @@ impl Engine {
             got: Vec::new(),
             people: HashMap::new(),
             past: None,
+            session: None,
+            attention: None,
+            notices: Vec::new(),
         }
     }
 
@@ -122,6 +130,34 @@ impl Engine {
     /// Frames to send.
     pub fn outgoing(&mut self) -> Vec<FromApp> {
         std::mem::take(&mut self.out)
+    }
+
+    /// Says how the app is being used: whether someone is at it, whether it can show notifications, and the
+    /// channel on its screen. The server decides by this whom to notify, and where.
+    pub fn attend(&mut self, active: bool, notices: bool, channel: Option<Id>) {
+        let now = Some((active, notices, channel));
+        if self.attention != now {
+            self.attention = now;
+            self.say_attention();
+        }
+    }
+
+    fn say_attention(&mut self) {
+        if let Some((active, notices, channel)) = self.attention.filter(|_| self.greeted) {
+            self.out.push(FromApp::Use { active, notices, channel });
+        }
+    }
+
+    /// The app has shown the notice for this message, so it needn't be pushed too.
+    pub fn shown(&mut self, message: Id) {
+        if self.greeted {
+            self.out.push(FromApp::Shown { message });
+        }
+    }
+
+    /// Notices the server sent, for the app to show.
+    pub fn notices(&mut self) -> Vec<Notice> {
+        std::mem::take(&mut self.notices)
     }
 
     /// Does something: at once on this device, and on the server as soon as it can be.
@@ -399,8 +435,11 @@ impl Engine {
     /// Takes in a frame.
     pub fn receive(&mut self, frame: FromServer, now: i64) -> Stored<Verdict> {
         match frame {
-            FromServer::Welcome { .. } => {
+            FromServer::Welcome { session, .. } => {
                 self.greeted = true;
+                self.session = Some(session);
+                self.store.set_session(session)?;
+                self.say_attention();
                 self.flush(now)?;
             }
             FromServer::Batch { log, epoch, from, to, events, counts } => return self.batch(log, epoch, from, to, events, counts),
@@ -431,6 +470,9 @@ impl Engine {
                 Some(Asked::Do(pending)) => {
                     if failure.code.may_pass() {
                         self.later.insert(pending.seq, now + failure.wait.map_or(AGAIN, |ms| ms as i64));
+                    } else if matches!(pending.action, Action::NotifyLevel { .. } | Action::SecuritySeen { .. }) {
+                        // There is nothing of theirs to keep, and nowhere to show it.
+                        self.store.unqueue(pending.seq)?;
                     } else {
                         self.store.fail(pending.seq, Some(failure.code))?;
                     }
@@ -457,6 +499,12 @@ impl Engine {
                 });
             }
             FromServer::Going { wait } => return Ok(Verdict::Again(Some(wait))),
+            // A few at most: one not shown in time is old news.
+            FromServer::Notice(notice) => {
+                if self.notices.len() < 20 {
+                    self.notices.push(notice);
+                }
+            }
             FromServer::Pong | FromServer::Unknown => {}
         }
         Ok(Verdict::Go)
@@ -540,11 +588,17 @@ impl Engine {
 
     fn snapshot(&mut self, log: LogId, at: Position, state: Snapshot) -> Stored<()> {
         match state {
-            Snapshot::Account { account, spaces } => self.store.write(|change| {
-                change.set_account(&account)?;
-                change.set_spaces(&spaces)?;
-                change.move_to(log, at)
-            }),
+            Snapshot::Account { account, spaces, levels, security } => {
+                self.store.write(|change| {
+                    change.set_account(&account)?;
+                    change.set_spaces(&spaces)?;
+                    change.set_levels(&levels)?;
+                    change.set_security(&security)?;
+                    change.move_to(log, at)
+                })?;
+                // The first time, there was no account to note this session at when the server greeted us.
+                self.session.map_or(Ok(()), |session| self.store.set_session(session))
+            }
             Snapshot::Space { space, roles, me, channels, counts, emotes } => {
                 let id = space.id;
                 self.store.write(|change| {
@@ -638,7 +692,7 @@ impl Engine {
                 && let Some(account) = change.account()?
                 && change.held(*channel)?.is_some_and(|held| held.start || n >= held.low)
             {
-                let message = Message { id: *id, n, changed: n, at: pending.at, by: account.name, text: text.clone(), reply: *reply, edited: false, deleted: false, files: files.clone(), embeds: Vec::new() };
+                let message = Message { id: *id, n, changed: n, at: pending.at, by: account.name, text: text.clone(), reply: *reply, edited: false, deleted: false, files: files.clone(), embeds: Vec::new(), mentions: Default::default() };
                 change.set_message_if_new(*channel, &message)?;
             }
             change.unqueue(pending.seq)
@@ -647,8 +701,14 @@ impl Engine {
 }
 
 fn apply(change: &Change, log: LogId, event: &Event) -> Stored<()> {
-    let (LogId::Space(space), Some(what)) = (log, event.change()) else {
-        return if event.change().is_none() { change.keep_unknown(log, event) } else { Ok(()) };
+    let Some(what) = event.change() else { return change.keep_unknown(log, event) };
+    let LogId::Space(space) = log else {
+        return match what {
+            What::Level { space, channel, level } => change.set_level(space, channel, level),
+            What::Security { what, session } => change.add_security(&SecurityNote { n: event.n, at: event.at, what, session }),
+            What::SecuritySeen { n } => change.security_seen(n),
+            _ => Ok(()),
+        };
     };
     match (what, event.channel) {
         (What::SpaceChanged(new), _) if new.id == space => change.set_space(&new),
