@@ -233,7 +233,8 @@ async function turnOnNotifications(page) {
   await button(page, 'You and your settings').click();
   await page.getByRole('tab', { name: 'Notifications' }).click();
   await page.getByRole('switch', { name: 'Notify me on this device' }).click();
-  await page.waitForFunction(() => document.querySelector('.dialog [role=switch]').checked);
+  // The switch is over at once. It is on when the browser has allowed it and that is kept.
+  await page.waitForFunction(() => document.querySelector('.dialog [role=switch]').checked && localStorage.getItem('notify'));
 }
 
 const clips = mkdtempSync(join(tmpdir(), 'purrlor-clips-'));

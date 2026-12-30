@@ -105,16 +105,26 @@ jobs:
       - run: npm ci && npx playwright install --with-deps chromium
         working-directory: apps/web
       # The stories and streams make their own videos with it.
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - id: ready
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      # Each of these runs even if one before it failed, so that one run shows all that is wrong.
       - run: node dev/passkeys.mjs
-      - run: node dev/screens.mjs
-      - run: node dev/calls.mjs
-      - run: node dev/streams.mjs
-      - run: node dev/live.mjs
-      - run: node dev/peers.mjs
-      - run: node dev/outages.mjs
-      - run: node dev/import.mjs
-      - run: bash dev/deploy.test.sh
+      - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: node dev/screens.mjs
+      - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: node dev/calls.mjs
+      - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: node dev/streams.mjs
+      - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: node dev/live.mjs
+      - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: node dev/peers.mjs
+      - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: node dev/outages.mjs
+      - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: node dev/import.mjs
+      - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: bash dev/deploy.test.sh
 
   token-server:
     name: token-server
