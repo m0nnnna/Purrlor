@@ -520,7 +520,8 @@ impl Store {
             let Pending { seq, action, at, failed } = pending;
             let mark = |shown: &mut Shown| (shown.sending, shown.failed, shown.pending) = (failed.is_none(), failed, Some(seq));
             match action {
-                Action::MessageSend { message: id, text, reply, files, .. } if newest => {
+                // It may be here already, with "done" still to come.
+                Action::MessageSend { message: id, text, reply, files, .. } if newest && !all.iter().any(|old| old.message.id == id) => {
                     let mut new = shown(Message { id, n: 0, changed: 0, at, by: me.clone(), text, reply, edited: false, deleted: false, files, embeds: Vec::new(), mentions: Default::default(), secret: None });
                     mark(&mut new);
                     all.push(new);

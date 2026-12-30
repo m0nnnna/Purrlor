@@ -137,13 +137,21 @@ pub async fn lent(app: &App, peer: &Peer, answer: &Answer) -> Result<()> {
         Answer::Post { post, .. } => vec![post.id.0],
         _ => return Ok(()),
     };
-    sqlx::query("insert into posts_lent (post, server) select p.id, $2 from posts p where p.id = any($1) and p.home is null on conflict (post, server) do update set at = now()").bind(ids).bind(&peer.domain).execute(&app.db).await?;
+    // One that is being deleted right now is waited for, and then left out.
+    sqlx::query("insert into posts_lent (post, server) select p.id, $2 from posts p where p.id = any($1) and p.home is null order by p.id for key share on conflict (post, server) do update set at = now()").bind(ids).bind(&peer.domain).execute(&app.db).await?;
     Ok(())
 }
 
 /// Stores what a server tells. What makes no sense is left out, and doesn't keep the rest from coming.
 pub async fn take(app: &App, peer: &Peer, items: Vec<News>) -> Result<()> {
     for item in items {
+        let _turn = peer.turn("news".into()).await;
+        match &item {
+            News::Post(post) => peer.note(post.id),
+            News::PostGone { id } => peer.note(*id),
+            News::Person(person) => peer.note(person.account),
+            _ => {}
+        }
         match one(app, peer, item).await {
             Err(error) if error.0.code == Code::ServerError => return Err(error),
             Err(error) => tracing::debug!("news of {}: {:?}", peer.domain, error.0.code),
@@ -358,6 +366,7 @@ pub async fn forget_server(app: &App, domain: &str) -> Result<()> {
     for query in [
         "delete from posts where home = $1",
         "delete from posts_lent where server = $1",
+        "delete from posts_away where home = $1",
         "delete from lent where server = $1",
         "delete from stories s using accounts a where a.id = s.account and a.server = $1",
         "delete from follows f using accounts a where a.server = $1 and (f.person = a.id or f.account = a.id)",

@@ -342,3 +342,60 @@ async fn a_server_learns_only_what_its_people_may_see(db: PgPool) {
         assert!(!format!("{answer:?}").contains("for "), "{answer:?}");
     }
 }
+
+#[sqlx::test]
+async fn what_a_server_says_twice_or_out_of_date_counts_once(db: PgPool) {
+    let purr = server_called(db, "purr.example", 1, |_| {}).await;
+    let mochi = Cat::new(&purr, "mochi").await;
+    let mut rogue = Rogue::new(&purr).await;
+    let (den, lair) = (Id::new(), Id::new());
+    sqlx::query("insert into joins (space, account) values ($1, $2)").bind(den.0).bind(mochi.id.0).execute(&purr.db).await.unwrap();
+    let state = State { space: Space { id: den, name: "Den".into(), description: String::new(), owner: rogue.eve.account, public: false, dm: None, server: None }, owner: rogue.eve(), roles: vec![role(den)], channels: vec![channel(lair)], emotes: vec![], calls: vec![] };
+    let member = |id: Id, name: &str| Placed { member: Member { account: id, name: name.into(), roles: vec![], timeout: 0, muted: false }, since: 1, changed: 1 };
+    let begin = async |rogue: &mut Rogue| {
+        rogue.put(&ToPeer::Whole { space: den, at: Position { epoch: 1, n: 10 }, state: state.clone() });
+        rogue.say(&purr, ToPeer::Members { space: den, members: vec![member(rogue.eve.account, &rogue.eve.name), member(mochi.id, &mochi.name)], more: false }).await;
+    };
+    begin(&mut rogue).await;
+
+    let (id, name) = (Id::new(), rogue.eve.name.clone());
+    let message = |changed: i64, text: &str| Message { id, n: 11, changed, at: now() * 1000, by: name.clone(), text: text.into(), reply: None, edited: changed > 11, deleted: false, files: vec![], mentions: Mentions::default(), embeds: vec![], secret: None };
+    let event = |n: i64, change: Change| {
+        let (kind, data) = change.parts();
+        Event { n, at: now() * 1000, by: name.clone(), channel: Some(lair), kind, data }
+    };
+    let batch = |from: i64, to: i64, events: Vec<Event>| ToPeer::Batch { space: den, epoch: 1, from, to, events, state: None };
+    let stored = async || sqlx::query_as::<_, (String, i64)>("select text, changed from messages where channel = $1").bind(lair.0).fetch_all(&purr.db).await.unwrap();
+
+    let first = batch(11, 13, vec![event(11, Change::MessageNew(message(11, "as written"))), event(13, Change::MessageEdited(message(13, "as it is")))]);
+    rogue.say(&purr, first.clone()).await;
+    assert_eq!(stored().await, [("as it is".to_owned(), 13)]);
+    // Something from before what is here changes nothing.
+    rogue.say(&purr, batch(14, 14, vec![event(14, Change::MessageEdited(message(12, "as it was")))])).await;
+    assert_eq!(stored().await, [("as it is".to_owned(), 13)]);
+    // The same numbers again are not taken, and the whole is asked for.
+    rogue.say(&purr, first).await;
+    assert_eq!(stored().await, [("as it is".to_owned(), 13)]);
+    let epoch: i32 = sqlx::query_scalar("select epoch from spaces where id = $1").bind(den.0).fetch_one(&purr.db).await.unwrap();
+    assert_eq!(epoch, -1);
+    begin(&mut rogue).await;
+    begin(&mut rogue).await;
+    let members: i64 = sqlx::query_scalar("select count(*) from members where space = $1").bind(den.0).fetch_one(&purr.db).await.unwrap();
+    assert_eq!(members, 2);
+
+    // News, and being told of something, twice.
+    let (post, story, told) = (Id::new(), Id::new(), Id::new());
+    sqlx::query("insert into follows (account, person) values ($1, $2)").bind(mochi.id.0).bind(rogue.eve.account.0).execute(&purr.db).await.unwrap();
+    let news = ToPeer::News { at: Position { epoch: 0, n: 0 }, news: vec![
+        News::Post(Box::new(person_post(&rogue.eve, post, Audience::Public, "once"))),
+        News::Story { id: story, by: rogue.eve.clone(), at: now() * 1000, text: "once".into(), file: None },
+    ] };
+    rogue.say(&purr, news.clone()).await;
+    rogue.say(&purr, news).await;
+    let happened = PeerAsk::Tell { told: Told::Happened { id: told, account: mochi.id, what: Happened::Mention, by: rogue.eve.clone(), at: now() * 1000, post, about: None, text: "hi".into() } };
+    for _ in 0..2 {
+        assert_eq!(rogue.key.ask(&purr, &happened).await, Some(FromServer::Pong));
+    }
+    let counts: (i64, i64, i64) = sqlx::query_as("select (select count(*) from posts), (select count(*) from stories), (select count(*) from activity)").fetch_one(&purr.db).await.unwrap();
+    assert_eq!(counts, (1, 1, 1));
+}

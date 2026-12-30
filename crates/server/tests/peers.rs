@@ -3,9 +3,12 @@
 #![allow(clippy::unwrap_used)]
 mod common;
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-use common::{Server, channel_create, peers::*, png, server_called, upload};
+use common::{Server, channel_create, peers::*, png, proxy::{Link, Proxy}, server_called, upload};
 use purrlor_protocol::*;
 use purrlor_server::{Livekit, add_peer, ask_about, remove_peer, share_with_peer};
 use sqlx::PgPool;
@@ -50,6 +53,19 @@ impl Two {
         approve(&two.meow, &two.purr).await;
         two.connected().await;
         two
+    }
+
+    /// With a wire to purr.example that can be broken: this is meow.example's end of it.
+    async fn through(db: PgPool) -> (Self, Arc<Link>) {
+        let (first, second) = beside(&db).await;
+        let proxy = Proxy::new(0).await;
+        let purr = server_called(first, PURR, 1, |config| config.origin = proxy.origin.parse().unwrap()).await;
+        *proxy.to.lock().unwrap() = purr.address.clone();
+        let two = Self { purr, meow: server_called(second, MEOW, 2, |_| {}).await };
+        approve(&two.purr, &two.meow).await;
+        approve(&two.meow, &two.purr).await;
+        two.connected().await;
+        (two, proxy.link(MEOW))
     }
 
     async fn connected(&self) {
@@ -678,4 +694,330 @@ async fn servers_stay_in_step_while_everything_changes(db: PgPool) {
     same(&two, channel).await;
     let copied: (i64, i64) = sqlx::query_as("select count(*), count(distinct n) from messages where channel = $1 and not deleted").bind(channel.0).fetch_one(&two.meow.db).await.unwrap();
     assert_eq!(copied, (92, 92));
+}
+
+async fn member(server: &Server, space: Id, account: Id) -> Option<i32> {
+    sqlx::query_scalar("select 1 from members where space = $1 and account = $2").bind(space.0).bind(account.0).fetch_optional(&server.db).await.unwrap()
+}
+
+#[sqlx::test]
+async fn coming_back_while_the_copy_is_behind(db: PgPool) {
+    let (two, link) = Two::through(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let (space, channel) = mochi.live.space().await;
+    luna.join(space, PURR).await;
+    for again in ["thrown out", "left"] {
+        // Her server hears of the going and of the coming back in one go.
+        link.hold_live(true);
+        let her = luna.id;
+        let mut also = Cat::on(&two.meow, luna.token.clone()).await;
+        tokio::join!(
+            async {
+                if again == "left" {
+                    also.ok(Action::SpaceLeave { space }).await;
+                } else {
+                    mochi.ok(Action::MemberKick { space, account: her, reason: String::new() }).await;
+                }
+            },
+            async {
+                // Once it has been done at home.
+                soon("she is gone there", || async { member(&two.purr, space, her).await.is_none().then_some(()) }).await;
+                tokio::join!(luna.join(space, PURR), async {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    link.hold_live(false);
+                });
+            }
+        );
+        mochi.live.say(space, channel, again).await;
+        same(&two, channel).await;
+        luna.back(&two.meow).await;
+        assert!(luna.sees(&two.meow, space).await.is_some(), "{again}: she is in it at home, and has no copy");
+        assert!(mochi.sees(&two.purr, space).await.is_some());
+    }
+    // And out again for good: her server forgets that she asked.
+    mochi.ok(Action::MemberKick { space, account: luna.id, reason: String::new() }).await;
+    soon("she is out", || async { luna.sees(&two.meow, space).await.is_none().then_some(()) }).await;
+    let asked: i64 = sqlx::query_scalar("select count(*) from joins").fetch_one(&two.meow.db).await.unwrap();
+    assert_eq!(asked, 0);
+}
+
+#[sqlx::test]
+async fn done_is_said_once_it_shows_here(db: PgPool) {
+    let (two, link) = Two::through(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let (space, channel) = mochi.live.space().await;
+    luna.join(space, PURR).await;
+    link.hold_live(true);
+    let released = std::sync::atomic::AtomicBool::new(false);
+    tokio::join!(
+        async {
+            luna.live.say(space, channel, "is it there?").await;
+            assert!(released.load(std::sync::atomic::Ordering::Relaxed), "done before her server had it");
+            assert_eq!(luna.texts(space, channel).await.len(), 1);
+        },
+        async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            released.store(true, std::sync::atomic::Ordering::Relaxed);
+            link.hold_live(false);
+        }
+    );
+}
+
+#[sqlx::test]
+async fn a_dm_stays_when_a_copy_is_made_again(db: PgPool) {
+    let (two, link) = Two::through(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    keys(&mut mochi, 10).await;
+    keys(&mut luna, 20).await;
+    let (space, _) = mochi.live.space().await;
+    luna.join(space, PURR).await;
+    let (dm, channel) = (Id::new(), Id::new());
+    soon("her keys have come", || async { sqlx::query_scalar::<_, i32>("select 1 from account_keys where account = $1").bind(luna.id.0).fetch_optional(&two.purr.db).await.unwrap() }).await;
+    mochi.ok(Action::DmStart { space: dm, channel, people: vec![luna.id] }).await;
+    soon("she has it", || async { luna.sees(&two.meow, dm).await }).await;
+    // Nothing else in common any more, and her server has to take the whole of it again.
+    luna.ok(Action::SpaceLeave { space }).await;
+    let epoch = || async { sqlx::query_scalar::<_, i32>("select epoch from logs where id = $1").bind(LogId::Space(dm).to_string()).fetch_one(&two.meow.db).await.unwrap() };
+    let before = epoch().await;
+    sqlx::query("update spaces set epoch = -1 where id = $1").bind(dm.0).execute(&two.meow.db).await.unwrap();
+    link.cut();
+    soon("the copy is made again", || async { (epoch().await != before).then_some(()) }).await;
+    luna.back(&two.meow).await;
+    assert!(luna.sees(&two.meow, dm).await.is_some(), "her DM is gone");
+}
+
+#[sqlx::test]
+async fn what_was_said_before_one_could_see_a_channel_counts_once_it_is_here(db: PgPool) {
+    let two = Two::new(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let (space, _) = mochi.live.space().await;
+    let (role, staff) = (Id::new(), Id::new());
+    let see = Permissions::from([Permission::ChannelSee]);
+    mochi.ok(Action::RoleCreate { space, role, name: "Mods".into(), color: String::new(), can: Permissions::default() }).await;
+    let rules = vec![Rule { role: space, allow: Permissions::default(), deny: see.clone() }, Rule { role, allow: see, deny: Permissions::default() }];
+    mochi.ok(Action::ChannelCreate { space, channel: staff, name: "staff".into(), kind: Kind::Text, parent: None, rules }).await;
+    luna.join(space, PURR).await;
+    let (_, n) = mochi.live.say(space, staff, "not for her yet").await;
+    let mut luna = Cat::on(&two.meow, luna.token.clone()).await;
+    // Her app hears of the channel first, and what was said in it is fetched after.
+    let her = sqlx::query_scalar::<_, sqlx::types::Uuid>("select id from accounts where name = 'luna:meow.example'").fetch_one(&two.purr.db).await.unwrap();
+    mochi.ok(Action::MemberRole { space, account: Id(her), role, has: true }).await;
+    loop {
+        let FromServer::Batch { counts, .. } = luna.live.next().await else { continue };
+        if counts.get(&staff).is_some_and(|counts| (counts.last, counts.unread) == (n, 1)) {
+            break;
+        }
+    }
+}
+
+#[sqlx::test]
+async fn a_post_elsewhere_can_be_deleted_without_a_copy_of_it(db: PgPool) {
+    let two = Two::new(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let (space, _) = mochi.live.space().await;
+    luna.join(space, PURR).await;
+    let post = luna.post(Audience::Space(space), "in your space").await;
+    let comment = Id::new();
+    luna.ok(Action::CommentCreate { post, comment, text: "and more".into(), reply: None, files: vec![] }).await;
+    // As after an answer that was lost, or once the last of her server has left the Space.
+    sqlx::query("delete from posts where id = $1").bind(post.0).execute(&two.meow.db).await.unwrap();
+    let there = async |table: &str, id: Id| sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!("select count(*) from {table} where id = $1"))).bind(id.0).fetch_one(&two.purr.db).await.unwrap();
+    luna.ok(Action::CommentDelete { post, comment }).await;
+    assert_eq!(there("comments", comment).await, 0, "she was told it is gone");
+    luna.ok(Action::PostDelete { post }).await;
+    assert_eq!(there("posts", post).await, 0, "she was told it is gone");
+}
+
+#[sqlx::test]
+async fn a_post_that_goes_while_another_server_looks(db: PgPool) {
+    let two = Two::new(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let (space, _) = mochi.live.space().await;
+    luna.join(space, PURR).await;
+    let post = mochi.post(Audience::Public, "not for long").await;
+    // The deletion is under way when the page is read, and done when it is noted who has seen what.
+    let mut deleting = two.purr.db.begin().await.unwrap();
+    sqlx::query("delete from posts where id = $1").bind(post.0).execute(&mut *deleting).await.unwrap();
+    tokio::join!(
+        async { assert!(matches!(luna.live.get(Query::Feed { feed: Feed::Person(mochi.id), before: None, files: false, videos: false }).await, Ok(Answer::Feed { .. }))) },
+        async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            deleting.commit().await.unwrap();
+        }
+    );
+}
+
+/// How often something is so on a server.
+async fn count(server: &Server, query: &str) -> i64 {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!("select count(*) from {query}"))).fetch_one(&server.db).await.unwrap()
+}
+
+#[sqlx::test]
+async fn done_again_after_a_lost_answer_is_done_once(db: PgPool) {
+    let (two, link) = Two::through(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let (space, channel) = mochi.live.space().await;
+    // Her app is told that the other server can't be reached, though it did it, and asks again.
+    let twice = async |luna: &mut Cat, action: Action| {
+        // Nothing else is on its way whose answer could be the one that is lost: joining fetches the posts after.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        link.lose_answers(1);
+        luna.no(action.clone(), Code::HomeOffline).await;
+        soon("the connection is there", || async { two.meow.app.follows(PURR).then_some(()) }).await;
+        luna.ok(action).await;
+    };
+    twice(&mut luna, Action::SpaceJoin { space, invite: None, server: Some(PURR.into()) }).await;
+    let message = Id::new();
+    twice(&mut luna, Action::MessageSend { space, channel, message, text: "once".into(), reply: None, files: vec![], secret: None }).await;
+    twice(&mut luna, Action::MessageEdit { space, channel, message, text: "only once".into(), secret: None }).await;
+    let post = Id::new();
+    twice(&mut luna, make(post, Audience::Space(space), "one post")).await;
+    twice(&mut luna, Action::PostLike { post, liked: true }).await;
+    twice(&mut luna, Action::CommentCreate { post, comment: Id::new(), text: "one comment".into(), reply: None, files: vec![] }).await;
+    for (what, times) in [("members", 2), ("events where kind = 'member.joined'", 2), ("messages", 1), ("events where kind = 'message.edited'", 1), ("posts", 1), ("post_likes", 1), ("comments", 1), ("posts where likes = 1 and comments = 1", 1)] {
+        assert_eq!(count(&two.purr, what).await, times, "{what}");
+    }
+    twice(&mut luna, Action::MessageDelete { space, channel, message }).await;
+    twice(&mut luna, Action::PostDelete { post }).await;
+    twice(&mut luna, Action::SpaceLeave { space }).await;
+    for (what, times) in [("members", 1), ("events where kind = 'member.left'", 1), ("messages where deleted", 1), ("posts", 0)] {
+        assert_eq!(count(&two.purr, what).await, times, "{what}");
+    }
+}
+
+#[sqlx::test]
+async fn what_is_told_twice_is_heard_once(db: PgPool) {
+    let (two, link) = Two::through(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let (space, _) = luna.live.space().await;
+    mochi.join(space, MEOW).await;
+    let post = mochi.post(Audience::Space(space), "in your space").await;
+    // meow.example tells purr.example of the like, doesn't hear that it arrived, and tells it again.
+    link.lose_answers(1);
+    luna.ok(Action::PostLike { post, liked: true }).await;
+    soon("it was told again", || async { (count(&two.meow, "outbox").await == 0).then_some(()) }).await;
+    assert_eq!(count(&two.purr, "activity where what = 'like'").await, 1);
+}
+
+#[sqlx::test]
+async fn all_the_news_again_changes_nothing(db: PgPool) {
+    let (two, link) = Two::through(db).await;
+    two.share().await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    mochi.ok(Action::ProfileChange { display: Some("Mochi".into()), bio: None, color: None, avatar: None, banner: None, page: None }).await;
+    let (space, _) = mochi.live.space().await;
+    luna.join(space, PURR).await;
+    keys(&mut mochi, 10).await;
+    let post = mochi.post(Audience::Public, "news").await;
+    mochi.ok(Action::StoryCreate { story: Id::new(), text: "a nap".into(), file: None }).await;
+    soon("the post is there", || async { (count(&two.meow, "posts").await == 1).then_some(()) }).await;
+    luna.ok(Action::PostLike { post, liked: true }).await;
+    let all = "select (select count(*) from posts) || ' ' || (select likes from posts) || ' ' || (select count(*) from post_likes) || ' ' || (select count(*) from stories) || ' ' || (select count(*) from profiles where display = 'Mochi') || ' ' || (select count(*) from account_keys) || ' ' || (select count(*) from devices)";
+    let holds = async || sqlx::query_scalar::<_, String>(all).fetch_one(&two.meow.db).await.ok();
+    soon("it is all there", || async { (holds().await.as_deref() == Some("1 1 1 1 1 1 1")).then_some(()) }).await;
+    for _ in 0..2 {
+        // As a server does that begins with nothing: it is told of everything.
+        sqlx::query("update peers set epoch = 0, news = 0").execute(&two.meow.db).await.unwrap();
+        link.cut();
+        soon("it has heard it all", || async { (count(&two.meow, "peers where news > 0").await == 1).then_some(()) }).await;
+        assert_eq!(holds().await.as_deref(), Some("1 1 1 1 1 1 1"));
+    }
+}
+
+#[sqlx::test]
+async fn an_answer_from_before_the_news_is_not_kept(db: PgPool) {
+    let (two, link) = Two::through(db).await;
+    two.share().await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let (space, _) = mochi.live.space().await;
+    luna.join(space, PURR).await;
+    let post = mochi.post(Audience::Public, "for everyone, for now").await;
+    soon("it is there", || async { (count(&two.meow, "posts").await == 1).then_some(()) }).await;
+    link.hold_answers(true);
+    let feed = Query::Feed { feed: Feed::Person(mochi.id), before: None, files: false, videos: false };
+    tokio::join!(async { drop(luna.live.get(feed).await) }, async {
+        // The page is on its way, with the post as it was.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        mochi.ok(Action::PostAudience { post, audience: Audience::OnlyMe }).await;
+        soon("the news is there first", || async { (count(&two.meow, "posts").await == 0).then_some(()) }).await;
+        link.hold_answers(false);
+    });
+    assert_eq!(count(&two.meow, "posts").await, 0, "it isn't for them any more");
+}
+
+#[sqlx::test]
+async fn either_of_two_on_two_servers_can_start_their_dm(db: PgPool) {
+    let two = Two::new(db).await;
+    // Luna is the older account, so their DM lives on her server.
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    keys(&mut mochi, 10).await;
+    keys(&mut luna, 20).await;
+    let (space, _) = mochi.live.space().await;
+    luna.join(space, PURR).await;
+    let dm = Id::new();
+    luna.ok(Action::DmStart { space: dm, channel: Id::new(), people: vec![mochi.id] }).await;
+    soon("he has it", || async { mochi.sees(&two.purr, dm).await }).await;
+}
+
+#[sqlx::test]
+async fn older_messages_that_change_while_they_are_fetched(db: PgPool) {
+    let (two, link) = Two::through(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let (space, _) = mochi.live.space().await;
+    let (role, staff) = (Id::new(), Id::new());
+    let see = Permissions::from([Permission::ChannelSee]);
+    mochi.ok(Action::RoleCreate { space, role, name: "Mods".into(), color: String::new(), can: Permissions::default() }).await;
+    let rules = vec![Rule { role: space, allow: Permissions::default(), deny: see.clone() }, Rule { role, allow: see, deny: Permissions::default() }];
+    mochi.ok(Action::ChannelCreate { space, channel: staff, name: "staff".into(), kind: Kind::Text, parent: None, rules }).await;
+    let (changed, _) = mochi.live.say(space, staff, "as first said").await;
+    let (gone, _) = mochi.live.say(space, staff, "not to be kept").await;
+    luna.join(space, PURR).await;
+    soon("there is nothing else to fetch", || async { (count(&two.meow, "channels where held_from > 0").await == 0).then_some(()) }).await;
+    // The page of what was said before she could see it is on its way while that changes.
+    link.hold_answers(true);
+    mochi.ok(Action::MemberRole { space, account: luna.id, role, has: true }).await;
+    soon("she sees the channel", || async { (count(&two.meow, "channels where name = 'staff'").await == 1).then_some(()) }).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    mochi.ok(Action::MessageEdit { space, channel: staff, message: changed, text: "as it is now".into(), secret: None }).await;
+    mochi.ok(Action::MessageDelete { space, channel: staff, message: gone }).await;
+    let last = mochi.live.say(space, staff, "since").await.1;
+    soon("she has heard of that", || async { (count(&two.meow, &format!("logs where id = 's/{space}' and last >= {last}")).await == 1).then_some(()) }).await;
+    link.hold_answers(false);
+    soon("the older ones are there", || async { (count(&two.meow, "channels where name = 'staff' and held_from = 0").await == 1).then_some(()) }).await;
+    same(&two, staff).await;
+}
+
+#[sqlx::test]
+async fn nothing_is_written_into_a_copy_that_came_while_it_was_being_done(db: PgPool) {
+    let two = Two::new(db).await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let (space, channel, her) = (Id::new(), Id::new(), luna.id);
+    let log = format!("s/{space}");
+    // Held, so that what she does waits between being found to be of nowhere and being done.
+    sqlx::query("insert into logs (id, copied) values ($1, true)").bind(&log).execute(&two.meow.db).await.unwrap();
+    let mut held = two.meow.db.begin().await.unwrap();
+    sqlx::query("select from logs where id = $1 for update").bind(&log).execute(&mut *held).await.unwrap();
+    let say = Action::MessageSend { space, channel, message: Id::new(), text: "for your eyes".into(), reply: None, files: vec![], secret: None };
+    tokio::join!(luna.no(say, Code::HomeOffline), async {
+        soon("it waits", || async { (count(&two.meow, "pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'").await == 1).then_some(()) }).await;
+        // The copy arrives.
+        sqlx::query("insert into spaces (id, name, owner, home) values ($1, 'Far', $2, $3)").bind(space.0).bind(her.0).bind(PURR).execute(&mut *held).await.unwrap();
+        sqlx::query("insert into roles (id, space, name, color, position, can) values ($1, $1, 'Member', '', 0, array['channel.see', 'message.send'])").bind(space.0).execute(&mut *held).await.unwrap();
+        sqlx::query("insert into members (space, account, since) values ($1, $2, 0)").bind(space.0).bind(her.0).execute(&mut *held).await.unwrap();
+        sqlx::query("insert into channels (id, space, name, position) values ($1, $2, 'general', 0)").bind(channel.0).bind(space.0).execute(&mut *held).await.unwrap();
+        held.commit().await.unwrap();
+    });
+    assert_eq!(count(&two.meow, "messages").await, 0);
 }
