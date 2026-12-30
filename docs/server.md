@@ -15,10 +15,12 @@ sudo bash crates/deploy/setup.sh
 It installs Docker if it has to, asks for the server's name, who does HTTPS, and whether you want calls and streams,
 makes the secrets, builds, starts, makes your admin account and offers a nightly backup. It is safe to run again.
 
-- **The name** is what comes after people's names (`@luna:purr.example`), and can't be changed. To move in from the
-  Matrix Purrlor, use its name.
+- **The name** is what comes after people's names (`@luna:purr.example`), and can't be changed. Take the address
+  people open, also when you move in from the Matrix Purrlor: they are renamed to it.
 - **HTTPS here** means Caddy gets certificates and renews them (ports 80 and 443). **In front** means your own proxy
   does: the installer prints where to send, and the headers it has to set.
+- **A relay** is where servers find each other. The installer suggests `purr.meowops.net`; you can name another, say `none`,
+  or be one yourself (`own`). See "Other servers" below.
 - **Calls** need a second name (`calls.` by default) and ports 7881 (TCP) and 7882 (UDP). **Streams** need 1935
   (TCP) and 8189 (UDP). If ufw is active, the installer offers to open them.
 - **Beside the Matrix Purrlor** the command is `purrlor-next`, the compose project is `purrlor-next`, and the ports
@@ -39,11 +41,31 @@ makes the secrets, builds, starts, makes your admin account and offers a nightly
 | `purrlor open-signups`, `close-signups` | Whether anyone can make an account (restarts the server) |
 | `purrlor pages hide <name>` | Takes their page and public posts away from signed-out visitors |
 | `purrlor audit` | What admins did, and why (`--reason "why"` on anything about a person) |
-| `purrlor peers` | Other Purrlor servers: [protocol.md](protocol.md), "Between servers" |
+| `purrlor relay` | Through which servers this one finds others, and who finds others through this one |
+| `purrlor peers` | The other servers it knows: approve one yourself, remove one, share everyone's posts or not |
 
 **Deactivating** can't be undone. The person is signed out, can't sign in, and nobody can have the name. What they
 wrote stays where others can read it, but their posts are no longer public or in the feeds of everyone, and their
 profile is emptied. A Space they own stays theirs, and the command says so.
+
+## Other servers
+
+Servers that use the same relay get to know each other by themselves, within about five minutes: people can join Spaces on the others,
+write to people there, and everyone's public posts are shared. Nothing that people write goes through the relay. It only keeps the list
+of names, and each server asks the others itself who they are ([protocol.md](protocol.md), "Relays").
+
+| Command | |
+|---|---|
+| `purrlor relay` | What is used, whether it answers, and who uses this server |
+| `purrlor relay add <server>`, `leave <server>`, `none` | Use one more, one less, or none. Servers you know already stay |
+| `purrlor relay on`, `ask`, `off` | Be a relay with a list of your own: for anyone, for those you let in, or not any more |
+| `purrlor relay let <server>`, `ban <server>`, `unban <server>` | Who is on your list. A ban reaches everyone who has that server from you |
+| `purrlor peers remove <server>` | Have nothing to do with a server, whatever a relay says |
+| `purrlor peers add <address>` | Know a server without a relay. Both admins do this |
+| `purrlor peers everyone <server> off` | Stay connected, but without everyone's public posts |
+
+**Whoever uses an open relay lets strangers in**: anyone can set a server up and be on the list. They can do here what anyone who
+signs up could. If you don't want that, use `none` and approve servers yourself, or a relay whose admin lets servers in by hand (`ask`).
 
 ## Backups
 

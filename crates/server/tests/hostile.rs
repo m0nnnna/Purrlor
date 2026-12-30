@@ -55,7 +55,7 @@ impl Rogue {
         // It has nothing that is asked of it.
         let routes = Router::new().route("/api/v1/peer/live", get(line)).fallback(any(async || axum::http::StatusCode::NOT_FOUND)).with_state((line_.clone(), calls.map(str::to_owned)));
         tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
-        let about = AboutServer { server: ROGUE.into(), protocols: vec![PEER_PROTOCOL], origin, key: BASE64.encode(key.key.verifying_key().as_bytes()), calls: None };
+        let about = AboutServer { server: ROGUE.into(), protocols: vec![PEER_PROTOCOL], origin, key: BASE64.encode(key.key.verifying_key().as_bytes()), calls: None, relay: false };
         add_peer(&purr.config, &purr.db, &about).await.unwrap();
         purr.app.look_at_peers().await;
         soon("the rogue is followed", || async { purr.app.follows(ROGUE).then_some(()) }).await;

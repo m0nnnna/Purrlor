@@ -6,9 +6,9 @@ use futures_util::{SinkExt, StreamExt};
 use purrlor_protocol::{Account, Change, Channel, Code, Emote, Event, File, FromPeer, FromServer, Id, InCall, Kind, LogId, MAX_DISPLAY, MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_PEER_FRAME, MAX_REACTIONS, MAX_TEXT, Marks, Member, Mentions, Message, PAGE, PEER_PROTOCOL, PeerAsk, Placed, Position, Rule, Space, State, ToPeer, decode, encode, hash_of, is_hash, is_reaction, text};
 use sqlx::{PgConnection, types::Uuid};
 use tokio::time::{Instant, sleep, timeout};
-use tokio_tungstenite::{connect_async_with_config, tungstenite::{Message as Frame, client::IntoClientRequest, protocol::WebSocketConfig}};
+use tokio_tungstenite::{client_async_tls_with_config, connect_async_with_config, tungstenite::{Message as Frame, client::IntoClientRequest, protocol::WebSocketConfig}};
 
-use super::{Peer, files, malformed, news, own_calls, people, send, sign, told};
+use super::{Peer, files, malformed, news, own_calls, people, relay, send, sign, told};
 use crate::{App, actions::{self, Stored}, error::Result, hub::Stop, log::{Write, now}, notify::Job, read};
 
 const FIRST_TRY: Duration = Duration::from_secs(1);
@@ -57,7 +57,16 @@ async fn run(app: &App, peer: &Arc<Peer>) -> Result<()> {
     let mut request = address.replacen("http", "ws", 1).into_client_request().map_err(|_| Code::BadRequest)?;
     request.headers_mut().extend(sign::sign(&app.peers.key, &app.config.domain, "GET", &address, b"", now() / 1000));
     let limits = WebSocketConfig::default().max_message_size(Some(MAX_PEER_FRAME)).max_frame_size(Some(MAX_PEER_FRAME));
-    let (mut socket, _) = timeout(Duration::from_secs(20), connect_async_with_config(request, Some(limits), true)).await.map_err(|_| Code::HomeOffline)?.map_err(|error| {
+    let connect = async {
+        // Nobody here chose it, so its name must not lead inside.
+        if peer.relayed && app.config.secure() {
+            let to = reqwest::Url::parse(&peer.origin).ok()?;
+            let stream = relay::reach(&to).await?;
+            return Some(client_async_tls_with_config(request, stream, Some(limits), None).await);
+        }
+        Some(connect_async_with_config(request, Some(limits), true).await)
+    };
+    let (mut socket, _) = timeout(Duration::from_secs(20), connect).await.ok().flatten().ok_or(Code::HomeOffline)?.map_err(|error| {
         tracing::debug!("{}: {error}", peer.domain);
         Code::HomeOffline
     })?;

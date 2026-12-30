@@ -11,7 +11,8 @@ are in [protocol.md](protocol.md). **Nobody outside the project has reviewed thi
 | Someone with one | What their roles in each Space allow, and everyone's public posts | Learn that a channel they can't see exists, or do anything as someone else |
 | Moderators | What their role says, on people and roles below their own | Read DMs. They do see what is reported to them, with a few words of it and its author, also from a channel hidden from them |
 | The server and its admins | Read channels, posts and files; see who writes to whom in DMs, when, roughly how much, group names, reactions and pins | Read what DMs say |
-| An approved server | Read what its people may see here, and speak for its own people and its own Spaces | Change or speak for anything here, or for a third server |
+| Another server, approved or through a relay | Read what its people may see here, and speak for its own people and its own Spaces | Change or speak for anything here, or for a third server |
+| A relay | Name servers to those that use it, and part them from those they have from it. It sees which servers use it | Pass one server off as another, see or change anything people write, or bring back a server that an admin here removed |
 | Whoever has the account **and** the recovery key | Read all old DMs. That is what the archive is for | |
 
 A Space is looked after by its own server. Whoever joins one on another server trusts that server with what they do
@@ -32,7 +33,9 @@ there, including what it says that they reacted to or voted for.
   and sound are shown in a page. Where and with what a picture was taken is removed from it.
 - **The page** runs only its own scripts, and loads frames of seven players, when someone presses play.
 - **Between servers:** each request is signed with method, address, contents, time and a number that works once. An admin compares
-  fingerprints before approving one. `crates/server/tests/hostile.rs` is an approved server that lies.
+  fingerprints before approving one; one that a relay names is asked for its key over the https of its own name, and keeps it from then on.
+  Those are only reached at public addresses, and get less room for posts and people. `crates/server/tests/hostile.rs` is a server that lies,
+  and `tests/relays.rs` has relays that do.
 
 ## What the review of R24 changed
 
@@ -51,6 +54,8 @@ others (Dioxus, OpenMLS and the like).
 
 ## Known limits
 
+- **An open relay lets anyone's server in**, and with automatic joining that is the usual case. Its people count as strangers, like anyone
+  who signs up here where that is open. Someone who takes over a server's domain and is asked for the first time is taken for it.
 - **DMs.** The server can keep a message back, or hand out an older version of an edited one; it can't write one. Reactions
   and pins in DMs are what the server says they are. A report about a DM holds what the reporter says was written, which nobody can check.
 - **Devices.** What was opened is stored unencrypted on the device, like all other messages. Someone who copied a device's

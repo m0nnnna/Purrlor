@@ -41,7 +41,7 @@ pub use error::Error;
 pub use import::{Ask, Kept, Tally, import};
 pub use log::{drop_old, restored};
 /// Other servers, for the command line.
-pub use peers::{Known, add as add_peer, ask_about, fingerprint_of, known as peers, own as own_peer, remove as remove_peer, share as share_with_peer};
+pub use peers::{relay, Known, add as add_peer, ask_about, fingerprint_of, known as peers, own as own_peer, remove as remove_peer, share as share_with_peer};
 
 /// How the server connects to its database. PostgreSQL compiles a query that it takes for a long one before it runs
 /// it, which costs far more than it saves with pages of twenty posts.
@@ -230,6 +230,13 @@ impl App {
     pub async fn look_at_peers(&self) {
         if let Err(error) = peers::look(self).await {
             tracing::warn!("other servers: {:?}", error.0);
+        }
+    }
+
+    /// Asks the relays whose turn it is right now.
+    pub async fn look_at_relays(&self) {
+        if let Err(error) = self.peers.relays.round(self).await {
+            tracing::warn!("relays: {:?}", error.0);
         }
     }
 

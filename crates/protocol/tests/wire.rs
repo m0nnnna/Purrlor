@@ -335,7 +335,9 @@ fn what_servers_say_reads_back() {
     // Only as CBOR: news is read one by one, which JSON's way to write bytes doesn't survive.
     to.into_iter().for_each(|frame| assert_eq!(decode::<ToPeer>(&encode(&frame)), Ok(frame)));
     asks.into_iter().for_each(same);
-    same(AboutServer { server: "purr.example".into(), protocols: vec![1], origin: "https://purr.example".into(), key: "a".repeat(44), calls: None });
+    same(AboutServer { server: "purr.example".into(), protocols: vec![1], origin: "https://purr.example".into(), key: "a".repeat(44), calls: None, relay: false });
+    same(RelayAsk { listed: true });
+    same(RelayAnswer { waiting: false, nodes: vec!["purr.example".into()], blocked: vec![] });
 }
 
 /// What servers of version 1 send. If this fails, a server that isn't updated yet can't talk to this one.

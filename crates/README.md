@@ -25,6 +25,7 @@ node dev/calls.mjs
 node dev/streams.mjs
 node dev/live.mjs
 node dev/peers.mjs
+node dev/relays.mjs
 node dev/import.mjs
 node dev/outages.mjs
 node dev/mixed.mjs
@@ -53,6 +54,10 @@ afterwards. Its parts run three at a time, in about two minutes; give it one's n
 `dev/peers.mjs` runs two servers that know each other, in about 20 seconds, with the web build and someone on each:
 joining over an invite link, chat, pictures, an encrypted DM, following, one server going down and coming back, and
 parting. `SHOTS=folder` keeps pictures.
+
+`dev/relays.mjs` runs three that find each other through a relay, by what their admins type, in about half a minute.
+`server/tests/relays.rs` has relays and servers that lie. Without https (`http://localhost:…`) a server also takes peers
+at private addresses from a relay; with it, it never does.
 
 `dev/import.mjs` fills a real Matrix server (Continuwuity, in Docker) with some of everything that today's Purrlor
 keeps there, brings it over twice, compares, and signs in with an old password, in about 20 seconds.

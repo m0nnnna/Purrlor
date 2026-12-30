@@ -145,7 +145,7 @@ impl Other {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://localhost:{}", listener.local_addr().unwrap().port());
         let key = Forger::new(66, FUTURE);
-        let about = later(value(&AboutServer { server: FUTURE.into(), protocols: vec![PEER_PROTOCOL, PEER_PROTOCOL + 1], origin: origin.clone(), key: BASE64.encode(key.key.verifying_key().as_bytes()), calls: None }));
+        let about = later(value(&AboutServer { server: FUTURE.into(), protocols: vec![PEER_PROTOCOL, PEER_PROTOCOL + 1], origin: origin.clone(), key: BASE64.encode(key.key.verifying_key().as_bytes()), calls: None, relay: false }));
         let other = Arc::new(Self { key, heard: Mutex::new(Heard { speaks, ..Default::default() }), connections: Default::default(), done: Default::default(), purr: Mutex::new(own(purr)), knocks: Default::default() });
         let well_known = serde_json::to_string(&about.deserialized::<serde_json::Value>().unwrap()).unwrap();
         let routes = Router::new().route("/.well-known/purrlor", get(async move || ([("content-type", "application/json")], well_known.clone())))

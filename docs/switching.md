@@ -4,10 +4,12 @@ How a server that people use every day goes from today's Purrlor (`deploy/`, on 
 (`crates/`). [importing.md](importing.md) says what comes along; this is the order to do things in, and the way back.
 Nothing here happens by itself: no update of today's Purrlor switches anything.
 
-Two names matter. **The server's name** is what stands after the colon in `@mochi:purr.example`: `MATRIX_SERVER_NAME`
-in today's `.env`, `PURRLOR_DOMAIN` in the new one, and it has to stay the same. **The app's address** is where people
-open it, `PURRLOR_ORIGIN`. If the two aren't the same, `https://<server's name>/.well-known/purrlor` has to reach the
-new server too, or other servers can't find it.
+**One name is enough now.** Today a server can have two: the one after the colon (`MATRIX_SERVER_NAME`, such as `matrix.purr.example`) and
+the address people open (`purr.example`). Take the address as `PURRLOR_DOMAIN` of the new server: everyone becomes `@mochi:purr.example`,
+and the old address isn't needed for anything once the copy of the old server is gone. It can't be changed later.
+
+Other servers know nobody by the new names, so nothing of them comes along ([importing.md](importing.md)). Once both sides have switched
+and use the same relay, they find each other by themselves.
 
 ## Some weeks before
 
@@ -16,8 +18,9 @@ new server too, or other servers can't find it.
 2. **Tell people** the date, and that DMs and encrypted channels only come along if each person moves theirs before it.
    The keys to them are in their browser, which nobody else can read, and which the app can't reach any more once the
    address shows the new Purrlor.
-3. **Set up the new server** under a name for trying it, `https://new.purr.example` as `PURRLOR_ORIGIN`, with today's
-   name as `PURRLOR_DOMAIN`. It can be the same machine if it has room: about twice what `backups/purrlor-….tar.gz`
+3. **Set up the new server** under a name for trying it, `https://new.purr.example` as `PURRLOR_ORIGIN`, with the
+   final name, `purr.example`, as `PURRLOR_DOMAIN`. No other server can find it until that name leads to it, so a relay only starts to
+   work on the day. It can be the same machine if it has room: about twice what `backups/purrlor-….tar.gz`
    takes, unpacked, and its ports 7880 to 7882 and 1935 may be taken by today's LiveKit (`PURRLOR_LIVEKIT_PORT` moves
    one of them; the others can't be shared while both have calls).
 
@@ -46,6 +49,8 @@ Only go on when two of these were right. Note down how long the backup and the i
    today's Purrlor below it (`/api/livekit/`, `/api/push/`, `/api/public/`, `/@…`).
 5. Make yourself an admin: `docker compose exec purrlor purrlor-server admin <name>`.
 6. Look: sign in, write something, call someone, open a link to someone's page that was shared before.
+7. `purrlor-next relay` says which relay is used and, within minutes, that it answered. `purr.meowops.net` is one itself
+   (`relay on`, which the installer does there), and has to switch first for the others to find each other.
 
 **What goes on working by itself.** People sign in with the name and password they had. Links that were shared lead to
 the same thing: `/@name`, `/@name/post/…`, and the join link of a public Space, which has become an invite that its

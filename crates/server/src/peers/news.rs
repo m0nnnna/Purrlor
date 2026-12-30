@@ -142,10 +142,18 @@ pub async fn lent(app: &App, peer: &Peer, answer: &Answer) -> Result<()> {
     Ok(())
 }
 
+/// Posts, stories and people a second from a server that came through a relay, and how many at once. It begins with
+/// what it has of the last month.
+const NEWS: (f64, f64) = (0.5, 3000.0);
+
 /// Stores what a server tells. What makes no sense is left out, and doesn't keep the rest from coming.
 pub async fn take(app: &App, peer: &Peer, items: Vec<News>) -> Result<()> {
     for item in items {
         let _turn = peer.turn("news".into()).await;
+        if matches!(item, News::Post(_) | News::Story { .. } | News::Person(_)) && !peer.room(app, "news", NEWS) {
+            tracing::debug!("{} says more than there is room for", peer.domain);
+            continue;
+        }
         match &item {
             News::Post(post) => peer.note(post.id),
             News::PostGone { id } => peer.note(*id),

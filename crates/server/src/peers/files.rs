@@ -90,7 +90,7 @@ async fn get(app: &App, peer: &Peer, hash: &str, who: Option<Id>, mut headers: H
     let whose = who.map_or(String::new(), |who| format!("?as={who}"));
     let address = format!("{}/api/v1/peer/media/{hash}{whose}", peer.origin);
     headers.extend(sign::sign(&app.peers.key, &app.config.domain, "GET", &address, b"", now() / 1000));
-    let answer = tokio::time::timeout(super::PATIENCE, app.peers.http.get(&address).headers(headers).send()).await.map_err(|_| Code::HomeOffline)?.map_err(|_| Code::HomeOffline)?;
+    let answer = tokio::time::timeout(super::PATIENCE, app.peers.http(peer).get(&address).headers(headers).send()).await.map_err(|_| Code::HomeOffline)?.map_err(|_| Code::HomeOffline)?;
     match answer.status().as_u16() {
         200 | 206 | 416 => Ok(answer),
         404 => Err(Code::NotFound.into()),

@@ -28,6 +28,31 @@ pub struct AboutServer {
     /// Where its calls are, if it has any: `wss://calls.purr.example`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calls: Option<String>,
+    /// Whether it is a relay, which others can find each other through.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub relay: bool,
+}
+
+/// `POST /api/v1/relay`, signed: what a server tells a relay it uses, every few minutes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayAsk {
+    /// Whether it wants to be on the list. Without it, it is taken off.
+    pub listed: bool,
+}
+
+/// What the relay answers: names of servers and nothing else about them. Whoever hears of one asks that one who
+/// it is.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RelayAnswer {
+    /// The relay's admin hasn't let this server in yet, so there is no list.
+    #[serde(default)]
+    pub waiting: bool,
+    /// The servers on the list, the relay too, without the one that asks.
+    #[serde(default)]
+    pub nodes: Vec<String>,
+    /// Those the relay's admin has banned.
+    #[serde(default)]
+    pub blocked: Vec<String>,
 }
 
 /// What the server that follows sends on its connection.

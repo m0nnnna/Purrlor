@@ -38,6 +38,7 @@ case "$*" in
   *"pg_restore "*) [ -z "${RESTORE_FAILS:-}" ] || exit 1; cat > "$VOLS/database" ;;
   *"purrlor-server account"*) cat > "$VOLS/typed" ;;
   *"purrlor-server status"*) echo "admins     ${ADMINS:-0}" ;;
+  *"purrlor-server relay") echo "${RELAY:-Nobody has chosen a relay for this server yet.}" ;;
 esac
 exit 0
 FAKE
@@ -92,6 +93,7 @@ check "its own compose project" 'env_is COMPOSE_PROJECT_NAME purrlor-next'
 check "settings are private" '[ "$(stat -c %a "$PURRLOR_ENV_FILE")" = 600 ]'
 check "secrets are long" 'grep -Eqx "POSTGRES_PASSWORD=[0-9a-f]{64}" "$PURRLOR_ENV_FILE" && grep -Eqx "PURRLOR_LIVEKIT_SECRET=[0-9a-f]{64}" "$PURRLOR_ENV_FILE"'
 check "profiles" 'env_is COMPOSE_PROFILES https,calls'
+check "it says what a relay is, and uses the usual one" 'grep -q "purrlor-server relay add purr.meowops.net" "$LOG" && echo "$out" | grep -q "nothing that people write"'
 check "calls have a name and an address" 'env_is PURRLOR_LIVEKIT wss://calls.purr.example && env_is PURRLOR_LIVEKIT_IP 203.0.113.7'
 check "no streams" 'env_is PURRLOR_STREAMS ""'
 check "the firewall is opened, SSH first" '[ "$(line_of "ufw allow OpenSSH")" -lt "$(line_of "ufw allow 443/tcp")" ] && grep -q "ufw allow 7982/udp" "$LOG"'
@@ -100,18 +102,24 @@ check "nothing secret is printed" '! grep -qF "$(sed -n "s/^POSTGRES_PASSWORD=//
 check "a nightly backup" '[ -f "$WORK/units/purrlor-next-backup.timer" ]'
 before="$(sort "$PURRLOR_ENV_FILE" | grep -v PURRLOR_BACKUP_KEEP)"
 reset_log
-out="$(ADMINS=1 SETUP_BACKUPS=no bash "$REPO/deploy/setup.sh" 2>&1 </dev/null)"; code=$?
+out="$(ADMINS=1 RELAY="This server uses no relay." SETUP_BACKUPS=no bash "$REPO/deploy/setup.sh" 2>&1 </dev/null)"; code=$?
 check "again, with nothing asked" '[ $code -eq 0 ]'
 check "again changes nothing" '[ "$(sort "$PURRLOR_ENV_FILE" | grep -v PURRLOR_BACKUP_KEEP)" = "$before" ]'
 check "and makes no second admin" '! grep -q "purrlor-server account" "$LOG"'
+check "and leaves the relay as it was chosen" '! grep -Eq "purrlor-server relay (add|on|none)" "$LOG"'
 out="$(SETUP_DOMAIN=other.example bash "$REPO/deploy/setup.sh" 2>&1 </dev/null)"; code=$?
 check "the name can't be changed" '[ $code -ne 0 ] && env_is PURRLOR_DOMAIN purr.example'
 cp "$PURRLOR_ENV_FILE" "$WORK/env.set-up"
 rm "${BIN:?}/purrlor" "${BIN:?}/purrlor-next"
 out="$(PURRLOR_ENV_FILE="$WORK/env2" SETUP_DOMAIN=two.example SETUP_HTTPS=front SETUP_CALLS=no SETUP_STREAMS=yes SETUP_IP=203.0.113.9 \
-  SETUP_SIGN_UP=on SETUP_ADMIN=luna SETUP_ADMIN_PASSWORD=password1 SETUP_BACKUPS=no UFW=active SETUP_FIREWALL=yes bash "$REPO/deploy/setup.sh" 2>&1 </dev/null)"; code=$?
+  SETUP_RELAY=none SETUP_SIGN_UP=on SETUP_ADMIN=luna SETUP_ADMIN_PASSWORD=password1 SETUP_BACKUPS=no UFW=active SETUP_FIREWALL=yes bash "$REPO/deploy/setup.sh" 2>&1 </dev/null)"; code=$?
 check "alone it is purrlor, on the usual ports" '[ $code -eq 0 ] && [ -L "$BIN/purrlor" ] && grep -qx PURRLOR_PORT=8080 "$WORK/env2"'
 check "behind a proxy it says which headers" 'grep -q X-Forwarded-For <<<"$out" && ! grep -q "ufw allow 443" "$LOG"'
+check "no relay, if that is what one says" 'grep -q "purrlor-server relay none" "$LOG" && ! grep -q "two.example.*relay add" "$LOG"'
+rm "${BIN:?}/purrlor"
+out="$(PURRLOR_ENV_FILE="$WORK/env3" SETUP_DOMAIN=purr.meowops.net SETUP_HTTPS=front SETUP_CALLS=no SETUP_STREAMS=no SETUP_ADMIN=luna SETUP_ADMIN_PASSWORD=password1 \
+  SETUP_BACKUPS=no SETUP_FIREWALL=no bash "$REPO/deploy/setup.sh" 2>&1 </dev/null)"; code=$?
+check "the usual relay is one itself" '[ $code -eq 0 ] && grep -q "purrlor-server relay on" "$LOG"'
 check "streams" 'grep -qx PURRLOR_STREAMS=rtmp://two.example/live "$WORK/env2" && grep -qx COMPOSE_PROFILES=streams "$WORK/env2"'
 
 # --- backups -------------------------------------------------------------------------------------

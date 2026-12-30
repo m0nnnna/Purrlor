@@ -10,12 +10,14 @@
 #
 # Every question can be answered in the environment instead, which is how dev/deploy.test.sh runs it:
 #   SETUP_DOMAIN  SETUP_HTTPS (here|front)  SETUP_CALLS SETUP_STREAMS (yes|no)  SETUP_CALLS_DOMAIN  SETUP_IP
-#   SETUP_SIGN_UP (on|off)  SETUP_ADMIN  SETUP_ADMIN_PASSWORD  SETUP_BACKUPS SETUP_FIREWALL (yes|no)
+#   SETUP_RELAY (a server's name|none|own)  SETUP_SIGN_UP (on|off)  SETUP_ADMIN  SETUP_ADMIN_PASSWORD  SETUP_BACKUPS SETUP_FIREWALL (yes|no)
 set -euo pipefail
 
 DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 ENV_FILE="${PURRLOR_ENV_FILE:-$DIR/.env}"
 BIN_DIR="${PURRLOR_BIN_DIR:-/usr/local/bin}"
+# Where new servers find the others, unless whoever sets one up says something else.
+DEFAULT_RELAY=purr.meowops.net
 
 say() { printf '\n==> %s\n' "$*"; }
 warn() { printf '!!  %s\n' "$*" >&2; }
@@ -122,7 +124,7 @@ if [ -n "$DOMAIN" ]; then
   echo "  server name: $DOMAIN (it can't be changed)"
 else
   echo "  The server's name is what comes after people's names, and its address: purr.example.com, say. It can't be"
-  echo "  changed later. To move in from the Matrix Purrlor, give the name that one has."
+  echo "  changed later. Moving in from the Matrix Purrlor, give the address people open: they are renamed to it."
   ask SETUP_DOMAIN "Server name"
   DOMAIN="$(printf '%s' "$SETUP_DOMAIN" | tr '[:upper:]' '[:lower:]')"
   printf '%s' "$DOMAIN" | grep -Eq '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$' || die "'$DOMAIN' isn't a domain name."
@@ -260,6 +262,26 @@ if compose exec -T purrlor purrlor-server status </dev/null | grep -Eq '^admins 
   printf '%s' "$SETUP_ADMIN_PASSWORD" | compose exec -T purrlor purrlor-server account "$SETUP_ADMIN" admin
 else
   echo "  ok   there is one already"
+fi
+
+# ---------------------------------------------------------------------------
+say "Other servers"
+# ---------------------------------------------------------------------------
+
+if compose exec -T purrlor purrlor-server relay </dev/null | grep -q '^Nobody has chosen'; then
+  if [ "$DOMAIN" = "$DEFAULT_RELAY" ]; then relay=own; else relay="$DEFAULT_RELAY"; fi
+  echo "  A relay keeps a list of servers that find each other through it. This one then knows them all by itself:"
+  echo "  people can join Spaces there, and everyone's public posts are shared. The relay hears this server's name"
+  echo "  and nothing that people write. Give another relay's name, 'none', or 'own' to be one for others."
+  ask SETUP_RELAY "Relay" "$relay"
+  case "$SETUP_RELAY" in
+    none) compose exec -T purrlor purrlor-server relay none </dev/null ;;
+    own) compose exec -T purrlor purrlor-server relay on </dev/null ;;
+    *) compose exec -T purrlor purrlor-server relay add "$SETUP_RELAY" </dev/null ;;
+  esac
+  echo "  '$NAME relay' shows it and changes it."
+else
+  echo "  ok   a relay, or none, is chosen already"
 fi
 
 # ---------------------------------------------------------------------------

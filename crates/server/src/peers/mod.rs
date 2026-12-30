@@ -9,6 +9,7 @@ mod files;
 mod give;
 mod news;
 mod people;
+pub mod relay;
 mod send;
 mod sign;
 
@@ -22,7 +23,7 @@ use axum::{Router, extract::DefaultBodyLimit, http::{HeaderMap, HeaderValue}, ro
 use data_encoding::{BASE64, HEXLOWER};
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use hkdf::Hkdf;
-use purrlor_protocol::{AboutServer, Code, Id, MAX_PEER_FRAME, PEER_CLOCK, PEER_PROTOCOL};
+use purrlor_protocol::{AboutServer, Code, Id, MAX_PEER_FRAME, PEER_PROTOCOL};
 use reqwest::{Client, Url};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, types::Uuid};
@@ -33,7 +34,7 @@ pub use files::{Brought, bring};
 pub use people::{keys_of, person};
 pub use send::{Route, answer, forward, missing_keys, ready, route, route_query, tell};
 
-use crate::{App, config::Config, error::{Error, Result}, hub::Stop, log::now, web};
+use crate::{App, config::Config, error::{Error, Result}, guard, hub::Stop, log::now, web};
 
 /// How often the table of peers is looked at: the command line writes to it.
 const LOOK: Duration = Duration::from_secs(3);
@@ -50,6 +51,8 @@ pub struct Peer {
     key: VerifyingKey,
     /// Our admin wants its public posts, and shares ours.
     everyone: bool,
+    /// A relay told of it. Nobody here chose it, so it may only be on the public internet, and gets less room.
+    relayed: bool,
     /// Theirs does.
     theirs: AtomicBool,
     calls: Mutex<Option<String>>,
@@ -108,6 +111,11 @@ impl Peer {
         self.everyone && self.theirs.load(Ordering::Relaxed)
     }
 
+    /// Whether there is room for something more that nobody here asked for. One that an admin chose has all there is.
+    fn room(&self, app: &App, what: &str, limit: (f64, f64)) -> bool {
+        !self.relayed || app.buckets.take(format!("room {what} {}", self.id), limit).is_ok()
+    }
+
     pub fn is_up(&self) -> bool {
         *self.up.borrow()
     }
@@ -134,6 +142,8 @@ fn lock<T>(what: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 pub struct Peers {
     key: SigningKey,
     http: Client,
+    /// For servers that nobody here chose: this one goes to the public internet and nowhere else.
+    guarded: Client,
     all: RwLock<HashMap<String, Arc<Peer>>>,
     /// Random values of requests from the last minutes, and when those were made.
     seen: Mutex<HashMap<String, i64>>,
@@ -149,6 +159,7 @@ pub struct Peers {
     tasks: Mutex<Vec<AbortHandle>>,
     /// Not again while the table is being looked at.
     looking: Turn<()>,
+    pub relays: relay::Relays,
     /// What pages of the web app may do, which depends on where calls of other servers are.
     policy: RwLock<HeaderValue>,
 }
@@ -171,11 +182,24 @@ fn client(secure: bool) -> std::result::Result<Client, String> {
     builder.build().map_err(|error| format!("asking other servers can't be set up: {error}"))
 }
 
+/// A client for servers that a relay tells of. One that is itself tried out without https takes any.
+fn guarded(config: &Config) -> std::result::Result<Client, String> {
+    if !config.secure() {
+        return client(false);
+    }
+    guard::client(Default::default()).user_agent("Purrlor").http1_only().https_only(true).build().map_err(|error| format!("asking other servers can't be set up: {error}"))
+}
+
 impl Peers {
+    /// What requests to this server go through.
+    fn http(&self, peer: &Peer) -> &Client {
+        if peer.relayed { &self.guarded } else { &self.http }
+    }
+
     pub fn new(config: &Config) -> std::result::Result<Self, String> {
         Ok(Self {
-            key: key(&config.secret), http: client(config.secure())?, all: Default::default(), seen: Default::default(), since: now() / 1000,
-            moved: watch::Sender::new(0), numbered: watch::Sender::new(0), touched: Notify::new(), looking: Default::default(), tasks: Default::default(),
+            key: key(&config.secret), http: client(config.secure())?, guarded: guarded(config)?, all: Default::default(), seen: Default::default(), since: now() / 1000,
+            moved: watch::Sender::new(0), numbered: watch::Sender::new(0), touched: Notify::new(), looking: Default::default(), relays: Default::default(), tasks: Default::default(),
             policy: RwLock::new(web::policy(config.voice.as_ref(), &[])),
         })
     }
@@ -222,22 +246,12 @@ impl Peers {
         if !claim.good(&peer.key, method, &format!("{}{path}", origin(&app.config.origin))) {
             return Err(Code::Forbidden.into());
         }
-        let at = now() / 1000;
-        if (at - claim.at).abs() > PEER_CLOCK || claim.at < self.since {
-            return Err(Code::Forbidden.into());
-        }
-        let mut seen = lock(&self.seen);
-        if seen.len() % 1024 == 1023 {
-            seen.retain(|_, then| at - *then <= 2 * PEER_CLOCK);
-        }
-        if seen.insert(claim.nonce, claim.at).is_some() {
-            return Err(Code::Forbidden.into());
-        }
-        drop(seen);
+        let digest = claim.digest.clone();
+        self.once(claim)?;
         if !peer.is_up() {
             peer.awake.notify_one();
         }
-        Ok((peer, claim.digest))
+        Ok((peer, digest))
     }
 }
 
@@ -254,6 +268,7 @@ fn is_at(url: &Url, host: &str) -> bool {
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/.well-known/purrlor", get(about))
+        .route("/api/v1/relay", post(relay::asked))
         .route("/api/v1/peer/live", get(give::live))
         .route("/api/v1/peer/ask", post(give::ask).layer(DefaultBodyLimit::max(MAX_PEER_FRAME)))
         .route("/api/v1/peer/media/{hash}", get(files::lend))
@@ -266,6 +281,7 @@ async fn about(axum::extract::State(app): axum::extract::State<App>) -> axum::Js
         origin: origin(&app.config.origin),
         key: BASE64.encode(app.peers.key.verifying_key().as_bytes()),
         calls: own_calls(&app),
+        relay: relay::is_relay(&app).await,
     })
 }
 
@@ -286,18 +302,27 @@ pub fn start(app: App) {
             }
         }
     }).abort_handle();
-    lock(&app.peers.tasks).extend([number, look]);
+    // By itself, so that a relay that takes its time holds nothing up.
+    let own = app.clone();
+    let ask = tokio::spawn(async move {
+        let mut often = tokio::time::interval(LOOK);
+        loop {
+            often.tick().await;
+            own.look_at_relays().await;
+        }
+    }).abort_handle();
+    lock(&app.peers.tasks).extend([number, look, ask]);
 }
 
-type Row = (Uuid, String, String, Vec<u8>, bool, bool, Option<String>, bool);
+type Row = (Uuid, String, String, Vec<u8>, bool, bool, Option<String>, bool, bool);
 
 /// Does what the table of peers says: begins with new ones, and clears up after those that were removed.
 pub async fn look(app: &App) -> Result<()> {
     let _one = app.peers.looking.lock().await;
-    let rows: Vec<Row> = sqlx::query_as("select id, domain, origin, key, everyone, theirs, calls, removed from peers").fetch_all(&app.db).await?;
+    let rows: Vec<Row> = sqlx::query_as("select id, domain, origin, key, everyone, theirs, calls, removed, relay is not null from peers").fetch_all(&app.db).await?;
     let mut changed = false;
     let mut there = BTreeMap::new();
-    for (id, domain, origin, key, everyone, theirs, calls, removed) in rows {
+    for (id, domain, origin, key, everyone, theirs, calls, removed, relayed) in rows {
         if removed {
             end(app, &domain);
             copy::forget_server(app, &domain).await?;
@@ -306,23 +331,23 @@ pub async fn look(app: &App) -> Result<()> {
             changed = true;
             continue;
         }
-        there.insert(domain, (id, origin, key, everyone, theirs, calls));
+        there.insert(domain, (id, origin, key, (everyone, relayed), theirs, calls));
     }
     for peer in app.peers.list() {
-        let same = there.get(&peer.domain).is_some_and(|(id, origin, key, everyone, ..)| (*id, origin, &key[..], *everyone) == (peer.id.0, &peer.origin, &peer.key.as_bytes()[..], peer.everyone));
+        let same = there.get(&peer.domain).is_some_and(|(id, origin, key, everyone, ..)| (*id, origin, &key[..], *everyone) == (peer.id.0, &peer.origin, &peer.key.as_bytes()[..], (peer.everyone, peer.relayed)));
         if same {
             there.remove(&peer.domain);
         } else {
             end(app, &peer.domain);
         }
     }
-    for (domain, (id, origin, key, everyone, theirs, calls)) in there {
+    for (domain, (id, origin, key, (everyone, relayed), theirs, calls)) in there {
         let Some(key) = key.try_into().ok().and_then(|key| VerifyingKey::from_bytes(&key).ok()) else {
             tracing::warn!("{domain} has no key that can be used");
             continue;
         };
         let peer = Arc::new(Peer {
-            id: Id(id), domain: domain.clone(), origin, key, everyone, theirs: AtomicBool::new(theirs), calls: Mutex::new(calls), up: watch::Sender::new(false),
+            id: Id(id), domain: domain.clone(), origin, key, everyone, relayed, theirs: AtomicBool::new(theirs), calls: Mutex::new(calls), up: watch::Sender::new(false),
             awake: Notify::new(), waiting: Notify::new(), arrived: watch::Sender::new(0), changed: Default::default(), turns: Default::default(), tasks: Default::default(),
         });
         app.peers.all.write().unwrap_or_else(PoisonError::into_inner).insert(domain, peer.clone());
@@ -387,17 +412,19 @@ pub struct Known {
     pub theirs: bool,
     /// Hours since it was last heard of.
     pub quiet: Option<i64>,
+    /// The relay that told of it, if no admin here approved it.
+    pub relay: Option<String>,
 }
 
 /// This server as others see it.
 pub fn own(config: &Config) -> Known {
-    Known { domain: config.domain.clone(), origin: origin(&config.origin), fingerprint: fingerprint(key(&config.secret).verifying_key().as_bytes()), everyone: false, theirs: false, quiet: None }
+    Known { domain: config.domain.clone(), origin: origin(&config.origin), fingerprint: fingerprint(key(&config.secret).verifying_key().as_bytes()), everyone: false, theirs: false, quiet: None, relay: None }
 }
 
 pub async fn known(db: &PgPool) -> sqlx::Result<Vec<Known>> {
-    type Row = (String, String, Vec<u8>, bool, bool, Option<i64>);
-    let rows: Vec<Row> = sqlx::query_as("select domain, origin, key, everyone, theirs, (extract(epoch from now() - heard_at) / 3600)::bigint from peers where not removed order by domain").fetch_all(db).await?;
-    Ok(rows.into_iter().map(|(domain, origin, key, everyone, theirs, quiet)| Known { domain, origin, fingerprint: fingerprint(&key), everyone, theirs, quiet }).collect())
+    type Row = (String, String, Vec<u8>, bool, bool, Option<i64>, Option<String>);
+    let rows: Vec<Row> = sqlx::query_as("select domain, origin, key, everyone, theirs, (extract(epoch from now() - heard_at) / 3600)::bigint, relay from peers where not removed order by domain").fetch_all(db).await?;
+    Ok(rows.into_iter().map(|(domain, origin, key, everyone, theirs, quiet, relay)| Known { domain, origin, fingerprint: fingerprint(&key), everyone, theirs, quiet, relay }).collect())
 }
 
 /// Asks a server who it is.
@@ -434,13 +461,17 @@ pub fn fingerprint_of(about: &AboutServer) -> String {
     key_of(about).map(|key| fingerprint(&key)).unwrap_or_default()
 }
 
-/// Approves a server, or its new key or address.
+/// Approves a server, or its new key or address. From then on no relay has a say in it.
 pub async fn add(config: &Config, db: &PgPool, about: &AboutServer) -> std::result::Result<(), String> {
     check(config, about)?;
     let key = key_of(about).ok_or("no key")?;
-    let done = sqlx::query("insert into peers (id, domain, origin, key) values ($1, $2, $3, $4) on conflict (domain) do update set origin = $3, key = $4 where not peers.removed")
+    let done = sqlx::query("insert into peers (id, domain, origin, key) values ($1, $2, $3, $4) on conflict (domain) do update set origin = $3, key = $4, relay = null where not peers.removed")
         .bind(Id::new().0).bind(&about.server).bind(&about.origin).bind(&key[..]).execute(db).await.map_err(|error| error.to_string())?;
-    if done.rows_affected() == 0 { Err(format!("{} is still being removed. Try again in a moment, with the server running", about.server)) } else { Ok(()) }
+    if done.rows_affected() == 0 {
+        return Err(format!("{} is still being removed. Try again in a moment, with the server running", about.server));
+    }
+    sqlx::query("delete from peer_blocks where domain = $1").bind(&about.server).execute(db).await.map_err(|error| error.to_string())?;
+    Ok(())
 }
 
 /// False if there is no such peer.
@@ -448,9 +479,14 @@ pub async fn share(db: &PgPool, domain: &str, everyone: bool) -> sqlx::Result<bo
     Ok(sqlx::query("update peers set everyone = $2 where domain = $1 and not removed").bind(domain).bind(everyone).execute(db).await?.rows_affected() == 1)
 }
 
-/// The running server does the rest within seconds, and one that is off when it starts.
+/// Has nothing to do with a server any more, until an admin approves it again: no relay brings it back. The running
+/// server does the rest within seconds, and one that is off when it starts. False if it was no peer.
 pub async fn remove(db: &PgPool, domain: &str) -> sqlx::Result<bool> {
-    Ok(sqlx::query("update peers set removed = true where domain = $1 and not removed").bind(domain).execute(db).await?.rows_affected() == 1)
+    let mut tx = db.begin().await?;
+    let there = sqlx::query("update peers set removed = true where domain = $1 and not removed").bind(domain).execute(&mut *tx).await?.rows_affected() == 1;
+    sqlx::query("insert into peer_blocks (domain) values ($1) on conflict do nothing").bind(domain).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(there)
 }
 
 fn malformed(peer: &Peer, what: &str) -> Error {

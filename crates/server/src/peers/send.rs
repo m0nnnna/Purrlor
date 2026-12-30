@@ -153,7 +153,7 @@ pub async fn ask(app: &App, peer: &Peer, ask: &PeerAsk, patience: Duration) -> R
     let (address, body) = (format!("{}/api/v1/peer/ask", peer.origin), encode(ask));
     let headers = sign::sign(&app.peers.key, &app.config.domain, "POST", &address, &body, now() / 1000);
     let asked = async {
-        let answer = app.peers.http.post(&address).headers(headers).body(body).send().await.ok()?;
+        let answer = app.peers.http(peer).post(&address).headers(headers).body(body).send().await.ok()?;
         if !answer.status().is_success() {
             tracing::warn!("{} doesn't take a request: {}", peer.domain, answer.status());
             return None;

@@ -147,6 +147,7 @@ purrlor — look after this Purrlor server
   purrlor open-signups | close-signups   whether anyone can make an account
   purrlor pages list | hide <name> | unhide <name>   who isn't shown to people who aren't signed in
   purrlor audit [how many]   what the admins did
+  purrlor relay ...          relays, through which servers find each other ('purrlor relay' lists them)
   purrlor peers ...          other Purrlor servers this one knows ('purrlor peers' says who it is)
 
 Add --reason "why" to anything about a person: it goes in the audit log.
@@ -826,6 +827,7 @@ main() {
     pages) cmd_pages "$@" ;;
     audit) need_root audit; srv audit "$@" </dev/null ;;
     peers) need_root peers; srv peers "$@" </dev/null ;;
+    relay) need_root relay; srv relay "$@" </dev/null ;;
     open-signups) cmd_signups open ;;
     close-signups) cmd_signups close ;;
     *) die "Unknown command: $command. '$NAME help' lists them." ;;

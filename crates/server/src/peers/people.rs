@@ -55,6 +55,9 @@ pub async fn note_one(app: &App, db: &mut PgConnection, from: &str, person: &Acc
     Ok(!note(app, db, from, std::slice::from_ref(person)).await?.is_empty())
 }
 
+/// New people a second from a server that came through a relay, and how many at once.
+const COME: (f64, f64) = (0.2, 1000.0);
+
 /// Someone a peer speaks for, as the rest of the server takes people.
 pub async fn stand_in(app: &App, peer: &Peer, by: &Account, session: Id) -> Result<Who> {
     if !peer.owns(&by.name) {
@@ -62,6 +65,9 @@ pub async fn stand_in(app: &App, peer: &Peer, by: &Account, session: Id) -> Resu
     }
     let there: Option<String> = sqlx::query_scalar("select name from accounts where id = $1 and vouched").bind(by.id.0).fetch_optional(&app.db).await?;
     if there.is_none_or(|name| app.full_name(&name) != by.name) {
+        if !peer.room(app, "people", COME) {
+            return Err(Code::SlowDown.into());
+        }
         let mut tx = app.db.begin().await?;
         if !note_one(app, &mut tx, &peer.domain, by).await? {
             return Err(Code::Conflict.into());

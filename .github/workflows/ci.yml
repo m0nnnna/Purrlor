@@ -120,6 +120,8 @@ jobs:
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: node dev/peers.mjs
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: node dev/relays.mjs
+      - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: node dev/outages.mjs
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: node dev/import.mjs

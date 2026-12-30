@@ -1,6 +1,6 @@
 use std::{io::{IsTerminal, Read}, env, process::ExitCode, time::Duration};
 
-use purrlor_server::{App, Ask, Config, Kept, RUNNING, admin, connection, import, restored};
+use purrlor_server::{App, Ask, Config, Kept, RUNNING, admin, connection, import, relay, restored};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use tokio::{net::TcpListener, signal::unix::{SignalKind, signal}};
 
@@ -29,7 +29,17 @@ purrlor-server peers                                list them, and say who this 
 purrlor-server peers add <address>                  ask a server who it is
 purrlor-server peers add <address> <fingerprint>    approve it. Its admin has to approve this one too
 purrlor-server peers everyone <server> on|off       share everyone's public posts with it, if its admin wants that too
-purrlor-server peers remove <server>                have nothing to do with it any more";
+purrlor-server peers remove <server>                have nothing to do with it any more, whatever a relay says
+
+Relays, through which servers find each other by themselves:
+purrlor-server relay                                the relays this server uses, and who uses this one
+purrlor-server relay add <server>                   use one: its servers become peers here, and this one theirs
+purrlor-server relay leave <server>                 stop using it. The peers it brought stay
+purrlor-server relay none                           use none
+purrlor-server relay on|ask|off                     be one for others: for all, for those let in by hand, or not
+purrlor-server relay let <server>                   let one in that waits
+purrlor-server relay ban <server>                   take one off the list, and away from everyone who has it from here
+purrlor-server relay unban <server>";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -72,7 +82,7 @@ async fn peers(db: &sqlx::PgPool, args: &[&str]) -> Result<(), String> {
             if !purrlor_server::remove_peer(db, server).await.map_err(broken)? {
                 return Err(format!("{server} isn't approved here"));
             }
-            println!("{server} is removed. Its people leave the Spaces here, and copies of its Spaces and posts are deleted, within seconds if the server runs.");
+            println!("{server} is removed, and no relay brings it back. Its people leave the Spaces here, and copies of its Spaces and posts are deleted, within seconds if the server runs.");
         }
         _ => {
             let own = purrlor_server::own_peer(&config);
@@ -92,7 +102,71 @@ async fn peers(db: &sqlx::PgPool, args: &[&str]) -> Result<(), String> {
                     (false, true) => "its admin wants to share everyone's public posts",
                     (false, false) => "only posts of people someone follows are shared",
                 };
-                println!("{} at {}\n    {}\n    {heard}; {shares}", peer.domain, peer.origin, peer.fingerprint);
+                let how = peer.relay.map_or("approved here".into(), |relay| format!("through the relay {relay}"));
+                println!("{} at {}\n    {}\n    {how}; {heard}; {shares}", peer.domain, peer.origin, peer.fingerprint);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Finding other servers, and being where they find each other.
+async fn relays(db: &sqlx::PgPool, args: &[&str]) -> Result<(), String> {
+    let config = Config::from_env()?;
+    let broken = |error: sqlx::Error| format!("the database: {error}");
+    match *args {
+        ["add", server] => {
+            let trouble = relay::add(&config, db, server).await?;
+            println!("This server finds others through {} from now on, and they find it.", relay::name(server)?);
+            if let Some(why) = trouble {
+                println!("But for now: {why}. It is asked again by itself.");
+            }
+        }
+        ["leave", server] => {
+            let server = relay::name(server)?;
+            if relay::leave(db, Some(&server)).await.map_err(broken)? == 0 {
+                return Err(format!("this server doesn't use {server} as a relay"));
+            }
+            println!("{server} isn't used any more. The peers it brought stay: `peers remove` ends one.");
+        }
+        ["none"] => {
+            relay::leave(db, None).await.map_err(broken)?;
+            println!("This server uses no relay. The peers it has stay: `peers remove` ends one.");
+        }
+        [how @ ("on" | "ask" | "off")] => {
+            relay::open(db, how).await.map_err(broken)?;
+            println!("{}", match how {
+                "off" => "This server is no relay any more. The peers it has stay.".into(),
+                _ => format!("This server is a relay. Others use it with\n\n    relay add {}\n\n{}", config.domain, if how == "ask" { "and wait until you let them in: `relay` lists them." } else { "and become peers of each other and of this one." }),
+            });
+        }
+        [what @ ("let" | "ban" | "unban"), server] => {
+            let server = relay::name(server)?;
+            let state = match what { "let" => "listed", "ban" => "blocked", _ => "free" };
+            if !relay::set(db, &server, state).await.map_err(broken)? {
+                return Err(format!("{server} {}", match what { "let" => "doesn't wait to be let in", "ban" => "is banned already", _ => "isn't banned" }));
+            }
+            println!("{server} {}", match what {
+                "let" => "is let in, and hears of the others within minutes.",
+                "ban" => "is banned. Servers that have it from here part with it within minutes, unless their admins approved it.",
+                _ => "isn't banned any more. It comes back once it asks again, within the hour.",
+            });
+        }
+        _ => {
+            let all = relay::overview(db).await.map_err(broken)?;
+            if !all.chosen {
+                println!("Nobody has chosen a relay for this server yet.");
+            } else if all.used.is_empty() {
+                println!("This server uses no relay.");
+            }
+            for (domain, heard, trouble) in all.used {
+                let heard = heard.map_or("hasn't answered yet".into(), |minutes| format!("answered {minutes} minutes ago"));
+                println!("uses {domain}: {heard}{}{trouble}", if trouble.is_empty() { "" } else { "; " });
+            }
+            println!("{}", match all.open.as_str() { "on" => "It is a relay for anyone.", "ask" => "It is a relay for those let in by hand.", _ => "It is no relay itself." });
+            for (domain, state, quiet) in all.nodes {
+                let state = match state.as_str() { "blocked" => "banned", "waiting" => "waits to be let in", _ => "listed" };
+                println!("    {domain:<32}  {state}{}", quiet.map_or(String::new(), |hours| format!(", asked {hours} hours ago")));
             }
         }
     }
@@ -190,6 +264,7 @@ async fn run() -> Result<(), String> {
             | ["people"] | ["people", "list"] | ["account", _] | ["account", _, "admin"] | ["admin", _] | ["admin", _, "off"]
             | ["password" | "second" | "deactivate", _] | ["pages"] | ["pages", "list"] | ["pages", "hide" | "unhide", _]
             | ["peers"] | ["peers", "add", _, ..] | ["peers", "everyone", _, "on" | "off"] | ["peers", "remove", _]
+            | ["relay"] | ["relay", "none" | "on" | "ask" | "off"] | ["relay", "add" | "leave" | "let" | "ban" | "unban", _]
     );
     if !known {
         return Err(HELP.into());
@@ -218,6 +293,7 @@ async fn run() -> Result<(), String> {
         }
         ["import", ref rest @ ..] => return bring(db, rest).await,
         ["peers", ref rest @ ..] => return peers(&db, rest).await,
+        ["relay", ref rest @ ..] => return relays(&db, rest).await,
         ["account" | "admin" | "password" | "second" | "deactivate" | "people" | "pages", ..] => {
             // `people list` is `people`.
             let args = if args == ["people", "list"] { &args[..1] } else { &args[..] };

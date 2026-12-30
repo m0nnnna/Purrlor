@@ -980,13 +980,13 @@ never waits for another server. Frames are CBOR, as with apps, and `protocol/src
 
 ```json
 { "server": "purr.example", "protocols": [1], "origin": "https://purr.example",
-  "key": "<Ed25519, base64>", "calls": "wss://calls.purr.example" }
+  "key": "<Ed25519, base64>", "calls": "wss://calls.purr.example", "relay": true }
 ```
 
-An admin approves each peer, **on both sides**, on the command line: `purrlor-server peers add <address>`
+Two servers become peers through a relay (below), or because an admin approves each, **on both sides**, on the command line: `purrlor-server peers add <address>`
 shows its fingerprint (the first 16 bytes of the key's SHA-256, in groups of four hex digits), and the same
 with the fingerprint behind it approves it. The key is then **pinned**: another one counts only once an admin
-approves it again. Nothing is taken from, or sent to, a server that isn't approved. The key is made from the
+approves it again. Nothing is taken from, or sent to, a server that isn't a peer. The key is made from the
 server's secret, so a server that keeps its secret keeps its key.
 
 Every request is signed as in RFC 9421, over `@method`, `@target-uri` and `content-digest` (SHA-256), in this
@@ -1009,7 +1009,42 @@ What is signed is, with one line break between lines and none at the end:
 
 More than five minutes off, a nonce seen before, or a time from before the server last started is refused
 (`forbidden`). Addresses are `https`, unless the server itself is tried out on `http`. Other servers may have
-private addresses, since an admin chose them.
+private addresses, if an admin chose them.
+
+### Relays
+
+A relay is a server with a list of servers that want to know each other. Each server can use any number of them, or
+none, and each can be one. It is only ever asked for names: nothing people write goes through it.
+
+A server that uses a relay asks it every five minutes, at the address in the relay's own `/.well-known/purrlor`
+(where `relay` is true), with `POST /api/v1/relay`, JSON, signed as above:
+
+```json
+{ "listed": true }
+```
+
+```json
+{ "waiting": false, "nodes": ["purr.example", "other.example"], "blocked": ["bad.example"] }
+```
+
+- **The relay believes nobody.** It fetches `https://<keyid>/.well-known/purrlor`, and lists the server only if that names
+  itself so and its key signed the request. `forbidden` is for those that fail this, and for banned ones; `not_found`
+  says that this is no relay. `listed: false` takes a server off the list. If the relay's admin lets servers in by hand,
+  a new one gets `waiting` and no list.
+- **Nor does anyone believe the relay.** Whoever hears a new name asks `https://<name>/.well-known/purrlor` who that is, and pins
+  the key it finds. So a relay can't put itself, or another, in a server's place, and one that was a peer
+  before can't be replaced: another key counts only once an admin approves it.
+- Both sides hear of each other from the list, so both take the other as a peer, with everyone's public posts shared.
+- **What an admin decides counts for more.** One they removed stays away whatever a list says, and one they approved
+  stays whatever a relay bans. `peers everyone <server> off` lasts too.
+- **A name that isn't on the list any more ends nothing**, nor does leaving a relay, or a relay that is gone: peers go on
+  as they are. Only a name in `blocked` ends a peer, with everything copied from it, and only on servers that have it
+  from this very relay.
+- The relay leaves out servers it hasn't heard from in 14 days. It lists 2000 at most, and a server takes 500 peers from relays at most.
+
+Nobody chose a peer that came through a relay, so it gets less than others: it is only reached at public addresses (looked
+up and checked for every connection), posts, stories and people it tells of are taken up to 3000 at once and then one in two seconds, and
+new people of it who come here up to 1000 at once and then one in five seconds.
 
 ### Following
 
@@ -1063,7 +1098,8 @@ person), `before { space, channel, before }`, `keys { accounts, claim }` and `te
 
 The home server checks that the name in `as` ends with the asking server's, and then treats them like anyone else.
 **A server can speak for its own people and nobody else's.** Its admin can therefore act as, and read what is visible to, anyone with
-an account there. That is true of any such system, and it is why peers are approved by hand.
+an account there. That is true of any such system. A relay's servers are strangers in this sense: what they can do is what anyone
+who signs up here could, and an admin who doesn't want that uses no relay, or one that lets servers in by hand.
 
 - **What it says of itself:** a Space that lives elsewhere has the name of its server as `server`, wherever a Space is described.
 - **Joining:** an invite to a Space elsewhere is `/invite/<id>@<server>`, and `space.join` and `get invite` take `server`.
