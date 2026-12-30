@@ -60,6 +60,17 @@ struct Watching {
     changed: bool,
 }
 
+/// A stream on someone's screen.
+struct Chatting {
+    stream: Id,
+    /// The newest number of its chat they were told.
+    at: i64,
+    /// There may be more in its chat.
+    lines: bool,
+    /// How it stands has changed.
+    now: bool,
+}
+
 struct Told {
     attention: Attention,
     /// When anything last came from it.
@@ -73,6 +84,7 @@ struct Told {
     watching: Option<Watching>,
     /// What happened to their posts is to be counted again.
     unseen: bool,
+    chatting: Option<Chatting>,
 }
 
 /// One connection, as the rest of the server sees it.
@@ -172,6 +184,35 @@ impl Wire {
         Some((watching.feed, watching.fresh.len() as i64))
     }
 
+    /// Which stream it has on the screen, if any, with its chat up to a number.
+    pub fn chat(&self, stream: Option<(Id, i64)>) {
+        lock(&self.told).chatting = stream.map(|(stream, at)| Chatting { stream, at, lines: true, now: true });
+        self.news.notify_one();
+    }
+
+    /// Something about this stream changed: its chat, or with `now` how it stands.
+    pub fn streamed(&self, stream: Id, now: bool) {
+        if let Some(chatting) = lock(&self.told).chatting.as_mut().filter(|chatting| chatting.stream == stream) {
+            chatting.lines = true;
+            chatting.now |= now;
+            self.news.notify_one();
+        }
+    }
+
+    /// The stream there is something to say about, from which number on, and whether also how it stands.
+    pub fn chat_news(&self) -> Option<(Id, i64, bool)> {
+        let mut told = lock(&self.told);
+        let chatting = told.chatting.as_mut().filter(|chatting| chatting.lines)?;
+        chatting.lines = false;
+        Some((chatting.stream, chatting.at, std::mem::take(&mut chatting.now)))
+    }
+
+    pub fn chat_told(&self, stream: Id, at: i64) {
+        if let Some(chatting) = lock(&self.told).chatting.as_mut().filter(|chatting| chatting.stream == stream) {
+            chatting.at = at;
+        }
+    }
+
     /// Has it count again what happened to their posts.
     pub fn recount(&self) {
         lock(&self.told).unseen = true;
@@ -217,7 +258,7 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Hub {
     pub fn connect(&self, account: Id, session: Id) -> Arc<Wire> {
         let number = self.next.fetch_add(1, Ordering::Relaxed);
-        let wire = Arc::new(Wire { number, account, session, news: Notify::new(), stop: OnceLock::new(), told: Mutex::new(Told { attention: Attention::default(), heard: Instant::now(), ask: false, outbox: VecDeque::new(), shown: VecDeque::new(), go: None, watching: None, unseen: false }) });
+        let wire = Arc::new(Wire { number, account, session, news: Notify::new(), stop: OnceLock::new(), told: Mutex::new(Told { attention: Attention::default(), heard: Instant::now(), ask: false, outbox: VecDeque::new(), shown: VecDeque::new(), go: None, watching: None, unseen: false, chatting: None }) });
         lock(&self.wires).insert(number, wire.clone());
         wire
     }

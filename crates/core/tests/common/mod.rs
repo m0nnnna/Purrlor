@@ -15,16 +15,21 @@ pub struct Server {
 }
 
 pub async fn serve(db: &PgPool) -> Server {
-    let config = Config {
+    serve_with(db, |_| {}).await
+}
+
+pub async fn serve_with(db: &PgPool, change: impl FnOnce(&mut Config)) -> Server {
+    let mut config = Config {
         domain: "purr.example".into(),
         origin: "http://localhost:8080".parse().unwrap(),
         sign_up: true,
         behind_proxy: false,
         secret: [7; 32],
-        limits: Limits { actions: (1e6, 1e6), messages: (1e6, 1e6), posts: (1e6, 1e6), comments: (1e6, 1e6), stories: (1e6, 1e6), reads: (1e6, 1e6), ..Limits::default() }, web: None, voice: None,
+        limits: Limits { actions: (1e6, 1e6), messages: (1e6, 1e6), posts: (1e6, 1e6), comments: (1e6, 1e6), stories: (1e6, 1e6), reads: (1e6, 1e6), ..Limits::default() }, web: None, voice: None, streams: None,
         // Nothing here uploads anything.
         media: std::env::temp_dir().join("purrlor-core-tests"),
     };
+    change(&mut config);
     let app = App::new(config, db.clone()).await.unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();

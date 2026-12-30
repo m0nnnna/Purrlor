@@ -20,6 +20,8 @@ pub struct Config {
     pub media: PathBuf,
     /// Without it there are no calls.
     pub voice: Option<Livekit>,
+    /// Without it there are no live streams.
+    pub streams: Option<Mediamtx>,
     /// The folder with the web app, if this server is to serve it.
     pub web: Option<PathBuf>,
 }
@@ -33,6 +35,54 @@ pub struct Livekit {
     pub inside: Url,
     pub key: String,
     pub secret: String,
+}
+
+/// The MediaMTX that carries live streams, and what streams may cost.
+#[derive(Clone)]
+pub struct Mediamtx {
+    /// What streamers put into OBS: `rtmp://purr.example/live`.
+    pub address: String,
+    /// Where this server finds its API, its HLS and its WebRTC.
+    pub api: Url,
+    pub hls: Url,
+    pub webrtc: Url,
+    /// By which the two know each other.
+    pub secret: String,
+    /// Where it records, in `new`, and where replays are kept, in `kept`.
+    pub folder: PathBuf,
+    /// The most one stream may send, in kilobits a second.
+    pub bitrate: u32,
+    /// What this server can send to the world, in megabits a second. Viewers get 70% of it.
+    pub uplink: u32,
+    /// Streams at the same time.
+    pub most: usize,
+    /// How long one can go on.
+    pub longest: Duration,
+    /// How long replays and chats are kept. Without any time there are no replays.
+    pub keep: Duration,
+    /// Bytes all replays may take together. The oldest go first.
+    pub room: u64,
+    /// How long a stream waits for its streamer to come back.
+    pub patience: Duration,
+    /// How often MediaMTX is asked while anyone is live.
+    pub look: Duration,
+}
+
+impl Mediamtx {
+    /// With MediaMTX's own ports, and everything else as it is without settings.
+    pub fn new(address: String, api: Url, secret: String, folder: PathBuf) -> Self {
+        let at = |port: u16| {
+            let mut there = api.clone();
+            let _ = there.set_port(Some(port));
+            there
+        };
+        let hour = Duration::from_secs(60 * 60);
+        Self {
+            address, hls: at(8888), webrtc: at(8889), api, secret, folder,
+            bitrate: 6000, uplink: 100, most: 2, longest: 12 * hour, keep: 72 * hour, room: 50 << 30,
+            patience: Duration::from_secs(120), look: Duration::from_secs(2),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -127,8 +177,38 @@ impl Config {
             None => None,
             Some(_) => Some(Livekit { address: address("PURRLOR_LIVEKIT", ["wss", "ws"])?, inside: address("PURRLOR_LIVEKIT_INSIDE", ["http", "https"])?, key: need("PURRLOR_LIVEKIT_KEY")?, secret: need("PURRLOR_LIVEKIT_SECRET")? }),
         };
+        let streams = match get("PURRLOR_STREAMS") {
+            None => None,
+            Some(said) => {
+                let said = said.trim_end_matches('/').to_owned();
+                if !(said.starts_with("rtmp://") || said.starts_with("rtmps://")) || !said.ends_with("/live") {
+                    return Err("PURRLOR_STREAMS is not an address like rtmp://purr.example/live".into());
+                }
+                let mut set = Mediamtx::new(said, address("PURRLOR_MEDIAMTX", ["http", "https"])?, need("PURRLOR_MEDIAMTX_SECRET")?, need("PURRLOR_STREAMS_FOLDER")?.into());
+                // It goes into addresses as it is.
+                if set.secret.len() < 32 || !set.secret.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+                    return Err("PURRLOR_MEDIAMTX_SECRET needs at least 32 letters and digits, and nothing else".into());
+                }
+                for (name, place) in [("PURRLOR_MEDIAMTX_HLS", &mut set.hls), ("PURRLOR_MEDIAMTX_WEBRTC", &mut set.webrtc)] {
+                    if get(name).is_some() {
+                        *place = address(name, ["http", "https"])?;
+                    }
+                }
+                let number = |name: &str, usual: u64, most: u64| match get(name) {
+                    None => Ok(usual),
+                    Some(said) => said.parse().ok().filter(|said| *said <= most).ok_or(format!("{name} is a number, at most {most}")),
+                };
+                set.bitrate = number("PURRLOR_STREAM_KBPS", set.bitrate.into(), 100_000)?.max(500) as u32;
+                set.uplink = number("PURRLOR_UPLINK_MBPS", set.uplink.into(), 100_000)?.max(1) as u32;
+                set.most = number("PURRLOR_STREAMS_MOST", set.most as u64, 100)?.max(1) as usize;
+                set.keep = Duration::from_secs(number("PURRLOR_REPLAY_HOURS", 72, 24 * 365)? * 60 * 60);
+                set.room = number("PURRLOR_REPLAYS_GB", 50, 100_000)? << 30;
+                Some(set)
+            }
+        };
         Ok(Self {
             voice,
+            streams,
             domain: need("PURRLOR_DOMAIN")?.to_lowercase(),
             origin,
             sign_up: on("PURRLOR_SIGN_UP")?,

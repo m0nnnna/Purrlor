@@ -1,0 +1,40 @@
+# MediaMTX for Purrlor's live streams: it takes them from OBS and browsers, passes them on and records them. What
+# differs from server to server is set beside it, with MTX_… in compose.yml (and in dev/streams.mjs, which tries this
+# file out). https://mediamtx.org/docs/references/configuration-file says what else there is.
+
+# Purrlor decides who may do what, itself included.
+authMethod: http
+
+# Only for Purrlor. Neither of these is to be reached from outside.
+api: true
+hls: true
+# Pieces of half a second, so that the delay stays at a few seconds. Kept ready, or the first viewer would wait.
+hlsVariant: lowLatency
+hlsAlwaysRemux: true
+hlsSegmentDuration: 1s
+hlsPartDuration: 500ms
+hlsSegmentCount: 10
+
+# From OBS, and from browsers (WHIP, through Purrlor).
+rtmp: true
+webrtc: true
+webrtcIPsFromInterfaces: false
+
+rtsp: false
+srt: false
+moq: false
+playback: false
+
+pathDefaults:
+  # Whoever comes back after a dropped connection takes over from it.
+  overridePublisher: true
+  # Purrlor moves these to where replays are kept, and deletes them. It needs these names.
+  record: true
+  recordPath: /recordings/new/%path/%s-%f
+  recordFormat: fmp4
+  recordPartDuration: 1s
+  recordSegmentDuration: 24h
+  recordDeleteAfter: 0s
+
+paths:
+  "~^live/[0-9a-f]{32}$":

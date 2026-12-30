@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AccountKeys, Activity, Addresses, Audience, Audit, Ban, ByteBuf, Comment, Counts, Device, Event, Feed, File, Id, Invite, Kind, Level, LogId, Member, Message, MyKeys, Notice, Page, Permissions, Person, PersonKeys, Position, Post, Profile, Rule, Secret, Snapshot, Space, Starts, StoriesOf, Video, VideoChange};
+use crate::{AccountKeys, Activity, Addresses, Audience, Audit, Ban, ByteBuf, Comment, Counts, Device, Event, Feed, File, Id, Invite, Kind, Level, Line, LogId, Member, Message, Muted, MyKeys, Notice, Page, Permissions, Person, PersonKeys, Position, Post, Profile, Rule, Secret, Snapshot, Space, Starts, StoriesOf, Stream, StreamNow, StreamPage, StreamSetup, Video, VideoChange};
 
 /// What an app sends.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -60,6 +60,14 @@ pub enum FromApp {
     Watch {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         feed: Option<Feed>,
+        #[serde(default)]
+        after: i64,
+    },
+    /// A stream's page is on the screen, with its chat up to number `after`: `stream` says what comes. Without
+    /// one there is none. It is forgotten with the connection.
+    WatchStream {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stream: Option<Id>,
         #[serde(default)]
         after: i64,
     },
@@ -285,6 +293,47 @@ pub enum Action {
     StoryDelete { story: Id },
     #[serde(rename = "story.seen")]
     StorySeen { story: Id },
+    /// The title and picture of the next stream and of the one that is live, or with `stream` of that one alone.
+    /// What is left out stays as it is. An empty text takes something away.
+    #[serde(rename = "stream.set")]
+    StreamSet {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stream: Option<Id>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        /// A picture uploaded before.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cover: Option<String>,
+    },
+    /// Replaces the stream key. `key` is an ID made for this. Whoever streams with the old one is cut off.
+    #[serde(rename = "stream.key")]
+    StreamKey { key: Id },
+    /// Lets the key work again right after a stream was ended from an app.
+    #[serde(rename = "stream.ready")]
+    StreamReady {},
+    /// The streamer, or an admin of the server.
+    #[serde(rename = "stream.end")]
+    StreamEnd { stream: Id },
+    /// With its replay and chat. It has to have ended.
+    #[serde(rename = "stream.delete")]
+    StreamDelete { stream: Id },
+    #[serde(rename = "stream.say")]
+    StreamSay { stream: Id, line: Id, text: String },
+    /// One's own line, or anyone's for the streamer and admins of the server. The same people can mute.
+    #[serde(rename = "stream.unsay")]
+    StreamUnsay { stream: Id, line: Id },
+    /// Keeps someone from writing in this streamer's chats, for so many minutes or without them for good, and
+    /// deletes what they wrote in this one.
+    #[serde(rename = "stream.mute")]
+    StreamMute {
+        stream: Id,
+        account: Id,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        minutes: Option<u32>,
+    },
+    /// `streamer` is whose chats it is about.
+    #[serde(rename = "stream.unmute")]
+    StreamUnmute { streamer: Id, account: Id },
     /// Once others have commented, only to fewer people.
     #[serde(rename = "post.audience")]
     PostAudience { post: Id, audience: Audience },
@@ -427,6 +476,27 @@ pub enum Query {
         #[serde(default)]
         home: bool,
     },
+    /// Who is live, newest first, and replays. With `by` only one person's. `before` is the number of the last
+    /// replay of the page before.
+    #[serde(rename = "streams")]
+    Streams {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<Id>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<i64>,
+    },
+    /// One stream, with the way to watch it and the newest of its chat.
+    #[serde(rename = "stream")]
+    Stream { stream: Id },
+    /// Lines of its chat before this one.
+    #[serde(rename = "stream.lines")]
+    StreamLines { stream: Id, before: i64 },
+    /// How this person streams, with their key.
+    #[serde(rename = "stream.setup")]
+    StreamSetup {},
+    /// Whom they have muted.
+    #[serde(rename = "stream.muted")]
+    StreamMuted {},
     /// One post with its newest comments.
     #[serde(rename = "post")]
     Post { post: Id },
@@ -554,6 +624,24 @@ pub enum Answer {
         more: bool,
         files: Addresses,
     },
+    #[serde(rename = "streams")]
+    Streams {
+        /// Everyone who is live, on the first page alone.
+        live: Vec<Stream>,
+        /// Ended, with a replay, newest first.
+        ended: Vec<Stream>,
+        more: bool,
+        files: Addresses,
+    },
+    #[serde(rename = "stream")]
+    Stream(Box<StreamPage>),
+    /// Oldest first.
+    #[serde(rename = "stream.lines")]
+    StreamLines { lines: Vec<Line>, more: bool, files: Addresses },
+    #[serde(rename = "stream.setup")]
+    StreamSetup(Box<StreamSetup>),
+    #[serde(rename = "stream.muted")]
+    StreamMuted { people: Vec<Muted>, files: Addresses },
     /// From a later version.
     #[serde(other)]
     Unknown,
@@ -621,6 +709,26 @@ pub enum FromServer {
     },
     /// A moderator wants this person in another voice channel. An app that isn't in a call ignores it.
     Move { space: Id, channel: Id },
+    /// About the stream that is watched: lines that are new or changed, oldest first, up to number `at`.
+    Stream {
+        stream: Id,
+        at: i64,
+        /// There were too many: these are only the newest, with a hole before them.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        hole: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        lines: Vec<Line>,
+        /// How it stands, if that changed. Its title too: apps ask again for the rest.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        now: Option<StreamNow>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        /// It is deleted.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        gone: bool,
+        #[serde(default)]
+        files: Addresses,
+    },
     #[serde(other)]
     Unknown,
 }

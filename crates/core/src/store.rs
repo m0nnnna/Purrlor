@@ -617,6 +617,9 @@ pub fn about(action: &Action) -> (Id, Option<Id>, Option<Id>) {
         | Action::CommentCreate { post, .. } | Action::CommentEdit { post, .. } | Action::CommentDelete { post, .. } => (post, None, None),
         Action::FollowPerson { account, .. } => (account, None, None),
         Action::StoryCreate { story, .. } | Action::StoryDelete { story } | Action::StorySeen { story } => (story, None, None),
+        Action::StreamEnd { stream } | Action::StreamDelete { stream } | Action::StreamSay { stream, .. } | Action::StreamUnsay { stream, .. } | Action::StreamMute { stream, .. } => (stream, None, None),
+        // How someone streams is about their account too.
+        Action::StreamSet { .. } | Action::StreamKey { .. } | Action::StreamReady {} | Action::StreamUnmute { .. } => (Id(Uuid::nil()), None, None),
         // Not under its channel: a later read of that channel would take its place.
         Action::NotifyLevel { space, .. } => (space, None, None),
         Action::SpaceCreate { space, .. } | Action::SpaceChange { space, .. } | Action::SpaceGive { space, .. } | Action::SpaceDelete { space } | Action::SpaceJoin { space, .. } | Action::SpaceLeave { space }

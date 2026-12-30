@@ -73,6 +73,15 @@ fn a_video() -> Video {
     Video { title: "A nap".into(), duration: 90, thumbnail: File { key: None, ..a_file() }, views: 12 }
 }
 
+fn a_stream(live: bool) -> Stream {
+    let now = StreamNow { live, away: false, viewers: if live { 3 } else { 0 } };
+    Stream { id: id(40), n: 5, at: 7, by: a_person(), title: "Naps".into(), cover: Some(a_file()), now, replay: (!live).then_some(60), seconds: (!live).then_some(3600) }
+}
+
+fn a_line() -> Line {
+    Line { id: id(42), n: 5, changed: 5, at: 7, by: a_person(), text: "purr".into(), deleted: false }
+}
+
 fn a_story() -> Story {
     Story { id: id(30), at: 7, text: "purr".into(), file: Some(File { key: None, ..a_file() }), seen: true, seconds: 100 }
 }
@@ -165,6 +174,17 @@ fn every_frame_reads_back() {
         Action::StoryCreate { story: id(30), text: "purr".into(), file: None },
         Action::StoryDelete { story: id(30) },
         Action::StorySeen { story: id(30) },
+        Action::StreamSet { stream: Some(id(40)), title: Some("Naps".into()), cover: Some(a_file().media) },
+        Action::StreamSet { stream: None, title: None, cover: Some(String::new()) },
+        Action::StreamKey { key: id(41) },
+        Action::StreamReady {},
+        Action::StreamEnd { stream: id(40) },
+        Action::StreamDelete { stream: id(40) },
+        Action::StreamSay { stream: id(40), line: id(42), text: "purr".into() },
+        Action::StreamUnsay { stream: id(40), line: id(42) },
+        Action::StreamMute { stream: id(40), account: id(4), minutes: Some(5) },
+        Action::StreamMute { stream: id(40), account: id(4), minutes: None },
+        Action::StreamUnmute { streamer: id(3), account: id(4) },
         Action::PostAudience { post: id(21), audience: Audience::OnlyMe },
         Action::PostDelete { post: id(21) },
         Action::PostUnembed { post: id(21), url: "https://a.example".into() },
@@ -182,7 +202,7 @@ fn every_frame_reads_back() {
         same(FromApp::Do { id: 3, action });
     }
 
-    for query in [Query::Feed { feed: Feed::Person(id(4)), before: Some(5), files: true, videos: false }, Query::Feed { feed: Feed::WatchFollowing, before: None, files: false, videos: false }, Query::Feed { feed: Feed::Person(id(4)), before: None, files: false, videos: true }, Query::Videos { text: "nap".into(), before: Some(5) }, Query::Stories { home: true }, Query::Post { post: id(21) }, Query::Comments { post: id(21), before: 5 }, Query::Profile { name: "@mochi:purr.example".into() }, Query::People { accounts: vec![id(4)] }, Query::Follows {}, Query::Activity { before: Some(5) }, Query::Keys {}, Query::DmKeys { space, claim: true }, Query::Voice { space, channel }, Query::Members { space, after: Some(id(4)) }, Query::Invites { space }, Query::Invite { invite: id(5) }, Query::Bans { space }, Query::Audit { space, before: Some(9) }, Query::Media { media: vec!["ab".into()] }, Query::Upload { upload: id(3), size: 5 }, Query::Search { space, channel: Some(channel), text: "cat".into(), author: Some("@mochi:x".into()), files: true, links: false, before: Some((3, id(4))) }] {
+    for query in [Query::Feed { feed: Feed::Person(id(4)), before: Some(5), files: true, videos: false }, Query::Feed { feed: Feed::WatchFollowing, before: None, files: false, videos: false }, Query::Feed { feed: Feed::Person(id(4)), before: None, files: false, videos: true }, Query::Videos { text: "nap".into(), before: Some(5) }, Query::Stories { home: true }, Query::Streams { by: Some(id(4)), before: Some(5) }, Query::Stream { stream: id(40) }, Query::StreamLines { stream: id(40), before: 5 }, Query::StreamSetup {}, Query::StreamMuted {}, Query::Post { post: id(21) }, Query::Comments { post: id(21), before: 5 }, Query::Profile { name: "@mochi:purr.example".into() }, Query::People { accounts: vec![id(4)] }, Query::Follows {}, Query::Activity { before: Some(5) }, Query::Keys {}, Query::DmKeys { space, claim: true }, Query::Voice { space, channel }, Query::Members { space, after: Some(id(4)) }, Query::Invites { space }, Query::Invite { invite: id(5) }, Query::Bans { space }, Query::Audit { space, before: Some(9) }, Query::Media { media: vec!["ab".into()] }, Query::Upload { upload: id(3), size: 5 }, Query::Search { space, channel: Some(channel), text: "cat".into(), author: Some("@mochi:x".into()), files: true, links: false, before: Some((3, id(4))) }] {
         same(FromApp::Get { id: 4, query });
     }
     let (by, at) = ("@mochi:purr.example".to_owned(), 7);
@@ -196,6 +216,12 @@ fn every_frame_reads_back() {
         Answer::Follows { people: vec![a_person()], spaces: vec![space], files: files() },
         Answer::Activity { activity: vec![Activity { id: id(25), n: 1, at, what: Happened::Reply, by: a_person(), post: id(21), about: Some(id(23)), text: "purr".into(), seen: true }], more: false, files: files() },
         Answer::Stories { people: vec![StoriesOf { by: a_person(), stories: vec![a_story()] }], more: true, files: files() },
+        Answer::Streams { live: vec![a_stream(true)], ended: vec![a_stream(false)], more: true, files: files() },
+        Answer::Stream(Box::new(StreamPage { stream: a_stream(true), watch: Some("/api/v1/streams/watch/t/index.m3u8".into()), full: true, replay: vec![], lines: vec![a_line()], more: true, at: 5, moderator: false, muted: Some(0), files: files() })),
+        Answer::Stream(Box::new(StreamPage { stream: a_stream(false), watch: None, full: false, replay: vec![Replay { seconds: 60, size: 5, path: "/api/v1/streams/replay/t/0.mp4".into() }], lines: vec![], more: false, at: 0, moderator: true, muted: None, files: files() })),
+        Answer::StreamLines { lines: vec![a_line()], more: false, files: files() },
+        Answer::StreamSetup(Box::new(StreamSetup { title: "Naps".into(), cover: Some(a_file()), address: "rtmp://purr.example/live".into(), key: "k?key=s".into(), whip: "/api/v1/streams/whip/k".into(), bearer: "s".into(), bitrate: 6000, live: Some(id(40)), resting: Some(5), by_admin: true, problem: Some(StreamProblem::TooFast), files: files() })),
+        Answer::StreamMuted { people: vec![Muted { person: a_person(), seconds: Some(5) }, Muted { person: a_person(), seconds: None }], files: files() },
         Answer::Invites { invites: vec![Invite { id: id(5), by: by.clone(), used: 1, uses: Some(2), until: None }] },
         Answer::Invite { space: a_space(), members: 3 },
         Answer::Bans { bans: vec![Ban { account: id(4), name: by.clone(), by: by.clone(), reason: "hissing".into(), at }] },
@@ -224,6 +250,10 @@ fn every_frame_reads_back() {
     same(FromServer::Error { id: None, failure: Code::TooOld.into() });
     same(FromServer::Going { wait: 1000 });
     same(FromServer::Move { space, channel });
+    same(FromServer::Stream { stream: id(40), at: 5, hole: true, lines: vec![a_line()], now: Some(StreamNow { live: true, away: true, viewers: 3 }), title: Some("Naps".into()), gone: false, files: files() });
+    same(FromServer::Stream { stream: id(40), at: 5, hole: false, lines: vec![], now: None, title: None, gone: true, files: Addresses::default() });
+    same(FromApp::WatchStream { stream: Some(id(40)), after: 5 });
+    same(FromApp::WatchStream { stream: None, after: 0 });
     same(FromServer::Now { feed: Some((Feed::Home, 3)), activity: None });
     same(FromServer::Now { feed: None, activity: Some(3) });
     same(FromApp::Watch { feed: Some(Feed::Space(space)), after: 5 });

@@ -11,7 +11,7 @@ const here = import.meta.dirname;
 export const { chromium } = createRequire(join(here, '../../apps/web/package.json'))('@playwright/test');
 
 /** A port nothing uses, so that several tests can run at once. */
-const freePort = () => new Promise((done) => {
+export const freePort = () => new Promise((done) => {
   const found = createServer().listen(0, '127.0.0.1', () => {
     const { port } = found.address();
     found.close(() => done(port));

@@ -3,7 +3,7 @@
 | Folder | What it is |
 |---|---|
 | `protocol` | What apps and servers say to each other, as types. [docs/protocol.md](../docs/protocol.md) explains it |
-| `server` | `purrlor-server`: accounts, Spaces and their logs, files, link embeds, search, posts with their feeds and profiles, videos and stories, mentions and notifications (with Web Push), who may be in which call, and DMs it can't read, on PostgreSQL. LiveKit carries the calls |
+| `server` | `purrlor-server`: accounts, Spaces and their logs, files, link embeds, search, posts with their feeds and profiles, videos and stories, mentions and notifications (with Web Push), who may be in which call, DMs it can't read, and live streams with their replays and chats, on PostgreSQL. LiveKit carries the calls and MediaMTX the streams |
 | `core` | `purrlor-core`: the app's own database, catching up, the queue of unsent messages, and the encryption of DMs |
 | `app` | `purrlor-app`: the screens, in Dioxus, for the browser and the desktop. `app/web` is what only a page can do |
 | `deploy` | An image and a compose file for a test server, web app included |
@@ -22,17 +22,22 @@ node dev/web.mjs
 node dev/passkeys.mjs
 node dev/screens.mjs
 node dev/calls.mjs
+node dev/streams.mjs
 ```
 
 `cargo test` includes `core/tests/network.rs`, which cuts the network 1,000 times and takes about 40 seconds,
 and `core/tests/roles.rs`, which changes roles and channels at random and takes about 20. Who may do what is
 decided by `protocol/src/can.rs` alone, and `server/tests/roles.rs` tries to get around it.
-The last three need `npm ci` in `apps/web`, for Playwright. `dev/screens.mjs` plays twenty-eight stories with the real
+The last four need `npm ci` in `apps/web`, for Playwright. `dev/screens.mjs` plays twenty-eight stories with the real
 screens (one of them needs Playwright's whole Chromium, since the headless shell shows no notifications); give it one's name to run only that, and `SHOTS=folder` for pictures. `dev/speed.mjs` measures the app
 against the plan's targets: run it on the full build, with nothing else going on.
 
 `dev/calls.mjs` makes real calls between browsers with made-up cameras and microphones, through the LiveKit of
 `dev/compose.yml`, which tells whatever server listens on port 57883: one run at a time.
+
+`dev/streams.mjs` streams for real, in about a minute: ffmpeg sends what OBS sends to a MediaMTX of its own with
+`deploy/mediamtx.yml`, and browsers watch, stream themselves and play the replays. It measures the delay with a clock
+drawn into the picture. It needs ffmpeg and Docker, and several can run at once.
 
 Link previews and push are tested against servers of the tests' own, so no real site or push service is ever contacted. Only a server built with the feature `test-sites`
 (`server/examples/test-server.rs`) can be told to reach one; no setting of the real server can.
@@ -63,6 +68,26 @@ new subscriptions when they next start. The server's own origin is the VAPID sub
 `feed_clock` after every other lock, so numbers turn up in order. Each part of the home feed is read from an
 index that is in order, only as far as a page goes. `server/tests/posts.rs` tries that with 100,000 posts, and with
 everyone changing the same few posts at once.
+
+## Live streams
+
+`server/src/streams/mod.rs` runs them and `server/src/actions/streams.rs` is what people do about them.
+
+- **OBS decides when one is live.** MediaMTX asks `door` whether a key may stream, and one task looks every two seconds
+  which streams it has (every thirty when nobody is live). What it finds is what counts, so nothing depends on news
+  that could get lost, and either of the two can be restarted.
+- **The key** is made from the server's secret and an ID in the database, so the database alone lets nobody stream.
+- **Viewers** get the pieces through `watch`, which is what counts them and says when the server's line is full. It also
+  makes the playlist promise the same longest piece all along: MediaMTX's changes, which iPhones are said not to take.
+- **Replays:** MediaMTX records in pieces of a second, so a crash costs a second. `streams/whole.rs` turns that into an
+  ordinary MP4 in place, by adding one index at the end. It can be broken off anywhere and done again.
+  `server/tests/data/recording.mp4` is five seconds of a test picture as MediaMTX records it.
+- What was recorded belongs to a stream by when it began (the file's name says), so the next stream of the same person
+  can only begin ten seconds after the last, and the two have to run on clocks that agree: on one machine.
+- **In the core**, `room.rs` holds the stream on the screen, in memory alone. `Client::act_now` sends a line now or not at
+  all, past the queue of unsent things.
+
+`server/tests/streams.rs` has a made-up MediaMTX.
 
 ## Videos and stories
 

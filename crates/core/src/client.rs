@@ -6,10 +6,10 @@ use std::{
 };
 
 use futures_util::future::{AbortHandle, abortable};
-use purrlor_protocol::{Account, AccountKeys, Action, Answer, Code, Emote, Feed, FromApp, FromServer, Id, Member, Notice, Query, decode, encode};
+use purrlor_protocol::{Account, AccountKeys, Action, Answer, Code, Emote, Feed, FromApp, FromServer, Id, Member, Notice, Query, StreamPage, decode, encode};
 use tokio::sync::{Notify, oneshot, watch};
 
-use crate::{Badge, Engine, Place, Privacy, Recovery, Shown, Store, Verdict, net::{In, Out, connect, now, sleep, spawn, within}, protocol::Space};
+use crate::{Badge, Engine, Place, Privacy, Recovery, Room, Shown, Store, Verdict, net::{In, Out, connect, now, sleep, spawn, within}, protocol::Space};
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -294,6 +294,34 @@ impl Client {
         self.shared.engine().voice()
     }
 
+    /// Whether the server has live streams.
+    pub fn streams(&self) -> bool {
+        self.shared.engine().streams()
+    }
+
+    /// See [`Engine::enter`].
+    pub fn enter(&self, page: Option<&StreamPage>) {
+        self.shared.engine().enter(page);
+        self.shared.send.notify_one();
+        self.shared.change();
+    }
+
+    /// See [`Engine::room`].
+    pub fn room(&self) -> Option<Room> {
+        self.shared.engine().room().cloned()
+    }
+
+    /// Asks for the lines before the first one of the stream on the screen.
+    pub async fn older_lines(&self) -> Result<(), Code> {
+        let first = self.shared.engine().room().and_then(|room| room.lines.first().filter(|_| room.more).map(|line| (room.stream, line.n)));
+        let Some((stream, before)) = first else { return Ok(()) };
+        if let Answer::StreamLines { lines, more, files } = self.get(Query::StreamLines { stream, before }).await? {
+            self.shared.engine().older_lines(stream, before, lines, more, &files);
+            self.shared.change();
+        }
+        Ok(())
+    }
+
     /// See [`Engine::moved`].
     pub fn moved(&self) -> Option<(Id, Id)> {
         self.shared.engine().moved()
@@ -374,9 +402,18 @@ impl Client {
 
     /// Looks something up on the server: `home_offline` if it can't be reached.
     pub async fn get(&self, query: Query) -> Result<Answer, Code> {
+        self.answered(|engine| engine.get(query)).await
+    }
+
+    /// See [`Engine::act_now`]. `home_offline` if it can't be told whether it was done: doing it again is safe.
+    pub async fn act_now(&self, action: Action) -> Result<(), Code> {
+        self.answered(|engine| engine.act_now(action)).await.map(drop)
+    }
+
+    async fn answered(&self, ask: impl FnOnce(&mut Engine) -> Option<u64>) -> Result<Answer, Code> {
         let answer = {
             let mut engine = self.shared.engine();
-            let id = engine.get(query).ok_or(Code::HomeOffline)?;
+            let id = ask(&mut engine).ok_or(Code::HomeOffline)?;
             let (send, answer) = oneshot::channel();
             self.shared.waiting().insert(id, send);
             answer

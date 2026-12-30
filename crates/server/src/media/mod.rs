@@ -3,7 +3,7 @@
 //!
 //! A hash is no key to anything. A file is given to someone who can see it now: they uploaded it in the last
 //! day, it is an emote of a Space of theirs, or a message in a channel they can see, a post they can see or a
-//! profile shows it, or a story that is still up.
+//! profile shows it, or a story that is still up, or it is the picture of a stream.
 mod picture;
 mod video;
 
@@ -213,10 +213,11 @@ impl Sight {
         if emote {
             return Ok(Some(file));
         }
-        // Profiles and stories are for everyone with an account.
+        // Profiles, stories and streams are for everyone with an account.
         let posted: bool = sqlx::query_scalar(concat!(
             "select exists (select from profile_media where hash = $2) or exists (select from post_media x join posts p on p.id = x.post where x.hash = $2 and ", seen!("p", "$1"), ")
-                or exists (select from stories s where s.hash = $2 and ", live!("s"), ")"
+                or exists (select from stories s where s.hash = $2 and ", live!("s"), ")
+                or exists (select from streams where cover_hash = $2) or exists (select from stream_setups where cover_hash = $2 and account = $1)"
         )).bind(self.account.0).bind(hash).fetch_one(&mut *db).await?;
         if posted {
             return Ok(Some(file));
@@ -234,23 +235,23 @@ impl Sight {
     }
 }
 
-fn mac(app: &App, parts: &[&str]) -> Hmac<Sha256> {
-    // The key also serves for other things, so what is signed here begins with what it is for.
+fn mac(app: &App, what: &str, parts: &[&str]) -> Hmac<Sha256> {
+    // The key serves for many things, so what is signed begins with what it is for.
     let mut mac = Hmac::<Sha256>::new_from_slice(&app.config.secret).expect("any length of key will do");
-    for part in ["media"].iter().chain(parts) {
+    for part in [what].iter().chain(parts) {
         mac.update(part.as_bytes());
         mac.update(&[0]);
     }
     mac
 }
 
-fn signed(app: &App, parts: &[&str], sig: &str) -> bool {
-    let expected = mac(app, parts).finalize().into_bytes();
+pub(crate) fn signed(app: &App, what: &str, parts: &[&str], sig: &str) -> bool {
+    let expected = mac(app, what, parts).finalize().into_bytes();
     BASE64URL_NOPAD.decode(sig.as_bytes()).is_ok_and(|sig| bool::from(sig.ct_eq(&expected)))
 }
 
-fn sign(app: &App, parts: &[&str]) -> String {
-    BASE64URL_NOPAD.encode(&mac(app, parts).finalize().into_bytes())
+pub(crate) fn sign(app: &App, what: &str, parts: &[&str]) -> String {
+    BASE64URL_NOPAD.encode(&mac(app, what, parts).finalize().into_bytes())
 }
 
 /// When an address made now stops working, in seconds. The same for a whole hour, so that a browser can keep
@@ -262,14 +263,14 @@ pub fn until() -> i64 {
 /// The query string that opens one file for one person.
 pub fn address(app: &App, account: Id, hash: &str, until: i64) -> String {
     let (account, until) = (account.to_string(), until.to_string());
-    let sig = sign(app, &["get", &account, hash, &until]);
+    let sig = sign(app, "media", &["get", &account, hash, &until]);
     format!("a={account}&until={until}&sig={sig}")
 }
 
 /// The query string that lets one upload through without a session.
 pub fn ticket(app: &App, account: Id, upload: Id, size: u64) -> String {
     let (account, until) = (account.to_string(), (now() / 1000 + HOUR).to_string());
-    let sig = sign(app, &["put", &account, &upload.to_string(), &size.to_string(), &until]);
+    let sig = sign(app, "media", &["put", &account, &upload.to_string(), &size.to_string(), &until]);
     format!("a={account}&until={until}&sig={sig}")
 }
 
@@ -294,7 +295,7 @@ pub async fn upload(State(app): State<App>, Query(up): Query<Up>, headers: Heade
     let ticket = up.sig.is_some();
     let account = match (&up.sig, up.a, up.until) {
         (Some(sig), Some(account), Some(until)) => {
-            let good = until > now() / 1000 && signed(&app, &["put", &account.to_string(), &up.upload.to_string(), &up.size.to_string(), &until.to_string()], sig);
+            let good = until > now() / 1000 && signed(&app, "media", &["put", &account.to_string(), &up.upload.to_string(), &up.size.to_string(), &until.to_string()], sig);
             good.then_some(account).ok_or_else(|| Code::Forbidden.into())
         }
         (Some(_), ..) => Err(Code::Forbidden.into()),
@@ -444,7 +445,7 @@ pub async fn serve(State(app): State<App>, Parts((server, hash)): Parts<(String,
 
 async fn give(app: &App, server: &str, hash: &str, get: Get, request: Request) -> Result<Response> {
     let left = get.until - now() / 1000;
-    if server != app.config.domain || !is_hash(hash) || left <= 0 || !signed(app, &["get", &get.a.to_string(), hash, &get.until.to_string()], &get.sig) {
+    if server != app.config.domain || !is_hash(hash) || left <= 0 || !signed(app, "media", &["get", &get.a.to_string(), hash, &get.until.to_string()], &get.sig) {
         return Err(Code::NotFound.into());
     }
     // Also with a good address: someone who has lost access since it was made gets nothing.
@@ -476,10 +477,14 @@ async fn give(app: &App, server: &str, hash: &str, get: Get, request: Request) -
     // The desktop app's page is another site, and opens a DM's files itself. The address is all this goes by.
     set(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".into());
     set(header::CACHE_CONTROL, format!("private, max-age={left}"));
-    let name: String = get.name.chars().take(200).flat_map(|letter| letter.to_string().into_bytes()).map(|byte| if byte.is_ascii_alphanumeric() || b".-_".contains(&byte) { char::from(byte).to_string() } else { format!("%{byte:02X}") }).collect();
-    let how = if shown { "inline" } else { "attachment" };
-    set(header::CONTENT_DISPOSITION, if name.is_empty() { how.into() } else { format!("{how}; filename*=UTF-8''{name}") });
+    set(header::CONTENT_DISPOSITION, disposition(if shown { "inline" } else { "attachment" }, &get.name));
     Ok(answer)
+}
+
+/// What a browser is to do with a file, and what to call it.
+pub(crate) fn disposition(how: &str, name: &str) -> String {
+    let name: String = name.chars().take(200).flat_map(|letter| letter.to_string().into_bytes()).map(|byte| if byte.is_ascii_alphanumeric() || b".-_".contains(&byte) { char::from(byte).to_string() } else { format!("%{byte:02X}") }).collect();
+    if name.is_empty() { how.into() } else { format!("{how}; filename*=UTF-8''{name}") }
 }
 
 /// Whether nothing shows the file `m` and nobody is about to.
@@ -488,7 +493,8 @@ macro_rules! unused {
         "not exists (select from uploads where hash = m.hash) and not exists (select from message_media where hash = m.hash)
          and not exists (select from emotes where media = m.hash) and not exists (select from post_media where hash = m.hash)
          and not exists (select from profile_media where hash = m.hash)
-         and not exists (select from stories where hash = m.hash)"
+         and not exists (select from stories where hash = m.hash)
+         and not exists (select from streams where cover_hash = m.hash) and not exists (select from stream_setups where cover_hash = m.hash)"
     };
 }
 

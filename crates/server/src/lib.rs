@@ -15,20 +15,21 @@ mod push;
 mod queries;
 mod read;
 mod stories;
+mod streams;
 mod tries;
 mod voice;
 mod web;
 
 use std::{net::SocketAddr, ops::Deref, sync::Arc, time::Duration};
 
-use axum::{Router, middleware, routing::{get, post}, serve::ListenerExt};
+use axum::{Router, middleware, routing::{get, patch, post}, serve::ListenerExt};
 use purrlor_protocol::{Code, Id};
 use sqlx::PgPool;
 use tokio::net::TcpListener;
 use webauthn_rs::prelude::{Webauthn, WebauthnBuilder};
 
 pub use auth::make_admin;
-pub use config::{Config, Limits, Livekit};
+pub use config::{Config, Limits, Livekit, Mediamtx};
 pub use error::Error;
 pub use log::{drop_old, restored};
 
@@ -52,6 +53,7 @@ pub struct Inner {
     push: push::Push,
     notifier: notify::Notifier,
     voice: voice::Voice,
+    streams: streams::Streams,
 }
 
 impl Deref for App {
@@ -73,9 +75,11 @@ impl App {
         let push = push::Push::new(&config.secret, &config.origin, embeds.sites.clone())?;
         let (notifier, jobs) = notify::Notifier::new();
         let (voice, rooms) = voice::Voice::new(config.voice.clone())?;
-        let app = Self(Arc::new(Inner { config, db, hub: Default::default(), webauthn, tickets: Default::default(), buckets: Default::default(), guesses: Default::default(), nobody, shaping: Default::default(), files, embeds, push, notifier, voice }));
+        let (streams, about) = streams::Streams::new(config.streams.clone())?;
+        let app = Self(Arc::new(Inner { config, db, hub: Default::default(), webauthn, tickets: Default::default(), buckets: Default::default(), guesses: Default::default(), nobody, shaping: Default::default(), files, embeds, push, notifier, voice, streams }));
         notify::start(app.clone(), jobs);
         voice::start(app.clone(), rooms);
+        streams::start(app.clone(), about);
         Ok(app)
     }
 
@@ -145,6 +149,11 @@ impl App {
             .nest("/api/v1/auth", auth::routes())
             .route("/api/v1/voice/news", post(voice::news))
             .route("/api/v1/voice/leave", post(voice::gone))
+            .route("/api/v1/streams/door", post(streams::door))
+            .route("/api/v1/streams/watch/{ticket}/{file}", get(streams::watch))
+            .route("/api/v1/streams/replay/{ticket}/{part}", get(streams::replay))
+            .route("/api/v1/streams/whip/{account}", post(streams::whip).options(streams::preflight))
+            .route("/api/v1/streams/whip/{account}/{session}", patch(streams::whip_on).delete(streams::whip_on).options(streams::preflight))
             .nest("/api/v1/push", push::routes())
             .route("/api/v1/media", post(media::upload).options(media::preflight))
             .route("/media/{server}/{hash}", get(media::serve))
@@ -161,6 +170,7 @@ impl App {
         // Views are remembered for a day, and stories last one.
         sqlx::query("delete from post_views where day < $1").bind((log::now() / (24 * 60 * 60 * 1000)) as i32).execute(&self.db).await?;
         sqlx::query(concat!("with over as (delete from stories s where not ", stories::live!("s"), " returning id) insert into posts_gone (id) select id from over on conflict do nothing")).execute(&self.db).await?;
+        streams::tidy(self).await.map_err(|error| sqlx::Error::Protocol(format!("{error:?}")))?;
         let files = media::tidy(self).await.map_err(|error| sqlx::Error::Protocol(format!("{error:?}")))?;
         tracing::info!(events, sessions, files, "dropped what was too old");
         Ok(())

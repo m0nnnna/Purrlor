@@ -10,6 +10,7 @@ mod posts;
 mod roles;
 mod spaces;
 mod stories;
+mod streams;
 mod voice;
 
 pub use dms::store_keys;
@@ -75,6 +76,7 @@ pub async fn act(app: &App, who: &Who, action: Action) -> Result<(LogId, i64)> {
     match action {
         Action::PostCreate { .. } => app.buckets.take(format!("post {}", who.account), app.config.limits.posts)?,
         Action::CommentCreate { .. } => app.buckets.take(format!("comment {}", who.account), app.config.limits.comments)?,
+        Action::StreamSay { stream, .. } => app.buckets.take(format!("say {} {stream}", who.account), app.config.limits.messages)?,
         Action::StoryCreate { .. } => app.buckets.take(format!("story {}", who.account), app.config.limits.stories)?,
         _ => {}
     }
@@ -160,6 +162,15 @@ impl Doing<'_> {
             Action::StoryCreate { story, text, file } => self.story_create(story, text, file).await,
             Action::StoryDelete { story } => self.story_delete(story).await,
             Action::StorySeen { story } => self.story_seen(story).await,
+            Action::StreamSet { stream, title, cover } => self.stream_set(stream, title, cover).await,
+            Action::StreamKey { key } => self.stream_key(key).await,
+            Action::StreamReady {} => self.stream_ready().await,
+            Action::StreamEnd { stream } => self.stream_end(stream).await,
+            Action::StreamDelete { stream } => self.stream_delete(stream).await,
+            Action::StreamSay { stream, line, text } => self.stream_say(stream, line, text).await,
+            Action::StreamUnsay { stream, line } => self.stream_unsay(stream, line).await,
+            Action::StreamMute { stream, account, minutes } => self.stream_mute(stream, account, minutes).await,
+            Action::StreamUnmute { streamer, account } => self.stream_unmute(streamer, account).await,
             Action::PostAudience { post, audience } => self.post_audience(post, audience).await,
             Action::PostDelete { post } => self.post_delete(post).await,
             Action::PostUnembed { post, url } => self.post_unembed(post, url).await,

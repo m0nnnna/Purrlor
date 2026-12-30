@@ -597,7 +597,7 @@ anyone can call themselves anything.
 
 ## Videos, stories and streams
 
-Live streams are not built yet. Videos and stories are.
+The server and the core have all of it. The apps have no screens for live streams yet.
 
 ### Videos
 
@@ -659,9 +659,63 @@ shows that it wasn't added, since it would pass as new.
 
 ### Live streams
 
-Not built yet. The streamer gets an address and a key for OBS (RTMP, or WHIP). The key is checked
-by `purrlor-server` through MediaMTX's sign-in hook, and can be replaced at any time. Viewers watch
-low-latency HLS. Stream chat is an ordinary channel log that ends with the stream.
+A server that has them says `streams` among the `features` of its `welcome`. Everyone with an account can
+stream, and everyone with an account can watch. MediaMTX carries the streams beside `purrlor-server`.
+
+**Going live** is when OBS starts, not something an app asks for. `get stream.setup` gives what goes into OBS:
+`address` (`rtmp://purr.example/live`) as the server and `key` as the stream key. OBS can send WebRTC instead
+(WHIP): to `whip` on this server, with `bearer` as its token. So does an app that streams from a browser: it posts
+its offer there, and patches or deletes the `Location` that comes back. Use H.264 where the browser has it, since
+other formats don't play everywhere. A whole picture every two seconds (OBS's keyframe interval) is best. A stream
+is live a few seconds after it starts to come.
+
+| Action | |
+|---|---|
+| `stream.set { stream?, title?, cover? }` | Title (100 characters, may be empty) and picture of the next stream and of the one that is live. With `stream`, of that one alone, which may be over |
+| `stream.key { key }` | A new stream key, by an ID the app makes. The old one stops working at once, also for a stream that is live |
+| `stream.end { stream }` | The streamer, or an admin of the server. OBS is cut off, and the key rests for an hour, since OBS tries again by itself |
+| `stream.ready {}` | The key works again, ten seconds after the last stream at the soonest. Not if an admin ended it |
+| `stream.delete { stream }` | With its replay and chat, once it has ended. `conflict` while it is live and for the moment until its replay is made |
+
+If nothing goes live, `problem` in `stream.setup` says why for ten minutes: `full` (as many are live as the server
+takes, two as it comes), `resting`, `too_fast` (more than `bitrate` for twenty seconds, which ends it), `format`,
+or `offline` (MediaMTX can't be reached). A stream whose connection breaks is `away`, and goes on if it is back
+within two minutes. It ends after twelve hours.
+
+**Watching.** `get streams { by?, before? }` gives who is live and, in pages of 20, what is over and has a replay.
+`get stream { stream }` gives everything for one's page: how it stands, its chat, and either `watch` or `replay`.
+
+- `watch` is a playlist of low-latency HLS, as a path on this server. It stands for this person, works for a day
+  and needs no cookie, so any player can open it. The delay is about two and a half seconds. `503` means that the
+  server has no room for another viewer (`full` says so beforehand): try again now and then. `404` while the
+  streamer is away or once it is over: the news says which. After `away`, start the player again.
+- `replay` is a list of MP4 files with ranges, in order. There is more than one if the connection broke. Add
+  `?name=` to save one. Replays go after three days with their chat (`seconds` says when), or earlier, oldest first,
+  when there is no room for them.
+
+Viewers get streams through this server, never from MediaMTX. They count while their player asks for more, each
+person once and the streamer not at all. Whoever is watching is never put out for somebody else.
+
+**News.** `{ "t": "watch_stream", "stream": "<id>", "after": <at> }` says which stream is on the screen, and is
+forgotten with the connection; without `stream` it is none. `at` is the chat's newest number the app has. Then
+`{ "t": "stream", … }` comes at once and whenever something changes: new and changed `lines` up to number `at`,
+`now` and `title` when those changed, and `gone` once it is deleted. With `hole` there were more than 200 lines, and
+these are only the newest 100: forget the others, and ask for them if they are wanted.
+
+**Chat.** Lines are up to 500 characters, in order of `n`; `changed` is the number of a line's newest change.
+
+| Action | |
+|---|---|
+| `stream.say { stream, line, text }` | While it is live. Apps send a line now or not at all: it isn't kept for later like a message. Sending the same `line` again is safe |
+| `stream.unsay { stream, line }` | One's own, or anyone's for the streamer and the admins of the server |
+| `stream.mute { stream, account, minutes? }` | The same people. It holds in all of the streamer's chats, for good without `minutes`, and deletes what they wrote in this one |
+| `stream.unmute { streamer, account }` | `get stream.muted {}` lists the people one has muted |
+
+`get stream.lines { stream, before }` gives a hundred older ones. The chat stays with the replay. What admins do to
+others' streams is noted in the server's own list.
+
+**What isn't there:** telling followers that someone went live, streams for a Space or for followers only, and a
+picture of a stream unless the streamer sets one.
 
 ## Voice
 

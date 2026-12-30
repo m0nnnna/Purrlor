@@ -10,11 +10,11 @@ RUN cargo build --release --locked -p purrlor-server
 
 FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3t64 && rm -rf /var/lib/apt/lists/* \
-    && useradd --system purrlor && install -d -o purrlor /data /media
+    && useradd --system --uid 999 --user-group purrlor && install -d -o purrlor /data /media /recordings
 COPY --from=build /src/target/release/purrlor-server /usr/local/bin/
 COPY --from=build /web /usr/share/purrlor/web
 USER purrlor
-ENV PURRLOR_LISTEN=0.0.0.0:8080 PURRLOR_SECRET_FILE=/data/secret.key PURRLOR_WEB=/usr/share/purrlor/web PURRLOR_MEDIA=/media
-VOLUME /data /media
+ENV PURRLOR_LISTEN=0.0.0.0:8080 PURRLOR_SECRET_FILE=/data/secret.key PURRLOR_WEB=/usr/share/purrlor/web PURRLOR_MEDIA=/media PURRLOR_STREAMS_FOLDER=/recordings
+VOLUME /data /media /recordings
 EXPOSE 8080
 CMD ["purrlor-server"]

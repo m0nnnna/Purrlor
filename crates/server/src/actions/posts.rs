@@ -575,7 +575,7 @@ impl Doing<'_> {
     }
 
     /// A picture for a profile, as the server knows it, or none for an empty name.
-    async fn picture(&mut self, media: String) -> Result<Option<File>> {
+    pub(super) async fn picture(&mut self, media: String) -> Result<Option<File>> {
         if media.is_empty() {
             return Ok(None);
         }

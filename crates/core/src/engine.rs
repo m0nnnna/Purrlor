@@ -2,14 +2,14 @@
 //! network or a clock itself, so everything it does can be tested.
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use purrlor_protocol::{STORY_LIFE, Account, AccountKeys, Action, Answer, Asking, ByteBuf, Change as What, Code, Counts, Device, Event, Feed, File, FromApp, FromServer, Id, LogId, LOW_PACKAGES, Member, Message, MyKeys, Notice, PersonKeys, Position, PostsAt, PROTOCOL, Query, Secret, SecurityNote, Snapshot, Starts};
+use purrlor_protocol::{STORY_LIFE, Account, AccountKeys, Action, Addresses, Answer, Asking, ByteBuf, Change as What, Code, Counts, Device, Event, Feed, File, FromApp, FromServer, Id, Line, LogId, LOW_PACKAGES, Member, Message, MyKeys, Notice, PersonKeys, Position, PostsAt, PROTOCOL, Query, Secret, SecurityNote, Snapshot, Starts, StreamPage};
 type Stored<T> = rusqlite::Result<T>;
 
 #[path = "privacy.rs"]
 mod privacy;
 pub use privacy::Recovery;
 
-use crate::{keys::{Keys, Known, PACKAGES, SOME, Way, known}, secret::{self, Inside, Stands, Whole}, store::{Change, Held, Pending, Store, about}};
+use crate::{keys::{Keys, Known, PACKAGES, SOME, Way, known}, room::Room, secret::{self, Inside, Stands, Whole}, store::{Change, Held, Pending, Store, about}};
 
 /// How long to leave something the server couldn't do, in milliseconds.
 const AGAIN: i64 = 5000;
@@ -57,6 +57,8 @@ enum Asked {
     History { space: Id, channel: Id, before: i64 },
     Do(Pending),
     Get,
+    /// Something that is done now or never.
+    Now,
     People { space: Id, after: Option<Id> },
     /// How this account's keys stand.
     Keys,
@@ -120,10 +122,14 @@ pub struct Engine {
     notices: Vec<Notice>,
     /// Whether the server has calls, as it last said.
     voice: bool,
+    /// And live streams.
+    streams: bool,
     /// Where a moderator wants this person to be: a Space and its voice channel.
     moved: Option<(Id, Id)>,
     /// The feed on the screen, the newest number there, and how many posts came since.
     watching: Option<(Feed, i64, i64)>,
+    /// The stream on the screen.
+    room: Option<Room>,
     /// How much of what others did with this person's posts they haven't seen.
     unseen: i64,
     keys: Keys,
@@ -194,8 +200,10 @@ impl Engine {
             attention: None,
             notices: Vec::new(),
             voice: false,
+            streams: false,
             moved: None,
             watching: None,
+            room: None,
             unseen: 0,
         }
     }
@@ -259,6 +267,42 @@ impl Engine {
         if let Some((feed, after, _)) = self.watching {
             self.out.push(FromApp::Watch { feed: Some(feed), after });
         }
+        if let Some(Room { stream, at, gone: false, .. }) = &self.room {
+            self.out.push(FromApp::WatchStream { stream: Some(*stream), after: *at });
+        }
+    }
+
+    /// Says which stream is on the screen, as [`Query::Stream`] gave it, so that the server tells how it goes on.
+    /// It is said again on each connection.
+    pub fn enter(&mut self, page: Option<&StreamPage>) {
+        self.room = page.map(Room::new);
+        if self.greeted {
+            let after = self.room.as_ref().map_or(0, |room| room.at);
+            self.out.push(FromApp::WatchStream { stream: self.room.as_ref().map(|room| room.stream), after });
+        }
+    }
+
+    /// The stream on the screen as it is now.
+    pub fn room(&self) -> Option<&Room> {
+        self.room.as_ref()
+    }
+
+    /// Takes in what [`Query::StreamLines`] gave for the lines before a number.
+    pub fn older_lines(&mut self, stream: Id, before: i64, lines: Vec<Line>, more: bool, files: &Addresses) {
+        if let Some(room) = self.room.as_mut().filter(|room| room.stream == stream) {
+            room.older(before, lines, more, files);
+        }
+    }
+
+    /// Does something now or not at all, for what makes no sense later, such as a line in a stream's chat.
+    /// `None` without a connection. Whether it was done comes from [`Engine::answers`], like an answer.
+    pub fn act_now(&mut self, action: Action) -> Option<u64> {
+        if !self.greeted {
+            return None;
+        }
+        let id = self.ask(Asked::Now);
+        self.out.push(FromApp::Do { id, action });
+        Some(id)
     }
 
     /// Whether this connection has said how a Space is now, or without one, which Spaces there are. Until then
@@ -280,6 +324,11 @@ impl Engine {
     /// Whether the server has calls.
     pub fn voice(&self) -> bool {
         self.voice
+    }
+
+    /// Whether it has live streams.
+    pub fn streams(&self) -> bool {
+        self.streams
     }
 
     /// Where to go on with the call, if a moderator asked for that since last looked.
@@ -597,6 +646,7 @@ impl Engine {
                 self.store.set_note("upload limit", &limits.upload.to_string())?;
                 self.store.set_note("video limit", &limits.video.to_string())?;
                 self.voice = features.iter().any(|feature| feature == "voice");
+                self.streams = features.iter().any(|feature| feature == "streams");
                 self.greeted = true;
                 self.session = Some(session);
                 self.store.set_session(session)?;
@@ -640,6 +690,7 @@ impl Engine {
                     self.done(&pending, n, now)?;
                     self.flush(now)?;
                 }
+                Some(Asked::Now) => self.got.push((id, Ok(Answer::Unknown))),
                 Some(Asked::KeysDo) => self.ask_keys(),
                 Some(Asked::Packages) => self.packages_given(now)?,
                 _ => {}
@@ -658,7 +709,7 @@ impl Engine {
                     }
                     self.flush(now)?;
                 }
-                Some(Asked::Get) => self.got.push((id, Err(failure.code))),
+                Some(Asked::Get | Asked::Now) => self.got.push((id, Err(failure.code))),
                 // Another device was first, so it is as that one made it.
                 Some(Asked::KeysDo | Asked::Packages) if matches!(failure.code, Code::Conflict | Code::NotFound) => self.ask_keys(),
                 // What there still is to do shows from how the keys stand.
@@ -707,6 +758,14 @@ impl Engine {
                     watching.2 = count;
                 }
                 self.unseen = activity.unwrap_or(self.unseen);
+            }
+            FromServer::Stream { stream, at, hole, lines, now, title, gone, files } => {
+                if let Some(room) = self.room.as_mut().filter(|room| room.stream == stream) {
+                    room.told(at, hole, lines, &files);
+                    room.now = now.unwrap_or(std::mem::take(&mut room.now));
+                    room.title = title.unwrap_or(std::mem::take(&mut room.title));
+                    room.gone |= gone;
+                }
             }
             FromServer::Move { space, channel } => self.moved = Some((space, channel)),
             FromServer::Pong | FromServer::Unknown => {}

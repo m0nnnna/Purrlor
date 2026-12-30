@@ -14,7 +14,18 @@
 #   PURRLOR_LIVEKIT_SECRET=<something else long>     at least 32 characters
 # Open ports 7881 (TCP) and 7882 (UDP) to the world: sound and pictures don't go through the proxy.
 #
-# Back up all three volumes. Without `keys`, nobody's authenticator or recovery codes work; `media` holds the
+# For live streams, add these and start with: docker compose --profile streams up -d --build (or with both profiles)
+#   PURRLOR_STREAMS=rtmp://test.purr.example/live    what people put into OBS
+#   PURRLOR_MEDIAMTX_SECRET=<something else long>    at least 32 letters and digits, nothing else
+#   PURRLOR_MEDIAMTX_IP=203.0.113.7                  this server's public address, for streams from a browser
+# Open ports 1935 (TCP) and 8189 (UDP) to the world: what streamers send doesn't go through the proxy. What viewers
+# get does, so it must not hold answers back or cache them. RTMP isn't encrypted: whoever is between a streamer and
+# the server could read the stream key.
+# PURRLOR_UPLINK_MBPS (100 without it) is what the server can send. Viewers get 70% of it, so a stream of 5 Mbps has
+# room for 14. PURRLOR_STREAMS_MOST (2) is how many can be live, PURRLOR_STREAM_KBPS (6000) the most each may send,
+# PURRLOR_REPLAY_HOURS (72) how long replays stay, 0 for none, and PURRLOR_REPLAYS_GB (50) what they may take.
+#
+# Back up the first three volumes. Without `keys`, nobody's authenticator or recovery codes work; `media` holds the
 # uploaded files. PURRLOR_UPLOAD_LIMIT in .env is the largest one, in MB (100 without it), and PURRLOR_VIDEO_LIMIT the
 # largest video of WATCH (500 without it). A proxy in front has to
 # let requests of 9 MB through: files come in parts of 8.
@@ -37,8 +48,17 @@ services:
       PURRLOR_LIVEKIT_INSIDE: http://livekit:7880
       PURRLOR_LIVEKIT_KEY: purrlor
       PURRLOR_LIVEKIT_SECRET: ${PURRLOR_LIVEKIT_SECRET:-}
+      # The same for live streams.
+      PURRLOR_STREAMS: ${PURRLOR_STREAMS:-}
+      PURRLOR_MEDIAMTX: http://mediamtx:9997
+      PURRLOR_MEDIAMTX_SECRET: ${PURRLOR_MEDIAMTX_SECRET:-}
+      PURRLOR_UPLINK_MBPS: ${PURRLOR_UPLINK_MBPS:-}
+      PURRLOR_STREAMS_MOST: ${PURRLOR_STREAMS_MOST:-}
+      PURRLOR_STREAM_KBPS: ${PURRLOR_STREAM_KBPS:-}
+      PURRLOR_REPLAY_HOURS: ${PURRLOR_REPLAY_HOURS:-}
+      PURRLOR_REPLAYS_GB: ${PURRLOR_REPLAYS_GB:-}
     ports: ["127.0.0.1:${PURRLOR_PORT:-8080}:8080"]
-    volumes: ["keys:/data", "media:/media"]
+    volumes: ["keys:/data", "media:/media", "recordings:/recordings"]
   livekit:
     profiles: [calls]
     image: livekit/livekit-server:v1.13.10
@@ -53,6 +73,19 @@ services:
         # How the server hears who comes and goes.
         webhook: { api_key: purrlor, urls: ["http://purrlor:8080/api/v1/voice/news"] }
     ports: ["127.0.0.1:${PURRLOR_LIVEKIT_PORT:-7880}:7880", "7881:7881", "7882:7882/udp"]
+  mediamtx:
+    profiles: [streams]
+    image: bluenviron/mediamtx:1.23.0
+    restart: unless-stopped
+    # Purrlor's own user, who moves and deletes what this records.
+    user: "999:999"
+    depends_on: [purrlor]
+    environment:
+      MTX_AUTHHTTPADDRESS: http://purrlor:8080/api/v1/streams/door?secret=${PURRLOR_MEDIAMTX_SECRET:-}
+      MTX_HLSCDNSECRET: ${PURRLOR_MEDIAMTX_SECRET:-}
+      MTX_WEBRTCADDITIONALHOSTS: ${PURRLOR_MEDIAMTX_IP:-127.0.0.1}
+    volumes: ["./mediamtx.yml:/mediamtx.yml:ro", "recordings:/recordings"]
+    ports: ["1935:1935", "8189:8189/udp"]
   postgres:
     image: postgres:18-alpine
     restart: unless-stopped
@@ -67,3 +100,4 @@ volumes:
   database:
   keys:
   media:
+  recordings:

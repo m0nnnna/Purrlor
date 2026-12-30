@@ -13,7 +13,7 @@ use axum::{
 use purrlor_protocol::{Change, Code, Counts, FromApp, FromServer, Id, Event, Kind, Limits, LogId, MAX_CATCH_UP, MAX_FRAME, MAX_TEXT, Member, Message, PROTOCOL, Position, decode, encode};
 use tokio::time::timeout;
 
-use crate::{App, actions, auth::sessions::{self, Who}, error::{Error, Result}, hub::{Attention, Entry, Stop, Wire}, log::now, posts, queries, read};
+use crate::{App, actions, auth::sessions::{self, Who}, error::{Error, Result}, hub::{Attention, Entry, Stop, Wire}, log::now, posts, queries, read, streams};
 
 const PING: Duration = Duration::from_secs(25);
 const SILENCE: Duration = Duration::from_secs(60);
@@ -134,7 +134,7 @@ async fn run(app: &App, socket: &mut Socket, token: Option<String>, logs: BTreeM
         return Err(End::Told(Code::NeedsSecond.into()));
     }
     let limits = Limits { message: MAX_TEXT, upload: app.config.limits.upload, video: app.config.limits.video };
-    live.socket.send(&FromServer::Welcome { protocol: PROTOCOL, session: live.who.session, features: if app.voice.on() { vec!["voice".into()] } else { vec![] }, time: now(), limits }).await?;
+    live.socket.send(&FromServer::Welcome { protocol: PROTOCOL, session: live.who.session, features: [("voice", app.voice.on()), ("streams", app.streams.on())].into_iter().filter(|(_, on)| *on).map(|(name, _)| name.into()).collect(), time: now(), limits }).await?;
     live.start(logs).await?;
 
     let (mut ping, mut used) = (tokio::time::interval(PING), Instant::now());
@@ -267,6 +267,13 @@ impl Live<'_> {
             let activity = posts::unseen(&mut db, self.who.account).await?;
             drop(db);
             self.socket.send(&FromServer::Now { feed: None, activity: Some(activity) }).await?;
+        }
+        if let Some((stream, after, now)) = self.wire.chat_news() {
+            let (at, frame) = streams::news(self.app, self.who.account, stream, after, now).await?;
+            self.wire.chat_told(stream, at);
+            if let Some(frame) = frame {
+                self.socket.send(&frame).await?;
+            }
         }
         for notice in self.wire.notices() {
             // Never about a channel they can't see, even if they could a moment ago.
@@ -498,6 +505,12 @@ impl Live<'_> {
                     tracing::debug!("watching: {error:?}");
                     self.wire.watch(None);
                 }
+                return Ok(());
+            }
+            FromApp::WatchStream { stream, after } => {
+                // Without an answer too. The first news says how it stands.
+                let may = self.app.streams.on() && self.app.buckets.take(format!("read {}", self.who.account), self.app.config.limits.reads).is_ok();
+                self.wire.chat(stream.filter(|_| may).map(|stream| (stream, after)));
                 return Ok(());
             }
             FromApp::Hello { .. } | FromApp::Unknown => return Ok(()),
