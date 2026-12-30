@@ -57,7 +57,13 @@ pub async fn look_up(config: &Config, http: &reqwest::Client, domain: &str) -> s
         return Err(format!("{domain} isn't the name of a server on the internet"));
     }
     let asked = async {
-        let answer = http.get(&address).send().await.map_err(|_| format!("{domain} doesn't answer"))?;
+        let Ok(answer) = http.get(&address).send().await else {
+            return Err(if config.secure() && inside(domain).await {
+                format!("{domain} leads to a private address from here, where servers that a relay names aren't looked for. Let the name lead to its public address here too, or approve that server with `peers add`")
+            } else {
+                format!("{domain} doesn't answer")
+            });
+        };
         read(answer, ABOUT).await.ok_or(format!("{domain} doesn't answer"))
     };
     let bytes = timeout(PATIENCE, asked).await.map_err(|_| format!("{domain} doesn't answer"))??;
@@ -70,6 +76,12 @@ pub async fn look_up(config: &Config, http: &reqwest::Client, domain: &str) -> s
         return Err(format!("{domain} says that it is at an address that isn't on the internet"));
     }
     Ok(about)
+}
+
+/// Whether a name leads into this network, as with servers at one home whose router or DNS answers for them.
+async fn inside(domain: &str) -> bool {
+    let host = domain.rsplit_once(':').map_or(domain, |(host, _)| host);
+    tokio::net::lookup_host((host, 443)).await.is_ok_and(|found| found.into_iter().any(|address| !guard::public(address.ip())))
 }
 
 /// Connects to a server that nobody here chose, wherever on the public internet its name leads, and nowhere else.

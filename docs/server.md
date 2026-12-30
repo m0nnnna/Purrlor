@@ -18,7 +18,11 @@ makes the secrets, builds, starts, makes your admin account and offers a nightly
 - **The name** is what comes after people's names (`@luna:purr.example`), and can't be changed. Take the address
   people open, also when you move in from the Matrix Purrlor: they are renamed to it.
 - **HTTPS here** means Caddy gets certificates and renews them (ports 80 and 443). **In front** means your own proxy
-  does: the installer prints where to send, and the headers it has to set.
+  does: the installer writes `crates/deploy/nginx.conf` for it, and says what any other proxy has to do.
+- **A proxy on another machine** of your network: give the installer this machine's private address, and copy that file over. That port
+  has no HTTPS and believes the proxy about who is asking, so only the proxy should reach it.
+- **Behind a router**, forward the ports for calls and streams to this machine. They don't go through the proxy. Give the installer the
+  router's public address.
 - **A relay** is where servers find each other. The installer suggests `purr.meowops.net`; you can name another, say `none`,
   or be one yourself (`own`). See "Other servers" below.
 - **Calls** need a second name (`calls.` by default) and ports 7881 (TCP) and 7882 (UDP). **Streams** need 1935
@@ -67,6 +71,10 @@ of names, and each server asks the others itself who they are ([protocol.md](pro
 **Whoever uses an open relay lets strangers in**: anyone can set a server up and be on the list. They can do here what anyone who
 signs up could. If you don't want that, use `none` and approve servers yourself, or a relay whose admin lets servers in by hand (`ask`).
 
+**Servers in one network.** Servers that a relay names are only looked for at public addresses. If your router or DNS answers for your own domains with
+private ones, they don't find each other, and `purrlor relay` says so. Either let these names lead to the public address inside too (the router
+then has to pass such connections back in, which is called NAT loopback or hairpinning), or approve the two with `purrlor peers add` on both.
+
 ## Backups
 
 `sudo purrlor backup` writes one `.tar.gz` into `crates/deploy/backups`: the settings, the database, the keys and
@@ -97,7 +105,7 @@ They are in `crates/deploy/.env`, mode 600. After changing one: `sudo purrlor st
 |---|---|
 | `PURRLOR_SIGN_UP` | `on` or `off` |
 | `COMPOSE_PROFILES` | `https`, `calls`, `streams`, with commas |
-| `PURRLOR_PORT` | Where the server listens on 127.0.0.1 (8080) |
+| `PURRLOR_PORT`, `PURRLOR_BIND` | Where the server listens for the proxy (8080, 127.0.0.1) |
 | `PURRLOR_UPLOAD_LIMIT`, `PURRLOR_VIDEO_LIMIT` | In MB (100, 500) |
 | `PURRLOR_UPLINK_MBPS`, `PURRLOR_STREAMS_MOST`, `PURRLOR_STREAM_KBPS`, `PURRLOR_REPLAY_HOURS`, `PURRLOR_REPLAYS_GB` | For streams: `compose.yml` says what they do |
 | `PURRLOR_BUILD_JOBS` | How many processors a build may use |

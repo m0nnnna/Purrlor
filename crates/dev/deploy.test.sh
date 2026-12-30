@@ -58,7 +58,13 @@ if [ "$1" = status ]; then echo "Status: ${UFW:-inactive}"; else echo "ufw $*" >
 FAKE
 printf '#!/bin/sh\necho "systemctl $*" >> "$LOG"\n' > "$STUBS/systemctl"
 printf '#!/bin/sh\nexit 0\n' > "$STUBS/ss"
-printf '#!/bin/sh\necho "1.1.1.1 via 10.0.0.1 dev eth0 src 203.0.113.7 uid 0"\n' > "$STUBS/ip"
+cat > "$STUBS/ip" <<'FAKE'
+#!/bin/sh
+case "$*" in
+  *"addr show"*) printf '1: lo    inet 127.0.0.1/8 scope host lo\n2: eth0    inet %s/24 scope global eth0\n' "${MY_IP:-203.0.113.7}" ;;
+  *) echo "1.1.1.1 via 10.0.0.1 dev eth0 src ${MY_IP:-203.0.113.7} uid 0" ;;
+esac
+FAKE
 chmod +x "$STUBS"/*
 
 export WORK VOLS LOG="$WORK/log" PATH="$STUBS:$PATH"
@@ -120,6 +126,20 @@ rm "${BIN:?}/purrlor"
 out="$(PURRLOR_ENV_FILE="$WORK/env3" SETUP_DOMAIN=purr.meowops.net SETUP_HTTPS=front SETUP_CALLS=no SETUP_STREAMS=no SETUP_ADMIN=luna SETUP_ADMIN_PASSWORD=password1 \
   SETUP_BACKUPS=no SETUP_FIREWALL=no bash "$REPO/deploy/setup.sh" 2>&1 </dev/null)"; code=$?
 check "the usual relay is one itself" '[ $code -eq 0 ] && grep -q "purrlor-server relay on" "$LOG"'
+# nginx on another machine of the network, and this one behind a router.
+rm "${BIN:?}/purrlor"
+home() { PURRLOR_ENV_FILE="$WORK/env4" MY_IP=192.168.1.20 SETUP_DOMAIN=home.example SETUP_HTTPS=front SETUP_CALLS=yes SETUP_CALLS_DOMAIN=talk.home.example SETUP_STREAMS=no \
+  SETUP_RELAY=none SETUP_ADMIN=luna SETUP_ADMIN_PASSWORD=password1 SETUP_BACKUPS=no SETUP_FIREWALL=no "$@" bash "$REPO/deploy/setup.sh" 2>&1 </dev/null; }
+out="$(home env SETUP_BIND=0.0.0.0 SETUP_IP=203.0.113.9)"; code=$?
+check "not open to everyone without HTTPS" '[ $code -ne 0 ] && grep -q "no HTTPS on that port" <<<"$out"'
+out="$(home env SETUP_BIND=192.168.1.99 SETUP_IP=203.0.113.9)"; code=$?
+check "nor at another machine's address" '[ $code -ne 0 ] && grep -q "It has: 127.0.0.1 192.168.1.20" <<<"$out"'
+out="$(home env SETUP_BIND=192.168.1.20)"; code=$?
+check "a private address is never taken for the public one" '[ $code -ne 0 ] && grep -q "behind a router (192.168.1.20)" <<<"$out" && ! grep -q "LIVEKIT_IP=192" "$WORK/env4"'
+out="$(home env SETUP_IP=203.0.113.9)"; code=$?
+check "the proxy's side of it" '[ $code -eq 0 ] && grep -qx PURRLOR_BIND=192.168.1.20 "$WORK/env4" && grep -q "http://192.168.1.20:8080/healthz" "$LOG"'
+check "and what nginx needs" '[ "$(grep -c "proxy_pass http://192.168.1.20:8080;" "$REPO/deploy/nginx.conf")" = 2 ] && grep -q "proxy_pass http://192.168.1.20:7880;" "$REPO/deploy/nginx.conf" && grep -q "server_name home.example talk.home.example;" "$REPO/deploy/nginx.conf"'
+cp "$REPO/deploy/nginx.conf" "${KEEP_NGINX:-/dev/null}"
 check "streams" 'grep -qx PURRLOR_STREAMS=rtmp://two.example/live "$WORK/env2" && grep -qx COMPOSE_PROFILES=streams "$WORK/env2"'
 
 # --- backups -------------------------------------------------------------------------------------

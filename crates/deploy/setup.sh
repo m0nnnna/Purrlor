@@ -9,7 +9,7 @@
 # (purrlor-next), other ports, and `purrlor-next` for the command.
 #
 # Every question can be answered in the environment instead, which is how dev/deploy.test.sh runs it:
-#   SETUP_DOMAIN  SETUP_HTTPS (here|front)  SETUP_CALLS SETUP_STREAMS (yes|no)  SETUP_CALLS_DOMAIN  SETUP_IP
+#   SETUP_DOMAIN  SETUP_HTTPS (here|front)  SETUP_BIND  SETUP_CALLS SETUP_STREAMS (yes|no)  SETUP_CALLS_DOMAIN  SETUP_IP
 #   SETUP_RELAY (a server's name|none|own)  SETUP_SIGN_UP (on|off)  SETUP_ADMIN  SETUP_ADMIN_PASSWORD  SETUP_BACKUPS SETUP_FIREWALL (yes|no)
 set -euo pipefail
 
@@ -138,11 +138,27 @@ secret POSTGRES_PASSWORD
 if [ -z "$(env_get PURRLOR_HTTPS_HERE)" ]; then
   if [ "$NAME" = purrlor-next ] || taken 80 || taken 443; then DEFAULT=front; else DEFAULT=here; fi
   echo "  HTTPS: 'here' means this machine gets certificates itself (Caddy, ports 80 and 443). 'front' means a proxy you"
-  echo "  have already (nginx, Cloudflare Tunnel) does it and sends to a port on 127.0.0.1."
+  echo "  have already (nginx, Cloudflare Tunnel) does it and sends to a port here."
   ask SETUP_HTTPS "HTTPS here or in front" "$DEFAULT"
   case "$SETUP_HTTPS" in here) env_set PURRLOR_HTTPS_HERE yes ;; front) env_set PURRLOR_HTTPS_HERE no ;; *) die "'$SETUP_HTTPS' is neither here nor front." ;; esac
 fi
 HERE="$(env_get PURRLOR_HTTPS_HERE)"
+
+# Where it sends to: this machine itself, or its address in the local network.
+if [ "$HERE" = no ] && [ -z "$(env_get PURRLOR_BIND)" ]; then
+  mine="$(ip -4 -o addr show 2>/dev/null | awk '{ sub("/.*", "", $4); print $4 }' | tr '\n' ' ' || true)"
+  echo "  If that proxy runs on this machine, keep 127.0.0.1. If it's on another one, give the address it reaches this"
+  echo "  one at in your network. This machine has: ${mine:-?}"
+  ask SETUP_BIND "Address the proxy sends to" 127.0.0.1
+  [ "$SETUP_BIND" != 0.0.0.0 ] || die "Not 0.0.0.0: there's no HTTPS on that port. Give the private address."
+  case " $mine " in
+    *" $SETUP_BIND "*) ;;
+    *) [ "$SETUP_BIND" = 127.0.0.1 ] || die "$SETUP_BIND isn't an address of this machine. It has: ${mine:-?}" ;;
+  esac
+  env_set PURRLOR_BIND "$SETUP_BIND"
+fi
+BIND="$(env_get PURRLOR_BIND)"
+BIND="${BIND:-127.0.0.1}"
 
 # Beside the Purrlor before this one, ports of their own: it has 8080, 7880 to 7882 and 1935.
 if [ "$NAME" = purrlor-next ]; then free PURRLOR_PORT 8180; else free PURRLOR_PORT 8080; fi
@@ -157,7 +173,12 @@ public_ip() {
   local found=""
   if [ -z "${SETUP_IP:-}" ]; then
     ! have ip || found="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' || true)"
-    echo "  Calls and streams need this machine's public address. Behind a router, give the router's."
+    case "$found" in
+      10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*|100.6[4-9].*|100.[7-9][0-9].*|100.1[01][0-9].*|100.12[0-7].*)
+        echo "  This machine is behind a router ($found). Calls and streams need the router's address, as the internet sees it."
+        found="" ;;
+      *) echo "  Calls and streams need this machine's public address. Behind a router, give the router's." ;;
+    esac
     ask SETUP_IP "Public IP address" "$found"
   fi
   printf '%s' "$SETUP_IP" | grep -Eq '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' || die "'$SETUP_IP' isn't an IPv4 address."
@@ -224,6 +245,7 @@ else
   echo "  ok   no local firewall to change (ufw isn't active)"
 fi
 [ "${#ports[@]}" -eq 0 ] || echo "  If your provider has a firewall of its own, open these there too: ${ports[*]}"
+[ "${#ports[@]}" -eq 0 ] || echo "  Behind a router, have it forward them to this machine: they don't go through the proxy."
 
 # ---------------------------------------------------------------------------
 say "Building and starting (the first time takes a while)"
@@ -237,7 +259,7 @@ compose up -d --remove-orphans
 PORT="$(env_get PURRLOR_PORT)"
 echo "  waiting for it to answer"
 for i in $(seq 1 90); do
-  ! curl -fsS -m 3 --noproxy '*' "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1 || break
+  ! curl -fsS -m 3 --noproxy '*' "http://$BIND:$PORT/healthz" >/dev/null 2>&1 || break
   [ "$i" -lt 90 ] || die "It didn't start. 'docker compose -f $DIR/compose.yml logs purrlor' says why."
   sleep 2
 done
@@ -298,12 +320,77 @@ fi
 
 say "Done: Purrlor is at $(env_get PURRLOR_ORIGIN)"
 if [ "$HERE" = no ]; then
-  echo "  What's in front has to send https://$DOMAIN to http://127.0.0.1:$PORT, with:"
+  site="$DIR/nginx.conf"
+  {
+    cat <<NGINX
+# Purrlor behind nginx, written by setup.sh: put it where nginx keeps its sites, on the machine nginx runs on, set
+# where the certificates are, then: nginx -t && systemctl reload nginx
+map \$http_upgrade \$purrlor_next_connection { default upgrade; "" ""; }
+
+server {
+    listen 80;
+    server_name $DOMAIN$(! on calls || printf ' %s' "$(env_get PURRLOR_LIVEKIT | sed 's#^wss*://##')");
+    return 301 https://\$host\$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    server_name $DOMAIN;
+    ssl_certificate /etc/letsencrypt/live/$DOMAIN/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/$DOMAIN/privkey.pem;
+
+    # Files come in parts of 8 MB.
+    client_max_body_size 9m;
+    proxy_http_version 1.1;
+    proxy_set_header Host \$host;
+    # The server believes the last address in this.
+    proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+    proxy_set_header Upgrade \$http_upgrade;
+    proxy_set_header Connection \$purrlor_next_connection;
+    # The live connection stays open.
+    proxy_read_timeout 1h;
+
+    location / {
+        proxy_pass http://$BIND:$PORT;
+    }
+    location /api/v1/streams/ {
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_pass http://$BIND:$PORT;
+    }
+}
+NGINX
+    if on calls; then
+      calls="$(env_get PURRLOR_LIVEKIT | sed 's#^wss*://##')"
+      cat <<NGINX
+
+server {
+    listen 443 ssl;
+    server_name $calls;
+    ssl_certificate /etc/letsencrypt/live/$calls/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/$calls/privkey.pem;
+
+    location / {
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection \$purrlor_next_connection;
+        proxy_read_timeout 1h;
+        proxy_pass http://$BIND:$(env_get PURRLOR_LIVEKIT_PORT);
+    }
+}
+NGINX
+    fi
+  } > "$site"
+  chmod 644 "$site"
+  echo "  For nginx, $site has all of this: set where the certificates are, and put it on the machine nginx runs on."
+  echo "  What's in front has to send https://$DOMAIN to http://$BIND:$PORT, with:"
   echo "    - X-Forwarded-For set to the visitor's address (nginx: proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;)"
   echo "    - websockets passed on, for /api/v1/live (nginx: proxy_http_version 1.1; and the Upgrade and Connection headers)"
   echo "    - requests of up to 9 MB let through (client_max_body_size 9m;), since files come in parts of 8"
   echo "    - answers under /api/v1/streams/ neither held back nor cached (proxy_buffering off;)"
-  ! on calls || echo "  and $(env_get PURRLOR_LIVEKIT) to http://127.0.0.1:$(env_get PURRLOR_LIVEKIT_PORT), websockets too."
+  ! on calls || echo "  and $(env_get PURRLOR_LIVEKIT) to http://$BIND:$(env_get PURRLOR_LIVEKIT_PORT), websockets too."
 else
   calls=""
   ! on calls || calls=" and $(env_get PURRLOR_CALLS_SITE)"

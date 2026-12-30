@@ -22,7 +22,7 @@ BACKUP_FORMAT=1
 # Settings that describe this machine rather than the server. A restore keeps this one's own, so that a backup from
 # another machine can't point it at that one's ports, addresses, alerts or backup copies. The database's password is
 # among them: the database here was made with it.
-MACHINE_KEYS=(POSTGRES_PASSWORD COMPOSE_PROJECT_NAME COMPOSE_PROFILES PURRLOR_PORT PURRLOR_HTTP_PORT PURRLOR_HTTPS_PORT
+MACHINE_KEYS=(POSTGRES_PASSWORD COMPOSE_PROJECT_NAME COMPOSE_PROFILES PURRLOR_BIND PURRLOR_PORT PURRLOR_HTTP_PORT PURRLOR_HTTPS_PORT
   PURRLOR_HTTPS_HERE PURRLOR_SITE PURRLOR_CALLS_SITE PURRLOR_LIVEKIT PURRLOR_LIVEKIT_PORT PURRLOR_LIVEKIT_IP
   PURRLOR_RTC_TCP PURRLOR_RTC_UDP PURRLOR_STREAMS PURRLOR_RTMP_PORT PURRLOR_WEBRTC_PORT PURRLOR_MEDIAMTX_IP
   PURRLOR_UPLINK_MBPS PURRLOR_BUILD_JOBS PURRLOR_ALERT_URL PURRLOR_BACKUP_COPY_TO PURRLOR_BACKUP_KEEP)
@@ -58,6 +58,8 @@ compose() {
 has_profile() { case ",$(env_get COMPOSE_PROFILES)," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
 
 port() { local p; p="$(env_get PURRLOR_PORT)"; printf '%s' "${p:-8080}"; }
+# Where what's in front sends to: this machine itself, or its private address if that's on another one.
+here() { local b; b="$(env_get PURRLOR_BIND)"; printf '%s' "${b:-127.0.0.1}"; }
 
 # srv ARGS... -> a command of purrlor-server, in the running server's container, or in one of its own when it's down.
 # Its standard input is passed on: give it </dev/null where there's nothing to pass.
@@ -160,7 +162,7 @@ cmd_info() {
   echo "  address    $(env_get PURRLOR_ORIGIN)"
   echo "  server     $(env_get PURRLOR_DOMAIN) (what comes after people's names; it can't be changed)"
   echo "  sign-ups   $(env_get PURRLOR_SIGN_UP)"
-  if has_profile https; then echo "  HTTPS      here (Caddy)"; else echo "  HTTPS      by what's in front: it sends to 127.0.0.1:$(port)"; fi
+  if has_profile https; then echo "  HTTPS      here (Caddy)"; else echo "  HTTPS      by what's in front: it sends to $(here):$(port)"; fi
   if has_profile calls; then echo "  calls      on, through $(env_get PURRLOR_LIVEKIT)"; else echo "  calls      off"; fi
   if has_profile streams; then echo "  streams    on, OBS sends to $(env_get PURRLOR_STREAMS)"; else echo "  streams    off"; fi
   echo "  settings   $ENV_FILE (it holds the secrets)"
@@ -183,10 +185,10 @@ cmd_status() {
   echo "Purrlor $(version_string)"
   compose ps
   echo
-  if answers "http://127.0.0.1:$(port)/healthz" "$grace"; then echo "  ok   purrlor"; else echo "  FAIL purrlor ('$NAME logs purrlor' shows why)"; return 1; fi
+  if answers "http://$(here):$(port)/healthz" "$grace"; then echo "  ok   purrlor"; else echo "  FAIL purrlor ('$NAME logs purrlor' shows why)"; return 1; fi
   if has_profile calls; then
     lk="$(env_get PURRLOR_LIVEKIT_PORT)"
-    if answers "http://127.0.0.1:${lk:-7880}/" "$grace"; then echo "  ok   livekit"; else echo "  FAIL livekit ('$NAME logs livekit' shows why)"; fi
+    if answers "http://$(here):${lk:-7880}/" "$grace"; then echo "  ok   livekit"; else echo "  FAIL livekit ('$NAME logs livekit' shows why)"; fi
   fi
   echo
   srv status </dev/null
@@ -207,7 +209,7 @@ cmd_doctor() {
   say "DNS"
   check "$host resolves" getent hosts "$host"
   say "Here"
-  check "the server answers on 127.0.0.1:$(port)" curl -fsS -m 10 --noproxy '*' "http://127.0.0.1:$(port)/healthz"
+  check "the server answers on $(here):$(port)" curl -fsS -m 10 --noproxy '*' "http://$(here):$(port)/healthz"
   say "From the outside"
   check "$origin" says "$origin/healthz" ok
   check "it says that it is $domain" says "$origin/api/v1/server" "\"$domain\""
@@ -222,7 +224,7 @@ cmd_doctor() {
   echo
   if [ "$fails" -eq 0 ]; then echo "Everything answers."; return 0; fi
   echo "$fails check(s) failed. The usual causes: DNS doesn't point here yet, a firewall blocks 80/443, or"
-  echo "what's in front sends somewhere else than 127.0.0.1:$(port). Calls and streams need their ports open too."
+  echo "what's in front sends somewhere else than $(here):$(port). Calls and streams need their ports open too."
   return 1
 }
 
@@ -613,10 +615,10 @@ alert_send() {
 # that is restarting isn't reported as down.
 alert_problems() {
   local d use mount seen=" " newest ref host cert https lk wait="${PURRLOR_ALERT_WAIT:-20}"
-  answers "http://127.0.0.1:$(port)/healthz" "$wait" || echo "the server isn't answering (chat is down)"
+  answers "http://$(here):$(port)/healthz" "$wait" || echo "the server isn't answering (chat is down)"
   if has_profile calls; then
     lk="$(env_get PURRLOR_LIVEKIT_PORT)"
-    answers "http://127.0.0.1:${lk:-7880}/" "$wait" || echo "LiveKit isn't answering (voice and video are down)"
+    answers "http://$(here):${lk:-7880}/" "$wait" || echo "LiveKit isn't answering (voice and video are down)"
   fi
   for d in "$(docker info -f '{{.DockerRootDir}}' 2>/dev/null || true)" "$BACKUP_DIR"; do
     [ -n "$d" ] && [ -e "$d" ] || continue

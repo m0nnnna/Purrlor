@@ -7,7 +7,8 @@
 #   POSTGRES_PASSWORD=<something long>
 #   PURRLOR_SIGN_UP=on        until everyone has an account
 # then: docker compose up -d --build, and send that domain to port 8080 through a proxy with HTTPS that sets
-# X-Forwarded-For. Make the first admin with: docker compose exec purrlor purrlor-server admin <name>
+# X-Forwarded-For. If the proxy is on another machine, PURRLOR_BIND is this one's private address, where it sends to:
+# never 0.0.0.0, since what listens there has no HTTPS and believes what it is told about who is asking. Make the first admin with: docker compose exec purrlor purrlor-server admin <name>
 #
 # Without such a proxy, COMPOSE_PROFILES=https starts Caddy here, which gets certificates itself (ports 80 and 443).
 #
@@ -69,7 +70,7 @@ services:
       PURRLOR_OLD_SERVER: ${PURRLOR_OLD_SERVER:-}
       PURRLOR_OLD_NAME: ${PURRLOR_OLD_NAME:-}
     networks: [default, old]
-    ports: ["127.0.0.1:${PURRLOR_PORT:-8080}:8080"]
+    ports: ["${PURRLOR_BIND:-127.0.0.1}:${PURRLOR_PORT:-8080}:8080"]
     volumes: ["keys:/data", "media:/media", "recordings:/recordings"]
   # HTTPS, for a server with nothing in front of it.
   caddy:
@@ -95,7 +96,7 @@ services:
         room: { empty_timeout: 10, departure_timeout: 10, max_participants: 50 }
         # How the server hears who comes and goes.
         webhook: { api_key: purrlor, urls: ["http://purrlor:8080/api/v1/voice/news"] }
-    ports: ["127.0.0.1:${PURRLOR_LIVEKIT_PORT:-7880}:7880", "${PURRLOR_RTC_TCP:-7881}:${PURRLOR_RTC_TCP:-7881}", "${PURRLOR_RTC_UDP:-7882}:${PURRLOR_RTC_UDP:-7882}/udp"]
+    ports: ["${PURRLOR_BIND:-127.0.0.1}:${PURRLOR_LIVEKIT_PORT:-7880}:7880", "${PURRLOR_RTC_TCP:-7881}:${PURRLOR_RTC_TCP:-7881}", "${PURRLOR_RTC_UDP:-7882}:${PURRLOR_RTC_UDP:-7882}/udp"]
   mediamtx:
     profiles: [streams]
     image: bluenviron/mediamtx:1.23.0
