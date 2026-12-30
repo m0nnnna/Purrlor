@@ -788,7 +788,7 @@ async fn a_dm_is_told_of_without_a_word_of_it(db: PgPool) {
     den.mochi.ok(Action::DmStart { space, channel, people: vec![den.luna.id] }).await;
     den.luna.live.send(FromApp::Use { active: true, notices: true, channel: None }).await;
     let secret = Some(Box::new(Secret { body: bytes(3, 256), seals, mls: None, from, signed: bytes(0, 64) }));
-    let send = |message| Action::MessageSend { space, channel, message, text: String::new(), reply: None, files: vec![], secret: secret.clone() };
+    let send = |message| Action::MessageSend { space, channel, message, text: String::new(), reply: None, thread: None, poll: None, files: vec![], secret: secret.clone() };
     let message = Id::new();
     den.mochi.ok(send(message)).await;
     let notice = loop {
@@ -882,4 +882,35 @@ async fn nothing_is_pushed_of_a_post_that_was_seen_or_undone(db: PgPool) {
     den.mochi.ok(posted(post, "hey @luna")).await;
     den.mochi.ok(Action::PostAudience { post, audience: Audience::OnlyMe }).await;
     service.quiet(DELAY * 3).await;
+}
+
+#[sqlx::test]
+async fn a_report_is_told_to_who_can_deal_with_it(db: PgPool) {
+    let mut den = Den::new(db).await;
+    let (space, channel) = (den.space, den.channel);
+    den.role("Mod", &[den.luna.id], &[Permission::ReportReview]).await;
+    let message = den.said(channel, "hiss").await;
+    for cat in [&mut den.mochi, &mut den.luna, &mut den.tofu] {
+        using(&mut cat.live, true, None).await;
+    }
+    let report = Id::new();
+    den.tofu.ok(Action::ReportCreate { report, about: Reported::Message { space, channel, message: message.id }, reason: String::new(), text: String::new() }).await;
+    for cat in [&mut den.mochi, &mut den.luna] {
+        let notice = next_notice(&mut cat.live).await;
+        assert_eq!((notice.title.as_str(), notice.url), ("New report", format!("/s/{space}/reports")));
+        assert!(notice.body.contains("mochi") && !notice.body.contains("hiss"), "{}", notice.body);
+    }
+    no_notice(&mut den.tofu.live).await;
+}
+
+#[sqlx::test]
+async fn who_is_blocked_rings_nobody(db: PgPool) {
+    let mut den = Den::new(db).await;
+    let (space, channel) = (den.space, den.channel);
+    using(&mut den.luna.live, true, None).await;
+    den.luna.ok(Action::PersonBlock { account: den.tofu.id, blocked: true }).await;
+    den.tofu.live.say(space, channel, "@luna hey").await;
+    no_notice(&mut den.luna.live).await;
+    den.mochi.live.say(space, channel, "@luna hey").await;
+    next_notice(&mut den.luna.live).await;
 }

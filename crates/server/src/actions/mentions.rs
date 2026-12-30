@@ -53,7 +53,7 @@ pub async fn find(app: &App, db: &mut PgConnection, here: &Here, channel: &Chann
             Mention::Either(name, role) => (Some(name), Some(*role)),
         };
         if let Some((name, (account, held))) = name.and_then(|name| members.get_key_value(&app.stored_name(name))) {
-            let member = Member { account: Id(*account), name: String::new(), roles: held.iter().copied().map(Id).collect(), timeout: 0, muted: false };
+            let member = Member { account: Id(*account), name: String::new(), roles: held.iter().copied().map(Id).collect(), timeout: 0, muted: false, nick: String::new() };
             let sees = here.space.standing(&here.roles, &member).can(Permission::ChannelSee, Some(&channel.rules), 0);
             if sees && found.mentions.people.len() < MAX_PEOPLE && named.insert(*account) {
                 found.mentions.people.push(app.full_name(name));

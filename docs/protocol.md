@@ -113,7 +113,7 @@ live: one closed and opened again in between has a stretch the server didn't sen
 `history` takes a channel and `before`, `after` or `around` a number (`after` and `around` go before
 `before`). The answer is up to 50 messages, oldest first, with `start` (nothing comes before these) and `end`
 (nothing comes after). `around` gives the message with that number and about as many on each side. Edits and
-deletions are already applied to what it returns, and so will reactions be.
+deletions are already applied to what it returns, and so are reactions, pins and votes.
 
 An app that opens a channel in the middle keeps those pages apart from its stored messages until the two
 reach each other, and then stores them as one stretch.
@@ -190,7 +190,7 @@ that can't take a frame in 30 seconds is dropped, and catches up from its number
 `bad_request`, `signed_out`, `step_up` (confirm it's you first), `needs_second` (the admin requires a
 second step and you have none), `forbidden`, `not_found` (also for
 things you may not know exist), `conflict`, `too_large`, `slow_down` (with `wait` in ms: ask again after that, on the same connection),
-`home_offline`, `too_old` (update the app), `server_error` (with a reference for the logs).
+`home_offline`, `blocked_word` (with `word`: the Space doesn't allow it), `too_old` (update the app), `server_error` (with a reference for the logs).
 
 ## Messages
 
@@ -214,10 +214,67 @@ things you may not know exist), `conflict`, `too_large`, `slow_down` (with `wait
 - `<:name:hash>` is a custom emote (see [Emotes](#emotes)). `<https://…>` is a link without an embed.
 - Files carry their size and shape, so a list never jumps when a picture loads.
 
-Actions: `message.send`, `.edit`, `.delete`, `.react`, `.unreact`, `.pin`, `.unpin`, `.report`. A
+Actions: `message.send`, `.edit`, `.delete`, `.unembed`, and those under
+[What others do to a message](#what-others-do-to-a-message). A
 deletion removes the text and files from the database, with the events that held them, and leaves a
 marker. Edits keep the older texts
 for moderators for 30 days (not built yet).
+
+### What others do to a message
+
+Reactions, a pin, votes and how much was answered are kept with the message, in `marks`, so a page of messages
+has them all and nothing is asked for one by one:
+
+```json
+{ "reactions": [{ "what": "❤️", "by": ["@luna:purr.example"] }], "pinned": true,
+  "replies": { "count": 4, "at": 1767052800000 },
+  "poll": { "options": ["bed", "box"], "most": 1, "hidden": false, "ended": false, "votes": [["@luna:purr.example"], []] } }
+```
+
+Each is an event of the message's channel, and raises the message's `changed`. `Message::follow` in
+`protocol/src/marks.rs` says what such an event makes of a message. The server, the core and a server with a copy
+all use it, so they can't come to disagree. An event that isn't newer than the message changes nothing.
+
+- **Reactions:** `message.react { message, what, on }`, with `message.react`. `what` is one emoji, or a custom emote of
+  the Space as `:name:`. Someone's own can always be taken back. At most 20 different ones, and 1,000 reactions
+  and votes together.
+- **Pins:** `message.pin { message, pinned }`, with `message.pin`. 100 in a channel. `get pins { space, channel }` answers
+  `messages`, newest first.
+- **Threads:** a message sent with `thread` is an answer to that one, and isn't shown among the channel's. One level
+  only. `get thread { space, channel, message, before? }` answers `thread { root, messages, more }`, a page of the newest
+  before `before` with the oldest first, and `get threads { space, channel, before? }` the messages that have one,
+  answered last first, where `before` is the last one's `replies.at`. An answer is an ordinary message in every other way: it
+  counts as unread, mentions people and is searched. So an app marks a channel read up to its `last`, not to the
+  last message it shows. A thread outlives the message it began with, but gets no new answers then.
+- **Polls:** a message sent with `poll`; its text is the question. 2 to 20 options of up to 100 characters. `poll.vote {
+  message, options }` with the numbers of what someone chooses, `most` at once, in place of what they chose before;
+  with `message.react`. `poll.end { message }` by its author, or with `message.delete`. Everyone can see who voted for
+  what. With `hidden`, an app shows no results before it has ended, though the server doesn't keep them back.
+- In a **DM** there are reactions and pins, which the server can read and could make up: they aren't encrypted. There are no
+  threads and polls.
+
+### Words that can't be said
+
+`space.words { words }`, with `space.manage`: up to 500 words or phrases. A message, a poll's options, a nickname, and
+a post or comment in that Space that has one of them is refused with `blocked_word`, and the failure's `word` says
+which. Capitals, accents and what stands between the words of a phrase don't matter, and only whole words count. Who may
+delete messages may say them. `get words` answers those who may change them, and nobody else is told of the list.
+
+### Reports
+
+`report.create { report, about, reason, text }` tells those who look after a place of something in it: `about` is a
+`message`, `post`, `comment`, `story`, `stream` or `person`. The server notes who wrote it, where, and what it says at that
+moment, so an edit or a deletion doesn't take that away. In a DM the server can't read, so there `text` is what the
+one who reports it says it was.
+
+- What is in a Space goes to its members with `report.review`. The server's admins see all reports made here, and they are the
+  only ones to see those about DMs, public posts, stories, streams and people.
+- They get a notice (its `url` is `/s/<space>/reports` or `/reports`), with who and where but not what.
+- `get reports { space?, done, before? }`, newest first. `report.close { space?, report, outcome }` with `deleted`,
+  `removed`, `banned` or `dismissed` notes what was done about it. Doing it is an action of its own.
+- One person has one open report about the same thing.
+- What is in a Space on another server is reported to that server. Anything else goes to one's own admins, because the
+  other server may be what is complained about. Moderators on a third server find a report when they look, but get no notice.
 
 ### Embeds
 
@@ -362,6 +419,25 @@ code used, or an admin removing the second step) goes in the account log as `sec
 and the snapshot holds the last 20 the person hasn't dismissed. Apps show them until `security.seen { n }`
 says they were seen; the app whose `session` made the change shows nothing. The other devices are also
 notified, including the ones that the change signs out.
+
+### Names in a Space
+
+`member.nick { space, account, nick }` gives a member another name in one Space, up to 50 characters, or with an empty
+one takes it away. One's own needs nothing, someone else's `member.timeout` and a lower role. It is in the `member`
+events. A mention still uses the account's name.
+
+### Blocking a person
+
+`person.block { account, blocked }` is between two people and the same on all of someone's devices (`person.blocked` in
+the account log, and `blocked` in its snapshot). The other one isn't told. For the one who blocks:
+
+- the other can't start a DM with them, add them to a group, follow them, or like or comment on what they post,
+  and what they followed of each other ends;
+- their posts, comments, stories, videos and streams are left out, and nothing they do notifies;
+- in a Space both are in, their messages still come, because one's numbers must not have holes. The app draws them
+  closed. The same goes for a DM they had: the app doesn't show it.
+
+What the other can read doesn't change: a public post stays public.
 
 ## Permissions
 
@@ -519,7 +595,7 @@ with what a picture or film was made. The server gives them out as unnamed bytes
 An app keeps 40 key packages on the server and adds more when fewer than 20 are left. News of keys comes as
 `keys.changed` in the account's log.
 
-**Not built:** blocking a person, searching DMs (the server can't, and apps don't yet), reactions, and calls in DMs.
+**Not built:** searching DMs (the server can't, and apps don't yet), and calls in DMs.
 Messages an app has opened are in its own database as any others, so whoever can read a device's files can read them.
 
 ## Posts and feeds
@@ -987,7 +1063,7 @@ An admin can change these.
 - **No disk quota per person** yet, only the rate at which they can upload.
 - **A Space is at `mentions`** until someone chooses otherwise, so joining a busy one is quiet.
 - **Pushes say who, where and a short preview**, since only the device can read them.
-- **Anyone can follow anyone.** Approving followers and blocking people are in no task yet.
+- **Anyone can follow anyone** who hasn't blocked them. Approving followers is in no task yet.
 - **Comments have no link previews**, and don't appear by themselves while a post is open.
 - **Nobody signed out sees a post.** Public pages come with a decision about what is on them.
 - **A video is a post**, so that there is one way to say who may see it, comment on it and take it down.

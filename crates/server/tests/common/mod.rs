@@ -228,7 +228,7 @@ impl Live {
 
     pub async fn say(&mut self, space: Id, channel: Id, text: &str) -> (Id, i64) {
         let message = Id::new();
-        let n = self.act(Action::MessageSend { space, channel, message, text: text.into(), reply: None, files: vec![], secret: None }).await.unwrap();
+        let n = self.act(Action::MessageSend { space, channel, message, text: text.into(), reply: None, thread: None, poll: None, files: vec![], secret: None }).await.unwrap();
         (message, n)
     }
 
@@ -265,7 +265,7 @@ pub fn png(width: u32, height: u32, shade: u8) -> Vec<u8> {
 impl Live {
     pub async fn attach(&mut self, space: Id, channel: Id, text: &str, files: Vec<File>) -> Result<Id, Code> {
         let message = Id::new();
-        self.act(Action::MessageSend { space, channel, message, text: text.into(), reply: None, files, secret: None }).await?;
+        self.act(Action::MessageSend { space, channel, message, text: text.into(), reply: None, thread: None, poll: None, files, secret: None }).await?;
         Ok(message)
     }
 

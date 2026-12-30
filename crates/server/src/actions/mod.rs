@@ -3,10 +3,12 @@
 mod channels;
 mod dms;
 mod emotes;
+mod marks;
 mod members;
 mod mentions;
 mod notify;
 mod posts;
+mod reports;
 mod roles;
 mod spaces;
 mod stories;
@@ -14,7 +16,8 @@ mod streams;
 mod voice;
 
 pub use dms::store_keys;
-use purrlor_protocol::{Action, Change, Channel, Code, Embed, File, Id, Kind, LogId, MAX_FILES, MAX_TEXT, Message, Permission, Secret, decode, encode, is_hash, text};
+pub use marks::{keep_marks, marks};
+use purrlor_protocol::{Action, Change, Channel, Code, Embed, File, Id, Kind, LogId, MAX_FILES, MAX_TEXT, Marks, Message, Permission, Poll, Secret, decode, encode, is_hash, text};
 use sqlx::{FromRow, types::Uuid};
 
 use crate::{App, auth::sessions::Who, embed, error::{Error, Result}, log::Write, media, notify::Job, read::{self, FITS, Here}};
@@ -35,6 +38,8 @@ pub struct Stored {
     pub embeds: Option<Vec<u8>>,
     pub mentions: Option<Vec<u8>>,
     pub secret: Option<Vec<u8>>,
+    pub thread: Option<Uuid>,
+    pub marks: Option<Vec<u8>>,
 }
 
 pub fn list<T: serde::de::DeserializeOwned>(bytes: Option<Vec<u8>>) -> Vec<T> {
@@ -43,8 +48,9 @@ pub fn list<T: serde::de::DeserializeOwned>(bytes: Option<Vec<u8>>) -> Vec<T> {
 
 impl From<Stored> for Message {
     fn from(row: Stored) -> Self {
-        let Stored { id, n, changed, at, by, text, reply, edited, deleted, files, embeds, mentions, secret } = row;
-        Self { id: Id(id), n, changed, at, by, text, reply: reply.map(Id), edited, deleted, files: list(files), embeds: list(embeds), mentions: mentions.and_then(|bytes| decode(&bytes).ok()).unwrap_or_default(), secret: secret.and_then(|bytes| decode(&bytes).ok()) }
+        let Stored { id, n, changed, at, by, text, reply, edited, deleted, files, embeds, mentions, secret, thread, marks } = row;
+        let marks = marks.and_then(|bytes| decode(&bytes).ok()).unwrap_or_default();
+        Self { id: Id(id), n, changed, at, by, text, reply: reply.map(Id), thread: thread.map(Id), marks, edited, deleted, files: list(files), embeds: list(embeds), mentions: mentions.and_then(|bytes| decode(&bytes).ok()).unwrap_or_default(), secret: secret.and_then(|bytes| decode(&bytes).ok()) }
     }
 }
 
@@ -134,8 +140,18 @@ impl Doing<'_> {
             Action::MemberKick { space, account, reason } => self.member_kick(space, account, &reason).await,
             Action::MemberBan { space, account, reason } => self.member_ban(space, account, &reason).await,
             Action::MemberUnban { space, account } => self.member_unban(space, account).await,
-            Action::MessageSend { space, channel, message, text, reply, files, secret } => {
-                let new = Message { id: message, n: 0, changed: 0, at: 0, by: self.who.name.clone(), text, reply, edited: false, deleted: false, files, mentions: Default::default(), embeds: Vec::new(), secret };
+            Action::MemberNick { space, account, nick } => self.member_nick(space, account, &nick).await,
+            Action::SpaceWords { space, words } => self.space_words(space, words).await,
+            Action::MessageReact { space, channel, message, what, on } => self.message_react(space, channel, message, what, on).await,
+            Action::MessagePin { space, channel, message, pinned } => self.message_pin(space, channel, message, pinned).await,
+            Action::PollVote { space, channel, message, options } => self.poll_vote(space, channel, message, options).await,
+            Action::PollEnd { space, channel, message } => self.poll_end(space, channel, message).await,
+            Action::ReportCreate { report, about, reason, text } => self.report_create(report, about, &reason, &text).await,
+            Action::ReportClose { space, report, outcome } => self.report_close(space, report, outcome).await,
+            Action::PersonBlock { account, blocked } => self.person_block(account, blocked).await,
+            Action::MessageSend { space, channel, message, text, reply, thread, poll, files, secret } => {
+                let marks = Marks { poll: poll.map(|poll| *poll), ..Marks::default() };
+                let new = Message { id: message, n: 0, changed: 0, at: 0, by: self.who.name.clone(), text, reply, thread, marks, edited: false, deleted: false, files, mentions: Default::default(), embeds: Vec::new(), secret };
                 self.message_send(space, channel, new).await
             }
             Action::MessageUnembed { space, channel, message, url } => self.message_unembed(space, channel, message, url).await,
@@ -214,6 +230,10 @@ impl Doing<'_> {
         if new.files.len() > MAX_FILES {
             return Err(Code::TooLarge.into());
         }
+        let fine = |poll: &Poll| poll.is_fine() && new.thread.is_none() && new.secret.is_none() && !new.text.trim().is_empty();
+        if !new.marks.poll.as_ref().is_none_or(fine) {
+            return Err(Code::BadRequest.into());
+        }
         message(&new.text, !new.files.is_empty() || new.secret.is_some())?;
         let log = LogId::Space(space);
         let (here, last) = self.enter(space).await?;
@@ -224,6 +244,15 @@ impl Doing<'_> {
             return if same { Ok((log, row.n)) } else { Err(Code::Conflict.into()) };
         }
         here.need(Permission::MessageSend, Some(&there))?;
+        if let Some(dm) = &here.space.dm {
+            if new.thread.is_some() || new.marks.poll.is_some() {
+                return Err(Code::BadRequest.into());
+            }
+            if dm.pair {
+                let other: Vec<Id> = dm.people.iter().map(|person| person.id).filter(|id| *id != self.who.account).collect();
+                self.on_terms(&other).await?;
+            }
+        }
         if there.kind == Kind::Category {
             return Err(Code::BadRequest.into());
         }
@@ -241,6 +270,17 @@ impl Doing<'_> {
                 return Err(Code::BadRequest.into());
             }
         }
+        if let Some(root) = new.thread {
+            let row = in_there(self.write, channel, root).await?;
+            if row.deleted {
+                return Err(Code::NotFound.into());
+            }
+            if row.thread.is_some() {
+                return Err(Code::BadRequest.into());
+            }
+        }
+        let said: Vec<&str> = std::iter::once(new.text.as_str()).chain(new.marks.poll.iter().flat_map(|poll| &poll.options).map(String::as_str)).collect();
+        self.allowed(&here, Some(&there), &said).await?;
         if !new.files.is_empty() {
             here.need(Permission::MessageFiles, Some(&there))?;
             new.files = self.files(std::mem::take(&mut new.files)).await?;
@@ -255,8 +295,8 @@ impl Doing<'_> {
         let (mentions, mentioned) = found.columns();
         new.mentions = found.mentions;
         let files = (!new.files.is_empty()).then(|| encode(&new.files));
-        let made = sqlx::query("insert into messages (id, channel, n, changed, at, by, text, reply, files, linked, mentions, mentioned, secret) values ($1, $2, $3, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) on conflict (id) do nothing")
-            .bind(new.id.0).bind(channel.0).bind(new.n).bind(at).bind(&new.by).bind(&new.text).bind(new.reply.map(|id| id.0)).bind(files).bind(text::has_link(&new.text)).bind(mentions).bind(mentioned).bind(kept(new.secret.as_deref()))
+        let made = sqlx::query("insert into messages (id, channel, n, changed, at, by, text, reply, files, linked, mentions, mentioned, secret, thread, marks) values ($1, $2, $3, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) on conflict (id) do nothing")
+            .bind(new.id.0).bind(channel.0).bind(new.n).bind(at).bind(&new.by).bind(&new.text).bind(new.reply.map(|id| id.0)).bind(files).bind(text::has_link(&new.text)).bind(mentions).bind(mentioned).bind(kept(new.secret.as_deref())).bind(new.thread.map(|id| id.0)).bind(marks(&new))
             .execute(self.write.db()).await?;
         if made.rows_affected() == 0 {
             return Err(Code::Conflict.into());
@@ -268,7 +308,12 @@ impl Doing<'_> {
             *self.links = Some(embed::On::Message { space, message: new.id });
         }
         self.write.jobs.push(Job::Message { space, channel, message: new.id });
-        Ok((log, self.write.add(log, &self.who.name, Some(channel), |_| Change::MessageNew(new)).await?))
+        let (thread, change) = (new.thread, Change::MessageNew(new));
+        let n = self.write.add(log, &self.who.name, Some(channel), |_| change.clone()).await?;
+        if let Some(root) = thread {
+            self.in_thread(root, n, &change).await?;
+        }
+        Ok((log, n))
     }
 
     /// The files of a new message as the server knows them. Each must be one they uploaded or can see already,
@@ -318,6 +363,7 @@ impl Doing<'_> {
         }
         here.need(Permission::MessageSend, Some(&there))?;
         self.check_secret(&here, &said, secret.as_deref()).await?;
+        self.allowed(&here, Some(&there), &[&said]).await?;
         let unembed: Vec<String> = sqlx::query_scalar("select unembed from messages where id = $1").bind(id.0).fetch_one(self.write.db()).await?;
         let wanted = embed::wanted(&said, &unembed);
         // Embeds of links that are still there stay until they are read again.
@@ -386,7 +432,16 @@ impl Doing<'_> {
         self.freed.extend(files);
         // The events that held its text go too. Batches say what they cover, so nobody takes it for a gap.
         sqlx::query("delete from events where message = $1").bind(id.0).execute(self.write.db()).await?;
-        Ok((log, self.write.add(log, &self.who.name, Some(channel), |_| Change::MessageDeleted { id }).await?))
+        let (thread, at) = (row.thread.map(Id), self.write.at);
+        let change = Change::MessageDeleted { id, thread };
+        let n = self.write.add(log, &self.who.name, Some(channel), |_| change.clone()).await?;
+        let mut left = Message::from(row);
+        left.follow(n, at, &self.who.name, &change);
+        keep_marks(self.write.db(), &left).await?;
+        if let Some(root) = thread {
+            self.in_thread(root, n, &change).await?;
+        }
+        Ok((log, n))
     }
 
     async fn read(&mut self, space: Id, channel: Id, n: i64) -> Done {

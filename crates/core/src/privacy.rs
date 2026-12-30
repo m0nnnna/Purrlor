@@ -39,6 +39,8 @@ impl Engine {
         }
         // Nothing the server says of what is in it counts.
         (message.embeds, message.mentions) = (Vec::new(), Default::default());
+        // Reactions and pins are its word. There are no threads and polls here, so one would be something it made up.
+        (message.thread, message.marks.replies, message.marks.poll) = (None, None, None);
         let Some(secret) = message.secret.take() else {
             // Nobody writes in the clear here, so whoever this is from, it isn't from them.
             message.text.clear();

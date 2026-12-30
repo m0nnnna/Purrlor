@@ -58,7 +58,7 @@ async fn sending_twice_is_harmless(db: PgPool) {
     let server = server(db.clone()).await;
     let (mut mochi, mut luna, space, channel) = two(&server).await;
     let message = Id::new();
-    let send = |text: &str| Action::MessageSend { space, channel, message, text: text.into(), reply: None, files: vec![], secret: None };
+    let send = |text: &str| Action::MessageSend { space, channel, message, text: text.into(), reply: None, thread: None, poll: None, files: vec![], secret: None };
     let n = mochi.act(send("once")).await.unwrap();
     assert_eq!(mochi.act(send("once")).await, Ok(n));
     assert_eq!(mochi.act(send("something else")).await, Err(Code::Conflict));
@@ -162,7 +162,7 @@ async fn frames_stay_under_the_limit(db: PgPool) {
     luna.open(space, channel, 0).await;
     // The longest message there can be, in letters that take four bytes.
     let long = "🐈".repeat(MAX_TEXT);
-    assert_eq!(mochi.act(Action::MessageSend { space, channel, message: Id::new(), text: format!("{long}!"), reply: None, files: vec![], secret: None }).await, Err(Code::TooLarge));
+    assert_eq!(mochi.act(Action::MessageSend { space, channel, message: Id::new(), text: format!("{long}!"), reply: None, thread: None, poll: None, files: vec![], secret: None }).await, Err(Code::TooLarge));
     for _ in 0..60 {
         mochi.say(space, channel, &long).await;
     }
@@ -192,7 +192,7 @@ async fn leaving_ends_what_you_see(db: PgPool) {
     luna.quiet().await;
     let denied = luna.ask(|id| FromApp::Open { id, space, channel, have: 0 }).await;
     assert!(matches!(denied, FromServer::Error { failure, .. } if failure.code == Code::NotFound));
-    for action in [Action::Read { space, channel, n: 1 }, Action::MessageSend { space, channel, message: Id::new(), text: "hi".into(), reply: None, files: vec![], secret: None }] {
+    for action in [Action::Read { space, channel, n: 1 }, Action::MessageSend { space, channel, message: Id::new(), text: "hi".into(), reply: None, thread: None, poll: None, files: vec![], secret: None }] {
         assert_eq!(luna.act(action).await, Err(Code::NotFound));
     }
     assert_eq!(mochi.act(Action::SpaceLeave { space }).await, Err(Code::Conflict), "an owner can't walk out");
@@ -253,7 +253,7 @@ async fn too_much_too_fast_waits(db: PgPool) {
     for _ in 0..5 {
         mochi.say(space, channel, "hi").await;
     }
-    let action = Action::MessageSend { space, channel, message: Id::new(), text: "hi".into(), reply: None, files: vec![], secret: None };
+    let action = Action::MessageSend { space, channel, message: Id::new(), text: "hi".into(), reply: None, thread: None, poll: None, files: vec![], secret: None };
     let answer = mochi.ask(|id| FromApp::Do { id, action }).await;
     assert!(matches!(answer, FromServer::Error { failure: Failure { code: Code::SlowDown, wait: Some(1..=1000), .. }, .. }), "{answer:?}");
 }

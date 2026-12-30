@@ -1,7 +1,7 @@
 //! Passing on what people here do and ask to the servers where those things live.
 use std::{sync::Arc, time::Duration};
 
-use purrlor_protocol::{Account, Action, Answer, Code, Feed, File, FromServer, Happened, Id, LogId, PeerAsk, Post, Query, Space, Told, decode, encode};
+use purrlor_protocol::{Account, Action, Answer, Code, Feed, File, FromServer, Happened, Id, LogId, PeerAsk, Post, Query, Reported, Space, Told, decode, encode};
 use reqwest::Url;
 use sqlx::{PgConnection, types::Uuid};
 use tokio::time::{Instant, sleep, timeout, timeout_at};
@@ -58,6 +58,19 @@ pub async fn route(app: &App, who: &Who, action: &Action) -> Result<Route> {
         return of_post(app, post).await;
     }
     match action {
+        // To those who look after the Space, wherever that is. Anything else is for this server's own admins, and so
+        // is a DM: the other server may be the one that is complained about.
+        Action::ReportCreate { about: Reported::Message { space, .. }, .. } => {
+            let dm: bool = sqlx::query_scalar("select exists (select from spaces where id = $1 and dm is not null)").bind(space.0).fetch_one(&app.db).await?;
+            if dm { Ok(Route::Here) } else { of_space(app, *space).await }
+        }
+        Action::ReportCreate { about: Reported::Post { post } | Reported::Comment { post, .. }, .. } => {
+            let space: Option<Uuid> = sqlx::query_scalar("select space from posts where id = $1 and space is not null").bind(post.0).fetch_optional(&app.db).await?;
+            match space {
+                Some(space) => of_space(app, Id(space)).await,
+                None => Ok(Route::Here),
+            }
+        }
         Action::SpaceJoin { server: Some(server), .. } => Ok(to(app, Some(server))),
         Action::SpaceJoin { space, .. } => Ok(match of_space(app, *space).await? {
             Route::Unknown => Route::Here,
@@ -80,7 +93,8 @@ pub async fn route(app: &App, who: &Who, action: &Action) -> Result<Route> {
 
 /// What someone of another server may do here at all: things with what lives here, and nothing as if they lived here.
 pub fn may_come(action: &Action) -> bool {
-    action.space().is_some() || action.post().is_some() || matches!(action, Action::SpaceJoin { .. } | Action::FollowPerson { .. }) || matches!(action, Action::DmStart { people, .. } if people.len() == 1)
+    let theirs = matches!(action, Action::SpaceJoin { .. } | Action::FollowPerson { .. } | Action::ReportCreate { about: Reported::Message { .. } | Reported::Post { .. } | Reported::Comment { .. }, .. });
+    theirs || action.space().is_some() || action.post().is_some() || matches!(action, Action::DmStart { people, .. } if people.len() == 1)
 }
 
 /// Where something is asked for.
@@ -89,6 +103,7 @@ pub async fn route_query(app: &App, query: &Query) -> Result<Route> {
         return Ok(Route::Here);
     }
     match query {
+        Query::Reports { space: Some(space), .. } | Query::Words { space } | Query::Pins { space, .. } | Query::Thread { space, .. } | Query::Threads { space, .. } => of_space(app, *space).await,
         Query::Invites { space } | Query::Bans { space } | Query::Audit { space, .. } | Query::DmKeys { space, .. } | Query::Voice { space, .. } | Query::Feed { feed: Feed::Space(space), .. } => of_space(app, *space).await,
         Query::Invite { server, .. } => Ok(to(app, server.as_deref())),
         Query::Feed { feed: Feed::Person(person), .. } => of_person(app, *person).await,
@@ -102,7 +117,7 @@ pub async fn route_query(app: &App, query: &Query) -> Result<Route> {
 }
 
 pub fn may_ask(query: &Query) -> bool {
-    matches!(query, Query::Invites { .. } | Query::Bans { .. } | Query::Audit { .. } | Query::DmKeys { .. } | Query::Voice { .. } | Query::Invite { .. } | Query::Post { .. } | Query::Comments { .. } | Query::Profile { .. }
+    matches!(query, Query::Reports { space: Some(_), .. } | Query::Words { .. } | Query::Pins { .. } | Query::Thread { .. } | Query::Threads { .. } | Query::Invites { .. } | Query::Bans { .. } | Query::Audit { .. } | Query::DmKeys { .. } | Query::Voice { .. } | Query::Invite { .. } | Query::Post { .. } | Query::Comments { .. } | Query::Profile { .. }
         | Query::Feed { feed: Feed::Space(_) | Feed::Person(_), .. })
 }
 
@@ -307,7 +322,29 @@ async fn localised(app: &App, peer: &Peer, who: &Who, about: Option<Id>, answer:
             return posts::profile(app, &mut db, who, &name).await;
         }
         Answer::Invite { space, members } => return Ok(Answer::Invite { space: Space { server: Some(peer.domain.clone()), ..space }, members }),
-        answer @ (Answer::Invites { .. } | Answer::Bans { .. } | Answer::Audit { .. } | Answer::DmKeys { .. }) => return Ok(answer),
+        answer @ (Answer::Messages { .. } | Answer::Thread { .. }) => {
+            let (root, mut messages, more) = match answer {
+                Answer::Thread { root, messages, more } => (Some(root), messages, more),
+                Answer::Messages { messages, more } => (None, messages, more),
+                _ => return Err(malformed(peer, "an answer to something else")),
+            };
+            // Of another server's message only what could be kept here is shown, and its files to this person alone.
+            if root.as_ref().is_some_and(|root| !super::copy::sane(root)) {
+                return Err(malformed(peer, "a thread that can't be shown"));
+            }
+            messages.retain(super::copy::sane);
+            let shown: Vec<File> = messages.iter().chain(root.as_deref()).flat_map(|message| message.files.iter().chain(message.embeds.iter().flat_map(|embed| embed.files()))).cloned().collect();
+            for file in shown {
+                if files::note(app, &mut tx, &peer.domain, &file).await? {
+                    sqlx::query("insert into shown (account, hash, at) values ($1, $2, $3) on conflict (account, hash) do update set at = $3").bind(who.account.0).bind(file.hash()).bind(now()).execute(&mut *tx).await?;
+                }
+            }
+            match root {
+                Some(root) => Answer::Thread { root, messages, more },
+                None => Answer::Messages { messages, more },
+            }
+        }
+        answer @ (Answer::Words { .. } | Answer::Reports { .. } | Answer::Invites { .. } | Answer::Bans { .. } | Answer::Audit { .. } | Answer::DmKeys { .. }) => return Ok(answer),
         Answer::Voice { address, token } => {
             // Only where that server said its calls are: anything else the page couldn't reach anyway.
             let there = super::lock(&peer.calls).clone();
@@ -409,7 +446,7 @@ pub async fn heard(app: &App, peer: &Arc<Peer>, told: Told) -> Result<()> {
             if !news::store_person(app, &mut tx, peer, &by).await? {
                 return Err(Code::Conflict.into());
             }
-            let made: Option<i64> = sqlx::query_scalar("insert into activity (id, account, at, what, by, post, about, said) select $1, $2, $3, $4, $5, id, $7, $8 from posts where id = $6 and home = $9 on conflict (id) where said is not null do nothing returning n")
+            let made: Option<i64> = sqlx::query_scalar("insert into activity (id, account, at, what, by, post, about, said) select $1, $2, $3, $4, $5, id, $7, $8 from posts where id = $6 and home = $9 and not exists (select from blocks where account = $2 and blocked = $5) on conflict (id) where said is not null do nothing returning n")
                 .bind(id.0).bind(account.0).bind(at.min(now())).bind(what.name()).bind(by.account.0).bind(post.0).bind(about.map(|id| id.0)).bind(posts::preview(&text)).bind(&peer.domain).fetch_optional(&mut *tx).await?;
             tx.commit().await?;
             if let Some(n) = made {

@@ -37,7 +37,7 @@ impl IntoResponse for Error {
         let status = match self.0.code {
             Code::BadRequest | Code::Unknown => StatusCode::BAD_REQUEST,
             Code::SignedOut => StatusCode::UNAUTHORIZED,
-            Code::StepUp | Code::NeedsSecond | Code::Forbidden => StatusCode::FORBIDDEN,
+            Code::StepUp | Code::NeedsSecond | Code::Forbidden | Code::BlockedWord => StatusCode::FORBIDDEN,
             Code::NotFound => StatusCode::NOT_FOUND,
             Code::Conflict => StatusCode::CONFLICT,
             Code::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,

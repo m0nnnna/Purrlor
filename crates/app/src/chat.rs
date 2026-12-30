@@ -759,7 +759,7 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
             if (now.is_empty() && sent.is_empty()) || now.chars().count() > MAX_TEXT {
                 return;
             }
-            app.act(Action::MessageSend { space, channel, message: Id::new(), text: now, reply: reply.take(), files: sent, secret: None });
+            app.act(Action::MessageSend { space, channel, message: Id::new(), text: now, reply: reply.take(), thread: None, poll: None, files: sent, secret: None });
             files.write().clear();
             text.set(String::new());
             app.set_note(&draft, "");

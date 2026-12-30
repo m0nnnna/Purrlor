@@ -139,7 +139,7 @@ impl Den {
 }
 
 fn say(space: Id, channel: Id, text: &str, secret: Option<Box<Secret>>) -> Action {
-    Action::MessageSend { space, channel, message: Id::new(), text: text.into(), reply: None, files: vec![], secret }
+    Action::MessageSend { space, channel, message: Id::new(), text: text.into(), reply: None, thread: None, poll: None, files: vec![], secret }
 }
 
 fn mls(group: i64, starts: Option<&[Id]>) -> Option<Mls> {
@@ -239,7 +239,7 @@ async fn a_message_is_sealed_to_everyone_there_and_to_nobody_else(db: PgPool) {
     let mut file = upload(&den.server, &den.mochi.token, &png(4, 4, 1)).await;
     (file.name, file.key) = ("us two.png".into(), Some(bytes(8, 32)));
     let message = Id::new();
-    let send = Action::MessageSend { space, channel, message, text: String::new(), reply: None, files: vec![file], secret: right.clone() };
+    let send = Action::MessageSend { space, channel, message, text: String::new(), reply: None, thread: None, poll: None, files: vec![file], secret: right.clone() };
     let n = den.mochi.ok(send.clone()).await;
     assert_eq!(den.mochi.ok(send).await, n, "once, however often it is sent");
     let (_, _, messages) = den.luna.live.open(space, channel, 0).await;

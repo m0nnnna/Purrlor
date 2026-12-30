@@ -946,10 +946,10 @@ pub async fn list(app: &App, db: &mut PgConnection, who: &Who, by: Option<Id>, b
     let by = by.map(|by| by.0);
     let live: Vec<Row> = match before {
         Some(_) => Vec::new(),
-        None => sqlx::query_as(rows!("s.ended is null and ($1::uuid is null or s.account = $1) order by s.n desc limit 100")).bind(by).fetch_all(&mut *db).await?,
+        None => sqlx::query_as(rows!("s.ended is null and ($1::uuid is null or s.account = $1) and not exists (select from blocks b where b.account = $2 and b.blocked = s.account and $1 is null) order by s.n desc limit 100")).bind(by).bind(who.account.0).fetch_all(&mut *db).await?,
     };
-    let mut ended: Vec<Row> = sqlx::query_as(rows!("s.ended >= $3 and ($1::uuid is null or s.account = $1) and s.n < $2 and exists (select from stream_parts p where p.stream = s.id) order by s.n desc limit $4"))
-        .bind(by).bind(before.unwrap_or(i64::MAX)).bind(gone_before(set)).bind(REPLAYS as i64 + 1).fetch_all(&mut *db).await?;
+    let mut ended: Vec<Row> = sqlx::query_as(rows!("s.ended >= $3 and ($1::uuid is null or s.account = $1) and s.n < $2 and not exists (select from blocks b where b.account = $5 and b.blocked = s.account and $1 is null) and exists (select from stream_parts p where p.stream = s.id) order by s.n desc limit $4"))
+        .bind(by).bind(before.unwrap_or(i64::MAX)).bind(gone_before(set)).bind(REPLAYS as i64 + 1).bind(who.account.0).fetch_all(&mut *db).await?;
     let more = ended.len() > REPLAYS;
     ended.truncate(REPLAYS);
     let mut made = |rows: Vec<Row>| rows.into_iter().map(|row| row.stream(app, set, &mut opens)).collect();

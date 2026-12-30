@@ -9,7 +9,7 @@ mod secret;
 mod store;
 pub mod text;
 
-pub use client::{Client, Options, Status};
+pub use client::{Client, Options, Status, ThreadShown};
 pub use engine::{Engine, Privacy, Recovery, Verdict};
 pub use net::{now, sleep, within};
 pub use room::Room;

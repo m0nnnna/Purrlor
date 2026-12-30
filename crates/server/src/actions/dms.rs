@@ -29,6 +29,7 @@ pub async fn store_keys(write: &mut Write, keys: &AccountKeys) -> Result<()> {
 impl Doing<'_> {
     pub(super) async fn dm_start(&mut self, id: Id, channel: Id, people: Vec<Id>) -> Done {
         let me = self.who.account;
+        self.on_terms(&people).await?;
         let people = self.reachable(people).await?;
         self.app.buckets.take(format!("dm {me}"), self.app.config.limits.dms)?;
         let pair = (people.len() == 1).then(|| {
@@ -76,6 +77,7 @@ impl Doing<'_> {
             return Err(Code::TooLarge.into());
         }
         let new = self.reachable(new).await?;
+        self.on_terms(&new).await?;
         Ok((LogId::Space(id), self.let_in(id, new).await?))
     }
 

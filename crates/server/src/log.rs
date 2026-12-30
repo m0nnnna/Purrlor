@@ -148,6 +148,7 @@ pub async fn drop_old(pool: &PgPool) -> sqlx::Result<u64> {
         .bind(before).execute(&mut *tx).await?;
     sqlx::query("delete from invites where until < $1 or used >= uses").bind(now()).execute(&mut *tx).await?;
     sqlx::query("delete from timeouts where until < $1").bind(now()).execute(&mut *tx).await?;
+    sqlx::query("delete from shown where at < $1").bind(now() - 24 * 60 * 60 * 1000).execute(&mut *tx).await?;
     sqlx::query("delete from posts_gone where at < now() - make_interval(days => $1)").bind(KEEP_DAYS as i32).execute(&mut *tx).await?;
     sqlx::query("delete from activity where at < $1").bind(now() - KEEP_ACTIVITY * 24 * 60 * 60 * 1000).execute(&mut *tx).await?;
     let dropped = sqlx::query("delete from events using logs where logs.id = events.log and events.n < logs.first").execute(&mut *tx).await?;

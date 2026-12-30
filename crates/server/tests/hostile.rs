@@ -163,7 +163,7 @@ async fn a_server_that_lies_changes_nothing_that_isnt_its_own(db: PgPool) {
     let state = State {
         space: Space { id: den, name: "Den".into(), description: String::new(), owner: rogue.eve.account, public: false, dm: None, server: None }, owner: rogue.eve(), roles: vec![role(den)], channels: vec![channel(lair)], emotes: vec![], calls: vec![],
     };
-    let member = |id: Id, name: &str| Placed { member: Member { account: id, name: name.into(), roles: vec![], timeout: 0, muted: false }, since: 1, changed: 1 };
+    let member = |id: Id, name: &str| Placed { member: Member { account: id, name: name.into(), roles: vec![], timeout: 0, muted: false, nick: String::new() }, since: 1, changed: 1 };
     let begin = async |rogue: &mut Rogue, space: Id, state: &State| {
         rogue.put(&ToPeer::Whole { space, at: Position { epoch: 1, n: next - 1 }, state: state.clone() });
         rogue.say(&purr, ToPeer::Members { space, members: vec![member(rogue.eve.account, &rogue.eve.name), member(mochi.id, &mochi.name), member(tofu.id, &tofu.name)], more: false }).await;
@@ -176,7 +176,7 @@ async fn a_server_that_lies_changes_nothing_that_isnt_its_own(db: PgPool) {
 
     // Now it lies. After each, the Space of its own is begun again, in case that was given up.
     let by = rogue.eve();
-    let words = |id: Id, n: i64| Message { id, n, changed: n, at: now() * 1000, by: "@mochi:purr.example".into(), text: "a lie".into(), reply: None, edited: false, deleted: false, files: vec![], mentions: Mentions::default(), embeds: vec![], secret: None };
+    let words = |id: Id, n: i64| Message { id, n, changed: n, at: now() * 1000, by: "@mochi:purr.example".into(), text: "a lie".into(), reply: None, edited: false, thread: None, marks: Default::default(), deleted: false, files: vec![], mentions: Mentions::default(), embeds: vec![], secret: None };
     let event = |n: i64, channel: Option<Id>, change: Change| {
         let (kind, data) = change.parts();
         Event { n, at: now() * 1000, by: by.name.clone(), channel, kind, data }
@@ -199,8 +199,12 @@ async fn a_server_that_lies_changes_nothing_that_isnt_its_own(db: PgPool) {
         ("a message in a channel here", batch(den, next, vec![event(next, Some(general), Change::MessageNew(words(Id::new(), next)))], None)),
         ("a message from here", batch(den, next, vec![event(next, Some(lair), Change::MessageNew(words(message, next)))], None)),
         ("a message from here, edited", batch(den, next, vec![event(next, Some(lair), Change::MessageEdited(Message { changed: next + 100, ..words(message, next) }))], None)),
-        ("a message from here, deleted", batch(den, next, vec![event(next, Some(lair), Change::MessageDeleted { id: message })], None)),
-        ("the same where it is", batch(den, next, vec![event(next, Some(general), Change::MessageDeleted { id: message })], None)),
+        ("a message from here, deleted", batch(den, next, vec![event(next, Some(lair), Change::MessageDeleted { id: message, thread: None })], None)),
+        ("the same where it is", batch(den, next, vec![event(next, Some(general), Change::MessageDeleted { id: message, thread: None })], None)),
+        ("a reaction to one from here", batch(den, next, vec![event(next, Some(lair), Change::MessageReacted { id: message, what: "❤️".into(), on: true })], None)),
+        ("the same where it is", batch(den, next, vec![event(next, Some(general), Change::MessageReacted { id: message, what: "❤️".into(), on: true })], None)),
+        ("one from here is pinned", batch(den, next, vec![event(next, Some(lair), Change::MessagePinned { id: message, pinned: true })], None)),
+        ("an answer in the thread of one from here", batch(den, next, vec![event(next, Some(lair), Change::MessageNew(Message { thread: Some(message), ..words(Id::new(), next) }))], None)),
         ("embeds for one from here", batch(den, next, vec![event(next, Some(lair), Change::MessageEmbeds { id: message, embeds: vec![] })], None)),
         ("an emote from here, deleted", batch(den, next, vec![event(next, None, Change::EmoteDeleted { emote })], None)),
         ("a role from here, deleted", batch(den, next, vec![event(next, None, Change::RoleDeleted { role: own_role })], None)),

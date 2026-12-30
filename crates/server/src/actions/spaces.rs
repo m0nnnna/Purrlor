@@ -137,7 +137,7 @@ impl Doing<'_> {
     pub(super) async fn enrol(&mut self, id: Id, me: Id, name: &str) -> Result<i64> {
         let timeout: Option<i64> = sqlx::query_scalar("select until from timeouts where space = $1 and account = $2").bind(id.0).bind(me.0).fetch_optional(self.write.db()).await?;
         let muted: bool = sqlx::query_scalar("select exists (select from voice_mutes where space = $1 and account = $2)").bind(id.0).bind(me.0).fetch_one(self.write.db()).await?;
-        let member = Member { account: me, name: name.into(), roles: vec![], timeout: timeout.unwrap_or(0), muted };
+        let member = Member { account: me, name: name.into(), roles: vec![], timeout: timeout.unwrap_or(0), muted, nick: String::new() };
         let (_, n) = self.tell(id, Change::MemberJoined(member)).await?;
         sqlx::query("insert into members (space, account, since, changed) values ($1, $2, $3, $3)").bind(id.0).bind(me.0).bind(n).execute(self.write.db()).await?;
         // Posts from before they came aren't new to them.

@@ -259,7 +259,7 @@ impl Live<'_> {
             }
             None => {
                 let at = Position { epoch: place.epoch, n: place.last };
-                let state = read::account(&mut db, &self.who, &spaces).await?;
+                let state = read::account(self.app, &mut db, &self.who, &spaces).await?;
                 self.socket.send(&FromServer::Snapshot { log: mine, at, state }).await?;
             }
         }

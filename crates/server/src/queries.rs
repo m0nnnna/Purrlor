@@ -1,7 +1,7 @@
 //! What people can look up: lists that aren't kept on every device.
 use std::collections::BTreeMap;
 
-use purrlor_protocol::{AccountKeys, Address, Answer, Asking, Audit, Ban, ByteBuf, Code, Device, DeviceKeys, Hit, Id, Invite, MAX_SEARCH, Message, MyKeys, Permission, PersonKeys, Query, Starts, hash_of, is_hash};
+use purrlor_protocol::{Account, AccountKeys, Address, Answer, Asking, Audit, Ban, ByteBuf, Closed, Code, Device, DeviceKeys, Hit, Id, Invite, MAX_PINS, MAX_SEARCH, Message, MyKeys, Outcome, PAGE, Permission, PersonKeys, Query, Report, Reported, Starts, decode, hash_of, is_hash};
 use sqlx::{FromRow, PgConnection, Postgres, QueryBuilder, types::Uuid};
 
 use crate::{App, actions::Stored, auth::sessions::Who, error::Result, log::now, media, posts::{self, Only}, read::{self, FITS, Here}, stories, streams};
@@ -118,6 +118,40 @@ pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
             }
             Ok(Answer::Media { addresses, seconds: (until - now() / 1000).max(0) as u64 })
         }
+        Query::Pins { space, channel } => {
+            let (floor, _) = look(app, &mut db, who, space, channel).await?;
+            let rows = sqlx::query_as("select * from messages where channel = $1 and pinned and n > $2 and not deleted order by n desc limit $3").bind(channel.0).bind(floor).bind(MAX_PINS).fetch_all(&mut *db).await?;
+            let (messages, whole) = read::fit(rows, usize::MAX, FITS);
+            Ok(Answer::Messages { messages, more: !whole })
+        }
+        Query::Thread { space, channel, message, before } => {
+            look(app, &mut db, who, space, channel).await?;
+            let root: Option<Stored> = sqlx::query_as("select * from messages where id = $1 and channel = $2 and thread is null").bind(message.0).bind(channel.0).fetch_optional(&mut *db).await?;
+            let root = Box::new(root.ok_or(Code::NotFound)?.into());
+            let rows = sqlx::query_as("select * from messages where thread = $1 and channel = $2 and n < $3 and not deleted order by n desc limit $4").bind(message.0).bind(channel.0).bind(before.unwrap_or(i64::MAX)).bind(PAGE + 1).fetch_all(&mut *db).await?;
+            let (mut messages, whole) = read::fit(rows, PAGE as usize, FITS);
+            messages.reverse();
+            Ok(Answer::Thread { root, messages, more: !whole })
+        }
+        Query::Threads { space, channel, before } => {
+            look(app, &mut db, who, space, channel).await?;
+            let rows = sqlx::query_as("select * from messages where channel = $1 and replied < $2 order by replied desc, id limit $3").bind(channel.0).bind(before.unwrap_or(i64::MAX)).bind(PAGE + 1).fetch_all(&mut *db).await?;
+            let (messages, whole) = read::fit(rows, PAGE as usize, FITS);
+            Ok(Answer::Messages { messages, more: !whole })
+        }
+        Query::Words { space } => {
+            Here::find(app, &mut db, who, space, now()).await?.need(Permission::SpaceManage, None)?;
+            let words = sqlx::query_scalar("select words from spaces where id = $1").bind(space.0).fetch_one(&mut *db).await?;
+            Ok(Answer::Words { words })
+        }
+        Query::Reports { space, done, before } => {
+            match space {
+                Some(space) => Here::find(app, &mut db, who, space, now()).await?.need(Permission::ReportReview, None)?,
+                None if who.admin => {}
+                None => return Err(Code::Forbidden.into()),
+            }
+            reports(app, &mut db, space, done, before).await
+        }
         Query::Voice { space, channel } => {
             let here = Here::find(app, &mut db, who, space, now()).await?;
             let there = here.channel(&mut db, channel).await?;
@@ -150,6 +184,44 @@ pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
             search(&mut db, Search { channels, words, author, files, links, before }).await
         }
     }
+}
+
+/// Where a member can read from in a channel they can see, and the channel.
+async fn look(app: &App, db: &mut PgConnection, who: &Who, space: Id, channel: Id) -> Result<(i64, purrlor_protocol::Channel)> {
+    let here = Here::find(app, db, who, space, now()).await?;
+    let there = here.channel(db, channel).await?;
+    Ok((read::floor(db, &here.space, who.account).await?, there))
+}
+
+#[derive(FromRow)]
+struct ReportRow {
+    id: Uuid,
+    at: i64,
+    name: String,
+    about: Vec<u8>,
+    author: Uuid,
+    author_name: String,
+    place: String,
+    text: String,
+    reason: String,
+    done_by: Option<String>,
+    done_at: Option<i64>,
+    outcome: Option<String>,
+}
+
+async fn reports(app: &App, db: &mut PgConnection, space: Option<Id>, done: bool, before: Option<Id>) -> Result<Answer> {
+    let rows: Vec<ReportRow> = sqlx::query_as(
+        "select r.*, a.name from reports r join accounts a on a.id = r.by
+         where ($1::uuid is null or r.space = $1) and (r.done_at is not null) = $2 and ($3::uuid is null or (r.at, r.id) < (select b.at, b.id from reports b where b.id = $3))
+         order by r.at desc, r.id desc limit $4",
+    ).bind(space.map(|id| id.0)).bind(done).bind(before.map(|id| id.0)).bind(LINES as i64 + 1).fetch_all(db).await?;
+    let (rows, more) = page(rows, LINES);
+    let reports = rows.into_iter().map(|row| Report {
+        id: Id(row.id), at: row.at, by: app.full_name(&row.name), about: decode(&row.about).unwrap_or(Reported::Unknown), author: Account { id: Id(row.author), name: row.author_name },
+        place: row.place, text: row.text, reason: row.reason,
+        done: row.done_by.zip(row.done_at).map(|(by, at)| Closed { by, at, outcome: Outcome::from_name(row.outcome.as_deref().unwrap_or_default()) }),
+    }).collect();
+    Ok(Answer::Reports { reports, more })
 }
 
 /// An ask is good for this long, in milliseconds.
@@ -275,7 +347,7 @@ async fn videos(app: &App, db: &mut PgConnection, who: &Who, words: Vec<String>,
         authors.push(query.build_query_scalar::<Uuid>().fetch_all(&mut *db).await?);
     }
     let mut query = QueryBuilder::<Postgres>::new("select p.n, p.id, p.account from posts p cross join (select ");
-    query.push_bind(who.account.0).push(concat!("::uuid as id) v where p.title is not null and p.audience = 'public' and ", posts::shared!("p.home"), " and ")).push(posts::seen!("p", "v.id"));
+    query.push_bind(who.account.0).push(concat!("::uuid as id) v where p.title is not null and p.audience = 'public' and ", posts::shared!("p.home"), " and ", posts::heeds!("v.id", "p.account"), " and ")).push(posts::seen!("p", "v.id"));
     for (word, authors) in words.into_iter().zip(authors) {
         query.push(" and (p.search @@ ");
         matches(&mut query, word);

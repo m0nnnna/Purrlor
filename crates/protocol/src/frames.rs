@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AccountKeys, Activity, Addresses, Audience, Audit, Ban, ByteBuf, Comment, Counts, Device, Event, Feed, File, Id, Invite, Kind, Level, Line, LogId, Member, Message, Muted, MyKeys, Notice, Page, Permissions, Person, PersonKeys, Position, Post, Profile, Rule, Secret, Snapshot, Space, Starts, StoriesOf, Stream, StreamNow, StreamPage, StreamSetup, Video, VideoChange};
+use crate::{AccountKeys, Activity, Addresses, Audience, Audit, Ban, ByteBuf, Comment, Counts, Device, Event, Feed, File, Id, Invite, Kind, Level, Line, LogId, Member, Message, Muted, MyKeys, Notice, Outcome, Page, Permissions, Person, PersonKeys, Poll, Position, Post, Profile, Report, Reported, Rule, Secret, Snapshot, Space, Starts, StoriesOf, Stream, StreamNow, StreamPage, StreamSetup, Video, VideoChange};
 
 /// What an app sends.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -92,6 +92,9 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         public: Option<bool>,
     },
+    /// All the words and phrases that can't be said in this Space, except by who may delete messages.
+    #[serde(rename = "space.words")]
+    SpaceWords { space: Id, words: Vec<String> },
     /// Makes another member the owner.
     #[serde(rename = "space.give")]
     SpaceGive { space: Id, account: Id },
@@ -176,6 +179,10 @@ pub enum Action {
     /// Gives someone a role or takes it away.
     #[serde(rename = "member.role")]
     MemberRole { space: Id, account: Id, role: Id, has: bool },
+    /// What someone is called in this Space: oneself, or someone lower for who may time them out. An empty one
+    /// takes it away.
+    #[serde(rename = "member.nick")]
+    MemberNick { space: Id, account: Id, #[serde(default)] nick: String },
     /// Lets someone only read for so many minutes. 0 ends it.
     #[serde(rename = "member.timeout")]
     MemberTimeout { space: Id, account: Id, minutes: u32, #[serde(default)] reason: String },
@@ -217,6 +224,12 @@ pub enum Action {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reply: Option<Id>,
+        /// Puts it in this message's thread. That one can't be in a thread itself. Not in a DM.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<Id>,
+        /// Makes it a poll, which asks what the text says. Not in a DM or a thread.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        poll: Option<Box<Poll>>,
         /// Uploaded before. The server takes `media` and `name` from these and says the rest itself.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         files: Vec<File>,
@@ -235,6 +248,17 @@ pub enum Action {
     },
     #[serde(rename = "message.delete")]
     MessageDelete { space: Id, channel: Id, message: Id },
+    /// Reacts with an emoji or a custom emote of the Space, or takes that back.
+    #[serde(rename = "message.react")]
+    MessageReact { space: Id, channel: Id, message: Id, what: String, on: bool },
+    #[serde(rename = "message.pin")]
+    MessagePin { space: Id, channel: Id, message: Id, pinned: bool },
+    /// What this person chooses, by place from 0, in place of what they chose before. Nothing takes it back.
+    #[serde(rename = "poll.vote")]
+    PollVote { space: Id, channel: Id, message: Id, options: Vec<u32> },
+    /// Whoever started it, or who may delete messages.
+    #[serde(rename = "poll.end")]
+    PollEnd { space: Id, channel: Id, message: Id },
     /// The sender takes one link's embed away.
     #[serde(rename = "message.unembed")]
     MessageUnembed { space: Id, channel: Id, message: Id, url: String },
@@ -247,6 +271,29 @@ pub enum Action {
     EmoteDelete { space: Id, emote: Id },
     #[serde(rename = "read")]
     Read { space: Id, channel: Id, n: i64 },
+    /// Tells those who look after the Space it is in, and the server's admins. `text` is what a DM said, which
+    /// the server can't know.
+    #[serde(rename = "report.create")]
+    ReportCreate {
+        report: Id,
+        about: Reported,
+        #[serde(default)]
+        reason: String,
+        #[serde(default)]
+        text: String,
+    },
+    /// Notes what was done about a report. It does nothing else. With `space` one of that Space's.
+    #[serde(rename = "report.close")]
+    ReportClose {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space: Option<Id>,
+        report: Id,
+        outcome: Outcome,
+    },
+    /// Whoever is blocked can't start a DM with this person or write in the one they have, and nobody hears of
+    /// what they do. Apps don't show what they write.
+    #[serde(rename = "person.block")]
+    PersonBlock { account: Id, blocked: bool },
     /// How much to be told about a Space, or one channel. Without a level it goes back to the default.
     #[serde(rename = "notify.level")]
     NotifyLevel {
@@ -435,6 +482,7 @@ impl Action {
             | Self::RoleCreate { space, .. } | Self::RoleChange { space, .. } | Self::RoleOrder { space, .. } | Self::RoleDelete { space, .. }
             | Self::MemberRole { space, .. } | Self::MemberTimeout { space, .. } | Self::MemberKick { space, .. } | Self::MemberBan { space, .. } | Self::MemberUnban { space, .. }
             | Self::InviteCreate { space, .. } | Self::InviteDelete { space, .. } | Self::VoiceMute { space, .. } | Self::VoiceMove { space, .. }
+            | Self::SpaceWords { space, .. } | Self::MemberNick { space, .. } | Self::MessageReact { space, .. } | Self::MessagePin { space, .. } | Self::PollVote { space, .. } | Self::PollEnd { space, .. } | Self::ReportClose { space: Some(space), .. }
             | Self::MessageSend { space, .. } | Self::MessageEdit { space, .. } | Self::MessageDelete { space, .. } | Self::MessageUnembed { space, .. }
             | Self::EmoteAdd { space, .. } | Self::EmoteRename { space, .. } | Self::EmoteDelete { space, .. } | Self::DmAdd { space, .. }
             | Self::PostCreate { audience: Audience::Space(space), .. } => Some(space),
@@ -485,6 +533,42 @@ pub enum Query {
     /// The audit log, newest first.
     #[serde(rename = "audit")]
     Audit { space: Id, #[serde(default)] before: Option<i64> },
+    /// A channel's pinned messages, newest first.
+    #[serde(rename = "pins")]
+    Pins { space: Id, channel: Id },
+    /// What is in a message's thread, oldest first: the newest page of it, or the one before a number.
+    #[serde(rename = "thread")]
+    Thread {
+        space: Id,
+        channel: Id,
+        message: Id,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<i64>,
+    },
+    /// Messages of a channel that have a thread, those last answered in first. `before` is when that was for the
+    /// last one of the page before.
+    #[serde(rename = "threads")]
+    Threads {
+        space: Id,
+        channel: Id,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<i64>,
+    },
+    /// The words that can't be said in a Space, for who can change them.
+    #[serde(rename = "words")]
+    Words { space: Id },
+    /// Reports, newest first: a Space's, or for the server's admins all of them. `before` is the last one of the
+    /// page before.
+    #[serde(rename = "reports")]
+    Reports {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space: Option<Id>,
+        /// Those that were dealt with, and not the others.
+        #[serde(default)]
+        done: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<Id>,
+    },
     /// Signed addresses for files, by hash. Those this person can't see are left out.
     #[serde(rename = "media")]
     Media { media: Vec<String> },
@@ -629,6 +713,16 @@ pub enum Answer {
     Voice { address: String, token: String },
     #[serde(rename = "search")]
     Search { hits: Vec<Hit>, more: bool },
+    /// What the thread is about, and a page of it.
+    #[serde(rename = "thread")]
+    Thread { root: Box<Message>, messages: Vec<Message>, more: bool },
+    /// For `pins` and `threads`.
+    #[serde(rename = "messages")]
+    Messages { messages: Vec<Message>, more: bool },
+    #[serde(rename = "words")]
+    Words { words: Vec<String> },
+    #[serde(rename = "reports")]
+    Reports { reports: Vec<Report>, more: bool },
     #[serde(rename = "keys")]
     Keys(MyKeys),
     #[serde(rename = "dm.keys")]
@@ -805,11 +899,14 @@ pub struct Failure {
     /// For `server_error`: what to look for in the server's log.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
+    /// For `blocked_word`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub word: Option<String>,
 }
 
 impl From<Code> for Failure {
     fn from(code: Code) -> Self {
-        Self { code, wait: None, reference: None }
+        Self { code, wait: None, reference: None, word: None }
     }
 }
 
@@ -837,6 +934,8 @@ pub enum Code {
     TooLarge,
     SlowDown,
     HomeOffline,
+    /// A word in it can't be said in this Space. `word` says which.
+    BlockedWord,
     /// Update the app.
     TooOld,
     ServerError,

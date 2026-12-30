@@ -3,13 +3,13 @@
 use std::{collections::{BTreeMap, BTreeSet}, sync::Arc, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
-use purrlor_protocol::{Account, Change, Channel, Code, Emote, Event, File, FromPeer, FromServer, Id, InCall, Kind, LogId, MAX_PEER_FRAME, MAX_TEXT, Member, Mentions, Message, PAGE, PEER_PROTOCOL, PeerAsk, Placed, Position, Rule, Space, State, ToPeer, decode, encode, hash_of, is_hash, text};
+use purrlor_protocol::{Account, Change, Channel, Code, Emote, Event, File, FromPeer, FromServer, Id, InCall, Kind, LogId, MAX_DISPLAY, MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_PEER_FRAME, MAX_REACTIONS, MAX_TEXT, Marks, Member, Mentions, Message, PAGE, PEER_PROTOCOL, PeerAsk, Placed, Position, Rule, Space, State, ToPeer, decode, encode, hash_of, is_hash, is_reaction, text};
 use sqlx::{PgConnection, types::Uuid};
 use tokio::time::{Instant, sleep, timeout};
 use tokio_tungstenite::{connect_async_with_config, tungstenite::{Message as Frame, client::IntoClientRequest, protocol::WebSocketConfig}};
 
 use super::{Peer, files, malformed, news, own_calls, people, send, sign, told};
-use crate::{App, error::Result, hub::Stop, log::{Write, now}, notify::Job, read};
+use crate::{App, actions::{self, Stored}, error::Result, hub::Stop, log::{Write, now}, notify::Job, read};
 
 const FIRST_TRY: Duration = Duration::from_secs(1);
 const LAST_TRY: Duration = Duration::from_secs(60);
@@ -133,7 +133,9 @@ async fn willing(app: &App, db: &mut PgConnection, space: Id, dm: bool, members:
         // Someone they share a Space with may write to them, as here.
         let near: Vec<Uuid> = sqlx::query_scalar(
             "select distinct me.account from members me join members them on them.space = me.space and them.account <> me.account join spaces s on s.id = me.space
-             where me.account = any($1) and them.account = any($1) and s.dm is null and s.id <> $2",
+             where me.account = any($1) and them.account = any($1) and s.dm is null and s.id <> $2
+                and (exists (select from members old where old.space = $2 and old.account = me.account)
+                    or not exists (select from blocks b where b.account = me.account and b.blocked = any($1)))",
         ).bind(&accounts).bind(space.0).fetch_all(&mut *db).await?;
         all.extend(near.into_iter().map(Id));
     }
@@ -257,6 +259,8 @@ async fn joined_call(app: &App, db: &mut PgConnection, peer: &Peer, space: Id, c
 /// What a member is, apart from being one.
 async fn store_member(db: &mut PgConnection, space: Id, member: &Member) -> Result<()> {
     let account = member.account.0;
+    let nick = if sane_member(member) { member.nick.as_str() } else { "" };
+    sqlx::query("update members set nick = $3 where space = $1 and account = $2").bind(space.0).bind(account).bind(nick).execute(&mut *db).await?;
     sqlx::query("delete from member_roles where space = $1 and account = $2").bind(space.0).bind(account).execute(&mut *db).await?;
     sqlx::query("insert into member_roles (space, account, role) select $1, $2, id from roles where space = $1 and id = any($3) and id <> $1 on conflict do nothing").bind(space.0).bind(account).bind(member.roles.iter().map(|role| role.0).collect::<Vec<_>>()).execute(&mut *db).await?;
     sqlx::query("delete from timeouts where space = $1 and account = $2").bind(space.0).bind(account).execute(&mut *db).await?;
@@ -358,8 +362,18 @@ pub async fn forget_space(app: &App, domain: &str, space: Id) -> Result<()> {
 }
 
 /// What of a message can be stored here, and the files it shows.
-fn sane(message: &Message) -> bool {
-    message.n > 0 && message.changed >= message.n && message.text.chars().count() <= MAX_TEXT && message.files.len() <= 20 && message.embeds.len() <= 20 && message.by.len() <= 400
+pub fn sane(message: &Message) -> bool {
+    message.n > 0 && message.changed >= message.n && message.text.chars().count() <= MAX_TEXT && message.files.len() <= 20 && message.embeds.len() <= 20 && message.by.len() <= 400 && sane_marks(&message.marks)
+}
+
+fn sane_marks(marks: &Marks) -> bool {
+    let poll = marks.poll.as_ref().is_none_or(|poll| poll.options.len() <= MAX_OPTIONS && poll.votes.len() <= poll.options.len() && poll.options.iter().all(|option| option.chars().count() <= MAX_OPTION));
+    poll && marks.count() <= MAX_MARKS && marks.reactions.len() <= MAX_REACTIONS && marks.reactions.iter().all(|reaction| is_reaction(&reaction.what))
+        && marks.reactions.iter().flat_map(|reaction| &reaction.by).chain(marks.poll.iter().flat_map(|poll| poll.votes.iter().flatten())).all(|name| name.len() <= 400)
+}
+
+fn sane_member(member: &Member) -> bool {
+    member.nick.chars().count() <= MAX_DISPLAY
 }
 
 /// The accounts and roles a mention of these counts for here.
@@ -386,18 +400,33 @@ async fn store_message(app: &App, db: &mut PgConnection, peer: &Peer, space: Id,
         mls.starts = None;
     }
     let done = sqlx::query(
-        "insert into messages (id, channel, n, changed, at, by, text, reply, edited, deleted, files, embeds, linked, mentions, mentioned, secret) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
-         on conflict (id) do update set changed = $4, text = $7, edited = $9, deleted = $10, files = $11, embeds = $12, linked = $13, mentions = $14, mentioned = $15, secret = $16
+        "insert into messages (id, channel, n, changed, at, by, text, reply, edited, deleted, files, embeds, linked, mentions, mentioned, secret, thread, marks, pinned, replied) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+         on conflict (id) do update set changed = $4, text = $7, edited = $9, deleted = $10, files = $11, embeds = $12, linked = $13, mentions = $14, mentioned = $15, secret = $16, marks = $18, pinned = $19, replied = $20
          where messages.channel = $2 and messages.changed < $4",
     ).bind(message.id.0).bind(channel.0).bind(message.n).bind(message.changed).bind(message.at).bind(&message.by).bind(&message.text).bind(message.reply.map(|id| id.0)).bind(message.edited).bind(message.deleted)
         .bind((!message.files.is_empty()).then(|| encode(&message.files))).bind((!message.embeds.is_empty()).then(|| encode(&message.embeds))).bind(text::has_link(&message.text))
-        .bind(any.then(|| encode(&message.mentions))).bind(any.then_some(to)).bind(secret.map(|secret| encode(&secret))).execute(&mut *db).await?;
+        .bind(any.then(|| encode(&message.mentions))).bind(any.then_some(to)).bind(secret.map(|secret| encode(&secret)))
+        .bind(message.thread.map(|id| id.0)).bind(actions::marks(message)).bind(message.marks.pinned).bind(message.marks.replies.map(|replies| replies.at)).execute(&mut *db).await?;
     if done.rows_affected() == 0 {
         return Ok(false);
     }
     show(app, db, peer, message.id, &message.files, false).await?;
     show(app, db, peer, message.id, &message.embeds.iter().flat_map(|embed| embed.files()).cloned().collect::<Vec<_>>(), true).await?;
     Ok(true)
+}
+
+/// Makes the messages an event touches what they are after it. False if none that is here was.
+async fn touch(db: &mut PgConnection, channel: Id, event: &Event, change: &Change) -> Result<bool> {
+    let mut any = false;
+    for id in change.touches() {
+        let row: Option<Stored> = sqlx::query_as("select * from messages where id = $1 and channel = $2").bind(id.0).bind(channel.0).fetch_optional(&mut *db).await?;
+        let Some(mut message) = row.map(Message::from) else { continue };
+        if message.follow(event.n, event.at, &event.by, change) && sane_marks(&message.marks) {
+            actions::keep_marks(db, &message).await?;
+            any = true;
+        }
+    }
+    Ok(any)
 }
 
 /// Notes which files a message shows.
@@ -418,7 +447,7 @@ fn about(change: &Change, space: Id, channels: &BTreeMap<Id, i64>, roles: &BTree
         Change::RoleChanged(role) => roles.contains(&role.id),
         Change::RoleDeleted { role } => !roles.contains(role),
         Change::ChannelChanged(channel) => channels.contains_key(&channel.id),
-        Change::SpaceJoined { .. } | Change::SpaceGone { .. } | Change::Read { .. } | Change::PostsSeen { .. } | Change::Security { .. } | Change::SecuritySeen { .. } | Change::KeysChanged {} | Change::Level { .. } => false,
+        Change::SpaceJoined { .. } | Change::SpaceGone { .. } | Change::Read { .. } | Change::PostsSeen { .. } | Change::Security { .. } | Change::SecuritySeen { .. } | Change::KeysChanged {} | Change::Level { .. } | Change::PersonBlocked { .. } => false,
         _ => true,
     }
 }
@@ -465,6 +494,7 @@ async fn batch(app: &App, peer: &Peer, space: Id, epoch: i32, (from, to): (i64, 
         let db = write.db();
         match &change {
             Change::SpaceChanged(there) => event.data = Change::SpaceChanged(Space { server: Some(peer.domain.clone()), ..there.clone() }).parts().1,
+            Change::MemberJoined(member) | Change::MemberChanged(member) if !sane_member(member) => continue,
             Change::MemberJoined(member) => {
                 let all = everyone(&mut *db, app, space, member).await?;
                 if !real.contains(&member.account) || !willing(app, &mut *db, space, dm, &all.iter().collect::<Vec<_>>()).await?.contains(&member.account) {
@@ -490,15 +520,17 @@ async fn batch(app: &App, peer: &Peer, space: Id, epoch: i32, (from, to): (i64, 
                 if store_message(app, db, peer, space, channel, message).await? && now() - message.at < OLD_NEWS {
                     write.jobs.push(Job::Message { space, channel, message: message.id });
                 }
+                touch(write.db(), channel, &event, &change).await?;
             }
             Change::MessageEdited(message) => {
                 // One from before what is here comes with the rest of that.
                 let Some(channel) = event.channel.filter(|channel| channels.get(channel).is_some_and(|held| message.n >= *held)) else { continue };
                 store_message(app, db, peer, space, channel, message).await?;
             }
-            Change::MessageDeleted { id } => {
+            Change::MessageDeleted { id, .. } => {
                 let Some(channel) = event.channel else { continue };
-                sqlx::query("update messages set text = '', deleted = true, changed = $2, files = null, embeds = null, unembed = '{}', linked = false, mentions = null, mentioned = null, secret = null where id = $1 and channel = $3 and changed < $2")
+                touch(db, channel, &event, &change).await?;
+                sqlx::query("update messages set text = '', deleted = true, changed = $2, files = null, embeds = null, unembed = '{}', linked = false, mentions = null, mentioned = null, secret = null where id = $1 and channel = $3 and changed <= $2")
                     .bind(id.0).bind(event.n).bind(channel.0).execute(&mut *db).await?;
                 sqlx::query("delete from message_media using messages m where m.id = message_media.message and m.id = $1 and m.channel = $2").bind(id.0).bind(channel.0).execute(&mut *db).await?;
                 sqlx::query("delete from events where log = $1 and message = $2").bind(log.to_string()).bind(id.0).execute(&mut *db).await?;
@@ -511,6 +543,12 @@ async fn batch(app: &App, peer: &Peer, space: Id, epoch: i32, (from, to): (i64, 
                     continue;
                 }
                 show(app, db, peer, *id, &embeds.iter().flat_map(|embed| embed.files()).cloned().collect::<Vec<_>>(), true).await?;
+            }
+            Change::MessageReacted { .. } | Change::MessagePinned { .. } | Change::PollVoted { .. } | Change::PollEnded { .. } => {
+                let Some(channel) = event.channel else { continue };
+                if !touch(db, channel, &event, &change).await? {
+                    continue;
+                }
             }
             Change::VoiceJoined(call) => joined_call(app, db, peer, space, call).await?,
             Change::VoiceLeft { channel, account } => { sqlx::query("delete from calls where account = $1 and channel = $2").bind(account.0).bind(channel.0).execute(&mut *db).await?; }

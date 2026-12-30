@@ -13,6 +13,7 @@ pub fn why(code: Code) -> &'static str {
         Code::NeedsSecond => "This server asks for a second sign-in step.",
         Code::Forbidden => "You aren't allowed to do that.",
         Code::NotFound => "That isn't there any more.",
+        Code::BlockedWord => "There is a word in it that this Space doesn't allow.",
         Code::Conflict => "That doesn't fit with how things are now.",
         Code::TooLarge => "That is too long or too much.",
         Code::SlowDown => "Too many tries. Wait a moment.",

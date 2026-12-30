@@ -42,6 +42,8 @@ pub enum Job {
     Activity { account: Id, post: Id, n: i64, quiet: bool },
     /// What someone hasn't seen of that is less than it was.
     Unseen(Id),
+    /// Something was reported, for those who look after its Space and for the server's admins.
+    Report(Id),
     /// `to` is read while the change is made: it may sign those devices out.
     Security { account: Id, what: String, session: Option<Id>, to: Vec<Subscription> },
 }
@@ -62,6 +64,8 @@ enum What {
     Messages { space: Id, ids: Vec<Id>, seen: Seen },
     /// What happened on a post from number `from` on.
     Activity { post: Id, from: i64, seen: Seen },
+    /// Reports in a Space, or anywhere for an admin.
+    Reports { report: Id, seen: Seen },
     Security { what: String, to: Box<Subscription> },
 }
 
@@ -214,6 +218,7 @@ pub fn start(app: App, mut jobs: mpsc::Receiver<Job>) {
                     deciding.hub.wires().iter().filter(|wire| wire.account == account).for_each(|wire| wire.recount());
                     Ok(())
                 }
+                Job::Report(report) => reported(&deciding, report).await,
                 Job::Security { account, what, session, to } => {
                     security(&deciding, account, &what, session, to);
                     Ok(())
@@ -310,7 +315,7 @@ async fn message_sent(app: &App, space_id: Id, channel_id: Id, message: Id) -> R
          from members m join accounts a on a.id = m.account
          left join channel_levels c on c.channel = $2 and c.account = m.account
          left join space_levels s on s.space = m.space and s.account = m.account
-         where m.space = $1 and a.name <> $3
+         where m.space = $1 and a.name <> $3 and not exists (select from blocks b join accounts w on w.id = b.blocked where b.account = m.account and w.name = $3)
             and (m.account = any($5) or exists (select from push_subscriptions p where p.account = m.account))
             and case coalesce(c.level, s.level, $6)
                 when 'all' then true
@@ -323,7 +328,7 @@ async fn message_sent(app: &App, space_id: Id, channel_id: Id, message: Id) -> R
     drop(db);
     let ring = notice(app, &space, (channel_id, &channel.name), &said, message, 1);
     for (account, held) in candidates {
-        let member = Member { account: Id(account), name: String::new(), roles: held.into_iter().map(Id).collect(), timeout: 0, muted: false };
+        let member = Member { account: Id(account), name: String::new(), roles: held.into_iter().map(Id).collect(), timeout: 0, muted: false, nick: String::new() };
         if !space.standing(&roles, &member).can(Permission::ChannelSee, Some(&channel.rules), 0) {
             continue;
         }
@@ -377,6 +382,7 @@ fn ring_for(app: &App, key: Key, theirs: &[Arc<Wire>], push: bool, ring: &Notice
                 *seen = newest;
             }
             (What::Activity { seen, .. }, What::Activity { seen: newest, .. }) => *seen = newest,
+            (What::Reports { seen, report }, What::Reports { seen: newest, report: new }) => (*seen, *report) = (newest, new),
             _ => {}
         }
         return;
@@ -445,6 +451,47 @@ fn security_notice(app: &App, what: &str) -> Notice {
 }
 
 /// A security change goes to every device but the one that made it, at once.
+/// Tells whoever is to look at a report that there is one.
+async fn reported(app: &App, report: Id) -> Result<()> {
+    let mut db = read::still(&app.db).await?;
+    let row: Option<(Option<Uuid>, Uuid)> = sqlx::query_as("select space, by from reports where id = $1").bind(report.0).fetch_optional(&mut *db).await?;
+    let Some((space, by)) = row else { return Ok(()) };
+    // Each hears of it once, as someone of that Space if they can be.
+    let mut to: HashMap<Uuid, Option<Id>> = sqlx::query_scalar("select id from accounts where admin and server is null").fetch_all(&mut *db).await?.into_iter().map(|account| (account, None)).collect();
+    if let Some(space) = space.map(Id) && let Some(there) = read::space(app, &mut db, space).await? {
+        let roles = read::roles(&mut db, space).await?;
+        let few: Vec<(Uuid, Vec<Uuid>)> = sqlx::query_as(
+            "select m.account, array(select role from member_roles r where r.space = m.space and r.account = m.account) from members m join accounts a on a.id = m.account
+             where m.space = $1 and a.server is null and (m.account = $2 or exists (select from member_roles r where r.space = m.space and r.account = m.account))",
+        ).bind(space.0).bind(there.owner.0).fetch_all(&mut *db).await?;
+        for (account, held) in few {
+            let member = Member { account: Id(account), name: String::new(), roles: held.into_iter().map(Id).collect(), timeout: 0, muted: false, nick: String::new() };
+            if there.standing(&roles, &member).can(Permission::ReportReview, None, 0) {
+                to.insert(account, Some(space));
+            }
+        }
+    }
+    to.remove(&by);
+    let push: BTreeSet<Uuid> = sqlx::query_scalar("select distinct account from push_subscriptions where account = any($1)").bind(to.keys().copied().collect::<Vec<_>>()).fetch_all(&mut *db).await?.into_iter().collect();
+    drop(db);
+    let wires = app.hub.wires();
+    for (account, space) in to {
+        let Some(ring) = about_report(app, report, space.is_some()).await? else { return Ok(()) };
+        let theirs: Vec<Arc<Wire>> = wires.iter().filter(|wire| wire.account.0 == account).cloned().collect();
+        ring_for(app, Key { account: Id(account), channel: space, quiet: false, only: None }, &theirs, push.contains(&account), &ring, |seen| What::Reports { report, seen });
+    }
+    Ok(())
+}
+
+/// What to say of a report, as long as nobody has dealt with it.
+async fn about_report(app: &App, report: Id, in_space: bool) -> Result<Option<Notice>> {
+    let row: Option<(String, String, Option<Uuid>)> = sqlx::query_as("select author_name, place, space from reports where id = $1 and done_at is null").bind(report.0).fetch_optional(&app.db).await?;
+    Ok(row.map(|(author, place, space)| {
+        let at = space.filter(|_| in_space).map_or_else(|| "/reports".into(), |space| format!("/s/{space}/reports"));
+        Notice { title: "New report".into(), body: format!("{} in {place}", app.stored_name(&author)), url: at, tag: "reports".into(), message: None, quiet: false }
+    }))
+}
+
 fn security(app: &App, account: Id, what: &str, session: Option<Id>, to: Vec<Subscription>) {
     let notice = security_notice(app, what);
     let wires: Vec<_> = app.hub.wires().into_iter().filter(|wire| wire.account == account && Some(wire.session) != session).collect();
@@ -511,10 +558,13 @@ async fn still_worth_it(app: &App, key: Key, channel_id: Id, space_id: Id, ids: 
     // The newest of those gathered that is still unread, still there and still for them.
     let mut mine: Vec<Uuid> = member.roles.iter().map(|role| role.0).collect();
     mine.extend([space_id.0, key.account.0]);
+    let blocked: Vec<String> = sqlx::query_scalar("select a.name from blocks b join accounts a on a.id = b.blocked where b.account = $1").bind(key.account.0).fetch_all(&mut *db).await?;
+    let blocked: Vec<String> = blocked.iter().map(|name| app.full_name(name)).collect();
     let row: Option<Newest> = sqlx::query_as(
         "select id, by, text, files, coalesce(mentioned && $4, false) from messages
-         where id = any($1) and channel = $2 and n > $3 and not deleted and ($5 or coalesce(mentioned && $4, false)) order by n desc limit 1",
-    ).bind(ids.iter().map(|id| id.0).collect::<Vec<_>>()).bind(channel_id.0).bind(counts.read).bind(&mine).bind(level == Level::All).fetch_optional(&mut *db).await?;
+         where id = any($1) and channel = $2 and n > $3 and not deleted
+ and by <> all($6) and ($5 or coalesce(mentioned && $4, false)) order by n desc limit 1",
+    ).bind(ids.iter().map(|id| id.0).collect::<Vec<_>>()).bind(channel_id.0).bind(counts.read).bind(&mine).bind(level == Level::All).bind(&blocked).fetch_optional(&mut *db).await?;
     let Some((id, by, said, files, mentioned)) = row else { return Ok(None) };
     if !level.wants(mentioned) {
         return Ok(None);
@@ -527,7 +577,7 @@ async fn deliver(app: &App, key: Key, waiting: Waiting) -> Result<()> {
     let wires: Vec<_> = app.hub.wires().into_iter().filter(|wire| wire.account == key.account).collect();
     let (notice, devices) = match &what {
         What::Security { what, to } => (security_notice(app, what), vec![(**to).clone()]),
-        What::Messages { seen, .. } | What::Activity { seen, .. } => {
+        What::Messages { seen, .. } | What::Activity { seen, .. } | What::Reports { seen, .. } => {
             // They were at a device, or have come to one since, and see it there.
             let there: Vec<Arc<Wire>> = seen.by.iter().cloned().chain(wires.iter().filter(|wire| wire.attention().active).cloned()).collect();
             if there.iter().any(|wire| wire.heard() > seen.at) {
@@ -541,6 +591,7 @@ async fn deliver(app: &App, key: Key, waiting: Waiting) -> Result<()> {
             }
             let notice = match (&what, key.channel) {
                 (What::Messages { space, ids, .. }, Some(channel)) => still_worth_it(app, key, channel, *space, ids).await?,
+                (What::Reports { report, .. }, space) => about_report(app, *report, space.is_some()).await?,
                 (What::Activity { post, from, .. }, _) => about_post(app, key.account, *post, *from, key.quiet).await?,
                 _ => None,
             };
@@ -589,6 +640,7 @@ async fn deliver(app: &App, key: Key, waiting: Waiting) -> Result<()> {
             let what = match &what {
                 What::Messages { space, ids, seen } => What::Messages { space: *space, ids: ids.clone(), seen: seen.clone() },
                 What::Activity { post, from, seen } => What::Activity { post: *post, from: *from, seen: seen.clone() },
+                What::Reports { report, seen } => What::Reports { report: *report, seen: seen.clone() },
                 What::Security { what, .. } => What::Security { what: what.clone(), to: Box::new(to) },
             };
             app.notifier.wait(key, Waiting { due, tries: tries + 1, what });

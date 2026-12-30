@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use ciborium::Value;
 use serde::{Deserialize, Serialize};
 
-use crate::{Dm, Embed, Emote, File, Id, Level, LevelSet, Mentions, Permissions, PostsAt, Secret, SecurityNote, can::Standing};
+use crate::{Dm, Embed, Emote, File, Id, Level, LevelSet, Marks, Mentions, Permissions, PostsAt, Secret, SecurityNote, can::Standing};
 
 /// How far along a log an app is. The epoch goes up when a server is restored from a backup, which makes
 /// the old numbers mean something else.
@@ -86,8 +86,23 @@ pub enum Change {
     /// The message as it is now. An edit doesn't say what it was before.
     #[serde(rename = "message.edited")]
     MessageEdited(Message),
+    /// `thread` says whose thread it was in.
     #[serde(rename = "message.deleted")]
-    MessageDeleted { id: Id },
+    MessageDeleted {
+        id: Id,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<Id>,
+    },
+    /// Whoever did it reacted, or took that back.
+    #[serde(rename = "message.reacted")]
+    MessageReacted { id: Id, what: String, on: bool },
+    #[serde(rename = "message.pinned")]
+    MessagePinned { id: Id, pinned: bool },
+    /// What whoever did it chooses now, in place of what they chose before.
+    #[serde(rename = "poll.voted")]
+    PollVoted { id: Id, options: Vec<u32> },
+    #[serde(rename = "poll.ended")]
+    PollEnded { id: Id },
     /// Someone is in a voice channel. An account is in one at a time, and leaves it before it joins another.
     #[serde(rename = "voice.joined")]
     VoiceJoined(InCall),
@@ -120,6 +135,9 @@ pub enum Change {
     /// Something about the account's keys for DMs changed: ask for them again.
     #[serde(rename = "keys.changed")]
     KeysChanged {},
+    /// They want nothing more to do with someone, or again.
+    #[serde(rename = "person.blocked")]
+    PersonBlocked { person: Account, blocked: bool },
     /// How much they want to hear from a Space or a channel. Without one it goes back to the default.
     #[serde(rename = "notify.level")]
     Level {
@@ -247,6 +265,9 @@ pub struct Member {
     /// They can't speak in voice channels, whatever their roles say.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub muted: bool,
+    /// What they are called in this Space, if that isn't what they are called elsewhere.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub nick: String,
 }
 
 /// Someone in a voice channel.
@@ -313,6 +334,9 @@ pub struct Message {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply: Option<Id>,
+    /// The message whose thread it is in. Apps show it there and not among the others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<Id>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub edited: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -325,6 +349,9 @@ pub struct Message {
     /// Added by the server after the message is sent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub embeds: Vec<Embed>,
+    /// Reactions, votes and the like.
+    #[serde(default, skip_serializing_if = "Marks::is_empty")]
+    pub marks: Marks,
     /// In a DM, what the rest is encrypted in. An app takes it out once it has read it, so one that is still
     /// here couldn't be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -336,7 +363,7 @@ impl Message {
     pub fn weight(&self) -> usize {
         let embed = |embed: &Embed| [&embed.url, &embed.title, &embed.description, &embed.author, &embed.author_url].iter().map(|text| text.len()).sum::<usize>() + 400 + embed.files().count() * 200;
         let mentions = self.mentions.people.iter().map(|name| name.len() + 4).sum::<usize>() + self.mentions.roles.len() * 40;
-        200 + self.secret.as_ref().map_or(0, |secret| secret.weight()) + mentions + self.text.len() + self.files.iter().map(|file| 200 + file.name.len()).sum::<usize>() + self.embeds.iter().map(embed).sum::<usize>()
+        200 + self.marks.weight() + self.secret.as_ref().map_or(0, |secret| secret.weight()) + mentions + self.text.len() + self.files.iter().map(|file| 200 + file.name.len()).sum::<usize>() + self.embeds.iter().map(embed).sum::<usize>()
     }
 }
 
@@ -367,6 +394,9 @@ pub enum Snapshot {
         levels: Vec<LevelSet>,
         #[serde(default)]
         security: Vec<SecurityNote>,
+        /// Those they have blocked.
+        #[serde(default)]
+        blocked: Vec<Account>,
     },
     /// Only the channels this person can see. `me` is their own membership.
     Space {

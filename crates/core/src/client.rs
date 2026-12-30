@@ -378,8 +378,10 @@ impl Client {
     pub fn past(&self, channel: Id) -> rusqlite::Result<Option<(Vec<Shown>, bool, bool)>> {
         let engine = self.shared.engine();
         let Some(past) = engine.past(channel) else { return Ok(None) };
-        let (messages, start, end) = (past.messages.clone(), past.start, past.end);
-        Ok(Some((engine.store.with_unsent(channel, messages, false)?, start, end)))
+        // What is in a thread shows there.
+        let messages = past.messages.iter().filter(|message| message.thread.is_none()).cloned().collect();
+        let (start, end) = (past.start, past.end);
+        Ok(Some((engine.store.with_unsent(channel, messages, None)?, start, end)))
     }
 
     /// A page further in the window. False if there is none or one is on its way.
@@ -389,6 +391,42 @@ impl Client {
             self.shared.send.notify_one();
         }
         asked
+    }
+
+    /// Shows a message's thread. It goes on while the channel is open.
+    pub fn open_thread(&self, space: Id, channel: Id, root: Id) -> rusqlite::Result<()> {
+        self.shared.engine().open_thread(space, channel, root)?;
+        self.shared.send.notify_one();
+        self.shared.change();
+        Ok(())
+    }
+
+    /// The thread on the screen. `None` also once its message is gone.
+    pub fn thread(&self) -> rusqlite::Result<Option<ThreadShown>> {
+        let engine = self.shared.engine();
+        let Some(thread) = engine.thread() else { return Ok(None) };
+        let root = engine.store.with_unsent(thread.channel, thread.about.iter().cloned().collect(), None)?.pop();
+        let messages = engine.store.with_unsent(thread.channel, thread.messages.clone(), Some(Some(thread.root)))?;
+        Ok(Some(ThreadShown { root: thread.root, about: root, messages, more: thread.more, asked: thread.asked }))
+    }
+
+    /// Fetches what comes before it. False if there is nothing to fetch right now.
+    pub fn thread_more(&self) -> bool {
+        let asked = self.shared.engine().thread_more();
+        if asked {
+            self.shared.send.notify_one();
+        }
+        asked
+    }
+
+    pub fn close_thread(&self) {
+        self.shared.engine().close_thread();
+        self.shared.change();
+    }
+
+    /// Those whose messages aren't to be shown.
+    pub fn blocked(&self) -> rusqlite::Result<Vec<Account>> {
+        self.shared.engine().store.blocked()
     }
 
     pub fn leave_past(&self) {
@@ -447,6 +485,19 @@ impl Client {
     pub fn unsent(&self) -> rusqlite::Result<usize> {
         self.shared.engine().store.outbox().map(|outbox| outbox.len())
     }
+}
+
+/// A message's thread, as the app draws it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThreadShown {
+    pub root: Id,
+    /// The message it is about, once that is here.
+    pub about: Option<Shown>,
+    pub messages: Vec<Shown>,
+    /// There are some before these.
+    pub more: bool,
+    /// A page is on its way.
+    pub asked: bool,
 }
 
 /// Why a connection ended.

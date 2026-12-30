@@ -75,7 +75,7 @@ impl Den {
     }
 
     fn say(&self) -> Action {
-        Action::MessageSend { space: self.space, channel: self.channel, message: Id::new(), text: "hi".into(), reply: None, files: vec![], secret: None }
+        Action::MessageSend { space: self.space, channel: self.channel, message: Id::new(), text: "hi".into(), reply: None, thread: None, poll: None, files: vec![], secret: None }
     }
 
     fn rule(&self, role: Id, allow: &[Permission], deny: &[Permission]) -> Action {
@@ -214,7 +214,7 @@ async fn a_hidden_channel_leaves_no_trace(db: PgPool) {
     let refused = |frame| matches!(frame, FromServer::Error { failure, .. } if failure.code == Code::NotFound);
     assert!(refused(tofu.ask(|id| FromApp::Open { id, space, channel: secret, have: 0 }).await));
     assert!(refused(tofu.ask(|id| FromApp::History { id, space, channel: secret, before: 1000, after: None, around: None }).await));
-    let said = |channel, message, reply| Action::MessageSend { space, channel, message, text: "hm".into(), reply, files: vec![], secret: None };
+    let said = |channel, message, reply| Action::MessageSend { space, channel, message, text: "hm".into(), reply, thread: None, poll: None, files: vec![], secret: None };
     for action in [
         said(secret, Id::new(), None),
         Action::MessageEdit { space, channel: secret, message, text: "hm".into(), secret: None },
@@ -369,7 +369,7 @@ async fn channels_keep_their_order(db: PgPool) {
     den.mochi.ok(Action::ChannelCreate { space, channel: group, name: "group".into(), kind: Kind::Category, parent: None, rules: vec![] }).await;
     den.mochi.ok(channel_create(space, two, "two")).await;
     den.mochi.ok(Action::ChannelCreate { space, channel: three, name: "three".into(), kind: Kind::Voice, parent: Some(group), rules: vec![] }).await;
-    den.mochi.no(Action::MessageSend { space, channel: group, message: Id::new(), text: "hi".into(), reply: None, files: vec![], secret: None }, Code::BadRequest).await;
+    den.mochi.no(Action::MessageSend { space, channel: group, message: Id::new(), text: "hi".into(), reply: None, thread: None, poll: None, files: vec![], secret: None }, Code::BadRequest).await;
     let shift = |channel, parent, after| Action::ChannelMove { space, channel, parent, after };
     den.mochi.no(shift(two, Some(first), None), Code::BadRequest).await;
     den.mochi.no(shift(group, Some(group), None), Code::BadRequest).await;

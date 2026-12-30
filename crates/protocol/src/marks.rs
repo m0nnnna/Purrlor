@@ -1,0 +1,246 @@
+//! What others did to a message: reactions, a pin, answers in its thread, votes. It is kept with the message,
+//! and [`Message::follow`] is the one place that says what an event does to it.
+use serde::{Deserialize, Serialize};
+
+use crate::{Change, Id, Message, is_emote_name};
+
+/// Different reactions on one message.
+pub const MAX_REACTIONS: usize = 20;
+/// Reactions and votes on one message, everyone's together.
+pub const MAX_MARKS: usize = 1000;
+/// Pinned messages in one channel.
+pub const MAX_PINS: i64 = 100;
+/// Answers of a poll, and how long each may be.
+pub const MAX_OPTIONS: usize = 20;
+pub const MAX_OPTION: usize = 100;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Marks {
+    /// In the order they were first made.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reactions: Vec<Reaction>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+    /// How much there is in its thread, if there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replies: Option<Replies>,
+    /// The message's text is what it asks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll: Option<Poll>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reaction {
+    /// An emoji, or a custom emote's name in colons.
+    pub what: String,
+    /// Full names, first come first.
+    pub by: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Replies {
+    pub count: i64,
+    /// When the newest one was sent.
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Poll {
+    pub options: Vec<String>,
+    /// How many of them one person may choose.
+    pub most: u32,
+    /// Apps show no results before it has ended.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ended: bool,
+    /// Who chose each option, by full name. Left out of a new poll.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub votes: Vec<Vec<String>>,
+}
+
+impl Poll {
+    /// Whether one like this can be started.
+    pub fn is_fine(&self) -> bool {
+        let said = |option: &String| !option.trim().is_empty() && option.chars().count() <= MAX_OPTION;
+        (2..=MAX_OPTIONS).contains(&self.options.len()) && self.options.iter().all(said) && (1..=self.options.len()).contains(&(self.most as usize)) && !self.ended && self.votes.is_empty()
+    }
+
+    /// What someone chose.
+    pub fn of(&self, name: &str) -> Vec<u32> {
+        self.votes.iter().enumerate().filter(|(_, by)| by.iter().any(|other| other == name)).map(|(at, _)| at as u32).collect()
+    }
+
+    fn vote(&mut self, name: &str, options: &[u32]) {
+        self.votes.resize(self.options.len(), Vec::new());
+        for (at, by) in self.votes.iter_mut().enumerate() {
+            by.retain(|other| other != name);
+            if options.contains(&(at as u32)) {
+                by.push(name.into());
+            }
+        }
+    }
+}
+
+impl Marks {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Reactions and votes.
+    pub fn count(&self) -> usize {
+        self.reactions.iter().map(|reaction| reaction.by.len()).sum::<usize>() + self.poll.iter().flat_map(|poll| &poll.votes).map(Vec::len).sum::<usize>()
+    }
+
+    /// Whether someone reacted with this.
+    pub fn has(&self, what: &str, name: &str) -> bool {
+        self.reactions.iter().any(|reaction| reaction.what == what && reaction.by.iter().any(|other| other == name))
+    }
+
+    fn react(&mut self, what: &str, name: &str, on: bool) {
+        if on == self.has(what, name) {
+            return;
+        }
+        match self.reactions.iter_mut().find(|reaction| reaction.what == what) {
+            Some(reaction) if on => reaction.by.push(name.into()),
+            Some(reaction) => reaction.by.retain(|other| other != name),
+            None => self.reactions.push(Reaction { what: what.into(), by: vec![name.into()] }),
+        }
+        self.reactions.retain(|reaction| !reaction.by.is_empty());
+    }
+
+    pub fn weight(&self) -> usize {
+        let names = |by: &[String]| by.iter().map(|name| name.len() + 4).sum::<usize>();
+        let poll = self.poll.as_ref().map_or(0, |poll| 60 + poll.options.iter().map(|option| option.len() + 4).sum::<usize>() + poll.votes.iter().map(|by| names(by) + 4).sum::<usize>());
+        60 + poll + self.reactions.iter().map(|reaction| 20 + reaction.what.len() + names(&reaction.by)).sum::<usize>()
+    }
+}
+
+impl Change {
+    /// The messages it changes, apart from a new one itself: the one it is about, and the one whose thread that
+    /// is in.
+    pub fn touches(&self) -> impl Iterator<Item = Id> {
+        let (about, thread) = match self {
+            Self::MessageNew(message) => (None, message.thread),
+            Self::MessageEdited(message) => (Some(message.id), None),
+            Self::MessageDeleted { id, thread } => (Some(*id), *thread),
+            Self::MessageEmbeds { id, .. } | Self::MessageReacted { id, .. } | Self::MessagePinned { id, .. } | Self::PollVoted { id, .. } | Self::PollEnded { id } => (Some(*id), None),
+            _ => (None, None),
+        };
+        about.into_iter().chain(thread)
+    }
+}
+
+impl Message {
+    /// Makes it what it is after an event: its number, its time, and who did it. False if that changes nothing
+    /// here, because the event is about something else or no news.
+    pub fn follow(&mut self, n: i64, at: i64, by: &str, change: &Change) -> bool {
+        if n <= self.changed || !change.touches().any(|id| id == self.id) {
+            return false;
+        }
+        match change {
+            Change::MessageNew(_) => {
+                let count = self.marks.replies.map_or(0, |replies| replies.count);
+                self.marks.replies = Some(Replies { count: count + 1, at });
+            }
+            Change::MessageDeleted { id, .. } if *id != self.id => {
+                self.marks.replies = self.marks.replies.map(|replies| Replies { count: replies.count - 1, ..replies }).filter(|replies| replies.count > 0);
+            }
+            // What was answered to it is still there.
+            Change::MessageDeleted { .. } => {
+                let marks = Marks { replies: self.marks.replies, ..Marks::default() };
+                (self.text, self.deleted, self.marks) = (String::new(), true, marks);
+                (self.files, self.embeds, self.mentions, self.secret) = (Vec::new(), Vec::new(), Default::default(), None);
+            }
+            Change::MessageEdited(new) => *self = new.clone(),
+            _ if self.deleted => return false,
+            Change::MessageEmbeds { embeds, .. } => self.embeds.clone_from(embeds),
+            Change::MessageReacted { what, on, .. } => self.marks.react(what, by, *on),
+            Change::MessagePinned { pinned, .. } => self.marks.pinned = *pinned,
+            Change::PollVoted { options, .. } => if let Some(poll) = &mut self.marks.poll {
+                poll.vote(by, options);
+            },
+            Change::PollEnded { .. } => if let Some(poll) = &mut self.marks.poll {
+                poll.ended = true;
+            },
+            _ => return false,
+        }
+        self.changed = n;
+        true
+    }
+}
+
+/// Whether this can be reacted with: one emoji, or a custom emote's name in colons.
+pub fn is_reaction(what: &str) -> bool {
+    if let Some(name) = what.strip_prefix(':').and_then(|rest| rest.strip_suffix(':')) {
+        return is_emote_name(name);
+    }
+    let picture = |c: char| matches!(c, '©' | '®' | '\u{203c}' | '\u{2049}' | '\u{20e3}' | '\u{2122}' | '\u{2139}' | '\u{2190}'..='\u{23ff}' | '\u{24c2}' | '\u{25a0}'..='\u{27bf}' | '\u{2900}'..='\u{297f}' | '\u{2b00}'..='\u{2bff}' | '\u{3030}' | '\u{303d}' | '\u{3297}' | '\u{3299}' | '\u{1f000}'..='\u{1faff}');
+    let joins = |c: char| matches!(c, '\u{200d}' | '\u{fe0f}' | '\u{e0020}'..='\u{e007f}');
+    let key = |c: char| c.is_ascii_digit() || c == '#' || c == '*';
+    what.chars().count() <= 16 && what.chars().any(picture) && what.chars().all(|c| picture(c) || joins(c) || key(c)) && (!what.chars().any(key) || what.contains('\u{20e3}'))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    const MOCHI: &str = "@mochi:purr.example";
+    const LUNA: &str = "@luna:purr.example";
+
+    fn message(n: i64) -> Message {
+        Message { id: Id::new(), n, changed: n, at: n, by: MOCHI.into(), text: "nap?".into(), reply: None, thread: None, edited: false, deleted: false, files: vec![], mentions: Default::default(), embeds: vec![], marks: Marks::default(), secret: None }
+    }
+
+    #[test]
+    fn an_event_counts_once_and_only_for_its_message() {
+        let mut said = message(5);
+        let react = |what: &str, on| Change::MessageReacted { id: said.id, what: what.into(), on };
+        let (heart, gone, other) = (react("❤️", true), react("❤️", false), Change::MessageReacted { id: Id::new(), what: "❤️".into(), on: true });
+        assert!(said.follow(6, 6, LUNA, &heart) && said.follow(7, 7, MOCHI, &heart));
+        assert!(!said.follow(7, 7, LUNA, &gone) && !said.follow(9, 9, LUNA, &other), "old news, and another's");
+        assert_eq!((said.marks.reactions[0].by.as_slice(), said.changed), (&[LUNA.to_owned(), MOCHI.into()][..], 7));
+        // Twice the same is one.
+        assert!(said.follow(8, 8, LUNA, &heart) && said.marks.count() == 2);
+        assert!(said.follow(9, 9, LUNA, &gone) && said.follow(10, 10, MOCHI, &gone) && said.marks.is_empty());
+    }
+
+    #[test]
+    fn a_thread_counts_what_is_in_it() {
+        let mut root = message(1);
+        let answer = |n| Message { thread: Some(root.id), ..message(n) };
+        let (first, second) = (answer(2), answer(3));
+        assert!(root.follow(2, 20, LUNA, &Change::MessageNew(first.clone())) && root.follow(3, 30, LUNA, &Change::MessageNew(second)));
+        assert_eq!(root.marks.replies, Some(Replies { count: 2, at: 30 }));
+        // Its answers outlive it.
+        assert!(root.follow(4, 40, MOCHI, &Change::MessageDeleted { id: root.id, thread: None }));
+        assert!(root.deleted && root.text.is_empty() && root.marks.replies.is_some());
+        assert!(root.follow(5, 50, LUNA, &Change::MessageDeleted { id: first.id, thread: Some(root.id) }));
+        assert_eq!(root.marks.replies.unwrap().count, 1);
+        assert!(!root.follow(6, 60, LUNA, &Change::MessageReacted { id: root.id, what: "❤️".into(), on: true }));
+    }
+
+    #[test]
+    fn a_vote_replaces_the_one_before() {
+        let mut asks = message(1);
+        asks.marks.poll = Some(Poll { options: ["bed", "sofa", "box"].map(String::from).into(), most: 2, hidden: false, ended: false, votes: vec![] });
+        assert!(asks.marks.poll.as_ref().unwrap().is_fine());
+        let vote = |options: &[u32]| Change::PollVoted { id: asks.id, options: options.into() };
+        let (both, one, none) = (vote(&[0, 2]), vote(&[1]), vote(&[]));
+        assert!(asks.follow(2, 2, LUNA, &both) && asks.marks.poll.as_ref().unwrap().of(LUNA) == [0, 2]);
+        assert!(asks.follow(3, 3, LUNA, &one) && asks.follow(4, 4, MOCHI, &one) && asks.marks.count() == 2);
+        assert!(asks.follow(5, 5, LUNA, &none) && asks.marks.poll.as_ref().unwrap().of(LUNA).is_empty());
+        assert!(asks.follow(6, 6, MOCHI, &Change::PollEnded { id: asks.id }) && asks.marks.poll.unwrap().ended);
+    }
+
+    #[test]
+    fn only_emoji_and_emotes_are_reactions() {
+        for fine in ["❤️", "👍🏽", "👩‍👩‍👧", "🏴󠁧󠁢󠁷󠁬󠁳󠁿", "🇯🇵", "#️⃣", "3⃣", "ℹ️", "Ⓜ️", "🫠", ":nap_time:", "©"] {
+            assert!(is_reaction(fine), "{fine}");
+        }
+        for wrong in ["", "nap", "3", "#", "❤️ ", "a❤️", ":a b:", ":", "::", "<b>", "\u{200d}", "\u{202e}❤️", &"🐱".repeat(17)] {
+            assert!(!is_reaction(wrong), "{wrong}");
+        }
+    }
+}

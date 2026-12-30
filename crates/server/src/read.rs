@@ -45,15 +45,17 @@ pub async fn spaces(db: &mut PgConnection, account: Id) -> Result<Vec<Id>> {
     Ok(ids.into_iter().map(Id).collect())
 }
 
-pub async fn account(db: &mut PgConnection, who: &Who, spaces: &[Id]) -> Result<Snapshot> {
+pub async fn account(app: &App, db: &mut PgConnection, who: &Who, spaces: &[Id]) -> Result<Snapshot> {
     let levels: Vec<(Uuid, Option<Uuid>, String)> = sqlx::query_as(
         "select space, null::uuid, level from space_levels where account = $1
          union all select space, channel, level from channel_levels where account = $1",
     ).bind(who.account.0).fetch_all(&mut *db).await?;
     let levels = levels.into_iter().filter_map(|(space, channel, level)| Some(LevelSet { space: Id(space), channel: channel.map(Id), level: Level::from_name(&level)? })).collect();
-    let notes: Vec<(i64, i64, String, Option<Uuid>)> = sqlx::query_as("select n, at, what, session from security_notes where account = $1 order by n").bind(who.account.0).fetch_all(db).await?;
+    let notes: Vec<(i64, i64, String, Option<Uuid>)> = sqlx::query_as("select n, at, what, session from security_notes where account = $1 order by n").bind(who.account.0).fetch_all(&mut *db).await?;
+    let blocked: Vec<(Uuid, String)> = sqlx::query_as("select a.id, a.name from blocks b join accounts a on a.id = b.blocked where b.account = $1 order by a.name").bind(who.account.0).fetch_all(db).await?;
+    let blocked = blocked.into_iter().map(|(id, name)| Account { id: Id(id), name: app.full_name(&name) }).collect();
     let security = notes.into_iter().map(|(n, at, what, session)| SecurityNote { n, at, what, session: session.map(Id) }).collect();
-    Ok(Snapshot::Account { account: Account { id: who.account, name: who.name.clone() }, spaces: spaces.to_vec(), levels, security })
+    Ok(Snapshot::Account { account: Account { id: who.account, name: who.name.clone() }, spaces: spaces.to_vec(), levels, security, blocked })
 }
 
 /// A Space's roles and channels.
@@ -160,15 +162,16 @@ pub async fn member(app: &App, db: &mut PgConnection, space: Id, account: Id) ->
 
 /// A page of a Space's members by account, or only one of them.
 pub async fn members(app: &App, db: &mut PgConnection, space: Id, only: Option<Id>, after: Option<Id>, most: i64) -> Result<Vec<(Member, i64)>> {
-    let rows: Vec<(Uuid, String, i64, i64, bool, Vec<Uuid>)> = sqlx::query_as(
+    type Row = (Uuid, String, i64, i64, bool, Vec<Uuid>, String);
+    let rows: Vec<Row> = sqlx::query_as(
         "select m.account, a.name, m.changed, coalesce((select until from timeouts t where t.space = m.space and t.account = m.account), 0),
             exists (select from voice_mutes v where v.space = m.space and v.account = m.account),
-            array(select role from member_roles r where r.space = m.space and r.account = m.account order by role)
+            array(select role from member_roles r where r.space = m.space and r.account = m.account order by role), m.nick
          from members m join accounts a on a.id = m.account
          where m.space = $1 and ($2::uuid is null or m.account = $2) and ($3::uuid is null or m.account > $3) order by m.account limit $4",
     ).bind(space.0).bind(only.map(|id| id.0)).bind(after.map(|id| id.0)).bind(most).fetch_all(db).await?;
-    Ok(rows.into_iter().map(|(account, name, changed, timeout, muted, roles)| {
-        (Member { account: Id(account), name: app.full_name(&name), roles: roles.into_iter().map(Id).collect(), timeout, muted }, changed)
+    Ok(rows.into_iter().map(|(account, name, changed, timeout, muted, roles, nick)| {
+        (Member { account: Id(account), name: app.full_name(&name), roles: roles.into_iter().map(Id).collect(), timeout, muted, nick }, changed)
     }).collect())
 }
 
@@ -226,7 +229,7 @@ pub async fn counts(db: &mut PgConnection, account: Id, name: &str, space: Id, c
 }
 
 /// Keeps as many of these as fit in this much, in the order given, and says whether that was all.
-fn fit(rows: Vec<Stored>, most: usize, room: usize) -> (Vec<Message>, bool) {
+pub fn fit(rows: Vec<Stored>, most: usize, room: usize) -> (Vec<Message>, bool) {
     let (all, mut size) = (rows.len(), 0);
     let kept: Vec<Message> = rows.into_iter().take(most).map(Message::from).map_while(|message| {
         size += message.weight();

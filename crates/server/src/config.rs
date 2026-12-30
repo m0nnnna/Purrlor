@@ -112,6 +112,8 @@ pub struct Limits {
     pub claims: (f64, f64),
     /// Links read for embeds a second per person, and how many at once.
     pub embeds: (f64, f64),
+    /// Reports a second per person, and how many at once.
+    pub reports: (f64, f64),
     /// How long after a message a push about it is sent, so that one read by then is never pushed.
     pub push_delay: Duration,
     /// The shortest time between two pushes to one person about one channel. What comes between is gathered.
@@ -135,6 +137,7 @@ impl Default for Limits {
             dms: (0.02, 20.0),
             claims: (0.1, 30.0),
             embeds: (0.5, 30.0),
+            reports: (0.02, 10.0),
             push_delay: Duration::from_secs(5),
             push_gather: Duration::from_secs(30),
         }

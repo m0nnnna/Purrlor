@@ -140,7 +140,7 @@ async fn a_space_on_another_server_works_like_one_here(db: PgPool) {
     luna.no(Action::SpaceDelete { space }, Code::Forbidden).await;
     mochi.no(Action::SpaceGive { space, account: luna.id }, Code::Forbidden).await;
     let mut tofu = Cat::new(&two.meow, "tofu").await;
-    tofu.no(Action::MessageSend { space, channel, message: Id::new(), text: "?".into(), reply: None, files: vec![], secret: None }, Code::NotFound).await;
+    tofu.no(Action::MessageSend { space, channel, message: Id::new(), text: "?".into(), reply: None, thread: None, poll: None, files: vec![], secret: None }, Code::NotFound).await;
     assert!(tofu.sees(&two.meow, space).await.is_none());
 
     // The next one of there is in the same copy, and leaving works.
@@ -208,7 +208,7 @@ async fn an_outage_loses_nothing(db: PgPool) {
     purr.close();
     soon("it is noticed", || async { (!meow.app.follows(PURR)).then_some(()) }).await;
     assert_eq!(luna.texts(space, channel).await.len(), 1);
-    luna.no(Action::MessageSend { space, channel, message: Id::new(), text: "lost?".into(), reply: None, files: vec![], secret: None }, Code::HomeOffline).await;
+    luna.no(Action::MessageSend { space, channel, message: Id::new(), text: "lost?".into(), reply: None, thread: None, poll: None, files: vec![], secret: None }, Code::HomeOffline).await;
     let n = luna.texts(space, channel).await[0].0;
     luna.ok(Action::Read { space, channel, n }).await;
     purr = purr.again().await;
@@ -257,7 +257,7 @@ async fn only_a_peer_is_heard_and_only_about_its_own_people(db: PgPool) {
     luna.join(space, PURR).await;
     let (meow, nobody) = (Forger::new(2, MEOW), Forger::new(3, MEOW));
     let by = |cat: &Cat| Account { id: cat.id, name: cat.name.clone() };
-    let say = |by: Account, session: Id, text: &str| PeerAsk::Do { by, session, action: Action::MessageSend { space, channel, message: Id::new(), text: text.into(), reply: None, files: vec![], secret: None }, known: vec![] };
+    let say = |by: Account, session: Id, text: &str| PeerAsk::Do { by, session, action: Action::MessageSend { space, channel, message: Id::new(), text: text.into(), reply: None, thread: None, poll: None, files: vec![], secret: None }, known: vec![] };
 
     // Signed as it has to be, by the server the person is of.
     assert!(matches!(meow.ask(&two.purr, &say(by(&luna), luna.session, "real")).await, Some(FromServer::Done { .. })));
@@ -291,7 +291,7 @@ async fn only_a_peer_is_heard_and_only_about_its_own_people(db: PgPool) {
     }
     // purr.example has something done to its own Space on meow.example, which only has a copy.
     let purr = Forger::new(1, PURR);
-    let copied = PeerAsk::Do { by: by(&mochi), session: mochi.session, action: Action::MessageSend { space, channel, message: Id::new(), text: "into the copy".into(), reply: None, files: vec![], secret: None }, known: vec![] };
+    let copied = PeerAsk::Do { by: by(&mochi), session: mochi.session, action: Action::MessageSend { space, channel, message: Id::new(), text: "into the copy".into(), reply: None, thread: None, poll: None, files: vec![], secret: None }, known: vec![] };
     refused(purr.ask(&two.meow, &copied).await, Code::NotFound);
     refused(purr.ask(&two.meow, &PeerAsk::Before { space, channel, before: i64::MAX }).await, Code::NotFound);
     // Messages of a Space nobody of theirs is in.
@@ -351,7 +351,7 @@ async fn files_go_with_what_they_are_in(db: PgPool) {
     let hidden = upload(&two.purr, &mochi.token, &png(20, 20, 4)).await;
     assert_eq!(luna.live.attach(space, channel, "mochi's", vec![hidden.clone()]).await, Err(Code::NotFound));
     let meow = Forger::new(2, MEOW);
-    let action = Action::MessageSend { space, channel, message: Id::new(), text: "mochi's".into(), reply: None, files: vec![hidden.clone()], secret: None };
+    let action = Action::MessageSend { space, channel, message: Id::new(), text: "mochi's".into(), reply: None, thread: None, poll: None, files: vec![hidden.clone()], secret: None };
     let stolen = PeerAsk::Do { by: Account { id: luna.id, name: luna.name.clone() }, session: luna.session, action, known: vec![hidden] };
     refused(meow.ask(&two.purr, &stolen).await, Code::NotFound);
 }
@@ -599,7 +599,7 @@ async fn a_dm_between_servers(db: PgPool) {
     let seal = |cat: Id, keys: &AccountKeys| Seal { account: cat, to: keys.archive.clone(), sealed: bytes(1, 80) };
     for (text, from) in [("m", &by_mochi), ("l", &by_luna)] {
         let secret = Secret { body: ByteBuf::from(text.repeat(256).into_bytes()), seals: vec![seal(mochi.id, &mochis), seal(luna.id, &lunas)], mls: None, from: from.clone(), signed: bytes(0, 64) };
-        let action = Action::MessageSend { space, channel, message: Id::new(), text: String::new(), reply: None, files: vec![], secret: Some(Box::new(secret)) };
+        let action = Action::MessageSend { space, channel, message: Id::new(), text: String::new(), reply: None, thread: None, poll: None, files: vec![], secret: Some(Box::new(secret)) };
         if text == "m" { mochi.ok(action).await } else { luna.ok(action).await };
     }
     same(&two, channel).await;
@@ -646,7 +646,7 @@ async fn a_removed_server_is_out(db: PgPool) {
     assert_eq!(mochi.texts(space, channel).await.len(), 1, "what luna wrote stays");
     let meow = Forger::new(2, MEOW);
     assert_eq!(meow.ask(&two.purr, &PeerAsk::Before { space, channel, before: i64::MAX }).await, None);
-    luna.no(Action::MessageSend { space, channel, message: Id::new(), text: "?".into(), reply: None, files: vec![], secret: None }, Code::HomeOffline).await;
+    luna.no(Action::MessageSend { space, channel, message: Id::new(), text: "?".into(), reply: None, thread: None, poll: None, files: vec![], secret: None }, Code::HomeOffline).await;
     luna.no(Action::SpaceJoin { space: Id::new(), invite: None, server: Some("nowhere.example".into()) }, Code::HomeOffline).await;
 }
 

@@ -9,7 +9,7 @@ fn id(n: u128) -> Id {
 }
 
 fn message() -> Message {
-    Message { id: id(9), n: 5, changed: 6, at: 7, by: "@mochi:purr.example".into(), text: "hi".into(), reply: Some(id(8)), edited: true, deleted: false, files: vec![a_file()], mentions: Mentions { people: vec!["@tom:purr.example".into()], roles: vec![id(6)], everyone: true }, embeds: vec![an_embed()], secret: Some(secret()) }
+    Message { id: id(9), n: 5, changed: 6, at: 7, by: "@mochi:purr.example".into(), text: "hi".into(), reply: Some(id(8)), edited: true, thread: None, marks: Default::default(), deleted: false, files: vec![a_file()], mentions: Mentions { people: vec!["@tom:purr.example".into()], roles: vec![id(6)], everyone: true }, embeds: vec![an_embed()], secret: Some(secret()) }
 }
 
 fn bytes() -> ByteBuf {
@@ -62,7 +62,7 @@ fn in_call() -> InCall {
 }
 
 fn a_member() -> Member {
-    Member { account: id(4), name: "@mochi:purr.example".into(), roles: vec![id(6)], timeout: 9, muted: false }
+    Member { account: id(4), name: "@mochi:purr.example".into(), roles: vec![id(6)], timeout: 9, muted: false, nick: String::new() }
 }
 
 fn a_person() -> Person {
@@ -147,7 +147,7 @@ fn every_frame_reads_back() {
         Action::MemberUnban { space, account: id(4) },
         Action::InviteCreate { space, invite: id(5), uses: Some(1), hours: None },
         Action::InviteDelete { space, invite: id(5) },
-        Action::MessageSend { space, channel, message: message_id, text: "hi".into(), reply: None, files: vec![a_file()], secret: Some(secret()) },
+        Action::MessageSend { space, channel, message: message_id, text: "hi".into(), reply: None, thread: None, poll: None, files: vec![a_file()], secret: Some(secret()) },
         Action::MessageUnembed { space, channel, message: message_id, url: "https://a.example".into() },
         Action::EmoteAdd { space, emote: id(8), name: "blep".into(), media: a_file().media },
         Action::EmoteRename { space, emote: id(8), name: "blop".into() },
@@ -246,7 +246,7 @@ fn every_frame_reads_back() {
     same(FromServer::Opened { id: 1, channel, at: 6, joined: true, messages: vec![message()] });
     same(FromServer::History { id: 1, channel, start: true, end: false, messages: vec![message()] });
     same(FromServer::Done { id: 3, log: LogId::Space(space), n: 7 });
-    same(FromServer::Error { id: Some(3), failure: Failure { code: Code::SlowDown, wait: Some(5), reference: None } });
+    same(FromServer::Error { id: Some(3), failure: Failure { code: Code::SlowDown, wait: Some(5), reference: None, word: Some("hiss".into()) } });
     same(FromServer::Error { id: None, failure: Code::TooOld.into() });
     same(FromServer::Going { wait: 1000 });
     same(FromServer::Move { space, channel });
@@ -261,7 +261,7 @@ fn every_frame_reads_back() {
     same(FromApp::Use { active: true, notices: true, channel: Some(channel) });
     same(FromApp::Shown { message: message_id });
     same(FromServer::Notice(Notice { title: "t".into(), body: "b".into(), url: "/s".into(), tag: "c".into(), message: Some(message_id), quiet: true }));
-    let state = Snapshot::Account { account: Account { id: id(4), name: "@mochi:purr.example".into() }, spaces: vec![space], levels: vec![LevelSet { space, channel: None, level: Level::Nothing }], security: vec![SecurityNote { n: 1, at: 2, what: "password".into(), session: None }] };
+    let state = Snapshot::Account { account: Account { id: id(4), name: "@mochi:purr.example".into() }, spaces: vec![space], levels: vec![LevelSet { space, channel: None, level: Level::Nothing }], security: vec![SecurityNote { n: 1, at: 2, what: "password".into(), session: None }], blocked: vec![] };
     same(FromServer::Snapshot { log: LogId::Account(id(4)), at: Position { epoch: 1, n: 1 }, state });
 }
 
@@ -279,7 +279,7 @@ fn every_change_reads_back() {
         Change::MemberLeft { account: id(4) },
         Change::MessageNew(message()),
         Change::MessageEdited(message()),
-        Change::MessageDeleted { id: id(9) },
+        Change::MessageDeleted { id: id(9), thread: None },
         Change::VoiceJoined(in_call()),
         Change::VoiceLeft { channel: id(2), account: id(4) },
         Change::SpaceJoined { space: id(1) },
@@ -319,7 +319,7 @@ fn everything_between_servers() -> (Vec<FromPeer>, Vec<ToPeer>, Vec<PeerAsk>) {
             ToPeer::Batch { space: id(1), epoch: 2, from: 5, to: 9, events: vec![event], state: Some(a_state()) }, ToPeer::Gone { space: id(1) }, ToPeer::News { at, news },
         ],
         vec![
-            PeerAsk::Do { by: by.clone(), session: id(6), action: Action::MessageSend { space: id(1), channel: id(2), message: id(3), text: "hi".into(), reply: None, files: vec![a_file()], secret: None }, known: vec![a_file()] },
+            PeerAsk::Do { by: by.clone(), session: id(6), action: Action::MessageSend { space: id(1), channel: id(2), message: id(3), text: "hi".into(), reply: None, thread: None, poll: None, files: vec![a_file()], secret: None }, known: vec![a_file()] },
             PeerAsk::Get { by, session: id(6), query: Query::Post { post: id(8) } }, PeerAsk::Before { space: id(1), channel: id(2), before: 40 }, PeerAsk::Keys { accounts: vec![id(4)], claim: true },
             PeerAsk::Tell { told }, PeerAsk::Tell { told: Told::Move { account: id(5), space: id(1), channel: id(2) } },
         ],
@@ -346,7 +346,7 @@ fn version_1_between_servers_still_reads() {
         "ask" => "do", "as" => { "id" => luna, "name" => "@luna:other.example" }, "session" => luna,
         "action" => "message.send", "data" => { "space" => space, "channel" => channel, "message" => luna, "text" => "hi" }
     }).expect("a value");
-    let action = Action::MessageSend { space: id(1), channel: id(2), message: id(5), text: "hi".into(), reply: None, files: vec![], secret: None };
+    let action = Action::MessageSend { space: id(1), channel: id(2), message: id(5), text: "hi".into(), reply: None, thread: None, poll: None, files: vec![], secret: None };
     assert_eq!(decode::<PeerAsk>(&encode(&asked)), Ok(PeerAsk::Do { by: Account { id: id(5), name: "@luna:other.example".into() }, session: id(5), action, known: vec![] }));
     let asked = cbor!({ "ask" => "before", "space" => space, "channel" => channel, "before" => 40 }).expect("a value");
     assert_eq!(decode::<PeerAsk>(&encode(&asked)), Ok(PeerAsk::Before { space: id(1), channel: id(2), before: 40 }));
@@ -367,7 +367,7 @@ fn version_1_still_reads() {
         "data" => { "space" => "00000000-0000-0000-0000-000000000001", "channel" => "00000000-0000-0000-0000-000000000002",
                     "message" => "00000000-0000-0000-0000-000000000003", "text" => "morning **all**" }
     }).expect("a value");
-    let action = Action::MessageSend { space: id(1), channel: id(2), message: id(3), text: "morning **all**".into(), reply: None, files: vec![], secret: None };
+    let action = Action::MessageSend { space: id(1), channel: id(2), message: id(3), text: "morning **all**".into(), reply: None, thread: None, poll: None, files: vec![], secret: None };
     assert_eq!(decode::<FromApp>(&encode(&sent)), Ok(FromApp::Do { id: 31, action }));
 
     // Posts from before there were videos.

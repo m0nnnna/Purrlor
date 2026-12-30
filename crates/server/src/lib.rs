@@ -20,6 +20,7 @@ mod streams;
 mod tries;
 mod voice;
 mod web;
+mod words;
 
 use std::{net::SocketAddr, ops::Deref, sync::Arc, time::Duration};
 

@@ -34,6 +34,7 @@ tower-http = { version = "0.6", features = ["fs", "set-header"] }
 tracing.workspace = true
 tracing-subscriber = "0.3"
 uuid.workspace = true
+unicode-normalization = "0.1"
 webauthn-rs = { version = "0.6", features = ["conditional-ui"] }
 webauthn-rs-proto = "0.6"
 p256 = { version = "0.14", default-features = false, features = ["ecdh", "ecdsa", "alloc"] }

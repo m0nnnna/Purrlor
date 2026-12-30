@@ -2,13 +2,13 @@
 //! it gets us, so stopping at any moment leaves a copy that is behind and never one that is wrong.
 use std::{collections::HashMap, fs, path::Path};
 
-use purrlor_protocol::{Account, Action, Channel, Code, Counts, Dm, Embed, Emote, Event, Id, InCall, Level, LevelSet, LogId, Member, Message, Permission, Position, PostsAt, Role, Secret, SecurityNote, Space, Standing, decode, encode};
+use purrlor_protocol::{Account, Action, Change as What, Channel, Code, Counts, Dm, Emote, Event, Id, InCall, Level, LevelSet, LogId, Marks, Member, Message, Permission, Position, PostsAt, Role, Secret, SecurityNote, Space, Standing, decode, encode};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, params};
 use uuid::Uuid;
 
 type Result<T> = rusqlite::Result<T>;
 
-const VERSION: i32 = 6;
+const VERSION: i32 = 7;
 /// What a copy from version 1 lacks. It has no message with files: there were none to be had.
 const TO_2: &str = "
 alter table messages add files blob;
@@ -95,6 +95,15 @@ create index outbox_channel on outbox (channel);
 /// What a copy from version 5 lacks: how far a Space's posts are.
 const TO_6: &str = "
 create table posts_at (space blob primary key, last integer not null default 0, seen integer not null default 0) without rowid;
+";
+
+/// What a copy from version 6 lacks: threads, what others did to messages, and who is blocked. Messages from a
+/// server that had none of this have none.
+const TO_7: &str = "
+alter table messages add thread blob;
+alter table messages add marks blob;
+create index messages_thread on messages (thread, n) where thread is not null;
+create table blocked (account blob primary key, name text not null) without rowid;
 ";
 
 /// Something waiting to be sent.
@@ -324,7 +333,10 @@ impl Store {
             if version < 5 {
                 tx.execute_batch(TO_5)?;
             }
-            tx.execute_batch(TO_6)?;
+            if version < 6 {
+                tx.execute_batch(TO_6)?;
+            }
+            tx.execute_batch(TO_7)?;
             tx.pragma_update(None, "user_version", VERSION)?;
             tx.commit()?;
         }
@@ -480,9 +492,9 @@ impl Store {
     /// The number `count` messages before `from`, or after it: as far as there are any. `None` if there are none.
     pub fn step(&self, channel: Id, from: i64, count: usize, older: bool) -> Result<Option<i64>> {
         let sql = if older {
-            "select min(n) from (select n from messages where channel = ?1 and n < ?2 order by n desc limit ?3)"
+            "select min(n) from (select n from messages where channel = ?1 and thread is null and n < ?2 order by n desc limit ?3)"
         } else {
-            "select max(n) from (select n from messages where channel = ?1 and n > ?2 order by n limit ?3)"
+            "select max(n) from (select n from messages where channel = ?1 and thread is null and n > ?2 order by n limit ?3)"
         };
         self.db.prepare_cached(sql)?.query_row(params![channel.0, from, count as i64], |row| row.get(0))
     }
@@ -493,21 +505,33 @@ impl Store {
 
     /// The messages from number `low` up to but not including `before`, as [`Store::messages`] gives them.
     pub fn window(&self, channel: Id, low: i64, before: Option<i64>) -> Result<Vec<Shown>> {
-        let mut found = self.db.prepare_cached("select * from messages where channel = ?1 and n >= ?2 and n < ?3 order by n")?;
+        let mut found = self.db.prepare_cached("select * from messages where channel = ?1 and thread is null and n >= ?2 and n < ?3 order by n")?;
         let all = found.query_map(params![channel.0, low, before.unwrap_or(i64::MAX)], message)?.collect::<Result<_>>()?;
-        self.with_unsent(channel, all, before.is_none())
+        self.with_unsent(channel, all, before.is_none().then_some(None))
     }
 
     /// The newest `most` messages before number `before`, oldest first, with what the person did to them and
     /// the server doesn't know yet. The newest page ends with what is still being sent.
     pub fn messages(&self, channel: Id, before: Option<i64>, most: usize) -> Result<Vec<Shown>> {
-        let mut found = self.db.prepare_cached("select * from messages where channel = ?1 and n < ?2 order by n desc limit ?3")?;
+        let mut found = self.db.prepare_cached("select * from messages where channel = ?1 and thread is null and n < ?2 order by n desc limit ?3")?;
         let mut all: Vec<Message> = found.query_map(params![channel.0, before.unwrap_or(i64::MAX), most as i64], message)?.collect::<Result<_>>()?;
         all.reverse();
-        self.with_unsent(channel, all, before.is_none())
+        self.with_unsent(channel, all, before.is_none().then_some(None))
     }
 
-    pub(crate) fn with_unsent(&self, channel: Id, messages: Vec<Message>, newest: bool) -> Result<Vec<Shown>> {
+    /// What is here of a message's thread, oldest first.
+    pub fn thread(&self, root: Id) -> Result<Vec<Message>> {
+        self.db.prepare_cached("select * from messages where thread = ?1 and not deleted order by n")?.query_map([root.0], message)?.collect()
+    }
+
+    /// The people this person has blocked, by name.
+    pub fn blocked(&self) -> Result<Vec<Account>> {
+        self.db.prepare_cached("select account, name from blocked order by name")?.query_map([], |row| Ok(Account { id: Id(row.get(0)?), name: row.get(1)? }))?.collect()
+    }
+
+    /// `end` says that these are the newest there are, in a thread or outside of any, so that what is still being
+    /// sent there comes after them.
+    pub(crate) fn with_unsent(&self, channel: Id, messages: Vec<Message>, end: Option<Option<Id>>) -> Result<Vec<Shown>> {
         let shown = |message| Shown { message, sending: false, failed: None, pending: None, doubt: false };
         let mut all: Vec<Shown> = messages.into_iter().map(shown).collect();
         for shown in &mut all {
@@ -520,8 +544,9 @@ impl Store {
             let Pending { seq, action, at, failed } = pending;
             let mark = |shown: &mut Shown| (shown.sending, shown.failed, shown.pending) = (failed.is_none(), failed, Some(seq));
             match action {
-                Action::MessageSend { message: id, text, reply, files, .. } if newest => {
-                    let mut new = shown(Message { id, n: 0, changed: 0, at, by: me.clone(), text, reply, edited: false, deleted: false, files, embeds: Vec::new(), mentions: Default::default(), secret: None });
+                Action::MessageSend { message: id, text, reply, thread, poll, files, .. } if end == Some(thread) => {
+                    let marks = Marks { poll: poll.map(|poll| *poll), ..Marks::default() };
+                    let mut new = shown(Message { id, n: 0, changed: 0, at, by: me.clone(), text, reply, thread, marks, edited: false, deleted: false, files, embeds: Vec::new(), mentions: Default::default(), secret: None });
                     mark(&mut new);
                     all.push(new);
                 }
@@ -542,6 +567,10 @@ impl Store {
                         mark(old);
                     }
                 }
+                Action::MessageReact { message, what, on, .. } if failed.is_none() => soon(&mut all, &me, &What::MessageReacted { id: message, what, on }),
+                Action::MessagePin { message, pinned, .. } if failed.is_none() => soon(&mut all, &me, &What::MessagePinned { id: message, pinned }),
+                Action::PollVote { message, options, .. } if failed.is_none() => soon(&mut all, &me, &What::PollVoted { id: message, options }),
+                Action::PollEnd { message, .. } if failed.is_none() => soon(&mut all, &me, &What::PollEnded { id: message }),
                 Action::MessageUnembed { message: id, url, .. } if failed.is_none() => {
                     if let Some(old) = all.iter_mut().find(|old| old.message.id == id) {
                         old.message.embeds.retain(|embed| embed.url != url);
@@ -567,6 +596,8 @@ impl Store {
             match *action {
                 Action::NotifyLevel { space, channel, level } => change.set_level(space, channel, level)?,
                 Action::SecuritySeen { n } => change.security_seen(n)?,
+                // Hiding someone takes their name, which the server gives. Showing them again needs nothing.
+                Action::PersonBlock { account, blocked: false } => change.set_blocked(&Account { id: account, name: String::new() }, false)?,
                 Action::PostsSeen { space, n } => change.set_posts_at(space, PostsAt { last: 0, seen: n })?,
                 _ => {}
             }
@@ -603,10 +634,20 @@ impl Store {
     }
 }
 
+/// Shows a message as it will be once the server has something. What it is now stays what the server said.
+fn soon(all: &mut [Shown], me: &str, change: &What) {
+    for Shown { message, .. } in all {
+        let (changed, at) = (message.changed, message.at);
+        message.follow(changed + 1, at, me, change);
+        message.changed = changed;
+    }
+}
+
 /// The Space, channel and message something is about.
 pub fn about(action: &Action) -> (Id, Option<Id>, Option<Id>) {
     match *action {
         Action::MessageSend { space, channel, message, .. } | Action::MessageEdit { space, channel, message, .. } | Action::MessageDelete { space, channel, message }
+        | Action::MessageReact { space, channel, message, .. } | Action::MessagePin { space, channel, message, .. } | Action::PollVote { space, channel, message, .. } | Action::PollEnd { space, channel, message }
         | Action::MessageUnembed { space, channel, message, .. } => (space, Some(channel), Some(message)),
         Action::Read { space, channel, .. } => (space, Some(channel), None),
         // It is about the account, and waits for nothing else.
@@ -615,7 +656,8 @@ pub fn about(action: &Action) -> (Id, Option<Id>, Option<Id>) {
         // What is done to one post, or about one person, goes in order and holds up nothing else.
         Action::PostCreate { post, .. } | Action::PostEdit { post, .. } | Action::PostAudience { post, .. } | Action::PostDelete { post } | Action::PostUnembed { post, .. } | Action::PostLike { post, .. } | Action::PostView { post }
         | Action::CommentCreate { post, .. } | Action::CommentEdit { post, .. } | Action::CommentDelete { post, .. } => (post, None, None),
-        Action::FollowPerson { account, .. } => (account, None, None),
+        Action::ReportCreate { report, .. } | Action::ReportClose { report, .. } => (report, None, None),
+        Action::FollowPerson { account, .. } | Action::PersonBlock { account, .. } => (account, None, None),
         Action::StoryCreate { story, .. } | Action::StoryDelete { story } | Action::StorySeen { story } => (story, None, None),
         Action::StreamEnd { stream } | Action::StreamDelete { stream } | Action::StreamSay { stream, .. } | Action::StreamUnsay { stream, .. } | Action::StreamMute { stream, .. } => (stream, None, None),
         // How someone streams is about their account too.
@@ -625,7 +667,7 @@ pub fn about(action: &Action) -> (Id, Option<Id>, Option<Id>) {
         Action::SpaceCreate { space, .. } | Action::SpaceChange { space, .. } | Action::SpaceGive { space, .. } | Action::SpaceDelete { space } | Action::SpaceJoin { space, .. } | Action::SpaceLeave { space }
         | Action::ChannelCreate { space, .. } | Action::ChannelChange { space, .. } | Action::ChannelMove { space, .. } | Action::ChannelRole { space, .. } | Action::ChannelDelete { space, .. }
         | Action::RoleCreate { space, .. } | Action::RoleChange { space, .. } | Action::RoleOrder { space, .. } | Action::RoleDelete { space, .. }
-        | Action::MemberRole { space, .. } | Action::MemberTimeout { space, .. } | Action::MemberKick { space, .. } | Action::MemberBan { space, .. } | Action::MemberUnban { space, .. }
+        | Action::SpaceWords { space, .. } | Action::MemberNick { space, .. } | Action::MemberRole { space, .. } | Action::MemberTimeout { space, .. } | Action::MemberKick { space, .. } | Action::MemberBan { space, .. } | Action::MemberUnban { space, .. }
         | Action::InviteCreate { space, .. } | Action::InviteDelete { space, .. } | Action::EmoteAdd { space, .. } | Action::EmoteRename { space, .. } | Action::EmoteDelete { space, .. }
         | Action::VoiceMute { space, .. } | Action::VoiceMove { space, .. } | Action::DmStart { space, .. } | Action::DmAdd { space, .. }
         | Action::FollowSpace { space, .. } | Action::PostsSeen { space, .. } => (space, None, None),
@@ -667,6 +709,8 @@ fn message(row: &Row) -> Result<Message> {
         by: row.get("author")?,
         text: row.get("text")?,
         reply: row.get::<_, Option<Uuid>>("reply")?.map(Id),
+        thread: row.get::<_, Option<Uuid>>("thread")?.map(Id),
+        marks: row.get::<_, Option<Vec<u8>>>("marks")?.and_then(|bytes| decode(&bytes).ok()).unwrap_or_default(),
         edited: row.get("edited")?,
         deleted: row.get("deleted")?,
         files: list(row, "files")?,
@@ -709,7 +753,7 @@ impl Change<'_> {
     }
 
     fn erase(&self) -> Result<()> {
-        for table in ["logs", "spaces", "roles", "channels", "messages", "emotes", "unknown_events", "outbox", "notes", "levels", "security", "calls", "kept", "pins", "posts_at"] {
+        for table in ["logs", "spaces", "roles", "channels", "messages", "emotes", "unknown_events", "outbox", "notes", "levels", "security", "calls", "kept", "pins", "posts_at", "blocked"] {
             self.0.execute(&format!("delete from {table}"), [])?;
         }
         Ok(())
@@ -939,17 +983,18 @@ impl Change<'_> {
     /// Stores a message as it is now, unless what is there is newer.
     pub fn set_message(&self, channel: Id, message: &Message) -> Result<()> {
         let mut set = self.0.prepare_cached(
-            "insert into messages (id, channel, n, changed, at, author, text, reply, edited, deleted, files, embeds, mentions, secret) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
-             on conflict do update set n = ?3, changed = ?4, at = ?5, author = ?6, text = ?7, reply = ?8, edited = ?9, deleted = ?10, files = ?11, embeds = ?12, mentions = ?13, secret = ?14 where changed < ?4 or (changed = ?4 and not ?15)",
+            "insert into messages (id, channel, n, changed, at, author, text, reply, edited, deleted, files, embeds, mentions, secret, thread, marks) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?16, ?17)
+             on conflict do update set n = ?3, changed = ?4, at = ?5, author = ?6, text = ?7, reply = ?8, edited = ?9, deleted = ?10, files = ?11, embeds = ?12, mentions = ?13, secret = ?14, thread = ?16, marks = ?17 where changed < ?4 or (changed = ?4 and not ?15)",
         )?;
-        let Message { id, n, changed, at, by, text, reply, edited, deleted, files, embeds, mentions, secret } = message;
+        let Message { id, n, changed, at, by, text, reply, edited, deleted, files, embeds, mentions, secret, thread, marks } = message;
+        let marks = (!marks.is_empty()).then(|| encode(marks));
         let mentions = (!mentions.is_empty()).then(|| encode(mentions));
         // One that can't be opened doesn't take the place of the same one opened.
         let closed = secret.as_ref().is_some_and(|secret| !secret.is_open());
         let secret = secret.as_ref().map(|secret| encode::<Secret>(secret));
         let files = (!files.is_empty()).then(|| encode(files));
         let embeds = (!embeds.is_empty()).then(|| encode(embeds));
-        set.execute(params![id.0, channel.0, n, changed, at, by, text, reply.map(|id| id.0), edited, deleted, files, embeds, mentions, secret, closed]).map(|_| ())
+        set.execute(params![id.0, channel.0, n, changed, at, by, text, reply.map(|id| id.0), edited, deleted, files, embeds, mentions, secret, closed, thread.map(|id| id.0), marks]).map(|_| ())
     }
 
     /// Stores our own message when the server took it, before its event says the same. That event, or a later
@@ -959,15 +1004,28 @@ impl Change<'_> {
         if there { Ok(()) } else { self.set_message(channel, message) }
     }
 
-    pub fn delete_message(&self, id: Id, changed: i64) -> Result<()> {
-        let mut set = self.0.prepare_cached("update messages set text = '', deleted = 1, changed = ?2, files = null, embeds = null, mentions = null, secret = null where id = ?1 and changed < ?2")?;
-        set.execute(params![id.0, changed]).map(|_| ())
+    /// Makes the messages an event touches what they are after it.
+    pub fn follow(&self, event: &Event, change: &What) -> Result<()> {
+        for id in change.touches() {
+            let row: Option<(Uuid, Message)> = self.0.prepare_cached("select * from messages where id = ?1")?.query_row([id.0], |row| Ok((row.get("channel")?, message(row)?))).optional()?;
+            if let Some((channel, mut there)) = row && event.channel == Some(Id(channel)) && there.follow(event.n, event.at, &event.by, change) {
+                self.set_message(Id(channel), &there)?;
+            }
+        }
+        Ok(())
     }
 
-    pub fn set_embeds(&self, id: Id, changed: i64, embeds: &[Embed]) -> Result<()> {
-        let embeds = (!embeds.is_empty()).then(|| encode(&embeds));
-        let mut set = self.0.prepare_cached("update messages set embeds = ?3, changed = ?2 where id = ?1 and changed < ?2 and not deleted")?;
-        set.execute(params![id.0, changed, embeds]).map(|_| ())
+    pub fn set_blocked(&self, person: &Account, blocked: bool) -> Result<()> {
+        if blocked {
+            self.0.execute("insert into blocked (account, name) values (?1, ?2) on conflict do update set name = ?2", params![person.id.0, person.name]).map(|_| ())
+        } else {
+            self.0.execute("delete from blocked where account = ?1", [person.id.0]).map(|_| ())
+        }
+    }
+
+    pub fn set_all_blocked(&self, people: &[Account]) -> Result<()> {
+        self.0.execute("delete from blocked", [])?;
+        people.iter().try_for_each(|person| self.set_blocked(person, true))
     }
 
     pub fn unqueue(&self, seq: i64) -> Result<()> {

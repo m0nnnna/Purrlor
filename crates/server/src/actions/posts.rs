@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use purrlor_protocol::{Audience, Happened, MAX_BIO, MAX_BLOCKS, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_FOLLOWS, MAX_PAGE_LINKS, MAX_PAGE_PICTURES, MAX_PEOPLE, MAX_POST_FILES, MAX_TITLE, MAX_VIDEOS, Page, PageBlock, Shows, Told, Video, VideoChange, is_page_link, text::Mention};
 
 use super::*;
-use crate::posts::{audience, seen, sees};
+use crate::posts::{audience, heeds, seen, sees};
 
 /// A post as those who change it need it.
 #[derive(FromRow)]
@@ -154,7 +154,7 @@ impl Doing<'_> {
         let made: Vec<(i64, Uuid)> = sqlx::query_as(concat!(
             "insert into activity (id, account, at, what, by, post, comment, repost)
              select gen_random_uuid(), v.id, $3, $4, $5, p.id, $6, r.id from posts p cross join unnest($2::uuid[]) v(id) left join posts r on r.id = $7
-             where p.id = $1 and ", seen!("p", "v.id"), " and (r.id is null or ", seen!("r", "v.id"), ") returning n, account"
+             where p.id = $1 and ", heeds!("v.id", "$5"), " and ", seen!("p", "v.id"), " and (r.id is null or ", seen!("r", "v.id"), ") returning n, account"
         )).bind(post.0).bind(&to).bind(at).bind(what.name()).bind(self.who.account.0).bind(comment.map(|id| id.0)).bind(repost.map(|id| id.0)).fetch_all(self.write.db()).await?;
         self.write.jobs.extend(made.into_iter().map(|(n, account)| Job::Activity { account: Id(account), post, n, quiet: what.quiet() }));
         Ok(())
@@ -185,6 +185,8 @@ impl Doing<'_> {
             Audience::Space(space) => {
                 let (here, _) = self.enter(space).await?;
                 here.need(Permission::PostCreate, None)?;
+                let title = video.as_ref().map_or("", |video| &video.title);
+                self.allowed(&here, None, &[&said, title]).await?;
                 Some(here)
             }
             _ => None,
@@ -306,6 +308,7 @@ impl Doing<'_> {
         }
         if let Some(here) = &here {
             here.need(Permission::PostCreate, None)?;
+            self.allowed(here, None, &[&said, named.as_deref().unwrap_or("")]).await?;
         }
         if let Some(thumbnail) = thumbnail {
             if let Some(here) = &here {
@@ -459,6 +462,7 @@ impl Doing<'_> {
         if let Some(here) = &here {
             here.need(Permission::MessageReact, None)?;
         }
+        self.not_blocked(there.account).await?;
         let new = sqlx::query("insert into post_likes (post, account) values ($1, $2) on conflict do nothing").bind(id.0).bind(me).execute(self.write.db()).await?;
         if new.rows_affected() > 0 {
             sqlx::query("update posts set likes = likes + 1 where id = $1").bind(id.0).execute(self.write.db()).await?;
@@ -485,7 +489,9 @@ impl Doing<'_> {
         }
         if let Some(here) = &here {
             here.need(Permission::MessageSend, None)?;
+            self.allowed(here, None, &[&said]).await?;
         }
+        self.not_blocked(there.account).await?;
         let mut answered = None;
         if let Some(reply) = reply {
             answered = sqlx::query_scalar::<_, Uuid>("select account from comments where id = $1 and post = $2").bind(reply.0).bind(post.0).fetch_optional(self.write.db()).await?;
@@ -575,6 +581,7 @@ impl Doing<'_> {
             return Err(Code::BadRequest.into());
         }
         self.app.who_is(self.write.db(), person).await?;
+        self.not_blocked(person.0).await?;
         let count: i64 = sqlx::query_scalar("select count(*) from follows where account = $1 and person <> $2").bind(me.0).bind(person.0).fetch_one(self.write.db()).await?;
         if count >= MAX_FOLLOWS {
             return Err(Code::TooLarge.into());
