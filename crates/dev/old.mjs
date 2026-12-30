@@ -229,7 +229,17 @@ export async function fill(at) {
   // A DM, which only the two of them can read.
   const dm = await mochi.room({ preset: 'trusted_private_chat', is_direct: true, invite: [luna.id], initial_state: [{ type: 'm.room.encryption', state_key: '', content: { algorithm: 'm.megolm.v1.aes-sha2' } }] });
   await luna.join(dm);
-  const views = join(folder, 'views.json');
-  writeFileSync(views, JSON.stringify({ views: { [`${mochi.id}|videovideovideo1`]: 41 } }));
-  return { views, space, general, post };
+  // Pages that people who aren't signed in may see, and what an admin did about some of them.
+  await mochi.state(mine, 'xyz.nekous.public_web', { enabled: true });
+  const his = await feed(felix);
+  await luna.state(hers, 'xyz.nekous.public_web', { enabled: true });
+  await felix.state(his, 'xyz.nekous.public_web', { enabled: true });
+  const taken = await mochi.upload(png(20, 20, [1, 2, 3]), 'image/png');
+  await felix.profile('avatar_url', taken);
+  const kept = mkdtempSync(join(tmpdir(), 'purrlor-kept-'));
+  writeFileSync(join(kept, 'watch-views.json'), JSON.stringify({ views: { [`${mochi.id}|videovideovideo1`]: 41 } }));
+  writeFileSync(join(kept, 'hidden-pages.txt'), `# Hidden from the public web\n${luna.id}\n@stranger:other.example # not from here\n@nobody:${DOMAIN}\n`);
+  writeFileSync(join(kept, 'public-off.txt'), `${felix.id}\n`);
+  writeFileSync(join(kept, 'blocked-media.txt'), `${taken}\n`);
+  return { kept, space, general, post };
 }

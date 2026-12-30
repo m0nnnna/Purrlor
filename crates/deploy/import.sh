@@ -81,13 +81,16 @@ sleep 1
 mkdir "$work/give"
 words | sed -n '/local user account/,$p' | sed -n 's/^\(@[^[:space:]]*\)[[:space:]]*$/\1/p' | sort -u \
   | grep -vxF -e "@conduit:$domain" -e "@purrlor-import:$domain" -e "${bot:-@conduit:$domain}" > "$work/give/people" || die "Nobody has an account there."
-if [ -f "$work/token-server/watch-views.json" ]; then cp "$work/token-server/watch-views.json" "$work/give/views.json"; else echo '{}' > "$work/give/views.json"; fi
-chmod 755 "$work/give"
-chmod 644 "$work/give"/*
+mkdir "$work/give/kept"
+for one in watch-views.json hidden-pages.txt public-off.txt blocked-media.txt; do
+  if [ -f "$work/token-server/$one" ]; then cp "$work/token-server/$one" "$work/give/kept/"; fi
+done
+chmod -R u=rwX,go=rX "$work/give"
 
 say "Bringing over $(wc -l < "$work/give/people") people and what is theirs. Files take the longest."
+# shellcheck disable=SC2086 # empty, or one word
 PURRLOR_OLD_TOKEN=$token compose run --rm -T -e PURRLOR_OLD_TOKEN -e PURRLOR_OLD_SERVER=http://old:8008 -v "$work/give:/import:ro" \
-  purrlor purrlor-server import /import/people /import/views.json $again
+  purrlor purrlor-server import /import/people /import/kept $again
 
 # From now on it only answers sign-ins, and nobody can look at everything.
 docker rm -f "$looking" >/dev/null

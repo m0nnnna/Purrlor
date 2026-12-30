@@ -120,6 +120,10 @@ pub struct Limits {
     pub push_delay: Duration,
     /// The shortest time between two pushes to one person about one channel. What comes between is gathered.
     pub push_gather: Duration,
+    /// Public pages and answers a second for one address without signing in, and how many at once. Then the same
+    /// for their files.
+    pub public_pages: (f64, f64),
+    pub public_files: (f64, f64),
 }
 
 impl Default for Limits {
@@ -139,6 +143,8 @@ impl Default for Limits {
             dms: (0.02, 20.0),
             claims: (0.1, 30.0),
             embeds: (0.5, 30.0),
+            public_pages: (2.0, 60.0),
+            public_files: (10.0, 200.0),
             reports: (0.02, 10.0),
             push_delay: Duration::from_secs(5),
             push_gather: Duration::from_secs(30),

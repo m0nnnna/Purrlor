@@ -808,6 +808,97 @@ const parts = {
     await post(stranger, 'Look at this').getByText("The original post isn't there any more").waitFor();
   },
 
+  /** The pages for people who aren't signed in: what is there for them, what isn't, and getting in from there. */
+  async public() {
+    const mochi = await signUp('bogbean');
+    await makeSpace(mochi, 'Fen');
+    await mochi.getByRole('button', { name: /^Feed/ }).click();
+    const chooser = mochi.waitForEvent('filechooser');
+    await button(mochi, 'Add pictures or videos').click();
+    await (await chooser).setFiles({ name: 'fen.png', mimeType: 'image/png', buffer: png(600, 400) });
+    await mochi.locator('.chosen li small').waitFor();
+    const writer = mochi.locator('.column > .writer');
+    await writer.getByLabel('Who sees it').selectOption({ label: 'Everyone' });
+    await writer.getByText('Anyone on the web can see this, even without signing in.').waitFor();
+    await write(mochi, 'Fen news for the whole web', 'Everyone');
+    await write(mochi, 'Fen news for followers', 'Followers');
+    await write(mochi, 'Fen news for the Space', 'Fen');
+    await eventually(() => sql("select count(*) from posts where text like 'Fen news%'") === '3', 'posted');
+    const id = sql("select id from posts where text = 'Fen news for the whole web'");
+    const hidden = sql("select id from posts where text = 'Fen news for followers'");
+
+    const visitor = await device('visitor');
+    const nothing = async (path) => {
+      await visitor.goto(`${origin}${path}`);
+      await visitor.getByRole('heading', { name: 'Sign in to see this page' }).waitFor();
+      return visitor.locator('.visitor .column').innerText();
+    };
+    const loaded = () => visitor.waitForFunction(() => document.querySelector('.files img')?.naturalWidth > 0);
+
+    // The feed has what is for everyone, with its picture, and nothing else.
+    await visitor.goto(`${origin}/feed`);
+    await post(visitor, 'Fen news for the whole web').waitFor();
+    await loaded();
+    assert.equal(await visitor.getByText('Fen news for followers').count(), 0);
+    assert.equal(await visitor.getByText('Fen news for the Space').count(), 0);
+    await button(visitor, 'Join Purrlor').waitFor();
+    assert.equal(await post(visitor, 'Fen news for the whole web').getByRole('button', { name: /Like|Repost|Comment|More/ }).count(), 0, 'nothing to do but read');
+    await shot(visitor, 'public-feed');
+
+    // A page that is off is the same as no page, and so is a post that isn't for everyone.
+    assert.equal(await nothing('/u/bogbean'), await nothing('/u/nobody-at-all'));
+    await nothing(`/p/${hidden}`);
+
+    // Its owner switches it on, where the profile is changed.
+    await mochi.goto(`${origin}/u/bogbean`);
+    await button(mochi, 'Edit profile').click();
+    await field(mochi, 'About you').fill('I count frogs.');
+    await button(mochi, 'Save').click();
+    await mochi.locator('.dialog').waitFor({ state: 'detached' });
+    await button(mochi, 'Edit profile').click();
+    const toggle = mochi.getByRole('switch', { name: /Show my page to people who aren’t signed in/ });
+    await mochi.getByText('Off: signed-out visitors see').waitFor();
+    assert.equal(await toggle.isChecked(), false);
+    await toggle.click();
+    await mochi.getByText('Anyone with the link can see your page').waitFor();
+    await shot(mochi, 'public-switch');
+
+    await visitor.goto(`${origin}/u/bogbean`);
+    await visitor.getByText('I count frogs.').waitFor();
+    await post(visitor, 'Fen news for the whole web').waitFor();
+    assert.equal(await visitor.getByText('Fen news for followers').count(), 0);
+    await shot(visitor, 'public-profile');
+
+    await visitor.goto(`${origin}/p/${id}`);
+    await post(visitor, 'Fen news for the whole web').waitFor();
+    await loaded();
+    await visitor.getByRole('button', { name: 'Copy the link' }).waitFor();
+    await shot(visitor, 'public-post');
+
+    // What another site asks for when the link is pasted there.
+    const card = await (await fetch(`${origin}/p/${id}`)).text();
+    assert.match(card, /property="og:description" content="Fen news for the whole web"/);
+    assert.doesNotMatch(await (await fetch(`${origin}/p/${hidden}`)).text(), /Fen news/);
+
+    // Getting in from there, and back again.
+    await button(visitor, 'Sign in').first().click();
+    await button(visitor, 'Back to reading').click();
+    await post(visitor, 'Fen news for the whole web').waitFor();
+    await button(visitor, 'Sign in').first().click();
+    await field(visitor, 'Name').fill('bogbean');
+    await field(visitor, 'Password').fill(password);
+    await visitor.locator('button.main', { hasText: 'Sign in' }).click();
+    await visitor.locator('.shell').waitFor();
+    assert.equal(new URL(visitor.url()).pathname, `/p/${id}`, 'where they were');
+
+    // On a phone nothing is wider than the screen.
+    const phone = await device('passer-by', { viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true });
+    await phone.goto(`${origin}/feed`);
+    await post(phone, 'Fen news for the whole web').waitFor();
+    assert.equal(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await shot(phone, 'public-phone');
+  },
+
   /** A new post waits behind a button, and nothing moves until it is pressed. */
   async fresh() {
     const mochi = await signUp('teasel');

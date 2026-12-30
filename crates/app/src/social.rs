@@ -8,6 +8,16 @@ use purrlor_core::{Pending, now, protocol::{Action, Activity, Answer, Audience, 
 
 use crate::{files, host, state::{App, At, may, use_app}, stories, ui::Avatar, words};
 
+/// Said over the screens of someone who isn't signed in: nothing there offers to do anything.
+#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+#[derive(Clone, Copy)]
+pub struct Visitor;
+
+/// Whether this is one of those screens. A hook, so ask for it at the top of a component.
+pub fn visiting() -> bool {
+    try_use_context::<Visitor>().is_some()
+}
+
 /// Feeds and profiles that are kept for going back to.
 const KEPT: usize = 8;
 

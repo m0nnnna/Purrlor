@@ -1,0 +1,391 @@
+//! What someone who isn't signed in may see, mostly by trying to see more, and what an admin does from the
+//! command line.
+#![allow(clippy::unwrap_used)]
+mod common;
+
+use std::time::Duration;
+
+use common::{Live, PASSWORD, Server, png, server, server_with, upload};
+use purrlor_protocol::*;
+use purrlor_server::{RUNNING, admin};
+use reqwest::{Method, StatusCode, header};
+use serde_json::{Value, json};
+use sqlx::{PgPool, postgres::PgPoolOptions};
+
+struct Cat {
+    id: Id,
+    token: String,
+    live: Live,
+}
+
+async fn cat(server: &Server, name: &str) -> Cat {
+    let token = server.sign_up(name).await;
+    let (live, frames) = server.hello(&token, &[], 0).await;
+    let FromServer::Snapshot { state: Snapshot::Account { account, .. }, .. } = &frames[0] else { panic!("{frames:?}") };
+    Cat { id: account.id, token, live }
+}
+
+impl Cat {
+    async fn ok(&mut self, action: Action) {
+        let what = format!("{action:?}");
+        self.live.act(action).await.unwrap_or_else(|code| panic!("{what}: {code:?}"));
+    }
+
+    async fn post(&mut self, audience: Audience, text: &str, files: Vec<File>) -> Id {
+        let post = Id::new();
+        self.ok(Action::PostCreate { post, audience, text: text.into(), files, repost: None, video: None }).await;
+        post
+    }
+
+    async fn repost(&mut self, text: &str, of: Id) -> Id {
+        let post = Id::new();
+        self.ok(Action::PostCreate { post, audience: Audience::Public, text: text.into(), files: vec![], repost: Some(of), video: None }).await;
+        post
+    }
+
+    async fn profile(&mut self, bio: &str, avatar: Option<String>) {
+        self.ok(Action::ProfileChange { display: Some("Mochi <3".into()), bio: Some(bio.into()), color: Some("#aa00bb".into()), avatar, banner: None, page: None }).await;
+    }
+}
+
+/// Asks as someone with no account, and gives the status and the body as it came.
+async fn visit(server: &Server, path: &str) -> (StatusCode, String) {
+    let answer = server.http.get(format!("http://{}{path}", server.address)).send().await.unwrap();
+    (answer.status(), answer.text().await.unwrap())
+}
+
+async fn feed(server: &Server, query: &str) -> PublicPosts {
+    let (status, body) = visit(server, &format!("/api/v1/public/feed{query}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    serde_json::from_str(&body).unwrap()
+}
+
+fn texts(posts: &PublicPosts) -> Vec<&str> {
+    posts.posts.iter().map(|post| post.text.as_str()).collect()
+}
+
+async fn switch(server: &Server, token: &str, on: bool) {
+    let (status, _) = server.call(Method::PUT, "public-page", token, json!({ "on": on })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+/// The status of a file asked for by the query an answer gave for it, or by one made up.
+async fn file(server: &Server, media: &str, query: &str) -> StatusCode {
+    server.fetch(media, query).await.status()
+}
+
+fn query_of(files: &Addresses, media: &str) -> Option<String> {
+    files.addresses.iter().find(|address| address.media == media).map(|address| address.query.clone())
+}
+
+#[sqlx::test]
+async fn only_public_posts_are_there(db: PgPool) {
+    let server = server(db).await;
+    let (mut mochi, mut luna) = (cat(&server, "mochi").await, cat(&server, "luna").await);
+    let (space, _) = mochi.live.space().await;
+    luna.ok(Action::SpaceJoin { space, invite: None, server: None }).await;
+    let public = mochi.post(Audience::Public, "for all, @luna", vec![]).await;
+    let hidden = [
+        mochi.post(Audience::Followers, "for followers", vec![]).await,
+        mochi.post(Audience::OnlyMe, "for me", vec![]).await,
+        // Even of a Space anyone may join.
+        mochi.post(Audience::Space(space), "for the Space", vec![]).await,
+    ];
+    luna.ok(Action::PostLike { post: public, liked: true }).await;
+    luna.ok(Action::CommentCreate { post: public, comment: Id::new(), text: "a secret comment".into(), reply: None, files: vec![] }).await;
+    mochi.ok(Action::StoryCreate { story: Id::new(), text: "a story".into(), file: None }).await;
+
+    let shown = feed(&server, "").await;
+    assert_eq!(texts(&shown), ["for all, @luna"]);
+    let post = &shown.posts[0];
+    assert_eq!((post.likes, post.comments, post.liked, post.mentions.len()), (1, 1, false, 0));
+    let (status, body) = visit(&server, &format!("/api/v1/public/posts/{public}")).await;
+    assert!(status == StatusCode::OK && !body.contains("secret comment") && !body.contains(&luna.id.to_string()), "{body}");
+
+    let nothing = visit(&server, &format!("/api/v1/public/posts/{}", Id::new())).await;
+    assert_eq!(nothing.0, StatusCode::NOT_FOUND);
+    for post in hidden {
+        assert_eq!(visit(&server, &format!("/api/v1/public/posts/{post}")).await, nothing);
+    }
+    assert_eq!(visit(&server, "/api/v1/public/posts/nonsense").await, nothing);
+    // The rest of the server stays behind signing in.
+    for path in ["/api/v1/auth/me", "/api/v1/auth/public-page"] {
+        assert_eq!(visit(&server, path).await.0, StatusCode::UNAUTHORIZED);
+    }
+}
+
+#[sqlx::test]
+async fn a_repost_shows_only_what_is_public_itself(db: PgPool) {
+    let server = server(db).await;
+    let (mut mochi, mut luna) = (cat(&server, "mochi").await, cat(&server, "luna").await);
+    let original = mochi.post(Audience::Public, "the original", vec![]).await;
+    let quote = luna.repost("look", original).await;
+    let shown = feed(&server, "").await;
+    assert_eq!(shown.posts[0].original.as_ref().unwrap().text, "the original");
+
+    mochi.ok(Action::PostAudience { post: original, audience: Audience::Followers }).await;
+    let (_, body) = visit(&server, &format!("/api/v1/public/posts/{quote}")).await;
+    assert!(!body.contains("the original") && !body.contains(&mochi.id.to_string()) && !body.contains(&original.to_string()), "{body}");
+    let post = serde_json::from_str::<PublicPosts>(&body).unwrap().posts.remove(0);
+    assert!(post.repost && post.original.is_none());
+}
+
+#[sqlx::test]
+async fn a_page_is_there_only_when_its_owner_switched_it_on(db: PgPool) {
+    let server = server(db).await;
+    let mut mochi = cat(&server, "mochi").await;
+    mochi.profile("cats and naps", None).await;
+    mochi.post(Audience::Public, "for all", vec![]).await;
+    mochi.post(Audience::Followers, "for followers", vec![]).await;
+
+    let nobody = visit(&server, "/api/v1/public/profiles/nobody").await;
+    assert_eq!(nobody.0, StatusCode::NOT_FOUND);
+    assert_eq!(visit(&server, "/api/v1/public/profiles/mochi").await, nobody, "off by default");
+    assert_eq!(visit(&server, "/api/v1/public/feed?author=mochi").await, visit(&server, "/api/v1/public/feed?author=nobody").await);
+    let (status, answer) = server.call(Method::GET, "public-page", &mochi.token, Value::Null).await;
+    assert_eq!((status, &answer["on"]), (StatusCode::OK, &json!(false)));
+
+    switch(&server, &mochi.token, true).await;
+    let (status, body) = visit(&server, "/api/v1/public/profiles/mochi").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let shown: PublicProfile = serde_json::from_str(&body).unwrap();
+    assert_eq!((shown.profile.bio.as_str(), shown.profile.following), ("cats and naps", false));
+    for name in ["@mochi", "@Mochi:purr.example"] {
+        assert_eq!(visit(&server, &format!("/api/v1/public/profiles/{name}")).await.0, StatusCode::OK);
+    }
+    assert_eq!(texts(&feed(&server, "?author=mochi").await), ["for all"]);
+
+    switch(&server, &mochi.token, false).await;
+    assert_eq!(visit(&server, "/api/v1/public/profiles/mochi").await, nobody);
+}
+
+#[sqlx::test]
+async fn someone_of_another_server_has_no_page_here(db: PgPool) {
+    let server = server(db).await;
+    // As a copy of theirs would be kept, with everything said for it that could be said.
+    sqlx::query("insert into accounts (id, name, password, server, vouched, public_page) values (gen_random_uuid(), 'luna:other.example', '', 'other.example', true, true)")
+        .execute(&server.db).await.unwrap();
+    assert_eq!(visit(&server, "/api/v1/public/profiles/luna:other.example").await.0, StatusCode::NOT_FOUND);
+    // And their posts only while that server is one we share everyone's posts with.
+    sqlx::query("insert into posts (id, n, account, at, audience, text, home) select gen_random_uuid(), 1000000, id, 1, 'public', 'from afar', 'other.example' from accounts where server = 'other.example'")
+        .execute(&server.db).await.unwrap();
+    assert!(feed(&server, "").await.posts.is_empty());
+}
+
+#[sqlx::test]
+async fn files_open_only_by_what_shows_them_publicly(db: PgPool) {
+    let server = server(db).await;
+    let mut mochi = cat(&server, "mochi").await;
+    let open = upload(&server, &mochi.token, &png(8, 8, 1)).await;
+    let kept = upload(&server, &mochi.token, &png(8, 8, 2)).await;
+    let face = upload(&server, &mochi.token, &png(8, 8, 3)).await;
+    let paper = upload(&server, &mochi.token, b"some words, not a picture").await;
+    mochi.profile("hello", Some(face.media.clone())).await;
+    let public = mochi.post(Audience::Public, "a picture", vec![open.clone()]).await;
+    // However a post came to name it: a file that a browser would only save.
+    sqlx::query("insert into post_media (post, hash, embed) values ($1, $2, false)").bind(public.0).bind(paper.hash()).execute(&server.db).await.unwrap();
+    let followers = mochi.post(Audience::Followers, "another", vec![kept.clone()]).await;
+
+    // Comments are counted and no more, and so are their pictures.
+    let said = upload(&server, &mochi.token, &png(8, 8, 5)).await;
+    mochi.ok(Action::CommentCreate { post: public, comment: Id::new(), text: "see".into(), reply: None, files: vec![said.clone()] }).await;
+    assert_eq!(file(&server, &said.media, &format!("post={public}")).await, StatusCode::NOT_FOUND);
+
+    let shown = feed(&server, "").await;
+    let query = query_of(&shown.files, &open.media).unwrap();
+    assert_eq!(query, format!("post={public}"));
+    let answer = server.fetch(&open.media, &query).await;
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert_eq!(answer.headers()[header::CACHE_CONTROL], "public, max-age=600");
+    assert!(answer.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains("sandbox"));
+    assert_eq!(answer.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    assert_eq!(file(&server, &open.media, &format!("{query}&size=thumb")).await, StatusCode::OK);
+    // Their picture, beside their post.
+    assert_eq!(file(&server, &face.media, &query).await, StatusCode::OK);
+    // What a browser would only save.
+    assert_eq!(file(&server, &paper.media, &query).await, StatusCode::NOT_FOUND);
+
+    // A hash by itself, or with a post or page that doesn't show it to everyone.
+    let tries = [String::new(), query.clone(), format!("post={followers}"), format!("post={}", Id::new()), "of=mochi".into(), "of=nobody".into()];
+    for query in tries {
+        let status = file(&server, &kept.media, &query).await;
+        assert!(status == StatusCode::NOT_FOUND || status == StatusCode::BAD_REQUEST, "{query}: {status}");
+    }
+    assert_eq!(file(&server, &face.media, "of=mochi").await, StatusCode::NOT_FOUND, "their page is off");
+    switch(&server, &mochi.token, true).await;
+    assert_eq!(file(&server, &face.media, "of=mochi").await, StatusCode::OK);
+    assert_eq!(file(&server, &open.media, "of=mochi").await, StatusCode::NOT_FOUND, "the page doesn't show it");
+
+    mochi.ok(Action::PostAudience { post: public, audience: Audience::Followers }).await;
+    assert_eq!(file(&server, &open.media, &query).await, StatusCode::NOT_FOUND, "no longer public");
+}
+
+#[sqlx::test]
+async fn hidden_by_an_admin_and_deactivated_show_nothing(db: PgPool) {
+    let server = server(db.clone()).await;
+    let mut mochi = cat(&server, "mochi").await;
+    let face = upload(&server, &mochi.token, &png(8, 8, 4)).await;
+    mochi.profile("hello", Some(face.media.clone())).await;
+    let post = mochi.post(Audience::Public, "for all", vec![]).await;
+    switch(&server, &mochi.token, true).await;
+    let nobody = visit(&server, "/api/v1/public/profiles/nobody").await;
+    let none = visit(&server, &format!("/api/v1/public/posts/{}", Id::new())).await;
+
+    admin::hide(&server.config, &db, "@mochi", true, "spam").await.unwrap();
+    assert_eq!(visit(&server, "/api/v1/public/profiles/mochi").await, nobody);
+    assert_eq!(visit(&server, &format!("/api/v1/public/posts/{post}")).await, none);
+    assert!(feed(&server, "").await.posts.is_empty());
+    assert_eq!(file(&server, &face.media, "of=mochi").await, StatusCode::NOT_FOUND);
+    assert_eq!(file(&server, &face.media, &format!("post={post}")).await, StatusCode::NOT_FOUND);
+    assert_eq!(admin::pages(&db).await.unwrap(), [("mochi".into(), true, true)]);
+
+    admin::hide(&server.config, &db, "mochi", false, "").await.unwrap();
+    assert_eq!(feed(&server, "").await.posts.len(), 1);
+    assert_eq!(visit(&server, "/api/v1/public/profiles/mochi").await.0, StatusCode::OK);
+
+    sqlx::query("update accounts set gone = 1 where name = 'mochi'").execute(&db).await.unwrap();
+    assert_eq!(visit(&server, "/api/v1/public/profiles/mochi").await, nobody);
+    assert!(feed(&server, "").await.posts.is_empty());
+}
+
+#[sqlx::test]
+async fn links_say_only_what_anyone_may_see(db: PgPool) {
+    let web = tempfile::tempdir().unwrap();
+    let index = "<!doctype html>\n<html>\n<head>\n<meta name=\"description\" content=\"A server.\">\n<title>Purrlor</title>\n</head>\n<body></body>\n</html>\n";
+    std::fs::write(web.path().join("index.html"), index).unwrap();
+    let server = server_with(db, |config| config.web = Some(web.path().into())).await;
+    let mut mochi = cat(&server, "mochi").await;
+    mochi.profile("<b>bio</b>", None).await;
+    let public = mochi.post(Audience::Public, "\"><script>alert(1)</script>", vec![]).await;
+    let followers = mochi.post(Audience::Followers, "not for you", vec![]).await;
+
+    let answer = server.http.get(format!("http://{}/p/{public}", server.address)).send().await.unwrap();
+    let policy = answer.headers()[header::CONTENT_SECURITY_POLICY].clone();
+    let plain = server.http.get(format!("http://{}/home", server.address)).send().await.unwrap();
+    assert_eq!(plain.headers()[header::CONTENT_SECURITY_POLICY], policy, "the policy is the app's own");
+    let page = answer.text().await.unwrap();
+    assert!(!page.contains("<script>alert") && page.contains("&lt;script&gt;alert") && page.contains("og:title"), "{page}");
+    assert!(page.contains("Mochi &lt;3 (@mochi:purr.example) on Purrlor"), "{page}");
+
+    let none = visit(&server, &format!("/p/{}", Id::new())).await;
+    assert!(none.0 == StatusCode::OK && none.1.contains("Sign in to see this page"), "{none:?}");
+    assert_eq!(visit(&server, &format!("/p/{followers}")).await, none);
+    assert_eq!(visit(&server, "/u/mochi").await, visit(&server, "/u/nobody").await);
+    assert_eq!(visit(&server, "/u/mochi").await, none);
+    switch(&server, &mochi.token, true).await;
+    let (_, page) = visit(&server, "/u/mochi").await;
+    assert!(page.contains("&lt;b&gt;bio&lt;/b&gt;") && page.contains("content=\"#aa00bb\"") && !page.contains("<b>"), "{page}");
+}
+
+#[sqlx::test]
+async fn visitors_are_slowed_down(db: PgPool) {
+    let server = server_with(db, |config| (config.limits.public_pages, config.limits.public_files) = ((0.001, 3.0), (0.001, 2.0))).await;
+    for _ in 0..3 {
+        assert_eq!(visit(&server, "/api/v1/public/feed").await.0, StatusCode::OK);
+    }
+    for path in ["/api/v1/public/feed", "/api/v1/public/profiles/mochi", &format!("/api/v1/public/posts/{}", Id::new())] {
+        assert_eq!(visit(&server, path).await.0, StatusCode::TOO_MANY_REQUESTS, "{path}");
+    }
+    let media = format!("purr.example/{}", "0".repeat(64));
+    for status in [StatusCode::NOT_FOUND, StatusCode::NOT_FOUND, StatusCode::TOO_MANY_REQUESTS] {
+        assert_eq!(file(&server, &media, "of=mochi").await, status);
+    }
+}
+
+/// A server that says it is one, as the program does, so that the commands leave their work to it.
+async fn running(db: &PgPool) -> Server {
+    let options = db.connect_options().as_ref().clone().application_name(RUNNING);
+    server(PgPoolOptions::new().max_connections(10).connect_with(options).await.unwrap()).await
+}
+
+async fn hung_up(live: &mut Live) {
+    tokio::time::timeout(Duration::from_secs(5), async { while live.maybe().await.is_some() {} }).await.expect("disconnected");
+}
+
+async fn me(server: &Server, token: &str) -> StatusCode {
+    server.call(Method::GET, "me", token, Value::Null).await.0
+}
+
+#[sqlx::test]
+async fn a_new_password_from_the_command_line_ends_every_session(db: PgPool) {
+    let server = running(&db).await;
+    let mut mochi = cat(&server, "mochi").await;
+    let mut luna = cat(&server, "luna").await;
+    let password = admin::password(&server.config, &db, "@Mochi", "forgot it").await.unwrap();
+    hung_up(&mut mochi.live).await;
+    assert_eq!(me(&server, &mochi.token).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(server.login("mochi", PASSWORD).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(server.login("mochi", &password).await.0, StatusCode::OK);
+    assert_eq!(me(&server, &luna.token).await, StatusCode::OK);
+    luna.live.send(FromApp::Ping).await;
+    let left: Vec<String> = sqlx::query_scalar("select secret from orders where secret <> ''").fetch_all(&db).await.unwrap();
+    assert!(left.is_empty());
+    assert!(admin::password(&server.config, &db, "nobody", "").await.is_err());
+    let audit = admin::audit(&db, 10).await.unwrap();
+    assert_eq!((audit[0].1.as_str(), audit[0].2.as_str(), audit[0].3.as_str(), audit[0].4.as_str()), ("command line", "password reset", "mochi", "forgot it"));
+}
+
+/// Without a server running the command does it itself.
+#[sqlx::test]
+async fn deactivating_closes_an_account_for_good(db: PgPool) {
+    for up in [true, false] {
+        let name = if up { "mochi" } else { "tofu" };
+        let server = if up { running(&db).await } else { server(db.clone()).await };
+        let (mut gone, mut luna) = (cat(&server, name).await, cat(&server, if up { "luna" } else { "nori" }).await);
+        let (space, _) = luna.live.space().await;
+        gone.ok(Action::SpaceJoin { space, invite: None, server: None }).await;
+        let (own, _) = gone.live.space().await;
+        gone.profile("bye", None).await;
+        gone.post(Audience::Public, "for all", vec![]).await;
+        switch(&server, &gone.token, true).await;
+
+        let left = admin::deactivate(&server.config, &db, name, "asked to").await.unwrap();
+        assert!(left.starts_with("1 Spaces"), "{left}");
+        if up {
+            hung_up(&mut gone.live).await;
+        }
+        assert_eq!(me(&server, &gone.token).await, StatusCode::UNAUTHORIZED);
+        assert_eq!(server.login(name, PASSWORD).await.0, StatusCode::UNAUTHORIZED);
+        assert!(!server.post("sign-up", "", json!({ "name": name, "password": PASSWORD, "app": "test" })).await.0.is_success());
+        let still: Vec<sqlx::types::Uuid> = sqlx::query_scalar("select space from members where account = $1").bind(gone.id.0).fetch_all(&db).await.unwrap();
+        assert_eq!(still, [own.0]);
+        let display: String = sqlx::query_scalar("select display from profiles where account = $1").bind(gone.id.0).fetch_one(&db).await.unwrap();
+        assert_eq!(display, "");
+        assert!(feed(&server, "").await.posts.is_empty());
+        assert_eq!(visit(&server, &format!("/api/v1/public/profiles/{name}")).await.0, StatusCode::NOT_FOUND);
+        assert!(admin::password(&server.config, &db, name, "").await.is_err());
+        match luna.live.get(Query::Feed { feed: Feed::Everyone, before: None, files: false, videos: false }).await.unwrap() {
+            Answer::Feed { posts, .. } => assert!(posts.is_empty()),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[sqlx::test]
+async fn second_steps_admins_and_accounts_from_the_command_line(db: PgPool) {
+    let server = running(&db).await;
+    let name = admin::create(&server.config, &db, "Boss", "a long password".into(), true).await.unwrap();
+    assert_eq!(name, "boss");
+    assert!(admin::create(&server.config, &db, "boss", "a long password".into(), true).await.is_err());
+    assert!(admin::create(&server.config, &db, "other", "short".into(), false).await.is_err());
+    assert_eq!(server.login("boss", "a long password").await.0, StatusCode::OK);
+
+    let mut mochi = cat(&server, "mochi").await;
+    sqlx::query("insert into authenticators (account, secret, last_step) values ($1, $2, 0)").bind(mochi.id.0).bind(vec![1_u8; 20]).execute(&db).await.unwrap();
+    admin::second(&server.config, &db, "mochi", "lost the phone").await.unwrap();
+    hung_up(&mut mochi.live).await;
+    assert_eq!(me(&server, &mochi.token).await, StatusCode::UNAUTHORIZED);
+    let (status, answer) = server.login("mochi", PASSWORD).await;
+    assert!(status == StatusCode::OK && answer["second"].is_null(), "{answer}");
+
+    admin::mark_admin(&server.config, &db, "mochi", true).await.unwrap();
+    let token = answer["session"].as_str().unwrap().to_owned();
+    let (mut live, _) = server.hello(&token, &[], 0).await;
+    admin::mark_admin(&server.config, &db, "mochi", false).await.unwrap();
+    hung_up(&mut live).await;
+    assert_eq!(me(&server, &token).await, StatusCode::OK);
+
+    let said = admin::status(&db).await.unwrap();
+    assert!(said.contains("people     2") && said.contains("admins     1") && said.contains("connected  0"), "{said}");
+    assert_eq!(admin::people(&db).await.unwrap().len(), 2);
+}

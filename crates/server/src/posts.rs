@@ -36,6 +36,14 @@ macro_rules! heeds {
 }
 pub(crate) use heeds;
 
+/// Not deactivated. Their public posts aren't offered to everyone any more.
+macro_rules! stays {
+    ($who:literal) => {
+        concat!("not exists (select from accounts g where g.id = ", $who, " and g.gone is not null)")
+    };
+}
+pub(crate) use stays;
+
 /// What a page of activity holds at most.
 const HAPPENED: usize = 50;
 /// People looked up at once.
@@ -235,9 +243,9 @@ async fn newest(db: &mut PgConnection, viewer: Id, feed: Feed, before: i64, only
                     cross join lateral (select p.n, p.id, p.account from posts p where p.space = s.space and p.n < $2 and ", heeds!("$1", "p.account"), " order by p.n desc limit $3) x where s.account = $1
              ) found order by n desc limit $3"
         ), None),
-        Feed::Everyone => (concat!("select n, id, account from posts where audience = 'public' and ", shared!("home"), " and n < $2 and ", heeds!("$1", "posts.account"), " order by n desc limit $3"), None),
+        Feed::Everyone => (concat!("select n, id, account from posts where audience = 'public' and ", shared!("home"), " and ", stays!("posts.account"), " and n < $2 and ", heeds!("$1", "posts.account"), " order by n desc limit $3"), None),
         Feed::Space(space) => (concat!("select n, id, account from posts where space = $4 and n < $2 and ", heeds!("$1", "posts.account"), " order by n desc limit $3"), Some(space)),
-        Feed::Watch => (concat!("select p.n, p.id, p.account from posts p where p.title is not null and p.audience = 'public' and ", shared!("p.home"), " and p.n < $2 and ", heeds!("$1", "p.account"), " and ", seen!("p", "$1"), " order by p.n desc limit $3"), None),
+        Feed::Watch => (concat!("select p.n, p.id, p.account from posts p where p.title is not null and p.audience = 'public' and ", shared!("p.home"), " and ", stays!("p.account"), " and p.n < $2 and ", heeds!("$1", "p.account"), " and ", seen!("p", "$1"), " order by p.n desc limit $3"), None),
         // As the home feed, of videos.
         Feed::WatchFollowing => (concat!(
             "select n, id, account from (

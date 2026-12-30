@@ -30,8 +30,8 @@ fn why(code: Code) -> &'static str {
 #[cfg(target_family = "wasm")]
 /// The browser's sign-in. `onin` is called once there is a session.
 #[component]
-pub fn SignIn(onin: EventHandler<()>) -> Element {
-    let mut making = use_signal(|| false);
+pub fn SignIn(onin: EventHandler<()>, #[props(default)] making: bool, onback: Option<EventHandler<()>>) -> Element {
+    let mut making = use_signal(|| making);
     let (name, mut password) = (use_signal(String::new), use_signal(String::new));
     let mut wrong = use_signal(String::new);
     let mut busy = use_signal(|| false);
@@ -101,6 +101,9 @@ pub fn SignIn(onin: EventHandler<()>) -> Element {
                 button { class: "link", r#type: "button", onclick: move |_| { wrong.set(String::new()); making.toggle(); },
                     if making() { "I have an account" } else { "Make an account" }
                 }
+            }
+            if let Some(onback) = onback {
+                button { class: "link", r#type: "button", onclick: move |_| onback.call(()), "Back to reading" }
             }
         }
     }

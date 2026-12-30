@@ -546,6 +546,9 @@ is why the page says to go on only if they just started it themselves.
   session that can only set one up.
 - An admin can remove someone's second steps when they have lost them. This ends all their sessions,
   tells them, and goes in the server's audit log. It does **not** give access to their DMs.
+- From the server's command line an admin can give a new password, remove second steps, and deactivate an account:
+  the name is never free again, nobody can sign in to it, and its posts are no longer public or in the feeds of
+  everyone. A running server does these within seconds. See [server.md](server.md).
 
 ## DMs
 
@@ -715,6 +718,49 @@ twenty times as long, and hold up nothing else. An edit tells nobody.
 avatar, banner and a page of up to 40 blocks (`text`, `links`, `picture`, `gallery`), of which an app skips the
 kinds it doesn't know. `profile.change` sets what it names and leaves the rest. Links are only `https:`. `get people { accounts }` gives the names and avatars of up to 100. Notices use the account's name, because
 anyone can call themselves anything.
+
+## Signed out
+
+Someone who isn't signed in can read public posts, and the page of whoever has switched it on. There is no live
+connection: it is plain HTTP, answered in JSON and never cached (`no-store`), so that deleting, hiding and switching
+off act at once. The app uses the same addresses signed in and out: `/everyone` (and `/feed`), `/p/<post>`,
+`/u/<name>`.
+
+| Asked | Answered |
+|---|---|
+| `GET /api/v1/public/feed?before=<n>&author=<name>` | `{ posts, more, files }`, newest first. `author` needs their page to be on |
+| `GET /api/v1/public/posts/<id>` | the same, with the one post |
+| `GET /api/v1/public/profiles/<name>` | `{ profile, files }`, of someone who has switched their page on |
+
+**What is shown.** A post whose audience is `public`, of someone who isn't deactivated or hidden by an admin.
+Never anything of a Space, for followers or oneself, a story or a DM. A repost carries the original only if that is
+shown too; otherwise all there is to see is that something was shared. Likes, reposts and comments are numbers;
+nobody is listed, and nothing says who was mentioned. Live streams and comments aren't shown.
+
+**Pages.** Off until their owner switches it on: `GET` and `PUT /api/v1/auth/public-page` `{ "on": true }`. A page
+is the name, picture, banner, colour, text and blocks of a profile. Someone who is off, hidden or deactivated is
+answered exactly as a name nobody has (`not_found`), by one question to the database, so that the time taken says
+nothing either. The posts of someone whose page is off are still public posts.
+
+**Other servers.** A public post that a peer shared with this server is shown, like to anyone here. Its author's page
+never is: whether they switched it on over there isn't known. An admin here can't know that their server has hidden
+them, only hide them here.
+
+**Files.** An answer names an address for each of its files: `/media/<server>/<hash>?post=<id>` for what a public
+post shows (its pictures and videos, a video's thumbnail, link cards, the author's picture; not the files of its
+comments), or `?of=<name>` for what a page that is on shows. Each request asks again whether that post or page shows
+that file, so the hash alone opens nothing, and neither does another post's address. Only pictures, sound and video,
+and only files that are already on this server: a visitor makes nothing be fetched from another. They may be cached
+for ten minutes.
+
+**Link previews.** For `/p/<post>` and `/u/<name>` the server puts OpenGraph and Twitter tags into the app's page:
+title, text, address, picture, and the page's colour. Everything is escaped, and there are tags only, so the page's
+security policy stays as it is. What isn't shown gets one and the same card, "Sign in to see this page".
+
+**Limits** are per address: see [Limits](#limits). Over them, the API answers `slow_down` and a link gets the page
+without tags.
+
+**Search engines** are told nothing, as before: there is no `robots.txt` or `noindex`.
 
 ## Videos, stories and streams
 
@@ -901,7 +947,7 @@ for those the person may see now, and nothing for the rest. A person may see a f
 within the last day, that is an emote of a Space they're in, that is in a message (or its embed) in a
 channel they can see, that is in a post they can see or its comments (a video's thumbnail among them), that is in a story that still lives, or that is on a profile. `GET /media/<server>/<hash>?<query>[&size=thumb&name=]` serves it, with ranges. An
 address works for one to two hours, and the server checks on **every** request that its account may still
-see the file. There are no public files yet.
+see the file. What a signed-out visitor may open is under [Signed out](#signed-out).
 
 Files are served with `nosniff` and a policy that allows no scripts. Only pictures, sound and video open in
 the page; the rest is a download. Files in [DMs](#dms) are encrypted by the app first and have
@@ -1099,6 +1145,8 @@ and deletes what was copied from it.
 | Things people do on other servers | as many as here, counted on both |
 | Copied for a new peer | 500 posts of the last 30 days |
 | Failed sign-ins per address | 20 in 15 minutes |
+| Pages and posts asked signed out, per address | 2 a second, bursts of 60 |
+| Files asked signed out, per address | 10 a second, bursts of 200 |
 
 An admin can change these.
 
@@ -1109,13 +1157,13 @@ An admin can change these.
 - **An archive for old DMs**, written by the sender, which gives up MLS's protection of old messages to never lose history.
 - **MLS groups are replaced and not changed**, which costs a larger message now and then and leaves no state to repair.
 - **DM files have no server thumbnails**, because the server can't see them.
-- **Every file needs a signed address**, checked again on each request, until there is something public.
+- **A file is opened by a signed address, or by what shows it to everyone**, and either is checked on each request.
 - **No disk quota per person** yet, only the rate at which they can upload.
 - **A Space is at `mentions`** until someone chooses otherwise, so joining a busy one is quiet.
 - **Pushes say who, where and a short preview**, since only the device can read them.
 - **Anyone can follow anyone** who hasn't blocked them. Approving followers is in no task yet.
 - **Comments have no link previews**, and don't appear by themselves while a post is open.
-- **Nobody signed out sees a post.** Public pages come with a decision about what is on them.
+- **Signed out, one sees only what was chosen for everyone**: public posts, and pages that were switched on.
 - **A video is a post**, so that there is one way to say who may see it, comment on it and take it down.
 - **Search on WATCH finds public videos only**, like the list it sits over.
 - **Who watched what is kept for one day**, the least that counting a person once a day needs.

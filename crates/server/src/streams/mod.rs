@@ -678,7 +678,7 @@ pub async fn door(State(app): State<App>, Query(known): Query<Known>, Json(asks)
             let account = asks.path.strip_prefix("live/").and_then(long).ok_or(Code::Forbidden)?;
             let given = asks.query.split('&').find_map(|part| part.strip_prefix("key=")).unwrap_or(&asks.token);
             let mut db = app.db.acquire().await?;
-            let key: Option<Uuid> = sqlx::query_scalar("select coalesce(s.key, a.id) from accounts a left join stream_setups s on s.account = a.id where a.id = $1 and a.server is null").bind(account.0).fetch_optional(&mut *db).await?;
+            let key: Option<Uuid> = sqlx::query_scalar("select coalesce(s.key, a.id) from accounts a left join stream_setups s on s.account = a.id where a.id = $1 and a.server is null and a.gone is null").bind(account.0).fetch_optional(&mut *db).await?;
             if !key.is_some_and(|key| same(given, &secret_of(&app, account, Id(key)))) {
                 return Err(Code::Forbidden.into());
             }

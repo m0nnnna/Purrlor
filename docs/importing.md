@@ -43,6 +43,7 @@ The order to do it in on a server that people use, and the way back: [switching.
 | Channels | order, categories, topics, slowmode, who can see and write. Someone let into a private channel gets a role for it |
 | Messages | with their date, author, edits, replies, threads, reactions, pins, polls with votes, mentions and files |
 | Posts | with pictures, likes, comments, reposts, and who can see them; private posts; videos with their views |
+| Pages for people who aren't signed in | who switched theirs on, and whom an admin hid. A page that an admin kept off is off, but its owner can switch it on here |
 | Who follows and blocks whom | also people of other servers, who are known here by name until their server moves too |
 
 People of other Matrix servers stay the authors of what they wrote. They need an account here, or their server has to
@@ -50,7 +51,7 @@ move too; when it does, its people and Spaces are recognised.
 
 **What stays behind**, each counted in what the importer prints: encrypted messages and DMs, likes on comments, second
 hearts from one person, reactions that are neither an emoji nor an emote, reposts of what is gone, Spaces of other servers, and
-stories, streams and replays, which last days at most. A Space's own picture has no place here yet.
+stories, streams and replays, which last days at most, and files an admin took down. A Space's own picture has no place here yet.
 
 **Kept for later** in the table `old_data`: guestbooks, commissions, music, and page blocks and styles that have no
 screen here yet, with their files.
@@ -76,10 +77,12 @@ the other. Whoever changes one has to change the other. `crates/dev/screens.mjs 
 ## By hand
 
 ```
-PURRLOR_OLD_SERVER=http://127.0.0.1:8008 PURRLOR_OLD_TOKEN=… purrlor-server import people.txt [watch-views.json] [again]
+PURRLOR_OLD_SERVER=http://127.0.0.1:8008 PURRLOR_OLD_TOKEN=… purrlor-server import people.txt [kept] [again]
 ```
 
-`people.txt` has the full name of everyone with an account, one in a line. The token is of an application service that
+`people.txt` has the full name of everyone with an account, one in a line. `kept` is a folder with what the token
+server kept in its own: `watch-views.json`, `hidden-pages.txt`, `public-off.txt` and `blocked-media.txt`, those that
+are there. The token is of an application service that
 may act as anyone there; `import.sh` registers one on the copy and takes it away again. The server itself must be
 stopped meanwhile.
 

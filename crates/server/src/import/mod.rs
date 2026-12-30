@@ -6,7 +6,7 @@ mod old;
 mod say;
 mod write;
 
-use std::{collections::{BTreeMap, HashMap}, fmt};
+use std::{collections::{BTreeMap, HashMap, HashSet}, fmt};
 
 use aes::{Aes256, cipher::{KeyIvInit, StreamCipher}};
 use data_encoding::{BASE64_NOPAD, BASE64URL_NOPAD};
@@ -32,10 +32,43 @@ pub struct Ask {
     pub token: String,
     /// Everyone who has an account there, by full name.
     pub people: Vec<String>,
-    /// How often each video was watched, by `owner|id`.
-    pub views: HashMap<String, i64>,
+    pub kept: Kept,
     /// Also if people have used this server since the last time. What they did in what came along is lost.
     pub again: bool,
+}
+
+/// What the old token server kept in files of its own.
+#[derive(Default)]
+pub struct Kept {
+    /// How often each video was watched, by `owner|id`.
+    views: HashMap<String, i64>,
+    /// Who an admin hid from people who aren't signed in, by full name, and whose page alone.
+    hidden: Vec<String>,
+    off: HashSet<String>,
+    /// Files an admin took down, by address.
+    blocked: HashSet<String>,
+}
+
+impl Kept {
+    /// From the folder it kept them in. One that isn't there says that there are none.
+    pub fn read(folder: &std::path::Path) -> std::result::Result<Self, String> {
+        let read = |name: &str| match std::fs::read_to_string(folder.join(name)) {
+            Ok(text) => Ok(text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+            Err(error) => Err(format!("{}: {error}", folder.join(name).display())),
+        };
+        let lines = |text: String| text.lines().map(|line| line.split('#').next().unwrap_or_default().trim().to_owned()).filter(|line| !line.is_empty()).collect::<Vec<_>>();
+        let views = match read("watch-views.json")? {
+            none if none.is_empty() => Value::Null,
+            text => serde_json::from_str(&text).map_err(|error| format!("watch-views.json: {error}"))?,
+        };
+        Ok(Self {
+            views: views["views"].as_object().into_iter().flatten().filter_map(|(video, count)| Some((video.clone(), count.as_i64()?))).collect(),
+            hidden: lines(read("hidden-pages.txt")?),
+            off: lines(read("public-off.txt")?).into_iter().collect(),
+            blocked: lines(read("blocked-media.txt")?).into_iter().collect(),
+        })
+    }
 }
 
 /// The same ID for the same thing every time and on every server, so that people and Spaces of a server that
@@ -262,9 +295,13 @@ pub async fn import(config: Config, db: PgPool, ask: Ask) -> std::result::Result
     }
     let world = old.world(&ask.people).await?;
     let mut tally = Tally::default();
-    let wanted = wanted(&world);
+    let mut wanted = wanted(&world);
+    let all = wanted.len();
+    wanted.retain(|address, _| !ask.kept.blocked.contains(address));
+    tally.found("files", all - wanted.len());
+    tally.less("files", "taken down by an admin", (all - wanted.len()) as i64);
     let files = files(&app, &old, &wanted, &mut tally).await.map_err(ours)?;
-    write::everything(&app, &world, &files, &ask.views, &mut tally).await.map_err(ours)?;
+    write::everything(&app, &world, &files, &ask.kept, &mut tally).await.map_err(ours)?;
     Ok(tally)
 }
 

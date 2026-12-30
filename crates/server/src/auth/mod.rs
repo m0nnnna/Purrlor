@@ -13,6 +13,8 @@ use data_encoding::BASE64URL_NOPAD;
 use purrlor_protocol::{Change, Id};
 
 pub use admin::make_admin;
+pub(crate) use admin::drop_second;
+pub(crate) use sign_in::hash;
 pub use sign_in::nobody;
 pub use tickets::Tickets;
 

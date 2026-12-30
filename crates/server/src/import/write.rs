@@ -9,7 +9,7 @@ use purrlor_protocol::{
 use serde_json::Value;
 use sqlx::{PgConnection, types::Uuid};
 
-use super::{Tally, id, old::{Event, Room, World, text}, say::{self, Words}, uuid};
+use super::{Kept, Tally, id, old::{Event, Room, World, text}, say::{self, Words}, uuid};
 use crate::{App, error::{Error, Result}, media};
 
 pub const EMOTES: &str = "im.ponies.room_emotes";
@@ -60,7 +60,7 @@ struct Writer<'a> {
     tally: &'a mut Tally,
 }
 
-pub async fn everything(app: &App, world: &World, files: &HashMap<String, File>, views: &HashMap<String, i64>, tally: &mut Tally) -> Result<()> {
+pub async fn everything(app: &App, world: &World, files: &HashMap<String, File>, kept: &Kept, tally: &mut Tally) -> Result<()> {
     let thumbnail = thumbnail(app).await?;
     // Files that nothing refers to yet aren't cleared out meanwhile.
     let _keeping = app.files.keeping.read().await;
@@ -75,7 +75,8 @@ pub async fn everything(app: &App, world: &World, files: &HashMap<String, File>,
     to.others();
     to.follows().await?;
     to.profiles().await?;
-    to.posts(views, thumbnail).await?;
+    to.pages(kept).await?;
+    to.posts(&kept.views, thumbnail).await?;
     to.count().await?;
     let counts = tally.json();
     sqlx::query("insert into old_imports (counts, feed) select $1, last from feed_clock on conflict (only_row) do update set counts = $1, feed = excluded.feed, at = now()").bind(counts).execute(&mut *tx).await?;
@@ -731,7 +732,7 @@ impl<'a> Writer<'a> {
                 if old["blocks"].as_array().is_some_and(|blocks| !blocks.is_empty()) {
                     page = self.page(old);
                 }
-                for event in room.settings().filter(|event| event.kind.starts_with("xyz.nekous.") && !matches!(event.kind.as_str(), "xyz.nekous.feed" | "xyz.nekous.video" | "xyz.nekous.channel_type") && event.content.as_object().is_some_and(|content| !content.is_empty())) {
+                for event in room.settings().filter(|event| event.kind.starts_with("xyz.nekous.") && !matches!(event.kind.as_str(), "xyz.nekous.feed" | "xyz.nekous.public_web" | "xyz.nekous.video" | "xyz.nekous.channel_type") && event.content.as_object().is_some_and(|content| !content.is_empty())) {
                     self.later(me, &format!("{} {}", event.kind, event.key.as_deref().unwrap_or_default()), &event.content).await?;
                 }
                 let notes = room.history.iter().filter(|event| event.key.is_none() && !event.gone && matches!(event.kind.as_str(), "xyz.nekous.guestbook" | "xyz.nekous.commission_consent"));
@@ -745,6 +746,23 @@ impl<'a> Writer<'a> {
                 .bind(avatar.as_ref().map(File::hash)).bind(banner.as_ref().map(encode)).bind((!page.0.is_empty()).then(|| encode(&page))).execute(&mut *self.db).await?;
             let shown: BTreeSet<&str> = page.0.iter().flat_map(|block| block.files()).chain(&avatar).chain(&banner).map(File::hash).collect();
             sqlx::query("insert into profile_media (account, hash) select $1, unnest($2::text[])").bind(me).bind(shown.into_iter().collect::<Vec<_>>()).execute(&mut *self.db).await?;
+        }
+        Ok(())
+    }
+
+    /// Whose page people see who aren't signed in: those who switched theirs on, unless an admin said otherwise.
+    async fn pages(&mut self, kept: &Kept) -> Result<()> {
+        let world = self.world;
+        for name in world.people.keys() {
+            let Some(me) = self.local(name) else { continue };
+            let on = !kept.off.contains(name) && world.rooms.values().any(|room| room.feed() == Some(name) && room.set("xyz.nekous.public_web")["enabled"] == true);
+            sqlx::query("update accounts set public_page = $2 where id = $1").bind(me).bind(on).execute(&mut *self.db).await?;
+        }
+        for name in &kept.hidden {
+            // Also someone of another server, before anything of theirs comes.
+            if let Some(them) = self.anyone(name).await? {
+                sqlx::query("update accounts set public_hidden = true where id = $1").bind(them).execute(&mut *self.db).await?;
+            }
         }
         Ok(())
     }

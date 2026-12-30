@@ -26,12 +26,12 @@ let server, browser;
 /** What the importer says, and whether it is content. */
 const bring = (...more) => {
   try {
-    return { fine: true, said: server.run('import', people, views, ...more).toString() };
+    return { fine: true, said: server.run('import', people, kept, ...more).toString() };
   } catch (error) {
     return { fine: false, said: `${error.stdout}${error.stderr}` };
   }
 };
-let people, views;
+let people, kept;
 
 try {
   volume(name);
@@ -42,7 +42,7 @@ try {
     await new Promise((done) => setTimeout(done, 100));
   }
   const there = await fill(old);
-  views = there.views;
+  kept = there.kept;
   told('the old server is full');
 
   // As deploy/import.sh does: another one starts on its data, which knows who has an account and lets us look.
@@ -110,6 +110,9 @@ try {
   same(`select c.text, a.name, r.text from comments c join accounts a on a.id = c.account left join comments r on r.id = c.reply order by c.at`, ['So cute|luna|', 'Thanks @luna|mochi|So cute', 'Pretty|luna|'], 'comments');
   same(`select a.name, p.name from follows f join accounts a on a.id = f.account join accounts p on p.id = f.person order by 2, 1`, ['luna|friend:other.example', 'ghost|mochi', 'luna|mochi'], 'follows');
   same(`select display, bio, color, avatar is not null, banner is not null, page is not null from profiles p join accounts a on a.id = p.account where a.name = 'mochi'`, ['Mochi the Cat|Naps a lot.|#ffb547|t|t|t'], 'the profile');
+  same(`select name, public_page, public_hidden from accounts where public_page or public_hidden or name like 'felix%' order by name`, ['felix_cat|f|f', 'luna|t|t', 'mochi|t|f', 'stranger:other.example|f|t'], 'whose page is public, and who is hidden');
+  same(`select count(*) from profiles p join accounts a on a.id = p.account where a.name like 'felix%' and avatar is not null`, ['0'], 'what was taken down stays away');
+  assert.match(first.said, /taken down by an admin/);
   same(`select what, data #>> '{content,body}' from old_data order by what`, ['xyz.nekous.guestbook|I was here', 'xyz.nekous.profile_page |'], 'what has no place here yet is kept');
   same(`select count(*) from old_files where keep`, ['4'], 'with its files');
 
@@ -140,7 +143,7 @@ try {
   await page.getByLabel('Password', { exact: true }).fill(PASSWORDS.mochi);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page.getByText('general', { exact: true }).first().click();
-  await page.locator('.line .text', { hasText: 'Nap?' }).waitFor();
+  await page.locator('.line', { hasText: 'Nap?' }).getByText('2 people voted').waitFor();
   await page.mouse.move(680, 400);
   for (let tries = 0; tries < 40 && !(await page.locator('.line .text', { hasText: 'Hello @luna' }).isVisible()); tries++) {
     await page.mouse.wheel(0, -400);

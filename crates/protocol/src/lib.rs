@@ -25,7 +25,7 @@ pub use media::{Embed, EmbedKind, Emote, FRAMES, File, MAX_EMBEDS, MAX_EMOTE_SIZ
 pub use secret::{AccountKeys, Asking, ByteBuf, Device, DeviceKeys, Dm, LOW_PACKAGES, MAX_BODY, MAX_DM, MAX_OLD, MAX_PACKAGES, MAX_WELCOME, MOST_OLD, Mls, MyKeys, PersonKeys, Seal, Secret, Starts};
 pub use notify::{Level, LevelSet, MAX_PEOPLE, MAX_ROLES, Mentions, Notice, SecurityNote, security_words};
 pub use peers::{AboutServer, FromPeer, MAX_PEER_FRAME, News, PEER_CLOCK, PEER_PAGE, PEER_PROTOCOL, PeerAsk, Placed, State, ToPeer, Told};
-pub use posts::{Activity, Addresses, Answered, Audience, COMMENTS, Comment, Feed, Happened, MAX_BIO, MAX_BLOCKS, MAX_COMMENT, MAX_DISPLAY, MAX_FOLLOWS, MAX_PAGE_LINKS, MAX_PAGE_PICTURES, MAX_DURATION, MAX_POST_FILES, MAX_STORIES, MAX_STORY, MAX_TITLE, MAX_VIDEOS, POSTS, Page, PageBlock, PageLink, Person, Post, PostsAt, Profile, STORY_LIFE, StoriesOf, Story, Video, VideoChange, is_page_link};
+pub use posts::{Activity, Addresses, Answered, Audience, COMMENTS, Comment, Feed, Happened, MAX_BIO, MAX_BLOCKS, MAX_COMMENT, MAX_DISPLAY, MAX_FOLLOWS, MAX_PAGE_LINKS, MAX_PAGE_PICTURES, MAX_DURATION, MAX_POST_FILES, MAX_STORIES, MAX_STORY, MAX_TITLE, MAX_VIDEOS, POSTS, Page, PageBlock, PageLink, Person, Post, PostsAt, Profile, PublicPosts, PublicProfile, STORY_LIFE, StoriesOf, Story, Video, VideoChange, is_page_link};
 pub use reports::{A_DM, Closed, MAX_REASON, MAX_WORD, MAX_WORDS, Outcome, Report, Reported};
 pub use streams::{LINES, Line, MAX_LINE, MAX_MUTE, Muted, REPLAYS, Replay, Stream, StreamNow, StreamPage, StreamProblem, StreamSetup};
 pub use log::{SILENT, Account, Audit, Ban, Change, Channel, Counts, Event, InCall, Invite, Kind, Member, Message, Position, Role, Rule, Snapshot, Space};

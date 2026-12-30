@@ -1,0 +1,245 @@
+#!/usr/bin/env bash
+# Tests for crates/deploy/purrlor and setup.sh. `docker` is a stand-in that writes down what it's asked and keeps
+# volumes as folders; so are `curl`, `scp`, `systemctl`, `ufw` and `ss`. Nothing needs root or a network.
+#
+#   bash crates/dev/deploy.test.sh
+#
+# The whole thing for real, in Docker, is dev/backup.mjs.
+# shellcheck disable=SC2016,SC2034 # what the checks are given is run later, and reads these then
+set -u
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+WORK="$(mktemp -d)"
+trap 'rm -rf "${WORK:?}"' EXIT
+REPO="$WORK/repo" VOLS="$WORK/vols" STUBS="$WORK/stubs" BIN="$WORK/bin"
+mkdir -p "$REPO/deploy" "$STUBS" "$BIN" "$WORK/units" "$WORK/state" "$WORK/backups" "$VOLS"
+cp "$HERE/../deploy/purrlor" "$HERE/../deploy/setup.sh" "$HERE/../deploy/compose.yml" "$REPO/deploy/"
+
+cat > "$STUBS/docker" <<'FAKE'
+#!/usr/bin/env bash
+echo "docker $*" >> "$LOG"
+if [ "$1" = info ]; then echo "$WORK"; exit 0; fi
+if [ "$1" = run ]; then
+  volume="" 
+  for arg in "$@"; do case "$arg" in *:/v|*:/v:ro) volume="$VOLS/${arg%%:/v*}" ;; esac; done
+  mkdir -p "$volume"
+  case " $* " in
+    *" sh -c "*) find "$volume" -mindepth 1 -delete; exec tar -C "$volume" -xpf - ;;
+    *) exec tar -C "$volume" --exclude=./tmp -cf - . ;;
+  esac
+fi
+[ "$1" = compose ] || exit 0
+shift
+while [ $# -gt 0 ]; do case "$1" in -f|--env-file|--project-directory) shift 2 ;; *) break ;; esac; done
+case "$*" in
+  "ps -q --status running purrlor") [ -z "${SERVER_UP:-}" ] || echo abc ;;
+  *"pg_dump"*) [ -z "${DUMP_FAILS:-}" ] || exit 1; cat "$VOLS/database" ;;
+  *"pg_restore --list"*) grep -q DATABASE ;;
+  *"pg_restore "*) [ -z "${RESTORE_FAILS:-}" ] || exit 1; cat > "$VOLS/database" ;;
+  *"purrlor-server account"*) cat > "$VOLS/typed" ;;
+  *"purrlor-server status"*) echo "admins     ${ADMINS:-0}" ;;
+esac
+exit 0
+FAKE
+cat > "$STUBS/curl" <<'FAKE'
+#!/usr/bin/env bash
+echo "curl $*" >> "$LOG"
+[ -z "${CURL_FAILS:-}" ]
+FAKE
+cat > "$STUBS/scp" <<'FAKE'
+#!/usr/bin/env bash
+echo "scp $*" >> "$LOG"
+[ -z "${SCP_FAILS:-}" ]
+FAKE
+cat > "$STUBS/ufw" <<'FAKE'
+#!/usr/bin/env bash
+if [ "$1" = status ]; then echo "Status: ${UFW:-inactive}"; else echo "ufw $*" >> "$LOG"; fi
+FAKE
+printf '#!/bin/sh\necho "systemctl $*" >> "$LOG"\n' > "$STUBS/systemctl"
+printf '#!/bin/sh\nexit 0\n' > "$STUBS/ss"
+printf '#!/bin/sh\necho "1.1.1.1 via 10.0.0.1 dev eth0 src 203.0.113.7 uid 0"\n' > "$STUBS/ip"
+chmod +x "$STUBS"/*
+
+export WORK VOLS LOG="$WORK/log" PATH="$STUBS:$PATH"
+export PURRLOR_ENV_FILE="$WORK/env" PURRLOR_BACKUP_DIR="$WORK/backups" PURRLOR_STATE_DIR="$WORK/state"
+export PURRLOR_SYSTEMD_DIR="$WORK/units" PURRLOR_CRON_D="$WORK/no-cron" PURRLOR_BIN_DIR="$BIN" PURRLOR_NO_ROOT=1
+export PURRLOR_ALERT_WAIT=0 PURRLOR_ALERT_DISK=101
+unset COMPOSE_PROJECT_NAME
+
+fails=0 passes=0 out=""
+ok() { passes=$((passes + 1)); }
+no() { fails=$((fails + 1)); echo "FAIL $1"; [ -z "${2:-}" ] || printf '%s\n' "$2" | sed 's/^/     /' | tail -15; }
+check() { local what="$1"; if eval "$2"; then ok; else no "$what" "$out"; fi; }
+# run ARGS... -> purrlor, with no terminal; what it says is in $out.
+run() { out="$("$REPO/deploy/purrlor" "$@" 2>&1 </dev/null)"; }
+reset_log() { : > "$LOG"; }
+line_of() { grep -n -- "$1" "$LOG" | head -n1 | cut -d: -f1; }
+env_is() { grep -qx "$1=$2" "$PURRLOR_ENV_FILE"; }
+
+# --- setup ---------------------------------------------------------------------------------------
+
+# The Purrlor before this one is installed.
+ln -s /bin/true "$BIN/purrlor"
+reset_log
+out="$(SETUP_DOMAIN=Purr.Example SETUP_HTTPS=here SETUP_CALLS=yes SETUP_STREAMS=no SETUP_ADMIN=luna \
+  SETUP_ADMIN_PASSWORD='not on any command line' SETUP_BACKUPS=yes UFW=active SETUP_FIREWALL=yes \
+  bash "$REPO/deploy/setup.sh" 2>&1 </dev/null)"; code=$?
+check "setup finishes" '[ $code -eq 0 ]'
+check "the name is lowercased" 'env_is PURRLOR_DOMAIN purr.example'
+check "beside another purrlor it is purrlor-next" '[ -L "$BIN/purrlor-next" ] && [ "$(readlink "$BIN/purrlor")" = /bin/true ]'
+check "with ports of its own" 'env_is PURRLOR_PORT 8180 && env_is PURRLOR_LIVEKIT_PORT 7980 && env_is PURRLOR_RTC_TCP 7981'
+check "its own compose project" 'env_is COMPOSE_PROJECT_NAME purrlor-next'
+check "settings are private" '[ "$(stat -c %a "$PURRLOR_ENV_FILE")" = 600 ]'
+check "secrets are long" 'grep -Eqx "POSTGRES_PASSWORD=[0-9a-f]{64}" "$PURRLOR_ENV_FILE" && grep -Eqx "PURRLOR_LIVEKIT_SECRET=[0-9a-f]{64}" "$PURRLOR_ENV_FILE"'
+check "profiles" 'env_is COMPOSE_PROFILES https,calls'
+check "calls have a name and an address" 'env_is PURRLOR_LIVEKIT wss://calls.purr.example && env_is PURRLOR_LIVEKIT_IP 203.0.113.7'
+check "no streams" 'env_is PURRLOR_STREAMS ""'
+check "the firewall is opened, SSH first" '[ "$(line_of "ufw allow OpenSSH")" -lt "$(line_of "ufw allow 443/tcp")" ] && grep -q "ufw allow 7982/udp" "$LOG"'
+check "the password goes in on standard input only" '[ "$(cat "$VOLS/typed")" = "not on any command line" ] && ! grep -q "not on any" "$LOG"'
+check "nothing secret is printed" '! grep -qF "$(sed -n "s/^POSTGRES_PASSWORD=//p" "$PURRLOR_ENV_FILE")" <<<"$out" && ! grep -q "not on any" <<<"$out"'
+check "a nightly backup" '[ -f "$WORK/units/purrlor-next-backup.timer" ]'
+before="$(sort "$PURRLOR_ENV_FILE" | grep -v PURRLOR_BACKUP_KEEP)"
+reset_log
+out="$(ADMINS=1 SETUP_BACKUPS=no bash "$REPO/deploy/setup.sh" 2>&1 </dev/null)"; code=$?
+check "again, with nothing asked" '[ $code -eq 0 ]'
+check "again changes nothing" '[ "$(sort "$PURRLOR_ENV_FILE" | grep -v PURRLOR_BACKUP_KEEP)" = "$before" ]'
+check "and makes no second admin" '! grep -q "purrlor-server account" "$LOG"'
+out="$(SETUP_DOMAIN=other.example bash "$REPO/deploy/setup.sh" 2>&1 </dev/null)"; code=$?
+check "the name can't be changed" '[ $code -ne 0 ] && env_is PURRLOR_DOMAIN purr.example'
+cp "$PURRLOR_ENV_FILE" "$WORK/env.set-up"
+rm "${BIN:?}/purrlor" "${BIN:?}/purrlor-next"
+out="$(PURRLOR_ENV_FILE="$WORK/env2" SETUP_DOMAIN=two.example SETUP_HTTPS=front SETUP_CALLS=no SETUP_STREAMS=yes SETUP_IP=203.0.113.9 \
+  SETUP_SIGN_UP=on SETUP_ADMIN=luna SETUP_ADMIN_PASSWORD=password1 SETUP_BACKUPS=no UFW=active SETUP_FIREWALL=yes bash "$REPO/deploy/setup.sh" 2>&1 </dev/null)"; code=$?
+check "alone it is purrlor, on the usual ports" '[ $code -eq 0 ] && [ -L "$BIN/purrlor" ] && grep -qx PURRLOR_PORT=8080 "$WORK/env2"'
+check "behind a proxy it says which headers" 'grep -q X-Forwarded-For <<<"$out" && ! grep -q "ufw allow 443" "$LOG"'
+check "streams" 'grep -qx PURRLOR_STREAMS=rtmp://two.example/live "$WORK/env2" && grep -qx COMPOSE_PROFILES=streams "$WORK/env2"'
+
+# --- backups -------------------------------------------------------------------------------------
+
+mkdir -p "$VOLS/purrlor-next_keys" "$VOLS/purrlor-next_media/tmp" "$VOLS/purrlor-next_recordings"
+echo "DATABASE then" > "$VOLS/database"
+echo key > "$VOLS/purrlor-next_keys/secret.key"
+echo cat > "$VOLS/purrlor-next_media/cat"
+echo half > "$VOLS/purrlor-next_media/tmp/upload"
+echo film > "$VOLS/purrlor-next_recordings/film"
+
+only() { find "$WORK/backups" -maxdepth 1 -name "purrlor-next-$1*.tar.gz" | sort; }
+reset_log
+run backup; code=$?
+file="$(only 2)"
+check "a backup" '[ $code -eq 0 ] && [ -f "$file" ]'
+check "that nobody else can read" '[ "$(stat -c %a "$file")" = 600 ]'
+inside="$(tar -tzf "$file" | sort | tr '\n' ' ')"
+check "with all its parts, and no replays" '[ "$inside" = "./ ./MANIFEST ./SHA256SUMS ./database.dump ./env ./keys.tar ./media.tar " ]'
+check "the database is copied before the files" '[ "$(line_of pg_dump)" -lt "$(line_of "_media:/v:ro")" ]'
+check "half-finished uploads are left out" '! tar -xzOf "$file" ./media.tar | tar -t | grep -q upload'
+rm "${file:?}"
+run backup --replays; file="$(only 2)"
+check "replays when asked" 'tar -tzf "$file" | grep -qx ./recordings.tar'
+rm "${file:?}"
+DUMP_FAILS=1 run backup; code=$?
+check "no database, no backup" '[ $code -ne 0 ] && [ -z "$(find "$WORK/backups" -mindepth 1)" ]'
+
+run backup; file="$(only 2)"
+echo "DATABASE now" > "$VOLS/database"
+echo dog > "$VOLS/purrlor-next_media/dog"
+rm "${VOLS:?}/purrlor-next_media/cat"
+
+# --- restore -------------------------------------------------------------------------------------
+
+head -c 100 "$file" > "$WORK/damaged.tar.gz"
+reset_log
+run restore "$WORK/damaged.tar.gz" --yes; code=$?
+check "a damaged backup changes nothing" '[ $code -ne 0 ] && ! grep -q "stop\|drop schema" "$LOG" && [ -f "$VOLS/purrlor-next_media/dog" ]'
+# One whose parts were changed after it was made.
+mkdir "$WORK/bad" && tar -xzf "$file" -C "$WORK/bad" && echo PURRLOR_DOMAIN=evil.example >> "$WORK/bad/env" && tar -czf "$WORK/changed.tar.gz" -C "$WORK/bad" .
+run restore "$WORK/changed.tar.gz" --yes; code=$?
+check "a changed one too" '[ $code -ne 0 ] && ! grep -q "drop schema" "$LOG"'
+tar -czf "$WORK/other.tar.gz" -C "$WORK/units" .
+run restore "$WORK/other.tar.gz" --yes; code=$?
+check "and another kind of archive" '[ $code -ne 0 ] && ! grep -q "drop schema" "$LOG"'
+run restore "$file"; code=$?
+check "it asks first" '[ $code -ne 0 ] && ! grep -q "drop schema" "$LOG" && [ -z "$(only before)" ]'
+
+# This machine has since been given other ports and an alert address, and the server another setting.
+sed -i 's/^PURRLOR_PORT=.*/PURRLOR_PORT=9999/; s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=this-machines/; s/^PURRLOR_SIGN_UP=.*/PURRLOR_SIGN_UP=on/' "$PURRLOR_ENV_FILE"
+reset_log
+run restore "$file" --yes; code=$?
+check "a restore" '[ $code -eq 0 ]'
+check "the database is back" 'grep -q "DATABASE then" "$VOLS/database"'
+check "the files are as they were" '[ -f "$VOLS/purrlor-next_media/cat" ] && [ ! -f "$VOLS/purrlor-next_media/dog" ]'
+check "settings come back" 'env_is PURRLOR_SIGN_UP off'
+check "this machine keeps its own" 'env_is PURRLOR_PORT 9999 && env_is POSTGRES_PASSWORD this-machines'
+undo="$(only before)"
+check "how things were is saved first" '[ -f "$undo" ] && tar -xzOf "$undo" ./database.dump | grep -q now'
+check "stopped, database, files, restored, started: in that order" \
+  '[ "$(line_of " stop$")" -lt "$(line_of "drop schema")" ] && [ "$(line_of "drop schema")" -lt "$(line_of "pg_restore -U")" ] &&
+   [ "$(line_of "pg_restore -U")" -lt "$(line_of "purrlor-server restored")" ] && [ "$(line_of "purrlor-server restored")" -lt "$(line_of " up -d$")" ]'
+reset_log
+RESTORE_FAILS=1 run restore "$file" --yes; code=$?
+check "a restore that fails says how to go back, and doesn't start" '[ $code -ne 0 ] && grep -q "restore .*before-restore" <<<"$out" && ! grep -q " up -d$" "$LOG"'
+check "no working folders are left" '[ -z "$(find "$WORK" -name ".purrlor-*")" ]'
+
+# --- nightly, copies and alerts ------------------------------------------------------------------
+
+cp "$WORK/env.set-up" "$PURRLOR_ENV_FILE"
+rm -f "${WORK:?}"/backups/*
+run backup schedule daily 2; code=$?
+check "scheduled" '[ $code -eq 0 ] && grep -q "backup run-scheduled" "$WORK/units/purrlor-next-backup.service" && env_is PURRLOR_BACKUP_KEEP 2'
+for day in 1 2 3; do : > "$WORK/backups/purrlor-next-auto-2020010$day-000000.tar.gz"; done
+: > "$WORK/backups/purrlor-next-20200101-000000.tar.gz"
+run backup run-scheduled
+check "the newest are kept, and what was made by hand" '[ "$(only auto | wc -l)" -eq 2 ] && [ -f "$WORK/backups/purrlor-next-20200101-000000.tar.gz" ]'
+run alerts https://ntfy.sh/topic
+check "alerts on" '[ -f "$WORK/units/purrlor-next-alerts.timer" ] && env_is PURRLOR_ALERT_URL https://ntfy.sh/topic'
+DUMP_FAILS=1 run backup run-scheduled
+reset_log
+run alerts check
+check "a failed night is told" 'grep -q "backup failed" "$LOG"'
+reset_log
+run alerts check
+check "and only once" '! grep -q ntfy "$LOG"'
+run backup run-scheduled
+reset_log
+run alerts check
+check "and when it's fine again" 'grep -q "Fine again" "$LOG"'
+reset_log
+SCP_FAILS=1 run backup copy-to me@host:/backups; code=$?
+check "a copy that can't be made isn't set up" '[ $code -ne 0 ] && ! grep -q "^PURRLOR_BACKUP_COPY_TO=." "$PURRLOR_ENV_FILE"'
+run backup copy-to me@host:/backups
+run backup run-scheduled
+check "each night is copied" 'grep -q "scp .*auto.*me@host:/backups/" "$LOG"'
+run backup copy-to "-oProxyCommand=x@h:/"; code=$?
+check "an option isn't an address" '[ $code -ne 0 ]'
+run backup schedule off
+check "off" '[ ! -f "$WORK/units/purrlor-next-backup.timer" ]'
+
+# --- people --------------------------------------------------------------------------------------
+
+export SERVER_UP=1
+reset_log
+run user reset-password --help; code=$?
+check "an option isn't a name" '[ $code -ne 0 ] && ! grep -q "purrlor-server" "$LOG"'
+run user deactivate pepper; code=$?
+check "deactivating asks first" '[ $code -ne 0 ] && ! grep -q "purrlor-server" "$LOG"'
+run user deactivate pepper --yes --reason "asked to"
+check "then does it, with the reason" 'grep -q "purrlor-server deactivate pepper --reason asked to" "$LOG"'
+run pages hide pepper --yes; code=$?
+check "hiding needs a reason" '[ $code -ne 0 ] && ! grep -q "pages hide" "$LOG"'
+run pages hide pepper --reason spam --yes
+check "and passes it on" 'grep -q "purrlor-server pages hide pepper --reason spam" "$LOG"'
+out="$(printf 'long enough\n' | "$REPO/deploy/purrlor" user add mochi --admin 2>&1)"
+check "a new account's password goes in on standard input" 'grep -q "purrlor-server account mochi admin" "$LOG" && [ "$(cat "$VOLS/typed")" = "long enough" ] && ! grep -q "long enough" "$LOG"'
+out="$(printf 'short\n' | "$REPO/deploy/purrlor" user add mochi 2>&1)"; code=$?
+check "a short one is refused" '[ $code -ne 0 ]'
+run open-signups
+check "sign-ups open" 'env_is PURRLOR_SIGN_UP on'
+if [ "$(id -u)" -ne 0 ]; then
+  out="$(PURRLOR_NO_ROOT='' "$REPO/deploy/purrlor" backup 2>&1)"; code=$?
+  check "needs root" '[ $code -ne 0 ] && grep -q sudo <<<"$out"'
+fi
+run nonsense; code=$?
+check "an unknown command" '[ $code -ne 0 ]'
+
+echo "$passes passed, $fails failed"
+[ "$fails" -eq 0 ]

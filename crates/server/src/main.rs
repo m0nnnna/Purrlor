@@ -1,16 +1,29 @@
-use std::{io::IsTerminal, env, process::ExitCode, time::Duration};
+use std::{io::{IsTerminal, Read}, env, process::ExitCode, time::Duration};
 
-use purrlor_server::{App, Ask, Config, RUNNING, import, make_admin, restored};
+use purrlor_server::{App, Ask, Config, Kept, RUNNING, admin, import, restored};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use tokio::{net::TcpListener, signal::unix::{SignalKind, signal}};
 
 const HELP: &str = "purrlor-server                 run the server
-purrlor-server admin <name> [off]
-                               make an account an admin, or no longer one
+purrlor-server status          how many people, Spaces, messages and files there are
+purrlor-server audit [how many]
+                               what the admins did, newest first
 purrlor-server restored        run once after putting back a backup, before starting
-purrlor-server import <people> [<views>] [again]
+purrlor-server import <people> [<kept>] [again]
                                bring over what the Matrix server before this one holds: docs/importing.md
 
+People. --reason \"why\" after any of these goes in the audit log:
+purrlor-server people                        everyone of this server
+purrlor-server account <name> [admin]        make an account, with the password on standard input
+purrlor-server admin <name> [off]            make an account an admin, or no longer one
+purrlor-server password <name>               give them a new password and sign them out everywhere
+purrlor-server second <name>                 remove their second steps and sign them out everywhere
+purrlor-server deactivate <name>             close the account for good
+
+Pages for people who aren't signed in:
+purrlor-server pages                         who has theirs on, and who is hidden
+purrlor-server pages hide <name>             hide someone, their public posts too
+purrlor-server pages unhide <name>
 Other servers:
 purrlor-server peers                                list them, and say who this one is
 purrlor-server peers add <address>                  ask a server who it is
@@ -86,26 +99,23 @@ async fn peers(db: &sqlx::PgPool, args: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-/// Everything from the server before this one: whose names are in the file `people`, one in a line, and how often
-/// videos were watched in the file its token server kept that in.
+/// Everything from the server before this one: whose names are in the file `people`, one in a line, and
+/// what its token server kept in the folder `kept`.
 async fn bring(db: sqlx::PgPool, args: &[&str]) -> Result<(), String> {
     let read = |path: &str| std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"));
     let need = |name: &str| env::var(name).ok().filter(|value| !value.is_empty()).ok_or(format!("{name} is not set"));
     let (again, files): (Vec<&str>, Vec<&str>) = args.iter().partition(|arg| **arg == "again");
-    let [people, views @ ..] = &files[..] else { return Err(HELP.into()) };
-    let views = match views {
-        [] => Default::default(),
-        [views] => {
-            let kept: serde_json::Value = serde_json::from_str(&read(views)?).map_err(|error| format!("{views}: {error}"))?;
-            kept["views"].as_object().into_iter().flatten().filter_map(|(video, count)| Some((video.clone(), count.as_i64()?))).collect()
-        }
+    let [people, kept @ ..] = &files[..] else { return Err(HELP.into()) };
+    let kept = match kept {
+        [] => Kept::default(),
+        [folder] => Kept::read(folder.as_ref())?,
         _ => return Err(HELP.into()),
     };
     let ask = Ask {
         old: need("PURRLOR_OLD_SERVER")?.parse().map_err(|error| format!("PURRLOR_OLD_SERVER is not an address: {error}"))?,
         token: need("PURRLOR_OLD_TOKEN")?,
         people: read(people)?.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect(),
-        views,
+        kept,
         again: !again.is_empty(),
     };
     let tally = import(Config::from_env()?, db, ask).await?;
@@ -113,10 +123,75 @@ async fn bring(db: sqlx::PgPool, args: &[&str]) -> Result<(), String> {
     if tally.whole() { Ok(()) } else { Err("It is all stored, but the numbers don't add up. Don't switch over before it is known why.".into()) }
 }
 
+/// What people are and may do, from the command line.
+async fn people(db: &sqlx::PgPool, args: &[&str], reason: &str) -> Result<(), String> {
+    let config = Config::from_env()?;
+    let broken = |error: sqlx::Error| format!("the database: {error}");
+    match *args {
+        ["admin", name, ref off @ ..] => {
+            admin::mark_admin(&config, db, name, off.is_empty()).await?;
+            println!("{name} is {} admin now.", if off.is_empty() { "an" } else { "no longer an" });
+        }
+        ["account", name, ref mark @ ..] => {
+            let mut password = String::new();
+            std::io::stdin().take(2000).read_to_string(&mut password).map_err(|error| error.to_string())?;
+            let name = admin::create(&config, db, name, password.trim_end_matches(['\r', '\n']).to_owned(), !mark.is_empty()).await?;
+            println!("The account {name} is made{}.", if mark.is_empty() { "" } else { ", and is an admin" });
+        }
+        ["password", name] => {
+            let password = admin::password(&config, db, name, reason).await?;
+            println!("{name} is signed out everywhere. Their new password, to hand on to them:\n\n    {password}");
+        }
+        ["second", name] => {
+            admin::second(&config, db, name, reason).await?;
+            println!("{name} has no second step any more, and is signed out everywhere. Their password still works.");
+        }
+        ["deactivate", name] => {
+            let left = admin::deactivate(&config, db, name, reason).await?;
+            println!("{name} is deactivated. {left}");
+        }
+        ["people"] => {
+            for (name, is_admin, gone, made) in admin::people(db).await.map_err(broken)? {
+                let what = if gone { "deactivated" } else if is_admin { "admin" } else { "" };
+                println!("{name:<32}  since {made}  {what}");
+            }
+        }
+        ["pages", "hide" | "unhide", name] => {
+            let hidden = args[1] == "hide";
+            admin::hide(&config, db, name, hidden, reason).await?;
+            println!("{name} is {}", if hidden { "hidden: neither their page nor their public posts are shown to people who aren't signed in." } else { "no longer hidden." });
+        }
+        _ => {
+            let all = admin::pages(db).await.map_err(broken)?;
+            if all.is_empty() {
+                println!("Nobody's page is on, and nobody is hidden.");
+            }
+            for (name, on, hidden) in all {
+                println!("{name:<32}  page {}{}", if on { "on" } else { "off" }, if hidden { ", hidden by an admin" } else { "" });
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn run() -> Result<(), String> {
-    let args: Vec<String> = env::args().skip(1).collect();
+    let mut args: Vec<String> = env::args().skip(1).collect();
+    // Why, for the audit log.
+    let mut reason = String::new();
+    if let Some(at) = args.iter().position(|arg| arg == "--reason")
+        && at + 1 < args.len()
+    {
+        reason = args.drain(at..=at + 1).nth(1).unwrap_or_default().chars().filter(|letter| !letter.is_control()).take(500).collect();
+    }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    if !matches!(args[..], [] | ["admin", _] | ["admin", _, "off"] | ["restored"] | ["import", _, ..] | ["peers"] | ["peers", "add", _, ..] | ["peers", "everyone", _, "on" | "off"] | ["peers", "remove", _]) {
+    let known = matches!(
+        args[..],
+        [] | ["restored"] | ["status"] | ["audit"] | ["audit", _] | ["import", _, ..]
+            | ["people"] | ["people", "list"] | ["account", _] | ["account", _, "admin"] | ["admin", _] | ["admin", _, "off"]
+            | ["password" | "second" | "deactivate", _] | ["pages"] | ["pages", "list"] | ["pages", "hide" | "unhide", _]
+            | ["peers"] | ["peers", "add", _, ..] | ["peers", "everyone", _, "on" | "off"] | ["peers", "remove", _]
+    );
+    if !known {
         return Err(HELP.into());
     }
     let address = env::var("DATABASE_URL").map_err(|_| "DATABASE_URL is not set")?;
@@ -126,26 +201,28 @@ async fn run() -> Result<(), String> {
     let options = if args.is_empty() { options.application_name(RUNNING) } else { options };
     let db = PgPoolOptions::new().max_connections(20).acquire_timeout(Duration::from_secs(10)).connect_with(options).await.map_err(broken)?;
     match args[..] {
-        ["admin", name, ref off @ ..] => {
-            let on = off.is_empty();
-            // With the name of this server or without. Someone of another one can't be an admin here.
-            let own = format!(":{}", Config::from_env()?.domain);
-            if !make_admin(&db, name.strip_suffix(&own).unwrap_or(name), on).await.map_err(broken)? {
-                return Err(format!("nobody here is called {name}"));
-            }
-            if on {
-                println!("{name} is an admin now.");
-            } else {
-                println!("{name} is no longer an admin. If they are connected now, that ends within an hour, or when the server starts again.");
-            }
-            return Ok(());
-        }
         ["restored"] => {
             println!("{} logs start again. Every app gets a fresh copy when it connects.", restored(&db).await.map_err(broken)?);
             return Ok(());
         }
+        ["status"] => {
+            println!("{}", admin::status(&db).await.map_err(broken)?);
+            return Ok(());
+        }
+        ["audit", ref most @ ..] => {
+            let most = most.first().map_or(Ok(50), |most| most.parse().map_err(|_| "how many is a number"))?;
+            for (at, by, action, about, why) in admin::audit(&db, most).await.map_err(broken)? {
+                println!("{at}  {by:<16}  {action} {about}{}{why}", if why.is_empty() { "" } else { ": " });
+            }
+            return Ok(());
+        }
         ["import", ref rest @ ..] => return bring(db, rest).await,
         ["peers", ref rest @ ..] => return peers(&db, rest).await,
+        ["account" | "admin" | "password" | "second" | "deactivate" | "people" | "pages", ..] => {
+            // `people list` is `people`.
+            let args = if args == ["people", "list"] { &args[..1] } else { &args[..] };
+            return people(&db, args, &reason).await;
+        }
         _ => {}
     }
 

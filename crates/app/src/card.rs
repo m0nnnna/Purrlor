@@ -6,7 +6,7 @@ use purrlor_core::{Pending, Status, now, protocol::{Action, Answer, Audience, Id
 use serde_json::json;
 
 use crate::{
-    chat::Text, embeds::Embeds, files::Files, host, mentions::Marks, page, social::{Face, To, Who, allowed, audience_name, audiences, home, is_bare, profile_of, use_social, with_waiting},
+    chat::Text, embeds::Embeds, files::Files, host, mentions::Marks, page, social::{Face, To, Who, allowed, audience_name, audiences, home, is_bare, profile_of, use_social, visiting, with_waiting},
     state::{App, Ask, At, Open, use_app}, ui::{Dialog, Icon, Spinner}, video::{InPost, Player, views}, words, write::{Compose, Edit},
 };
 
@@ -79,8 +79,10 @@ pub fn Card(post: Rc<Post>, #[props(default)] full: bool) -> Element {
         pending.failed.is_some() && crate::social::about(&pending.action) == Some(post.id)
             && matches!(pending.action, Action::PostEdit { .. } | Action::PostAudience { .. } | Action::PostDelete { .. } | Action::PostUnembed { .. })
     }).cloned().collect();
+    let visiting = visiting();
     let Some(post) = with_waiting(&post, &waiting.waiting) else { return rsx! {} };
-    let mine = app.account().is_some_and(|account| account.id == post.by.account);
+    let mine = !visiting && app.account().is_some_and(|account| account.id == post.by.account);
+    let unseen = if visiting { "Something was shared that isn’t public. Sign in to see it." } else { "The original post isn't there any more, or isn't for you." };
     let id = post.id;
     let notes = rsx! {
         for pending in refused {
@@ -100,7 +102,7 @@ pub fn Card(post: Rc<Post>, #[props(default)] full: bool) -> Element {
                 if let Some(original) = post.original.clone() {
                     Body { key: "{original.id}", post: Rc::<Post>::from(original), full }
                 } else {
-                    p { class: "gone", "The original post isn't there any more, or isn't for you." }
+                    p { class: "gone", "{unseen}" }
                     if mine {
                         button { class: "link", r#type: "button", onclick: move |_| social.act(app, Action::PostDelete { post: id }), "Take back your repost" }
                     }
@@ -171,10 +173,25 @@ fn FollowPerson(person: Person) -> Element {
     }
 }
 
+/// How a post has been taken, for someone who can only read it.
+#[component]
+fn Counts(id: Id, likes: i64, comments: i64, reposts: i64) -> Element {
+    let app = use_app();
+    rsx! {
+        footer {
+            span { class: "act", title: "Likes", Icon { name: "heart" } span { "{likes}" } }
+            span { class: "act", title: "Comments", Icon { name: "comment" } span { "{comments}" } }
+            span { class: "act", title: "Reposts", Icon { name: "repost" } span { "{reposts}" } }
+            button { class: "link", r#type: "button", onclick: move |_| { page::call("copy", &[json!(format!("{}{}", host::origin(), At::Post(id).path()))]); app.say("Copied."); }, "Copy the link" }
+        }
+    }
+}
+
 #[component]
 fn Body(post: Rc<Post>, full: bool) -> Element {
     let app = use_app();
     let social = use_social();
+    let visiting = visiting();
     let mut editing = use_signal(|| false);
     let id = post.id;
     let mine = app.account().is_some_and(|account| account.id == post.by.account);
@@ -195,7 +212,7 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
             h1 { class: "video-title", "{video.title}" }
             p { class: "quiet", "{views(video.views)} · {words::ago(post.at, now())}" }
         }
-        Head { post: post.clone(), follow: full && post.video.is_some() && !mine }
+        Head { post: post.clone(), follow: full && post.video.is_some() && !mine && !visiting }
         if editing() {
             Edit {
                 id: "edit-{id}", text: post.text.clone(), most: MAX_TEXT, empty: !post.files.is_empty(),
@@ -226,62 +243,66 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
             if let Some(original) = original {
                 Quote { post: Rc::<Post>::from(original) }
             } else {
-                p { class: "quoted-post gone", "The original post isn't there any more, or isn't for you." }
+                p { class: "quoted-post gone", if visiting { "Something was shared that isn’t public. Sign in to see it." } else { "The original post isn't there any more, or isn't for you." } }
             }
         }
-        footer {
-            button {
-                class: "act like", r#type: "button", disabled: !may_like, "data-on": if liked { "true" },
-                title: if liked { "Take back your like" } else { "Like" },
-                "aria-label": if likes > 0 { "Like, {likes}" } else { "Like" },
-                "aria-pressed": if liked { "true" } else { "false" },
-                onclick: move |_| social.act(app, Action::PostLike { post: id, liked: !liked }),
-                Icon { name: "heart" }
-                if likes > 0 {
-                    span { "{likes}" }
-                }
-            }
-            if full {
-                span { class: "act", title: "Comments", Icon { name: "comment" } span { "{post.comments}" } }
-            } else {
-                To {
-                    at: At::Post(id), class: "act", label: if post.comments > 0 { format!("Comments, {}", post.comments) } else { "Comments".into() },
-                    onclick: move |()| { let mut answer = social.answer; answer.set(true); },
-                    Icon { name: "comment" }
-                    if post.comments > 0 {
-                        span { "{post.comments}" }
+        if visiting {
+            Counts { id, likes, comments: post.comments, reposts: post.reposts }
+        } else {
+            footer {
+                button {
+                    class: "act like", r#type: "button", disabled: !may_like, "data-on": if liked { "true" },
+                    title: if liked { "Take back your like" } else { "Like" },
+                    "aria-label": if likes > 0 { "Like, {likes}" } else { "Like" },
+                    "aria-pressed": if liked { "true" } else { "false" },
+                    onclick: move |_| social.act(app, Action::PostLike { post: id, liked: !liked }),
+                    Icon { name: "heart" }
+                    if likes > 0 {
+                        span { "{likes}" }
                     }
                 }
-            }
-            if may_repost {
-                Menu { label: "Repost", icon: "repost", count: post.reposts, pressed: reposted.is_some(),
-                    if let Some(repost) = reposted {
-                        button { r#type: "button", onclick: move |_| social.act(app, Action::PostDelete { post: repost }), "Take back your repost" }
-                    } else {
-                        button { r#type: "button", onclick: move |_| social.act(app, Action::PostCreate { post: Id::new(), audience, text: String::new(), files: vec![], repost: Some(id), video: None }), "Repost now" }
-                    }
-                    button { r#type: "button", onclick: move |_| app.show(Open::Repost(shared.clone())), "Repost with your words" }
-                }
-            } else if post.reposts > 0 {
-                span { class: "act", title: "Reposts", Icon { name: "repost" } span { "{post.reposts}" } }
-            }
-            Menu { label: "More", icon: "more",
-                button { r#type: "button", onclick: move |_| { page::call("copy", &[json!(format!("{}{}", host::origin(), At::Post(id).path()))]); app.say("Copied."); }, "Copy the link" }
-                if may_edit {
-                    button {
-                        r#type: "button",
-                        onclick: move |_| if edited.video.is_some() { app.show(Open::EditVideo(edited.clone())) } else { editing.set(true) },
-                        "Edit"
+                if full {
+                    span { class: "act", title: "Comments", Icon { name: "comment" } span { "{post.comments}" } }
+                } else {
+                    To {
+                        at: At::Post(id), class: "act", label: if post.comments > 0 { format!("Comments, {}", post.comments) } else { "Comments".into() },
+                        onclick: move |()| { let mut answer = social.answer; answer.set(true); },
+                        Icon { name: "comment" }
+                        if post.comments > 0 {
+                            span { "{post.comments}" }
+                        }
                     }
                 }
-                if mine {
-                    button { r#type: "button", onclick: move |_| app.show(Open::Audience(again.clone())), "Change who sees it" }
+                if may_repost {
+                    Menu { label: "Repost", icon: "repost", count: post.reposts, pressed: reposted.is_some(),
+                        if let Some(repost) = reposted {
+                            button { r#type: "button", onclick: move |_| social.act(app, Action::PostDelete { post: repost }), "Take back your repost" }
+                        } else {
+                            button { r#type: "button", onclick: move |_| social.act(app, Action::PostCreate { post: Id::new(), audience, text: String::new(), files: vec![], repost: Some(id), video: None }), "Repost now" }
+                        }
+                        button { r#type: "button", onclick: move |_| app.show(Open::Repost(shared.clone())), "Repost with your words" }
+                    }
+                } else if post.reposts > 0 {
+                    span { class: "act", title: "Reposts", Icon { name: "repost" } span { "{post.reposts}" } }
                 }
-                if !mine {
-                    button { r#type: "button", onclick: { let who = format!("a post by {}", crate::social::called(&post.by)); move |_| app.show(Open::Report(Reported::Post { post: id }, who.clone(), None)) }, "Report" }
-                }
-                if may_delete {
-                    button { class: "danger", r#type: "button", onclick: move |_| app.show(Open::Ask(ask.clone())), "Delete" }
+                Menu { label: "More", icon: "more",
+                    button { r#type: "button", onclick: move |_| { page::call("copy", &[json!(format!("{}{}", host::origin(), At::Post(id).path()))]); app.say("Copied."); }, "Copy the link" }
+                    if may_edit {
+                        button {
+                            r#type: "button",
+                            onclick: move |_| if edited.video.is_some() { app.show(Open::EditVideo(edited.clone())) } else { editing.set(true) },
+                            "Edit"
+                        }
+                    }
+                    if mine {
+                        button { r#type: "button", onclick: move |_| app.show(Open::Audience(again.clone())), "Change who sees it" }
+                    }
+                    if !mine {
+                        button { r#type: "button", onclick: { let who = format!("a post by {}", crate::social::called(&post.by)); move |_| app.show(Open::Report(Reported::Post { post: id }, who.clone(), None)) }, "Report" }
+                    }
+                    if may_delete {
+                        button { class: "danger", r#type: "button", onclick: move |_| app.show(Open::Ask(ask.clone())), "Delete" }
+                    }
                 }
             }
         }

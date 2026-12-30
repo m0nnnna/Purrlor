@@ -51,6 +51,8 @@ mod threads;
 mod ui;
 mod upload;
 mod video;
+#[cfg(target_family = "wasm")]
+mod visitor;
 mod words;
 mod write;
 
@@ -165,6 +167,9 @@ fn Root() -> Element {
     }
     let known = account.is_some();
     let screen = match (signed_in(), status) {
+        // Public posts and pages need no account.
+        #[cfg(target_family = "wasm")]
+        (Some(false), _) | (_, Status::Stopped(Code::SignedOut)) if visitor::shows(&(app.at)()) => rsx! { visitor::Public { onin: again } },
         #[cfg(not(target_family = "wasm"))]
         (Some(false), _) | (_, Status::Stopped(Code::SignedOut)) => rsx! { sign_in::PickServer { onin: again } },
         #[cfg(target_family = "wasm")]
