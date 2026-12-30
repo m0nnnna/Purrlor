@@ -8,11 +8,12 @@
 // Each part is a story with people of its own, and they run side by side. SHOTS=folder keeps pictures.
 import assert from 'node:assert/strict';
 import { createDecipheriv, createECDH, createHmac, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { crc32, deflateSync } from 'node:zlib';
 import { chromium, passkeyDevice, seed, start } from './server.mjs';
 
@@ -58,7 +59,11 @@ const { origin, sql } = server;
 const browser = await chromium.launch();
 const password = 'correct horse battery';
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+/** How long a story waits for something. A GitHub machine is a slow one, and speed is measured by speed.mjs. */
+const PATIENCE = process.env.CI ? 25_000 : 8000;
 const wrong = [];
+// What a story stopped waiting for because something else in it failed. It mustn't end the others.
+process.on('unhandledRejection', (error) => wrong.push(`nobody waited for: ${error.message}`));
 /** A second browser, which the story about notifications needs. */
 let whole;
 
@@ -67,7 +72,7 @@ let devices = 0;
 async function device(name, { on = browser, ...options } = {}) {
   // Each from an address of its own, as if behind a proxy: only so many accounts are made from one.
   const context = await on.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: 'dark', extraHTTPHeaders: { 'x-forwarded-for': `10.0.0.${++devices}` }, ...options });
-  context.setDefaultTimeout(8000);
+  context.setDefaultTimeout(PATIENCE);
   const page = await context.newPage();
   listen(name, page);
   await passkeyDevice(page);
@@ -232,10 +237,10 @@ async function turnOnNotifications(page) {
 }
 
 const clips = mkdtempSync(join(tmpdir(), 'purrlor-clips-'));
-/** A small video made by ffmpeg: its test picture, which shows the seconds going by. */
-function clip(name, seconds, { size = '640x360', rate = '300k', live = false } = {}) {
+/** A small video made by ffmpeg: its test picture, which shows the seconds going by. Nobody else waits for it. */
+async function clip(name, seconds, { size = '640x360', rate = '300k', live = false } = {}) {
   const file = join(clips, `${name}.webm`);
-  execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `testsrc=size=${size}:rate=25:duration=${seconds}`, '-f', 'lavfi', '-i', `sine=duration=${seconds}`,
+  await promisify(execFile)('ffmpeg', ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `testsrc=size=${size}:rate=25:duration=${seconds}`, '-f', 'lavfi', '-i', `sine=duration=${seconds}`,
     '-c:v', 'libvpx', '-b:v', rate, '-minrate', rate, '-g', '25', '-deadline', 'realtime', '-cpu-used', '8', '-c:a', 'libopus', '-shortest', ...(live ? ['-live', '1'] : []), file]);
   return file;
 }
@@ -313,13 +318,13 @@ const parts = {
     await button(mochi, 'Throw it away').click();
     await window.waitFor({ state: 'detached' });
 
-    const long = clip('long', 60, { rate: '2500k' });
+    const long = await clip('long', 60, { rate: '2500k' });
     await putOnWatch(mochi, long, 'Seconds going by', { about: 'A clock in colours, for the pond.' });
     await card(mochi, 'Seconds going by').locator('img').waitFor();
     assert.equal(await card(mochi, 'Seconds going by').locator('.running').textContent(), '1:00');
-    await putOnWatch(mochi, clip('second', 4, { size: '360x640' }), 'Standing up');
+    await putOnWatch(mochi, await clip('second', 4, { size: '360x640' }), 'Standing up');
     // A recording says nothing about how long it is, and its length is found all the same.
-    await putOnWatch(mochi, clip('third', 3, { live: true }), 'Only for reeds', { who: 'Reeds' });
+    await putOnWatch(mochi, await clip('third', 3, { live: true }), 'Only for reeds', { who: 'Reeds' });
     await card(mochi, 'Standing up').waitFor();
     // What is for a Space isn't on WATCH's newest, which is for everyone.
     assert.equal(await card(mochi, 'Only for reeds').count(), 0);
@@ -524,7 +529,7 @@ const parts = {
     await home(mochi);
     await add(mochi, 'Words that stay a day');
     await add(mochi, 'A picture of squares', { name: 'squares.png', mimeType: 'image/png', buffer: png(600, 900) });
-    await add(mochi, 'A short film', clip('story', 3, { size: '360x640' }));
+    await add(mochi, 'A short film', await clip('story', 3, { size: '360x640' }));
     await eventually(() => sql("select count(*) from stories s join accounts a on a.id = s.account where a.name = 'frogbit'") === '3', 'three stories');
     await button(mochi, 'Watch your story').waitFor();
     await shot(mochi, 'stories-row-own');
@@ -640,7 +645,7 @@ const parts = {
     await page.waitForURL(`${origin}/home`);
     const form = page.locator('.column > .writer');
     // A picture in the place of a video that was to go on WATCH is a post like any other.
-    await choose(page, 'Add pictures or videos', clip('boxed', 4));
+    await choose(page, 'Add pictures or videos', await clip('boxed', 4));
     await form.getByLabel('Put it on WATCH too').check();
     await form.getByLabel('Title', { exact: true }).fill('Not this one');
     await form.locator('.chosen li button').click();
@@ -649,7 +654,7 @@ const parts = {
     await write(page, 'Only a picture', 'Everyone');
     await eventually(() => sql("select count(*) from posts where text = 'Only a picture' and title is null") === '1', 'a post like any other');
     sql("delete from posts where text = 'Only a picture'");
-    await choose(page, 'Add pictures or videos', clip('boxed', 4));
+    await choose(page, 'Add pictures or videos', await clip('boxed', 4));
     await form.getByLabel('Put it on WATCH too').check();
     await form.getByLabel('Title', { exact: true }).fill('A very-long-title-that-has-no-place-to-break-at-all-and-goes-on-and-on-and-on');
     await form.locator('.thumb-choice img').waitFor();
@@ -961,16 +966,21 @@ const parts = {
     const before = await place();
     const slots = await page.locator('.slot').count();
     for (const back of ['button', 'browser']) {
-      await page.locator(`.slot[data-post="${before[0]}"] .when`).click();
+      // Playwright's own click scrolls when it has to try twice, and then this isn't the place to come back to.
+      await page.locator(`.slot[data-post="${before[0]}"] .when`).dispatchEvent('click');
       await page.waitForURL(/\/p\//);
       await page.locator('article.post').waitFor();
       if (back === 'button') await button(page, 'Back').click();
       else await page.goBack();
       await page.waitForURL(/\/posts/);
-      await wait(600);
-      const after = await place();
-      assert.equal(after[0], before[0], `the same post, by the ${back}`);
-      assert(Math.abs(after[1] - before[1]) <= 2, `at the same height by the ${back}: ${after[1]} for ${before[1]}`);
+      await page.locator('.slot').first().waitFor();
+      let after;
+      await eventually(async () => {
+        after = await place();
+        return after[0] === before[0] && Math.abs(after[1] - before[1]) <= 2;
+      }, `the same post at the same height, by the ${back}`).catch((error) => {
+        throw new Error(`${error.message}: ${after} for ${before}`);
+      });
       assert.equal(await page.locator('.slot').count(), slots);
     }
     // Reloading a post's page shows it, and "back" from there stays in the app.
@@ -1564,14 +1574,21 @@ const parts = {
     devtools.on('ServiceWorker.workerRegistrationUpdated', ({ registrations }) => (registration ??= registrations.find((one) => !one.isDeleted)?.registrationId));
     await devtools.send('ServiceWorker.enable');
     await eventually(() => registration, 'the worker is there');
-    // One that is still starting would never hear it.
     await pepper.evaluate(() => navigator.serviceWorker.ready.then(() => true));
-    await devtools.send('ServiceWorker.deliverPushMessage', { origin, registrationId: registration, data: JSON.stringify(notice) });
-    const [arrived] = await eventually(async () => ((await notifications(pepper)).length ? notifications(pepper) : null), 'the worker shows it');
+    // One that is still starting never hears it, so it is handed over until it is there: it shows only once.
+    const deliver = async (data, there, what) => {
+      let tries = 0;
+      return eventually(async () => {
+        if (tries++ % 20 === 0) await devtools.send('ServiceWorker.deliverPushMessage', { origin, registrationId: registration, data: JSON.stringify(data) });
+        return (await notifications(pepper)).find(there);
+      }, what);
+    };
+    const arrived = await deliver(notice, () => true, 'the worker shows it');
     assert.deepEqual([arrived.title, arrived.url], ['tansy in #general · Herbs', new URL(address).pathname]);
     // An address elsewhere is never followed, whatever a push says.
-    await devtools.send('ServiceWorker.deliverPushMessage', { origin, registrationId: registration, data: JSON.stringify({ title: 'x', tag: 'other', url: 'https://elsewhere.invalid/a' }) });
-    await eventually(async () => (await notifications(pepper)).some((one) => one.tag === 'other' && one.url === '/'), 'only our own addresses');
+    const other = await deliver({ title: 'x', tag: 'other', url: 'https://elsewhere.invalid/a' }, (one) => one.tag === 'other', 'the worker shows the other');
+    assert.equal(other.url, '/', 'only our own addresses');
+    assert.equal((await notifications(pepper)).length, 2);
     // A click opens the channel in the tab that is there.
     await pepper.goto(`${origin}/`);
     await button(pepper, 'Make or join a Space').first().waitFor();
@@ -2480,7 +2497,7 @@ const parts = {
     seed(sql, space, channel, 'cress', 700);
     sql(`update messages set text = 'Message 120. A zebra went by.' where channel = '${channel}' and text like 'Message 120.%'`);
     const context = await browser.newContext({ viewport: { width: 1000, height: 700 }, colorScheme: 'dark', storageState: await page.context().storageState() });
-    context.setDefaultTimeout(8000);
+    context.setDefaultTimeout(PATIENCE);
     const reader = await context.newPage();
     listen('cress, searching', reader);
     await reader.goto(`${origin}/s/${space}/${channel}`);
@@ -2845,7 +2862,7 @@ const parts = {
     await mochi.getByText('Nothing to review.').waitFor();
     await button(mochi, 'Resolved').click();
     await reports.getByText(/The message was deleted by toadflax/).waitFor();
-    await eventually(() => sql("select outcome from reports") === 'deleted', 'noted');
+    await eventually(() => sql(`select outcome from reports where space = '${space}'`) === 'deleted', 'noted');
 
     // The server's admin sees what is about no Space, at /reports, on a phone too.
     sql("update accounts set admin = true where name = 'toadflax'");
@@ -2861,9 +2878,10 @@ const parts = {
     await mochi.getByRole('link', { name: 'Reports to this server' }).click();
     await mochi.waitForURL(`${origin}/reports`);
     await mochi.keyboard.press('Escape');
-    await mochi.getByRole('list', { name: 'Reports' }).getByText('a profile').waitFor();
-    await button(mochi, 'Dismiss').click();
-    await mochi.getByText('Nothing to review.').waitFor();
+    // Other stories' reports may be there too.
+    const about = reports.getByRole('listitem').filter({ hasText: 'a profile' });
+    await about.getByRole('button', { name: 'Dismiss', exact: true }).click();
+    await about.waitFor({ state: 'detached' });
   },
 
   /** BLOCKING a person: what they write is shown closed, their DM goes, and they can be unblocked. */
@@ -3028,7 +3046,12 @@ function totp(secret) {
 try {
   const run = Object.entries(parts).filter(([name]) => !only.length || only.includes(name));
   assert(run.length >= only.length && run.length, `there is no part called one of ${only}`);
-  const results = await Promise.allSettled(run.map(([, part]) => part()));
+  // Several at a time, but not more than the machine can draw: a story gives up on what takes too long.
+  const results = [];
+  const waiting = run.map(([, part], at) => async () => ([results[at]] = await Promise.allSettled([part()])));
+  await Promise.all(Array.from({ length: Math.max(2, Math.floor(availableParallelism() * 0.75)) }, async () => {
+    for (let next = waiting.shift(); next; next = waiting.shift()) await next();
+  }));
   results.forEach((result, at) => console.log(result.status === 'fulfilled' ? 'ok  ' : 'FAIL', run[at][0], result.reason ? `\n${result.reason.stack}` : ''));
   if (process.env.SHOTS && results.some((result) => result.reason)) await Promise.all(browser.contexts().flatMap((context, at) => context.pages().map((page) => page.screenshot({ path: join(process.env.SHOTS, `end-${at}.png`) }).catch(() => {}))));
   for (const line of new Set(wrong)) console.log('the page said:', line);

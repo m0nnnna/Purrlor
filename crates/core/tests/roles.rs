@@ -68,6 +68,8 @@ async fn every_app_ends_up_with_what_a_new_one_sees(db: PgPool) {
     until("the Space", || cats[0].client.unsent().unwrap() == 0).await;
     for cat in &cats[1..] {
         cat.client.act(Action::SpaceJoin { space, invite: Some(invite), server: None }).unwrap();
+        // Who isn't in yet can't be given a role.
+        until("joining", || cat.client.unsent().unwrap() == 0).await;
     }
 
     let (mut hidden, mut kills) = (0, 0);
@@ -123,7 +125,15 @@ async fn every_app_ends_up_with_what_a_new_one_sees(db: PgPool) {
             }
             sleep(Duration::from_millis(random_range(0..4))).await;
         }
-        until("the owner's changes", || cats[0].client.unsent().unwrap() == 0).await;
+        if round % 2 == 0 {
+            // However the dice fall, channels do get hidden.
+            owner(&cats, Action::ChannelRole { space, channel: channels[1 + round / 2 % 3], role: space, allow: Permissions::default(), deny: [Permission::ChannelSee].into_iter().collect(), clear: Permissions::default() });
+        }
+        until("the owner's changes", || {
+            let left = cats[0].client.store(|store| store.outbox()).unwrap();
+            assert!(left.iter().all(|pending| pending.failed.is_none()), "round {round}: refused: {left:?}");
+            left.is_empty()
+        }).await;
         for cat in &cats {
             let new = fresh(&server, &cat.token, space).await;
             let there = view(&new, space);
