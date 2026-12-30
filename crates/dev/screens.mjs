@@ -2162,12 +2162,18 @@ const parts = {
     await page.getByText("That isn't a file from Move my messages.").waitFor();
     await give(pack({ id: randomUUID(), talks: [] }));
     await page.getByText('There are no messages in that file.').waitFor();
+    // Stopped on the way, and gone on with after a reload. The rest waits until then, or all of it could be here first.
+    await page.evaluate(() => {
+      const bring = window.purrlor.bringPiece;
+      const stopped = new Promise((go) => (window.goOn = go));
+      window.purrlor.bringPiece = (id, talk, piece) => (talk === 1 && piece > 3 ? stopped.then(() => bring(id, talk, piece)) : bring(id, talk, piece));
+    });
     await give(book);
-    // Stopped on the way, and gone on with after a reload.
     await page.keyboard.press('Escape');
     await page.locator('.bringing .where', { hasText: 'Den: secrets' }).waitFor();
     await shot(page, 'old-bringing');
     await page.locator('.bringing').getByRole('button', { name: 'Stop' }).click();
+    await page.evaluate(() => window.goOn());
     await page.getByText('Open the same file again to go on.').waitFor();
     const early = Number(sql("select count(*) from old_messages o join accounts a on a.id = o.account where a.name = 'bramble'"));
     assert(early < 27, `it stopped, with ${early} pieces`);
