@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test, type Browser, type Page } from '@playwright/test';
-import { logIn, openApp, openOwnProfile, role } from './app';
+import { logIn, openApp, openOwnProfile, role, routePublicApi } from './app';
 import { api, createUser, uniqueName } from './matrix';
 
 /**
@@ -14,15 +14,6 @@ import { api, createUser, uniqueName } from './matrix';
  */
 
 const TOKEN_SERVER = process.env.E2E_TOKEN_SERVER ?? 'http://127.0.0.1:6168';
-
-/** The app's public API is served by the token server; in a deployment nginx routes it there. */
-async function routePublicApi(page: Page): Promise<void> {
-  await page.route('**/api/public/**', async (route) => {
-    const url = new URL(route.request().url());
-    const response = await route.fetch({ url: `${TOKEN_SERVER}${url.pathname}${url.search}` });
-    await route.fulfill({ response });
-  });
-}
 
 async function newPage(browser: Browser): Promise<Page> {
   const page = await (await browser.newContext()).newPage();

@@ -18,6 +18,31 @@ export async function openApp(page: Page, path = '/', config: Record<string, str
   await page.goto(path);
 }
 
+const TOKEN_SERVER = process.env.E2E_TOKEN_SERVER ?? 'http://127.0.0.1:6168';
+
+/**
+ * The app's public API is the token server's; in a deployment nginx routes it there. `seen` gets the path of
+ * every request. Two things that only happen here don't count: Playwright reusing a connection the token server
+ * has just closed as idle ("socket hang up", tried again), and a test closing its page while the app, which asks
+ * now and then who is online, still waits for an answer. That error would belong to no test and fail the run.
+ */
+export async function routePublicApi(page: Page, seen: string[] = []): Promise<void> {
+  await page.route('**/api/public/**', async (route) => {
+    const url = new URL(route.request().url());
+    seen.push(url.pathname);
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const response = await route.fetch({ url: `${TOKEN_SERVER}${url.pathname}${url.search}` });
+        await route.fulfill({ response });
+        return;
+      } catch (err) {
+        if (page.isClosed() || /Failed to find browser context|has been closed|disposed/.test(String(err))) return;
+        if (attempt >= 3 || !/socket hang up|ECONNRESET/.test(String(err))) throw err;
+      }
+    }
+  });
+}
+
 export async function logIn(page: Page, user: TestUser, config?: Record<string, string>): Promise<void> {
   await openApp(page, '/', config);
   await expect(role(page, 'login-locked-homeserver')).toBeVisible();

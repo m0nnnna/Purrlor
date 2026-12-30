@@ -1,5 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
-import { logIn, openApp, role } from './app';
+import { expect, test } from '@playwright/test';
+import { logIn, openApp, role, routePublicApi } from './app';
 import { api, createUser, uniqueName } from './matrix';
 
 /**
@@ -10,14 +10,6 @@ import { api, createUser, uniqueName } from './matrix';
  */
 
 const TOKEN_SERVER = process.env.E2E_TOKEN_SERVER ?? 'http://127.0.0.1:6168';
-
-async function routePublicApi(page: Page): Promise<void> {
-  await page.route('**/api/public/**', async (route) => {
-    const url = new URL(route.request().url());
-    const response = await route.fetch({ url: `${TOKEN_SERVER}${url.pathname}${url.search}` });
-    await route.fulfill({ response });
-  });
-}
 
 test('a Global post’s link opens it signed in and signed out, however old it is', async ({ browser }) => {
   test.setTimeout(180_000);

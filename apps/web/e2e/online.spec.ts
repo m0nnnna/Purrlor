@@ -1,17 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
-import { logIn, openApp, role } from './app';
+import { logIn, openApp, role, routePublicApi } from './app';
 import { createUser } from './matrix';
 
 const TOKEN_SERVER = process.env.E2E_TOKEN_SERVER ?? 'http://127.0.0.1:6168';
-
-/** The app's public API is the token server's; in a deployment nginx routes it there. */
-async function routePublicApi(page: Page): Promise<void> {
-  await page.route('**/api/public/**', async (route) => {
-    const url = new URL(route.request().url());
-    const response = await route.fetch({ url: `${TOKEN_SERVER}${url.pathname}${url.search}` });
-    await route.fulfill({ response });
-  });
-}
 
 const countOf = async (page: Page) => Number((await role(page, 'online-count').locator('.nu-online-count__number').textContent())?.replace(/\D/g, ''));
 
