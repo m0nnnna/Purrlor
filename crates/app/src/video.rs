@@ -12,7 +12,7 @@ use crate::{
 
 /// The videos a video can be.
 pub const PLAYABLE: &str = "video/mp4,video/webm";
-const PICTURES: &str = "image/png,image/jpeg,image/gif,image/webp";
+pub const PICTURES: &str = "image/png,image/jpeg,image/gif,image/webp";
 
 pub fn is_playable(kind: &str) -> bool {
     matches!(kind, "video/mp4" | "video/webm")

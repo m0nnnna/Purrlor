@@ -286,7 +286,8 @@ window.purrlor = (() => {
 
   const focus = (id) => requestAnimationFrame(() => {
     const field = by(id);
-    if (!field || matchMedia('(hover: none)').matches) return;
+    // Someone who is in it already keeps their place, and what they have selected.
+    if (!field || field === document.activeElement || matchMedia('(hover: none)').matches) return;
     field.focus();
     field.setSelectionRange?.(field.value.length, field.value.length);
   });
@@ -615,7 +616,10 @@ window.purrlor = (() => {
         // Watched once it really plays, not when its page opens.
         if (!seen && !video.paused && at > 0) tell({ seen: (seen = true) });
       },
-      ended: () => (wants = false),
+      ended: () => {
+        wants = false;
+        tell({ ended: true });
+      },
       volumechange: () => !video.muted && tell({ muted: false }),
       loadedmetadata: () => {
         loading = false;
@@ -645,10 +649,12 @@ window.purrlor = (() => {
       else video.pause();
     };
     for (const what of ['keydown', 'keyup']) addEventListener(what, keys, true);
-    players.set(id, (url, ends) => {
+    players.set(id, (url, ends, from) => {
       asked = false;
       if (!url) return;
       [until, loading] = [ends, true];
+      // Another file, such as the next part of a replay.
+      if (from != null) [at, wants, failures] = [from, true, 0];
       video.src = url;
     });
     if (!matchMedia('(hover: none)').matches) video.focus({ preventScroll: true });
@@ -662,8 +668,9 @@ window.purrlor = (() => {
       video.load();
     };
   }
-  /** Where a player's video is now, and until when. Without an address it may ask again later. */
-  const source = (id, url, until) => players.get(id)?.(url, until);
+  /** Where a player's video is now, and until when. Without an address it may ask again later. With `from` it is
+   *  another file, which plays from that second. */
+  const source = (id, url, until, from) => players.get(id)?.(url, until, from);
   const sound = (id) => {
     const video = by(id);
     if (!video) return;
@@ -811,10 +818,10 @@ window.purrlor = (() => {
   }));
   /** Does one of the things in call.js. */
   const voice = (what, ...about) => void calling().then((all) => all[what](...about), () => what === 'join' && hears?.({ call: about[0].call, over: 'lost' }));
-  /** One of the things in call.js that go on telling. */
-  const ongoing = (what) => (about, tell) => {
+  /** One of the things in call.js or live.js that go on telling. */
+  const ongoing = (what, load = calling) => (about, tell) => {
     let [over, end] = [false, null];
-    calling().then((all) => over || (end = all[what](about, tell)), () => {});
+    load().then((all) => over || (end = all[what](about, tell)), () => tell({ unfetched: true }));
     return () => {
       over = true;
       end?.();
@@ -858,6 +865,26 @@ window.purrlor = (() => {
   }
   /** Lets an element have the whole screen, or gives it back. */
   const whole = (id) => (document.fullscreenElement ? document.exitFullscreen() : by(id)?.requestFullscreen?.())?.catch(() => {});
+
+  // --- Live streams -----------------------------------------------------------------------------------------
+  // The player and streaming from here are in live.js, fetched when someone first needs them.
+  let airs = null;
+  let streaming = null;
+  const lives = () => (streaming ??= (window.purrlorLive ? Promise.resolve() : script('live.js')).then(() => window.purrlorLive({ by, script, start, tell: (news) => airs?.(news) })).catch((error) => {
+    streaming = null;
+    throw error;
+  }));
+  /** Does one of the things in live.js. */
+  const live = (what, ...about) => void lives().then((all) => all[what](...about), () => airs?.({ unfetched: true }));
+  /** What streaming from here has to say. When nobody listens any more, such as after signing out, it ends. */
+  const onair = (_, tell) => {
+    airs = tell;
+    return () => {
+      if (airs !== tell) return;
+      airs = null;
+      streaming?.then((all) => all.stop());
+    };
+  };
 
   // --- The page itself -------------------------------------------------------------------------------------
   /** How long without a touch before nobody is taken to be there. */
@@ -1148,7 +1175,7 @@ window.purrlor = (() => {
   }
 
   // --- How Rust listens ------------------------------------------------------------------------------------
-  const listeners = { keep, feed, player, story, backstep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), talk, press, unlock, tabs };
+  const listeners = { keep, feed, player, story, backstep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), play: ongoing('play', lives), onair, talk, press, unlock, tabs };
   const stops = new Map();
   let next = 0;
   /** Starts one of the above that go on telling. `tell` gets JSON text. The number is for `stop`. */
@@ -1167,5 +1194,5 @@ window.purrlor = (() => {
     stops.delete(number);
   }
 
-  return { listen, stop, unpick, upload, still, source, sound, pauseStory, insert, bottom, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, copy, hold, call, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, whole, download, tellTabs, persist };
+  return { listen, stop, unpick, upload, still, source, sound, pauseStory, insert, bottom, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, copy, hold, call, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, whole, download, tellTabs, persist };
 })();

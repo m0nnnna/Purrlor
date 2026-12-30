@@ -273,7 +273,7 @@ pub fn bytes(size: u64) -> String {
 }
 
 /// A name as it goes into an address.
-fn escaped(name: &str) -> String {
+pub fn escaped(name: &str) -> String {
     name.bytes().map(|byte| if byte.is_ascii_alphanumeric() || b".-_".contains(&byte) { char::from(byte).to_string() } else { format!("%{byte:02X}") }).collect()
 }
 

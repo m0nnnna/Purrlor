@@ -31,8 +31,10 @@ pub enum At {
     Person(String),
     /// What others did with one's posts.
     Activity,
-    /// The videos: the newest, those of whom one follows, or those that have some words.
+    /// The videos: the newest, those of whom one follows, or those that have some words. Or what is live.
     Watch(Watching),
+    /// One live stream's page, also once it is over.
+    Live(Id),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -40,6 +42,8 @@ pub enum Watching {
     Latest,
     Following,
     Search(String),
+    /// Who is live, and replays.
+    Live,
 }
 
 /// The longest words videos are looked for by.
@@ -81,6 +85,8 @@ impl At {
             ["activity"] => Self::Activity,
             ["watch"] => Self::Watch(Watching::Latest),
             ["watch", "following"] => Self::Watch(Watching::Following),
+            ["watch", "live"] => Self::Watch(Watching::Live),
+            ["live", stream] => stream.parse().map_or(Self::Nowhere, Self::Live),
             ["watch", "search", words] => Self::Watch(Watching::Search(decoded(words))),
             _ => Self::Nowhere,
         }
@@ -102,6 +108,8 @@ impl At {
             Self::Activity => "/activity".into(),
             Self::Watch(Watching::Latest) => "/watch".into(),
             Self::Watch(Watching::Following) => "/watch/following".into(),
+            Self::Watch(Watching::Live) => "/watch/live".into(),
+            Self::Live(stream) => format!("/live/{stream}"),
             Self::Watch(Watching::Search(ref words)) => format!("/watch/search/{}", encoded(words)),
         }
     }
@@ -142,6 +150,8 @@ pub enum Open {
     /// Changing a video of one's own.
     EditVideo(Rc<Post>),
     NewStory,
+    /// Going live, and how that goes.
+    GoLive,
 }
 
 /// A message someone wants to be taken to.

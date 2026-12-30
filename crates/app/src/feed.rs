@@ -7,8 +7,8 @@ use purrlor_core::{Pending, Status, protocol::{Action, Answer, Audience, Code, F
 use serde_json::json;
 
 use crate::{
-    activity::ActivityList, call::CallBar, card::{Card, Unsent}, files, page::{self, use_page}, profile::Profile, social::{self, Kept, Show, Spot, To, Which, use_social},
-    state::{App, At, MAX_WORDS, Open, Watching, use_app}, stories::Stories, thread::PostPage, ui::Icon, video::Tile, words, write::{Compose, emotes_of},
+    activity::ActivityList, call::CallBar, card::{Card, Unsent}, files, live::{self, LiveTab, Refresh, TabName}, page::{self, use_page}, profile::Profile, social::{self, Kept, Show, Spot, To, Which, use_social},
+    state::{App, At, MAX_WORDS, Open, Watching, use_app}, stories::Stories, stream::{NotHere, StreamScreen}, thread::PostPage, ui::Icon, video::Tile, words, write::{Compose, emotes_of},
 };
 
 /// Posts drawn before the page says which are near.
@@ -41,6 +41,7 @@ pub fn SocialScreen(at: At) -> Element {
         app.now().map_or(0, |client| client.unseen())
     });
     let narrow = (app.narrow)();
+    let streams = use_memo(move || live::on(app));
     let title = match &at {
         At::Feed(Feed::Everyone) => "Everyone".to_owned(),
         At::Feed(Feed::Space(space)) => format!("Posts in {}", app.place(*space).map(|place| place.space.name).unwrap_or_default()),
@@ -50,6 +51,7 @@ pub fn SocialScreen(at: At) -> Element {
         At::Person(name) if *name == mine => "You".into(),
         At::Person(name) => format!("@{name}"),
         At::Watch(_) => "WATCH".into(),
+        At::Live(_) => "Live".into(),
         _ => "Activity".into(),
     };
     // The places one can go from here, apart from a Space's posts, which its own list leads to.
@@ -64,6 +66,7 @@ pub fn SocialScreen(at: At) -> Element {
             move || app.go(At::Space(space, None))
         })),
         At::Watch(Watching::Search(_)) => Some(Rc::new(move || app.back(At::Watch(Watching::Latest)))),
+        At::Live(_) => Some(Rc::new(move || app.back(At::Watch(Watching::Live)))),
         _ if narrow => Some(Rc::new(move || to_list(app))),
         _ => None,
     };
@@ -90,6 +93,9 @@ pub fn SocialScreen(at: At) -> Element {
                     for words in [match watching { Watching::Search(words) => words.clone(), _ => String::new() }] {
                         FindVideos { key: "{words}", words }
                     }
+                    if streams() {
+                        button { class: "plain", r#type: "button", title: "Go live", "aria-label": "Go live", onclick: move |_| app.show(Open::GoLive), Icon { name: "live" } }
+                    }
                     button { class: "plain", r#type: "button", title: "Put a video on WATCH", "aria-label": "Put a video on WATCH", onclick: move |_| app.show(Open::Upload), Icon { name: "upload" } }
                 }
             }
@@ -97,6 +103,12 @@ pub fn SocialScreen(at: At) -> Element {
                 nav { class: "places", "aria-label": "Videos",
                     {tab(At::Watch(Watching::Latest), "Latest")}
                     {tab(At::Watch(Watching::Following), "Following")}
+                    if streams() {
+                        To { at: At::Watch(Watching::Live), current: at == At::Watch(Watching::Live), TabName {} }
+                    }
+                }
+                if streams() {
+                    Refresh {}
                 }
             }
             if places {
@@ -132,7 +144,6 @@ pub fn SocialScreen(at: At) -> Element {
                         }
                     },
                     At::Post(post) => rsx! { PostPage { key: "{key}", id: post } },
-                    // Live streams will be a row between the stories and the videos.
                     At::Watch(Watching::Latest) => rsx! {
                         FeedList { key: "{key}", feed: Feed::Watch, grid: true, label: "The newest videos", empty: "No videos for everyone yet.",
                             Stories {}
@@ -148,6 +159,9 @@ pub fn SocialScreen(at: At) -> Element {
                             p { class: "quiet found-for", "Videos for everyone with “{words}”" }
                         }
                     },
+                    At::Watch(Watching::Live) if streams() => rsx! { LiveTab { key: "{key}" } },
+                    At::Live(stream) if streams() => rsx! { StreamScreen { key: "{key}", id: stream } },
+                    At::Watch(Watching::Live) | At::Live(_) => rsx! { NotHere { key: "{key}" } },
                     At::Person(name) => rsx! { Profile { key: "{key}", name } },
                     _ => rsx! { ActivityList {} },
                 }
@@ -230,9 +244,10 @@ fn topped(old: Option<Kept>, posts: Vec<Rc<Post>>, more: bool, at: i64) -> Kept 
     Kept { posts: posts.into_iter().chain(rest).collect(), more: old.more, at }
 }
 
-/// A feed: what is above it, then its posts, a page at a time. `grid` shows videos side by side.
+/// A feed: what is above it, then its posts, a page at a time. `grid` shows videos side by side. `below` comes
+/// after the last post, once that is there.
 #[component]
-pub fn FeedList(feed: Feed, #[props(default)] show: Show, #[props(default)] grid: bool, label: String, empty: String, children: Element) -> Element {
+pub fn FeedList(feed: Feed, #[props(default)] show: Show, #[props(default)] grid: bool, label: String, empty: String, #[props(default)] below: Option<Element>, children: Element) -> Element {
     let app = use_app();
     let social = use_social();
     let addresses = use_context::<files::Addresses>();
@@ -417,6 +432,9 @@ pub fn FeedList(feed: Feed, #[props(default)] show: Show, #[props(default)] grid
                                 } else if kept.more {
                                     p { class: "quiet", role: "status", if online { "Loading more…" } else { "More shows once you're back online." } }
                                 }
+                            }
+                            if !kept.more {
+                                {below.clone()}
                             }
                         },
                         None => rsx! {

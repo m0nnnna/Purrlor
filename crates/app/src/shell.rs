@@ -3,7 +3,7 @@ use dioxus::prelude::*;
 use purrlor_core::{Badge, Status, now, protocol::{Action, Answer, Channel, Feed, Id, Kind, Level, Permission, Query, Rule}};
 
 use crate::{
-    call::{CallBar, ChooseSource, Inside, TalkKey, use_voice}, card::{AudienceWindow, RepostWindow}, chat::Chat, dms::{DmPeople, Dms, KeysWindow, NewDm, NoDm}, feed::SocialScreen, files::Viewer, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify},
+    call::{CallBar, ChooseSource, Inside, TalkKey, use_voice}, card::{AudienceWindow, RepostWindow}, chat::Chat, dms::{DmPeople, Dms, KeysWindow, NewDm, NoDm}, feed::SocialScreen, files::Viewer, golive::{self, AirBar, EndAsk, GoLive}, live, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify},
     profile::{EditProfile, Following}, search::Search, social, space::{ChannelSettings, SpaceSettings},
     state::{Ask, At, Open, Watching, may, provide_crowd, use_app}, stories::{NewStory, StoryViewer}, ui::{Avatar, Dialog, Field, Icon, Pick, Spinner, Switch}, video::{Edit as EditVideo, Upload}, words,
 };
@@ -13,8 +13,10 @@ pub fn Shell() -> Element {
     let app = use_app();
     provide_crowd();
     social::provide();
+    live::provide();
     use_notify();
     use_voice();
+    golive::use_air_keeper();
     let spaces = use_memo(move || app.look(|store| store.spaces()));
     let at = (app.at)();
 
@@ -62,11 +64,14 @@ pub fn Shell() -> Element {
     };
     // A link to a channel that is so new that it isn't here yet.
     let coming = channel.zip(space).is_some_and(|(channel, space)| !app.sure(Some(space)) && !app.channels(space).iter().any(|badge| badge.channel.id == channel));
-    let social = matches!(at, At::Feed(_) | At::Post(_) | At::Person(_) | At::Activity | At::Watch(_));
+    let social = matches!(at, At::Feed(_) | At::Post(_) | At::Person(_) | At::Activity | At::Watch(_) | At::Live(_));
     let dm = space.is_some_and(|space| app.look(|store| store.dm(space)).is_some());
     rsx! {
         div { class: "shell", "data-pane": if channel.is_some() || social { "chat" } else { "list" },
-            Offline {}
+            div { class: "tops",
+                Offline {}
+                AirBar {}
+            }
             Rail {}
             if dm || at == At::Dms {
                 Dms { open: space }
@@ -125,12 +130,14 @@ pub fn Shell() -> Element {
             Some(Open::Upload) => rsx! { Upload {} },
             Some(Open::EditVideo(post)) => rsx! { EditVideo { key: "{post.id}", post } },
             Some(Open::NewStory) => rsx! { NewStory {} },
+            Some(Open::GoLive) => rsx! { GoLive {} },
             None => rsx! {},
         }
         StoryViewer {}
         SecurityAlert {}
         TalkKey {}
         ChooseSource {}
+        EndAsk {}
     }
 }
 
@@ -175,7 +182,7 @@ fn Rail() -> Element {
     };
     // A video's page is WATCH's, wherever they came from.
     let video = use_memo(move || matches!((app.at)(), At::Post(id) if social.thread.read().as_ref().is_some_and(|thread| thread.post.id == id && thread.post.video.is_some())));
-    let in_watch = video() || matches!((app.at)(), At::Watch(_));
+    let in_watch = video() || matches!((app.at)(), At::Watch(_) | At::Live(_));
     let in_feed = !video() && matches!((app.at)(), At::Feed(Feed::Home | Feed::Everyone) | At::Post(_) | At::Person(_) | At::Activity);
     let unseen = use_memo(move || {
         app.changed();

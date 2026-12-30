@@ -109,6 +109,8 @@ pub struct Calls {
     held: Signal<bool>,
     /// The screens and windows to choose from, where the system has no window of its own for that.
     sources: Signal<Vec<Source>>,
+    /// A browser streams from here or is in a call, not both.
+    air: crate::golive::Air,
     run: CopyValue<u32>,
     tries: CopyValue<u32>,
 }
@@ -134,9 +136,10 @@ fn use_devices(on: impl FnMut(Value) + 'static) {
 
 impl Calls {
     /// Call once, in the outermost component: a call goes on whatever is on the screen.
-    pub fn provide(app: App) {
+    pub fn provide(app: App, air: crate::golive::Air) {
         let calls = Self {
             app,
+            air,
             now: use_signal(|| None),
             deaf: use_signal(|| false),
             chosen: use_signal(Chosen::default),
@@ -163,6 +166,10 @@ impl Calls {
     }
 
     pub fn join(mut self, space: Id, channel: Id) {
+        if self.air.is_live() {
+            return self.app.say("You're live from this browser. End the stream before joining a call.");
+        }
+        self.air.drop_preview();
         if !self.now.peek().as_ref().is_some_and(|call| call.channel == channel) {
             self.tries.set(0);
             self.enter(space, channel, Duration::ZERO, Live::default());

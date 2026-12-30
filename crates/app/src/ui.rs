@@ -49,6 +49,7 @@ pub fn Icon(name: &'static str) -> Element {
         "repost" => "M4 11V7h15M16 4l3 3-3 3M20 13v4H5M8 20l-3-3 3-3",
         "more" => "M5 12h.5M12 12h.5M19 12h.5",
         "watch" => "M3 5h18v14H3zM10 9l5 3-5 3z",
+        "live" => "M11 12h2M8.500 8.500a5 5 0 0 0 0 7M15.500 8.500a5 5 0 0 1 0 7M5.500 5.500a9 9 0 0 0 0 13M18.500 5.500a9 9 0 0 1 0 13",
         "upload" => "M12 16V5M7 10l5-5 5 5M5 20h14",
         "pause" => "M8 5v14M16 5v14",
         "muted" => "M11 5 6 9H2v6h4l5 4V5zM16 9l6 6M22 9l-6 6",

@@ -1439,6 +1439,8 @@ const parts = {
     devtools.on('ServiceWorker.workerRegistrationUpdated', ({ registrations }) => (registration ??= registrations.find((one) => !one.isDeleted)?.registrationId));
     await devtools.send('ServiceWorker.enable');
     await eventually(() => registration, 'the worker is there');
+    // One that is still starting would never hear it.
+    await pepper.evaluate(() => navigator.serviceWorker.ready.then(() => true));
     await devtools.send('ServiceWorker.deliverPushMessage', { origin, registrationId: registration, data: JSON.stringify(notice) });
     const [arrived] = await eventually(async () => ((await notifications(pepper)).length ? notifications(pepper) : null), 'the worker shows it');
     assert.deepEqual([arrived.title, arrived.url], ['tansy in #general · Herbs', new URL(address).pathname]);

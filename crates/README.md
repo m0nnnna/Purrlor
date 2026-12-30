@@ -23,12 +23,13 @@ node dev/passkeys.mjs
 node dev/screens.mjs
 node dev/calls.mjs
 node dev/streams.mjs
+node dev/live.mjs
 ```
 
 `cargo test` includes `core/tests/network.rs`, which cuts the network 1,000 times and takes about 40 seconds,
 and `core/tests/roles.rs`, which changes roles and channels at random and takes about 20. Who may do what is
 decided by `protocol/src/can.rs` alone, and `server/tests/roles.rs` tries to get around it.
-The last four need `npm ci` in `apps/web`, for Playwright. `dev/screens.mjs` plays twenty-eight stories with the real
+The last five need `npm ci` in `apps/web`, for Playwright. `dev/screens.mjs` plays twenty-eight stories with the real
 screens (one of them needs Playwright's whole Chromium, since the headless shell shows no notifications); give it one's name to run only that, and `SHOTS=folder` for pictures. `dev/speed.mjs` measures the app
 against the plan's targets: run it on the full build, with nothing else going on.
 
@@ -38,6 +39,12 @@ against the plan's targets: run it on the full build, with nothing else going on
 `dev/streams.mjs` streams for real, in about a minute: ffmpeg sends what OBS sends to a MediaMTX of its own with
 `deploy/mediamtx.yml`, and browsers watch, stream themselves and play the replays. It measures the delay with a clock
 drawn into the picture. It needs ffmpeg and Docker, and several can run at once.
+
+`dev/live.mjs` does the same through the real screens, with the full or `--quick` web build: going live with "OBS" and
+from a browser with Chromium's made-up camera and microphone, watching, chatting, replays, and what is left running
+afterwards. Its parts run three at a time, in about two minutes; give it one's name to run only that, and
+`SHOTS=folder` for pictures. It shares `dev/mediamtx.mjs` with `dev/streams.mjs`. One of its parts uses the port of
+`dev/calls.mjs`.
 
 Link previews and push are tested against servers of the tests' own, so no real site or push service is ever contacted. Only a server built with the feature `test-sites`
 (`server/examples/test-server.rs`) can be told to reach one; no setting of the real server can.
@@ -88,6 +95,23 @@ everyone changing the same few posts at once.
   all, past the queue of unsent things.
 
 `server/tests/streams.rs` has a made-up MediaMTX.
+
+In the app: `app/src/live.rs` (the Live tab of WATCH, cards, the part of a profile), `stream.rs` (a stream's page, its
+player and replay), `stream_chat.rs` and `golive.rs` (the Go live window and a stream from this browser). What only a
+page can do is in `app/web/live.js`: playing with hls.js (`app/web/hls`) and streaming with WHIP. A browser fetches
+both when they are first needed; the desktop page has them from the start. A stream's place is `/live/<stream>`.
+
+- **Who is live isn't pushed.** It is asked for when WATCH opens, on coming back, and once a minute while WATCH is
+  looked at, and what is new waits behind a button.
+- **Rust decides about retries**, with a growing pause; `live.js` only says what happened. hls.js has no worker, since
+  the page's policy allows none from a blob.
+- **The chat draws a stretch of its lines**, 60 while someone follows and 240 at most, and uses the message list's
+  `keep` to hold the page still.
+- **A stream from the browser** lives in `live.js`, above every screen. Every way of ending it goes through its `stop`,
+  which stops every track; a new way of ending has to as well. A browser is in a call or live, not both.
+- The server takes a line a second from someone in a chat, and five at once. Tests that write have to wait.
+- Muting someone also deletes what they wrote in that chat, and nothing tells them until they next try to write.
+- The web view of Linux can't send (no WebRTC), so there it is OBS only.
 
 ## Videos and stories
 
@@ -166,7 +190,7 @@ its picture passed to the Linux web view, and the Android build) are in the hist
 The screens for posts are `app/src/feed.rs` (their frame and a feed), `card.rs` (a post), `thread.rs` (a post with its
 comments), `write.rs` (the boxes), `profile.rs` and `activity.rs`, and `social.rs` is what they share. Their places are
 `/home`, `/everyone`, `/s/<space>/posts`, `/p/<post>`, `/u/<name>` and `/activity`, and for videos `/watch`,
-`/watch/following` and `/watch/search/<words>`.
+`/watch/following` and `/watch/search/<words>` (and for streams `/watch/live`).
 
 - **Posts aren't in the store.** A screen asks for a page, and `Social` keeps the last eight feeds, one post with its
   comments and the profiles seen while the app runs, so that going back finds them as they were. Nothing is saved.

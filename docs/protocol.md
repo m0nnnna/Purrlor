@@ -597,7 +597,7 @@ anyone can call themselves anything.
 
 ## Videos, stories and streams
 
-The server and the core have all of it. The apps have no screens for live streams yet.
+The server, the core and the apps have all of it.
 
 ### Videos
 

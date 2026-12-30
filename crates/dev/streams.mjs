@@ -7,30 +7,13 @@
 //
 // It takes about a minute. TALK=1 shows what MediaMTX says.
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { chromium, freePort, start } from './server.mjs';
+import { media, obs, readClock } from './mediamtx.mjs';
+import { chromium } from './server.mjs';
 
-const secret = 'secretofthestreamtests0123456789abcdef';
-const [rtmp, api, hls, webrtc, udp] = await Promise.all(Array.from({ length: 5 }, freePort));
-const folder = mkdtempSync(join(tmpdir(), 'purrlor-streams-'));
-mkdirSync(join(folder, 'new'));
-const server = await start('streams', {
-  PURRLOR_STREAMS: `rtmp://127.0.0.1:${rtmp}/live`, PURRLOR_MEDIAMTX: `http://127.0.0.1:${api}`, PURRLOR_MEDIAMTX_HLS: `http://127.0.0.1:${hls}`,
-  PURRLOR_MEDIAMTX_WEBRTC: `http://127.0.0.1:${webrtc}`, PURRLOR_MEDIAMTX_SECRET: secret, PURRLOR_STREAMS_FOLDER: folder,
-});
+const { server, container, ports: { api, hls }, stop } = await media('streams');
 const { origin } = server;
-const container = `purrlor-streams-${process.pid}`;
-const settings = {
-  MTX_AUTHHTTPADDRESS: `${origin}/api/v1/streams/door?secret=${secret}`, MTX_HLSCDNSECRET: secret, MTX_RTMPADDRESS: `127.0.0.1:${rtmp}`, MTX_APIADDRESS: `127.0.0.1:${api}`,
-  ...Object.fromEntries(Object.entries(process.env).filter(([name]) => name.startsWith('MTX_'))),
-  MTX_HLSADDRESS: `127.0.0.1:${hls}`, MTX_WEBRTCADDRESS: `127.0.0.1:${webrtc}`, MTX_WEBRTCLOCALUDPADDRESS: `127.0.0.1:${udp}`, MTX_WEBRTCADDITIONALHOSTS: '127.0.0.1',
-};
-execFileSync('docker', ['run', '-d', '--name', container, '--network', 'host', '--user', `${process.getuid()}:${process.getgid()}`, '-v', `${join(import.meta.dirname, '../deploy/mediamtx.yml')}:/mediamtx.yml:ro`, '-v', `${folder}:/recordings`,
-  ...Object.entries(settings).flatMap(([name, value]) => ['-e', `${name}=${value}`]), 'bluenviron/mediamtx:1.23.0']);
 
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 const eventually = async (look, what, seconds = 15) => {
@@ -117,41 +100,6 @@ async function person(name) {
   await wait(300);
   return { news, send, act: (action, data = {}) => ask({ t: 'do', action, data }), get: (get, data = {}) => ask({ t: 'get', get, data }), close: () => socket.close() };
 }
-
-// Each picture has the time in it, as 32 fields that are black or white.
-const [WIDTH, HEIGHT, RATE] = [640, 360, 30];
-/** What OBS sends: H.264 with pictures that depend on later ones, a whole one every two seconds, and AAC. */
-function obs(setup) {
-  const ffmpeg = spawn('ffmpeg', ['-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'gray', '-s', `${WIDTH}x${HEIGHT}`, '-r', RATE, '-i', '-', '-re', '-f', 'lavfi', '-i', 'sine=frequency=300:sample_rate=48000',
-    '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-bf', '2', '-g', RATE * 2, '-b:v', '2500k', '-maxrate', '2500k', '-bufsize', '2500k', '-c:a', 'aac', '-b:a', '160k', '-f', 'flv', `${setup.address}/${setup.key}`], { stdio: ['pipe', 'ignore', 'inherit'] });
-  ffmpeg.stdin.on('error', () => {});
-  const picture = Buffer.alloc(WIDTH * HEIGHT);
-  const begun = Date.now();
-  let sent = 0;
-  const clock = setInterval(() => {
-    for (; sent < (Date.now() - begun) * RATE / 1000; sent++) {
-      const time = Date.now() % 2 ** 32;
-      for (let field = 0; field < 32; field++) {
-        const value = Math.floor(time / 2 ** field) % 2 ? 235 : 16;
-        for (let y = 0; y < HEIGHT / 4; y++) picture.fill(value, (Math.floor(field / 8) * HEIGHT / 4 + y) * WIDTH + field % 8 * WIDTH / 8, (Math.floor(field / 8) * HEIGHT / 4 + y) * WIDTH + (field % 8 + 1) * WIDTH / 8);
-      }
-      if (ffmpeg.stdin.writable) ffmpeg.stdin.write(Buffer.from(picture));
-    }
-  }, 5);
-  const ended = new Promise((done) => ffmpeg.once('exit', (code) => { clearInterval(clock); done(code); }));
-  return { ended, kill: () => { ffmpeg.kill('SIGKILL'); return ended; } };
-}
-const readClock = () => {
-  window.readClock = (video) => {
-    const canvas = Object.assign(document.createElement('canvas'), { width: 32, height: 16 });
-    const context = canvas.getContext('2d', { willReadFrequently: true });
-    context.drawImage(video, 0, 0, 32, 16);
-    const { data } = context.getImageData(0, 0, 32, 16);
-    let time = 0;
-    for (let field = 0; field < 32; field++) if (data[((Math.floor(field / 8) * 4 + 2) * 32 + field % 8 * 4 + 2) * 4] > 128) time += 2 ** field;
-    return time;
-  };
-};
 
 const browser = await chromium.launch({ channel: 'chromium', args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required', '--mute-audio'] });
 const wrong = [];
@@ -277,8 +225,11 @@ try {
       await heard('loadeddata');
       const clocks = [];
       for (const at of [0.7, 0.2, 0.5]) {
+        // `seeked` can come before the new picture is there to be read.
+        const shown = new Promise((done) => video.requestVideoFrameCallback(done));
         video.currentTime = video.duration * at;
         await heard('seeked');
+        await shown;
         clocks.push([video.currentTime, readClock(video)]);
       }
       return [video.duration, clocks];
@@ -328,7 +279,5 @@ try {
 } finally {
   if (process.env.TALK) console.log(execFileSync('docker', ['logs', container], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }));
   await browser.close();
-  execFileSync('docker', ['rm', '-f', container]);
-  await server.drop();
-  rmSync(folder, { recursive: true });
+  await stop();
 }

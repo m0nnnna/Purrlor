@@ -7,7 +7,7 @@ use purrlor_core::{Status, protocol::{Action, Answer, Code, Feed, File, MAX_BIO,
 use serde_json::json;
 
 use crate::{
-    dms, feed::FeedList, files::{self, Files}, page, social::{Face, Known, Show, Social, To, Who, called, handle, home, use_social},
+    dms, feed::FeedList, files::{self, Files}, live::{self, LiveNow, Past}, page, social::{Face, Known, Show, Social, To, Who, called, handle, home, use_social},
     state::{App, At, Open, use_app}, ui::{Dialog, Field, Icon}, upload::{Chosen, use_uploads}, words,
 };
 
@@ -60,6 +60,8 @@ pub fn Profile(name: String) -> Element {
             load.call(());
         }
     });
+    let account = use_memo(move || known().map(|known| known.profile.person.account));
+    let theirs = live::use_theirs(account);
     let Some(known) = known() else {
         return rsx! {
             div { class: "feed", tabindex: "0", div { class: "column", div { class: "end",
@@ -121,7 +123,11 @@ pub fn Profile(name: String) -> Element {
         // A list of one, so that each tab has its own.
         for key in [format!("{person}-{tab}")] {
             FeedList { key: "{key}", feed: Feed::Person(person), show, grid: show == Show::Videos, label, empty,
+                below: (show == Show::Videos).then(|| rsx! { Past { list: theirs, account: person } }),
                 {head.clone()}
+                if show == Show::Videos {
+                    LiveNow { list: theirs }
+                }
                 if own && show == Show::Videos {
                     button { class: "wide upload", r#type: "button", onclick: move |_| app.show(Open::Upload), Icon { name: "upload" } "Put a video on WATCH" }
                 }
@@ -135,6 +141,7 @@ fn Head(profile: Rc<Theirs>, own: bool) -> Element {
     let app = use_app();
     let social = use_social();
     let mut busy = use_signal(|| false);
+    let streams = use_memo(move || live::on(app));
     let person = profile.person.clone();
     let following = profile.following;
     let tint = colour(&profile.color).map(|color| format!("--tint:{color}")).unwrap_or_default();
@@ -155,6 +162,9 @@ fn Head(profile: Rc<Theirs>, own: bool) -> Element {
                 if own {
                     button { class: "wide", r#type: "button", onclick: move |_| app.show(Open::EditProfile), "Edit profile" }
                     button { class: "wide", r#type: "button", onclick: move |_| app.show(Open::Following), "Who you follow" }
+                    if streams() {
+                        button { class: "wide", r#type: "button", onclick: move |_| app.show(Open::GoLive), Icon { name: "live" } "Go live" }
+                    }
                 } else {
                     button { class: if following { "wide" } else { "main" }, r#type: "button", disabled: busy(), "aria-pressed": if following { "true" } else { "false" },
                         onclick: move |_| {

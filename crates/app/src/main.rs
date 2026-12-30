@@ -15,7 +15,9 @@ mod embeds;
 mod emotes;
 mod feed;
 mod files;
+mod golive;
 mod host;
+mod live;
 mod me;
 mod members;
 mod mentions;
@@ -29,6 +31,8 @@ mod social;
 mod space;
 mod state;
 mod stories;
+mod stream;
+mod stream_chat;
 mod system;
 mod thread;
 mod ui;
@@ -54,7 +58,8 @@ fn main() {
         // The kit first: what follows doesn't look for it then.
         #[cfg(not(target_os = "linux"))]
         let calls = [include_str!("../web/livekit/livekit-client.umd.js"), include_str!("../web/call.js")];
-        let head = format!("<style>{}</style><script>{}</script><script>{}</script><script>{}</script>", include_str!("../web/app.css"), include_str!("../web/page.js"), include_str!("../web/secret.js"), calls.join("</script><script>"));
+        // hls.js and live.js with them, since this page can't fetch scripts.
+        let head = format!("<style>{}</style><script>{}</script><script>{}</script><script>{}</script><script>{}</script><script>{}</script>", include_str!("../web/app.css"), include_str!("../web/page.js"), include_str!("../web/secret.js"), include_str!("../web/hls/hls.min.js"), include_str!("../web/live.js"), calls.join("</script><script>"));
         LaunchBuilder::desktop().with_cfg(Config::new().with_window(window).with_menu(None).with_disable_drag_drop_handler(true).with_custom_head(head).with_background_color((5, 6, 7, 255))).launch(Root);
     }
     #[cfg(not(feature = "desktop"))]
@@ -66,7 +71,8 @@ fn Root() -> Element {
     let app = App::provide();
     files::provide_addresses();
     embeds::provide_playing();
-    call::Calls::provide(app);
+    let air = golive::Air::provide();
+    call::Calls::provide(app, air);
     let (mut looking, mut narrow, mut at, mut idle, mut members) = (app.looking, app.narrow, app.at, app.idle, app.members);
     // Whether there is anyone to connect as. In a browser only the server knows.
     let mut signed_in = use_signal(|| None::<bool>);
