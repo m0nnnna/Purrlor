@@ -4,6 +4,8 @@
 //! Frames are CBOR maps with text keys. Fields and kinds this version doesn't know are ignored, so new
 //! ones can be added without a new version.
 mod can;
+#[macro_use]
+mod tagged;
 mod frames;
 mod id;
 mod log;

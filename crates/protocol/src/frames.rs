@@ -75,10 +75,10 @@ pub enum FromApp {
     Unknown,
 }
 
+tagged! {
+"action" "data" "Action"
 /// Something a person does.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "action", content = "data")]
-pub enum Action {
+pub enum Action as ReadAction {
     #[serde(rename = "space.create")]
     SpaceCreate { space: Id, name: String },
     /// What is left out stays as it is.
@@ -482,6 +482,7 @@ pub enum Action {
     /// Deletes all of it.
     #[serde(rename = "old.drop")]
     OldDrop {},
+}
 }
 
 impl Action {

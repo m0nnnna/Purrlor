@@ -1046,7 +1046,13 @@ window.purrlor = (() => {
   addEventListener('beforeunload', (event) => unsent && event.preventDefault());
 
   // --- For the browser only: requests, passkeys and the saved copy -----------------------------------------
+  let asked = null;
   async function call(method, path, body) {
+    if (asked && path === 'auth/me') {
+      const answer = asked;
+      asked = null;
+      return answer;
+    }
     try {
       const answer = await fetch(`/api/v1/${path}`, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body || undefined });
       return JSON.stringify({ status: answer.status, body: await answer.json().catch(() => null) });
@@ -1099,6 +1105,12 @@ window.purrlor = (() => {
       console.warn('the saved copy:', error);
       return new Uint8Array();
     }
+  }
+
+  /** Asks who is signed in while the program still comes. Only without a saved copy: with one the app doesn't ask. */
+  async function early() {
+    const size = await files().then((all) => done(all.transaction(PIECES).objectStore(PIECES).get('size'))).catch(() => 0);
+    if (!size) asked = call('GET', 'auth/me');
   }
 
   async function save(size, numbers, pieces, count) {
@@ -1289,5 +1301,5 @@ window.purrlor = (() => {
     stops.delete(number);
   }
 
-  return { listen, stop, unpick, bringPiece, bringFile, upload, still, source, sound, pauseStory, insert, bottom, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, copy, hold, call, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, whole, download, tellTabs, persist };
+  return { listen, stop, unpick, bringPiece, bringFile, upload, still, source, sound, pauseStory, insert, bottom, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, copy, hold, call, early, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, whole, download, tellTabs, persist };
 })();
