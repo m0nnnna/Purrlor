@@ -613,9 +613,10 @@ pub fn about(action: &Action) -> (Id, Option<Id>, Option<Id>) {
         Action::SecuritySeen { .. } | Action::KeysCreate { .. } | Action::KeysDevice { .. } | Action::KeysAsk { .. } | Action::KeysGive { .. } | Action::KeysGot { .. }
         | Action::ProfileChange { .. } | Action::ActivitySeen { .. } => (Id(Uuid::nil()), None, None),
         // What is done to one post, or about one person, goes in order and holds up nothing else.
-        Action::PostCreate { post, .. } | Action::PostEdit { post, .. } | Action::PostAudience { post, .. } | Action::PostDelete { post } | Action::PostUnembed { post, .. } | Action::PostLike { post, .. }
+        Action::PostCreate { post, .. } | Action::PostEdit { post, .. } | Action::PostAudience { post, .. } | Action::PostDelete { post } | Action::PostUnembed { post, .. } | Action::PostLike { post, .. } | Action::PostView { post }
         | Action::CommentCreate { post, .. } | Action::CommentEdit { post, .. } | Action::CommentDelete { post, .. } => (post, None, None),
         Action::FollowPerson { account, .. } => (account, None, None),
+        Action::StoryCreate { story, .. } | Action::StoryDelete { story } | Action::StorySeen { story } => (story, None, None),
         // Not under its channel: a later read of that channel would take its place.
         Action::NotifyLevel { space, .. } => (space, None, None),
         Action::SpaceCreate { space, .. } | Action::SpaceChange { space, .. } | Action::SpaceGive { space, .. } | Action::SpaceDelete { space } | Action::SpaceJoin { space, .. } | Action::SpaceLeave { space }

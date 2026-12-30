@@ -14,6 +14,7 @@ mod posts;
 mod push;
 mod queries;
 mod read;
+mod stories;
 mod tries;
 mod voice;
 mod web;
@@ -157,6 +158,9 @@ impl App {
     /// Clears out what is too old. Run it every hour or so.
     pub async fn tidy(&self) -> sqlx::Result<()> {
         let (events, sessions) = (drop_old(&self.db).await?, auth::sessions::drop_old(&self.db).await?);
+        // Views are remembered for a day, and stories last one.
+        sqlx::query("delete from post_views where day < $1").bind((log::now() / (24 * 60 * 60 * 1000)) as i32).execute(&self.db).await?;
+        sqlx::query(concat!("with over as (delete from stories s where not ", stories::live!("s"), " returning id) insert into posts_gone (id) select id from over on conflict do nothing")).execute(&self.db).await?;
         let files = media::tidy(self).await.map_err(|error| sqlx::Error::Protocol(format!("{error:?}")))?;
         tracing::info!(events, sessions, files, "dropped what was too old");
         Ok(())

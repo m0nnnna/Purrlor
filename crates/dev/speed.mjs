@@ -3,6 +3,9 @@
 //   node dev/web.mjs && cargo build --release -p purrlor-server && node dev/speed.mjs    (in crates/)
 //
 // "A phone" is imitated as for today's app in apps/web/perf: a processor slowed down four times, on 4G.
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, seed, start } from './server.mjs';
 
@@ -27,6 +30,20 @@ try {
   await page.getByRole('button', { name: 'Make it' }).click();
   await page.getByPlaceholder('Message #general').waitFor();
   const [, , , , space, general] = page.url().split('/');
+  // A video on WATCH, put there like any other, for many to be made of.
+  const folder = mkdtempSync(join(tmpdir(), 'purrlor-speed-'));
+  const clip = join(folder, 'clip.webm');
+  execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=size=1280x720:rate=25:duration=3', '-c:v', 'libvpx', '-b:v', '1M', '-deadline', 'realtime', clip]);
+  await page.getByRole('button', { name: 'WATCH', exact: true }).click();
+  await page.getByRole('button', { name: 'Put a video on WATCH' }).click();
+  const chooser = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: 'Choose an MP4 or WebM' }).click();
+  await (await chooser).setFiles(clip);
+  await page.getByLabel('Title', { exact: true }).fill('The first video');
+  await page.locator('.thumb-choice img').waitFor();
+  await page.getByRole('button', { name: 'Post', exact: true }).click();
+  await page.locator('.video-card img').waitFor();
+  rmSync(folder, { recursive: true });
   // Many Spaces and channels, as the tests of today's app had, with messages in ten of this Space's.
   const me = sql("select id from accounts where name = 'mochi'");
   sql(`do $$ declare s uuid; begin
@@ -47,6 +64,10 @@ try {
     insert into posts (id, account, n, at, audience, space, text, likes, comments)
     select gen_random_uuid(), '${me}', before + i, (extract(epoch from now()) * 1000)::bigint - (2000 - i)::bigint * 400000, 'space', '${space}',
       'Post ' || i || '. ' || repeat('Words of a post that may be long. ', i * 7 % 11) || case when i % 4 = 0 then 'With **some** of it marked, and a link: https://example.invalid/' || i else '' end, i % 30, i % 7 from clock, generate_series(1, 2000) i`);
+  sql(`with src as (select * from posts where title = 'The first video'), clock as (update feed_clock set last = last + 1000 returning last - 1000 as before),
+    made as (insert into posts (id, account, n, at, audience, text, files, title, duration, thumbnail, views)
+      select gen_random_uuid(), src.account, before + i, src.at - (1000 - i)::bigint * 400000, 'public', '', src.files, 'Video ' || i || repeat(' with a longer name', i % 4), src.duration, src.thumbnail, i from src, clock, generate_series(1, 1000) i returning id)
+    insert into post_media (post, hash, embed) select made.id, m.hash, m.embed from made, post_media m, src where m.post = src.id and m.comment is null`);
   await server.down();
   await server.up();
   const state = await first.storageState();
@@ -171,6 +192,30 @@ try {
   for (const [name, speed] of [['Scrolling the feed at reading speed', 8], ['Scrolling the feed fast', 50]]) {
     const { late, rate, posts, drawn } = await down(speed);
     note(`${name}, slowed 4 times, late frames at ${Math.round(rate)} fps (${posts} posts, ${drawn} drawn at most)`, late, '%', 1);
+  }
+  // WATCH: how soon its first videos are there with their pictures, and whether the grid stays smooth.
+  const grids = await open.evaluate(async () => {
+    const times = [];
+    for (let i = 0; i < 6; i++) {
+      // The first time it is asked for. After that it is kept.
+      const from = performance.now();
+      document.querySelector('.rail [aria-label="WATCH"]').click();
+      while (!document.querySelector('.video-card img')?.complete) await new Promise((done) => setTimeout(done, 0));
+      await new Promise((done) => requestAnimationFrame(() => setTimeout(done, 0)));
+      times.push(performance.now() - from);
+      await new Promise((done) => setTimeout(done, 300));
+      document.querySelector('.rail [aria-label^="Feed"]').click();
+      await new Promise((done) => setTimeout(done, 300));
+    }
+    return times;
+  });
+  note('WATCH opened first, slowed 4 times', grids[0], 'ms', 1000);
+  note('WATCH again, slowed 4 times, middle one', median(grids.slice(1)), 'ms', 100);
+  await open.locator('.rail [aria-label="WATCH"]').click();
+  await open.locator('.video-card').first().waitFor();
+  for (const [name, speed] of [['Scrolling WATCH at reading speed', 8], ['Scrolling WATCH fast', 50]]) {
+    const { late, rate, posts, drawn } = await down(speed);
+    note(`${name}, slowed 4 times, late frames at ${Math.round(rate)} fps (${posts} videos, ${drawn} drawn at most)`, late, '%', 1);
   }
   await devtools.send('Emulation.setCPUThrottlingRate', { rate: 1 });
   console.table(results);

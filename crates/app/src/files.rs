@@ -45,7 +45,22 @@ impl Addresses {
         }
     }
 
-    fn want(mut self, app: App, media: String) {
+    /// Asks for an address again, and says where the file is now once the server has.
+    pub async fn again(mut self, app: App, media: &str) -> Option<(String, i64)> {
+        let client = app.now()?;
+        let Ok(Answer::Media { addresses, seconds }) = client.get(Query::Media { media: vec![media.into()] }).await else { return None };
+        let address = addresses.into_iter().find(|address| address.media == media)?;
+        let found = (format!("{}/media/{}?{}", host::origin(), address.media, address.query), now() + seconds as i64 * 1000);
+        self.got.write().insert(address.media, found.clone());
+        Some(found)
+    }
+
+    /// Where a file is as last heard, and until when.
+    pub fn known(&self, media: &str) -> Option<(String, i64)> {
+        self.got.read().get(media).cloned()
+    }
+
+    pub fn want(mut self, app: App, media: String) {
         self.wanted.write().insert(media);
         if *self.asking.peek() {
             return;

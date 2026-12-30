@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use purrlor_protocol::{AccountKeys, Address, Answer, Asking, Audit, Ban, ByteBuf, Code, Device, DeviceKeys, Hit, Id, Invite, MAX_SEARCH, Message, MyKeys, Permission, PersonKeys, Query, Starts, is_hash};
 use sqlx::{FromRow, PgConnection, Postgres, QueryBuilder, types::Uuid};
 
-use crate::{App, actions::Stored, auth::sessions::Who, error::Result, log::now, media, posts, read::{self, FITS, Here}};
+use crate::{App, actions::Stored, auth::sessions::Who, error::Result, log::now, media, posts::{self, Only}, read::{self, FITS, Here}, stories};
 
 const MEMBERS: usize = 500;
 const LINES: usize = 100;
@@ -79,7 +79,19 @@ pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
             let lines = rows.into_iter().map(|Line { id, at, by, action, about, detail }| Audit { id, at, by, action, about, detail }).collect();
             Ok(Answer::Audit { lines, more })
         }
-        Query::Feed { feed, before, files } => posts::feed(app, &mut db, who, feed, before, files).await,
+        Query::Feed { feed, before, files, videos } => {
+            let only = if videos { Only::Videos } else if files { Only::Files } else { Only::All };
+            posts::feed(app, &mut db, who, feed, before, only).await
+        }
+        Query::Videos { text, before } => {
+            let words = words(&text)?;
+            if words.is_empty() {
+                return Err(Code::BadRequest.into());
+            }
+            app.buckets.take(format!("search {}", who.account), app.config.limits.searches)?;
+            videos(app, &mut db, who, words, before).await
+        }
+        Query::Stories { home } => stories::row(app, &mut db, who, home).await,
         Query::Post { post } => posts::one(app, &mut db, who, post).await,
         Query::Comments { post, before } => posts::comments(app, &mut db, who, post, before).await,
         Query::Profile { name } => posts::profile(app, &mut db, who, &name).await,
@@ -107,7 +119,7 @@ pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
             crate::voice::way_in(app, &here, &there)
         }
         Query::Upload { upload, size } => {
-            if size > app.config.limits.upload {
+            if size > app.config.limits.most() {
                 return Err(Code::TooLarge.into());
             }
             Ok(Answer::Upload { query: media::ticket(app, who.account, upload, size) })
@@ -220,21 +232,51 @@ struct Found {
     message: Stored,
 }
 
+/// What a word has to match. The word as it is written, and, from three letters up, as the start of a longer
+/// one. That finds forms of a word without knowing the language.
+fn matches(query: &mut QueryBuilder<Postgres>, word: String) {
+    let begins = word.chars().count() >= 3;
+    // `nullif`: what PostgreSQL sees no word in finds nothing, and isn't an error.
+    query.push("(nullif(phraseto_tsquery('simple', search_words(").push_bind(word).push("))::text, '')");
+    if begins {
+        query.push(" || ':*'");
+    }
+    query.push(")::tsquery");
+}
+
+/// Public videos that have each word in their title, their description or their author's names.
+async fn videos(app: &App, db: &mut PgConnection, who: &Who, words: Vec<String>, before: Option<i64>) -> Result<Answer> {
+    sqlx::query("set local statement_timeout = '3s'").execute(&mut *db).await?;
+    let at: i64 = sqlx::query_scalar("select last from feed_clock").fetch_one(&mut *db).await?;
+    let mut authors = Vec::new();
+    for word in &words {
+        let mut query = QueryBuilder::<Postgres>::new("select a.id from accounts a left join profiles o on o.account = a.id where to_tsvector('simple', search_words(a.name || ' ' || coalesce(o.display, ''))) @@ ");
+        matches(&mut query, word.clone());
+        authors.push(query.build_query_scalar::<Uuid>().fetch_all(&mut *db).await?);
+    }
+    let mut query = QueryBuilder::<Postgres>::new("select p.n, p.id, p.account from posts p cross join (select ");
+    query.push_bind(who.account.0).push("::uuid as id) v where p.title is not null and p.audience = 'public' and ").push(posts::seen!("p", "v.id"));
+    for (word, authors) in words.into_iter().zip(authors) {
+        query.push(" and (p.search @@ ");
+        matches(&mut query, word);
+        query.push(" or p.account = any(").push_bind(authors).push("))");
+    }
+    if let Some(before) = before {
+        query.push(" and p.n < ").push_bind(before);
+    }
+    query.push(" order by p.n desc limit ").push_bind(purrlor_protocol::POSTS as i64 + 1);
+    let places = query.build_query_as().fetch_all(&mut *db).await?;
+    posts::page(app, db, who, places, at).await
+}
+
 async fn search(db: &mut PgConnection, by: Search) -> Result<Answer> {
     // However it is asked, it may not take long.
     sqlx::query("set local statement_timeout = '3s'").execute(&mut *db).await?;
     let mut query = QueryBuilder::<Postgres>::new("select * from messages where not deleted and channel = any(");
     query.push_bind(by.channels).push(")");
     for word in by.words {
-        // The word as it is written, and, from three letters up, as the start of a longer one. That finds forms
-        // of a word without knowing the language.
-        let begins = word.chars().count() >= 3;
-        // `nullif`: what PostgreSQL sees no word in finds nothing, and isn't an error.
-        query.push(" and search @@ (nullif(phraseto_tsquery('simple', search_words(").push_bind(word).push("))::text, '')");
-        if begins {
-            query.push(" || ':*'");
-        }
-        query.push(")::tsquery");
+        query.push(" and search @@ ");
+        matches(&mut query, word);
     }
     if let Some(author) = by.author {
         query.push(" and by = ").push_bind(author);

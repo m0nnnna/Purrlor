@@ -5,7 +5,7 @@ use serde_json::json;
 
 use crate::{
     card::{Card, Menu, Refused, marks}, chat::Text, files::{self, Files}, page, social::{Face, To, Who, about, allowed, profile_of, timed_out, use_social, with_waiting}, system,
-    state::{Ask, Open, use_app}, ui::Icon, words, write::{Edit, Writer},
+    state::{Ask, Open, use_app}, ui::Icon, video::MoreFrom, words, write::{Edit, Writer},
 };
 
 #[component]
@@ -117,9 +117,11 @@ pub fn PostPage(id: Id) -> Element {
     // The post's writer may delete any comment, and so may whoever keeps order in its Space.
     let moderates = me == Some(post.by.account) || (matches!(audience, Audience::Space(_)) && allowed(app, audience, Permission::MessageDelete));
     let target = replying().map(|(comment, _)| comment);
+    let video = post.video.is_some().then(|| post.by.clone());
+    let watching = video.is_some();
     rsx! {
-        div { class: "feed", tabindex: "0", role: "region", "aria-label": "The post and its comments",
-            div { class: "column",
+        div { class: "feed", tabindex: "0", role: "region", "aria-label": if watching { "The video and its comments" } else { "The post and its comments" },
+            div { class: if watching { "column watching" } else { "column" },
                 Card { key: "{id}", post, full: true }
                 section { class: "comments", "aria-label": "Comments",
                     if thread.more {
@@ -165,6 +167,9 @@ pub fn PostPage(id: Id) -> Element {
                             }
                         }
                     }
+                }
+                if let Some(person) = video {
+                    MoreFrom { key: "{id}", person, but: id }
                 }
             }
         }

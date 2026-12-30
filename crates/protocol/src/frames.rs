@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AccountKeys, Activity, Addresses, Audience, Audit, Ban, ByteBuf, Comment, Counts, Device, Event, Feed, File, Id, Invite, Kind, Level, LogId, Member, Message, MyKeys, Notice, Page, Permissions, Person, PersonKeys, Position, Post, Profile, Rule, Secret, Snapshot, Space, Starts};
+use crate::{AccountKeys, Activity, Addresses, Audience, Audit, Ban, ByteBuf, Comment, Counts, Device, Event, Feed, File, Id, Invite, Kind, Level, LogId, Member, Message, MyKeys, Notice, Page, Permissions, Person, PersonKeys, Position, Post, Profile, Rule, Secret, Snapshot, Space, Starts, StoriesOf, Video, VideoChange};
 
 /// What an app sends.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -257,9 +257,34 @@ pub enum Action {
         files: Vec<File>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         repost: Option<Id>,
+        /// Makes it a video. Then there is exactly one file, an MP4 or WebM, and no `repost`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        video: Option<Box<Video>>,
     },
     #[serde(rename = "post.edit")]
-    PostEdit { post: Id, text: String },
+    PostEdit {
+        post: Id,
+        text: String,
+        /// For a video.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        video: Option<Box<VideoChange>>,
+    },
+    /// This person has started playing this video. Counted once a day.
+    #[serde(rename = "post.view")]
+    PostView { post: Id },
+    /// `file` is one picture or video, uploaded before. Without it `text` is all there is.
+    #[serde(rename = "story.create")]
+    StoryCreate {
+        story: Id,
+        #[serde(default)]
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<Box<File>>,
+    },
+    #[serde(rename = "story.delete")]
+    StoryDelete { story: Id },
+    #[serde(rename = "story.seen")]
+    StorySeen { story: Id },
     /// Once others have commented, only to fewer people.
     #[serde(rename = "post.audience")]
     PostAudience { post: Id, audience: Audience },
@@ -385,6 +410,22 @@ pub enum Query {
         /// Only posts with pictures or videos. For one person's.
         #[serde(default)]
         files: bool,
+        /// Only videos. For one person's.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        videos: bool,
+    },
+    /// Public videos whose title, description or author have these words, newest first. Answered as a feed.
+    #[serde(rename = "videos")]
+    Videos {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<i64>,
+    },
+    /// Who has stories. With `home` their own and those of people they follow, otherwise everyone's.
+    #[serde(rename = "stories")]
+    Stories {
+        #[serde(default)]
+        home: bool,
     },
     /// One post with its newest comments.
     #[serde(rename = "post")]
@@ -505,6 +546,14 @@ pub enum Answer {
     Follows { people: Vec<Person>, spaces: Vec<Id>, files: Addresses },
     #[serde(rename = "activity")]
     Activity { activity: Vec<Activity>, more: bool, files: Addresses },
+    /// Their own first, then those with something unseen.
+    #[serde(rename = "stories")]
+    Stories {
+        people: Vec<StoriesOf>,
+        /// There are more people than are here.
+        more: bool,
+        files: Addresses,
+    },
     /// From a later version.
     #[serde(other)]
     Unknown,
@@ -583,6 +632,9 @@ pub struct Limits {
     /// Bytes in one file.
     #[serde(default)]
     pub upload: u64,
+    /// Bytes in the file of a video post.
+    #[serde(default)]
+    pub video: u64,
 }
 
 /// Why something wasn't done.

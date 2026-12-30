@@ -221,7 +221,7 @@ async fn hidden_channels_keep_their_embeds_to_themselves(db: PgPool) {
 async fn links_in_posts_have_embeds_too(db: PgPool) {
     let Den { server, mut mochi, seen, .. } = den(db).await;
     let post = Id::new();
-    mochi.act(Action::PostCreate { post, audience: Audience::Public, text: "see http://cats.test/page and http://cats.test/other".into(), files: vec![], repost: None }).await.unwrap();
+    mochi.act(Action::PostCreate { post, audience: Audience::Public, text: "see http://cats.test/page and http://cats.test/other".into(), files: vec![], repost: None, video: None }).await.unwrap();
     let mut read = async || {
         let Ok(Answer::Post { post, files, .. }) = mochi.get(Query::Post { post }).await else { panic!() };
         (post.embeds, files)
@@ -241,7 +241,7 @@ async fn links_in_posts_have_embeds_too(db: PgPool) {
     let first = "http://cats.test/page";
     mochi.act(Action::PostUnembed { post, url: first.into() }).await.unwrap();
     let asked_before = asked(&seen).len();
-    mochi.act(Action::PostEdit { post, text: format!("only {first}") }).await.unwrap();
+    mochi.act(Action::PostEdit { post, text: format!("only {first}"), video: None }).await.unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
     let Ok(Answer::Post { post: now, .. }) = mochi.get(Query::Post { post }).await else { panic!() };
     assert!(now.embeds.is_empty(), "{:?}", now.embeds);

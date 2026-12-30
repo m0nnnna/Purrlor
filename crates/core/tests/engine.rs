@@ -46,7 +46,7 @@ impl Test {
 
     fn greet(&mut self) -> BTreeMap<LogId, Position> {
         let FromApp::Hello { logs, .. } = self.engine.hello(None).unwrap() else { panic!() };
-        self.take(FromServer::Welcome { protocol: 1, session: Id::new(), features: vec![], time: 0, limits: Limits { message: MAX_TEXT, upload: 1 } });
+        self.take(FromServer::Welcome { protocol: 1, session: Id::new(), features: vec![], time: 0, limits: Limits { message: MAX_TEXT, upload: 1, video: 1 } });
         logs
     }
 
@@ -683,7 +683,7 @@ fn a_move_is_told_once_and_calls_are_there_if_the_server_says_so() {
     let mut test = Test::new();
     assert!(!test.engine.voice());
     test.engine.hello(None).unwrap();
-    test.take(FromServer::Welcome { protocol: 1, session: Id::new(), features: vec!["voice".into()], time: 0, limits: Limits { message: MAX_TEXT, upload: 1 } });
+    test.take(FromServer::Welcome { protocol: 1, session: Id::new(), features: vec!["voice".into()], time: 0, limits: Limits { message: MAX_TEXT, upload: 1, video: 1 } });
     assert!(test.engine.voice());
     let to = (test.space, Id::new());
     test.take(FromServer::Move { space: to.0, channel: to.1 });
@@ -756,7 +756,7 @@ fn security_notes_stay_until_seen_and_not_on_the_device_that_did_it() {
     let mut test = Test::new();
     let log = LogId::Account(test.account);
     let mine = Id::new();
-    test.take(FromServer::Welcome { protocol: 1, session: mine, features: vec![], time: 0, limits: Limits { message: MAX_TEXT, upload: 1 } });
+    test.take(FromServer::Welcome { protocol: 1, session: mine, features: vec![], time: 0, limits: Limits { message: MAX_TEXT, upload: 1, video: 1 } });
     let change = |what: &str, session| Change::Security { what: what.into(), session };
     let events = vec![event(2, None, change("password", Some(mine))), event(3, None, change("second.removed", None)), event(4, None, change("passkey.added", Some(Id::new())))];
     test.take(FromServer::Batch { log, epoch: 1, from: 2, to: 4, events, counts: BTreeMap::new() });
@@ -847,7 +847,7 @@ fn what_is_done_to_a_post_goes_in_order_and_holds_up_nothing_else() {
     let mut test = Test::new();
     dos(test.engine.outgoing());
     let (post, other) = (Id::new(), Id::new());
-    let make = |post| Action::PostCreate { post, audience: Audience::Public, text: "hi".into(), files: vec![], repost: None };
+    let make = |post| Action::PostCreate { post, audience: Audience::Public, text: "hi".into(), files: vec![], repost: None, video: None };
     test.engine.act(make(post), 1).unwrap();
     test.engine.act(Action::PostLike { post, liked: true }, 1).unwrap();
     test.engine.act(make(other), 1).unwrap();
@@ -856,4 +856,28 @@ fn what_is_done_to_a_post_goes_in_order_and_holds_up_nothing_else() {
     let place = |wanted: fn(&Action) -> bool| sent.iter().position(wanted);
     let (made, liked) = (place(|action| matches!(action, Action::PostCreate { .. })), place(|action| matches!(action, Action::PostLike { .. })));
     assert!(made.is_some() && liked.is_none_or(|liked| made.unwrap() < liked), "{sent:?}");
+}
+
+#[test]
+fn a_story_that_waited_a_day_is_not_sent_as_new() {
+    let mut test = Test::new();
+    test.engine.outgoing();
+    let story = |text: &str| Action::StoryCreate { story: Id::new(), text: text.into(), file: None };
+    test.engine.hello(None).unwrap();
+    test.engine.act(story("yesterday's"), 1_000).unwrap();
+    test.engine.act(story("just now"), STORY_LIFE).unwrap();
+    test.engine.act(Action::PostCreate { post: Id::new(), audience: Audience::Public, text: "posts keep".into(), files: vec![], repost: None, video: None }, 1_000).unwrap();
+    assert!(dos(test.engine.outgoing()).is_empty(), "not greeted yet");
+    let welcome = FromServer::Welcome { protocol: 1, session: Id::new(), features: vec![], time: 0, limits: Limits { message: MAX_TEXT, upload: 1, video: 1 } };
+    test.engine.receive(welcome, STORY_LIFE + 1_000).unwrap();
+    let sent: Vec<_> = test.engine.outgoing().into_iter().filter_map(|frame| match frame {
+        FromApp::Do { action: Action::StoryCreate { text, .. }, .. } => Some(text),
+        FromApp::Do { action: Action::PostCreate { text, .. }, .. } => Some(text),
+        _ => None,
+    }).collect();
+    let waiting = test.engine.store.outbox().unwrap();
+    let failed: Vec<_> = waiting.iter().filter(|pending| pending.failed == Some(Code::Conflict)).collect();
+    assert_eq!(failed.len(), 1, "{waiting:?}");
+    assert!(matches!(&failed[0].action, Action::StoryCreate { text, .. } if text == "yesterday's"));
+    assert!(sent.contains(&"posts keep".into()) && !sent.contains(&"yesterday's".into()), "{sent:?}");
 }

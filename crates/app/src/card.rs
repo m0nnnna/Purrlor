@@ -2,12 +2,12 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use purrlor_core::{Pending, now, protocol::{Action, Answer, Audience, Id, MAX_TEXT, Mentions, Permission, Post, Query}};
+use purrlor_core::{Pending, Status, now, protocol::{Action, Answer, Audience, Id, MAX_TEXT, Mentions, Permission, Person, Post, Query}};
 use serde_json::json;
 
 use crate::{
     chat::Text, embeds::Embeds, files::Files, host, mentions::Marks, page, social::{Face, To, Who, allowed, audience_name, audiences, home, is_bare, profile_of, use_social, with_waiting},
-    state::{App, Ask, At, Open, use_app}, ui::{Dialog, Icon, Spinner}, words, write::{Compose, Edit},
+    state::{App, Ask, At, Open, use_app}, ui::{Dialog, Icon, Spinner}, video::{InPost, Player, views}, words, write::{Compose, Edit},
 };
 
 /// What a text mentions, to draw its words by. There are no roles outside a channel.
@@ -119,11 +119,11 @@ pub fn Card(post: Rc<Post>, #[props(default)] full: bool) -> Element {
 
 /// Who wrote it, when and for whom.
 #[component]
-fn Head(post: Rc<Post>) -> Element {
+fn Head(post: Rc<Post>, #[props(default)] follow: bool) -> Element {
     let app = use_app();
     let at = At::Post(post.id);
     rsx! {
-        header {
+        header { class: if follow { "with-follow" },
             To { at: profile_of(app, &post.by), hidden: true, Face { person: post.by.clone() } }
             div {
                 Who { person: post.by.clone() }
@@ -135,6 +135,38 @@ fn Head(post: Rc<Post>) -> Element {
                     }
                 }
             }
+            if follow {
+                FollowPerson { key: "{post.by.account}", person: post.by.clone() }
+            }
+        }
+    }
+}
+
+/// Follows whoever a video is by, or stops.
+#[component]
+fn FollowPerson(person: Person) -> Element {
+    let app = use_app();
+    let social = use_social();
+    let addresses = use_context::<crate::files::Addresses>();
+    let mut busy = use_signal(|| false);
+    use_effect(move || {
+        if (app.status)() == Status::Online && social.follows.read().is_none() {
+            social.load_follows(app, addresses);
+        }
+    });
+    let account = person.account;
+    let Some(following) = social.follows.read().as_ref().map(|follows| follows.people.iter().any(|there| there.account == account)) else { return rsx! {} };
+    rsx! {
+        button { class: if following { "wide follow" } else { "main follow" }, r#type: "button", disabled: busy(), "aria-pressed": if following { "true" } else { "false" },
+            onclick: move |_| {
+                let person = person.clone();
+                async move {
+                    busy.set(true);
+                    social.follow_person(app, person, !following).await;
+                    busy.set(false);
+                }
+            },
+            if following { "Following" } else { "Follow" }
         }
     }
 }
@@ -156,9 +188,14 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
     let (liked, likes, reposted) = (post.liked, post.likes, post.reposted);
     let original = post.original.clone();
     let (audience, shared) = (post.audience, post.clone());
-    let again = post.clone();
+    let (again, edited) = (post.clone(), post.clone());
     rsx! {
-        Head { post: post.clone() }
+        if let (Some(video), Some(file), true) = (post.video.as_deref(), post.files.first(), full) {
+            Player { key: "{file.media}", post: id, video: video.clone(), file: file.clone() }
+            h1 { class: "video-title", "{video.title}" }
+            p { class: "quiet", "{views(video.views)} · {words::ago(post.at, now())}" }
+        }
+        Head { post: post.clone(), follow: full && post.video.is_some() && !mine }
         if editing() {
             Edit {
                 id: "edit-{id}", text: post.text.clone(), most: MAX_TEXT, empty: !post.files.is_empty(),
@@ -166,7 +203,7 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
                     let old = post.text.clone();
                     move |text: String| {
                         if text != old {
-                            social.act(app, Action::PostEdit { post: id, text });
+                            social.act(app, Action::PostEdit { post: id, text, video: None });
                         }
                         editing.set(false);
                     }
@@ -176,8 +213,11 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
         } else if !post.text.is_empty() {
             Text { text: post.text.clone(), edited: false, marks: marks(app, &post.mentions) }
         }
-        if !post.files.is_empty() {
-            Files { files: post.files.clone() }
+        match post.video.as_deref() {
+            Some(video) if !full => rsx! { InPost { id, video: video.clone() } },
+            Some(_) => rsx! {},
+            None if !post.files.is_empty() => rsx! { Files { files: post.files.clone() } },
+            None => rsx! {},
         }
         if !post.embeds.is_empty() {
             Embeds { of: id, embeds: post.embeds.clone(), onremove: mine.then(|| EventHandler::new(move |url| social.act(app, Action::PostUnembed { post: id, url }))) }
@@ -218,7 +258,7 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
                     if let Some(repost) = reposted {
                         button { r#type: "button", onclick: move |_| social.act(app, Action::PostDelete { post: repost }), "Take back your repost" }
                     } else {
-                        button { r#type: "button", onclick: move |_| social.act(app, Action::PostCreate { post: Id::new(), audience, text: String::new(), files: vec![], repost: Some(id) }), "Repost now" }
+                        button { r#type: "button", onclick: move |_| social.act(app, Action::PostCreate { post: Id::new(), audience, text: String::new(), files: vec![], repost: Some(id), video: None }), "Repost now" }
                     }
                     button { r#type: "button", onclick: move |_| app.show(Open::Repost(shared.clone())), "Repost with your words" }
                 }
@@ -228,7 +268,11 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
             Menu { label: "More", icon: "more",
                 button { r#type: "button", onclick: move |_| { page::call("copy", &[json!(format!("{}{}", host::origin(), At::Post(id).path()))]); app.say("Copied."); }, "Copy the link" }
                 if may_edit {
-                    button { r#type: "button", onclick: move |_| editing.set(true), "Edit" }
+                    button {
+                        r#type: "button",
+                        onclick: move |_| if edited.video.is_some() { app.show(Open::EditVideo(edited.clone())) } else { editing.set(true) },
+                        "Edit"
+                    }
                 }
                 if mine {
                     button { r#type: "button", onclick: move |_| app.show(Open::Audience(again.clone())), "Change who sees it" }
@@ -251,8 +295,10 @@ fn Quote(post: Rc<Post>) -> Element {
             if !post.text.is_empty() {
                 Text { text: post.text.clone(), edited: false, marks: marks(app, &post.mentions) }
             }
-            if !post.files.is_empty() {
-                Files { files: post.files.clone() }
+            match post.video.as_deref() {
+                Some(video) => rsx! { InPost { id: post.id, video: video.clone() } },
+                None if !post.files.is_empty() => rsx! { Files { files: post.files.clone() } },
+                None => rsx! {},
             }
             if !post.embeds.is_empty() {
                 Embeds { of: post.id, embeds: post.embeds.clone() }
@@ -268,7 +314,7 @@ fn Quote(post: Rc<Post>) -> Element {
 #[component]
 pub fn Unsent(pending: Pending) -> Element {
     let app = use_app();
-    let Action::PostCreate { audience, text, files, repost, .. } = pending.action.clone() else { return rsx! {} };
+    let Action::PostCreate { audience, text, files, repost, video, .. } = pending.action.clone() else { return rsx! {} };
     // A repost without a word shows on the post it reposts.
     if pending.failed.is_none() && text.is_empty() && files.is_empty() {
         return rsx! {};
@@ -277,16 +323,19 @@ pub fn Unsent(pending: Pending) -> Element {
     rsx! {
         article { class: "post unsent", "aria-label": "Your post that isn't sent yet", "data-failed": if refused { "true" },
             p { class: "about", span { "{audience_name(app, audience)}" } if repost.is_some() { span { "with a repost" } } }
+            if let Some(video) = &video {
+                b { "{video.title}" }
+            }
             if !text.is_empty() {
                 Text { text: text.clone(), edited: false, marks: None }
             }
-            if !files.is_empty() {
+            if !files.is_empty() && video.is_none() {
                 Files { files }
             }
             if refused {
                 Refused { what: if text.is_empty() && repost.is_some() { "Not reposted." } else { "Not posted." }, pending }
             } else {
-                p { class: "quiet", role: "status", if (app.status)() == purrlor_core::Status::Online { "Sending…" } else { "Waiting. It is sent when you're back." } }
+                p { class: "quiet", role: "status", if (app.status)() == Status::Online { "Sending…" } else { "Waiting. It is sent when you're back." } }
             }
         }
     }

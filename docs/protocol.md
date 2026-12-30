@@ -6,11 +6,11 @@ Purrlor servers, built from the same parts. It replaces Matrix. The plan is the 
 `purrlor-core` are built from it. Where the code and this page disagree, fix one of them in the same
 change.
 
-**What runs** (milestone 1 and R7 to R12, 2026-12-29): signing in, second steps and devices; Space and account
+**What runs** (milestone 1, R7 to R13 and videos and stories from R15, 2026-12-29): signing in, second steps and devices; Space and account
 logs, batches, snapshots, opening channels, history and badges; Spaces, channels, categories, roles,
 channel rules, invites, timeouts, kicks, bans and the audit log; and sending, editing, deleting and reading
 messages, with slowmode; uploads and media, custom emotes, link embeds and search; mentions, notifications and push; calls; and
-encrypted DMs. The types are in
+encrypted DMs, posts and feeds, videos and stories. The types are in
 `crates/protocol`. The rest of this page is still only a design.
 
 ## The rules everything follows from
@@ -597,14 +597,71 @@ anyone can call themselves anything.
 
 ## Videos, stories and streams
 
-Not built yet.
+Live streams are not built yet. Videos and stories are.
 
-- **Videos** are uploaded in parts that can be resumed, and are played from signed addresses that
-  last an hour. Views are counted by the server, as in [watch.md](watch.md).
-- **Stories** are deleted by the server after 24 hours, files included.
-- **Live streams:** the streamer gets an address and a key for OBS (RTMP, or WHIP). The key is checked
-  by `purrlor-server` through MediaMTX's sign-in hook, and can be replaced at any time. Viewers watch
-  low-latency HLS. Stream chat is an ordinary channel log that ends with the stream.
+### Videos
+
+**A video is a post** with a `video` part, so its audience, comments, likes, reposts, mentions, activity,
+notices, deletion, moderation and audit log are [a post's](#posts-and-feeds), by the same code.
+
+- `post.create { post, audience, text, files, video? }`. `video` is `{ title, duration, thumbnail }`: a title of
+  1 to 100 characters, the length in whole seconds (1 to 604,800) and an uploaded picture. There is exactly one
+  file, an MP4 or WebM, the text is its description, and it can't be a repost. The length is what the app that
+  uploaded it read; the server takes its word. `views` in what an app sends is ignored.
+- One person can have 500.
+- `post.edit { post, text, video? }`, by the author alone. `video` is `{ title?, thumbnail? }`; what is left out
+  stays. Only a video takes it. Without it, as old apps send it, only the text changes.
+- A post comes back with `video: { title, duration, thumbnail, views }`.
+
+**Lists**, each paged like any feed (`before`, 20, one request with the addresses), newest first:
+
+| Asked for | What is in it |
+|---|---|
+| `get feed { feed: "watch" }` | Public videos |
+| `get feed { feed: "watch.following" }` | Videos of the people and Spaces one follows, and one's own, as `home` decides it |
+| `get feed { feed: "person:<id>", videos: true }` | One person's |
+| `get videos { text, before? }` | Public videos whose title or description has every word, or whose author's name or display name has it. Words match as in [message search](#search); no words is `bad_request` |
+
+`watch` and `watch.following` can be watched for new ones like other feeds. One person's videos can't: a
+`watch` of `person:<id>` counts all their posts, so apps don't ask for it there.
+
+**Playing** is from [the signed addresses](#media) with ranges, like every file. An address lasts one to two
+hours; the player asks for another when it has run out, and goes on where it was. There is no second kind.
+
+**Views.** `post.view { post }` says that someone has started playing it, which apps send when it really plays,
+not when a page opens. It counts once per person, video and day (UTC). Whoever can't see the video gets
+`not_found` and counts nothing; a post that is no video is `bad_request`. The count is a number on the post.
+To not count twice, the server keeps who watched which video **only for the day**: older rows are deleted by
+the hourly tidying. Nobody is told who watched.
+
+### Stories
+
+One picture, one video, or only words, for a day. Everyone with an account here can see one.
+
+- `story.create { story, text, file? }`: text of at most 200 characters, over the file or alone. Neither is
+  `bad_request`. At most 30 at a time (`too_large`).
+- `story.delete { story }`: the author, or an admin of the server (in the server's audit log).
+- `story.seen { story }`: one's own marks, kept so that they hold on all devices and gone with the story.
+  **Nobody is told who watched**, and there are no likes, replies or view counts.
+- `get stories { home }` answers `{ "people": [{ "by", "stories" }], "more", "files" }`: one's own first, then
+  those with something unseen, each newest first; a person's stories oldest first. With `home` only one's own and
+  those of followed people. At most 100 people and as much as fits one frame; `more` says some are left out. A
+  story has `{ id, at, text, file?, seen, seconds }`, where `seconds` is how long it still has, since an app's
+  clock may be off.
+
+A story lives **24 hours from when the server got it**. After that no list shows it, no address of its file
+works and nothing can be marked on it, whether or not it has been cleared away yet: the rule is written once
+(`live!` in `server/src/stories.rs`). The hourly tidying deletes it, and its file if nothing else uses it. A
+deleted or ended ID is remembered like a post's, so that one sent again late doesn't come back.
+
+**Offline.** A story waits in the app's outbox like a post. One that has waited 24 hours is not sent: the app
+shows that it wasn't added, since it would pass as new.
+
+### Live streams
+
+Not built yet. The streamer gets an address and a key for OBS (RTMP, or WHIP). The key is checked
+by `purrlor-server` through MediaMTX's sign-in hook, and can be replaced at any time. Viewers watch
+low-latency HLS. Stream chat is an ordinary channel log that ends with the stream.
 
 ## Voice
 
@@ -646,7 +703,10 @@ with the bytes from `at` on, at most 8 MB a request. The query alone signs it in
 send from its own page), and a signed request is taken from any origin. The answer is `{ "have": n }` while
 there is more to send, also when `at` isn't where the server is, and the file's `{ "media", "type", "size",
 "width", "height", "blur" }` at the end. `width` and `height` are only used for video. An account may upload 1 GB
-at once and then about 1 GB an hour, a file counting as 2 MB at the least. It has at most 10 unfinished
+at once (or two of the largest videos, if that is more) and then about 1 GB an hour, a file counting as 2 MB at
+the least. A file may be up to the upload limit; an MP4 or WebM up to the video limit, but what is over the
+upload limit can only be the file of a video post (elsewhere `too_large`). The server tells apps both on
+connecting (`limits.upload`, `limits.video`). It has at most 10 unfinished
 uploads, and a request that sends nothing for 30 seconds is ended.
 
 The server decides the type from the content. It removes metadata from JPEG, PNG, GIF and WebP pictures
@@ -664,7 +724,7 @@ the server had it already.
 **Fetching.** `get media { media: [up to 100] }` answers `{ "addresses": [{ "media", "query" }], "seconds" }`
 for those the person may see now, and nothing for the rest. A person may see a file that they uploaded
 within the last day, that is an emote of a Space they're in, that is in a message (or its embed) in a
-channel they can see, that is in a post they can see or its comments, or that is on a profile. `GET /media/<server>/<hash>?<query>[&size=thumb&name=]` serves it, with ranges. An
+channel they can see, that is in a post they can see or its comments (a video's thumbnail among them), that is in a story that still lives, or that is on a profile. `GET /media/<server>/<hash>?<query>[&size=thumb&name=]` serves it, with ranges. An
 address works for one to two hours, and the server checks on **every** request that its account may still
 see the file. There are no public files yet.
 
@@ -673,7 +733,7 @@ the page; the rest is a download. Files in [DMs](#dms) are encrypted by the app 
 no thumbnails. Answers may be read by any page (`Access-Control-Allow-Origin: *`): the address is what lets someone in,
 and the desktop app's page is another site.
 
-**Keeping.** A file is deleted when nothing refers to it: no message, embed, emote, post, comment or profile, and no upload from
+**Keeping.** A file is deleted when nothing refers to it: no message, embed, emote, post, comment, story or profile, and no upload from
 the last day. Deleting a message deletes its files at once, if nothing else uses them.
 
 ## Emotes
@@ -765,7 +825,10 @@ Moving a Space or an account to another server isn't in version 1.
 | Opening channels and fetching history | 10 a second per person, bursts of 50 |
 | Channels in a Space, roles in a Space | 500, 100 |
 | An upload | 100 MB (`PURRLOR_UPLOAD_LIMIT`, in MB) |
-| Uploaded by one person | 1 GB at once, then about 1 GB an hour |
+| The file of a video post | 500 MB (`PURRLOR_VIDEO_LIMIT`, in MB) |
+| Uploaded by one person | 1 GB at once (or twice the largest file), then about 1 GB an hour |
+| Videos of one person | 500 |
+| Stories | 10 per person, then 3 a minute; 30 at a time, 200 characters |
 | Files in a message, embeds of a message | 10, 3 |
 | Custom emotes in a Space, size of one | 200, 512 KB |
 | Searches | 1 a second per person, bursts of 10 |
@@ -802,4 +865,8 @@ An admin can change these.
 - **Anyone can follow anyone.** Approving followers and blocking people are in no task yet.
 - **Comments have no link previews**, and don't appear by themselves while a post is open.
 - **Nobody signed out sees a post.** Public pages come with a decision about what is on them.
+- **A video is a post**, so that there is one way to say who may see it, comment on it and take it down.
+- **Search on WATCH finds public videos only**, like the list it sits over.
+- **Who watched what is kept for one day**, the least that counting a person once a day needs.
+- **A story that waited a day is not sent.** It would arrive as new.
 - **A push that is waiting is lost on a restart.** The message is still unread when the app is next opened.

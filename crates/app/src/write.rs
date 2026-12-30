@@ -2,13 +2,22 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use purrlor_core::{protocol::{Action, Audience, File, Id, MAX_POST_FILES, MAX_TEXT, Permission, Post, Shows}, text};
+use purrlor_core::{protocol::{Action, Audience, File, Id, MAX_POST_FILES, MAX_TEXT, MAX_TITLE, Permission, Post, Shows}, text};
 use serde_json::{Value, json};
 
 use crate::{
     chat::done, emotes::{self, Emotes, Picker, Suggestions}, mentions::{self, Offer, Offers}, page, social::{allowed, audience_name, audiences, handle, home, timed_out, use_social},
-    state::{App, use_app}, ui::{Icon, Pick}, upload::{Chosen, Sending, use_uploads},
+    state::{App, use_app}, ui::{Field, Icon, Pick}, upload::{Chosen, Sending, limit, use_uploads_checked},
+    video::{ThumbChoice, is_playable, part, use_thumbnail},
 };
+
+/// What can go on WATCH: one video alone, whose length is known.
+fn watchable(attached: &[Sending]) -> Option<Sending> {
+    match attached {
+        [one] if is_playable(&one.kind) && one.duration > 0.0 => Some(one.clone()),
+        _ => None,
+    }
+}
 
 /// Keys of the files a draft brought back. The page counts up from one.
 const KEPT_KEY: u64 = 1 << 62;
@@ -53,6 +62,11 @@ pub fn Writer(
     #[props(default)] empty: bool,
     button: &'static str,
     onsend: Callback<(String, Vec<File>), bool>,
+    /// A video of the post may be as large as a video of WATCH.
+    #[props(default)]
+    videos: bool,
+    /// Told what is attached.
+    onfiles: Option<EventHandler<Vec<Sending>>>,
     children: Element,
 ) -> Element {
     let app = use_app();
@@ -62,7 +76,7 @@ pub fn Writer(
     let field = format!("{id}-text");
     let emotes = use_memo(use_reactive!(|space| emotes_of(app, space)));
     use_context_provider(|| Emotes(emotes));
-    let mut files = use_uploads(id.clone(), MAX_POST_FILES, false);
+    let mut files = use_uploads_checked(id.clone(), MAX_POST_FILES, false, videos, |_, _, _| None);
     use_hook(|| {
         let had: Vec<File> = serde_json::from_value(kept["files"].clone()).unwrap_or_default();
         files.write().extend(had.into_iter().enumerate().map(|(at, file)| Sending::kept(KEPT_KEY + at as u64, file)));
@@ -81,6 +95,9 @@ pub fn Writer(
         if files.read().iter().any(wrong) {
             files.write().retain(|one| !wrong(one));
             app.say_bad("Only pictures and videos can go with it.");
+        }
+        if let Some(onfiles) = onfiles {
+            onfiles.call(files.read().clone());
         }
         keep.call(());
     });
@@ -212,12 +229,60 @@ pub fn Compose(#[props(default)] space: Option<Id>, repost: Option<Rc<Post>>, on
     });
     // For a Space they have left, or one where a repost can't go, it falls to fewer people and never to more.
     let audience = [chosen(), Audience::OnlyMe].into_iter().find(|to| options.contains(to)).or(options.first().copied()).unwrap_or(Audience::OnlyMe);
+    // One video alone can go on WATCH too, which asks for a title and nothing else.
+    let mut attached = use_signal(Vec::<Sending>::new);
+    let mut watched = use_signal(|| false);
+    let mut title = use_signal(String::new);
+    let thumb = use_hook(|| format!("watch-thumb-{}", Id::new()));
+    let mut thumbnail = use_thumbnail(thumb.clone());
+    let one = repost.is_none().then(|| watchable(&attached.read())).flatten();
+    let mut stilled = use_hook(|| CopyValue::new(None::<u64>));
+    use_effect({
+        let thumb = thumb.clone();
+        move || {
+            let video = watchable(&attached.read()).filter(|_| watched()).map(|one| (one.key, one.duration));
+            // Another video has another picture.
+            if *stilled.peek() != video.map(|(key, _)| key) {
+                stilled.set(video.map(|(key, _)| key));
+                for one in thumbnail.peek().iter() {
+                    page::call("unpick", &[json!(one.key)]);
+                }
+                if !thumbnail.peek().is_empty() {
+                    thumbnail.write().clear();
+                }
+                if let Some((key, duration)) = video {
+                    page::call("still", &[json!(key), json!(thumb), json!(duration)]);
+                }
+            }
+        }
+    });
     let send = use_callback(move |(text, files): (String, Vec<File>)| {
         if !files.is_empty() && !allowed(app, audience, Permission::MessageFiles) {
             app.say_bad("You can't attach files there.");
             return false;
         }
-        social.act(app, Action::PostCreate { post: Id::new(), audience, text, files, repost: original.map(|(post, _)| post) });
+        let one = watchable(&attached.peek()).filter(|_| *watched.peek());
+        let video = match one {
+            Some(one) => {
+                if title.peek().trim().is_empty() {
+                    app.say("Give the video a title.");
+                    return false;
+                }
+                let Some(picture) = thumbnail.peek().last().and_then(|one| one.file.clone()) else {
+                    app.say("Wait for its picture, or choose one.");
+                    return false;
+                };
+                Some(part(&title.peek(), &one, picture))
+            }
+            None if files.iter().any(|file| file.size > limit(app, false)) => {
+                app.say_bad("That video is too large for a post. Put it on WATCH too, which takes larger ones.");
+                return false;
+            }
+            None => None,
+        };
+        social.act(app, Action::PostCreate { post: Id::new(), audience, text, files, repost: original.map(|(post, _)| post), video });
+        watched.set(false);
+        title.set(String::new());
         if let Some(onsent) = onsent {
             onsent.call(());
         }
@@ -245,7 +310,27 @@ pub fn Compose(#[props(default)] space: Option<Id>, repost: Option<Rc<Post>>, on
     rsx! {
         Writer {
             id: id.clone(), draft: format!("draft {id}"), label: if repost.is_some() { "Add your words" } else { "Write a post" }, most: MAX_TEXT, attach, space: inside,
-            focus: repost.is_some(), button: "Post", onsend: send,
+            focus: repost.is_some(), button: "Post", onsend: send, videos: repost.is_none(),
+            onfiles: move |now: Vec<Sending>| {
+                if *attached.peek() != now {
+                    if watchable(&now).is_none() {
+                        watched.set(false);
+                    }
+                    attached.set(now);
+                }
+            },
+            div { id: "{thumb}", class: "on-watch",
+                if one.is_some() {
+                    label { class: "check",
+                        input { r#type: "checkbox", checked: watched(), onchange: move |event| watched.set(event.checked()) }
+                        "Put it on WATCH too"
+                    }
+                    if watched() {
+                        Field { label: "Title", value: title, most: MAX_TITLE as i64 }
+                        ThumbChoice { element: thumb.clone(), list: thumbnail }
+                    }
+                }
+            }
             if space.is_none() {
                 Pick {
                     label: "Who sees it", inline: true, at: audience.to_string(), options: names,

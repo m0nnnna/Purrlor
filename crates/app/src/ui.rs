@@ -48,6 +48,10 @@ pub fn Icon(name: &'static str) -> Element {
         "comment" => "M4 4h16v12h-9l-5 4v-4H4z",
         "repost" => "M4 11V7h15M16 4l3 3-3 3M20 13v4H5M8 20l-3-3 3-3",
         "more" => "M5 12h.5M12 12h.5M19 12h.5",
+        "watch" => "M3 5h18v14H3zM10 9l5 3-5 3z",
+        "upload" => "M12 16V5M7 10l5-5 5 5M5 20h14",
+        "pause" => "M8 5v14M16 5v14",
+        "muted" => "M11 5 6 9H2v6h4l5 4V5zM16 9l6 6M22 9l-6 6",
         _ => "",
     };
     rsx! {

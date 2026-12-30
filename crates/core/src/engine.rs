@@ -2,7 +2,7 @@
 //! network or a clock itself, so everything it does can be tested.
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use purrlor_protocol::{Account, AccountKeys, Action, Answer, Asking, ByteBuf, Change as What, Code, Counts, Device, Event, Feed, File, FromApp, FromServer, Id, LogId, LOW_PACKAGES, Member, Message, MyKeys, Notice, PersonKeys, Position, PostsAt, PROTOCOL, Query, Secret, SecurityNote, Snapshot, Starts};
+use purrlor_protocol::{STORY_LIFE, Account, AccountKeys, Action, Answer, Asking, ByteBuf, Change as What, Code, Counts, Device, Event, Feed, File, FromApp, FromServer, Id, LogId, LOW_PACKAGES, Member, Message, MyKeys, Notice, PersonKeys, Position, PostsAt, PROTOCOL, Query, Secret, SecurityNote, Snapshot, Starts};
 type Stored<T> = rusqlite::Result<T>;
 
 #[path = "privacy.rs"]
@@ -571,6 +571,11 @@ impl Engine {
             if blocked || asked || self.later.contains_key(&pending.seq) {
                 continue;
             }
+            // A story is of its day. One that waited longer isn't sent as new; the person is shown that.
+            if matches!(pending.action, Action::StoryCreate { .. }) && now - pending.at >= STORY_LIFE {
+                self.store.fail(pending.seq, Some(Code::Conflict))?;
+                continue;
+            }
             let Some(action) = self.close_up(&pending, now)? else { continue };
             let id = self.ask(Asked::Do(pending));
             self.out.push(FromApp::Do { id, action });
@@ -587,7 +592,10 @@ impl Engine {
     /// Takes in a frame.
     pub fn receive(&mut self, frame: FromServer, now: i64) -> Stored<Verdict> {
         match frame {
-            FromServer::Welcome { session, features, .. } => {
+            FromServer::Welcome { session, features, limits, .. } => {
+                // Screens refuse what is too large before it is sent.
+                self.store.set_note("upload limit", &limits.upload.to_string())?;
+                self.store.set_note("video limit", &limits.video.to_string())?;
                 self.voice = features.iter().any(|feature| feature == "voice");
                 self.greeted = true;
                 self.session = Some(session);
@@ -642,7 +650,7 @@ impl Engine {
                         // It goes once the server has said who is there now.
                     } else if failure.code.may_pass() {
                         self.later.insert(pending.seq, now + failure.wait.map_or(AGAIN, |ms| ms as i64));
-                    } else if matches!(pending.action, Action::NotifyLevel { .. } | Action::SecuritySeen { .. } | Action::PostLike { .. } | Action::PostsSeen { .. } | Action::ActivitySeen { .. }) {
+                    } else if matches!(pending.action, Action::NotifyLevel { .. } | Action::SecuritySeen { .. } | Action::PostLike { .. } | Action::PostsSeen { .. } | Action::ActivitySeen { .. } | Action::PostView { .. } | Action::StorySeen { .. }) {
                         // There is nothing of theirs to keep, and nowhere to show it.
                         self.store.unqueue(pending.seq)?;
                     } else {

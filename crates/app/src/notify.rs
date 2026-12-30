@@ -79,6 +79,7 @@ pub fn use_notify() {
             At::Post(_) => Some("Post · ".into()),
             At::Person(name) => Some(format!("@{name} · ")),
             At::Activity => Some("Activity · ".into()),
+            At::Watch(_) => Some("WATCH · ".into()),
             _ => None,
         };
         let count = if mentions > 0 { format!("({mentions}) ") } else { String::new() };

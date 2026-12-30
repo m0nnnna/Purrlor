@@ -3,18 +3,21 @@
 use std::{collections::HashSet, rc::Rc};
 
 use dioxus::prelude::*;
-use purrlor_core::{Pending, Status, protocol::{Action, Answer, Code, Feed, Id, Post, Query}};
+use purrlor_core::{Pending, Status, protocol::{Action, Answer, Audience, Code, Feed, Id, Post, Query}};
 use serde_json::json;
 
 use crate::{
-    activity::ActivityList, call::CallBar, card::{Card, Unsent}, files, page::{self, use_page}, profile::Profile, social::{self, Kept, Spot, To, Which, use_social},
-    state::{App, At, Open, use_app}, thread::PostPage, ui::Icon, words, write::{Compose, emotes_of},
+    activity::ActivityList, call::CallBar, card::{Card, Unsent}, files, page::{self, use_page}, profile::Profile, social::{self, Kept, Show, Spot, To, Which, use_social},
+    state::{App, At, MAX_WORDS, Open, Watching, use_app}, stories::Stories, thread::PostPage, ui::Icon, video::Tile, words, write::{Compose, emotes_of},
 };
 
 /// Posts drawn before the page says which are near.
 const FIRST: usize = 4;
 /// The next page is asked for when one of this many at the end is near.
 const AHEAD: usize = 6;
+/// The same in a grid, where more are on the screen at once.
+const GRID_FIRST: usize = 9;
+const GRID_AHEAD: usize = 9;
 
 /// Back to the list of Spaces and channels, on a phone.
 fn to_list(app: App) {
@@ -29,6 +32,7 @@ fn to_list(app: App) {
 #[component]
 pub fn SocialScreen(at: At) -> Element {
     let app = use_app();
+    let social = use_social();
     let emotes = use_memo(move || emotes_of(app, None));
     use_context_provider(|| crate::emotes::Emotes(emotes));
     let mine = app.account().map(|account| social::handle(&account.name, &social::home(app))).unwrap_or_default();
@@ -41,9 +45,11 @@ pub fn SocialScreen(at: At) -> Element {
         At::Feed(Feed::Everyone) => "Everyone".to_owned(),
         At::Feed(Feed::Space(space)) => format!("Posts in {}", app.place(*space).map(|place| place.space.name).unwrap_or_default()),
         At::Feed(_) => "Home".into(),
+        At::Post(id) if social.thread.read().as_ref().is_some_and(|thread| thread.post.id == *id && thread.post.video.is_some()) => "Video".into(),
         At::Post(_) => "Post".into(),
         At::Person(name) if *name == mine => "You".into(),
         At::Person(name) => format!("@{name}"),
+        At::Watch(_) => "WATCH".into(),
         _ => "Activity".into(),
     };
     // The places one can go from here, apart from a Space's posts, which its own list leads to.
@@ -57,6 +63,7 @@ pub fn SocialScreen(at: At) -> Element {
             let space = *space;
             move || app.go(At::Space(space, None))
         })),
+        At::Watch(Watching::Search(_)) => Some(Rc::new(move || app.back(At::Watch(Watching::Latest)))),
         _ if narrow => Some(Rc::new(move || to_list(app))),
         _ => None,
     };
@@ -78,6 +85,18 @@ pub fn SocialScreen(at: At) -> Element {
                 h2 { "{title}" }
                 if let At::Feed(Feed::Space(space)) = at {
                     FollowSpace { key: "{space}", space }
+                }
+                if let At::Watch(watching) = &at {
+                    for words in [match watching { Watching::Search(words) => words.clone(), _ => String::new() }] {
+                        FindVideos { key: "{words}", words }
+                    }
+                    button { class: "plain", r#type: "button", title: "Put a video on WATCH", "aria-label": "Put a video on WATCH", onclick: move |_| app.show(Open::Upload), Icon { name: "upload" } }
+                }
+            }
+            if matches!(at, At::Watch(_)) {
+                nav { class: "places", "aria-label": "Videos",
+                    {tab(At::Watch(Watching::Latest), "Latest")}
+                    {tab(At::Watch(Watching::Following), "Following")}
                 }
             }
             if places {
@@ -107,15 +126,50 @@ pub fn SocialScreen(at: At) -> Element {
                     },
                     At::Feed(_) => rsx! {
                         FeedList { key: "{key}", feed: Feed::Home, label: "Your feed", empty: "Nothing here yet. Follow people from their profiles, or Spaces from their posts, and what they post shows here.",
+                            Stories { home: true }
                             Compose {}
                             button { class: "link", r#type: "button", onclick: move |_| app.show(Open::Following), "Who you follow" }
                         }
                     },
                     At::Post(post) => rsx! { PostPage { key: "{key}", id: post } },
+                    // Live streams will be a row between the stories and the videos.
+                    At::Watch(Watching::Latest) => rsx! {
+                        FeedList { key: "{key}", feed: Feed::Watch, grid: true, label: "The newest videos", empty: "No videos for everyone yet.",
+                            Stories {}
+                        }
+                    },
+                    At::Watch(Watching::Following) => rsx! {
+                        FeedList { key: "{key}", feed: Feed::WatchFollowing, grid: true, label: "Videos of those you follow", empty: "Nothing here yet. Videos of the people and Spaces you follow show here, and your own.",
+                            Stories {}
+                        }
+                    },
+                    At::Watch(Watching::Search(words)) => rsx! {
+                        FeedList { key: "{key}", feed: Feed::Watch, show: Show::Words(social.term(&words)), grid: true, label: "Videos found", empty: "No videos have those words.",
+                            p { class: "quiet found-for", "Videos for everyone with “{words}”" }
+                        }
+                    },
                     At::Person(name) => rsx! { Profile { key: "{key}", name } },
                     _ => rsx! { ActivityList {} },
                 }
             }
+        }
+    }
+}
+
+/// The box that looks among the videos. Its words are part of the address.
+#[component]
+fn FindVideos(words: String) -> Element {
+    let app = use_app();
+    let mut typed = use_hook(|| CopyValue::new(words.clone()));
+    rsx! {
+        form { class: "find-videos", role: "search",
+            onsubmit: move |event| {
+                event.prevent_default();
+                let words = typed.peek().trim().to_owned();
+                app.go(At::Watch(if words.is_empty() { Watching::Latest } else { Watching::Search(words) }));
+            },
+            input { r#type: "search", initial_value: "{words}", maxlength: MAX_WORDS as i64, placeholder: "Search videos", "aria-label": "Search videos", oninput: move |event| typed.set(event.value()) }
+            button { class: "plain", title: "Search", "aria-label": "Search", Icon { name: "search" } }
         }
     }
 }
@@ -146,13 +200,18 @@ fn FollowSpace(space: Id) -> Element {
 }
 
 /// Whether a post of one's own that isn't there yet will be one of this feed's.
-fn will_be_in(feed: Feed, action: &Action, me: Id) -> bool {
-    let Action::PostCreate { audience, .. } = action else { return false };
+fn will_be_in((feed, show): Which, action: &Action, me: Id) -> bool {
+    let Action::PostCreate { audience, video, files, .. } = action else { return false };
+    if matches!(show, Show::Words(_)) || (show == Show::Videos && video.is_none()) || (show == Show::Files && files.is_empty()) {
+        return false;
+    }
     match feed {
         Feed::Home => true,
-        Feed::Everyone => *audience == purrlor_core::protocol::Audience::Public,
-        Feed::Space(space) => *audience == purrlor_core::protocol::Audience::Space(space),
+        Feed::Everyone => *audience == Audience::Public,
+        Feed::Space(space) => *audience == Audience::Space(space),
         Feed::Person(person) => person == me,
+        Feed::Watch => video.is_some() && *audience == Audience::Public,
+        Feed::WatchFollowing => video.is_some(),
         Feed::Unknown => false,
     }
 }
@@ -171,13 +230,13 @@ fn topped(old: Option<Kept>, posts: Vec<Rc<Post>>, more: bool, at: i64) -> Kept 
     Kept { posts: posts.into_iter().chain(rest).collect(), more: old.more, at }
 }
 
-/// A feed: what is above it, then its posts, a page at a time.
+/// A feed: what is above it, then its posts, a page at a time. `grid` shows videos side by side.
 #[component]
-pub fn FeedList(feed: Feed, #[props(default)] files: bool, label: String, empty: String, children: Element) -> Element {
+pub fn FeedList(feed: Feed, #[props(default)] show: Show, #[props(default)] grid: bool, label: String, empty: String, children: Element) -> Element {
     let app = use_app();
     let social = use_social();
     let addresses = use_context::<files::Addresses>();
-    let which: Which = (feed, files);
+    let which: Which = (feed, show);
     let which = use_hook(|| which);
     let id = use_hook(|| format!("feed-{}", Id::new()));
     let kept = use_memo(move || social.kept(which));
@@ -187,10 +246,11 @@ pub fn FeedList(feed: Feed, #[props(default)] files: bool, label: String, empty:
     let mut fresh = use_signal(|| 0_i64);
     let mut at_top = use_signal(|| social.spot(which).top < 40.0);
     // The posts that are drawn. The rest are only the room they took.
+    let (first, ahead) = if grid { (GRID_FIRST, GRID_AHEAD) } else { (FIRST, AHEAD) };
     let mut drawn = use_signal(|| {
         let posts = kept.peek().as_ref().map(|kept| kept.posts.iter().map(|post| post.id).collect::<Vec<_>>()).unwrap_or_default();
         let from = social.spot(which).post.and_then(|(post, _)| posts.iter().position(|there| *there == post)).unwrap_or(0);
-        posts.into_iter().skip(from.saturating_sub(1)).take(FIRST + 1).collect::<HashSet<Id>>()
+        posts.into_iter().skip(from.saturating_sub(1)).take(first + 1).collect::<HashSet<Id>>()
     });
 
     // The newest page, or the one after what is there.
@@ -201,8 +261,12 @@ pub fn FeedList(feed: Feed, #[props(default)] files: bool, label: String, empty:
         loading.set(true);
         spawn(async move {
             let before = if newest { None } else { kept.peek().as_ref().and_then(|kept| kept.posts.last().map(|post| post.n)) };
+            let query = match show {
+                Show::Words(term) => Query::Videos { text: social.words(term), before },
+                _ => Query::Feed { feed, before, files: show == Show::Files, videos: show == Show::Videos },
+            };
             let answer = match app.now() {
-                Some(client) => client.get(Query::Feed { feed, before, files }).await,
+                Some(client) => client.get(query).await,
                 None => Err(Code::HomeOffline),
             };
             match answer {
@@ -212,7 +276,7 @@ pub fn FeedList(feed: Feed, #[props(default)] files: bool, label: String, empty:
                     let old = social.kept(which);
                     if before.is_none() {
                         if old.is_none() {
-                            drawn.set(posts.iter().take(FIRST).map(|post| post.id).collect());
+                            drawn.set(posts.iter().take(first).map(|post| post.id).collect());
                         }
                         social.keep(which, topped(old, posts, more, at));
                     } else if let Some(mut old) = old {
@@ -242,18 +306,18 @@ pub fn FeedList(feed: Feed, #[props(default)] files: bool, label: String, empty:
     });
     use_effect(move || {
         let drawn = drawn.read();
-        let near = kept.read().as_ref().is_some_and(|kept| kept.more && kept.posts.iter().rev().take(AHEAD).any(|post| drawn.contains(&post.id)));
+        let near = kept.read().as_ref().is_some_and(|kept| kept.more && kept.posts.iter().rev().take(ahead).any(|post| drawn.contains(&post.id)));
         if near && !loading() && failed().is_none() && (app.status)() == Status::Online {
             load.call(false);
         }
     });
 
-    // The server is told which feed is on the screen, and tells of newer posts. Not of pictures alone.
+    // The server is told which feed is on the screen, and tells of newer posts. Not of a part of one.
     let mut watching = social.watching;
     let mut told = use_hook(|| CopyValue::new(0_u64));
     let since = use_memo(move || kept.read().as_ref().map(|kept| kept.at));
     use_effect(move || {
-        if let (Some(at), Some(handle), false) = (since(), app.client.read().as_ref(), files) {
+        if let (Some(at), Some(handle), Show::All) = (since(), app.client.read().as_ref(), show) {
             let now = *watching.peek() + 1;
             watching.set(now);
             told.set(now);
@@ -309,7 +373,7 @@ pub fn FeedList(feed: Feed, #[props(default)] files: bool, label: String, empty:
     let queue = (social.queue)();
     // A page can have one before the server's answer to sending it is here.
     let there = |action: &Action| matches!(action, Action::PostCreate { post, .. } if kept.read().as_ref().is_some_and(|kept| kept.posts.iter().any(|there| there.id == *post)));
-    let unsent: Vec<Pending> = queue.waiting.iter().chain(&queue.going).filter(|pending| will_be_in(feed, &pending.action, me) && !there(&pending.action)).rev().cloned().collect();
+    let unsent: Vec<Pending> = queue.waiting.iter().chain(&queue.going).filter(|pending| will_be_in(which, &pending.action, me) && !there(&pending.action)).rev().cloned().collect();
     let online = (app.status)() == Status::Online;
     let top = id.clone();
     let newer = move |_| {
@@ -324,8 +388,8 @@ pub fn FeedList(feed: Feed, #[props(default)] files: bool, label: String, empty:
     };
     rsx! {
         div { class: "feed-wrap",
-            div { id: "{id}", class: "feed", tabindex: "0", role: "region", "aria-label": "{label}",
-                div { class: "column",
+            div { id: "{id}", class: if grid { "feed grid-feed" } else { "feed" }, tabindex: "0", role: "region", "aria-label": "{label}",
+                div { class: if grid && matches!(feed, Feed::Watch | Feed::WatchFollowing) { "column watch" } else { "column" },
                     {children}
                     for pending in unsent {
                         Unsent { key: "{pending.seq}", pending }
@@ -335,8 +399,16 @@ pub fn FeedList(feed: Feed, #[props(default)] files: bool, label: String, empty:
                             if kept.posts.is_empty() {
                                 p { class: "nothing quiet", "{empty}" }
                             }
-                            for post in kept.posts.iter().cloned() {
-                                Slot { key: "{post.id}", post, drawn }
+                            if grid {
+                                div { class: "grid",
+                                    for post in kept.posts.iter().cloned() {
+                                        Slot { key: "{post.id}", manage: matches!(feed, Feed::Person(person) if person == me), post, drawn, grid }
+                                    }
+                                }
+                            } else {
+                                for post in kept.posts.iter().cloned() {
+                                    Slot { key: "{post.id}", post, drawn }
+                                }
                             }
                             div { class: "end",
                                 if let Some(code) = failed() {
@@ -365,7 +437,10 @@ pub fn FeedList(feed: Feed, #[props(default)] files: bool, label: String, empty:
             if fresh() > 0 {
                 button { class: "fresh", r#type: "button", onclick: newer,
                     Icon { name: "up" }
-                    if fresh() == 1 { "1 new post" } else if fresh() >= 100 { "100+ new posts" } else { "{fresh} new posts" }
+                    {
+                        let what = if matches!(feed, Feed::Watch | Feed::WatchFollowing) { "video" } else { "post" };
+                        match fresh() { 1 => format!("1 new {what}"), 100.. => format!("100+ new {what}s"), many => format!("{many} new {what}s") }
+                    }
                 }
             }
         }
@@ -374,13 +449,17 @@ pub fn FeedList(feed: Feed, #[props(default)] files: bool, label: String, empty:
 
 /// A post's place in a feed. It is only drawn while it is near the screen.
 #[component]
-fn Slot(post: Rc<Post>, drawn: Signal<HashSet<Id>>) -> Element {
+fn Slot(post: Rc<Post>, drawn: Signal<HashSet<Id>>, #[props(default)] grid: bool, #[props(default)] manage: bool) -> Element {
     let id = post.id;
     let on = use_memo(move || drawn.read().contains(&id));
     rsx! {
         div { class: "slot", "data-post": "{id}",
             if on() {
-                Card { post }
+                if grid {
+                    Tile { post, manage }
+                } else {
+                    Card { post }
+                }
             }
         }
     }
@@ -388,13 +467,13 @@ fn Slot(post: Rc<Post>, drawn: Signal<HashSet<Id>>) -> Element {
 
 #[cfg(test)]
 mod tests {
-    use purrlor_core::protocol::{Audience, Person};
+    use purrlor_core::protocol::Person;
 
     use super::*;
 
     fn kept(numbers: &[i64], ids: &[Id]) -> Kept {
         let by = Person { account: Id::new(), name: "@a:x".into(), display: String::new(), avatar: None };
-        let posts = numbers.iter().map(|&n| Rc::new(Post { id: ids[n as usize], n, at: 0, by: by.clone(), audience: Audience::Public, text: String::new(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 0, comments: 0, reposts: 0, liked: false, reposted: None, repost: false, original: None })).collect();
+        let posts = numbers.iter().map(|&n| Rc::new(Post { id: ids[n as usize], n, at: 0, by: by.clone(), audience: Audience::Public, video: None, text: String::new(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 0, comments: 0, reposts: 0, liked: false, reposted: None, repost: false, original: None })).collect();
         Kept { posts, more: true, at: numbers.first().copied().unwrap_or(0) }
     }
 

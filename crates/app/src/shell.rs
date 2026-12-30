@@ -5,7 +5,7 @@ use purrlor_core::{Badge, Status, now, protocol::{Action, Answer, Channel, Feed,
 use crate::{
     call::{CallBar, ChooseSource, Inside, TalkKey, use_voice}, card::{AudienceWindow, RepostWindow}, chat::Chat, dms::{DmPeople, Dms, KeysWindow, NewDm, NoDm}, feed::SocialScreen, files::Viewer, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify},
     profile::{EditProfile, Following}, search::Search, social, space::{ChannelSettings, SpaceSettings},
-    state::{Ask, At, Open, may, provide_crowd, use_app}, ui::{Avatar, Dialog, Field, Icon, Pick, Spinner, Switch}, words,
+    state::{Ask, At, Open, Watching, may, provide_crowd, use_app}, stories::{NewStory, StoryViewer}, ui::{Avatar, Dialog, Field, Icon, Pick, Spinner, Switch}, video::{Edit as EditVideo, Upload}, words,
 };
 
 #[component]
@@ -62,7 +62,7 @@ pub fn Shell() -> Element {
     };
     // A link to a channel that is so new that it isn't here yet.
     let coming = channel.zip(space).is_some_and(|(channel, space)| !app.sure(Some(space)) && !app.channels(space).iter().any(|badge| badge.channel.id == channel));
-    let social = matches!(at, At::Feed(_) | At::Post(_) | At::Person(_) | At::Activity);
+    let social = matches!(at, At::Feed(_) | At::Post(_) | At::Person(_) | At::Activity | At::Watch(_));
     let dm = space.is_some_and(|space| app.look(|store| store.dm(space)).is_some());
     rsx! {
         div { class: "shell", "data-pane": if channel.is_some() || social { "chat" } else { "list" },
@@ -122,8 +122,12 @@ pub fn Shell() -> Element {
             Some(Open::Audience(post)) => rsx! { AudienceWindow { key: "{post.id}", post } },
             Some(Open::EditProfile) => rsx! { EditProfile {} },
             Some(Open::Following) => rsx! { Following {} },
+            Some(Open::Upload) => rsx! { Upload {} },
+            Some(Open::EditVideo(post)) => rsx! { EditVideo { key: "{post.id}", post } },
+            Some(Open::NewStory) => rsx! { NewStory {} },
             None => rsx! {},
         }
+        StoryViewer {}
         SecurityAlert {}
         TalkKey {}
         ChooseSource {}
@@ -160,6 +164,7 @@ fn Offline() -> Element {
 #[component]
 fn Rail() -> Element {
     let app = use_app();
+    let social = social::use_social();
     let spaces = use_memo(move || app.look(|store| store.spaces()));
     let unread = use_memo(move || app.look(|store| store.unread()));
     let me = use_memo(move || app.account().map(|account| account.name).unwrap_or_default());
@@ -168,7 +173,10 @@ fn Rail() -> Element {
         At::Space(space, _) | At::Feed(Feed::Space(space)) => Some(space),
         _ => None,
     };
-    let in_feed = matches!((app.at)(), At::Feed(Feed::Home | Feed::Everyone) | At::Post(_) | At::Person(_) | At::Activity);
+    // A video's page is WATCH's, wherever they came from.
+    let video = use_memo(move || matches!((app.at)(), At::Post(id) if social.thread.read().as_ref().is_some_and(|thread| thread.post.id == id && thread.post.video.is_some())));
+    let in_watch = video() || matches!((app.at)(), At::Watch(_));
+    let in_feed = !video() && matches!((app.at)(), At::Feed(Feed::Home | Feed::Everyone) | At::Post(_) | At::Person(_) | At::Activity);
     let unseen = use_memo(move || {
         app.changed();
         app.now().map_or(0, |client| client.unseen())
@@ -189,6 +197,9 @@ fn Rail() -> Element {
                     if unseen() > 0 {
                         b { class: "count", "aria-hidden": "true", if unseen() > 99 { "99+" } else { "{unseen}" } }
                     }
+                }
+                button { class: "space dms", title: "WATCH", "aria-label": "WATCH", "aria-current": if in_watch { "true" }, onclick: move |_| app.go(At::Watch(Watching::Latest)),
+                    Icon { name: "watch" }
                 }
                 button { class: "space dms", title: "Direct messages", "aria-label": if written > 0 { "Direct messages, {written} unread" } else { "Direct messages" }, "aria-current": if in_dms { "true" }, "data-unread": if written > 0 { "true" }, onclick: to_dms,
                     Icon { name: "chat" }

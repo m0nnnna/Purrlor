@@ -42,6 +42,8 @@ writeFileSync(join(folder, 'voice.wav'), voice());
 // The camera is a moving test picture. The tab itself is what gets shared.
 const browser = await chromium.launch({ channel: 'chromium', args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', `--use-file-for-fake-audio-capture=${join(folder, 'voice.wav')}`, '--auto-select-tab-capture-source-by-title=Purrlor'] });
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+/** While LiveKit is restarted, its library says that it can't be reached. */
+let fallen = false;
 const wrong = [];
 const shot = async (page, name) => process.env.SHOTS && page.screenshot({ path: join(process.env.SHOTS, `${name}.png`) });
 const button = (page, name) => page.getByRole('button', { name, exact: true });
@@ -79,7 +81,7 @@ async function device(name, options = {}) {
   page.on('pageerror', (error) => wrong.push(`${name}: ${error.message}`));
   page.on('console', (line) => {
     if (process.env.TALK) console.log(name, line.type(), line.text());
-    if (line.type() === 'error' && !/Failed to load resource|WebSocket connection|while trying to \(re\)connect/.test(line.text())) wrong.push(`${name}: ${line.text()}`);
+    if (line.type() === 'error' && !/Failed to load resource|WebSocket connection|while trying to \(re\)connect|DataChannel error on \w+: User-Initiated Abort|data channel .\w+. closed unexpectedly/.test(line.text()) && !(fallen && /Failed to fetch/.test(line.text()))) wrong.push(`${name}: ${line.text()}`);
   });
   return page;
 }
@@ -247,11 +249,13 @@ try {
   step('on one device at a time, and gone when it closes');
 
   // LiveKit falls over.
+  fallen = true;
   execFileSync('docker', ['compose', '-f', join(import.meta.dirname, 'compose.yml'), 'restart', '-t', '1', 'livekit'], { stdio: 'ignore' });
   await enter(cy, 'Lounge');
   await eventually(async () => (await ada.locator('.tile').count()) === 2 && (await cy.locator('.tile').count()) === 2, 'the call comes back', 60);
   await speaks(cy, 'ada');
   await insideIs(ada, 'Lounge', ['ada', 'cy']);
+  fallen = false;
   step('back by itself after LiveKit was restarted');
 
   // The channel becomes private while someone is in it.

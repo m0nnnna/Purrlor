@@ -126,6 +126,8 @@ window.purrlor = (() => {
     const list = by(id);
     if (!list) return () => {};
     let [slots, frame, anchor, offset] = [[], 0, null, 0];
+    // A grid's places have their size from the styles.
+    const sized = !list.classList.contains('grid-feed');
     // `drawn` is what Rust has been told is drawn, which the page may not show yet.
     const [show, hide, drawn] = [new Set(), new Set(), new WeakSet()];
     if (!anchors) list.style.overflowAnchor = 'none';
@@ -152,17 +154,17 @@ window.purrlor = (() => {
       heldAt = held ? from(held) : 0;
       scrolledTo = list.scrollTop;
     };
-    // A few a frame: a screen full at once would be a late frame.
+    // A few a frame: a screen full at once would be a late frame. In a grid that is a row.
     const send = () => {
       frame = 0;
-      const news = { show: [...show].slice(0, 3), hide: [...hide] };
+      const news = { show: [...show].slice(0, sized ? 3 : 4), hide: [...hide] };
       news.show.forEach((slot) => show.delete(slot));
       hide.clear();
       for (const slot of news.show) drawn.add(slot);
       for (const slot of news.hide) {
         drawn.delete(slot);
         // One asked for and not drawn yet has no height worth keeping.
-        if (!slot.childElementCount) continue;
+        if (!sized || !slot.childElementCount) continue;
         const high = slot.offsetHeight;
         heights.set(slot.dataset.post, high);
         slot.style.height = `${high}px`;
@@ -173,6 +175,7 @@ window.purrlor = (() => {
       if (news.show.length || news.hide.length) tell({ show: news.show.map((slot) => slot.dataset.post), hide: news.hide.map((slot) => slot.dataset.post) });
       if (show.size) frame = requestAnimationFrame(send);
     };
+    // A grid has several in every row, so it keeps less of what is off the screen drawn.
     const near = new IntersectionObserver((all) => {
       for (const { target, isIntersecting } of all) {
         show.delete(target);
@@ -181,7 +184,7 @@ window.purrlor = (() => {
         if (!isIntersecting && drawn.has(target)) hide.add(target);
       }
       frame ||= requestAnimationFrame(send);
-    }, { root: list, rootMargin: '1200px 0px' });
+    }, { root: list, rootMargin: sized ? '1200px 0px' : '600px 0px' });
     const sizes = anchors ? null : new ResizeObserver(() => {
       // What they have scrolled since is theirs.
       if (held?.isConnected) list.scrollTop += from(held) - heldAt + (list.scrollTop - scrolledTo);
@@ -194,7 +197,7 @@ window.purrlor = (() => {
         if (seen.has(slot)) continue;
         seen.add(slot);
         if (slot.childElementCount) drawn.add(slot);
-        const high = heights.get(slot.dataset.post);
+        const high = sized && heights.get(slot.dataset.post);
         if (high && !slot.childElementCount) slot.style.height = `${high}px`;
         near.observe(slot);
         sizes?.observe(slot);
@@ -233,7 +236,7 @@ window.purrlor = (() => {
     };
     list.addEventListener('scroll', scrolled, { passive: true });
     return () => {
-      for (const slot of slots) if (slot.childElementCount) heights.set(slot.dataset.post, slot.offsetHeight);
+      for (const slot of slots) if (sized && slot.childElementCount) heights.set(slot.dataset.post, slot.offsetHeight);
       cancelAnimationFrame(frame);
       cancelAnimationFrame(told);
       near.disconnect();
@@ -324,23 +327,70 @@ window.purrlor = (() => {
   const PART = 8 * 1024 * 1024;
   const picked = new Map();
   const choosers = new Map();
+  const takers = new Map();
+  /** The videos that were picked, also once they are sent: a picture is taken from the file here. */
+  const videos = new Map();
   let keys = 0;
 
-  /** A video's size is for the page to find out: the server takes it as a claim and no more. */
+  /** A video's size and length are for the page to find out: the server takes them as a claim and no more. One
+   *  that says neither here can't be played here. */
   const measure = (file) => new Promise((yes) => {
     if (!file.type.startsWith('video/')) return yes({});
     const video = document.createElement('video');
     const url = URL.createObjectURL(file);
+    let over = false;
     const done = () => {
+      if (over) return;
+      over = true;
       clearTimeout(late);
+      const about = { width: video.videoWidth || 0, height: video.videoHeight || 0, duration: Number.isFinite(video.duration) ? video.duration : 0 };
+      video.removeAttribute('src');
+      video.load();
       URL.revokeObjectURL(url);
-      yes({ width: video.videoWidth || 0, height: video.videoHeight || 0 });
+      yes(about);
     };
-    const late = setTimeout(done, 3000);
+    const late = setTimeout(done, 10000);
     video.preload = 'metadata';
-    video.onloadedmetadata = video.onerror = done;
+    video.onerror = done;
+    video.onloadedmetadata = () => {
+      if (video.duration !== Infinity) return done();
+      // A recording doesn't say how long it is until its end has been looked for.
+      video.ondurationchange = () => Number.isFinite(video.duration) && done();
+      video.currentTime = 1e10;
+    };
     video.src = url;
   });
+
+  /** A picture from a chosen video, a tenth of the way in, taken by another element as if it had been picked. */
+  function still(key, into, seconds) {
+    const file = videos.get(key);
+    if (!file) return;
+    const video = document.createElement('video');
+    const url = URL.createObjectURL(file);
+    let over = false;
+    const end = (blob) => {
+      if (over) return;
+      over = true;
+      clearTimeout(late);
+      video.removeAttribute('src');
+      video.load();
+      URL.revokeObjectURL(url);
+      // The video may have been taken out again meanwhile.
+      if (blob && videos.has(key) && takers.has(into)) takers.get(into)([new File([blob], 'thumbnail.jpg', { type: 'image/jpeg' })]);
+    };
+    const late = setTimeout(end, 15000);
+    video.muted = true;
+    video.preload = 'auto';
+    video.onerror = () => end();
+    video.onloadeddata = () => (video.currentTime = seconds / 10);
+    video.onseeked = () => {
+      const scale = Math.min(1, 1280 / video.videoWidth, 1280 / video.videoHeight);
+      const canvas = Object.assign(document.createElement('canvas'), { width: Math.max(1, Math.round(video.videoWidth * scale)), height: Math.max(1, Math.round(video.videoHeight * scale)) });
+      canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+      canvas.toBlob(end, 'image/jpeg', 0.85);
+    };
+    video.src = url;
+  }
 
   /** Takes files for an element: what is pasted into it or dropped on it, and what `pick` chooses. */
   function attach(id, tell) {
@@ -352,6 +402,7 @@ window.purrlor = (() => {
       for (const file of files) {
         const key = ++keys;
         picked.set(key, { file, tell });
+        if (file.type.startsWith('video/')) videos.set(key, file);
         own.add(key);
         add.push({ key, name: file.name, size: file.size, type: file.type, ...(await measure(file)) });
       }
@@ -368,6 +419,7 @@ window.purrlor = (() => {
       chooser.value = '';
     };
     choosers.set(id, chooser);
+    takers.set(id, take);
     const paste = (event) => {
       const files = [...(event.clipboardData?.files ?? [])];
       // Text copied along with a picture of it, as from a document, is pasted as text.
@@ -393,6 +445,7 @@ window.purrlor = (() => {
       on.forEach(([what, then]) => box.removeEventListener(what, then));
       own.forEach(unpick);
       if (choosers.get(id) === chooser) choosers.delete(id);
+      if (takers.get(id) === take) takers.delete(id);
     };
   }
 
@@ -461,6 +514,7 @@ window.purrlor = (() => {
   const unpick = (key) => {
     picked.get(key)?.sending?.abort();
     picked.delete(key);
+    videos.delete(key);
   };
 
   const part = (item, url, key, at) => new Promise((yes) => {
@@ -517,6 +571,225 @@ window.purrlor = (() => {
 
   /** One video or sound at a time. The pictures of a call go on whatever else plays. */
   addEventListener('play', (event) => 'who' in event.target.dataset || document.querySelectorAll('video:not([data-who]), audio').forEach((other) => other !== event.target && other.pause()), true);
+
+  // --- Videos and stories -------------------------------------------------------------------------------------
+  const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+  /** Plays, and without sound if the browser won't have it with. `muted` hears about that. */
+  const start = (video, muted) => video.play()?.catch((error) => {
+    if (error.name !== 'NotAllowedError' || video.muted) return;
+    video.muted = true;
+    muted();
+    video.play()?.catch(() => {});
+  });
+
+  // A video's address runs out after an hour or two. The player then asks for a new one and goes on where it was.
+  const players = new Map();
+  /** An address with less than this left isn't started on. */
+  const SPARE = 60 * 1000;
+  function player(id, tell) {
+    const video = by(id);
+    if (!video) return () => {};
+    let [at, until, wants, loading, asked, failures, seen] = [0, 0, !calm(), true, true, 0, false];
+    const again = () => {
+      if (asked) return;
+      asked = true;
+      tell({ again: true });
+    };
+    const fresh = () => until - Date.now() > SPARE || again();
+    const on = {
+      play: () => {
+        wants = true;
+        fresh();
+      },
+      pause: () => !video.error && !loading && (wants = false),
+      seeking: () => {
+        if (!loading) at = video.currentTime;
+        fresh();
+      },
+      waiting: fresh,
+      stalled: fresh,
+      timeupdate: () => {
+        if (loading || video.error) return;
+        if (video.currentTime !== at) failures = 0;
+        at = video.currentTime;
+        // Watched once it really plays, not when its page opens.
+        if (!seen && !video.paused && at > 0) tell({ seen: (seen = true) });
+      },
+      ended: () => (wants = false),
+      volumechange: () => !video.muted && tell({ muted: false }),
+      loadedmetadata: () => {
+        loading = false;
+        if (at) video.currentTime = at;
+        if (wants) start(video, () => tell({ muted: true }));
+      },
+      error: () => {
+        if (!video.getAttribute('src')) return;
+        loading = true;
+        if (++failures > 2) return tell({ broken: true });
+        asked = false;
+        again();
+      },
+    };
+    for (const [what, then] of Object.entries(on)) video.addEventListener(what, then);
+    // The arrows go five seconds, and space plays and pauses. Not every browser's own controls do that, and none
+    // may do it twice: Chromium's hear space when it is let go.
+    const keys = (event) => {
+      if (event.target !== video || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (![' ', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.type === 'keyup') return;
+      if (event.key !== ' ') video.currentTime += event.key === 'ArrowLeft' ? -5 : 5;
+      else if (event.repeat) return;
+      else if (video.paused) start(video, () => tell({ muted: true }));
+      else video.pause();
+    };
+    for (const what of ['keydown', 'keyup']) addEventListener(what, keys, true);
+    players.set(id, (url, ends) => {
+      asked = false;
+      if (!url) return;
+      [until, loading] = [ends, true];
+      video.src = url;
+    });
+    if (!matchMedia('(hover: none)').matches) video.focus({ preventScroll: true });
+    tell({ ready: true });
+    return () => {
+      players.delete(id);
+      for (const what of ['keydown', 'keyup']) removeEventListener(what, keys, true);
+      for (const [what, then] of Object.entries(on)) video.removeEventListener(what, then);
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
+    };
+  }
+  /** Where a player's video is now, and until when. Without an address it may ask again later. */
+  const source = (id, url, until) => players.get(id)?.(url, until);
+  const sound = (id) => {
+    const video = by(id);
+    if (!video) return;
+    video.muted = false;
+    video.play()?.catch(() => {});
+  };
+
+  /** One story on the screen: how long it stays, what presses and keys do, and when it has run out. */
+  function story(about, tell) {
+    const { id, seconds, left } = JSON.parse(about);
+    const stage = by(id);
+    if (!stage) return () => {};
+    const video = stage.querySelector('video');
+    const bar = stage.closest('dialog').querySelector('[data-bar]');
+    const still = calm();
+    let [down, spent, last, stopped, over] = [0, 0, Date.now(), false, false];
+    const paused = () => down > 0 || stopped || document.visibilityState !== 'visible';
+    const say = (news) => {
+      if (over) return;
+      if (!news.muted && !news.shown && !news.paused) over = true;
+      tell(news);
+    };
+    const show = (part) => !still && bar && (bar.style.transform = `scaleX(${Math.min(1, part)})`);
+    const mind = () => {
+      last = Date.now();
+      tell({ paused: stopped });
+      if (!video) return;
+      if (paused()) video.pause();
+      else start(video, () => tell({ muted: true }));
+    };
+    // A picture's time starts once it is there.
+    const there = () => {
+      if (video) return video.readyState >= 2;
+      const picture = stage.querySelector('img');
+      return picture ? picture.complete && picture.naturalWidth > 0 : !stage.dataset.picture;
+    };
+    let shown = false;
+    const look = () => !shown && there() && say({ shown: (shown = true) });
+    const tick = setInterval(() => {
+      const now = Date.now();
+      const passed = Math.min(now - last, 250);
+      last = now;
+      look();
+      if (video) return show(video.duration ? video.currentTime / video.duration : 0);
+      if (paused() || !shown) return;
+      spent += passed;
+      show(spent / (seconds * 1000));
+      if (spent >= seconds * 1000) say({ next: true });
+    }, 100);
+    const gone = setTimeout(() => say({ gone: true }), left * 1000);
+    const press = (event) => {
+      if (event.button || event.target.closest('button, a, input')) return;
+      down = Date.now();
+      mind();
+    };
+    const lift = (event) => {
+      if (!down) return;
+      const held = Date.now() - down;
+      down = 0;
+      mind();
+      if (event.type !== 'pointerup' || held > 300) return;
+      const box = stage.getBoundingClientRect();
+      say(event.clientX - box.left < box.width / 3 ? { prev: true } : { next: true });
+    };
+    const key = (event) => {
+      if (event.key === 'ArrowLeft') say({ prev: true });
+      else if (event.key === 'ArrowRight') say({ next: true });
+      else if (event.key === ' ' && !event.target.closest('button, a')) {
+        stopped = !stopped;
+        mind();
+      } else return;
+      event.preventDefault();
+    };
+    const toggle = () => {
+      stopped = !stopped;
+      mind();
+    };
+    const window_ = stage.closest('dialog');
+    const failed = (event) => event.target.matches?.('img, video') && event.target.getAttribute('src') && say({ failed: true });
+    const ended = () => say({ next: true });
+    const menu = (event) => event.preventDefault();
+    stage.addEventListener('pointerdown', press);
+    addEventListener('pointerup', lift);
+    addEventListener('pointercancel', lift);
+    window_.addEventListener('keydown', key);
+    stage.addEventListener('error', failed, true);
+    stage.addEventListener('contextmenu', menu);
+    stage.addEventListener('pause-story', toggle);
+    document.addEventListener('visibilitychange', mind);
+    video?.addEventListener('ended', ended);
+    // Its address may only come now.
+    video?.addEventListener('loadeddata', mind);
+    stage.focus({ preventScroll: true });
+    show(0);
+    look();
+    if (video && !paused()) start(video, () => tell({ muted: true }));
+    return () => {
+      over = true;
+      clearInterval(tick);
+      clearTimeout(gone);
+      stage.removeEventListener('pointerdown', press);
+      removeEventListener('pointerup', lift);
+      removeEventListener('pointercancel', lift);
+      window_.removeEventListener('keydown', key);
+      stage.removeEventListener('error', failed, true);
+      stage.removeEventListener('contextmenu', menu);
+      stage.removeEventListener('pause-story', toggle);
+      document.removeEventListener('visibilitychange', mind);
+      video?.removeEventListener('ended', ended);
+      video?.removeEventListener('loadeddata', mind);
+      video?.pause();
+    };
+  }
+  /** The viewer's own pause button. */
+  const pauseStory = (id) => by(id)?.dispatchEvent(new Event('pause-story'));
+
+  /** Makes the back button close what is on top, instead of leaving the page under it. */
+  function backstep(_, tell) {
+    history.pushState({ depth: (history.state?.depth ?? 0) + 1, over: true }, '', location.pathname);
+    const pop = () => tell({ close: true });
+    addEventListener('popstate', pop);
+    return () => {
+      removeEventListener('popstate', pop);
+      if (history.state?.over) history.back();
+    };
+  }
 
   // --- Calls ------------------------------------------------------------------------------------------------
   // What makes them is large, so a browser fetches it when someone first needs it. The desktop app has it in its page.
@@ -875,7 +1148,7 @@ window.purrlor = (() => {
   }
 
   // --- How Rust listens ------------------------------------------------------------------------------------
-  const listeners = { keep, feed, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), talk, press, unlock, tabs };
+  const listeners = { keep, feed, player, story, backstep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), talk, press, unlock, tabs };
   const stops = new Map();
   let next = 0;
   /** Starts one of the above that go on telling. `tell` gets JSON text. The number is for `stop`. */
@@ -894,5 +1167,5 @@ window.purrlor = (() => {
     stops.delete(number);
   }
 
-  return { listen, stop, unpick, upload, insert, bottom, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, copy, hold, call, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, whole, download, tellTabs, persist };
+  return { listen, stop, unpick, upload, still, source, sound, pauseStory, insert, bottom, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, copy, hold, call, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, whole, download, tellTabs, persist };
 })();

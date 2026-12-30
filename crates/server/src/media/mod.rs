@@ -3,7 +3,7 @@
 //!
 //! A hash is no key to anything. A file is given to someone who can see it now: they uploaded it in the last
 //! day, it is an emote of a Space of theirs, or a message in a channel they can see, a post they can see or a
-//! profile shows it.
+//! profile shows it, or a story that is still up.
 mod picture;
 mod video;
 
@@ -34,7 +34,7 @@ use tokio::{fs, io::AsyncWriteExt, sync::{RwLock, Semaphore}};
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
-use crate::{App, auth::sessions::{self, SignedIn}, error::{Error, Result}, log::now, posts::seen, read};
+use crate::{App, auth::sessions::{self, SignedIn}, error::{Error, Result}, log::now, posts::seen, read, stories::live};
 
 /// How many pictures are decoded at once. Each may take a few hundred megabytes for a moment.
 const DECODING: usize = 2;
@@ -105,7 +105,10 @@ impl Drop for Ready {
 
 /// Reads what was written to `file`, which is in the scratch folder and is taken over.
 pub async fn prepare(app: &App, file: PathBuf) -> Result<Ready> {
-    let permit = app.files.decoding.clone().acquire_owned().await.map_err(Error::ours)?;
+    let permit = match sniffed(&file).await? {
+        Some(kind) if shows(kind) == Shows::Picture => Some(app.files.decoding.clone().acquire_owned().await.map_err(Error::ours)?),
+        _ => None,
+    };
     let (small, scratch) = (app.files.scratch(), file.clone());
     let done = tokio::task::spawn_blocking(move || {
         // Held until the work is over, also if nobody waits for it any more.
@@ -210,9 +213,10 @@ impl Sight {
         if emote {
             return Ok(Some(file));
         }
-        // Profiles are for everyone with an account.
+        // Profiles and stories are for everyone with an account.
         let posted: bool = sqlx::query_scalar(concat!(
-            "select exists (select from profile_media where hash = $2) or exists (select from post_media x join posts p on p.id = x.post where x.hash = $2 and ", seen!("p", "$1"), ")"
+            "select exists (select from profile_media where hash = $2) or exists (select from post_media x join posts p on p.id = x.post where x.hash = $2 and ", seen!("p", "$1"), ")
+                or exists (select from stories s where s.hash = $2 and ", live!("s"), ")"
         )).bind(self.account.0).bind(hash).fetch_one(&mut *db).await?;
         if posted {
             return Ok(Some(file));
@@ -329,7 +333,7 @@ async fn part(app: &App, account: Id, up: &Up, body: Body) -> Result<Json<serde_
     if up.size == 0 {
         return Err(Code::BadRequest.into());
     }
-    if up.size > app.config.limits.upload {
+    if up.size > app.config.limits.most() {
         return Err(Code::TooLarge.into());
     }
     let key = (account, up.upload);
@@ -370,6 +374,11 @@ async fn part(app: &App, account: Id, up: &Up, body: Body) -> Result<Json<serde_
     }
     file.flush().await.map_err(Error::ours)?;
     drop(file);
+    // Only a video may be this large. Its first part says whether it is one, so that nothing else is taken in whole.
+    if up.size > app.config.limits.upload && up.at < 512 && total >= up.size.min(512) && !matches!(sniffed(&path).await?, Some("video/mp4" | "video/webm")) {
+        let _ = fs::remove_file(&path).await;
+        return Err(Code::TooLarge.into());
+    }
     if total < up.size {
         return Ok(Json(json!({ "have": total })));
     }
@@ -377,6 +386,9 @@ async fn part(app: &App, account: Id, up: &Up, body: Body) -> Result<Json<serde_
     let whole = app.files.scratch();
     fs::rename(&path, &whole).await.map_err(Error::ours)?;
     let ready = prepare(app, whole).await?;
+    if up.size > app.config.limits.upload && !matches!(ready.kind, "video/mp4" | "video/webm") {
+        return Err(Code::TooLarge.into());
+    }
     let _keeping = app.files.keeping.read().await;
     let mut tx = app.db.begin().await?;
     let mut file = keep(app, &mut tx, &ready).await?;
@@ -388,6 +400,20 @@ async fn part(app: &App, account: Id, up: &Up, body: Body) -> Result<Json<serde_
     tx.commit().await?;
     (file.width, file.height) = (width, height);
     Ok(Json(serde_json::to_value(file).map_err(Error::ours)?))
+}
+
+/// The kind of what a file begins as.
+async fn sniffed(path: &Path) -> Result<Option<&'static str>> {
+    let (mut start, mut length) = ([0; 512], 0);
+    let mut file = fs::File::open(path).await.map_err(Error::ours)?;
+    while length < start.len() {
+        let read = tokio::io::AsyncReadExt::read(&mut file, &mut start[length..]).await.map_err(Error::ours)?;
+        if read == 0 {
+            break;
+        }
+        length += read;
+    }
+    Ok(picture::sniff(&start[..length]))
 }
 
 async fn unfinished(files: &Files, account: Id) -> usize {
@@ -461,7 +487,8 @@ macro_rules! unused {
     () => {
         "not exists (select from uploads where hash = m.hash) and not exists (select from message_media where hash = m.hash)
          and not exists (select from emotes where media = m.hash) and not exists (select from post_media where hash = m.hash)
-         and not exists (select from profile_media where hash = m.hash)"
+         and not exists (select from profile_media where hash = m.hash)
+         and not exists (select from stories where hash = m.hash)"
     };
 }
 

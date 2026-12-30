@@ -805,7 +805,7 @@ async fn a_dm_is_told_of_without_a_word_of_it(db: PgPool) {
 }
 
 fn posted(post: Id, text: &str) -> Action {
-    Action::PostCreate { post, audience: Audience::Public, text: text.into(), files: vec![], repost: None }
+    Action::PostCreate { post, audience: Audience::Public, text: text.into(), files: vec![], repost: None, video: None }
 }
 
 fn commented(post: Id, text: &str) -> Action {

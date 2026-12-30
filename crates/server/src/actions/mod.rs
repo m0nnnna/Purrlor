@@ -9,6 +9,7 @@ mod notify;
 mod posts;
 mod roles;
 mod spaces;
+mod stories;
 mod voice;
 
 pub use dms::store_keys;
@@ -74,6 +75,7 @@ pub async fn act(app: &App, who: &Who, action: Action) -> Result<(LogId, i64)> {
     match action {
         Action::PostCreate { .. } => app.buckets.take(format!("post {}", who.account), app.config.limits.posts)?,
         Action::CommentCreate { .. } => app.buckets.take(format!("comment {}", who.account), app.config.limits.comments)?,
+        Action::StoryCreate { .. } => app.buckets.take(format!("story {}", who.account), app.config.limits.stories)?,
         _ => {}
     }
     let mut write = Write::begin(&app.db).await?;
@@ -152,8 +154,12 @@ impl Doing<'_> {
             Action::KeysAsk { key } => self.keys_ask(key).await,
             Action::KeysGive { session, sealed } => self.keys_give(session, sealed).await,
             Action::KeysGot { recovered } => self.keys_got(recovered).await,
-            Action::PostCreate { post, audience, text, files, repost } => self.post_create(post, audience, text, files, repost).await,
-            Action::PostEdit { post, text } => self.post_edit(post, text).await,
+            Action::PostCreate { post, audience, text, files, repost, video } => self.post_create(post, audience, text, files, repost, video).await,
+            Action::PostEdit { post, text, video } => self.post_edit(post, text, video).await,
+            Action::PostView { post } => self.post_view(post).await,
+            Action::StoryCreate { story, text, file } => self.story_create(story, text, file).await,
+            Action::StoryDelete { story } => self.story_delete(story).await,
+            Action::StorySeen { story } => self.story_seen(story).await,
             Action::PostAudience { post, audience } => self.post_audience(post, audience).await,
             Action::PostDelete { post } => self.post_delete(post).await,
             Action::PostUnembed { post, url } => self.post_unembed(post, url).await,
@@ -257,6 +263,12 @@ impl Doing<'_> {
     /// The files of a new message as the server knows them. Each must be one they uploaded or can see already,
     /// so that knowing a hash gets nobody anything.
     async fn files(&mut self, asked: Vec<File>) -> Result<Vec<File>> {
+        let most = self.app.config.limits.upload;
+        self.files_up_to(asked, most).await
+    }
+
+    /// Only the file of a video may be larger than other files, so whatever else uses one asks this.
+    async fn files_up_to(&mut self, asked: Vec<File>, most: u64) -> Result<Vec<File>> {
         let mut sight = media::Sight::new(self.who.account);
         let mut files = Vec::new();
         for file in asked {
@@ -265,6 +277,9 @@ impl Doing<'_> {
                 return Err(Code::NotFound.into());
             }
             let mut known = sight.find(self.app, self.write.db(), file.hash()).await?.ok_or(Code::NotFound)?;
+            if known.size > most {
+                return Err(Code::TooLarge.into());
+            }
             known.name = embed::html::line(&file.name, 200);
             if known.width == 0 && known.height == 0 && file.width <= 16_384 && file.height <= 16_384 {
                 // A video seen elsewhere: what is said about its size is only ever a claim.

@@ -1,7 +1,7 @@
 //! Reading posts: feeds, comments, profiles, and who hears of what. `docs/protocol.md`, "Posts and feeds".
 use std::{collections::{BTreeMap, HashMap}, sync::Arc};
 
-use purrlor_protocol::{Activity, Address, Addresses, Answer, Answered, Audience, COMMENTS, Code, Comment, Embed, Feed, File, Happened, Id, MAX_FOLLOWS, POSTS, Page, Person, Post, PostsAt, Profile, decode, text};
+use purrlor_protocol::{Activity, Address, Addresses, Answer, Answered, Audience, COMMENTS, Code, Comment, Embed, Feed, File, Happened, Id, MAX_FOLLOWS, POSTS, Page, Person, Post, PostsAt, Profile, Video, decode, text};
 use sqlx::{FromRow, PgConnection, types::Uuid};
 
 use crate::{App, actions::list, auth::sessions::Who, error::Result, hub::Wire, log::now, media, read::{self, FITS, Here}};
@@ -48,15 +48,15 @@ pub fn preview(said: &str) -> String {
 
 /// Someone as a row holds them.
 #[derive(FromRow)]
-struct Someone {
-    account: Uuid,
+pub(crate) struct Someone {
+    pub(crate) account: Uuid,
     name: String,
     display: Option<String>,
     avatar: Option<String>,
 }
 
 impl Someone {
-    fn person(self, app: &App) -> Person {
+    pub(crate) fn person(self, app: &App) -> Person {
         Person { account: Id(self.account), name: app.full_name(&self.name), display: self.display.unwrap_or_default(), avatar: self.avatar.map(|hash| app.media_name(&hash)) }
     }
 }
@@ -82,6 +82,10 @@ struct Row {
     reposts: i64,
     liked: bool,
     reposted: Option<Uuid>,
+    title: Option<String>,
+    duration: Option<i32>,
+    thumbnail: Option<Vec<u8>>,
+    views: i64,
 }
 
 async fn rows(db: &mut PgConnection, viewer: Id, ids: &[Uuid]) -> Result<Vec<Row>> {
@@ -113,16 +117,18 @@ async fn load(app: &App, db: &mut PgConnection, viewer: Id, ids: &[Uuid]) -> Res
 }
 
 fn post(app: &App, row: Row) -> (Post, Option<Uuid>) {
+    let video = row.title.zip(row.thumbnail.and_then(|bytes| decode(&bytes).ok()))
+        .map(|(title, thumbnail)| Box::new(Video { title, duration: row.duration.unwrap_or(0) as u32, thumbnail, views: row.views }));
     let post = Post {
         id: Id(row.id), n: row.n, at: row.at, by: row.by.person(app), audience: audience(&row.audience, row.space), text: row.text, edited: row.edited,
         files: list(row.files), embeds: list(row.embeds), mentions: list(row.mentions), likes: row.likes, comments: row.comments, reposts: row.reposts,
-        liked: row.liked, reposted: row.reposted.map(Id), repost: row.repost, original: None,
+        liked: row.liked, reposted: row.reposted.map(Id), repost: row.repost, original: None, video,
     };
     (post, row.original)
 }
 
 /// Gathers what opens the files of an answer.
-struct Opens<'a> {
+pub(crate) struct Opens<'a> {
     app: &'a App,
     viewer: Id,
     until: i64,
@@ -130,7 +136,7 @@ struct Opens<'a> {
 }
 
 impl<'a> Opens<'a> {
-    fn new(app: &'a App, viewer: Id) -> Self {
+    pub(crate) fn new(app: &'a App, viewer: Id) -> Self {
         Self { app, viewer, until: media::until(), all: BTreeMap::new() }
     }
 
@@ -141,11 +147,11 @@ impl<'a> Opens<'a> {
         }
     }
 
-    fn files<'b>(&mut self, files: impl IntoIterator<Item = &'b File>) {
+    pub(crate) fn files<'b>(&mut self, files: impl IntoIterator<Item = &'b File>) {
         files.into_iter().for_each(|file| self.add(&file.media));
     }
 
-    fn person(&mut self, person: &Person) {
+    pub(crate) fn person(&mut self, person: &Person) {
         if let Some(avatar) = &person.avatar {
             self.add(avatar);
         }
@@ -154,6 +160,7 @@ impl<'a> Opens<'a> {
     fn post(&mut self, post: &Post) {
         self.person(&post.by);
         self.files(&post.files);
+        self.files(post.video.iter().map(|video| &video.thumbnail));
         self.files(post.embeds.iter().flat_map(Embed::files));
         if let Some(original) = &post.original {
             self.post(original);
@@ -165,7 +172,7 @@ impl<'a> Opens<'a> {
         self.files(&comment.files);
     }
 
-    fn done(self) -> Addresses {
+    pub(crate) fn done(self) -> Addresses {
         let addresses = self.all.into_iter().map(|(media, query)| Address { media, query }).collect();
         Addresses { addresses, seconds: (self.until - now() / 1000).max(0) as u64 }
     }
@@ -174,9 +181,18 @@ impl<'a> Opens<'a> {
 /// A post's place, ID and author.
 type Place = (i64, Uuid, Uuid);
 
+/// Which of one person's posts.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Only {
+    All,
+    /// With pictures or videos.
+    Files,
+    Videos,
+}
+
 /// The newest posts of a feed before a number, newest first. Each part of the home feed is read from an index
 /// that is in order already, and only as far as a page goes, so that it doesn't matter how much there is.
-async fn newest(db: &mut PgConnection, viewer: Id, feed: Feed, before: i64, files: bool, most: i64) -> Result<Vec<Place>> {
+async fn newest(db: &mut PgConnection, viewer: Id, feed: Feed, before: i64, only: Only, most: i64) -> Result<Vec<Place>> {
     let (query, whose) = match feed {
         Feed::Home => (concat!(
             "select n, id, account from (
@@ -189,7 +205,19 @@ async fn newest(db: &mut PgConnection, viewer: Id, feed: Feed, before: i64, file
         ), None),
         Feed::Everyone => ("select n, id, account from posts where audience = 'public' and n < $2 and $1::uuid is not null order by n desc limit $3", None),
         Feed::Space(space) => ("select n, id, account from posts where space = $4 and n < $2 and $1::uuid is not null order by n desc limit $3", Some(space)),
-        Feed::Person(person) if files => (concat!("select p.n, p.id, p.account from posts p where p.account = $4 and p.files is not null and p.n < $2 and ", seen!("p", "$1"), " order by p.n desc limit $3"), Some(person)),
+        Feed::Watch => (concat!("select p.n, p.id, p.account from posts p where p.title is not null and p.audience = 'public' and p.n < $2 and ", seen!("p", "$1"), " order by p.n desc limit $3"), None),
+        // As the home feed, of videos.
+        Feed::WatchFollowing => (concat!(
+            "select n, id, account from (
+                select x.* from (select $1::uuid as account union select person from follows where account = $1) who
+                    cross join lateral (select p.n, p.id, p.account from posts p where p.account = who.account and p.title is not null and p.n < $2 and ", seen!("p", "$1"), " order by p.n desc limit $3) x
+                union
+                select x.* from space_follows s
+                    cross join lateral (select p.n, p.id, p.account from posts p where p.space = s.space and p.title is not null and p.n < $2 and ", seen!("p", "$1"), " order by p.n desc limit $3) x where s.account = $1
+             ) found order by n desc limit $3"
+        ), None),
+        Feed::Person(person) if only == Only::Videos => (concat!("select p.n, p.id, p.account from posts p where p.account = $4 and p.title is not null and p.n < $2 and ", seen!("p", "$1"), " order by p.n desc limit $3"), Some(person)),
+        Feed::Person(person) if only == Only::Files => (concat!("select p.n, p.id, p.account from posts p where p.account = $4 and p.files is not null and p.n < $2 and ", seen!("p", "$1"), " order by p.n desc limit $3"), Some(person)),
         Feed::Person(person) => (concat!("select p.n, p.id, p.account from posts p where p.account = $4 and p.n < $2 and ", seen!("p", "$1"), " order by p.n desc limit $3"), Some(person)),
         Feed::Unknown => return Err(Code::BadRequest.into()),
     };
@@ -208,12 +236,17 @@ async fn may_read(app: &App, db: &mut PgConnection, who: &Who, feed: Feed) -> Re
     Ok(())
 }
 
-pub async fn feed(app: &App, db: &mut PgConnection, who: &Who, feed: Feed, before: Option<i64>, files: bool) -> Result<Answer> {
+pub async fn feed(app: &App, db: &mut PgConnection, who: &Who, feed: Feed, before: Option<i64>, only: Only) -> Result<Answer> {
     // However it is asked, it may not take long.
     sqlx::query("set local statement_timeout = '3s'").execute(&mut *db).await?;
     may_read(app, db, who, feed).await?;
     let at: i64 = sqlx::query_scalar("select last from feed_clock").fetch_one(&mut *db).await?;
-    let places = newest(db, who.account, feed, before.unwrap_or(i64::MAX), files, POSTS as i64 + 1).await?;
+    let places = newest(db, who.account, feed, before.unwrap_or(i64::MAX), only, POSTS as i64 + 1).await?;
+    page(app, db, who, places, at).await
+}
+
+/// A page of posts, from one more than fit it.
+pub async fn page(app: &App, db: &mut PgConnection, who: &Who, places: Vec<Place>, at: i64) -> Result<Answer> {
     let mut more = places.len() > POSTS;
     let ids: Vec<Uuid> = places.iter().take(POSTS).map(|place| place.1).collect();
     let (mut posts, mut size, mut opens) = (Vec::new(), 0, Opens::new(app, who.account));
@@ -363,7 +396,7 @@ macro_rules! happened {
     ($more:literal) => {
         concat!(
             "select x.n, x.id, x.at, x.what, x.by as account, a.name, o.display, o.avatar, x.post, coalesce(x.comment, x.repost) as about,
-                case when c.id is not null then c.text when r.text <> '' then r.text else p.text end as text, x.seen
+                case when c.id is not null then c.text when r.text <> '' then r.text else coalesce(nullif(p.text, ''), p.title, '') end as text, x.seen
              from activity x join posts p on p.id = x.post join accounts a on a.id = x.by left join profiles o on o.account = x.by
              left join comments c on c.id = x.comment left join posts r on r.id = x.repost
              where x.account = $1 and ", seen!("p", "$1"), " and (x.repost is null or ", seen!("r", "$1"), ") ", $more
@@ -416,7 +449,7 @@ pub async fn watch(app: &App, wire: &Arc<Wire>, who: &Who, feed: Option<Feed>, a
     let mut db = read::still(&app.db).await?;
     sqlx::query("set local statement_timeout = '3s'").execute(&mut *db).await?;
     may_read(app, &mut db, who, feed).await?;
-    for (_, id, account) in newest(&mut db, who.account, feed, i64::MAX, false, MANY).await?.into_iter().take_while(|place| place.0 > after) {
+    for (_, id, account) in newest(&mut db, who.account, feed, i64::MAX, Only::All, MANY).await?.into_iter().take_while(|place| place.0 > after) {
         if account != who.account.0 {
             wire.fresh(feed, Id(id));
         }
@@ -433,20 +466,22 @@ pub async fn announce(app: &App, post: Id) -> Result<()> {
     let mut accounts: Vec<Uuid> = watching.iter().map(|(wire, _)| wire.account.0).collect();
     accounts.sort_unstable();
     accounts.dedup();
-    type Theirs = (Uuid, Uuid, Option<Uuid>, bool, bool);
+    type Theirs = (Uuid, Uuid, Option<Uuid>, bool, bool, bool);
     let rows: Vec<Theirs> = sqlx::query_as(concat!(
         "select v.id, p.account, p.space, p.audience = 'public',
-            exists (select from follows where account = v.id and person = p.account) or exists (select from space_follows where account = v.id and space = p.space)
+            exists (select from follows where account = v.id and person = p.account) or exists (select from space_follows where account = v.id and space = p.space), p.title is not null
          from posts p cross join unnest($2::uuid[]) v(id) where p.id = $1 and p.account <> v.id and ", seen!("p", "v.id")
     )).bind(post.0).bind(&accounts).fetch_all(&app.db).await?;
     let of: HashMap<Uuid, Theirs> = rows.into_iter().map(|row| (row.0, row)).collect();
     for (wire, feed) in watching {
-        let Some((_, by, space, public, followed)) = of.get(&wire.account.0) else { continue };
+        let Some((_, by, space, public, followed, video)) = of.get(&wire.account.0) else { continue };
         let there = match feed {
             Feed::Home => *followed,
             Feed::Everyone => *public,
             Feed::Space(id) => *space == Some(id.0),
             Feed::Person(id) => *by == id.0,
+            Feed::Watch => *video && *public,
+            Feed::WatchFollowing => *video && *followed,
             Feed::Unknown => false,
         };
         if there {

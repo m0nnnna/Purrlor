@@ -102,6 +102,11 @@ pub fn length(ms: i64) -> String {
     }
 }
 
+/// How long ago something was.
+pub fn ago(at: i64, now: i64) -> String {
+    if now - at < 60_000 { "just now".into() } else { format!("{} ago", length(now - at)) }
+}
+
 /// A permission, what it lets someone do, and the heading it is under.
 pub fn permission(permission: Permission) -> (&'static str, &'static str) {
     match permission {

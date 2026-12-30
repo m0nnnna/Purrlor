@@ -21,6 +21,16 @@ pub const MAX_PAGE_PICTURES: usize = 20;
 pub const MAX_PAGE_LINKS: usize = 20;
 /// People one account can follow.
 pub const MAX_FOLLOWS: i64 = 2000;
+/// A video's title, in characters, and how many videos one person can have.
+pub const MAX_TITLE: usize = 100;
+pub const MAX_VIDEOS: i64 = 500;
+/// The longest a video may claim to be, in seconds.
+pub const MAX_DURATION: u32 = 7 * 24 * 60 * 60;
+/// A story's words, in characters, and how many one person can have at a time.
+pub const MAX_STORY: usize = 200;
+pub const MAX_STORIES: i64 = 30;
+/// How long a story lives, in milliseconds from when the server got it.
+pub const STORY_LIFE: i64 = 24 * 60 * 60 * 1000;
 
 /// Who may see a post, its comments and its files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +101,10 @@ pub enum Feed {
     Space(Id),
     /// One person's posts, by account.
     Person(Id),
+    /// Every public video.
+    Watch,
+    /// The videos of the people and Spaces they follow, and their own.
+    WatchFollowing,
     /// From a later version.
     Unknown,
 }
@@ -102,6 +116,8 @@ impl fmt::Display for Feed {
             Self::Everyone => f.write_str("everyone"),
             Self::Space(id) => write!(f, "space:{id}"),
             Self::Person(id) => write!(f, "person:{id}"),
+            Self::Watch => f.write_str("watch"),
+            Self::WatchFollowing => f.write_str("watch.following"),
             Self::Unknown => f.write_str("unknown"),
         }
     }
@@ -113,6 +129,8 @@ impl FromStr for Feed {
         Ok(match text.split_once(':').map(|(what, id)| (what, id.parse())) {
             None if text == "home" => Self::Home,
             None if text == "everyone" => Self::Everyone,
+            None if text == "watch" => Self::Watch,
+            None if text == "watch.following" => Self::WatchFollowing,
             Some(("space", Ok(id))) => Self::Space(id),
             Some(("person", Ok(id))) => Self::Person(id),
             _ => Self::Unknown,
@@ -172,6 +190,55 @@ pub struct Post {
     pub repost: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original: Option<Box<Post>>,
+    /// It is a video: its one file is what plays, and its text describes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<Box<Video>>,
+}
+
+/// What makes a post a video.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Video {
+    pub title: String,
+    /// In whole seconds, as the app that uploaded it read it.
+    pub duration: u32,
+    /// A picture. For this the server takes `media` and says the rest itself.
+    pub thumbnail: File,
+    /// Counted by the server. What an app says here is ignored.
+    #[serde(default)]
+    pub views: i64,
+}
+
+/// What of a video's own the author changes. What is left out stays as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct VideoChange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail: Option<File>,
+}
+
+/// One picture, one video or only words, for a day.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Story {
+    pub id: Id,
+    pub at: i64,
+    /// Over the file, or all there is.
+    #[serde(default)]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<File>,
+    /// Whoever asked has watched it. Nobody else is told.
+    #[serde(default)]
+    pub seen: bool,
+    /// How long it still has, when this was answered. An app's clock may be off.
+    pub seconds: u64,
+}
+
+/// Someone's stories, oldest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoriesOf {
+    pub by: Person,
+    pub stories: Vec<Story>,
 }
 
 impl Post {
@@ -180,7 +247,7 @@ impl Post {
         let embed = |embed: &Embed| [&embed.url, &embed.title, &embed.description, &embed.author, &embed.author_url].iter().map(|text| text.len()).sum::<usize>() + 400 + embed.files().count() * 500;
         // Each file comes with its address.
         900 + self.text.len() + self.files.iter().map(|file| 500 + file.name.len()).sum::<usize>() + self.embeds.iter().map(embed).sum::<usize>()
-            + self.mentions.iter().map(|name| name.len() + 4).sum::<usize>() + self.original.as_ref().map_or(0, |original| original.weight())
+            + self.mentions.iter().map(|name| name.len() + 4).sum::<usize>() + self.video.as_ref().map_or(0, |video| 600 + video.title.len()) + self.original.as_ref().map_or(0, |original| original.weight())
     }
 }
 
@@ -389,7 +456,7 @@ mod tests {
     #[test]
     fn feeds_and_audiences_are_text() {
         let id = Id::new();
-        for feed in [Feed::Home, Feed::Everyone, Feed::Space(id), Feed::Person(id), Feed::Unknown] {
+        for feed in [Feed::Home, Feed::Everyone, Feed::Space(id), Feed::Person(id), Feed::Watch, Feed::WatchFollowing, Feed::Unknown] {
             assert_eq!(feed.to_string().parse(), Ok(feed));
         }
         for audience in [Audience::Public, Audience::Followers, Audience::Space(id), Audience::OnlyMe, Audience::Unknown] {

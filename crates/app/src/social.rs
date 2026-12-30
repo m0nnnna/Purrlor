@@ -6,13 +6,25 @@ use std::rc::Rc;
 use dioxus::prelude::*;
 use purrlor_core::{Pending, now, protocol::{Action, Activity, Answer, Audience, Code, Comment, Feed, Id, Permission, Person, Post, Profile, Query}};
 
-use crate::{files, host, state::{App, At, may, use_app}, ui::Avatar, words};
+use crate::{files, host, state::{App, At, may, use_app}, stories, ui::Avatar, words};
 
 /// Feeds and profiles that are kept for going back to.
 const KEPT: usize = 8;
 
-/// A feed as it was asked for: which, and whether only posts with pictures and videos.
-pub type Which = (Feed, bool);
+/// What of a feed is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Show {
+    #[default]
+    All,
+    /// Only posts with pictures and videos.
+    Files,
+    Videos,
+    /// Videos with some words in them: the number of the words (`Social::term`).
+    Words(usize),
+}
+
+/// A feed as it was asked for.
+pub type Which = (Feed, Show);
 
 /// Where in a feed someone was: how far down, and the post at the top with how far into view it was.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -65,6 +77,12 @@ pub struct Social {
     /// missing it.
     made: CopyValue<Vec<Rc<Post>>>,
     pub activity: Signal<Option<(Vec<Activity>, bool)>>,
+    /// The words videos were looked for by.
+    terms: CopyValue<Vec<String>>,
+    /// The rows of stories, for Home and for WATCH.
+    pub stories: Signal<[Option<Rc<stories::Row>>; 2]>,
+    /// The stories that are being watched.
+    pub viewing: Signal<Option<stories::Viewing>>,
     /// The post page is to put the cursor in the box for comments.
     pub answer: CopyValue<bool>,
     /// What waits in the outbox about posts.
@@ -84,12 +102,18 @@ pub struct Queue {
 }
 
 /// Whether a post is one of a feed's.
-fn belongs((feed, files): Which, post: &Post) -> bool {
+fn belongs((feed, show): Which, post: &Post) -> bool {
+    if matches!(show, Show::Words(_)) || (show == Show::Videos && post.video.is_none()) || (show == Show::Files && post.files.is_empty()) {
+        return false;
+    }
     match feed {
         Feed::Home => true,
         Feed::Everyone => post.audience == Audience::Public,
         Feed::Space(space) => post.audience == Audience::Space(space),
-        Feed::Person(person) => person == post.by.account && (!files || !post.files.is_empty()),
+        Feed::Person(person) => person == post.by.account,
+        Feed::Watch => post.video.is_some() && post.audience == Audience::Public,
+        // Only one's own are added here, and those are followed.
+        Feed::WatchFollowing => post.video.is_some(),
         Feed::Unknown => false,
     }
 }
@@ -101,7 +125,7 @@ pub fn use_social() -> Social {
 /// The post something in the outbox is about.
 pub fn about(action: &Action) -> Option<Id> {
     match *action {
-        Action::PostCreate { post, .. } | Action::PostEdit { post, .. } | Action::PostAudience { post, .. } | Action::PostDelete { post } | Action::PostUnembed { post, .. } | Action::PostLike { post, .. }
+        Action::PostCreate { post, .. } | Action::PostEdit { post, .. } | Action::PostAudience { post, .. } | Action::PostDelete { post } | Action::PostUnembed { post, .. } | Action::PostLike { post, .. } | Action::PostView { post }
         | Action::CommentCreate { post, .. } | Action::CommentEdit { post, .. } | Action::CommentDelete { post, .. } => Some(post),
         _ => None,
     }
@@ -123,7 +147,17 @@ pub fn apply(post: &mut Post, action: &Action) {
             post.liked = *liked;
             post.likes = (post.likes + if *liked { 1 } else { -1 }).max(0);
         }
-        Action::PostEdit { post: of, text } if *of == id => (post.text, post.edited) = (text.clone(), true),
+        Action::PostEdit { post: of, text, video: change } if *of == id => {
+            (post.text, post.edited) = (text.clone(), true);
+            if let (Some(video), Some(change)) = (&mut post.video, change) {
+                if let Some(title) = &change.title {
+                    video.title = title.trim().into();
+                }
+                if let Some(thumbnail) = &change.thumbnail {
+                    video.thumbnail = thumbnail.clone();
+                }
+            }
+        }
         Action::PostAudience { post: of, audience } if *of == id => post.audience = *audience,
         Action::PostUnembed { post: of, url } if *of == id => post.embeds.retain(|embed| embed.url != *url),
         Action::PostCreate { repost: Some(of), post: new, text, files, .. } if *of == id && post.reposted != Some(*new) => {
@@ -186,6 +220,19 @@ impl Social {
             Ok(seq) => self.had.write().push(Pending { seq, action, at: now(), failed: None }),
             Err(_) => app.say_bad("This device has no room left to keep it."),
         }
+    }
+
+    /// The number some words are known by.
+    pub fn term(mut self, words: &str) -> usize {
+        let there = self.terms.peek().iter().position(|there| there == words);
+        there.unwrap_or_else(|| {
+            self.terms.write().push(words.into());
+            self.terms.peek().len() - 1
+        })
+    }
+
+    pub fn words(&self, term: usize) -> String {
+        self.terms.peek().get(term).cloned().unwrap_or_default()
     }
 
     pub fn kept(&self, which: Which) -> Option<Kept> {
@@ -333,6 +380,7 @@ impl Social {
                 follows.spaces.extend(following.then_some(space));
             }
             self.forget(Feed::Home);
+            self.forget(Feed::WatchFollowing);
         }
     }
 
@@ -349,6 +397,7 @@ impl Social {
             drop(profiles);
             // What of theirs one may see changes with it.
             self.forget(Feed::Home);
+            self.forget(Feed::WatchFollowing);
             self.forget(Feed::Person(person.account));
         }
     }
@@ -402,6 +451,9 @@ pub fn provide() {
         follows: use_signal(|| None),
         made: use_hook(|| CopyValue::new(Vec::new())),
         activity: use_signal(|| None),
+        terms: use_hook(|| CopyValue::new(Vec::new())),
+        stories: use_signal(Default::default),
+        viewing: use_signal(|| None),
         answer: use_hook(|| CopyValue::new(false)),
         queue,
         had,
@@ -572,7 +624,7 @@ mod tests {
 
     fn post() -> Post {
         let by = Person { account: Id::new(), name: "@mochi:x".into(), display: String::new(), avatar: None };
-        Post { id: Id::new(), n: 5, at: 0, by, audience: Audience::Public, text: "hi".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 2, comments: 1, reposts: 0, liked: false, reposted: None, repost: false, original: None }
+        Post { id: Id::new(), n: 5, at: 0, by, audience: Audience::Public, video: None, text: "hi".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 2, comments: 1, reposts: 0, liked: false, reposted: None, repost: false, original: None }
     }
 
     fn waits(action: Action, failed: Option<Code>) -> Pending {
@@ -590,13 +642,13 @@ mod tests {
         let unliked = with_waiting(&liked, &[waits(Action::PostLike { post: id, liked: false }, None)]).expect("it stays");
         assert_eq!((unliked.liked, unliked.likes), (false, 2));
         // What was refused doesn't show.
-        let refused = waits(Action::PostEdit { post: id, text: "no".into() }, Some(Code::Forbidden));
+        let refused = waits(Action::PostEdit { post: id, text: "no".into(), video: None }, Some(Code::Forbidden));
         assert_eq!(with_waiting(&original, &[refused]).expect("it stays").text, "hi");
         assert!(with_waiting(&original, &[waits(Action::PostDelete { post: id }, None)]).is_none());
 
         // A repost counts on what it shows, and taking it back too.
         let repost = Id::new();
-        let bare = waits(Action::PostCreate { post: repost, audience: Audience::Public, text: String::new(), files: vec![], repost: Some(id) }, None);
+        let bare = waits(Action::PostCreate { post: repost, audience: Audience::Public, text: String::new(), files: vec![], repost: Some(id), video: None }, None);
         let reposted = with_waiting(&original, &[bare]).expect("it stays");
         assert_eq!((reposted.reposts, reposted.reposted), (1, Some(repost)));
         let back = with_waiting(&reposted, &[waits(Action::PostDelete { post: repost }, None)]).expect("it stays");

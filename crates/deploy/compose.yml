@@ -15,7 +15,8 @@
 # Open ports 7881 (TCP) and 7882 (UDP) to the world: sound and pictures don't go through the proxy.
 #
 # Back up all three volumes. Without `keys`, nobody's authenticator or recovery codes work; `media` holds the
-# uploaded files. PURRLOR_UPLOAD_LIMIT in .env is the largest one, in MB (100 without it). A proxy in front has to
+# uploaded files. PURRLOR_UPLOAD_LIMIT in .env is the largest one, in MB (100 without it), and PURRLOR_VIDEO_LIMIT the
+# largest video of WATCH (500 without it). A proxy in front has to
 # let requests of 9 MB through: files come in parts of 8.
 name: purrlor-next
 services:
@@ -30,6 +31,7 @@ services:
       PURRLOR_SIGN_UP: ${PURRLOR_SIGN_UP:-off}
       PURRLOR_BEHIND_PROXY: "on"
       PURRLOR_UPLOAD_LIMIT: ${PURRLOR_UPLOAD_LIMIT:-}
+      PURRLOR_VIDEO_LIMIT: ${PURRLOR_VIDEO_LIMIT:-}
       # Without the first, there are no calls and the others don't count.
       PURRLOR_LIVEKIT: ${PURRLOR_LIVEKIT:-}
       PURRLOR_LIVEKIT_INSIDE: http://livekit:7880

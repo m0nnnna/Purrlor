@@ -133,7 +133,7 @@ async fn run(app: &App, socket: &mut Socket, token: Option<String>, logs: BTreeM
     if live.who.needs_second {
         return Err(End::Told(Code::NeedsSecond.into()));
     }
-    let limits = Limits { message: MAX_TEXT, upload: app.config.limits.upload };
+    let limits = Limits { message: MAX_TEXT, upload: app.config.limits.upload, video: app.config.limits.video };
     live.socket.send(&FromServer::Welcome { protocol: PROTOCOL, session: live.who.session, features: if app.voice.on() { vec!["voice".into()] } else { vec![] }, time: now(), limits }).await?;
     live.start(logs).await?;
 

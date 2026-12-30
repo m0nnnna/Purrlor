@@ -89,7 +89,7 @@ async fn what_is_not_a_picture_is_never_shown_as_one(db: PgPool) {
 
 #[sqlx::test]
 async fn large_files_go_in_parts(db: PgPool) {
-    let server = server_with(db, |config| config.limits.upload = 10 * 1024 * 1024).await;
+    let server = server_with(db, |config| (config.limits.upload, config.limits.video) = (10 * 1024 * 1024, 10 * 1024 * 1024)).await;
     let token = server.sign_up("mochi").await;
     let bytes: Vec<u8> = (0..9 * 1024 * 1024_u32).map(|at| (at % 251) as u8).collect();
     let (upload, size, first) = (Id::new(), bytes.len(), PART as usize);

@@ -31,6 +31,37 @@ pub enum At {
     Person(String),
     /// What others did with one's posts.
     Activity,
+    /// The videos: the newest, those of whom one follows, or those that have some words.
+    Watch(Watching),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Watching {
+    Latest,
+    Following,
+    Search(String),
+}
+
+/// The longest words videos are looked for by.
+pub const MAX_WORDS: usize = 100;
+
+/// Words as part of an address.
+fn encoded(words: &str) -> String {
+    words.bytes().map(|byte| if byte.is_ascii_alphanumeric() { char::from(byte).to_string() } else { format!("%{byte:02X}") }).collect()
+}
+
+fn decoded(part: &str) -> String {
+    let (mut bytes, mut rest) = (Vec::new(), part.bytes());
+    while let Some(byte) = rest.next() {
+        match byte {
+            b'%' => {
+                let pair = [rest.next().unwrap_or(0), rest.next().unwrap_or(0)];
+                bytes.extend(std::str::from_utf8(&pair).ok().and_then(|pair| u8::from_str_radix(pair, 16).ok()));
+            }
+            byte => bytes.push(byte),
+        }
+    }
+    String::from_utf8_lossy(&bytes).chars().take(MAX_WORDS).collect()
 }
 
 impl At {
@@ -48,6 +79,9 @@ impl At {
             ["p", post] => post.parse().map_or(Self::Nowhere, Self::Post),
             ["u", name] if name.len() <= 320 && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-:".contains(&byte)) => Self::Person(name.into()),
             ["activity"] => Self::Activity,
+            ["watch"] => Self::Watch(Watching::Latest),
+            ["watch", "following"] => Self::Watch(Watching::Following),
+            ["watch", "search", words] => Self::Watch(Watching::Search(decoded(words))),
             _ => Self::Nowhere,
         }
     }
@@ -66,6 +100,9 @@ impl At {
             Self::Post(post) => format!("/p/{post}"),
             Self::Person(ref name) => format!("/u/{name}"),
             Self::Activity => "/activity".into(),
+            Self::Watch(Watching::Latest) => "/watch".into(),
+            Self::Watch(Watching::Following) => "/watch/following".into(),
+            Self::Watch(Watching::Search(ref words)) => format!("/watch/search/{}", encoded(words)),
         }
     }
 }
@@ -100,6 +137,11 @@ pub enum Open {
     EditProfile,
     /// Who and which Spaces one follows.
     Following,
+    /// Putting a video on WATCH.
+    Upload,
+    /// Changing a video of one's own.
+    EditVideo(Rc<Post>),
+    NewStory,
 }
 
 /// A message someone wants to be taken to.

@@ -44,10 +44,14 @@ pub struct Limits {
     /// Posts a second per person, and how many at once. Then the same for comments.
     pub posts: (f64, f64),
     pub comments: (f64, f64),
+    /// Stories a second per person, and how many at once.
+    pub stories: (f64, f64),
     /// Channels opened and pages of history a second per person, and how many at once.
     pub reads: (f64, f64),
     /// The largest file, in bytes.
     pub upload: u64,
+    /// The largest file of a video post, which may be more.
+    pub video: u64,
     /// Bytes uploaded a second per person, and how many at once.
     pub uploads: (f64, f64),
     /// Searches a second per person, and how many at once.
@@ -71,8 +75,10 @@ impl Default for Limits {
             messages: (1.0, 5.0),
             posts: (0.05, 10.0),
             comments: (0.5, 10.0),
+            stories: (0.05, 10.0),
             reads: (10.0, 50.0),
             upload: 100 * 1024 * 1024,
+            video: 500 * 1024 * 1024,
             // A gigabyte at once, and then about that much an hour.
             uploads: (300_000.0, 1024.0 * 1024.0 * 1024.0),
             searches: (1.0, 10.0),
@@ -82,6 +88,23 @@ impl Default for Limits {
             push_delay: Duration::from_secs(5),
             push_gather: Duration::from_secs(30),
         }
+    }
+}
+
+impl Limits {
+    /// With the sizes an admin set, in bytes.
+    fn sized(upload: Option<u64>, video: Option<u64>) -> Self {
+        let mut limits = Limits::default();
+        limits.upload = upload.unwrap_or(limits.upload);
+        limits.video = video.unwrap_or(limits.video);
+        // Two of the largest at once, or a gigabyte if that is more.
+        limits.uploads.1 = limits.uploads.1.max(2.0 * limits.most() as f64);
+        limits
+    }
+
+    /// The largest file of any kind.
+    pub fn most(&self) -> u64 {
+        self.upload.max(self.video)
     }
 }
 
@@ -111,12 +134,12 @@ impl Config {
             sign_up: on("PURRLOR_SIGN_UP")?,
             behind_proxy: on("PURRLOR_BEHIND_PROXY")?,
             secret: secret(Path::new(&need("PURRLOR_SECRET_FILE")?))?,
-            limits: match get("PURRLOR_UPLOAD_LIMIT") {
-                None => Limits::default(),
-                Some(megabytes) => {
-                    let megabytes: u64 = megabytes.parse().ok().filter(|most| (1..=4096).contains(most)).ok_or("PURRLOR_UPLOAD_LIMIT is a number of megabytes, at most 4096")?;
-                    Limits { upload: megabytes * 1024 * 1024, ..Limits::default() }
-                }
+            limits: {
+                let megabytes = |name: &str| match get(name) {
+                    None => Ok(None),
+                    Some(said) => said.parse::<u64>().ok().filter(|most| (1..=4096).contains(most)).map(|most| Some(most * 1024 * 1024)).ok_or(format!("{name} is a number of megabytes, at most 4096")),
+                };
+                Limits::sized(megabytes("PURRLOR_UPLOAD_LIMIT")?, megabytes("PURRLOR_VIDEO_LIMIT")?)
             },
             media: need("PURRLOR_MEDIA")?.into(),
             web: get("PURRLOR_WEB").map(Into::into),

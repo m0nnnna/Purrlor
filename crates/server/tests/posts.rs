@@ -42,7 +42,7 @@ impl Cat {
 
     async fn repost(&mut self, audience: Audience, text: &str, repost: Id) -> Result<Id, Code> {
         let post = Id::new();
-        self.live.act(Action::PostCreate { post, audience, text: text.into(), files: vec![], repost: Some(repost) }).await.map(|_| post)
+        self.live.act(Action::PostCreate { post, audience, text: text.into(), files: vec![], repost: Some(repost), video: None }).await.map(|_| post)
     }
 
     async fn comment(&mut self, post: Id, text: &str, reply: Option<Id>) -> Id {
@@ -52,7 +52,7 @@ impl Cat {
     }
 
     async fn page(&mut self, feed: Feed, before: Option<i64>) -> (Vec<Post>, bool, i64) {
-        match self.live.get(Query::Feed { feed, before, files: false }).await.unwrap() {
+        match self.live.get(Query::Feed { feed, before, files: false, videos: false }).await.unwrap() {
             Answer::Feed { posts, more, at, .. } => (posts, more, at),
             other => panic!("{other:?}"),
         }
@@ -96,7 +96,7 @@ impl Cat {
 }
 
 fn make(post: Id, audience: Audience, text: &str) -> Action {
-    Action::PostCreate { post, audience, text: text.into(), files: vec![], repost: None }
+    Action::PostCreate { post, audience, text: text.into(), files: vec![], repost: None, video: None }
 }
 
 struct Den {
@@ -146,7 +146,7 @@ async fn each_audience_sees_what_it_should(db: PgPool) {
         let (post, comment, text) = (Id::new(), Id::new(), format!("{audience}"));
         let shown = upload(&server, &token, &png(40, 30, 10 + at as u8)).await;
         let said = upload(&server, &token, &png(40, 30, 20 + at as u8)).await;
-        mochi.ok(Action::PostCreate { post, audience, text: text.clone(), files: vec![shown.clone()], repost: None }).await;
+        mochi.ok(Action::PostCreate { post, audience, text: text.clone(), files: vec![shown.clone()], repost: None, video: None }).await;
         mochi.ok(Action::CommentCreate { post, comment, text: "mine".into(), reply: None, files: vec![said.clone()] }).await;
         for (cat, sees) in [&mut mochi, &mut luna, &mut tofu].into_iter().zip(sees) {
             let who = format!("{} and {audience}", cat.name);
@@ -162,10 +162,10 @@ async fn each_audience_sees_what_it_should(db: PgPool) {
             }
         }
     }
-    assert!(luna.live.get(Query::Feed { feed: Feed::Space(space), before: None, files: false }).await.is_ok());
-    assert_eq!(tofu.live.get(Query::Feed { feed: Feed::Space(space), before: None, files: false }).await, Err(Code::NotFound));
+    assert!(luna.live.get(Query::Feed { feed: Feed::Space(space), before: None, files: false, videos: false }).await.is_ok());
+    assert_eq!(tofu.live.get(Query::Feed { feed: Feed::Space(space), before: None, files: false, videos: false }).await, Err(Code::NotFound));
     assert_eq!(tofu.no(make(Id::new(), Audience::Space(space), "let me in")).await, Code::NotFound);
-    assert_eq!(tofu.live.get(Query::Feed { feed: Feed::Unknown, before: None, files: false }).await, Err(Code::BadRequest));
+    assert_eq!(tofu.live.get(Query::Feed { feed: Feed::Unknown, before: None, files: false, videos: false }).await, Err(Code::BadRequest));
     // What isn't followed any more is gone, and so is a Space's once one has left: also one's own.
     tofu.ok(Action::FollowPerson { account: mochi.id, following: false }).await;
     assert!(!tofu.feed(Feed::Person(mochi.id)).await.contains(&"followers".into()));
@@ -173,7 +173,7 @@ async fn each_audience_sees_what_it_should(db: PgPool) {
     luna.ok(Action::SpaceLeave { space }).await;
     assert!(!luna.sees(mine).await);
     assert!(luna.feed(Feed::Person(luna.id)).await.is_empty());
-    assert_eq!(luna.no(Action::PostEdit { post: mine, text: "still mine".into() }).await, Code::NotFound);
+    assert_eq!(luna.no(Action::PostEdit { post: mine, text: "still mine".into(), video: None }).await, Code::NotFound);
     // They may still take it away.
     luna.ok(Action::PostDelete { post: mine }).await;
     assert!(!mochi.sees(mine).await);
@@ -187,7 +187,7 @@ async fn a_post_is_checked_and_made_once(db: PgPool) {
     assert_eq!(mochi.no(make(Id::new(), Audience::Public, &"x".repeat(MAX_TEXT + 1))).await, Code::TooLarge);
     let picture = upload(&server, &mochi.token, &png(40, 30, 1)).await;
     let words = upload(&server, &mochi.token, b"just some words").await;
-    let with = |files| Action::PostCreate { post: Id::new(), audience: Audience::Public, text: String::new(), files, repost: None };
+    let with = |files| Action::PostCreate { post: Id::new(), audience: Audience::Public, text: String::new(), files, repost: None, video: None };
     assert_eq!(mochi.no(with(vec![words])).await, Code::BadRequest, "only pictures and videos");
     assert_eq!(mochi.no(with(vec![picture.clone(); MAX_POST_FILES + 1])).await, Code::TooLarge);
     assert!(luna.live.act(with(vec![picture.clone()])).await.is_err(), "it isn't hers to show");
@@ -215,10 +215,10 @@ async fn a_post_is_checked_and_made_once(db: PgPool) {
     let (add, remove) = ([Permission::PostCreate].into_iter().collect(), [Permission::MessageFiles].into_iter().collect());
     mochi.ok(Action::RoleChange { space, role: space, name: None, color: None, add, remove }).await;
     let files = vec![upload(&server, &luna.token, &png(40, 30, 9)).await];
-    assert_eq!(luna.no(Action::PostCreate { post: Id::new(), audience: Audience::Space(space), text: "look".into(), files: files.clone(), repost: None }).await, Code::Forbidden);
+    assert_eq!(luna.no(Action::PostCreate { post: Id::new(), audience: Audience::Space(space), text: "look".into(), files: files.clone(), repost: None, video: None }).await, Code::Forbidden);
     assert_eq!(luna.no(Action::CommentCreate { post: theirs, comment: Id::new(), text: "look".into(), reply: None, files: files.clone() }).await, Code::Forbidden);
     let out = Id::new();
-    luna.ok(Action::PostCreate { post: out, audience: Audience::Public, text: "look".into(), files, repost: None }).await;
+    luna.ok(Action::PostCreate { post: out, audience: Audience::Public, text: "look".into(), files, repost: None, video: None }).await;
     assert_eq!(luna.no(Action::PostAudience { post: out, audience: Audience::Space(space) }).await, Code::Forbidden, "nor by moving it there");
     luna.post(Audience::Space(space), "words are fine").await;
 }
@@ -290,7 +290,7 @@ async fn deleting_leaves_nothing(db: PgPool) {
     let Den { server, space, mut mochi, mut luna, mut tofu } = den(db).await;
     let (shown, said) = (upload(&server, &mochi.token, &png(400, 300, 1)).await, upload(&server, &luna.token, &png(400, 300, 2)).await);
     let (post, comment) = (Id::new(), Id::new());
-    mochi.ok(Action::PostCreate { post, audience: Audience::Public, text: String::new(), files: vec![shown], repost: None }).await;
+    mochi.ok(Action::PostCreate { post, audience: Audience::Public, text: String::new(), files: vec![shown], repost: None, video: None }).await;
     luna.ok(Action::CommentCreate { post, comment, text: String::new(), reply: None, files: vec![said] }).await;
     luna.ok(Action::PostLike { post, liked: true }).await;
     assert_eq!(mochi.activity().await.len(), 2);
@@ -388,8 +388,8 @@ async fn the_home_feed_is_who_one_follows(db: PgPool) {
     assert_eq!(tofu.no(Action::FollowSpace { space, following: true }).await, Code::NotFound);
     // Only those with something to look at.
     let picture = upload(&server, &tofu.token, &png(40, 30, 1)).await;
-    tofu.ok(Action::PostCreate { post: Id::new(), audience: Audience::Public, text: "a picture".into(), files: vec![picture.clone()], repost: None }).await;
-    let Answer::Feed { posts, files, .. } = luna.live.get(Query::Feed { feed: Feed::Person(tofu.id), before: None, files: true }).await.unwrap() else { panic!() };
+    tofu.ok(Action::PostCreate { post: Id::new(), audience: Audience::Public, text: "a picture".into(), files: vec![picture.clone()], repost: None, video: None }).await;
+    let Answer::Feed { posts, files, .. } = luna.live.get(Query::Feed { feed: Feed::Person(tofu.id), before: None, files: true, videos: false }).await.unwrap() else { panic!() };
     assert_eq!(posts.len(), 1);
     assert_eq!(server.fetch(&picture.media, &files.addresses[0].query).await.status(), StatusCode::OK, "it comes with what opens it");
 }
@@ -523,14 +523,14 @@ async fn people_hear_once_what_concerns_them(db: PgPool) {
 async fn edits_mention_without_telling(db: PgPool) {
     let Den { server: _server, mut mochi, mut luna, .. } = den(db).await;
     let post = mochi.post(Audience::Public, "hello").await;
-    assert_eq!(luna.no(Action::PostEdit { post, text: "mine".into() }).await, Code::Forbidden);
-    assert_eq!(mochi.no(Action::PostEdit { post, text: " ".into() }).await, Code::BadRequest);
-    mochi.ok(Action::PostEdit { post, text: "hello @luna".into() }).await;
+    assert_eq!(luna.no(Action::PostEdit { post, text: "mine".into(), video: None }).await, Code::Forbidden);
+    assert_eq!(mochi.no(Action::PostEdit { post, text: " ".into(), video: None }).await, Code::BadRequest);
+    mochi.ok(Action::PostEdit { post, text: "hello @luna".into(), video: None }).await;
     let (shown, _) = luna.one(post).await.unwrap();
     assert!(shown.edited && shown.mentions == [luna.name.clone()]);
     assert!(luna.activity().await.is_empty());
     let bare = luna.repost(Audience::Public, "", post).await.unwrap();
-    assert_eq!(luna.no(Action::PostEdit { post: bare, text: "words".into() }).await, Code::BadRequest);
+    assert_eq!(luna.no(Action::PostEdit { post: bare, text: "words".into(), video: None }).await, Code::BadRequest);
 }
 
 #[sqlx::test]
@@ -594,7 +594,8 @@ async fn a_hundred_thousand_posts_are_no_slower(db: PgPool) {
     mochi.post(Audience::Space(space), "ours").await;
     for query in [
         "insert into accounts (id, name, password) select gen_random_uuid(), 'kitten' || at, '' from generate_series(1, 2000) at",
-        "insert into posts (id, account, n, at, audience, text) select gen_random_uuid(), a.id, at, at, case when at % 10 = 0 then 'only_me' when at % 3 = 0 then 'followers' else 'public' end, 'meow ' || at
+        "insert into posts (id, account, n, at, audience, text, title, duration) select gen_random_uuid(), a.id, at, at, case when at % 10 = 0 then 'only_me' when at % 3 = 0 then 'followers' else 'public' end, 'meow ' || at,
+         case when at % 20 < 2 then 'nap ' || at end, case when at % 20 < 2 then 9 end
          from generate_series(1, 100000) at join (select id, row_number() over () - 1 as place from accounts where name like 'kitten%') a on a.place = at * 7919 % 2000",
         "insert into follows (account, person) select l.id, k.id from accounts l, (select id from accounts where name like 'kitten%' limit 500) k where l.name = 'luna'",
         "analyze",
@@ -616,6 +617,20 @@ async fn a_hundred_thousand_posts_are_no_slower(db: PgPool) {
             println!("{feed} before {before:?}: {best:?}");
             assert!(best < Duration::from_millis(100), "{feed} before {before:?} took {best:?}");
         }
+    }
+    // The videos among them, one in ten, and finding them.
+    let videos = |feed, before| Query::Feed { feed, before, files: false, videos: matches!(feed, Feed::Person(_)) };
+    let mut queries: Vec<Query> = [Feed::Watch, Feed::WatchFollowing, Feed::Person(busy)].into_iter().flat_map(|feed| [videos(feed, None), videos(feed, Some(50_000))]).collect();
+    queries.extend(["nap", "nap 5000", "kitten7", "nothing"].map(|text| Query::Videos { text: text.into(), before: None }));
+    for query in queries {
+        let mut best = Duration::MAX;
+        for _ in 0..3 {
+            let start = Instant::now();
+            let Answer::Feed { .. } = luna.live.get(query.clone()).await.unwrap() else { panic!() };
+            best = best.min(start.elapsed());
+        }
+        println!("{query:?}: {best:?}");
+        assert!(best < Duration::from_millis(150), "{query:?} took {best:?}");
     }
 }
 
@@ -643,13 +658,13 @@ async fn counts_hold_when_everyone_acts_at_once(db: PgPool) {
                 let audience = [Audience::Public, Audience::Followers, Audience::Space(space), Audience::OnlyMe][rand::random_range(0..4)];
                 let action = match rand::random_range(0..12) {
                     0 | 1 => make(new(&posts), Audience::Public, "hi @mochi @ada"),
-                    2 => Action::PostCreate { post: new(&posts), audience: Audience::Public, text: "look".into(), files: vec![], repost: Some(of(&posts)) },
-                    3 => Action::PostCreate { post: Id::new(), audience, text: String::new(), files: vec![], repost: Some(post) },
+                    2 => Action::PostCreate { post: new(&posts), audience: Audience::Public, text: "look".into(), files: vec![], repost: Some(of(&posts)), video: None },
+                    3 => Action::PostCreate { post: Id::new(), audience, text: String::new(), files: vec![], repost: Some(post), video: None },
                     4 | 5 => Action::PostLike { post, liked: rand::random() },
                     6 | 7 => Action::CommentCreate { post, comment: new(&comments), text: "@bo hm".into(), reply: rand::random::<bool>().then(|| of(&comments)), files: vec![] },
                     8 => Action::CommentDelete { post, comment },
                     9 => Action::PostAudience { post, audience },
-                    10 => Action::PostEdit { post, text: format!("changed {}", rand::random::<u8>()) },
+                    10 => Action::PostEdit { post, text: format!("changed {}", rand::random::<u8>()), video: None },
                     _ => Action::PostDelete { post },
                 };
                 let what = format!("{action:?}");

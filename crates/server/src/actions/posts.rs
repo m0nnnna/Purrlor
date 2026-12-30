@@ -1,7 +1,7 @@
 //! Posts, comments, likes, follows and profiles.
 use std::collections::{BTreeMap, BTreeSet};
 
-use purrlor_protocol::{Audience, Happened, MAX_BIO, MAX_BLOCKS, MAX_COMMENT, MAX_DISPLAY, MAX_FOLLOWS, MAX_PAGE_LINKS, MAX_PAGE_PICTURES, MAX_PEOPLE, MAX_POST_FILES, Page, PageBlock, Shows, is_page_link, text::Mention};
+use purrlor_protocol::{Audience, Happened, MAX_BIO, MAX_BLOCKS, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_FOLLOWS, MAX_PAGE_LINKS, MAX_PAGE_PICTURES, MAX_PEOPLE, MAX_POST_FILES, MAX_TITLE, MAX_VIDEOS, Page, PageBlock, Shows, Video, VideoChange, is_page_link, text::Mention};
 
 use super::*;
 use crate::posts::{audience, seen, sees};
@@ -18,6 +18,8 @@ struct There {
     unembed: Vec<String>,
     original: Option<Uuid>,
     bare: bool,
+    title: Option<String>,
+    thumbnail: Option<Vec<u8>>,
 }
 
 /// How an audience is stored.
@@ -31,12 +33,21 @@ fn columns(audience: Audience) -> Result<(&'static str, Option<Uuid>)> {
     })
 }
 
+/// A title is one line that says something.
+fn title(said: &str) -> Result<&str> {
+    let said = said.trim();
+    if said.chars().count() > MAX_TITLE {
+        return Err(Code::TooLarge.into());
+    }
+    if said.is_empty() || said.chars().any(char::is_control) { Err(Code::BadRequest.into()) } else { Ok(said) }
+}
+
 /// People by account and name.
 type People = Vec<(Uuid, String)>;
 
 impl Doing<'_> {
     /// Done, in no log. The answer names their own, as it is.
-    async fn done(&mut self) -> Done {
+    pub(super) async fn done(&mut self) -> Done {
         let mine = LogId::Account(self.who.account);
         let last = sqlx::query_scalar("select last from logs where id = $1").bind(mine.to_string()).fetch_one(self.write.db()).await?;
         Ok((mine, last))
@@ -60,7 +71,7 @@ impl Doing<'_> {
         if both && let Some(original) = original {
             sqlx::query("select from posts where id = $1 for update").bind(original).execute(self.write.db()).await?;
         }
-        let there: Option<There> = sqlx::query_as("select account, audience, space, text, files, embeds, unembed, original, bare from posts where id = $1 for update").bind(id.0).fetch_optional(self.write.db()).await?;
+        let there: Option<There> = sqlx::query_as("select account, audience, space, text, files, embeds, unembed, original, bare, title, thumbnail from posts where id = $1 for update").bind(id.0).fetch_optional(self.write.db()).await?;
         match there {
             // It went to other people in between.
             Some(there) if there.space != space => Err(Error::wait(100)),
@@ -75,19 +86,24 @@ impl Doing<'_> {
         if sees(self.write.db(), self.who.account, id).await? { Ok(found) } else { Err(Code::NotFound.into()) }
     }
 
-    async fn gone(&mut self, id: Id) -> Result<bool> {
+    pub(super) async fn gone(&mut self, id: Id) -> Result<bool> {
         Ok(sqlx::query_scalar("select exists (select from posts_gone where id = $1)").bind(id.0).fetch_one(self.write.db()).await?)
     }
 
     /// Pictures and videos for a post or a comment.
     async fn shows(&mut self, files: Vec<File>, here: Option<&Here>) -> Result<Vec<File>> {
+        let most = self.app.config.limits.upload;
+        self.shows_up_to(files, here, most).await
+    }
+
+    async fn shows_up_to(&mut self, files: Vec<File>, here: Option<&Here>, most: u64) -> Result<Vec<File>> {
         if files.len() > MAX_POST_FILES {
             return Err(Code::TooLarge.into());
         }
         if let Some(here) = here.filter(|_| !files.is_empty()) {
             here.need(Permission::MessageFiles, None)?;
         }
-        let files = self.files(files).await?;
+        let files = self.files_up_to(files, most).await?;
         if files.iter().any(|file| !matches!(file.shown_as(), Shows::Picture | Shows::Video)) { Err(Code::BadRequest.into()) } else { Ok(files) }
     }
 
@@ -131,7 +147,13 @@ impl Doing<'_> {
         Ok(())
     }
 
-    pub(super) async fn post_create(&mut self, id: Id, to: Audience, said: String, files: Vec<File>, repost: Option<Id>) -> Done {
+    /// A picture to show before a video plays.
+    async fn thumbnail(&mut self, file: File) -> Result<File> {
+        let file = self.files(vec![file]).await?.pop().ok_or(Code::BadRequest)?;
+        if file.shown_as() == Shows::Picture { Ok(file) } else { Err(Code::BadRequest.into()) }
+    }
+
+    pub(super) async fn post_create(&mut self, id: Id, to: Audience, said: String, files: Vec<File>, repost: Option<Id>, video: Option<Box<Video>>) -> Done {
         if said.chars().count() > MAX_TEXT {
             return Err(Code::TooLarge.into());
         }
@@ -166,19 +188,47 @@ impl Doing<'_> {
                 return Err(Code::Conflict.into());
             }
         }
-        let files = self.shows(files, here.as_ref()).await?;
+        let video = match video {
+            Some(video) => {
+                if repost.is_some() || files.len() != 1 || video.duration == 0 || video.duration > MAX_DURATION {
+                    return Err(Code::BadRequest.into());
+                }
+                let named = title(&video.title)?.to_owned();
+                // So that two at once are counted one after the other.
+                self.write.lock(LogId::Account(self.who.account)).await?;
+                let count: i64 = sqlx::query_scalar("select count(*) from posts where account = $1 and title is not null").bind(me).fetch_one(self.write.db()).await?;
+                if count >= MAX_VIDEOS {
+                    return Err(Code::TooLarge.into());
+                }
+                Some((named, video.duration as i32, self.thumbnail(video.thumbnail).await?))
+            }
+            None => None,
+        };
+        let most = if video.is_some() { self.app.config.limits.video } else { self.app.config.limits.upload };
+        let files = self.shows_up_to(files, here.as_ref(), most).await?;
+        if video.is_some() && !files.iter().all(|file| matches!(file.kind.as_str(), "video/mp4" | "video/webm")) {
+            return Err(Code::BadRequest.into());
+        }
         let (at, kept) = (self.write.at, (!files.is_empty()).then(|| encode(&files)));
         if let Some((original, _)) = original {
             sqlx::query("update posts set reposts = reposts + 1 where id = $1").bind(original.0).execute(self.write.db()).await?;
         }
         // From here on nobody else can post, so nothing after this waits for anyone.
         let n: i64 = sqlx::query_scalar("update feed_clock set last = greatest(last + 1, $1) returning last").bind(at).fetch_one(self.write.db()).await?;
-        let made = sqlx::query("insert into posts (id, account, n, at, audience, space, text, files, repost, original, bare) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict (id) do nothing")
-            .bind(id.0).bind(me).bind(n).bind(at).bind(name).bind(space).bind(&said).bind(kept).bind(original.is_some()).bind(original.map(|(id, _)| id.0)).bind(bare).execute(self.write.db()).await?;
+        let (heading, duration, thumbnail) = match &video {
+            Some((heading, duration, thumbnail)) => (Some(heading), Some(*duration), Some(thumbnail)),
+            None => (None, None, None),
+        };
+        let made = sqlx::query("insert into posts (id, account, n, at, audience, space, text, files, repost, original, bare, title, duration, thumbnail) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) on conflict (id) do nothing")
+            .bind(id.0).bind(me).bind(n).bind(at).bind(name).bind(space).bind(&said).bind(kept).bind(original.is_some()).bind(original.map(|(id, _)| id.0)).bind(bare)
+            .bind(heading).bind(duration).bind(thumbnail.map(encode)).execute(self.write.db()).await?;
         if made.rows_affected() == 0 {
             return Err(Code::Conflict.into());
         }
         self.show(id, None, &files).await?;
+        if let Some(thumbnail) = thumbnail {
+            self.show(id, None, std::slice::from_ref(thumbnail)).await?;
+        }
         let people = self.named(id, &said).await?;
         if let Some(mentions) = self.mentioned(&people) {
             sqlx::query("update posts set mentions = $2 where id = $1").bind(id.0).bind(mentions).execute(self.write.db()).await?;
@@ -214,7 +264,7 @@ impl Doing<'_> {
         if to.may_repost(audience(&name, space)) { Ok((id, by)) } else { Err(Code::Forbidden.into()) }
     }
 
-    pub(super) async fn post_edit(&mut self, id: Id, said: String) -> Done {
+    pub(super) async fn post_edit(&mut self, id: Id, said: String, video: Option<Box<VideoChange>>) -> Done {
         if said.chars().count() > MAX_TEXT {
             return Err(Code::TooLarge.into());
         }
@@ -225,11 +275,37 @@ impl Doing<'_> {
         if there.bare || (there.files.is_none() && said.trim().is_empty()) {
             return Err(Code::BadRequest.into());
         }
-        if there.text == said {
+        let VideoChange { title: named, thumbnail } = video.map(|video| *video).unwrap_or_default();
+        if there.title.is_none() && (named.is_some() || thumbnail.is_some()) {
+            return Err(Code::BadRequest.into());
+        }
+        let named = named.as_deref().map(title).transpose()?.map(str::to_owned).filter(|named| Some(named) != there.title.as_ref());
+        let old: Option<File> = there.thumbnail.and_then(|bytes| decode(&bytes).ok());
+        let thumbnail = thumbnail.filter(|new| old.as_ref().is_none_or(|old| old.media != new.media));
+        if there.text == said && named.is_none() && thumbnail.is_none() {
             return self.done().await;
         }
         if let Some(here) = &here {
             here.need(Permission::PostCreate, None)?;
+        }
+        if let Some(thumbnail) = thumbnail {
+            if let Some(here) = &here {
+                here.need(Permission::MessageFiles, None)?;
+            }
+            let thumbnail = self.thumbnail(thumbnail).await?;
+            sqlx::query("update posts set thumbnail = $2, edited = true where id = $1").bind(id.0).bind(encode(&thumbnail)).execute(self.write.db()).await?;
+            if let Some(old) = old {
+                let hash = old.hash().to_owned();
+                sqlx::query("delete from post_media where post = $1 and comment is null and not embed and hash = $2").bind(id.0).bind(&hash).execute(self.write.db()).await?;
+                self.free(vec![hash], there.account).await?;
+            }
+            self.show(id, None, std::slice::from_ref(&thumbnail)).await?;
+        }
+        if let Some(named) = named {
+            sqlx::query("update posts set title = $2, edited = true where id = $1").bind(id.0).bind(named).execute(self.write.db()).await?;
+        }
+        if there.text == said {
+            return self.done().await;
         }
         let wanted = embed::wanted(&said, &there.unembed);
         // Embeds of links that are still there stay until they are read again.
@@ -305,7 +381,7 @@ impl Doing<'_> {
     }
 
     /// Lets go of files that something deleted showed, and of its writer's upload of them.
-    async fn free(&mut self, files: Vec<String>, writer: Uuid) -> Result<()> {
+    pub(super) async fn free(&mut self, files: Vec<String>, writer: Uuid) -> Result<()> {
         sqlx::query("delete from uploads where hash = any($1) and account = $2").bind(&files).bind(writer).execute(self.write.db()).await?;
         self.freed.extend(files);
         Ok(())

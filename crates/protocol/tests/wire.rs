@@ -69,9 +69,17 @@ fn a_person() -> Person {
     Person { account: id(4), name: "@mochi:purr.example".into(), display: "Mochi".into(), avatar: Some(a_file().media) }
 }
 
+fn a_video() -> Video {
+    Video { title: "A nap".into(), duration: 90, thumbnail: File { key: None, ..a_file() }, views: 12 }
+}
+
+fn a_story() -> Story {
+    Story { id: id(30), at: 7, text: "purr".into(), file: Some(File { key: None, ..a_file() }), seen: true, seconds: 100 }
+}
+
 fn a_post() -> Post {
-    let original = Post { id: id(20), n: 4, at: 7, by: a_person(), audience: Audience::Public, text: "meow".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 0, comments: 0, reposts: 1, liked: false, reposted: None, repost: false, original: None };
-    Post { id: id(21), n: 5, audience: Audience::Space(id(1)), edited: true, files: vec![a_file()], embeds: vec![an_embed()], mentions: vec!["@tom:purr.example".into()], likes: 3, comments: 2, liked: true, reposted: Some(id(22)), repost: true, original: Some(Box::new(original.clone())), ..original }
+    let original = Post { id: id(20), n: 4, at: 7, by: a_person(), audience: Audience::Public, text: "meow".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 0, comments: 0, reposts: 1, liked: false, reposted: None, repost: false, original: None, video: None };
+    Post { id: id(21), n: 5, audience: Audience::Space(id(1)), edited: true, files: vec![a_file()], embeds: vec![an_embed()], mentions: vec!["@tom:purr.example".into()], likes: 3, comments: 2, liked: true, reposted: Some(id(22)), repost: true, original: Some(Box::new(original.clone())), video: Some(Box::new(a_video())), ..original }
 }
 
 fn a_comment() -> Comment {
@@ -148,8 +156,15 @@ fn every_frame_reads_back() {
         Action::KeysGive { session: id(5), sealed: bytes() },
         Action::KeysGot { recovered: true },
         Action::VoiceMute { space, account: id(4), muted: true },
-        Action::PostCreate { post: id(21), audience: Audience::Space(space), text: "meow".into(), files: vec![a_file()], repost: Some(id(20)) },
-        Action::PostEdit { post: id(21), text: "mew".into() },
+        Action::PostCreate { post: id(21), audience: Audience::Space(space), text: "meow".into(), files: vec![a_file()], repost: Some(id(20)), video: None },
+        Action::PostCreate { post: id(21), audience: Audience::Public, text: String::new(), files: vec![a_file()], repost: None, video: Some(Box::new(a_video())) },
+        Action::PostEdit { post: id(21), text: "mew".into(), video: None },
+        Action::PostEdit { post: id(21), text: "mew".into(), video: Some(Box::new(VideoChange { title: Some("Naps".into()), thumbnail: Some(a_file()) })) },
+        Action::PostView { post: id(21) },
+        Action::StoryCreate { story: id(30), text: "purr".into(), file: Some(Box::new(a_file())) },
+        Action::StoryCreate { story: id(30), text: "purr".into(), file: None },
+        Action::StoryDelete { story: id(30) },
+        Action::StorySeen { story: id(30) },
         Action::PostAudience { post: id(21), audience: Audience::OnlyMe },
         Action::PostDelete { post: id(21) },
         Action::PostUnembed { post: id(21), url: "https://a.example".into() },
@@ -167,7 +182,7 @@ fn every_frame_reads_back() {
         same(FromApp::Do { id: 3, action });
     }
 
-    for query in [Query::Feed { feed: Feed::Person(id(4)), before: Some(5), files: true }, Query::Post { post: id(21) }, Query::Comments { post: id(21), before: 5 }, Query::Profile { name: "@mochi:purr.example".into() }, Query::People { accounts: vec![id(4)] }, Query::Follows {}, Query::Activity { before: Some(5) }, Query::Keys {}, Query::DmKeys { space, claim: true }, Query::Voice { space, channel }, Query::Members { space, after: Some(id(4)) }, Query::Invites { space }, Query::Invite { invite: id(5) }, Query::Bans { space }, Query::Audit { space, before: Some(9) }, Query::Media { media: vec!["ab".into()] }, Query::Upload { upload: id(3), size: 5 }, Query::Search { space, channel: Some(channel), text: "cat".into(), author: Some("@mochi:x".into()), files: true, links: false, before: Some((3, id(4))) }] {
+    for query in [Query::Feed { feed: Feed::Person(id(4)), before: Some(5), files: true, videos: false }, Query::Feed { feed: Feed::WatchFollowing, before: None, files: false, videos: false }, Query::Feed { feed: Feed::Person(id(4)), before: None, files: false, videos: true }, Query::Videos { text: "nap".into(), before: Some(5) }, Query::Stories { home: true }, Query::Post { post: id(21) }, Query::Comments { post: id(21), before: 5 }, Query::Profile { name: "@mochi:purr.example".into() }, Query::People { accounts: vec![id(4)] }, Query::Follows {}, Query::Activity { before: Some(5) }, Query::Keys {}, Query::DmKeys { space, claim: true }, Query::Voice { space, channel }, Query::Members { space, after: Some(id(4)) }, Query::Invites { space }, Query::Invite { invite: id(5) }, Query::Bans { space }, Query::Audit { space, before: Some(9) }, Query::Media { media: vec!["ab".into()] }, Query::Upload { upload: id(3), size: 5 }, Query::Search { space, channel: Some(channel), text: "cat".into(), author: Some("@mochi:x".into()), files: true, links: false, before: Some((3, id(4))) }] {
         same(FromApp::Get { id: 4, query });
     }
     let (by, at) = ("@mochi:purr.example".to_owned(), 7);
@@ -180,6 +195,7 @@ fn every_frame_reads_back() {
         Answer::People { people: vec![a_person()], files: files() },
         Answer::Follows { people: vec![a_person()], spaces: vec![space], files: files() },
         Answer::Activity { activity: vec![Activity { id: id(25), n: 1, at, what: Happened::Reply, by: a_person(), post: id(21), about: Some(id(23)), text: "purr".into(), seen: true }], more: false, files: files() },
+        Answer::Stories { people: vec![StoriesOf { by: a_person(), stories: vec![a_story()] }], more: true, files: files() },
         Answer::Invites { invites: vec![Invite { id: id(5), by: by.clone(), used: 1, uses: Some(2), until: None }] },
         Answer::Invite { space: a_space(), members: 3 },
         Answer::Bans { bans: vec![Ban { account: id(4), name: by.clone(), by: by.clone(), reason: "hissing".into(), at }] },
@@ -196,7 +212,7 @@ fn every_frame_reads_back() {
     let plain = Message { files: vec![], embeds: vec![], secret: None, ..message() };
     let (kind, data) = Change::MessageNew(plain).parts();
     let event = Event { n: 5, at: 7, by: "@mochi:purr.example".into(), channel: Some(channel), kind, data };
-    same(FromServer::Welcome { protocol: 1, session: id(5), features: vec![], time: 1, limits: Limits { message: MAX_TEXT, upload: 5 } });
+    same(FromServer::Welcome { protocol: 1, session: id(5), features: vec![], time: 1, limits: Limits { message: MAX_TEXT, upload: 5, video: 9 } });
     same(FromServer::Batch { log: LogId::Space(space), epoch: 1, from: 5, to: 6, events: vec![event], counts: counts.clone() });
     let state = Snapshot::Space { space: a_space(), roles: vec![a_role()], me: a_member(), channels: vec![a_channel()], counts, emotes: vec![Emote { id: id(8), name: "blep".into(), media: a_file().media }], calls: vec![in_call()], posts: PostsAt { last: 5, seen: 4 } };
     same(FromServer::Snapshot { log: LogId::Space(space), at: Position { epoch: 1, n: 6 }, state });
@@ -262,6 +278,18 @@ fn version_1_still_reads() {
     }).expect("a value");
     let action = Action::MessageSend { space: id(1), channel: id(2), message: id(3), text: "morning **all**".into(), reply: None, files: vec![], secret: None };
     assert_eq!(decode::<FromApp>(&encode(&sent)), Ok(FromApp::Do { id: 31, action }));
+
+    // Posts from before there were videos.
+    let post = "00000000-0000-0000-0000-000000000003";
+    let sent = cbor!({ "t" => "do", "id" => 32, "action" => "post.create", "data" => { "post" => post, "audience" => "public", "text" => "hi" } }).expect("a value");
+    let action = Action::PostCreate { post: id(3), audience: Audience::Public, text: "hi".into(), files: vec![], repost: None, video: None };
+    assert_eq!(decode::<FromApp>(&encode(&sent)), Ok(FromApp::Do { id: 32, action }));
+    let sent = cbor!({ "t" => "do", "id" => 33, "action" => "post.edit", "data" => { "post" => post, "text" => "ho" } }).expect("a value");
+    assert_eq!(decode::<FromApp>(&encode(&sent)), Ok(FromApp::Do { id: 33, action: Action::PostEdit { post: id(3), text: "ho".into(), video: None } }));
+    let sent = cbor!({ "t" => "get", "id" => 34, "get" => "feed", "data" => { "feed" => "home" } }).expect("a value");
+    assert_eq!(decode::<FromApp>(&encode(&sent)), Ok(FromApp::Get { id: 34, query: Query::Feed { feed: Feed::Home, before: None, files: false, videos: false } }));
+    let limits = cbor!({ "message" => 4000, "upload" => 5 }).expect("a value");
+    assert_eq!(limits.deserialized::<Limits>().expect("still reads"), Limits { message: 4000, upload: 5, video: 0 });
 }
 
 #[test]

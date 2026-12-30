@@ -7,11 +7,11 @@ use purrlor_core::{Status, protocol::{Action, Answer, Code, Feed, File, MAX_BIO,
 use serde_json::json;
 
 use crate::{
-    dms, feed::FeedList, files::{self, Files}, page, social::{Face, Known, Social, To, Who, called, handle, home, use_social},
+    dms, feed::FeedList, files::{self, Files}, page, social::{Face, Known, Show, Social, To, Who, called, handle, home, use_social},
     state::{App, At, Open, use_app}, ui::{Dialog, Field, Icon}, upload::{Chosen, use_uploads}, words,
 };
 
-const TABS: [&str; 3] = ["Posts", "Pictures", "Page"];
+const TABS: [&str; 4] = ["Posts", "Pictures", "Videos", "Page"];
 const PICTURES: &str = "image/png,image/jpeg,image/gif,image/webp";
 
 /// A colour as it is safe to put in a style: `#rrggbb` and nothing else.
@@ -21,7 +21,7 @@ pub fn colour(color: &str) -> Option<&str> {
 }
 
 /// Asks for a profile and keeps it.
-async fn ask(app: App, social: Social, addresses: files::Addresses, name: String) -> Result<Rc<Theirs>, Code> {
+pub async fn ask(app: App, social: Social, addresses: files::Addresses, name: String) -> Result<Rc<Theirs>, Code> {
     let client = app.now().ok_or(Code::HomeOffline)?;
     match client.get(Query::Profile { name: name.clone() }).await? {
         Answer::Profile { profile, files } => {
@@ -112,12 +112,19 @@ pub fn Profile(name: String) -> Element {
             }
         };
     }
-    let files = tab == "Pictures";
+    let (show, label, empty) = match tab {
+        "Pictures" => (Show::Files, "Their pictures", "No pictures or videos here."),
+        "Videos" => (Show::Videos, "Their videos", "No videos here."),
+        _ => (Show::All, "Their posts", "No posts here."),
+    };
     rsx! {
         // A list of one, so that each tab has its own.
-        for key in [format!("{person}-{files}")] {
-            FeedList { key: "{key}", feed: Feed::Person(person), files, label: if files { "Their pictures" } else { "Their posts" }, empty: if files { "No pictures or videos here." } else { "No posts here." },
+        for key in [format!("{person}-{tab}")] {
+            FeedList { key: "{key}", feed: Feed::Person(person), show, grid: show == Show::Videos, label, empty,
                 {head.clone()}
+                if own && show == Show::Videos {
+                    button { class: "wide upload", r#type: "button", onclick: move |_| app.show(Open::Upload), Icon { name: "upload" } "Put a video on WATCH" }
+                }
             }
         }
     }

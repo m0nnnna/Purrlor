@@ -3,7 +3,7 @@
 | Folder | What it is |
 |---|---|
 | `protocol` | What apps and servers say to each other, as types. [docs/protocol.md](../docs/protocol.md) explains it |
-| `server` | `purrlor-server`: accounts, Spaces and their logs, files, link embeds, search, posts with their feeds and profiles, mentions and notifications (with Web Push), who may be in which call, and DMs it can't read, on PostgreSQL. LiveKit carries the calls |
+| `server` | `purrlor-server`: accounts, Spaces and their logs, files, link embeds, search, posts with their feeds and profiles, videos and stories, mentions and notifications (with Web Push), who may be in which call, and DMs it can't read, on PostgreSQL. LiveKit carries the calls |
 | `core` | `purrlor-core`: the app's own database, catching up, the queue of unsent messages, and the encryption of DMs |
 | `app` | `purrlor-app`: the screens, in Dioxus, for the browser and the desktop. `app/web` is what only a page can do |
 | `deploy` | An image and a compose file for a test server, web app included |
@@ -27,7 +27,7 @@ node dev/calls.mjs
 `cargo test` includes `core/tests/network.rs`, which cuts the network 1,000 times and takes about 40 seconds,
 and `core/tests/roles.rs`, which changes roles and channels at random and takes about 20. Who may do what is
 decided by `protocol/src/can.rs` alone, and `server/tests/roles.rs` tries to get around it.
-The last three need `npm ci` in `apps/web`, for Playwright. `dev/screens.mjs` plays twenty-five stories with the real
+The last three need `npm ci` in `apps/web`, for Playwright. `dev/screens.mjs` plays twenty-eight stories with the real
 screens (one of them needs Playwright's whole Chromium, since the headless shell shows no notifications); give it one's name to run only that, and `SHOTS=folder` for pictures. `dev/speed.mjs` measures the app
 against the plan's targets: run it on the full build, with nothing else going on.
 
@@ -63,6 +63,29 @@ new subscriptions when they next start. The server's own origin is the VAPID sub
 `feed_clock` after every other lock, so numbers turn up in order. Each part of the home feed is read from an
 index that is in order, only as far as a page goes. `server/tests/posts.rs` tries that with 100,000 posts, and with
 everyone changing the same few posts at once.
+
+## Videos and stories
+
+A video is a post with a `title`: there is no second way to say who sees one. Its lists are indexes on posts that
+have a title (`migrations/0008_watch.sql`). Stories have their own table, and `live!` in `server/src/stories.rs`
+is the one place that says one is still there: lists, files and seen marks all use it, so nothing waits for the
+tidying. `server/tests/watch.rs` tries to get round both.
+
+- **A list must ask `seen!` itself**, although the page it fills asks again: otherwise hidden posts take up places.
+- Only the file of a video may be larger than an upload. Whatever else takes a file goes through `Doing::files`,
+  which holds it to the upload limit, since the file may be someone's video seen elsewhere.
+
+In the app: `app/src/video.rs` (the card, the player, uploading and editing) and `stories.rs` (the rows, the viewer
+and adding one). The player and the viewer are run by `page.js` (`player`, `story`).
+
+- **The player's address runs out** while a video is watched or paused. The page asks for a new one a minute
+  early, or when the element says it failed, and goes on at the same second.
+- The page keeps a chosen video's `File` after it is uploaded (`videos`), to take its thumbnail from it.
+- A recording may say its length is endless. `measure` seeks to the end to find it.
+- Headless Chromium doesn't seek with the arrow keys by itself, WebKitGTK does nothing with space but scroll, and a
+  control with the focus would do either twice, so the player does both for all of them.
+- A browser may refuse to start a video with sound. It starts without, under a button that turns it on.
+- In a Dioxus component's prop, `if x { "a" } else { "b" }` makes a `String`: bind a `&'static str` first.
 
 ## The app
 
@@ -117,7 +140,8 @@ its picture passed to the Linux web view, and the Android build) are in the hist
 
 The screens for posts are `app/src/feed.rs` (their frame and a feed), `card.rs` (a post), `thread.rs` (a post with its
 comments), `write.rs` (the boxes), `profile.rs` and `activity.rs`, and `social.rs` is what they share. Their places are
-`/home`, `/everyone`, `/s/<space>/posts`, `/p/<post>`, `/u/<name>` and `/activity`.
+`/home`, `/everyone`, `/s/<space>/posts`, `/p/<post>`, `/u/<name>` and `/activity`, and for videos `/watch`,
+`/watch/following` and `/watch/search/<words>`.
 
 - **Posts aren't in the store.** A screen asks for a page, and `Social` keeps the last eight feeds, one post with its
   comments and the profiles seen while the app runs, so that going back finds them as they were. Nothing is saved.

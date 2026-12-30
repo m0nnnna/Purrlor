@@ -4,7 +4,7 @@ use dioxus::prelude::*;
 use purrlor_core::protocol::{Answer, ByteBuf, Code, File, Id, MAX_FILES, Query};
 use serde_json::{Value, json};
 
-use crate::{host, page::{self, use_page}, state::{App, use_app}, ui::Icon, words};
+use crate::{host, page::{self, use_page}, state::{App, use_app}, ui::Icon, video::is_playable, words};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sending {
@@ -14,6 +14,9 @@ pub struct Sending {
     pub sent: u64,
     /// A video's shape, as the page found it.
     claim: (u32, u32),
+    /// Its type, and for a video its length in seconds: 0 if the page couldn't say.
+    pub kind: String,
+    pub duration: f64,
     /// In a DM: what it was before it was encrypted, and what opens it. That goes into the message.
     pub closed: Option<File>,
     pub file: Option<File>,
@@ -23,7 +26,7 @@ pub struct Sending {
 impl Sending {
     /// One that was sent before, such as the file of a draft.
     pub fn kept(key: u64, file: File) -> Self {
-        Self { key, name: file.name.clone(), size: file.size, sent: file.size, claim: (0, 0), closed: None, file: Some(file), failed: None }
+        Self { key, name: file.name.clone(), size: file.size, sent: file.size, claim: (0, 0), kind: file.kind.clone(), duration: 0.0, closed: None, file: Some(file), failed: None }
     }
 }
 
@@ -105,6 +108,17 @@ struct Closed {
 /// Takes the files that are dropped on or pasted into the element with this ID, or picked for it. If the element
 /// has `data-secret`, the page encrypts them first.
 pub fn use_uploads(element: String, most: usize, secret: bool) -> Signal<Vec<Sending>> {
+    use_uploads_checked(element, most, secret, false, |_, _, _| None)
+}
+
+/// The most bytes a file may have here, or the file of a video. Nothing was said by a server that wasn't reached yet.
+pub fn limit(app: App, video: bool) -> u64 {
+    app.note(if video { "video limit" } else { "upload limit" }).and_then(|note| note.parse().ok()).filter(|most| *most > 0).unwrap_or(u64::MAX)
+}
+
+/// The same, but `refuse` says why a file isn't taken at all, from its size and what the page found out about it.
+/// With `videos` an MP4 or WebM may be as large as a video of WATCH.
+pub fn use_uploads_checked(element: String, most: usize, secret: bool, videos: bool, refuse: impl Fn(App, u64, &Value) -> Option<&'static str> + 'static) -> Signal<Vec<Sending>> {
     let app = use_app();
     let mut list: Signal<Vec<Sending>> = use_signal(Vec::new);
     use_page("attach", element, move |news| {
@@ -122,11 +136,21 @@ pub fn use_uploads(element: String, most: usize, secret: bool) -> Signal<Vec<Sen
                     app.say_bad(format!("{name} is empty."));
                     continue;
                 }
+                if let Some(why) = refuse(app, size, one) {
+                    app.say_bad(why);
+                    page::call("unpick", &[json!(key)]);
+                    continue;
+                }
                 let side = |name: &str| one[name].as_u64().and_then(|side| u32::try_from(side).ok()).unwrap_or(0);
                 let claim = (side("width"), side("height"));
-                list.write().push(Sending { key, name, size, sent: 0, claim, closed: None, file: None, failed: None });
+                let kind = one["type"].as_str().unwrap_or("").to_owned();
+                let duration = one["duration"].as_f64().unwrap_or(0.0);
+                // It stays in the list, saying why it doesn't go.
+                let large = size > limit(app, videos && is_playable(&kind));
+                let failed = large.then(|| why(Code::TooLarge).to_owned());
+                list.write().push(Sending { key, name, size, sent: 0, claim, kind, duration, closed: None, file: None, failed });
                 // An encrypted one goes once the page is done with it.
-                if !secret {
+                if !secret && !large {
                     spawn(start(app, list, key, size, claim));
                 }
             }
@@ -135,6 +159,10 @@ pub fn use_uploads(element: String, most: usize, secret: bool) -> Signal<Vec<Sen
         let Some(key) = news["key"].as_u64() else { return };
         if news["closed"].is_object() {
             let Ok(Closed { kind, size, width, height, sealed, key: opens }) = serde_json::from_value(news["closed"].clone()) else { return };
+            // One that is too large already says so.
+            if list.peek().iter().any(|one| one.key == key && one.failed.is_some()) {
+                return page::call("unpick", &[json!(key)]);
+            }
             let shape = list.peek().iter().find(|one| one.key == key).map(|one| one.claim);
             let (width, height) = if width > 0 { (width, height) } else { shape.unwrap_or_default() };
             let file = File { kind, size, width, height, key: Some(opens), ..File::default() };

@@ -3,18 +3,20 @@
 //   docker compose -f crates/dev/compose.yml up -d --wait
 //   cargo build -p purrlor-server --features test-sites --example test-server && cargo build -p purrlor-server
 //   node dev/web.mjs                                       (all in crates/)
-//   node crates/dev/screens.mjs [part]                    (needs apps/web's npm ci, for Playwright)
+//   node crates/dev/screens.mjs [part…]                   (needs apps/web's npm ci, for Playwright)
 //
 // Each part is a story with people of its own, and they run side by side. SHOTS=folder keeps pictures.
 import assert from 'node:assert/strict';
 import { createDecipheriv, createECDH, createHmac, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
 import { chromium, passkeyDevice, seed, start } from './server.mjs';
 
-const only = process.argv[2];
+const only = process.argv.slice(2);
 
 /** A picture of a shape: a square grid in two colours. */
 function png(width, height) {
@@ -229,7 +231,435 @@ async function turnOnNotifications(page) {
   await page.waitForFunction(() => document.querySelector('.dialog [role=switch]').checked);
 }
 
+const clips = mkdtempSync(join(tmpdir(), 'purrlor-clips-'));
+/** A small video made by ffmpeg: its test picture, which shows the seconds going by. */
+function clip(name, seconds, { size = '640x360', rate = '300k', live = false } = {}) {
+  const file = join(clips, `${name}.webm`);
+  execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `testsrc=size=${size}:rate=25:duration=${seconds}`, '-f', 'lavfi', '-i', `sine=duration=${seconds}`,
+    '-c:v', 'libvpx', '-b:v', rate, '-minrate', rate, '-g', '25', '-deadline', 'realtime', '-cpu-used', '8', '-c:a', 'libopus', '-shortest', ...(live ? ['-live', '1'] : []), file]);
+  return file;
+}
+const choose = async (page, name, files) => {
+  const chooser = page.waitForEvent('filechooser');
+  await button(page, name).click();
+  await (await chooser).setFiles(files);
+};
+/** Puts a video on WATCH by the window for it, which is open afterwards only if something is wrong. */
+async function putOnWatch(page, file, title, { about, who } = {}) {
+  await page.getByRole('button', { name: 'Put a video on WATCH' }).first().click();
+  const window = page.getByRole('dialog', { name: 'Put a video on WATCH' });
+  await choose(page, 'Choose an MP4 or WebM', file);
+  await window.getByLabel('Title', { exact: true }).fill(title);
+  if (about) await window.getByLabel('Description').fill(about);
+  if (who) await window.getByLabel('Who sees it').selectOption({ label: who });
+  await window.locator('.thumb-choice img').waitFor();
+  await window.getByRole('button', { name: 'Post', exact: true }).click();
+  await window.waitFor({ state: 'detached' });
+}
+const card = (page, title) => page.locator('.video-card').filter({ has: page.locator('h3', { hasText: title }) });
+/** What the player of the page is doing. */
+const playing = (page) => page.locator('.watch-player video').evaluate((video) => ({ at: video.currentTime, paused: video.paused, muted: video.muted, wide: video.videoWidth, error: video.error?.code ?? 0, length: video.duration }));
+const toWatch = async (page) => {
+  if (!(await page.locator('.rail').isVisible())) await button(page, 'Back to the channels').click();
+  await button(page, 'WATCH').click();
+  await page.waitForURL(`${origin}/watch`);
+};
+
 const parts = {
+  /** WATCH: putting a video there with a picture taken from it, finding it, watching it, and an address that runs out. */
+  async watch() {
+    const mochi = await signUp('reedmace');
+    await makeSpace(mochi, 'Reeds');
+    const pepper = await signUp('duckweed');
+    await makeSpace(pepper, 'Pond');
+    await toWatch(mochi);
+    await mochi.getByText('No videos for everyone yet.').or(mochi.locator('.video-card').first()).waitFor();
+
+    // Something that isn't a video is refused with a sentence, and what was typed isn't thrown away without asking.
+    await button(mochi, 'Put a video on WATCH').click();
+    const window = mochi.getByRole('dialog', { name: 'Put a video on WATCH' });
+    await choose(mochi, 'Choose an MP4 or WebM', { name: 'cat.png', mimeType: 'image/png', buffer: png(600, 315) });
+    await mochi.getByText('Choose an MP4 or WebM video.').waitFor();
+    await choose(mochi, 'Choose an MP4 or WebM', { name: 'broken.webm', mimeType: 'video/webm', buffer: Buffer.from('not a video at all') });
+    await mochi.getByText("This video can't be played here.").waitFor();
+    assert.equal(await window.getByRole('button', { name: 'Post', exact: true }).isDisabled(), true);
+    await window.getByLabel('Title', { exact: true }).fill('Half made');
+    await mochi.keyboard.press('Escape');
+    await mochi.getByText("This isn't saved.").waitFor();
+    await button(mochi, 'Throw it away').click();
+    await window.waitFor({ state: 'detached' });
+
+    const long = clip('long', 60, { rate: '2500k' });
+    await putOnWatch(mochi, long, 'Seconds going by', { about: 'A clock in colours, for the pond.' });
+    await card(mochi, 'Seconds going by').locator('img').waitFor();
+    assert.equal(await card(mochi, 'Seconds going by').locator('.running').textContent(), '1:00');
+    await putOnWatch(mochi, clip('second', 4, { size: '360x640' }), 'Standing up');
+    // A recording says nothing about how long it is, and its length is found all the same.
+    await putOnWatch(mochi, clip('third', 3, { live: true }), 'Only for reeds', { who: 'Reeds' });
+    await card(mochi, 'Standing up').waitFor();
+    // What is for a Space isn't on WATCH's newest, which is for everyone.
+    assert.equal(await card(mochi, 'Only for reeds').count(), 0);
+    await eventually(() => sql("select count(*) from posts p join accounts a on a.id = p.account where a.name = 'reedmace' and p.title is not null") === '3', 'all three are there');
+    assert.equal(sql("select duration from posts where title = 'Only for reeds'"), '3');
+    await shot(mochi, 'watch-latest');
+
+    await toWatch(pepper);
+    await card(pepper, 'Seconds going by').locator('img').waitFor();
+    await pepper.getByRole('searchbox', { name: 'Search videos' }).fill('pond clock');
+    await pepper.getByRole('searchbox', { name: 'Search videos' }).press('Enter');
+    await pepper.waitForURL(/\/watch\/search\/pond%20clock$/);
+    await card(pepper, 'Seconds going by').waitFor();
+    assert.equal(await pepper.locator('.video-card').count(), 1);
+    await shot(pepper, 'watch-search');
+    await pepper.goBack();
+    await pepper.waitForURL(`${origin}/watch`);
+    await card(pepper, 'Standing up').waitFor();
+    await pepper.getByRole('link', { name: 'Following', exact: true }).click();
+    await pepper.getByText('Nothing here yet.').waitFor();
+    await pepper.getByRole('link', { name: 'Latest', exact: true }).click();
+
+    // The address of the video is only given part by part here, so that the player has to come back for more.
+    let refuse = 0;
+    let refused = 0;
+    await pepper.route(/\/media\//, async (route) => {
+      const range = /bytes=(\d+)-/.exec(route.request().headers().range ?? '');
+      if (!range) return route.continue();
+      if (refuse > 0) {
+        refuse--;
+        refused++;
+        return route.fulfill({ status: 403, body: 'no' });
+      }
+      const from = Number(range[1]);
+      const answer = await route.fetch({ headers: { ...route.request().headers(), range: `bytes=${from}-${from + 400_000}` } });
+      await route.fulfill({ response: answer });
+    });
+    await card(pepper, 'Seconds going by').locator('h3 a').click();
+    await pepper.waitForURL(/\/p\/[0-9a-f-]+$/);
+    await pepper.getByRole('heading', { name: 'Seconds going by' }).waitFor();
+    await eventually(async () => (await playing(pepper)).at > 1, 'it plays');
+    await eventually(() => sql("select views from posts where title = 'Seconds going by'") === '1', 'the view is counted');
+    assert.equal((await playing(pepper)).wide, 640);
+    await shot(pepper, 'watch-video');
+
+    // Seeking, by the keys of the player itself.
+    await pepper.locator('.watch-player video').focus();
+    await pepper.keyboard.press('Space');
+    await eventually(async () => (await playing(pepper)).paused, 'space pauses');
+    const before = (await playing(pepper)).at;
+    await pepper.keyboard.press('ArrowRight');
+    await eventually(async () => (await playing(pepper)).at > before + 3, 'the arrow goes on');
+    await pepper.locator('.watch-player video').evaluate((video) => (video.currentTime = 30));
+    await eventually(async () => Math.abs((await playing(pepper)).at - 30) < 1, 'it seeks');
+
+    // An address that ran out while it played: a new one, and on at the same second.
+    await pepper.keyboard.press('Space');
+    await eventually(async () => !(await playing(pepper)).paused, 'space plays');
+    refuse = 1;
+    await pepper.locator('.watch-player video').evaluate((video) => (video.currentTime = 50));
+    await eventually(() => refused === 1, 'the old address is refused');
+    await eventually(async () => {
+      const now = await playing(pepper);
+      return !now.error && !now.paused && now.at > 50.5;
+    }, 'it goes on where it was');
+    // And one that ran out during hours of pause: it is replaced before anything is asked of the old one.
+    await pepper.locator('.watch-player video').evaluate((video) => {
+      video.pause();
+      video.currentTime = 20;
+    });
+    await wait(500);
+    await pepper.evaluate(() => {
+      const real = Date.now;
+      Date.now = () => real() + 3 * 3600_000;
+      window.loads = 0;
+      document.querySelector('.watch-player video').addEventListener('loadstart', () => window.loads++);
+    });
+    await pepper.locator('.watch-player video').evaluate((video) => video.play());
+    await eventually(async () => (await pepper.evaluate(() => window.loads)) === 1, 'the source is set again');
+    await eventually(async () => {
+      const now = await playing(pepper);
+      return !now.paused && now.at > 20 && now.at < 30;
+    }, 'on from the same second');
+    await pepper.evaluate(() => location.reload());
+    await pepper.getByRole('heading', { name: 'Seconds going by' }).waitFor();
+    await eventually(async () => (await playing(pepper)).at > 0.5, 'it plays again');
+    await wait(500);
+    assert.equal(sql("select views from posts where title = 'Seconds going by'"), '1', 'once a day');
+
+    // Follow, like, comment, and another of theirs, which doesn't leave this one playing.
+    await button(pepper, 'Follow').click();
+    await button(pepper, 'Following').waitFor();
+    await button(pepper, 'Like').click();
+    await pepper.locator('.writer textarea').fill('I watched all of it');
+    await button(pepper, 'Send').click();
+    await pepper.locator('.comment', { hasText: 'I watched all of it' }).waitFor();
+    await card(pepper, 'Standing up').locator('h3 a').click();
+    await pepper.getByRole('heading', { name: 'Standing up', level: 1 }).waitFor();
+    assert.equal(await pepper.locator('video').count(), 1);
+    await eventually(async () => (await playing(pepper)).wide === 360, 'the other one');
+    await shot(pepper, 'watch-video-upright');
+    await toWatch(pepper);
+    await pepper.getByRole('link', { name: 'Following', exact: true }).click();
+    await card(pepper, 'Seconds going by').waitFor();
+
+    // In the other's feed it is a video card, and its writer changes and deletes it from their profile.
+    await mochi.getByRole('button', { name: /^Feed/ }).click();
+    await mochi.getByRole('link', { name: 'Home', exact: true }).click();
+    await mochi.locator('.post .video-link', { hasText: 'Seconds going by' }).locator('img').waitFor();
+    assert.equal(await mochi.locator('.post video').count(), 0);
+    await shot(mochi, 'watch-in-feed');
+    await mochi.getByRole('link', { name: 'You', exact: true }).click();
+    await button(mochi, 'Videos').click();
+    await card(mochi, 'Standing up').locator('img').waitFor();
+    await eventually(async () => (await mochi.locator('.video-card').count()) === 3, 'all of theirs, whoever they are for');
+    await shot(mochi, 'watch-profile');
+    await card(mochi, 'Standing up').getByRole('button', { name: 'More' }).click();
+    await button(mochi, 'Edit').click();
+    const edit = mochi.getByRole('dialog', { name: 'Change the video' });
+    await edit.getByLabel('Title', { exact: true }).fill('Standing tall');
+    await choose(mochi, 'Choose another picture', { name: 'mine.png', mimeType: 'image/png', buffer: png(640, 360) });
+    await edit.locator('.thumb-choice img').waitFor();
+    await eventually(async () => await edit.getByRole('button', { name: 'Save' }).isEnabled(), 'it is up');
+    await shot(mochi, 'watch-edit');
+    await edit.getByRole('button', { name: 'Save' }).click();
+    await card(mochi, 'Standing tall').waitFor();
+    await eventually(() => sql("select count(*) from posts where title = 'Standing tall' and edited is not null") === '1', 'saved');
+    await card(mochi, 'Standing tall').getByRole('button', { name: 'More' }).click();
+    await button(mochi, 'Delete').click();
+    await button(mochi, 'Delete it').click();
+    await card(mochi, 'Standing tall').waitFor({ state: 'detached' });
+    await eventually(() => sql("select count(*) from posts where title = 'Standing tall'") === '0', 'deleted');
+
+    // Many of them: only those near the screen are drawn, nothing moves as their pictures come, and going back
+    // finds the same place.
+    sql(`with src as (select * from posts where title = 'Seconds going by'), clock as (update feed_clock set last = last + 80 returning last - 80 as before),
+      made as (insert into posts (id, account, n, at, audience, text, files, title, duration, thumbnail)
+        select gen_random_uuid(), src.account, before + i, src.at, 'public', '', src.files, 'Seeded ' || i, src.duration, src.thumbnail from src, clock, generate_series(1, 80) i returning id)
+      insert into post_media (post, hash, embed) select made.id, m.hash, m.embed from made, post_media m, src where m.post = src.id and m.comment is null`);
+    await toWatch(pepper);
+    await pepper.reload();
+    await card(pepper, 'Seeded 80').locator('img').waitFor();
+    const grid = pepper.locator('.grid-feed');
+    const place = () => card(pepper, 'Seeded 50').evaluate((card) => card.getBoundingClientRect().top);
+    await eventually(async () => {
+      await grid.evaluate((feed) => (feed.scrollTop += 500));
+      return (await card(pepper, 'Seeded 50').count()) === 1;
+    }, 'down the grid');
+    await card(pepper, 'Seeded 50').evaluate((card) => card.scrollIntoView({ block: 'center' }));
+    await wait(800);
+    assert((await pepper.locator('.video-card').count()) < 60, 'only those near are drawn');
+    const placed = await place();
+    await wait(800);
+    assert.equal(await place(), placed, 'it stays put');
+    await card(pepper, 'Seeded 50').locator('h3 a').click();
+    await pepper.getByRole('heading', { name: 'Seeded 50', level: 1 }).waitFor();
+    await button(pepper, 'Back').click();
+    await card(pepper, 'Seeded 50').waitFor();
+    await eventually(async () => Math.abs((await place()) - placed) < 2, 'the same place');
+    await shot(pepper, 'watch-many');
+
+    // A browser that won't start a video with its sound: it starts without, and says how to turn it on.
+    await pepper.evaluate(() => {
+      const play = HTMLMediaElement.prototype.play;
+      HTMLMediaElement.prototype.play = function () {
+        return this.muted || window.pressed ? play.call(this) : Promise.reject(new DOMException('no', 'NotAllowedError'));
+      };
+    });
+    await card(pepper, 'Seeded 50').locator('h3 a').click();
+    await button(pepper, 'Turn the sound on').waitFor();
+    await eventually(async () => {
+      const now = await playing(pepper);
+      return now.muted && !now.paused;
+    }, 'playing without sound');
+    await pepper.evaluate(() => (window.pressed = true));
+    await button(pepper, 'Turn the sound on').click();
+    await button(pepper, 'Turn the sound on').waitFor({ state: 'detached' });
+    assert.equal((await playing(pepper)).muted, false);
+  },
+
+  /** Stories: adding, watching one after another, what has been seen, and taking one back. */
+  async stories() {
+    const mochi = await signUp('frogbit');
+    await makeSpace(mochi, 'Lily');
+    const pepper = await signUp('hornwort');
+    await makeSpace(pepper, 'Stem');
+    const home = async (page) => {
+      await page.getByRole('button', { name: /^Feed/ }).click();
+      await page.getByRole('region', { name: 'Stories' }).waitFor();
+    };
+    const add = async (page, text, file) => {
+      await button(page, 'Add to your story').click();
+      const window = page.getByRole('dialog', { name: 'Add to your story' });
+      if (file) {
+        await choose(page, 'Choose a picture or a video', file);
+        await window.locator('.chosen li small').waitFor();
+      }
+      await window.locator('#story-text').fill(text);
+      await window.getByRole('button', { name: 'Add', exact: true }).click();
+      await window.waitFor({ state: 'detached' });
+    };
+    await home(mochi);
+    await add(mochi, 'Words that stay a day');
+    await add(mochi, 'A picture of squares', { name: 'squares.png', mimeType: 'image/png', buffer: png(600, 900) });
+    await add(mochi, 'A short film', clip('story', 3, { size: '360x640' }));
+    await eventually(() => sql("select count(*) from stories s join accounts a on a.id = s.account where a.name = 'frogbit'") === '3', 'three stories');
+    await button(mochi, 'Watch your story').waitFor();
+    await shot(mochi, 'stories-row-own');
+
+    // Home has those one follows, so first that.
+    await pepper.goto(`${origin}/u/frogbit`);
+    await button(pepper, 'Follow').click();
+    await button(pepper, 'Following').waitFor();
+    await pepper.goto(`${origin}/home`);
+    const theirs = pepper.getByRole('button', { name: "frogbit's story, new" });
+    await theirs.waitFor();
+    await theirs.click();
+    const viewer = pepper.getByRole('dialog', { name: /^Story of/ });
+    await viewer.getByText('Words that stay a day').waitFor();
+    await viewer.getByText('1 of 3').waitFor();
+    assert.equal(await viewer.getByRole('button', { name: 'Delete this story' }).count(), 0);
+    await shot(pepper, 'stories-words');
+    // A picture stays five seconds, and holding it keeps it there.
+    await pepper.keyboard.press('ArrowRight');
+    await viewer.locator('.story-stage img').waitFor();
+    const stage = await viewer.locator('.story-stage').boundingBox();
+    await pepper.mouse.move(stage.x + stage.width / 2, stage.y + stage.height / 2);
+    await pepper.mouse.down();
+    await wait(6000);
+    await viewer.getByText('2 of 3').waitFor({ timeout: 100 });
+    await pepper.mouse.up();
+    await viewer.getByText('2 of 3').waitFor({ timeout: 100 });
+    await shot(pepper, 'stories-picture');
+    // Then by itself to the film, which goes on to its end and closes the lot.
+    await viewer.getByText('3 of 3').waitFor({ timeout: 8000 });
+    await viewer.locator('.story-stage video').waitFor();
+    await viewer.waitFor({ state: 'detached', timeout: 10000 });
+    await pepper.getByRole('button', { name: "frogbit's story, seen" }).waitFor();
+    await eventually(() => sql("select count(*) from stories_seen v join accounts a on a.id = v.account where a.name = 'hornwort'") === '3', 'seen, on the server');
+    assert.equal(new URL(pepper.url()).pathname, '/home');
+
+    // Left third back, elsewhere on, and the browser's back closes it and stays where one was.
+    await pepper.getByRole('button', { name: "frogbit's story, seen" }).click();
+    await viewer.getByText('1 of 3').waitFor();
+    await viewer.locator('.story-stage').click({ position: { x: stage.width * 0.8, y: 100 } });
+    await viewer.getByText('2 of 3').waitFor();
+    await viewer.locator('.story-stage').click({ position: { x: stage.width * 0.1, y: 100 } });
+    await viewer.getByText('1 of 3').waitFor();
+    // Hidden, it waits.
+    await pepper.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await wait(6000);
+    await viewer.getByText('1 of 3').waitFor({ timeout: 100 });
+    await pepper.evaluate(() => {
+      delete document.visibilityState;
+      delete document.hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await pepper.goBack();
+    await viewer.waitFor({ state: 'detached' });
+    assert.equal(new URL(pepper.url()).pathname, '/home');
+    await pepper.getByRole('button', { name: "frogbit's story, seen" }).click();
+    await pepper.keyboard.press('Escape');
+    await viewer.waitFor({ state: 'detached' });
+    assert.equal(new URL(pepper.url()).pathname, '/home');
+    // The back button still leads out of the feed, not through closed stories.
+    await pepper.goBack();
+    await eventually(() => !pepper.url().endsWith('/home'), 'back leaves');
+
+    // One that runs out while it is open makes way for the next.
+    await home(pepper);
+    await toWatch(pepper);
+    sql("update stories set at = (extract(epoch from now()) * 1000)::bigint - 86390000 where text = 'Words that stay a day'");
+    await pepper.reload();
+    await pepper.locator('.stories button[data-seen]').first().waitFor();
+    await pepper.getByRole('button', { name: "frogbit's story, seen" }).click();
+    await viewer.getByText('Words that stay a day').waitFor();
+    await viewer.getByRole('button', { name: 'Pause' }).click();
+    await pepper.getByText('That story has ended.').waitFor({ timeout: 15000 });
+    await viewer.getByText('1 of 2').waitFor();
+    await pepper.keyboard.press('Escape');
+
+    // One's own can be taken back.
+    await mochi.reload();
+    await button(mochi, 'Watch your story').click();
+    const own = mochi.getByRole('dialog', { name: /^Story of/ });
+    // It doesn't move on while they are asked, and does once it may stay.
+    await own.getByText('1 of 2').waitFor();
+    await own.getByRole('button', { name: 'Delete this story' }).click();
+    await wait(6000);
+    await own.getByText('1 of 2').waitFor({ timeout: 100 });
+    await own.getByRole('button', { name: 'Keep it' }).click();
+    await own.getByText('2 of 2').waitFor({ timeout: 8000 });
+    await mochi.keyboard.press('ArrowLeft');
+    await own.getByText('1 of 2').waitFor();
+    await own.getByRole('button', { name: 'Delete this story' }).click();
+    await own.getByRole('button', { name: 'Delete it' }).click();
+    await own.getByText('of 1').waitFor();
+    await eventually(() => sql("select count(*) from stories s join accounts a on a.id = s.account where a.name = 'frogbit' and s.at > (extract(epoch from now()) * 1000)::bigint - 86400000") === '1', 'taken back');
+  },
+
+  /** The box for a post puts its one video on WATCH too, and all of it on a phone. */
+  async phonewatch() {
+    const page = await signUp('butterbur', { viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true, colorScheme: 'light' });
+    await makeSpace(page, 'Bank');
+    const fits = async () => assert.equal(await page.evaluate(() => [...document.querySelectorAll('.social *, .story-frame *')].every((part) => part.closest('.places, .stories') || part.getBoundingClientRect().right <= innerWidth + 0.5) && document.documentElement.scrollWidth <= innerWidth), true, 'nothing sticks out');
+    await button(page, 'Back to the channels').click().catch(() => {});
+    await page.getByRole('button', { name: /^Feed/ }).click();
+    await page.waitForURL(`${origin}/home`);
+    const form = page.locator('.column > .writer');
+    // A picture in the place of a video that was to go on WATCH is a post like any other.
+    await choose(page, 'Add pictures or videos', clip('boxed', 4));
+    await form.getByLabel('Put it on WATCH too').check();
+    await form.getByLabel('Title', { exact: true }).fill('Not this one');
+    await form.locator('.chosen li button').click();
+    await choose(page, 'Add pictures or videos', { name: 'cat.png', mimeType: 'image/png', buffer: png(600, 315) });
+    await form.locator('.chosen li small').waitFor();
+    await write(page, 'Only a picture', 'Everyone');
+    await eventually(() => sql("select count(*) from posts where text = 'Only a picture' and title is null") === '1', 'a post like any other');
+    sql("delete from posts where text = 'Only a picture'");
+    await choose(page, 'Add pictures or videos', clip('boxed', 4));
+    await form.getByLabel('Put it on WATCH too').check();
+    await form.getByLabel('Title', { exact: true }).fill('A very-long-title-that-has-no-place-to-break-at-all-and-goes-on-and-on-and-on');
+    await form.locator('.thumb-choice img').waitFor();
+    await fits();
+    await shot(page, 'phone-compose');
+    await write(page, 'From the box', 'Everyone');
+    await page.locator('.post .video-link img').waitFor();
+    await eventually(() => sql("select count(*) from posts p join accounts a on a.id = p.account where a.name = 'butterbur' and title is not null and duration = 4") === '1', 'one post with a video part');
+    assert.equal(sql("select count(*) from posts p join accounts a on a.id = p.account where a.name = 'butterbur'"), '1');
+
+    await button(page, 'Back').click();
+    await page.locator('.channels').waitFor();
+    await button(page, 'WATCH').click();
+    await page.locator('.video-card img').first().waitFor();
+    assert.equal(await page.locator('.rail').isVisible(), false);
+    await button(page, 'Add to your story').click();
+    await page.locator('#story-text').fill('From a phone');
+    await button(page, 'Add').click();
+    await button(page, 'Watch your story').waitFor();
+    await eventually(async () => (await page.locator('.story.own button[data-new]').count()) === 1, 'it is there');
+    await fits();
+    await shot(page, 'phone-watch');
+    await button(page, 'Watch your story').click();
+    await page.getByRole('dialog', { name: /^Story of/ }).getByText('From a phone').waitFor();
+    await fits();
+    await shot(page, 'phone-story');
+    await button(page, 'Close').click();
+    await page.locator('.video-card h3 a').first().click();
+    await page.getByRole('heading', { level: 1 }).waitFor();
+    await eventually(async () => (await playing(page)).at > 0.3, 'it plays');
+    await fits();
+    await shot(page, 'phone-video');
+    await button(page, 'Back').click();
+    await page.waitForURL(`${origin}/watch`);
+    await button(page, 'Put a video on WATCH').click();
+    await page.getByRole('dialog', { name: 'Put a video on WATCH' }).waitFor();
+    await fits();
+    await shot(page, 'phone-upload');
+  },
+
   /** Posts: written for each audience, liked, reposted, changed and deleted, and what others then see. */
   async posts() {
     const mochi = await signUp('woodsage');
@@ -575,6 +1005,11 @@ const parts = {
     await dialog.waitFor({ state: 'detached' });
     await mochi.locator('.profile h3', { hasText: 'Comfrey <b>Green</b>' }).waitFor();
     await mochi.locator('.profile .banner img').waitFor();
+    await mochi.locator('.profile > .avatar img').waitFor();
+    // Their own face is in the row of stories, also without a story.
+    await mochi.goto(`${origin}/home`);
+    await mochi.locator('.story.own .avatar img').waitFor();
+    await mochi.getByRole('link', { name: 'You', exact: true }).click();
     await mochi.locator('.profile > .avatar img').waitFor();
     assert.equal(await mochi.locator('.profile').evaluate((profile) => profile.style.getPropertyValue('--tint')), '#2e7d32');
     // With nothing changed it just closes.
@@ -1959,8 +2394,8 @@ function totp(secret) {
 }
 
 try {
-  const run = Object.entries(parts).filter(([name]) => !only || name === only);
-  assert(run.length, `there is no part called ${only}`);
+  const run = Object.entries(parts).filter(([name]) => !only.length || only.includes(name));
+  assert(run.length >= only.length && run.length, `there is no part called one of ${only}`);
   const results = await Promise.allSettled(run.map(([, part]) => part()));
   results.forEach((result, at) => console.log(result.status === 'fulfilled' ? 'ok  ' : 'FAIL', run[at][0], result.reason ? `\n${result.reason.stack}` : ''));
   if (process.env.SHOTS && results.some((result) => result.reason)) await Promise.all(browser.contexts().flatMap((context, at) => context.pages().map((page) => page.screenshot({ path: join(process.env.SHOTS, `end-${at}.png`) }).catch(() => {}))));
@@ -1971,4 +2406,5 @@ try {
   await (await whole)?.close();
   await server.drop();
   site.close();
+  rmSync(clips, { recursive: true });
 }
