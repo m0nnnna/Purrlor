@@ -21,6 +21,12 @@ pub fn use_page(what: &'static str, about: impl Into<String>, on: impl FnMut(Val
     });
 }
 
+/// A box to write in has come, with its text in it already: as high as that, and ready for more at its end.
+pub fn opened(id: &str) {
+    call("grow", &[id.into()]);
+    call("focus", &[id.into()]);
+}
+
 #[cfg(target_family = "wasm")]
 mod here {
     use futures_channel::mpsc::{UnboundedReceiver, unbounded};

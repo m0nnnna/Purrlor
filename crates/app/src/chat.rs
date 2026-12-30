@@ -976,11 +976,11 @@ fn Editor(message: Message) -> Element {
     });
     use_effect({
         let field = field.clone();
-        move || page::call("fill", &[json!(field), json!(first)])
+        move || page::opened(&field)
     });
     rsx! {
         div { class: "editor",
-            textarea { id: "{field}", rows: 1, maxlength: MAX_TEXT as i64, "aria-label": "Edit the message",
+            textarea { id: "{field}", rows: 1, maxlength: MAX_TEXT as i64, "aria-label": "Edit the message", initial_value: "{first}",
                 oninput: {
                     let field = field.clone();
                     move |event: FormEvent| { text.set(event.value()); page::call("grow", &[json!(field)]); }
@@ -1031,7 +1031,8 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
     let talk = use_context::<Talk>();
     let (mut reply, mut editing, mut mark) = (talk.reply, talk.editing, talk.mark);
     let draft = format!("draft {}", talk.thread.unwrap_or(channel));
-    let mut text = use_signal(|| app.note(&draft).unwrap_or_default());
+    let first = use_hook(|| app.note(&draft).unwrap_or_default());
+    let mut text = use_signal(|| first.clone());
     let field = talk.field();
     let emotes = use_context::<Emotes>().0;
     // Files dropped on or pasted into the box, or picked with the button.
@@ -1062,7 +1063,7 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
     });
     use_effect({
         let field = field.clone();
-        move || page::call("fill", &[json!(field), json!(*text.peek())])
+        move || page::opened(&field)
     });
     let send = use_callback({
         let (field, draft) = (field.clone(), draft.clone());
@@ -1116,7 +1117,7 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
                 if attach {
                     button { class: "tool", r#type: "button", title: "Attach files", "aria-label": "Attach files", "data-pick": "{form}", Icon { name: "attach" } }
                 }
-                textarea { id: "{field}", rows: 1, placeholder: "{place}", "aria-label": "{place}", autocomplete: "off",
+                textarea { id: "{field}", rows: 1, placeholder: "{place}", "aria-label": "{place}", autocomplete: "off", initial_value: "{first}",
                     oninput: {
                         let (field, draft) = (field.clone(), draft.clone());
                         move |event: FormEvent| {

@@ -72,7 +72,8 @@ pub fn Writer(
     let app = use_app();
     let social = use_social();
     let kept: Value = use_hook(|| app.note(&draft).and_then(|note| serde_json::from_str(&note).ok()).unwrap_or_default());
-    let mut text = use_signal(|| kept["text"].as_str().unwrap_or_default().to_owned());
+    let first = use_hook(|| kept["text"].as_str().unwrap_or_default().to_owned());
+    let mut text = use_signal(|| first.clone());
     let field = format!("{id}-text");
     let emotes = use_memo(use_reactive!(|space| emotes_of(app, space)));
     use_context_provider(|| Emotes(emotes));
@@ -103,10 +104,7 @@ pub fn Writer(
     });
     use_effect({
         let field = field.clone();
-        move || {
-            page::call("put", &[json!(field), json!(*text.peek())]);
-            page::call(if focus { "focus" } else { "grow" }, &[json!(field)]);
-        }
+        move || if focus { page::opened(&field) } else { page::call("grow", &[json!(field)]) }
     });
     let send = use_callback({
         let field = field.clone();
@@ -156,7 +154,7 @@ pub fn Writer(
     rsx! {
         form { id: "{id}", class: "writer", onsubmit: move |event| { event.prevent_default(); send.call(()); },
             div { class: "box",
-                textarea { id: "{field}", rows: 1, placeholder: "{label}", "aria-label": "{label}", autocomplete: "off",
+                textarea { id: "{field}", rows: 1, placeholder: "{label}", "aria-label": "{label}", autocomplete: "off", initial_value: "{first}",
                     oninput: {
                         let field = field.clone();
                         move |event: FormEvent| {
@@ -364,11 +362,11 @@ pub fn Edit(id: String, text: String, most: usize, empty: bool, onsave: EventHan
     });
     use_effect({
         let id = id.clone();
-        move || page::call("fill", &[json!(id), json!(first)])
+        move || page::opened(&id)
     });
     rsx! {
         div { class: "editor",
-            textarea { id: "{id}", rows: 1, "aria-label": "Change the text",
+            textarea { id: "{id}", rows: 1, "aria-label": "Change the text", initial_value: "{first}",
                 oninput: {
                     let id = id.clone();
                     move |event: FormEvent| { now.set(event.value()); page::call("grow", &[json!(id)]); }

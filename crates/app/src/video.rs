@@ -285,11 +285,11 @@ fn Leaving(id: &'static str, onstay: EventHandler<()>) -> Element {
 #[component]
 fn Description(id: &'static str, value: Signal<String>, label: &'static str) -> Element {
     let mut value = value;
-    use_effect(move || page::call("put", &[json!(id), json!(*value.peek())]));
+    let first = use_hook(|| value.peek().clone());
     rsx! {
         div { class: "field",
             label { r#for: "{id}", "{label}" }
-            textarea { id: "{id}", rows: 4, maxlength: MAX_TEXT as i64, oninput: move |event| value.set(event.value()) }
+            textarea { id: "{id}", rows: 4, maxlength: MAX_TEXT as i64, initial_value: "{first}", oninput: move |event| value.set(event.value()) }
         }
     }
 }

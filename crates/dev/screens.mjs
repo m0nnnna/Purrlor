@@ -1553,6 +1553,17 @@ const parts = {
     assert.equal((await texts(pepper)).includes('Oops'), false);
     await shot(mochi, 'talk');
 
+    // What was begun is there again after leaving, and one goes on behind it.
+    await mochi.locator('.composer textarea').fill('Half a');
+    await button(mochi, 'Posts').click();
+    await mochi.locator('.composer textarea').waitFor({ state: 'detached' });
+    await mochi.goBack();
+    await mochi.locator('.composer textarea').waitFor();
+    await mochi.waitForFunction(() => document.activeElement?.matches('.composer textarea'));
+    await mochi.keyboard.type(' thought');
+    assert.equal(await mochi.locator('.composer textarea').inputValue(), 'Half a thought');
+    await mochi.locator('.composer textarea').fill('');
+
     // Another channel: what comes in the first one is unread until it is looked at.
     await button(mochi, 'New channel').click();
     await field(mochi, 'Name').fill('naps');

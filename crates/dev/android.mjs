@@ -559,8 +559,25 @@ try {
 
   // --- Turning the phone, unfolding it, and light ------------------------------------------------------------------------
   const box = () => app.run(() => document.querySelector('.composer textarea')?.value);
-  await app.fill('.composer textarea', 'half a sentence');
-  assert.equal(await box(), 'half a sentence');
+  await app.fill('.composer textarea', 'half a');
+  // Opened again, it is there, and what is typed at once goes behind it: nothing comes late and wipes it.
+  for (const more of [' sen', 'ten', 'ce']) {
+    const had = await box();
+    await wait(300);
+    app.close();
+    shell(`am force-stop ${APP}`);
+    await open();
+    app = await appPage();
+    await app.wait('.composer textarea');
+    await app.run(() => {
+      const field = document.querySelector('.composer textarea');
+      field.focus();
+      field.setSelectionRange(field.value.length, field.value.length);
+    });
+    await app.send('Input.insertText', { text: more });
+    await wait(700);
+    assert.equal(await box(), had + more);
+  }
   const same = pid();
   cleanup.unshift(() => shell('settings put system user_rotation 0; wm size reset; wm density reset'));
   shell('settings put system accelerometer_rotation 0; settings put system user_rotation 1');

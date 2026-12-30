@@ -393,13 +393,7 @@ fn Editor(profile: Rc<Theirs>, changed: Signal<bool>) -> Element {
     let mut parts: Parts = use_signal(|| profile.page.0.iter().cloned().zip(0..).map(|(block, key)| (key, block)).collect());
     let mut next = use_signal(|| profile.page.0.len() as u32);
     let mut busy = use_signal(|| false);
-    use_effect({
-        let (bio, color) = (profile.bio.clone(), profile.color.clone());
-        move || {
-            page::call("put", &[json!("profile-bio"), json!(bio)]);
-            page::call("put", &[json!("profile-color"), json!(colour(&color).unwrap_or("#5ab0ff"))]);
-        }
-    });
+    let (first_bio, first_color) = use_hook(|| (profile.bio.clone(), colour(&profile.color).unwrap_or("#5ab0ff").to_owned()));
     use_effect({
         let old = profile.clone();
         let mut changed = changed;
@@ -458,11 +452,11 @@ fn Editor(profile: Rc<Theirs>, changed: Signal<bool>) -> Element {
             Field { label: "Name", value: display, most: MAX_DISPLAY as i64, hint: "What you like to be called. Your account name shows beside it.", focus: true }
             div { class: "field",
                 label { r#for: "profile-bio", "About you" }
-                textarea { id: "profile-bio", rows: 3, maxlength: MAX_BIO as i64, oninput: move |event| bio.set(event.value()) }
+                textarea { id: "profile-bio", rows: 3, maxlength: MAX_BIO as i64, initial_value: "{first_bio}", oninput: move |event| bio.set(event.value()) }
             }
             div { class: "row",
                 label { r#for: "profile-color", "Colour" }
-                input { id: "profile-color", r#type: "color", oninput: move |event| color.set(event.value()) }
+                input { id: "profile-color", r#type: "color", initial_value: "{first_color}", oninput: move |event| color.set(event.value()) }
                 if color.read().is_empty() {
                     small { class: "quiet", "None" }
                 } else {
@@ -594,17 +588,14 @@ fn Part(id: u32, parts: Parts, block: PageBlock) -> Element {
 /// A field that is filled once. What is typed in it is the truth from then on.
 #[component]
 fn Line(id: String, label: &'static str, value: String, #[props(default)] long: bool, oninput: EventHandler<String>) -> Element {
-    use_effect({
-        let (id, value) = (id.clone(), value.clone());
-        move || page::call("put", &[json!(id), json!(value)])
-    });
+    let first = use_hook(|| value.clone());
     rsx! {
         label { class: "field", r#for: "{id}",
             span { "{label}" }
             if long {
-                textarea { id: "{id}", rows: 3, oninput: move |event| oninput.call(event.value()) }
+                textarea { id: "{id}", rows: 3, initial_value: "{first}", oninput: move |event| oninput.call(event.value()) }
             } else {
-                input { id: "{id}", oninput: move |event| oninput.call(event.value()) }
+                input { id: "{id}", initial_value: "{first}", oninput: move |event| oninput.call(event.value()) }
             }
         }
     }

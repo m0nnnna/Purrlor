@@ -331,8 +331,9 @@ window.purrlor = (() => {
     box?.showPopover?.();
   };
 
-  /** Puts text in a field. While someone types, the field's own text counts and Rust only listens: a slow
-   *  answer must not undo a letter. */
+  /** Puts text in a field that is there already. While someone types, the field's own text counts and Rust only
+   *  listens: a slow answer must not undo a letter. What a field starts with is its `initial_value`, never this:
+   *  they may be typing before we are heard. */
   function fill(id, text) {
     const field = by(id);
     if (!field) return;
