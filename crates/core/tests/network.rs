@@ -136,7 +136,7 @@ async fn a_thousand_cuts_lose_and_repeat_nothing(db: PgPool) {
         people[0].client().act(action).unwrap();
     }
     until("the Space", || people[0].client().unsent().unwrap() == 0).await;
-    people[1].client().act(Action::SpaceJoin { space, invite: Some(invite) }).unwrap();
+    people[1].client().act(Action::SpaceJoin { space, invite: Some(invite), server: None }).unwrap();
     for person in &people {
         for channel in &channels {
             person.client().open(space, *channel).unwrap();

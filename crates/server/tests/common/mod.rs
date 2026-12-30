@@ -1,5 +1,6 @@
 //! A server of a test's own, on a database of its own.
 #![allow(dead_code, clippy::unwrap_used)]
+pub mod peers;
 
 use std::time::Duration;
 
@@ -19,6 +20,7 @@ pub struct Server {
     pub db: PgPool,
     pub app: App,
     pub http: Client,
+    pub config: Config,
     stop: Option<oneshot::Sender<()>>,
     pub media: tempfile::TempDir,
 }
@@ -29,7 +31,13 @@ pub async fn server(db: PgPool) -> Server {
 
 pub async fn server_with(db: PgPool, change: impl FnOnce(&mut Config)) -> Server {
     let media = tempfile::tempdir().unwrap();
-    let mut config = Config {
+    let mut config = config(&media);
+    change(&mut config);
+    begin(db, config, media, TcpListener::bind("127.0.0.1:0").await.unwrap()).await
+}
+
+pub fn config(media: &tempfile::TempDir) -> Config {
+    Config {
         domain: "purr.example".into(),
         origin: "http://localhost:8080".parse().unwrap(),
         sign_up: true,
@@ -37,19 +45,46 @@ pub async fn server_with(db: PgPool, change: impl FnOnce(&mut Config)) -> Server
         secret: [7; 32],
         limits: Limits { actions: (1e6, 1e6), messages: (1e6, 1e6), posts: (1e6, 1e6), comments: (1e6, 1e6), stories: (1e6, 1e6), reads: (1e6, 1e6), uploads: (1e9, 1e12), searches: (1e6, 1e6), dms: (1e6, 1e6), claims: (1e6, 1e6), embeds: (1e6, 1e6), ..Limits::default() }, web: None, voice: None, streams: None,
         media: media.path().into(),
-    };
+    }
+}
+
+/// A server that knows its own address, as others have to reach it there.
+pub async fn server_called(db: PgPool, domain: &str, secret: u8, change: impl FnOnce(&mut Config)) -> Server {
+    let (media, listener) = (tempfile::tempdir().unwrap(), TcpListener::bind("127.0.0.1:0").await.unwrap());
+    let mut config = config(&media);
+    config.domain = domain.into();
+    config.origin = format!("http://localhost:{}", listener.local_addr().unwrap().port()).parse().unwrap();
+    config.secret = [secret; 32];
     change(&mut config);
-    let app = App::new(config, db.clone()).await.unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    begin(db, config, media, listener).await
+}
+
+async fn begin(db: PgPool, config: Config, media: tempfile::TempDir, listener: TcpListener) -> Server {
+    // `TEST_LOG=1` shows what a failing test's servers had to say.
+    if std::env::var_os("TEST_LOG").is_some() {
+        let _ = tracing_subscriber::fmt().with_max_level(tracing::Level::DEBUG).with_test_writer().try_init();
+    }
+    let app = App::new(config.clone(), db.clone()).await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
     let (stop, stopped) = oneshot::channel();
     tokio::spawn(app.clone().serve(listener, async { drop(stopped.await) }));
-    Server { address, db, app, http: Client::new(), stop: Some(stop), media }
+    Server { address, db, app, http: Client::new(), stop: Some(stop), media, config }
 }
 
 impl Server {
     pub fn close(&mut self) {
         let _ = self.stop.take().unwrap().send(());
+    }
+
+    /// Starts again at the same address, after `close`.
+    pub async fn again(self) -> Server {
+        for _ in 0..200 {
+            if let Ok(listener) = TcpListener::bind(&self.address).await {
+                return begin(self.db, self.config, self.media, listener).await;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{} is still in use", self.address);
     }
 
     pub async fn call(&self, method: Method, path: &str, token: &str, body: Value) -> (StatusCode, Value) {

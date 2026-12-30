@@ -14,7 +14,7 @@ impl Doing<'_> {
             let same = there.is_some_and(|there| there.owner == owner && there.name == name);
             return if same { Ok((log, 1)) } else { Err(Code::Conflict.into()) };
         }
-        let space = Space { id, name: name.into(), description: String::new(), owner, public: false, dm: None };
+        let space = Space { id, name: name.into(), description: String::new(), owner, public: false, dm: None, server: None };
         let role = Role { id, name: "Member".into(), color: String::new(), position: 0, can: Permission::EVERYONE.iter().copied().collect() };
         sqlx::query("insert into spaces (id, name, owner) values ($1, $2, $3)").bind(id.0).bind(name).bind(owner.0).execute(self.write.db()).await?;
         self.store_role(id, &role).await?;
@@ -68,6 +68,11 @@ impl Doing<'_> {
             return Ok((LogId::Space(id), last));
         }
         let (to, _) = read::member(self.app, self.write.db(), id, account).await?.ok_or(Code::NotFound)?;
+        // The owner has to be able to get at the server it is on.
+        let away: bool = sqlx::query_scalar("select server is not null from accounts where id = $1").bind(account.0).fetch_one(self.write.db()).await?;
+        if away {
+            return Err(Code::Forbidden.into());
+        }
         sqlx::query("update spaces set owner = $2 where id = $1").bind(id.0).bind(account.0).execute(self.write.db()).await?;
         self.note(id, "space.give", &to.name, "").await?;
         self.tell(id, Change::SpaceChanged(Space { owner: account, ..here.space })).await

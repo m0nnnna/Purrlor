@@ -31,13 +31,8 @@ pub async fn find(app: &App, db: &mut PgConnection, here: &Here, channel: &Chann
     if written.is_empty() {
         return Ok(found);
     }
-    // The account name a mention means, if it is of someone here.
-    let ours = |name: &str| match name.split_once(':') {
-        Some((name, server)) => (server == app.config.domain).then(|| name.to_owned()),
-        None => Some(name.to_owned()),
-    };
     let names: BTreeSet<String> = written.iter().filter_map(|mention| match mention {
-        Mention::Name(name) | Mention::Either(name, _) => ours(name),
+        Mention::Name(name) | Mention::Either(name, _) => Some(app.stored_name(name)),
         _ => None,
     }).collect();
     let rows: Vec<(Uuid, String, Vec<Uuid>)> = sqlx::query_as(
@@ -57,7 +52,7 @@ pub async fn find(app: &App, db: &mut PgConnection, here: &Here, channel: &Chann
             Mention::Role(role) => (None, Some(*role)),
             Mention::Either(name, role) => (Some(name), Some(*role)),
         };
-        if let Some((name, (account, held))) = name.and_then(|name| ours(name)).and_then(|name| members.get_key_value(&name)) {
+        if let Some((name, (account, held))) = name.and_then(|name| members.get_key_value(&app.stored_name(name))) {
             let member = Member { account: Id(*account), name: String::new(), roles: held.iter().copied().map(Id).collect(), timeout: 0, muted: false };
             let sees = here.space.standing(&here.roles, &member).can(Permission::ChannelSee, Some(&channel.rules), 0);
             if sees && found.mentions.people.len() < MAX_PEOPLE && named.insert(*account) {

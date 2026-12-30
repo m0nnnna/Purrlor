@@ -114,7 +114,7 @@ impl Doing<'_> {
             Action::SpaceChange { space, name, description, public } => self.space_change(space, name, description, public).await,
             Action::SpaceGive { space, account } => self.space_give(space, account).await,
             Action::SpaceDelete { space } => self.space_delete(space).await,
-            Action::SpaceJoin { space, invite } => self.space_join(space, invite).await,
+            Action::SpaceJoin { space, invite, .. } => self.space_join(space, invite).await,
             Action::SpaceLeave { space } => self.space_leave(space).await,
             Action::InviteCreate { space, invite, uses, hours } => self.invite_create(space, invite, uses, hours).await,
             Action::InviteDelete { space, invite } => self.invite_delete(space, invite).await,
@@ -283,8 +283,8 @@ impl Doing<'_> {
         let mut sight = media::Sight::new(self.who.account);
         let mut files = Vec::new();
         for file in asked {
-            let ours = file.media.split_once('/').is_some_and(|(server, hash)| server == self.app.config.domain && is_hash(hash));
-            if !ours {
+            // The hash says which it is. Which server is named beside it doesn't matter.
+            if !is_hash(file.hash()) {
                 return Err(Code::NotFound.into());
             }
             let mut known = sight.find(self.app, self.write.db(), file.hash()).await?.ok_or(Code::NotFound)?;
@@ -381,7 +381,7 @@ impl Doing<'_> {
             .bind(id.0).bind(last + 1).execute(self.write.db()).await?;
         let files: Vec<String> = sqlx::query_scalar("delete from message_media where message = $1 returning hash").bind(id.0).fetch_all(self.write.db()).await?;
         // Its writer's upload of them is over too, so that they go now if nothing else shows them.
-        let writer = row.by.trim_start_matches('@').split(':').next().unwrap_or("");
+        let writer = self.app.stored_name(&row.by);
         sqlx::query("delete from uploads where hash = any($1) and account = (select id from accounts where name = $2)").bind(&files).bind(writer).execute(self.write.db()).await?;
         self.freed.extend(files);
         // The events that held its text go too. Batches say what they cover, so nobody takes it for a gap.

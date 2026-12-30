@@ -3,7 +3,7 @@
 | Folder | What it is |
 |---|---|
 | `protocol` | What apps and servers say to each other, as types. [docs/protocol.md](../docs/protocol.md) explains it |
-| `server` | `purrlor-server`: accounts, Spaces and their logs, files, link embeds, search, posts with their feeds and profiles, videos and stories, mentions and notifications (with Web Push), who may be in which call, DMs it can't read, and live streams with their replays and chats, on PostgreSQL. LiveKit carries the calls and MediaMTX the streams |
+| `server` | `purrlor-server`: accounts, Spaces and their logs, files, link embeds, search, posts with their feeds and profiles, videos and stories, mentions and notifications (with Web Push), who may be in which call, DMs it can't read, live streams with their replays and chats, and what it shares with other servers, on PostgreSQL. LiveKit carries the calls and MediaMTX the streams |
 | `core` | `purrlor-core`: the app's own database, catching up, the queue of unsent messages, and the encryption of DMs |
 | `app` | `purrlor-app`: the screens, in Dioxus, for the browser and the desktop. `app/web` is what only a page can do |
 | `deploy` | An image and a compose file for a test server, web app included |
@@ -24,6 +24,7 @@ node dev/screens.mjs
 node dev/calls.mjs
 node dev/streams.mjs
 node dev/live.mjs
+node dev/peers.mjs
 ```
 
 `cargo test` includes `core/tests/network.rs`, which cuts the network 1,000 times and takes about 40 seconds,
@@ -45,6 +46,10 @@ from a browser with Chromium's made-up camera and microphone, watching, chatting
 afterwards. Its parts run three at a time, in about two minutes; give it one's name to run only that, and
 `SHOTS=folder` for pictures. It shares `dev/mediamtx.mjs` with `dev/streams.mjs`. One of its parts uses the port of
 `dev/calls.mjs`.
+
+`dev/peers.mjs` runs two servers that know each other, in about 20 seconds, with the web build and someone on each:
+joining over an invite link, chat, pictures, an encrypted DM, following, one server going down and coming back, and
+parting. `SHOTS=folder` keeps pictures.
 
 Link previews and push are tested against servers of the tests' own, so no real site or push service is ever contacted. Only a server built with the feature `test-sites`
 (`server/examples/test-server.rs`) can be told to reach one; no setting of the real server can.
@@ -112,6 +117,32 @@ both when they are first needed; the desktop page has them from the start. A str
 - The server takes a line a second from someone in a chat, and five at once. Tests that write have to wait.
 - Muting someone also deletes what they wrote in that chat, and nothing tells them until they next try to write.
 - The web view of Linux can't send (no WebRTC), so there it is OBS only.
+
+## Other servers
+
+`server/src/peers` does all of it. `purrlor-server peers` lists them, `peers add <address>` shows a server's
+fingerprint and approves it with that behind it, `peers everyone <server> on` shares everyone's public posts, and
+`peers remove <server>` ends it. The running server sees such changes within three seconds.
+
+| File | What it does |
+|---|---|
+| `sign.rs` | Signs requests and reads who signed one |
+| `give.rs` | The side that is followed: what a server may know of a Space, and answers to what it asks |
+| `copy.rs` | The side that follows: writes a Space of another server into the same tables, and fetches older messages |
+| `news.rs` | Posts, stories, how people are shown and their keys, both ways |
+| `send.rs` | Where a thing lives (`route`), and passing on what is done to it |
+| `files.rs`, `people.rs` | Files and accounts of other servers |
+
+- **Tables are shared.** `accounts.server`, `spaces.home` and `posts.home` are null for what is this server's own. A new query
+  about people, Spaces or posts has to say which it means: signing in, admin rights and counts are for `server is null`.
+- **Triggers note what changed** (`touched`), and one task numbers it (`news`), so nothing that changes a post or profile can forget to.
+- **What comes from a peer is checked as if from a stranger**: lengths, kinds, whose name it carries, and that it doesn't touch what
+  isn't its own. Say `malformed` and go on without it.
+- **A new action or query** is passed on by `Action::space`, `post` and `media` in the protocol, and by `may_come` and `may_ask`.
+- `server/tests/peers.rs` runs two servers and a forger in one process. `server/tests/hostile.rs` is an approved server that lies:
+  whatever a peer may newly say gets a lie of its own there.
+
+To try it by hand, run two servers with different databases, ports, `PURRLOR_DOMAIN`s and secrets, both with `http://localhost:…` as origin.
 
 ## Videos and stories
 

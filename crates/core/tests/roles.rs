@@ -67,7 +67,7 @@ async fn every_app_ends_up_with_what_a_new_one_sees(db: PgPool) {
     }
     until("the Space", || cats[0].client.unsent().unwrap() == 0).await;
     for cat in &cats[1..] {
-        cat.client.act(Action::SpaceJoin { space, invite: Some(invite) }).unwrap();
+        cat.client.act(Action::SpaceJoin { space, invite: Some(invite), server: None }).unwrap();
     }
 
     let (mut hidden, mut kills) = (0, 0);

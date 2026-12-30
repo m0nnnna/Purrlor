@@ -315,7 +315,8 @@ pub fn FeedList(feed: Feed, #[props(default)] show: Show, #[props(default)] grid
     });
     let missing = use_memo(move || kept.read().is_none());
     use_effect(move || {
-        if (app.status)() == Status::Online && missing() && failed().is_none() {
+        // Also when it was forgotten while a page was on its way.
+        if (app.status)() == Status::Online && missing() && !loading() && failed().is_none() {
             load.call(true);
         }
     });

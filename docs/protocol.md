@@ -802,61 +802,130 @@ is now called, and otherwise as `:name:`. A message of nothing but up to 27 emot
 
 ## Between servers
 
+Each Space, DM, post and account belongs to the server where it was made, and that server has the final word.
+Others keep a copy and follow its log. The copy lies in the same tables, so reading it is no different and
+never waits for another server. Frames are CBOR, as with apps, and `protocol/src/peers.rs` has them as types.
+
 ### Knowing each other
 
-`GET https://<server>/.well-known/purrlor`:
+`GET https://<server>/.well-known/purrlor` (JSON):
 
 ```json
-{ "server": "purr.example", "name": "Purr", "protocols": [1], "api": "https://purr.example/api/v1",
-  "keys": [{ "id": "2026-12", "ed25519": "<base64>", "until": null }] }
+{ "server": "purr.example", "protocols": [1], "origin": "https://purr.example",
+  "key": "<Ed25519, base64>", "calls": "wss://calls.purr.example" }
 ```
 
-An admin approves each peer, on both sides, by its address, and is shown a fingerprint to compare.
-From then on its key is **pinned**. A new key counts only if the old one signed it, or an admin
-approves it again. Nothing is taken from, or sent to, a server that isn't approved.
+An admin approves each peer, **on both sides**, on the command line: `purrlor-server peers add <address>`
+shows its fingerprint (the first 16 bytes of the key's SHA-256, in groups of four hex digits), and the same
+with the fingerprint behind it approves it. The key is then **pinned**: another one counts only once an admin
+approves it again. Nothing is taken from, or sent to, a server that isn't approved. The key is made from the
+server's secret, so a server that keeps its secret keeps its key.
 
-Every request is HTTPS and signed with the server's key (RFC 9421) over the method, the address, the
-body's digest, the time and a random value. Older than five minutes, or a random value seen before, is
-refused.
+Every request is signed as in RFC 9421, over `@method`, `@target-uri` and `content-digest` (SHA-256), in this
+form and no other:
 
-### Following and acting
+```
+content-digest: sha-256=:<base64>:
+signature-input: purrlor=("@method" "@target-uri" "content-digest");created=<seconds>;nonce="<hex>";keyid="<server>"
+signature: purrlor=:<base64>:
+```
 
-A peer opens the same WebSocket with a signed request instead of a session, and follows logs with the
-same numbers, batches and snapshots:
+What is signed is, with one line break between lines and none at the end:
 
-- **Spaces its people are in.** It gets the events of each channel at least one of them can see, with
-  the roles and members, and runs the same `can` to decide which of its people get what.
-- **DMs its people are in**, still encrypted.
-- **Public logs** of people its own people follow, and of everyone listed there if both admins turned
-  that on ("Everyone" across servers).
+```
+"@method": POST
+"@target-uri": https://purr.example/api/v1/peer/ask
+"content-digest": sha-256=:…:
+"@signature-params": ("@method" "@target-uri" "content-digest");created=…;nonce="…";keyid="other.example"
+```
 
-When someone acts on a thing that lives elsewhere, their server passes it to the home server:
+More than five minutes off, a nonce seen before, or a time from before the server last started is refused
+(`forbidden`). Addresses are `https`, unless the server itself is tried out on `http`. Other servers may have
+private addresses, since an admin chose them.
+
+### Following
+
+Each side opens a WebSocket to the other, `/api/v1/peer/live`, and sends one frame, `hello { protocol,
+everyone, calls?, spaces: { <space>: { epoch, n } }, news: { epoch, n } }`: how far it is in each Space it
+has a copy of, and in the list of changes to other things. From then on only the other side sends.
+
+- `welcome { protocol, time, everyone, calls? }`.
+- **Spaces and DMs its people are in**, with the numbers of their log:
+  `whole { space, at, state }` and then `members { space, members, more }` begin a copy, and
+  `batch { space, epoch, from, to, events, state? }` goes on with it. `state` is the Space with its roles, and those of its channels,
+  emotes and calls that **at least one of the peer's people can see**. A peer never hears of the others, nor that something
+  is left out: a batch only says how far it goes. `state` comes with a batch when who can see what may have changed,
+  and is what counts for roles and channels. Each server runs the same `can` over the copy to decide which of its
+  people get what. `gone { space }`: none of its people are in there any more, and the copy goes.
+- **Changes to other things**: `news { at, news: […] }`, with `post`, `post_gone`, `story`, `story_gone`, `person`
+  (name, display name, avatar) and `keys` (for DMs), each as it is now. A peer gets the posts and stories of
+  people that its own follow, posts in Spaces its people are in, posts it was shown before, and those of everyone
+  if **both** admins turned that on (`peers everyone <server> on`), which also puts them in the Everyone feed and in WATCH.
+  A new peer begins with those of the last 30 days, 500 at most. Reading a person's profile or feed asks their server for more and keeps
+  it. Copies nobody has a use for go after 14 days.
+
+A copy has the messages of the last days at first. Older ones are fetched when someone looks for them, a page at a time,
+and kept.
+
+A Space's server can't put people of another one into it: they only count as members there if they asked to be
+(or, in a DM, if they share a Space with someone in it, as for people of one server).
+
+### Acting
+
+What someone does to a thing that lives elsewhere is passed on by their server, in the body of
+`POST /api/v1/peer/ask`, and is answered with a frame like an app gets (`done`, `got`, `history` or `error`):
 
 ```json
-{ "t": "do", "id": 7, "as": "@luna:other.example", "action": "message.send", "data": { } }
+{ "ask": "do", "as": { "id": "…", "name": "@luna:other.example" }, "session": "…",
+  "action": "message.send", "data": { }, "known": [ ] }
 ```
 
-The home server checks that `as` ends in the asking server's name, then treats it as anyone else's. A
-server can speak for its own people and nobody else's. An admin of a server can therefore act as, and
-read what is visible to, anyone with an account there. That is true of any such system, and it is
-why peers are approved by hand.
+`known` has the files in it, which the home server fetches from there. The app hears `done` once the change has
+come back in the copy, so what it did is there when it looks. The other requests are `get` (a query, for one
+person), `before { space, channel, before }`, `keys { accounts, claim }` and `tell`:
+
+- `happened { id, account, what, by, at, post, about?, text }`: someone commented on, answered, liked, reposted or
+  mentioned one of yours. The `id` counts once, however often it is told.
+- `move { account, space, channel }`: a moderator moves someone in a call.
+
+`tell` waits in a queue, one for each server, for up to 7 days. The others don't: they answer `home_offline`.
+
+The home server checks that the name in `as` ends with the asking server's, and then treats them like anyone else.
+**A server can speak for its own people and nobody else's.** Its admin can therefore act as, and read what is visible to, anyone with
+an account there. That is true of any such system, and it is why peers are approved by hand.
+
+- **What it says of itself:** a Space that lives elsewhere has the name of its server as `server`, wherever a Space is described.
+- **Joining:** an invite to a Space elsewhere is `/invite/<id>@<server>`, and `space.join` and `get invite` take `server`.
+- **DMs** between two servers live on the one of the person with the smaller ID, groups on the one of who began it.
+  Their keys go from server to server, and are checked by the apps as always.
+- **Files:** `GET /api/v1/peer/media/<hash>[?as=<account>]`, for a file that person may see, or one that was lent with
+  something someone did. Up to 20 MB are fetched whole when someone first looks and kept, and larger ones are passed on while they
+  come. The hash is checked, and what kind of file it is decided again. An app only ever talks to its own server.
+- **Calls** go to the LiveKit of the Space's server. A server's page may only connect to the ones its peers named.
 
 ### When a server is away
 
-- **Its Spaces and DMs** can be read from what peers have stored. Sending answers `home_offline`, and
-  the app keeps the message and offers to send it when the server is back. Voice there doesn't work.
-- **Its people's posts** stay visible. Likes and comments wait in the peer's queue, for up to 7 days,
-  one queue per server so that one being away slows nobody else.
-- When it returns, each side catches up from its numbers, like an app.
+- **Its Spaces and DMs** can be read from the copy, back to where it goes. Acting answers `home_offline`: the app keeps
+  what was written and sends it when it works again. Calls there don't work.
+- **Its people's posts** stay in the feeds. Liking and commenting wait in the app like messages.
+- When it is back, each side goes on from its numbers, or begins a copy again if it is too far behind. If a server was put
+  back from a backup, its numbers go back too: `purrlor-server restored` raises the `epoch` of every log, and a follower that sees a
+  new one begins again.
 
-A **deletion** is sent to every peer that has the thing, and a Purrlor server must carry it out. A
-modified one could ignore it, and the app doesn't promise otherwise. **Removing a peer** ends its
-connections, removes its people from Spaces here, and deletes what was stored of it.
+A **deletion** reaches every server with a copy, and a Purrlor server carries it out. A modified one could ignore it, and
+the app doesn't promise otherwise. **Removing a peer** (`peers remove <server>`) ends the connection, takes its people out of Spaces here,
+and deletes what was copied from it.
 
-If a home server restores an old backup, its numbers go back. Each log has an `epoch` that the restore
-tool raises. A follower seeing a new epoch takes a snapshot of that log.
+### What isn't there
 
-Moving a Space or an account to another server isn't in version 1.
+- Moving a Space or an account to another server.
+- Live streams of peers. Reposts of something elsewhere aren't counted there.
+- Starting a group DM needs every server of the people in it to answer.
+- Someone could be in two calls at once, on two servers.
+- A message deleted before a server first heard of it leaves nothing there, not even that it was deleted.
+- A picture nobody on a server has looked at isn't there while its home is away.
+- **A Space's server is trusted with that Space.** It could write something there under the name of someone from elsewhere. Outside its
+  own Spaces it can't, and it can't in DMs, which apps check themselves.
 
 ## Changing the protocol
 
@@ -900,7 +969,9 @@ Moving a Space or an account to another server isn't in version 1.
 | People in a group DM | 25 |
 | Starting DMs and adding to them | 20 per person, then 1 in 50 seconds |
 | An encrypted message | 128 KB |
-| Events from one peer | 200 a second, then it waits |
+| A frame between servers | 4 MB |
+| Things people do on other servers | as many as here, counted on both |
+| Copied for a new peer | 500 posts of the last 30 days |
 | Failed sign-ins per address | 20 in 15 minutes |
 
 An admin can change these.
@@ -923,4 +994,7 @@ An admin can change these.
 - **Search on WATCH finds public videos only**, like the list it sits over.
 - **Who watched what is kept for one day**, the least that counting a person once a day needs.
 - **A story that waited a day is not sent.** It would arrive as new.
+- **Both admins approve a peer**, on the command line, and compare a fingerprint first.
+- **Everyone's public posts go to a peer only if both want that.** Otherwise it gets those of people its own follow.
+- **An app only talks to its own server**, which fetches files from others, so nobody elsewhere learns an address.
 - **A push that is waiting is lost on a restart.** The message is still unread when the app is next opened.

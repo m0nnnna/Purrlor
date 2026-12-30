@@ -115,7 +115,7 @@ struct Den {
 async fn den_with(server: Server) -> Den {
     let (mut mochi, mut luna, mut tofu) = (Cat::new(&server, "mochi").await, Cat::new(&server, "luna").await, Cat::new(&server, "tofu").await);
     let (space, _) = mochi.live.space().await;
-    luna.ok(Action::SpaceJoin { space, invite: None }).await;
+    luna.ok(Action::SpaceJoin { space, invite: None, server: None }).await;
     tofu.ok(Action::FollowPerson { account: mochi.id, following: true }).await;
     Den { server, space, mochi, luna, tofu }
 }

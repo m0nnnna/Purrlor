@@ -10,6 +10,7 @@ mod live;
 mod log;
 mod media;
 mod notify;
+mod peers;
 mod posts;
 mod push;
 mod queries;
@@ -32,6 +33,8 @@ pub use auth::make_admin;
 pub use config::{Config, Limits, Livekit, Mediamtx};
 pub use error::Error;
 pub use log::{drop_old, restored};
+/// Other servers, for the command line.
+pub use peers::{Known, add as add_peer, ask_about, fingerprint_of, known as peers, own as own_peer, remove as remove_peer, share as share_with_peer};
 
 /// Everything a request may need. Cheap to clone.
 #[derive(Clone)]
@@ -54,6 +57,7 @@ pub struct Inner {
     notifier: notify::Notifier,
     voice: voice::Voice,
     streams: streams::Streams,
+    peers: peers::Peers,
 }
 
 impl Deref for App {
@@ -76,15 +80,18 @@ impl App {
         let (notifier, jobs) = notify::Notifier::new();
         let (voice, rooms) = voice::Voice::new(config.voice.clone())?;
         let (streams, about) = streams::Streams::new(config.streams.clone())?;
-        let app = Self(Arc::new(Inner { config, db, hub: Default::default(), webauthn, tickets: Default::default(), buckets: Default::default(), guesses: Default::default(), nobody, shaping: Default::default(), files, embeds, push, notifier, voice, streams }));
+        let peers = peers::Peers::new(&config)?;
+        let app = Self(Arc::new(Inner { config, db, hub: Default::default(), webauthn, tickets: Default::default(), buckets: Default::default(), guesses: Default::default(), nobody, shaping: Default::default(), files, embeds, push, notifier, voice, streams, peers }));
         notify::start(app.clone(), jobs);
         voice::start(app.clone(), rooms);
         streams::start(app.clone(), about);
+        peers::start(app.clone());
         Ok(app)
     }
 
+    /// An account's name as everyone sees it. Someone of another server is stored with it: `luna:other.example`.
     fn full_name(&self, name: &str) -> String {
-        format!("@{name}:{}", self.config.domain)
+        if name.contains(':') { format!("@{name}") } else { format!("@{name}:{}", self.config.domain) }
     }
 
     /// A file of ours as others name it.
@@ -92,14 +99,13 @@ impl App {
         format!("{}/{hash}", self.config.domain)
     }
 
-    /// The name of an account here from how it may be written: `mochi`, `@mochi` or `@mochi:purr.example`.
-    fn own_name(&self, name: &str) -> Option<String> {
-        let name = name.trim_start_matches('@');
-        let name = match name.split_once(':') {
-            Some((name, server)) => (server == self.config.domain).then_some(name)?,
-            None => name,
-        };
-        Some(name.to_lowercase())
+    /// How an account is stored that is written `mochi`, `@mochi`, `@mochi:purr.example` or `@luna:other.example`.
+    fn stored_name(&self, name: &str) -> String {
+        let name = name.trim_start_matches('@').to_lowercase();
+        match name.split_once(':') {
+            Some((name, server)) if server == self.config.domain => name.to_owned(),
+            _ => name,
+        }
     }
 
     /// Takes the connection to look with: in the middle of a change that has to be the change's own. Waiting for a
@@ -125,6 +131,7 @@ impl App {
         let app = self.clone();
         let stop = async move {
             stop.await;
+            app.peers.close();
             app.hub.stop(hub::Stop::Going, |_, _| true);
         };
         // Or the second of two small frames waits 40 ms for the first to be confirmed.
@@ -141,7 +148,8 @@ impl App {
     }
 
     fn router(self) -> Router {
-        let web = self.config.web.as_deref().map(|folder| web::files(folder, self.config.voice.as_ref())).unwrap_or_default();
+        let peers = self.clone();
+        let web = self.config.web.as_deref().map(|folder| web::files(folder, move || peers.peers.policy())).unwrap_or_default();
         Router::new()
             .route("/api/v1/server", get(about))
             .route("/api/v1/live", get(live::connect))
@@ -157,11 +165,29 @@ impl App {
             .nest("/api/v1/push", push::routes())
             .route("/api/v1/media", post(media::upload).options(media::preflight))
             .route("/media/{server}/{hash}", get(media::serve))
+            .merge(peers::routes())
             .nest("/api", Router::new().fallback(async || error::Error::from(Code::NotFound)))
             .merge(web)
             .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
             .layer(middleware::from_fn_with_state(self.clone(), auth::sessions::only_our_site))
             .with_state(self)
+    }
+
+    /// Looks right now whether an admin has approved or removed another server.
+    pub async fn look_at_peers(&self) {
+        if let Err(error) = peers::look(self).await {
+            tracing::warn!("other servers: {:?}", error.0);
+        }
+    }
+
+    /// What pages of the web app may load and connect to.
+    pub fn policy(&self) -> String {
+        self.peers.policy().to_str().unwrap_or_default().to_owned()
+    }
+
+    /// Whether the connection to another server stands.
+    pub fn follows(&self, server: &str) -> bool {
+        self.peers.find(server).is_some_and(|peer| peer.is_up())
     }
 
     /// Clears out what is too old. Run it every hour or so.
@@ -170,6 +196,7 @@ impl App {
         // Views are remembered for a day, and stories last one.
         sqlx::query("delete from post_views where day < $1").bind((log::now() / (24 * 60 * 60 * 1000)) as i32).execute(&self.db).await?;
         sqlx::query(concat!("with over as (delete from stories s where not ", stories::live!("s"), " returning id) insert into posts_gone (id) select id from over on conflict do nothing")).execute(&self.db).await?;
+        peers::tidy(self).await.map_err(|error| sqlx::Error::Protocol(format!("{error:?}")))?;
         streams::tidy(self).await.map_err(|error| sqlx::Error::Protocol(format!("{error:?}")))?;
         let files = media::tidy(self).await.map_err(|error| sqlx::Error::Protocol(format!("{error:?}")))?;
         tracing::info!(events, sessions, files, "dropped what was too old");

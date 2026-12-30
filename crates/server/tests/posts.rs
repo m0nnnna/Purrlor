@@ -112,7 +112,7 @@ async fn den(db: PgPool) -> Den {
     let server = server(db).await;
     let (mut mochi, mut luna, tofu) = (Cat::new(&server, "mochi").await, Cat::new(&server, "luna").await, Cat::new(&server, "tofu").await);
     let (space, _) = mochi.live.space().await;
-    luna.ok(Action::SpaceJoin { space, invite: None }).await;
+    luna.ok(Action::SpaceJoin { space, invite: None, server: None }).await;
     Den { server, space, mochi, luna, tofu }
 }
 
@@ -381,7 +381,7 @@ async fn the_home_feed_is_who_one_follows(db: PgPool) {
     let Answer::Follows { people, spaces, .. } = luna.live.get(Query::Follows {}).await.unwrap() else { panic!() };
     assert_eq!((people.len(), spaces), (0, vec![space]));
     luna.ok(Action::SpaceLeave { space }).await;
-    luna.ok(Action::SpaceJoin { space, invite: None }).await;
+    luna.ok(Action::SpaceJoin { space, invite: None, server: None }).await;
     assert_eq!(luna.feed(Feed::Home).await, ["three"], "leaving ended it");
     assert_eq!(luna.no(Action::FollowPerson { account: luna.id, following: true }).await, Code::BadRequest);
     assert_eq!(luna.no(Action::FollowPerson { account: Id::new(), following: true }).await, Code::NotFound);
@@ -474,7 +474,7 @@ async fn a_space_has_new_posts_until_they_are_seen(db: PgPool) {
     let n = luna.one(post).await.unwrap().0.n;
     assert_eq!(at(&luna).await, PostsAt { last: n, seen: 0 });
     assert_eq!(at(&mochi).await.last, 0, "one's own isn't new");
-    tofu.ok(Action::SpaceJoin { space, invite: None }).await;
+    tofu.ok(Action::SpaceJoin { space, invite: None, server: None }).await;
     assert_eq!(at(&tofu).await, PostsAt { last: n, seen: n }, "nor what was there before");
     luna.ok(Action::PostsSeen { space, n: i64::MAX }).await;
     assert_eq!(at(&luna).await, PostsAt { last: n, seen: n }, "never further than there is");
@@ -641,7 +641,7 @@ async fn counts_hold_when_everyone_acts_at_once(db: PgPool) {
     let mut cats = vec![mochi, luna];
     for name in ["ada", "bo", "cy", "di"] {
         let mut cat = Cat::new(&server, name).await;
-        cat.ok(Action::SpaceJoin { space, invite: None }).await;
+        cat.ok(Action::SpaceJoin { space, invite: None, server: None }).await;
         cats.push(cat);
     }
     // The posts and comments there are lately. A new one takes the place of another.

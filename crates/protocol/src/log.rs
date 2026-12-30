@@ -27,7 +27,15 @@ pub struct Event {
     pub data: Value,
 }
 
+/// The kind of an event that only says that something about a copied Space changed. Apps never get one.
+pub const SILENT: &str = "state";
+
 impl Event {
+    /// Stands for changes that a server was told of all at once.
+    pub fn silent(n: i64, at: i64) -> Self {
+        Self { n, at, by: String::new(), channel: None, kind: SILENT.into(), data: Value::Null }
+    }
+
     /// What changed, or `None` for a kind this version doesn't know.
     pub fn change(&self) -> Option<Change> {
         let whole = Value::Map(vec![
@@ -166,6 +174,9 @@ pub struct Space {
     /// It is a DM, and these are the people in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dm: Option<Dm>,
+    /// The server it lives on, if that isn't the one the app is connected to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -88,7 +88,7 @@ pub struct Login {
 
 pub async fn login(State(app): State<App>, Address(address): Address, headers: HeaderMap, Json(asked): Json<Login>) -> Result<Response> {
     let name = plain_name(&app, &asked.name);
-    let row: Option<(Uuid, String)> = sqlx::query_as("select id, password from accounts where name = $1").bind(&name).fetch_optional(&app.db).await?;
+    let row: Option<(Uuid, String)> = sqlx::query_as("select id, password from accounts where name = $1 and server is null").bind(&name).fetch_optional(&app.db).await?;
     // Someone who isn't here is checked against a password nobody has, so the answer takes as long.
     let (account, hash) = row.map_or_else(|| (None, app.nobody.clone()), |(id, hash)| (Some(Id(id)), hash));
     check_password(&app, &address, &name, asked.password, hash).await?;

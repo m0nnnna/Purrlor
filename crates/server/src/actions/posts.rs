@@ -1,7 +1,7 @@
 //! Posts, comments, likes, follows and profiles.
 use std::collections::{BTreeMap, BTreeSet};
 
-use purrlor_protocol::{Audience, Happened, MAX_BIO, MAX_BLOCKS, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_FOLLOWS, MAX_PAGE_LINKS, MAX_PAGE_PICTURES, MAX_PEOPLE, MAX_POST_FILES, MAX_TITLE, MAX_VIDEOS, Page, PageBlock, Shows, Video, VideoChange, is_page_link, text::Mention};
+use purrlor_protocol::{Audience, Happened, MAX_BIO, MAX_BLOCKS, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_FOLLOWS, MAX_PAGE_LINKS, MAX_PAGE_PICTURES, MAX_PEOPLE, MAX_POST_FILES, MAX_TITLE, MAX_VIDEOS, Page, PageBlock, Shows, Told, Video, VideoChange, is_page_link, text::Mention};
 
 use super::*;
 use crate::posts::{audience, seen, sees};
@@ -110,7 +110,7 @@ impl Doing<'_> {
     /// Whom a text on this post mentions: those it names who can see the post.
     async fn named(&mut self, post: Id, said: &str) -> Result<People> {
         let names: BTreeSet<String> = text::mentions(said, &[]).into_iter().filter_map(|mention| match mention {
-            Mention::Name(name) => self.app.own_name(&name),
+            Mention::Name(name) => Some(self.app.stored_name(&name)),
             _ => None,
         }).take(MAX_PEOPLE).collect();
         if names.is_empty() {
@@ -125,9 +125,28 @@ impl Doing<'_> {
         (!people.is_empty()).then(|| encode(&people.iter().map(|(_, name)| self.app.full_name(name)).collect::<Vec<_>>()))
     }
 
+    /// Has the servers of these people tell them of something on a post of ours. Gives those who are of this server.
+    async fn told_away(&mut self, what: Happened, to: Vec<Uuid>, post: Id, about: Option<Id>, repost: bool) -> Result<Vec<Uuid>> {
+        type Row = (Uuid, String, String);
+        let away: Vec<Row> = sqlx::query_as(concat!(
+            "select a.id, a.server, coalesce(nullif((select c.text from comments c where c.id = $3), ''), nullif(p.text, ''), p.title, '')
+             from posts p join accounts a on a.id = any($2) where p.id = $1 and p.home is null and a.server is not null and ", seen!("p", "a.id")
+        )).bind(post.0).bind(&to).bind(about.filter(|_| !repost).map(|id| id.0)).fetch_all(self.write.db()).await?;
+        if let (false, Some(by)) = (away.is_empty(), crate::peers::person(self.app, self.write.db(), self.who.account).await?) {
+            for (account, server, text) in away {
+                let told = Told::Happened { id: Id::new(), account: Id(account), what, by: by.clone(), at: self.write.at, post, about, text: crate::posts::preview(&text) };
+                crate::peers::tell(self.app, self.write.db(), &server, &told).await?;
+            }
+        }
+        Ok(sqlx::query_scalar("select id from accounts where id = any($1) and server is null").bind(&to).fetch_all(self.write.db()).await?)
+    }
+
     /// Notes something for each of these people who can see it, and has them told.
     async fn happened(&mut self, what: Happened, to: &[Uuid], post: Id, comment: Option<Id>, repost: Option<Id>) -> Result<()> {
-        let to: Vec<Uuid> = to.iter().copied().filter(|account| *account != self.who.account.0).collect();
+        let mut to: Vec<Uuid> = to.iter().copied().filter(|account| *account != self.who.account.0).collect();
+        if !to.is_empty() && !self.app.peers.none() {
+            to = self.told_away(what, to, post, comment.or(repost), repost.is_some()).await?;
+        }
         if to.is_empty() {
             return Ok(());
         }
@@ -211,7 +230,7 @@ impl Doing<'_> {
         }
         let (at, kept) = (self.write.at, (!files.is_empty()).then(|| encode(&files)));
         if let Some((original, _)) = original {
-            sqlx::query("update posts set reposts = reposts + 1 where id = $1").bind(original.0).execute(self.write.db()).await?;
+            sqlx::query("update posts set reposts = reposts + 1 where id = $1 and home is null").bind(original.0).execute(self.write.db()).await?;
         }
         // From here on nobody else can post, so nothing after this waits for anyone.
         let n: i64 = sqlx::query_scalar("update feed_clock set last = greatest(last + 1, $1) returning last").bind(at).fetch_one(self.write.db()).await?;
@@ -397,7 +416,7 @@ impl Doing<'_> {
             }
         }
         if let Some(original) = there.original {
-            sqlx::query("update posts set reposts = reposts - 1 where id = $1").bind(original).execute(self.write.db()).await?;
+            sqlx::query("update posts set reposts = reposts - 1 where id = $1 and home is null").bind(original).execute(self.write.db()).await?;
         }
         let files: Vec<String> = sqlx::query_scalar("select hash from post_media where post = $1").bind(id.0).fetch_all(self.write.db()).await?;
         // A bare repost of nothing is nothing.

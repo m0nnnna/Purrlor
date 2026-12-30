@@ -18,11 +18,15 @@ const RECENT: usize = 256;
 pub struct Entry {
     pub event: Event,
     pub change: Option<Change>,
+    /// Who can see what may have changed with it.
+    pub shapes: bool,
 }
 
-impl From<Event> for Entry {
-    fn from(event: Event) -> Self {
-        Self { change: event.change(), event }
+impl Entry {
+    /// `shapes` is for an event of a copied Space that says nothing about that itself.
+    pub fn new(event: Event, shapes: bool) -> Self {
+        let change = event.change();
+        Self { shapes: shapes || change.as_ref().is_some_and(Change::shapes), change, event }
     }
 }
 
@@ -288,12 +292,12 @@ impl Hub {
     }
 
     /// Tells followers about an event that is in the database.
-    pub fn publish(&self, log: LogId, event: Event) {
+    pub fn publish(&self, log: LogId, entry: Entry) {
         let mut logs = lock(&self.logs);
         let Some(log) = logs.get_mut(&log) else { return };
         // Two writes finish in order but can get here the other way round.
-        let place = log.recent.iter().rposition(|entry| entry.event.n < event.n).map_or(0, |before| before + 1);
-        log.recent.insert(place, Arc::new(event.into()));
+        let place = log.recent.iter().rposition(|before| before.event.n < entry.event.n).map_or(0, |before| before + 1);
+        log.recent.insert(place, Arc::new(entry));
         if log.recent.len() > RECENT {
             log.recent.pop_front();
         }
@@ -346,9 +350,9 @@ impl Hub {
 mod tests {
     use super::*;
 
-    fn event(n: i64) -> Event {
+    fn event(n: i64) -> Entry {
         let (kind, data) = Change::Security { what: n.to_string(), session: None }.parts();
-        Event { n, at: 0, by: String::new(), channel: None, kind, data }
+        Entry::new(Event { n, at: 0, by: String::new(), channel: None, kind, data }, false)
     }
 
     fn numbers(found: Option<Vec<Arc<Entry>>>) -> Option<Vec<i64>> {

@@ -1,7 +1,7 @@
 //! What people can look up: lists that aren't kept on every device.
 use std::collections::BTreeMap;
 
-use purrlor_protocol::{AccountKeys, Address, Answer, Asking, Audit, Ban, ByteBuf, Code, Device, DeviceKeys, Hit, Id, Invite, MAX_SEARCH, Message, MyKeys, Permission, PersonKeys, Query, Starts, is_hash};
+use purrlor_protocol::{AccountKeys, Address, Answer, Asking, Audit, Ban, ByteBuf, Code, Device, DeviceKeys, Hit, Id, Invite, MAX_SEARCH, Message, MyKeys, Permission, PersonKeys, Query, Starts, hash_of, is_hash};
 use sqlx::{FromRow, PgConnection, Postgres, QueryBuilder, types::Uuid};
 
 use crate::{App, actions::Stored, auth::sessions::Who, error::Result, log::now, media, posts::{self, Only}, read::{self, FITS, Here}, stories, streams};
@@ -58,7 +58,7 @@ pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
             let invites = rows.into_iter().map(|(id, by, used, uses, until)| Invite { id: Id(id), by: app.full_name(&by), used, uses, until }).collect();
             Ok(Answer::Invites { invites })
         }
-        Query::Invite { invite } => {
+        Query::Invite { invite, .. } => {
             let space: Option<Uuid> = sqlx::query_scalar("select space from invites where id = $1 and coalesce(until > $2, true) and coalesce(used < uses, true)").bind(invite.0).bind(now()).fetch_optional(&mut *db).await?;
             let space = read::space(app, &mut db, Id(space.ok_or(Code::NotFound)?)).await?.ok_or(Code::NotFound)?;
             let members = sqlx::query_scalar("select count(*) from members where space = $1").bind(space.id.0).fetch_one(&mut *db).await?;
@@ -110,8 +110,8 @@ pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
             let (mut sight, until) = (media::Sight::new(who.account), media::until());
             let mut addresses = Vec::new();
             for asked in media {
-                let Some((_, hash)) = asked.split_once('/').filter(|(server, hash)| *server == app.config.domain && is_hash(hash)) else { continue };
-                if sight.find(app, &mut db, hash).await?.is_some() {
+                let hash = hash_of(&asked);
+                if is_hash(hash) && sight.find(app, &mut db, hash).await?.is_some() {
                     let query = media::address(app, who.account, hash, until);
                     addresses.push(Address { media: asked, query });
                 }
@@ -173,19 +173,16 @@ async fn my_keys(db: &mut PgConnection, who: &Who) -> Result<MyKeys> {
 /// A device as it is stored, and a key package of it.
 type DeviceRow = (Uuid, Vec<u8>, Vec<u8>, Option<Vec<u8>>);
 
-/// Everyone's keys in a DM, their devices, and with `claim` a key package of each but this one.
-async fn dm_keys(app: &App, who: &Who, space: Id, claim: bool) -> Result<Answer> {
-    let mut db = app.db.begin().await?;
-    Here::find(app, &mut db, who, space, now()).await?.space.dm.ok_or(Code::BadRequest)?;
+/// The keys of these people and their devices, and with `claim` a key package of each but that one.
+pub async fn keys(app: &App, db: &mut PgConnection, accounts: &[Uuid], claim: Option<Id>) -> Result<Vec<PersonKeys>> {
     type PersonRow = (Uuid, String, Vec<u8>, Vec<u8>, Vec<u8>);
-    let people: Vec<PersonRow> = sqlx::query_as("select k.account, a.name, k.identity, k.archive, k.signed from members m join account_keys k on k.account = m.account join accounts a on a.id = m.account where m.space = $1 order by k.account")
-        .bind(space.0).fetch_all(&mut *db).await?;
-    let devices: Vec<(Uuid, Uuid, Vec<u8>, Vec<u8>)> = sqlx::query_as("select d.session, d.account, d.key, d.signed from members m join devices d on d.account = m.account where m.space = $1 order by d.session")
-        .bind(space.0).fetch_all(&mut *db).await?;
+    let people: Vec<PersonRow> = sqlx::query_as("select k.account, a.name, k.identity, k.archive, k.signed from account_keys k join accounts a on a.id = k.account where k.account = any($1) order by k.account")
+        .bind(accounts).fetch_all(&mut *db).await?;
+    let devices: Vec<(Uuid, Uuid, Vec<u8>, Vec<u8>)> = sqlx::query_as("select session, account, key, signed from devices where account = any($1) order by session").bind(accounts).fetch_all(&mut *db).await?;
     let mut of: BTreeMap<Uuid, Vec<DeviceRow>> = BTreeMap::new();
     for (session, account, key, signed) in devices {
         let mut package = None;
-        if claim && session != who.session.0 {
+        if claim.is_some_and(|own| session != own.0) {
             // Each is given out once. When they are used up there is the last one, again and again.
             package = sqlx::query_scalar("delete from key_packages where id = (select id from key_packages where session = $1 and not last order by id limit 1 for update skip locked) returning package").bind(session).fetch_optional(&mut *db).await?;
             if package.is_none() {
@@ -194,16 +191,34 @@ async fn dm_keys(app: &App, who: &Who, space: Id, claim: bool) -> Result<Answer>
         }
         of.entry(account).or_default().push((session, key, signed, package));
     }
-    let newest: Option<(i64, Vec<u8>, Vec<Uuid>)> = sqlx::query_as("select number, welcome, sessions from dm_groups where space = $1").bind(space.0).fetch_optional(&mut *db).await?;
-    db.commit().await?;
-    let people = people.into_iter().map(|(account, name, identity, archive, signed)| {
+    Ok(people.into_iter().map(|(account, name, identity, archive, signed)| {
         let keys = AccountKeys { account: Id(account), identity: identity.into(), archive: archive.into(), signed: signed.into() };
         let device = |(session, key, signed, package): DeviceRow| {
             DeviceKeys { device: Device { account: Id(account), session: Id(session), key: key.into(), identity: keys.identity.clone(), signed: signed.into() }, package: package.map(ByteBuf::from) }
         };
         let devices = of.remove(&account).unwrap_or_default().into_iter().map(device).collect();
         PersonKeys { devices, keys, name: app.full_name(&name) }
-    }).collect();
+    }).collect())
+}
+
+/// Everyone's keys in a DM, their devices, and with `claim` a key package of each but this one.
+async fn dm_keys(app: &App, who: &Who, space: Id, claim: bool) -> Result<Answer> {
+    let mut db = app.db.begin().await?;
+    let dm = Here::find(app, &mut db, who, space, now()).await?.space.dm.ok_or(Code::BadRequest)?;
+    db.commit().await?;
+    // Those of people elsewhere as they are now, if their servers answer. Otherwise what was last heard counts.
+    let accounts: Vec<Id> = dm.people.iter().map(|person| person.id).collect();
+    let mut fetched: BTreeMap<Id, PersonKeys> = crate::peers::keys_of(app, &accounts, claim).await?.into_iter().map(|person| (person.keys.account, person)).collect();
+    let mut db = app.db.begin().await?;
+    let mut people = keys(app, &mut db, &accounts.iter().map(|id| id.0).collect::<Vec<_>>(), claim.then_some(who.session)).await?;
+    for person in &mut people {
+        let Some(theirs) = fetched.remove(&person.keys.account) else { continue };
+        for each in &mut person.devices {
+            each.package = theirs.devices.iter().find(|other| other.device == each.device && each.device.session != who.session).and_then(|other| other.package.clone());
+        }
+    }
+    let newest: Option<(i64, Vec<u8>, Vec<Uuid>)> = sqlx::query_as("select number, welcome, sessions from dm_groups where space = $1").bind(space.0).fetch_optional(&mut *db).await?;
+    db.commit().await?;
     let (group, starts) = newest.map_or((0, None), |(number, welcome, sessions)| (number, Some(Starts { welcome: welcome.into(), sessions: sessions.into_iter().map(Id).collect() })));
     Ok(Answer::DmKeys { people, group, starts })
 }
@@ -260,7 +275,7 @@ async fn videos(app: &App, db: &mut PgConnection, who: &Who, words: Vec<String>,
         authors.push(query.build_query_scalar::<Uuid>().fetch_all(&mut *db).await?);
     }
     let mut query = QueryBuilder::<Postgres>::new("select p.n, p.id, p.account from posts p cross join (select ");
-    query.push_bind(who.account.0).push("::uuid as id) v where p.title is not null and p.audience = 'public' and ").push(posts::seen!("p", "v.id"));
+    query.push_bind(who.account.0).push(concat!("::uuid as id) v where p.title is not null and p.audience = 'public' and ", posts::shared!("p.home"), " and ")).push(posts::seen!("p", "v.id"));
     for (word, authors) in words.into_iter().zip(authors) {
         query.push(" and (p.search @@ ");
         matches(&mut query, word);

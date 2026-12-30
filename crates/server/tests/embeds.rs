@@ -173,7 +173,7 @@ async fn edits_removals_and_deletes(db: PgPool) {
     // Only the sender takes one away, and it stays away when the message is edited.
     let other = den.server.sign_up("tofu").await;
     let (mut tofu, _) = den.server.hello(&other, &[], 0).await;
-    tofu.act(Action::SpaceJoin { space, invite: None }).await.unwrap();
+    tofu.act(Action::SpaceJoin { space, invite: None, server: None }).await.unwrap();
     let unembed = || Action::MessageUnembed { space, channel, message, url: "http://cats.test/other".into() };
     assert_eq!(tofu.act(unembed()).await, Err(Code::Forbidden));
     den.mochi.act(unembed()).await.unwrap();
@@ -202,7 +202,7 @@ async fn hidden_channels_keep_their_embeds_to_themselves(db: PgPool) {
     den.mochi.act(Action::ChannelCreate { space: den.space, channel: secret, name: "secret".into(), kind: Kind::Text, parent: None, rules: vec![everyone] }).await.unwrap();
     let other = den.server.sign_up("tofu").await;
     let (mut tofu, _) = den.server.hello(&other, &[], 0).await;
-    tofu.act(Action::SpaceJoin { space: den.space, invite: None }).await.unwrap();
+    tofu.act(Action::SpaceJoin { space: den.space, invite: None, server: None }).await.unwrap();
     while let Ok(FromServer::Batch { .. }) = tokio::time::timeout(Duration::from_millis(200), tofu.next()).await {}
 
     den.mochi.open(den.space, secret, 0).await;

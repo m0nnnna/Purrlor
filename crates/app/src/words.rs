@@ -1,6 +1,8 @@
 //! What things are called, and how times look.
 use purrlor_core::protocol::{Audit, Code, Failure, Permission};
 
+use std::sync::{PoisonError, RwLock};
+
 use crate::host;
 
 pub fn why(code: Code) -> &'static str {
@@ -14,7 +16,7 @@ pub fn why(code: Code) -> &'static str {
         Code::Conflict => "That doesn't fit with how things are now.",
         Code::TooLarge => "That is too long or too much.",
         Code::SlowDown => "Too many tries. Wait a moment.",
-        Code::HomeOffline => "The server can't be reached. Check your connection.",
+        Code::HomeOffline => "The server for this can't be reached. Check your connection, or try again later.",
         Code::TooOld => "Purrlor was updated. Reload to go on.",
         Code::ServerError | Code::Unknown => "Something went wrong on the server.",
     }
@@ -29,8 +31,25 @@ pub fn failure(failure: &Failure) -> String {
 }
 
 /// Someone's name without the server, for when that is clear.
+///
+/// Someone of another server keeps theirs, or they could pass for the one here who is called the same.
 pub fn short(name: &str) -> &str {
-    name.strip_prefix('@').unwrap_or(name).split(':').next().unwrap_or(name)
+    let name = name.strip_prefix('@').unwrap_or(name);
+    let home = HOME.read().unwrap_or_else(PoisonError::into_inner);
+    match name.split_once(':') {
+        Some((own, server)) if home.is_empty() || *home == server => own,
+        _ => name,
+    }
+}
+
+/// The server the app is signed in to.
+static HOME: RwLock<String> = RwLock::new(String::new());
+
+/// Says whose names go without their server: those of the server in this one.
+pub fn at_home(name: &str) {
+    if let Some((_, server)) = name.split_once(':') {
+        *HOME.write().unwrap_or_else(PoisonError::into_inner) = server.to_owned();
+    }
 }
 
 /// Always the same colour for the same name.
@@ -39,7 +58,8 @@ pub fn hue(name: &str) -> u32 {
 }
 
 pub fn initials(name: &str) -> String {
-    let words: Vec<&str> = short(name).split([' ', '-', '_', '.']).filter(|word| !word.is_empty()).collect();
+    let name = name.strip_prefix('@').map_or(name, |name| name.split(':').next().unwrap_or(name));
+    let words: Vec<&str> = name.split([' ', '-', '_', '.']).filter(|word| !word.is_empty()).collect();
     match words[..] {
         [] => "?".into(),
         [one] => one.chars().take(2).collect(),
@@ -204,6 +224,8 @@ mod tests {
     #[test]
     fn lengths() {
         assert_eq!([500, 61_000, 5 * 3_600_000, 28 * DAY].map(length), ["1 second", "2 minutes", "5 hours", "28 days"]);
+        at_home("@tofu:purr.example");
+        assert_eq!((short("@luna:meow.example"), initials("@luna:meow.example")), ("luna:meow.example", "lu".into()));
         assert_eq!((short("@mochi:purr.example"), initials("The Cat Club"), initials("@mochi:x")), ("mochi", "TC".into(), "mo".into()));
     }
 }

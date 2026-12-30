@@ -63,7 +63,7 @@ impl Den {
         let (space, channel) = mochi.live.space().await;
         let (mut luna, mut tofu) = (Cat::new(&server, "luna").await, Cat::new(&server, "tofu").await);
         for cat in [&mut luna, &mut tofu] {
-            cat.ok(Action::SpaceJoin { space, invite: None }).await;
+            cat.ok(Action::SpaceJoin { space, invite: None, server: None }).await;
         }
         Self { server, space, channel, mochi, luna, tofu }
     }

@@ -9,7 +9,7 @@ use std::{collections::{BTreeMap, BTreeSet}, time::Duration};
 use axum::{Json, body::Bytes, extract::State, http::{HeaderMap, StatusCode, header}};
 use data_encoding::{BASE64, BASE64URL_NOPAD};
 use hmac::{Hmac, KeyInit, Mac};
-use purrlor_protocol::{Answer, Change, Channel, Code, Event, Id, InCall, Kind, LogId, Member, Permission};
+use purrlor_protocol::{Answer, Change, Channel, Code, Event, Id, InCall, Kind, LogId, Member, Permission, Told};
 use reqwest::Client;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use sqlx::types::Uuid;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use crate::{App, auth::sessions::SignedIn, config::Livekit, error::{Error, Result}, log::{Write, now}, read::{self, Here}};
+use crate::{App, auth::sessions::SignedIn, config::Livekit, error::{Error, Result}, log::{Write, now}, peers, read::{self, Here}};
 
 /// How long a token lets someone in. LiveKit gives those inside newer ones.
 const GOOD: i64 = 10 * 60;
@@ -280,7 +280,7 @@ async fn work(app: &App, job: Job) -> Result<()> {
     match job {
         Job::Room { channel, gone } => settle(app, channel, gone.as_deref()).await,
         Job::Space(space) => {
-            let channels: Vec<Uuid> = sqlx::query_scalar("select distinct channel from calls where space = $1").bind(space.0).fetch_all(&app.db).await?;
+            let channels: Vec<Uuid> = sqlx::query_scalar("select distinct c.channel from calls c join spaces s on s.id = c.space where c.space = $1 and s.home is null").bind(space.0).fetch_all(&app.db).await?;
             for channel in channels {
                 settle(app, Id(channel), None).await?;
             }
@@ -291,6 +291,10 @@ async fn work(app: &App, job: Job) -> Result<()> {
             settle(app, channel, None).await
         }
         Job::Go { space, channel, account } => {
+            let server: Option<Option<String>> = sqlx::query_scalar("select server from accounts where id = $1").bind(account.0).fetch_optional(&app.db).await?;
+            if let Some(server) = server.flatten() {
+                return peers::tell(app, &mut *app.db.acquire().await?, &server, &Told::Move { account, space, channel }).await;
+            }
             for wire in app.hub.wires().iter().filter(|wire| wire.account == account) {
                 wire.go(space, channel);
             }
@@ -313,7 +317,7 @@ async fn everywhere(app: &App) -> Result<()> {
             return Ok(());
         }
     };
-    let ours: Vec<Uuid> = sqlx::query_scalar("select distinct channel from calls").fetch_all(&app.db).await?;
+    let ours: Vec<Uuid> = sqlx::query_scalar("select distinct c.channel from calls c join spaces s on s.id = c.space where s.home is null").fetch_all(&app.db).await?;
     let theirs = rooms.iter().filter_map(|room| room["name"].as_str()?.parse::<Id>().ok());
     for channel in theirs.chain(ours.into_iter().map(Id)).collect::<BTreeSet<_>>() {
         settle(app, channel, None).await?;
@@ -336,8 +340,12 @@ async fn settle(app: &App, channel: Id, gone: Option<&str>) -> Result<()> {
     let Some(livekit) = &app.voice.livekit else { return Ok(()) };
     let room = channel.to_string();
     let admin = json!({ "roomAdmin": true, "room": room });
-    let space: Option<Uuid> = sqlx::query_scalar("select space from channels where id = $1").bind(channel.0).fetch_optional(&app.db).await?;
-    let Some(space) = space.map(Id) else {
+    let space: Option<(Uuid, bool)> = sqlx::query_as("select c.space, s.home is null from channels c join spaces s on s.id = c.space where c.id = $1").bind(channel.0).fetch_optional(&app.db).await?;
+    if let Some((_, false)) = space {
+        // Its own server looks after those.
+        return Ok(());
+    }
+    let Some(space) = space.map(|(space, _)| Id(space)) else {
         heed("ending a call", ask(app, livekit, "DeleteRoom", json!({ "roomCreate": true, "roomAdmin": true, "room": room }), json!({ "room": room })).await);
         return Ok(());
     };
@@ -362,7 +370,7 @@ async fn settle(app: &App, channel: Id, gone: Option<&str>) -> Result<()> {
     // One account is in one call. Where they went last is where they are.
     let (mut out, mut elsewhere) = (Vec::new(), Vec::new());
     let accounts: Vec<Uuid> = there.keys().map(|account| account.0).collect();
-    let others: Vec<(Uuid, Uuid, Uuid, i64)> = sqlx::query_as("select account, space, channel, since from calls where account = any($1) and channel <> $2").bind(accounts).bind(channel.0).fetch_all(&app.db).await?;
+    let others: Vec<(Uuid, Uuid, Uuid, i64)> = sqlx::query_as("select account, space, channel, since from calls where account = any($1) and channel <> $2 and space in (select id from spaces where home is null)").bind(accounts).bind(channel.0).fetch_all(&app.db).await?;
     for (account, space, other, since) in others {
         let account = Id(account);
         if there.get(&account).is_some_and(|person| person.since() >= since) {
@@ -401,7 +409,7 @@ async fn settle(app: &App, channel: Id, gone: Option<&str>) -> Result<()> {
         }
         now_there.insert(*account);
         if !before.contains(account) {
-            sqlx::query("insert into calls (account, space, channel, since) values ($1, $2, $3, $4)").bind(account.0).bind(space.0).bind(channel.0).bind(person.since()).execute(write.db()).await?;
+            sqlx::query("insert into calls (account, space, channel, since) values ($1, $2, $3, $4) on conflict (account) do update set space = $2, channel = $3, since = $4").bind(account.0).bind(space.0).bind(channel.0).bind(person.since()).execute(write.db()).await?;
             let by = member.name.clone();
             write.add(log, &by, None, |_| Change::VoiceJoined(InCall { channel, account: *account, name: member.name })).await?;
         }

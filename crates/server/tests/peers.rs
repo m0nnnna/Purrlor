@@ -1,0 +1,681 @@
+//! Two servers that know each other: what one gives the other, what it never does, and what is left when one of
+//! them is away.
+#![allow(clippy::unwrap_used)]
+mod common;
+
+use std::time::{Duration, Instant};
+
+use common::{Server, channel_create, peers::*, png, server_called, upload};
+use purrlor_protocol::*;
+use purrlor_server::{Livekit, add_peer, ask_about, remove_peer, share_with_peer};
+use sqlx::PgPool;
+
+const PURR: &str = "purr.example";
+const MEOW: &str = "meow.example";
+
+/// Two databases for two servers, side by side in the one of the test: they go away with it. With few connections
+/// each, so that a server that waits for a second one while it holds the first would stand still here.
+async fn beside(db: &PgPool) -> (PgPool, PgPool) {
+    let open = async |name: &'static str| {
+        sqlx::query(sqlx::AssertSqlSafe(format!("create schema {name}"))).execute(db).await.unwrap();
+        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(3).connect_with((*db.connect_options()).clone().options([("search_path", name)])).await.unwrap();
+        // When a test ends the first is closed, and the database can only go once nothing uses it.
+        let (test, own) = (db.clone(), pool.clone());
+        tokio::spawn(async move {
+            test.close_event().await;
+            own.close().await;
+        });
+        pool
+    };
+    (open("purr").await, open("meow").await)
+}
+
+/// Mochi is at purr.example and Luna at meow.example.
+struct Two {
+    purr: Server,
+    meow: Server,
+}
+
+async fn approve(one: &Server, other: &Server) {
+    let about = ask_about(&one.config, &own(other)).await.unwrap();
+    add_peer(&one.config, &one.db, &about).await.unwrap();
+    one.app.look_at_peers().await;
+}
+
+impl Two {
+    async fn new(db: PgPool) -> Self {
+        let (first, second) = beside(&db).await;
+        let two = Self { purr: server_called(first, PURR, 1, |_| {}).await, meow: server_called(second, MEOW, 2, |_| {}).await };
+        approve(&two.purr, &two.meow).await;
+        approve(&two.meow, &two.purr).await;
+        two.connected().await;
+        two
+    }
+
+    async fn connected(&self) {
+        for (one, other) in [(&self.purr, MEOW), (&self.meow, PURR)] {
+            soon("both follow each other", || async { one.app.follows(other).then_some(()) }).await;
+        }
+    }
+
+    /// Both share everyone's public posts.
+    async fn share(&self) {
+        for (one, other) in [(&self.purr, MEOW), (&self.meow, PURR)] {
+            assert!(share_with_peer(&one.db, other, true).await.unwrap());
+            one.app.look_at_peers().await;
+        }
+        for (one, other) in [(&self.purr, MEOW), (&self.meow, PURR)] {
+            soon("both share", || async { sqlx::query_scalar::<_, bool>("select theirs from peers where domain = $1").bind(other).fetch_one(&one.db).await.unwrap().then_some(()) }).await;
+        }
+        self.connected().await;
+    }
+}
+
+/// The messages of a channel as a server has them, in every detail that people see. One that was deleted before
+/// the other server heard of it leaves nothing there, as with apps.
+async fn stored(server: &Server, channel: Id) -> Vec<(i64, i64, i64, String, String, bool)> {
+    sqlx::query_as("select n, changed, at, by, text, edited from messages where channel = $1 and not deleted order by n").bind(channel.0).fetch_all(&server.db).await.unwrap()
+}
+
+async fn same(two: &Two, channel: Id) {
+    let begun = Instant::now();
+    loop {
+        let (there, here) = (stored(&two.purr, channel).await, stored(&two.meow, channel).await);
+        if there == here {
+            return;
+        }
+        assert!(begun.elapsed() < Duration::from_secs(20), "the copies differ:\n{there:?}\n{here:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[sqlx::test]
+async fn a_space_on_another_server_works_like_one_here(db: PgPool) {
+    let two = Two::new(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let (space, channel) = mochi.live.space().await;
+    for n in 0..450 {
+        mochi.live.say(space, channel, &format!("before {n}")).await;
+    }
+    // What an invite link shows first.
+    let invite = Id::new();
+    mochi.ok(Action::InviteCreate { space, invite, uses: None, hours: None }).await;
+    let Ok(Answer::Invite { space: shown, members: 1 }) = luna.live.get(Query::Invite { invite, server: Some(PURR.into()) }).await else { panic!() };
+    assert_eq!(shown.name, "Cats");
+    luna.ok(Action::SpaceJoin { space, invite: Some(invite), server: Some(PURR.into()) }).await;
+
+    // It is there as soon as that is answered, with everything that was said before.
+    let (there, _, me, channels) = luna.sees(&two.meow, space).await.expect("the Space");
+    assert_eq!((there.name.as_str(), me.name.as_str(), channels.len()), ("Cats", "@luna:meow.example", 1));
+    let (_, _, messages) = luna.live.open(space, channel, 0).await;
+    let mut texts: Vec<String> = messages.iter().map(|message| message.text.clone()).collect();
+    assert!(texts.len() >= PAGE as usize, "{}", texts.len());
+    let mut before = messages[0].n;
+    loop {
+        let FromServer::History { messages, start, .. } = luna.live.ask(|id| FromApp::History { id, space, channel, before, after: None, around: None }).await else { panic!() };
+        before = messages.first().map_or(before, |message| message.n);
+        texts.splice(0..0, messages.into_iter().map(|message| message.text));
+        if start {
+            break;
+        }
+    }
+    assert_eq!(texts, (0..450).map(|n| format!("before {n}")).collect::<Vec<_>>());
+
+    // Both ways, under the same names and numbers.
+    mochi.live.open(space, channel, 0).await;
+    let (message, n) = luna.live.say(space, channel, "hello from afar").await;
+    let last = mochi.texts(space, channel).await.pop().unwrap();
+    assert_eq!(last, (n, "@luna:meow.example".into(), "hello from afar".into()));
+    luna.ok(Action::MessageEdit { space, channel, message, text: "hello from meow".into(), secret: None }).await;
+    let (own, _) = mochi.live.say(space, channel, "welcome @luna:meow.example").await;
+    mochi.ok(Action::MessageDelete { space, channel, message: own }).await;
+    let (_, n) = mochi.live.say(space, channel, "@luna:meow.example look").await;
+    same(&two, channel).await;
+    let texts = luna.texts(space, channel).await;
+    assert_eq!(texts.last().unwrap(), &(n, "@mochi:purr.example".into(), "@luna:meow.example look".into()));
+
+    // Not someone who has no business there, and not what isn't theirs.
+    luna.no(channel_create(space, Id::new(), "mine"), Code::Forbidden).await;
+    luna.no(Action::SpaceDelete { space }, Code::Forbidden).await;
+    mochi.no(Action::SpaceGive { space, account: luna.id }, Code::Forbidden).await;
+    let mut tofu = Cat::new(&two.meow, "tofu").await;
+    tofu.no(Action::MessageSend { space, channel, message: Id::new(), text: "?".into(), reply: None, files: vec![], secret: None }, Code::NotFound).await;
+    assert!(tofu.sees(&two.meow, space).await.is_none());
+
+    // The next one of there is in the same copy, and leaving works.
+    tofu.join(space, PURR).await;
+    assert!(tofu.sees(&two.meow, space).await.is_some());
+    luna.ok(Action::SpaceLeave { space }).await;
+    soon("luna is out", || async { luna.sees(&two.meow, space).await.is_none().then_some(()) }).await;
+    mochi.ok(Action::MemberKick { space, account: tofu.id, reason: String::new() }).await;
+    soon("tofu is out", || async { tofu.sees(&two.meow, space).await.is_none().then_some(()) }).await;
+    // With nobody left there is no copy.
+    soon("the copy is gone", || async { (!anywhere(&two.meow, "before 449").await).then_some(()) }).await;
+    let left: i64 = sqlx::query_scalar("select count(*) from logs where copied").fetch_one(&two.meow.db).await.unwrap();
+    assert_eq!(left, 0);
+}
+
+#[sqlx::test]
+async fn another_server_never_gets_what_its_people_cannot_see(db: PgPool) {
+    let two = Two::new(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let (space, channel) = mochi.live.space().await;
+    let (hidden, role) = (Id::new(), Id::new());
+    let see = Permissions::from([Permission::ChannelSee]);
+    mochi.ok(Action::RoleCreate { space, role, name: "Friends".into(), color: String::new(), can: Permissions::default() }).await;
+    let rules = vec![Rule { role: space, allow: Permissions::default(), deny: see.clone() }, Rule { role, allow: see, deny: Permissions::default() }];
+    mochi.ok(Action::ChannelCreate { space, channel: hidden, name: "zanzibar".into(), kind: Kind::Text, parent: None, rules }).await;
+    mochi.live.say(space, hidden, "kumquat").await;
+    luna.join(space, PURR).await;
+    mochi.live.say(space, hidden, "tangerine").await;
+    mochi.live.say(space, channel, "in the open").await;
+    soon("the open one", || async { anywhere(&two.meow, "in the open").await.then_some(()) }).await;
+    for word in ["zanzibar", "kumquat", "tangerine"] {
+        assert!(!anywhere(&two.meow, word).await, "{word} is at meow.example");
+    }
+    refused(Some(luna.live.ask(|id| FromApp::Open { id, space, channel: hidden, have: 0 }).await), Code::NotFound);
+
+    // With the role it comes, with what was said before.
+    mochi.ok(Action::MemberRole { space, account: luna.id, role, has: true }).await;
+    soon("the channel", || async { (luna.sees(&two.meow, space).await?.3.len() == 2).then_some(()) }).await;
+    luna.back(&two.meow).await;
+    let texts: Vec<String> = luna.texts(space, hidden).await.into_iter().map(|(_, _, text)| text).collect();
+    assert_eq!(texts, ["kumquat", "tangerine"]);
+    // Without it the copy is deleted.
+    mochi.ok(Action::MemberRole { space, account: luna.id, role, has: false }).await;
+    soon("nothing is left of it", || async { (!anywhere(&two.meow, "tangerine").await && !anywhere(&two.meow, "zanzibar").await).then_some(()) }).await;
+    mochi.live.say(space, hidden, "persimmon").await;
+    mochi.live.say(space, channel, "still open").await;
+    soon("the open one", || async { anywhere(&two.meow, "still open").await.then_some(()) }).await;
+    assert!(!anywhere(&two.meow, "persimmon").await);
+}
+
+#[sqlx::test]
+async fn an_outage_loses_nothing(db: PgPool) {
+    let Two { mut purr, mut meow } = Two::new(db).await;
+    let mut mochi = Cat::new(&purr, "mochi").await;
+    let mut luna = Cat::new(&meow, "luna").await;
+    let (space, channel) = mochi.live.space().await;
+    luna.join(space, PURR).await;
+    let (first, _) = mochi.live.say(space, channel, "one").await;
+    let two = Two { purr, meow };
+    same(&two, channel).await;
+    Two { purr, meow } = two;
+
+    // The home is away: everything can be read, and nothing can be done.
+    purr.close();
+    soon("it is noticed", || async { (!meow.app.follows(PURR)).then_some(()) }).await;
+    assert_eq!(luna.texts(space, channel).await.len(), 1);
+    luna.no(Action::MessageSend { space, channel, message: Id::new(), text: "lost?".into(), reply: None, files: vec![], secret: None }, Code::HomeOffline).await;
+    let n = luna.texts(space, channel).await[0].0;
+    luna.ok(Action::Read { space, channel, n }).await;
+    purr = purr.again().await;
+    purr.app.look_at_peers().await;
+    soon("it is back", || async { meow.app.follows(PURR).then_some(()) }).await;
+    luna.live.say(space, channel, "two").await;
+
+    // The follower is away, and the home goes on.
+    meow.close();
+    mochi.back(&purr).await;
+    mochi.ok(Action::MessageEdit { space, channel, message: first, text: "one, edited".into(), secret: None }).await;
+    for n in 0..30 {
+        mochi.live.say(space, channel, &format!("while away {n}")).await;
+    }
+    let other = Id::new();
+    mochi.ok(channel_create(space, other, "second")).await;
+    mochi.live.say(space, other, "in the second").await;
+    mochi.ok(Action::SpaceChange { space, name: Some("Dogs".into()), description: None, public: None }).await;
+    meow = meow.again().await;
+    let two = Two { purr, meow };
+    two.connected().await;
+    same(&two, channel).await;
+    same(&two, other).await;
+    luna.back(&two.meow).await;
+    let (there, _, _, channels) = luna.sees(&two.meow, space).await.unwrap();
+    assert_eq!((there.name.as_str(), channels.len()), ("Dogs", 2));
+
+    // Thrown out while the own server was away.
+    let Two { purr, mut meow } = two;
+    meow.close();
+    mochi.ok(Action::MemberBan { space, account: luna.id, reason: String::new() }).await;
+    meow = meow.again().await;
+    soon("luna is out", || async { luna.sees(&meow, space).await.is_none().then_some(()) }).await;
+    luna.back(&meow).await;
+    luna.no(Action::SpaceJoin { space, invite: None, server: Some(PURR.into()) }, Code::Forbidden).await;
+    drop(purr);
+}
+
+/// A request signed the way `docs/protocol.md` says, written from there and not from the server's code.
+#[sqlx::test]
+async fn only_a_peer_is_heard_and_only_about_its_own_people(db: PgPool) {
+    let two = Two::new(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let (space, channel) = mochi.live.space().await;
+    luna.join(space, PURR).await;
+    let (meow, nobody) = (Forger::new(2, MEOW), Forger::new(3, MEOW));
+    let by = |cat: &Cat| Account { id: cat.id, name: cat.name.clone() };
+    let say = |by: Account, session: Id, text: &str| PeerAsk::Do { by, session, action: Action::MessageSend { space, channel, message: Id::new(), text: text.into(), reply: None, files: vec![], secret: None }, known: vec![] };
+
+    // Signed as it has to be, by the server the person is of.
+    assert!(matches!(meow.ask(&two.purr, &say(by(&luna), luna.session, "real")).await, Some(FromServer::Done { .. })));
+    // Another key, a server nobody approved, and no signature.
+    assert_eq!(nobody.ask(&two.purr, &say(by(&luna), luna.session, "forged")).await, None);
+    assert_eq!(Forger::new(3, "woof.example").ask(&two.purr, &say(by(&luna), luna.session, "forged")).await, None);
+    let (address, body) = (format!("{}/api/v1/peer/ask", own(&two.purr)), encode(&say(by(&luna), luna.session, "forged")));
+    assert_eq!(send(&two.purr, &address, vec![], body.clone()).await, None);
+    // The same request twice, one that is old, one for another address or method, and one with something else in it.
+    let headers = meow.headers("POST", &address, &body, now(), &nonce());
+    assert!(send(&two.purr, &address, headers.clone(), body.clone()).await.is_some());
+    assert_eq!(send(&two.purr, &address, headers, body.clone()).await, None);
+    for (at, method, signed) in [(now() - 400, "POST", address.as_str()), (now() + 400, "POST", &address), (now(), "GET", &address), (now(), "POST", "http://meow.example/api/v1/peer/ask"), (now(), "POST", &address.replace("ask", "live"))] {
+        assert_eq!(send(&two.purr, &address, meow.headers(method, signed, &body, at, &nonce()), body.clone()).await, None, "{at} {method} {signed}");
+    }
+    let headers = meow.headers("POST", &address, &body, now(), &nonce());
+    assert_eq!(send(&two.purr, &address, headers, encode(&say(by(&luna), luna.session, "swapped"))).await, None);
+
+    // As someone who isn't its own, under a name that isn't theirs, or as someone else's ID.
+    refused(meow.ask(&two.purr, &say(by(&mochi), mochi.session, "as mochi")).await, Code::Forbidden);
+    refused(meow.ask(&two.purr, &say(Account { id: mochi.id, name: luna.name.clone() }, luna.session, "as mochi")).await, Code::Conflict);
+    refused(meow.ask(&two.purr, &say(Account { id: luna.id, name: "@tofu:meow.example".into() }, luna.session, "as tofu")).await, Code::Conflict);
+    // Someone it made up may not write where they aren't a member.
+    refused(meow.ask(&two.purr, &say(Account { id: Id::new(), name: "@ghost:meow.example".into() }, luna.session, "a ghost")).await, Code::NotFound);
+    // Things that are only for people of the server itself.
+    let by_luna = |action: Action| PeerAsk::Do { by: by(&luna), session: luna.session, action, known: vec![] };
+    refused(meow.ask(&two.purr, &by_luna(Action::SpaceCreate { space: Id::new(), name: "Mine".into() })).await, Code::NotFound);
+    refused(meow.ask(&two.purr, &by_luna(make(Id::new(), Audience::Public, "here?"))).await, Code::NotFound);
+    for query in [Query::Keys {}, Query::Members { space, after: None }, Query::Feed { feed: Feed::Home, before: None, files: false, videos: false }, Query::Activity { before: None }] {
+        refused(meow.ask(&two.purr, &PeerAsk::Get { by: by(&luna), session: luna.session, query }).await, Code::NotFound);
+    }
+    // purr.example has something done to its own Space on meow.example, which only has a copy.
+    let purr = Forger::new(1, PURR);
+    let copied = PeerAsk::Do { by: by(&mochi), session: mochi.session, action: Action::MessageSend { space, channel, message: Id::new(), text: "into the copy".into(), reply: None, files: vec![], secret: None }, known: vec![] };
+    refused(purr.ask(&two.meow, &copied).await, Code::NotFound);
+    refused(purr.ask(&two.meow, &PeerAsk::Before { space, channel, before: i64::MAX }).await, Code::NotFound);
+    // Messages of a Space nobody of theirs is in.
+    let (other, its) = mochi.live.space().await;
+    refused(meow.ask(&two.purr, &PeerAsk::Before { space: other, channel: its, before: i64::MAX }).await, Code::NotFound);
+    refused(meow.ask(&two.purr, &PeerAsk::Before { space, channel: its, before: i64::MAX }).await, Code::NotFound);
+    let texts: Vec<String> = mochi.texts(space, channel).await.into_iter().map(|(_, _, text)| text).collect();
+    assert_eq!(texts, ["real", "forged"], "only the one that was sent twice, once");
+}
+
+#[sqlx::test]
+async fn nobody_is_put_into_a_space_by_its_server(db: PgPool) {
+    let two = Two::new(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let tofu = Cat::new(&two.meow, "tofu").await;
+    let (space, _) = mochi.live.space().await;
+    luna.join(space, PURR).await;
+    // Whoever runs purr.example can write anything into their own tables.
+    let meow = Forger::new(2, MEOW);
+    let joined = PeerAsk::Do { by: Account { id: tofu.id, name: tofu.name.clone() }, session: tofu.session, action: Action::SpaceJoin { space, invite: None, server: None }, known: vec![] };
+    assert!(matches!(meow.ask(&two.purr, &joined).await, Some(FromServer::Done { .. })));
+    mochi.ok(Action::SpaceChange { space, name: Some("After".into()), description: None, public: None }).await;
+    soon("the change", || async { (luna.sees(&two.meow, space).await?.0.name == "After").then_some(()) }).await;
+    assert!(tofu.sees(&two.meow, space).await.is_none(), "tofu never asked to be there");
+}
+
+#[sqlx::test]
+async fn files_go_with_what_they_are_in(db: PgPool) {
+    let two = Two::new(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let mut tofu = Cat::new(&two.meow, "tofu").await;
+    let (space, channel) = mochi.live.space().await;
+    luna.join(space, PURR).await;
+
+    let (bytes, theirs) = (png(60, 40, 1), png(50, 30, 2));
+    let file = upload(&two.purr, &mochi.token, &bytes).await;
+    mochi.live.attach(space, channel, "look", vec![file.clone()]).await.unwrap();
+    soon("the message", || async { anywhere(&two.meow, file.hash()).await.then_some(()) }).await;
+    let query = luna.live.address(&file.media).await.expect("an address");
+    let answer = two.meow.fetch(&file.media, &query).await;
+    assert_eq!((answer.status().as_u16(), answer.headers()["content-type"].to_str().unwrap()), (200, "image/png"));
+    assert_eq!(answer.bytes().await.unwrap(), bytes);
+    assert_eq!(tofu.live.address(&file.media).await, None, "tofu isn't in there");
+    // Once it is here, its home may be away.
+    let other = upload(&two.meow, &luna.token, &theirs).await;
+    luna.live.attach(space, channel, "mine", vec![other.clone()]).await.unwrap();
+    soon("it is fetched without anyone looking", || async { sqlx::query_scalar::<_, bool>("select here from media where hash = $1").bind(other.hash()).fetch_optional(&two.purr.db).await.unwrap().filter(|here| *here) }).await;
+    let query = mochi.live.address(&other.media).await.expect("an address");
+    assert_eq!(two.purr.fetch(&other.media, &query).await.bytes().await.unwrap(), theirs);
+
+    // Not one they don't have.
+    let secret = upload(&two.meow, &tofu.token, &png(20, 20, 3)).await;
+    assert_eq!(luna.live.attach(space, channel, "tofu's", vec![secret]).await, Err(Code::NotFound));
+    // Nor one that is there but nobody showed them, however well its hash is known.
+    let hidden = upload(&two.purr, &mochi.token, &png(20, 20, 4)).await;
+    assert_eq!(luna.live.attach(space, channel, "mochi's", vec![hidden.clone()]).await, Err(Code::NotFound));
+    let meow = Forger::new(2, MEOW);
+    let action = Action::MessageSend { space, channel, message: Id::new(), text: "mochi's".into(), reply: None, files: vec![hidden.clone()], secret: None };
+    let stolen = PeerAsk::Do { by: Account { id: luna.id, name: luna.name.clone() }, session: luna.session, action, known: vec![hidden] };
+    refused(meow.ask(&two.purr, &stolen).await, Code::NotFound);
+}
+
+#[sqlx::test]
+async fn posts_of_followed_people_come_by_themselves(db: PgPool) {
+    let two = Two::new(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let old = mochi.post(Audience::Public, "from before").await;
+    mochi.ok(Action::ProfileChange { display: Some("Mochi the Cat".into()), bio: Some("I nap".into()), color: None, avatar: None, banner: None, page: None }).await;
+
+    let Ok(Answer::Profile { profile, .. }) = luna.live.get(Query::Profile { name: "@mochi:purr.example".into() }).await else { panic!() };
+    assert_eq!((profile.person.display.as_str(), profile.bio.as_str(), profile.person.account), ("Mochi the Cat", "I nap", mochi.id));
+    luna.ok(Action::FollowPerson { account: mochi.id, following: true }).await;
+    assert_eq!(luna.page(Feed::Person(mochi.id), None).await.len(), 1);
+    let new = mochi.post(Audience::Followers, "for those who follow").await;
+    let all = mochi.post(Audience::Public, "for everyone").await;
+    mochi.post(Audience::OnlyMe, "for nobody").await;
+    let ids = |posts: Vec<Post>| posts.into_iter().map(|post| post.id).collect::<Vec<_>>();
+    soon("the posts", || async { (sqlx::query_scalar::<_, i64>("select count(*) from posts").fetch_one(&two.meow.db).await.unwrap() == 3).then_some(()) }).await;
+    assert_eq!(ids(luna.page(Feed::Home, None).await), [all, new, old]);
+    assert!(!anywhere(&two.meow, "for nobody").await);
+    // What everyone sees here is only of here, unless both want it.
+    assert!(luna.page(Feed::Everyone, None).await.is_empty());
+
+    // What they do with it is done there, and mochi hears of it.
+    luna.ok(Action::PostLike { post: all, liked: true }).await;
+    let comment = Id::new();
+    luna.ok(Action::CommentCreate { post: all, comment, text: "purr".into(), reply: None, files: vec![] }).await;
+    let (post, comments) = mochi.one(all).await.unwrap();
+    assert_eq!((post.likes, post.comments, comments[0].by.name.as_str()), (1, 1, "@luna:meow.example"));
+    assert_eq!(mochi.activity().await.len(), 2);
+    let (post, comments) = luna.one(all).await.unwrap();
+    assert_eq!((post.likes, post.liked, comments.len()), (1, true, 1));
+    // And luna of the answer.
+    mochi.ok(Action::CommentCreate { post: all, comment: Id::new(), text: "thank you".into(), reply: Some(comment), files: vec![] }).await;
+    mochi.post(Audience::Public, "look @luna:meow.example").await;
+    for _ in 0..200 {
+        if luna.activity().await.len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let heard: Vec<(Happened, String)> = luna.activity().await.into_iter().map(|one| (one.what, one.text)).collect();
+    assert_eq!(heard, [(Happened::Mention, "look @luna:meow.example".into()), (Happened::Reply, "thank you".into())]);
+
+    // Changes and deletions come too.
+    mochi.ok(Action::PostEdit { post: all, text: "for everyone, edited".into(), video: None }).await;
+    mochi.ok(Action::PostDelete { post: new }).await;
+    soon("both", || async { (anywhere(&two.meow, "everyone, edited").await && !anywhere(&two.meow, "those who follow").await).then_some(()) }).await;
+    // Not any more after unfollowing.
+    luna.ok(Action::FollowPerson { account: mochi.id, following: false }).await;
+    mochi.post(Audience::Public, "after that").await;
+    mochi.post(Audience::Followers, "nor this").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!anywhere(&two.meow, "after that").await && !anywhere(&two.meow, "nor this").await);
+}
+
+#[sqlx::test]
+async fn everyones_posts_are_shared_when_both_admins_want_it(db: PgPool) {
+    let two = Two::new(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    mochi.post(Audience::Public, "before sharing").await;
+    share_with_peer(&two.meow.db, PURR, true).await.unwrap();
+    two.meow.app.look_at_peers().await;
+    two.connected().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(luna.page(Feed::Everyone, None).await.is_empty(), "purr.example hasn't agreed");
+    two.share().await;
+    mochi.post(Audience::Public, "after sharing").await;
+    mochi.post(Audience::Followers, "only for some").await;
+    soon("both", || async { (anywhere(&two.meow, "before sharing").await && anywhere(&two.meow, "after sharing").await).then_some(()) }).await;
+    let texts: Vec<String> = luna.page(Feed::Everyone, None).await.into_iter().map(|post| post.text).collect();
+    assert_eq!(texts, ["after sharing", "before sharing"]);
+    let story = Id::new();
+    luna.ok(Action::StoryCreate { story, text: "a nap".into(), file: None }).await;
+    soon("the story", || async { anywhere(&two.purr, "a nap").await.then_some(()) }).await;
+    assert!(!anywhere(&two.meow, "only for some").await);
+    // One of them changes their mind.
+    share_with_peer(&two.purr.db, MEOW, false).await.unwrap();
+    two.purr.app.look_at_peers().await;
+    two.connected().await;
+    soon("no more", || async { (!sqlx::query_scalar::<_, bool>("select theirs from peers").fetch_one(&two.meow.db).await.unwrap()).then_some(()) }).await;
+    assert!(luna.page(Feed::Everyone, None).await.is_empty());
+}
+
+#[sqlx::test]
+async fn a_spaces_posts_and_what_is_on_them(db: PgPool) {
+    let two = Two::new(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let mut tofu = Cat::new(&two.meow, "tofu").await;
+    let (space, _) = mochi.live.space().await;
+    let old = mochi.post(Audience::Space(space), "for cats").await;
+    luna.join(space, PURR).await;
+    assert_eq!(luna.page(Feed::Space(space), None).await.iter().map(|post| post.id).collect::<Vec<_>>(), [old]);
+    // One of luna's lives where the Space does, and has her picture.
+    let bytes = png(40, 30, 9);
+    let file = upload(&two.meow, &luna.token, &bytes).await;
+    let post = Id::new();
+    luna.ok(Action::PostCreate { post, audience: Audience::Space(space), text: "from meow".into(), files: vec![file.clone()], repost: None, video: None }).await;
+    let there = mochi.one(post).await.unwrap().0;
+    assert_eq!((there.by.name.as_str(), there.files.len()), ("@luna:meow.example", 1));
+    assert_eq!(luna.one(post).await.unwrap().0.text, "from meow");
+    let query = mochi.live.address(&file.media).await.expect("an address");
+    assert_eq!(two.purr.fetch(&file.media, &query).await.bytes().await.unwrap(), bytes);
+    // Not for someone who isn't in it, on either server.
+    assert_eq!(tofu.one(post).await.err(), Some(Code::NotFound));
+    assert_eq!(tofu.live.get(Query::Feed { feed: Feed::Space(space), before: None, files: false, videos: false }).await, Err(Code::NotFound));
+    tofu.no(Action::PostLike { post, liked: true }, Code::NotFound).await;
+    // A comment with a picture, which is only passed through.
+    let shown = upload(&two.purr, &mochi.token, &png(33, 21, 5)).await;
+    mochi.ok(Action::CommentCreate { post, comment: Id::new(), text: "nice".into(), reply: None, files: vec![shown.clone()] }).await;
+    let (_, comments) = luna.one(post).await.unwrap();
+    assert_eq!(comments[0].files[0].hash(), shown.hash());
+    let query = luna.live.address(&shown.media).await.expect("an address");
+    assert_eq!(two.meow.fetch(&shown.media, &query).await.status(), 200);
+    assert_eq!(tofu.live.address(&shown.media).await, None);
+    // Whoever leaves sees nothing of it any more.
+    luna.ok(Action::SpaceLeave { space }).await;
+    soon("the copies are gone", || async { (!anywhere(&two.meow, "for cats").await && !anywhere(&two.meow, "from meow").await).then_some(()) }).await;
+    assert_eq!(luna.live.address(&shown.media).await, None);
+}
+
+#[sqlx::test]
+async fn pages_of_a_feed_on_another_server(db: PgPool) {
+    let two = Two::new(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let mut all = Vec::new();
+    for n in 0..50 {
+        all.insert(0, mochi.post(Audience::Public, &format!("post {n}")).await);
+    }
+    let Ok(Answer::Profile { .. }) = luna.live.get(Query::Profile { name: "@mochi:purr.example".into() }).await else { panic!() };
+    let (mut found, mut before) = (Vec::new(), None);
+    loop {
+        let page = luna.page(Feed::Person(mochi.id), before).await;
+        let Some(last) = page.last() else { break };
+        before = Some(last.n);
+        found.extend(page.iter().map(|post| post.id));
+    }
+    assert_eq!(found, all);
+    // Reposted here, it stays what it is.
+    let repost = Id::new();
+    luna.ok(Action::PostCreate { post: repost, audience: Audience::Public, text: "look".into(), files: vec![], repost: Some(all[0]), video: None }).await;
+    let shown = luna.one(repost).await.unwrap().0;
+    assert_eq!((shown.original.as_ref().unwrap().id, shown.original.unwrap().by.name.as_str()), (all[0], "@mochi:purr.example"));
+    mochi.ok(Action::PostDelete { post: all[0] }).await;
+    soon("the original is gone", || async { (!anywhere(&two.meow, "post 49").await).then_some(()) }).await;
+    let shown = luna.one(repost).await.unwrap().0;
+    assert!(shown.repost && shown.original.is_none());
+}
+
+#[sqlx::test]
+async fn what_happens_while_a_server_is_away_waits_for_it(db: PgPool) {
+    let two = Two::new(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let post = mochi.post(Audience::Public, "a question").await;
+    let Ok(Answer::Profile { .. }) = luna.live.get(Query::Profile { name: "@mochi:purr.example".into() }).await else { panic!() };
+    luna.ok(Action::FollowPerson { account: mochi.id, following: true }).await;
+    assert_eq!(luna.page(Feed::Person(mochi.id), None).await.len(), 1);
+    let comment = Id::new();
+    luna.ok(Action::CommentCreate { post, comment, text: "what?".into(), reply: None, files: vec![] }).await;
+    let Two { purr, mut meow } = two;
+    meow.close();
+    soon("it is noticed", || async { (!purr.app.follows(MEOW)).then_some(()) }).await;
+    mochi.ok(Action::CommentCreate { post, comment: Id::new(), text: "this".into(), reply: Some(comment), files: vec![] }).await;
+    let later = mochi.post(Audience::Public, "while you were out @luna:meow.example").await;
+    let waiting: i64 = sqlx::query_scalar("select count(*) from outbox").fetch_one(&purr.db).await.unwrap();
+    assert_eq!(waiting, 2);
+    let meow = meow.again().await;
+    soon("both are told", || async { (sqlx::query_scalar::<_, i64>("select count(*) from outbox").fetch_one(&purr.db).await.unwrap() == 0).then_some(()) }).await;
+    luna.back(&meow).await;
+    let heard: Vec<(Happened, String)> = luna.activity().await.into_iter().map(|one| (one.what, one.text)).collect();
+    assert_eq!(heard, [(Happened::Mention, "while you were out @luna:meow.example".into()), (Happened::Reply, "this".into())]);
+    soon("the post", || async { sqlx::query_scalar::<_, bool>("select true from posts where id = $1").bind(later.0).fetch_optional(&meow.db).await.unwrap() }).await;
+}
+
+#[sqlx::test]
+async fn calls_are_on_the_server_of_the_space(db: PgPool) {
+    let (first, second) = beside(&db).await;
+    let calls = Livekit { address: "wss://calls.purr.example".parse().unwrap(), inside: "http://127.0.0.1:9".parse().unwrap(), key: "key".into(), secret: "a secret of enough length, really".into() };
+    let two = Two { purr: server_called(first, PURR, 1, |config| config.voice = Some(calls)).await, meow: server_called(second, MEOW, 2, |_| {}).await };
+    approve(&two.purr, &two.meow).await;
+    approve(&two.meow, &two.purr).await;
+    two.connected().await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let (space, _) = mochi.live.space().await;
+    let channel = Id::new();
+    mochi.ok(Action::ChannelCreate { space, channel, name: "sofa".into(), kind: Kind::Voice, parent: None, rules: vec![] }).await;
+    luna.join(space, PURR).await;
+    let Ok(Answer::Voice { address, .. }) = luna.live.get(Query::Voice { space, channel }).await else { panic!() };
+    assert!(address.starts_with("wss://calls.purr.example"), "{address}");
+    // Which the pages of meow.example may connect to since they know each other.
+    assert!(two.meow.app.policy().contains("wss://calls.purr.example"), "{}", two.meow.app.policy());
+    let mut tofu = Cat::new(&two.meow, "tofu").await;
+    assert_eq!(tofu.live.get(Query::Voice { space, channel }).await, Err(Code::NotFound));
+}
+
+#[sqlx::test]
+async fn a_dm_between_servers(db: PgPool) {
+    let two = Two::new(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let (mochis, by_mochi) = keys(&mut mochi, 10).await;
+    let (lunas, by_luna) = keys(&mut luna, 20).await;
+    let dm = Id::new();
+    luna.no(Action::DmStart { space: dm, channel: Id::new(), people: vec![mochi.id] }, Code::NotFound).await;
+    let (cats, _) = mochi.live.space().await;
+    luna.join(cats, PURR).await;
+
+    // Whoever starts it, there is one, on one of the two servers.
+    let find = async |server: &Server, cat: &Cat| {
+        let mut live = server.live().await;
+        live.hello(&cat.token, &[]).await;
+        let (_, first) = (live.next().await, live.next().await);
+        let FromServer::Snapshot { state: Snapshot::Account { spaces, .. }, .. } = first else { panic!() };
+        let mut dms = Vec::new();
+        for _ in spaces {
+            let FromServer::Snapshot { state: Snapshot::Space { space, channels, .. }, .. } = live.next().await else { panic!() };
+            if space.dm.is_some() {
+                dms.push((space.id, channels[0].id));
+            }
+        }
+        dms
+    };
+    luna.ok(Action::DmStart { space: dm, channel: Id::new(), people: vec![mochi.id] }).await;
+    let (space, channel) = find(&two.meow, &luna).await[0];
+    mochi.ok(Action::DmStart { space: Id::new(), channel: Id::new(), people: vec![luna.id] }).await;
+    soon("mochi has it", || async { (find(&two.purr, &mochi).await == [(space, channel)]).then_some(()) }).await;
+    assert_eq!(find(&two.meow, &luna).await, [(space, channel)]);
+
+    // Each gets the other's keys, with a package of their device to start a group with.
+    let (first, second) = (mochi.id, luna.id);
+    for (cat, own, other) in [(&mut mochi, 10u8, second), (&mut luna, 20, first)] {
+        let Ok(Answer::DmKeys { people, .. }) = cat.live.get(Query::DmKeys { space, claim: true }).await else { panic!() };
+        assert_eq!(people.len(), 2, "own {own}");
+        let theirs = people.iter().find(|person| person.keys.account == other).unwrap();
+        assert_eq!(theirs.devices.iter().filter(|device| device.package.is_some()).count(), 1);
+    }
+    let seal = |cat: Id, keys: &AccountKeys| Seal { account: cat, to: keys.archive.clone(), sealed: bytes(1, 80) };
+    for (text, from) in [("m", &by_mochi), ("l", &by_luna)] {
+        let secret = Secret { body: ByteBuf::from(text.repeat(256).into_bytes()), seals: vec![seal(mochi.id, &mochis), seal(luna.id, &lunas)], mls: None, from: from.clone(), signed: bytes(0, 64) };
+        let action = Action::MessageSend { space, channel, message: Id::new(), text: String::new(), reply: None, files: vec![], secret: Some(Box::new(secret)) };
+        if text == "m" { mochi.ok(action).await } else { luna.ok(action).await };
+    }
+    same(&two, channel).await;
+    for cat in [&mut mochi, &mut luna] {
+        let (_, _, messages) = cat.live.open(space, channel, 0).await;
+        assert_eq!(messages.len(), 2);
+        for message in messages {
+            let secret = message.secret.unwrap();
+            assert_eq!(secret.seals.iter().map(|seal| seal.account).collect::<Vec<_>>(), [cat.id], "only one's own");
+        }
+    }
+    // The server that only has a copy has no way in for the other.
+    let copy = if sqlx::query_scalar::<_, bool>("select home is not null from spaces where id = $1").bind(space.0).fetch_one(&two.purr.db).await.unwrap() { &two.purr } else { &two.meow };
+    let secrets: Vec<Vec<u8>> = sqlx::query_scalar("select secret from messages where secret is not null").fetch_all(&copy.db).await.unwrap();
+    for secret in secrets {
+        assert_eq!(decode::<Secret>(&secret).unwrap().seals.len(), 1);
+    }
+}
+
+#[sqlx::test]
+async fn a_removed_server_is_out(db: PgPool) {
+    let two = Two::new(db).await;
+    two.share().await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let (space, channel) = mochi.live.space().await;
+    luna.join(space, PURR).await;
+    luna.live.say(space, channel, "luna was here").await;
+    luna.post(Audience::Public, "a post of luna's").await;
+    let (own, its) = luna.live.space().await;
+    mochi.join(own, MEOW).await;
+    luna.live.say(own, its, "at meow").await;
+    soon("the message", || async { anywhere(&two.purr, "at meow").await.then_some(()) }).await;
+    soon("the post", || async { anywhere(&two.purr, "a post of luna").await.then_some(()) }).await;
+
+    assert!(remove_peer(&two.purr.db, MEOW).await.unwrap());
+    two.purr.app.look_at_peers().await;
+    assert!(!two.purr.app.follows(MEOW));
+    assert!(!anywhere(&two.purr, "a post of luna").await && !anywhere(&two.purr, "at meow").await);
+    assert!(mochi.sees(&two.purr, own).await.is_none());
+    let members: i64 = sqlx::query_scalar("select count(*) from members where space = $1").bind(space.0).fetch_one(&two.purr.db).await.unwrap();
+    assert_eq!(members, 1, "luna is out");
+    mochi.back(&two.purr).await;
+    assert_eq!(mochi.texts(space, channel).await.len(), 1, "what luna wrote stays");
+    let meow = Forger::new(2, MEOW);
+    assert_eq!(meow.ask(&two.purr, &PeerAsk::Before { space, channel, before: i64::MAX }).await, None);
+    luna.no(Action::MessageSend { space, channel, message: Id::new(), text: "?".into(), reply: None, files: vec![], secret: None }, Code::HomeOffline).await;
+    luna.no(Action::SpaceJoin { space: Id::new(), invite: None, server: Some("nowhere.example".into()) }, Code::HomeOffline).await;
+}
+
+#[sqlx::test]
+async fn servers_stay_in_step_while_everything_changes(db: PgPool) {
+    let Two { purr, mut meow } = Two::new(db).await;
+    let mut mochi = Cat::new(&purr, "mochi").await;
+    let mut luna = Cat::new(&meow, "luna").await;
+    let (space, channel) = mochi.live.space().await;
+    luna.join(space, PURR).await;
+    for round in 0..4 {
+        for n in 0..25 {
+            let (message, _) = mochi.live.say(space, channel, &format!("{round} {n}")).await;
+            if n % 5 == 0 {
+                mochi.ok(Action::MessageEdit { space, channel, message, text: format!("{round} {n} edited"), secret: None }).await;
+            }
+            if n % 7 == 0 {
+                mochi.ok(Action::MessageDelete { space, channel, message }).await;
+            }
+        }
+        meow.close();
+        mochi.live.say(space, channel, "in between").await;
+        meow = meow.again().await;
+        luna.back(&meow).await;
+        soon("it is back", || async { meow.app.follows(PURR).then_some(()) }).await;
+        luna.live.say(space, channel, &format!("luna {round}")).await;
+    }
+    let two = Two { purr, meow };
+    same(&two, channel).await;
+    let copied: (i64, i64) = sqlx::query_as("select count(*), count(distinct n) from messages where channel = $1 and not deleted").bind(channel.0).fetch_one(&two.meow.db).await.unwrap();
+    assert_eq!(copied, (92, 92));
+}

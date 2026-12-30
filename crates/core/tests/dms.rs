@@ -93,7 +93,7 @@ async fn three(server: &Server) -> [Cat; 3] {
     cats[0].client.settle(Action::SpaceCreate { space, name: "Cats".into() }).await.unwrap();
     cats[0].client.settle(Action::InviteCreate { space, invite, uses: None, hours: None }).await.unwrap();
     for cat in &cats[1..] {
-        cat.client.settle(Action::SpaceJoin { space, invite: Some(invite) }).await.unwrap();
+        cat.client.settle(Action::SpaceJoin { space, invite: Some(invite), server: None }).await.unwrap();
     }
     cats
 }
@@ -237,7 +237,7 @@ async fn a_group_dm_with_people_coming_and_going(db: PgPool) {
     let shared = mochi.client.spaces().unwrap()[0].id;
     let invite = Id::new();
     mochi.client.settle(Action::InviteCreate { space: shared, invite, uses: None, hours: None }).await.unwrap();
-    kiki.client.settle(Action::SpaceJoin { space: shared, invite: Some(invite) }).await.unwrap();
+    kiki.client.settle(Action::SpaceJoin { space: shared, invite: Some(invite), server: None }).await.unwrap();
     let dm = mochi.dm(&[&luna, &tofu]).await;
     for cat in [&luna, &tofu] {
         cat.open(dm).await;

@@ -4,7 +4,7 @@
 //! A hash is no key to anything. A file is given to someone who can see it now: they uploaded it in the last
 //! day, it is an emote of a Space of theirs, or a message in a channel they can see, a post they can see or a
 //! profile shows it, or a story that is still up, or it is the picture of a stream.
-mod picture;
+pub mod picture;
 mod video;
 
 use std::{
@@ -65,12 +65,17 @@ impl Files {
         Ok(Self { folder: folder.into(), keeping: Default::default(), busy: Default::default(), decoding: Arc::new(Semaphore::new(DECODING)) })
     }
 
-    fn path(&self, hash: &str) -> PathBuf {
+    pub fn path(&self, hash: &str) -> PathBuf {
         self.folder.join(&hash[..2]).join(hash)
     }
 
-    fn thumb(&self, hash: &str) -> PathBuf {
+    pub fn thumb(&self, hash: &str) -> PathBuf {
         self.folder.join(&hash[..2]).join(format!("{hash}.thumb"))
+    }
+
+    /// Wait for this before taking a picture apart.
+    pub async fn decode(&self) -> Result<tokio::sync::OwnedSemaphorePermit> {
+        self.decoding.clone().acquire_owned().await.map_err(Error::ours)
     }
 
     /// A new place to write something that isn't finished.
@@ -106,7 +111,7 @@ impl Drop for Ready {
 /// Reads what was written to `file`, which is in the scratch folder and is taken over.
 pub async fn prepare(app: &App, file: PathBuf) -> Result<Ready> {
     let permit = match sniffed(&file).await? {
-        Some(kind) if shows(kind) == Shows::Picture => Some(app.files.decoding.clone().acquire_owned().await.map_err(Error::ours)?),
+        Some(kind) if shows(kind) == Shows::Picture => Some(app.files.decode().await?),
         _ => None,
     };
     let (small, scratch) = (app.files.scratch(), file.clone());
@@ -163,7 +168,8 @@ pub async fn keep(app: &App, db: &mut PgConnection, ready: &Ready) -> Result<Fil
     if let Some(thumb) = &ready.thumb {
         fs::rename(thumb, app.files.thumb(hash)).await.map_err(Error::ours)?;
     }
-    sqlx::query("insert into media (hash, type, size, width, height, blur, thumb, animated) values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict do nothing")
+    sqlx::query("insert into media (hash, type, size, width, height, blur, thumb, animated) values ($1, $2, $3, $4, $5, $6, $7, $8) 
+        on conflict (hash) do update set type = $2, size = $3, width = $4, height = $5, blur = $6, thumb = $7, animated = $8, here = true where not media.here")
         .bind(hash).bind(ready.kind).bind(ready.size as i64).bind(ready.width as i32).bind(ready.height as i32).bind(&ready.blur).bind(ready.thumb.is_some()).bind(ready.animated)
         .execute(db).await?;
     Ok(File { media: format!("{}/{hash}", app.config.domain), name: String::new(), kind: ready.kind.into(), size: ready.size, width: ready.width, height: ready.height, blur: ready.blur.clone(), key: None })
@@ -439,20 +445,27 @@ pub struct Get {
 }
 
 /// `GET /media/<server>/<hash>`, with ranges for sound and video.
-pub async fn serve(State(app): State<App>, Parts((server, hash)): Parts<(String, String)>, Query(get): Query<Get>, request: Request) -> Response {
-    give(&app, &server, &hash, get, request).await.unwrap_or_else(IntoResponse::into_response)
+pub async fn serve(State(app): State<App>, Parts((_, hash)): Parts<(String, String)>, Query(get): Query<Get>, request: Request) -> Response {
+    give(&app, &hash, get, request).await.unwrap_or_else(IntoResponse::into_response)
 }
 
-async fn give(app: &App, server: &str, hash: &str, get: Get, request: Request) -> Result<Response> {
+async fn give(app: &App, hash: &str, get: Get, request: Request) -> Result<Response> {
     let left = get.until - now() / 1000;
-    if server != app.config.domain || !is_hash(hash) || left <= 0 || !signed(app, "media", &["get", &get.a.to_string(), hash, &get.until.to_string()], &get.sig) {
+    if !is_hash(hash) || left <= 0 || !signed(app, "media", &["get", &get.a.to_string(), hash, &get.until.to_string()], &get.sig) {
         return Err(Code::NotFound.into());
     }
     // Also with a good address: someone who has lost access since it was made gets nothing.
     let mut db = read::still(&app.db).await?;
     let file = Sight::new(get.a).find(app, &mut db, hash).await?.ok_or(Code::NotFound)?;
-    let thumb: bool = sqlx::query_scalar("select thumb from media where hash = $1").bind(hash).fetch_one(&mut *db).await?;
     drop(db);
+    // One of another server is fetched when someone first looks at it.
+    let range = request.headers().get(header::RANGE).cloned();
+    let file = match crate::peers::bring(app, get.a, hash, range.as_ref()).await? {
+        crate::peers::Brought::Here => file,
+        crate::peers::Brought::Now(kind) => File { kind, ..file },
+        crate::peers::Brought::Passed(answer) => return Ok(dressed(answer, &file.kind, left, &get.name)),
+    };
+    let thumb: bool = sqlx::query_scalar("select thumb from media where hash = $1").bind(hash).fetch_optional(&app.db).await?.ok_or(Code::NotFound)?;
     let (path, kind) = if get.size == "thumb" && thumb {
         let path = app.files.thumb(hash);
         let mut start = [0; 8];
@@ -463,7 +476,13 @@ async fn give(app: &App, server: &str, hash: &str, get: Get, request: Request) -
     };
     let shown = shows(&kind) != Shows::Nothing;
     let mime = if shown { kind.parse().map_err(Error::ours)? } else { mime::APPLICATION_OCTET_STREAM };
-    let mut answer = ServeFile::new_with_mime(path, &mime).oneshot(request).await.map_err(Error::ours)?.map(Body::new);
+    let answer = ServeFile::new_with_mime(path, &mime).oneshot(request).await.map_err(Error::ours)?.map(Body::new);
+    Ok(dressed(answer, &kind, left, &get.name))
+}
+
+/// A file on its way to a browser, with what keeps it from doing anything there.
+fn dressed(mut answer: Response, kind: &str, left: i64, name: &str) -> Response {
+    let shown = shows(kind) != Shows::Nothing;
     let headers = answer.headers_mut();
     let mut set = |name, value: String| {
         if let Ok(value) = HeaderValue::from_str(&value) {
@@ -477,8 +496,8 @@ async fn give(app: &App, server: &str, hash: &str, get: Get, request: Request) -
     // The desktop app's page is another site, and opens a DM's files itself. The address is all this goes by.
     set(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".into());
     set(header::CACHE_CONTROL, format!("private, max-age={left}"));
-    set(header::CONTENT_DISPOSITION, disposition(if shown { "inline" } else { "attachment" }, &get.name));
-    Ok(answer)
+    set(header::CONTENT_DISPOSITION, disposition(if shown { "inline" } else { "attachment" }, name));
+    answer
 }
 
 /// What a browser is to do with a file, and what to call it.
@@ -490,7 +509,7 @@ pub(crate) fn disposition(how: &str, name: &str) -> String {
 /// Whether nothing shows the file `m` and nobody is about to.
 macro_rules! unused {
     () => {
-        "not exists (select from uploads where hash = m.hash) and not exists (select from message_media where hash = m.hash)
+        "not exists (select from uploads where hash = m.hash) and not exists (select from lent where hash = m.hash) and not exists (select from message_media where hash = m.hash)
          and not exists (select from emotes where media = m.hash) and not exists (select from post_media where hash = m.hash)
          and not exists (select from profile_media where hash = m.hash)
          and not exists (select from stories where hash = m.hash)

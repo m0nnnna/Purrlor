@@ -66,7 +66,7 @@ impl Den {
         let (space, channel) = mochi.live.space().await;
         let (mut luna, mut tofu) = (Cat::new(&server, "luna", 0).await, Cat::new(&server, "tofu", 0).await);
         for cat in [&mut luna, &mut tofu] {
-            cat.ok(Action::SpaceJoin { space, invite: None }).await;
+            cat.ok(Action::SpaceJoin { space, invite: None, server: None }).await;
         }
         let moderator = Id::new();
         mochi.ok(Action::RoleCreate { space, role: moderator, name: "Mod".into(), color: "#7fb2ff".into(), can: MOD.into() }).await;
@@ -272,7 +272,7 @@ async fn timeouts_slowmode_and_announcements_hold(db: PgPool) {
     den.tofu.no(Action::InviteCreate { space, invite: Id::new(), uses: None, hours: None }, Code::Forbidden).await;
     // Leaving and coming back doesn't end it.
     den.tofu.ok(Action::SpaceLeave { space }).await;
-    den.tofu.ok(Action::SpaceJoin { space, invite: None }).await;
+    den.tofu.ok(Action::SpaceJoin { space, invite: None, server: None }).await;
     den.tofu.no(den.say(), Code::Forbidden).await;
     let back = loop {
         let FromServer::Batch { events, .. } = den.luna.live.next().await else { continue };
@@ -311,7 +311,7 @@ async fn invites_kicks_and_bans(db: PgPool) {
     let space = den.space;
     den.mochi.ok(Action::SpaceChange { space, name: None, description: None, public: Some(false) }).await;
     let mut miso = Cat::new(&den.server, "miso", 0).await;
-    let join = |invite| Action::SpaceJoin { space, invite };
+    let join = |invite| Action::SpaceJoin { space, invite, server: None };
     miso.no(join(None), Code::NotFound).await;
     miso.no(join(Some(Id::new())), Code::NotFound).await;
 
@@ -320,12 +320,12 @@ async fn invites_kicks_and_bans(db: PgPool) {
     den.tofu.ok(Action::InviteCreate { space, invite: once, uses: Some(1), hours: Some(1) }).await;
     den.tofu.ok(Action::InviteCreate { space, invite: theirs, uses: None, hours: None }).await;
     den.luna.no(Action::InviteDelete { space, invite: theirs }, Code::Forbidden).await;
-    assert!(matches!(miso.live.get(Query::Invite { invite: once }).await, Ok(Answer::Invite { space: Space { name, .. }, members: 3 }) if name == "Cats"));
+    assert!(matches!(miso.live.get(Query::Invite { invite: once, server: None }).await, Ok(Answer::Invite { space: Space { name, .. }, members: 3 }) if name == "Cats"));
     miso.ok(join(Some(once))).await;
     miso.ok(join(Some(once))).await;
     miso.ok(Action::SpaceLeave { space }).await;
     miso.no(join(Some(once)), Code::NotFound).await;
-    assert_eq!(miso.live.get(Query::Invite { invite: once }).await, Err(Code::NotFound));
+    assert_eq!(miso.live.get(Query::Invite { invite: once, server: None }).await, Err(Code::NotFound));
     assert!(matches!(den.mochi.live.get(Query::Invites { space }).await, Ok(Answer::Invites { invites }) if invites.len() == 1 && invites[0].by == "@tofu:purr.example"));
     assert!(matches!(den.luna.live.get(Query::Invites { space }).await, Ok(Answer::Invites { invites }) if invites.is_empty()));
 

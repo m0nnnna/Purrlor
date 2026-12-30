@@ -253,7 +253,8 @@ async fn an_admin_can_require_a_second_step_and_help_someone_who_lost_theirs(db:
     let everyone = json!({ "second_step_for": "everyone" });
     let require = async |token: &str| server.call(Method::PUT, "admin/settings", token, everyone.clone()).await;
     assert_eq!(require(&boss).await.0, StatusCode::FORBIDDEN);
-    assert!(purrlor_server::make_admin(&db, "@boss:purr.example").await.unwrap());
+    assert!(purrlor_server::make_admin(&db, "@Boss").await.unwrap());
+    assert!(!purrlor_server::make_admin(&db, "boss:meow.example").await.unwrap(), "nobody of another server");
     assert_eq!(require(&boss).await, (StatusCode::FORBIDDEN, json!({ "code": "needs_second" })), "they need one themselves");
     authenticator(&server, &boss).await;
 

@@ -50,7 +50,7 @@ fn a_channel() -> Channel {
 }
 
 fn a_space() -> Space {
-    Space { id: id(1), name: "Cats".into(), description: "Meow".into(), owner: id(4), public: true, dm: Some(Dm { pair: true, people: vec![Account { id: id(4), name: "@mochi:purr.example".into() }] }) }
+    Space { id: id(1), name: "Cats".into(), description: "Meow".into(), owner: id(4), public: true, dm: Some(Dm { pair: true, people: vec![Account { id: id(4), name: "@mochi:purr.example".into() }] }), server: Some("other.example".into()) }
 }
 
 fn a_role() -> Role {
@@ -129,7 +129,7 @@ fn every_frame_reads_back() {
         Action::SpaceChange { space, name: None, description: Some("Meow".into()), public: Some(true) },
         Action::SpaceGive { space, account: id(4) },
         Action::SpaceDelete { space },
-        Action::SpaceJoin { space, invite: Some(id(5)) },
+        Action::SpaceJoin { space, invite: Some(id(5)), server: None },
         Action::SpaceLeave { space },
         Action::ChannelCreate { space, channel, name: "general".into(), kind: Kind::Text, parent: None, rules: vec![rule()] },
         Action::ChannelChange { space, channel, name: Some("cats".into()), topic: None, slowmode: Some(3) },
@@ -202,7 +202,7 @@ fn every_frame_reads_back() {
         same(FromApp::Do { id: 3, action });
     }
 
-    for query in [Query::Feed { feed: Feed::Person(id(4)), before: Some(5), files: true, videos: false }, Query::Feed { feed: Feed::WatchFollowing, before: None, files: false, videos: false }, Query::Feed { feed: Feed::Person(id(4)), before: None, files: false, videos: true }, Query::Videos { text: "nap".into(), before: Some(5) }, Query::Stories { home: true }, Query::Streams { by: Some(id(4)), before: Some(5) }, Query::Stream { stream: id(40) }, Query::StreamLines { stream: id(40), before: 5 }, Query::StreamSetup {}, Query::StreamMuted {}, Query::Post { post: id(21) }, Query::Comments { post: id(21), before: 5 }, Query::Profile { name: "@mochi:purr.example".into() }, Query::People { accounts: vec![id(4)] }, Query::Follows {}, Query::Activity { before: Some(5) }, Query::Keys {}, Query::DmKeys { space, claim: true }, Query::Voice { space, channel }, Query::Members { space, after: Some(id(4)) }, Query::Invites { space }, Query::Invite { invite: id(5) }, Query::Bans { space }, Query::Audit { space, before: Some(9) }, Query::Media { media: vec!["ab".into()] }, Query::Upload { upload: id(3), size: 5 }, Query::Search { space, channel: Some(channel), text: "cat".into(), author: Some("@mochi:x".into()), files: true, links: false, before: Some((3, id(4))) }] {
+    for query in [Query::Feed { feed: Feed::Person(id(4)), before: Some(5), files: true, videos: false }, Query::Feed { feed: Feed::WatchFollowing, before: None, files: false, videos: false }, Query::Feed { feed: Feed::Person(id(4)), before: None, files: false, videos: true }, Query::Videos { text: "nap".into(), before: Some(5) }, Query::Stories { home: true }, Query::Streams { by: Some(id(4)), before: Some(5) }, Query::Stream { stream: id(40) }, Query::StreamLines { stream: id(40), before: 5 }, Query::StreamSetup {}, Query::StreamMuted {}, Query::Post { post: id(21) }, Query::Comments { post: id(21), before: 5 }, Query::Profile { name: "@mochi:purr.example".into() }, Query::People { accounts: vec![id(4)] }, Query::Follows {}, Query::Activity { before: Some(5) }, Query::Keys {}, Query::DmKeys { space, claim: true }, Query::Voice { space, channel }, Query::Members { space, after: Some(id(4)) }, Query::Invites { space }, Query::Invite { invite: id(5), server: None }, Query::Bans { space }, Query::Audit { space, before: Some(9) }, Query::Media { media: vec!["ab".into()] }, Query::Upload { upload: id(3), size: 5 }, Query::Search { space, channel: Some(channel), text: "cat".into(), author: Some("@mochi:x".into()), files: true, links: false, before: Some((3, id(4))) }] {
         same(FromApp::Get { id: 4, query });
     }
     let (by, at) = ("@mochi:purr.example".to_owned(), 7);
@@ -296,6 +296,67 @@ fn every_change_reads_back() {
         let event = Event { n: 1, at: 1, by: String::new(), channel: None, kind, data };
         assert_eq!(event.change(), Some(change));
     }
+}
+
+fn a_state() -> State {
+    State { space: a_space(), owner: Account { id: id(4), name: "@mochi:purr.example".into() }, roles: vec![a_role()], channels: vec![a_channel()], emotes: vec![], calls: vec![in_call()] }
+}
+
+fn everything_between_servers() -> (Vec<FromPeer>, Vec<ToPeer>, Vec<PeerAsk>) {
+    let by = Account { id: id(5), name: "@luna:other.example".into() };
+    let at = Position { epoch: 2, n: 9 };
+    let event = Event { n: 7, at: 1, by: by.name.clone(), channel: Some(id(2)), kind: "message.deleted".into(), data: cbor!({ "message" => "00000000-0000-0000-0000-000000000003" }).expect("a value") };
+    let news = vec![
+        News::Post(Box::new(a_post())), News::PostGone { id: id(8) }, News::Story { id: id(9), by: a_person(), at: 5, text: "a nap".into(), file: Some(Box::new(a_file())) }, News::StoryGone { id: id(9) },
+        News::Person(a_person()), News::Keys(Box::new(PersonKeys { keys: keys(), name: by.name.clone(), devices: vec![DeviceKeys { device: device(), package: None }] })),
+    ];
+    let told = Told::Happened { id: id(11), account: id(4), what: Happened::Comment, by: a_person(), at: 6, post: id(8), about: Some(id(10)), text: "purr".into() };
+    (
+        vec![FromPeer::Hello { protocol: 1, everyone: true, calls: Some("wss://calls.other.example".into()), spaces: [(id(1), at)].into(), news: at }],
+        vec![
+            ToPeer::Welcome { protocol: 1, time: 3, everyone: false, calls: None }, ToPeer::Whole { space: id(1), at, state: a_state() },
+            ToPeer::Members { space: id(1), members: vec![Placed { member: a_member(), since: 1, changed: 2 }], more: false },
+            ToPeer::Batch { space: id(1), epoch: 2, from: 5, to: 9, events: vec![event], state: Some(a_state()) }, ToPeer::Gone { space: id(1) }, ToPeer::News { at, news },
+        ],
+        vec![
+            PeerAsk::Do { by: by.clone(), session: id(6), action: Action::MessageSend { space: id(1), channel: id(2), message: id(3), text: "hi".into(), reply: None, files: vec![a_file()], secret: None }, known: vec![a_file()] },
+            PeerAsk::Get { by, session: id(6), query: Query::Post { post: id(8) } }, PeerAsk::Before { space: id(1), channel: id(2), before: 40 }, PeerAsk::Keys { accounts: vec![id(4)], claim: true },
+            PeerAsk::Tell { told }, PeerAsk::Tell { told: Told::Move { account: id(5), space: id(1), channel: id(2) } },
+        ],
+    )
+}
+
+#[test]
+fn what_servers_say_reads_back() {
+    let (from, to, asks) = everything_between_servers();
+    from.into_iter().for_each(same);
+    // Only as CBOR: news is read one by one, which JSON's way to write bytes doesn't survive.
+    to.into_iter().for_each(|frame| assert_eq!(decode::<ToPeer>(&encode(&frame)), Ok(frame)));
+    asks.into_iter().for_each(same);
+    same(AboutServer { server: "purr.example".into(), protocols: vec![1], origin: "https://purr.example".into(), key: "a".repeat(44), calls: None });
+}
+
+/// What servers of version 1 send. If this fails, a server that isn't updated yet can't talk to this one.
+#[test]
+fn version_1_between_servers_still_reads() {
+    let (space, channel, luna) = ("00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002", "00000000-0000-0000-0000-000000000005");
+    let hello = cbor!({ "t" => "hello", "protocol" => 1, "news" => { "epoch" => 0, "n" => 0 } }).expect("a value");
+    assert_eq!(decode::<FromPeer>(&encode(&hello)), Ok(FromPeer::Hello { protocol: 1, everyone: false, calls: None, spaces: Default::default(), news: Position { epoch: 0, n: 0 } }));
+    let asked = cbor!({
+        "ask" => "do", "as" => { "id" => luna, "name" => "@luna:other.example" }, "session" => luna,
+        "action" => "message.send", "data" => { "space" => space, "channel" => channel, "message" => luna, "text" => "hi" }
+    }).expect("a value");
+    let action = Action::MessageSend { space: id(1), channel: id(2), message: id(5), text: "hi".into(), reply: None, files: vec![], secret: None };
+    assert_eq!(decode::<PeerAsk>(&encode(&asked)), Ok(PeerAsk::Do { by: Account { id: id(5), name: "@luna:other.example".into() }, session: id(5), action, known: vec![] }));
+    let asked = cbor!({ "ask" => "before", "space" => space, "channel" => channel, "before" => 40 }).expect("a value");
+    assert_eq!(decode::<PeerAsk>(&encode(&asked)), Ok(PeerAsk::Before { space: id(1), channel: id(2), before: 40 }));
+    let batch = cbor!({ "t" => "batch", "space" => space, "epoch" => 1, "from" => 3, "to" => 4, "events" => [] }).expect("a value");
+    assert_eq!(decode::<ToPeer>(&encode(&batch)), Ok(ToPeer::Batch { space: id(1), epoch: 1, from: 3, to: 4, events: vec![], state: None }));
+    let news = cbor!({ "t" => "news", "at" => { "epoch" => 1, "n" => 3 }, "news" => [{ "news" => "post_gone", "data" => { "id" => space } }, { "news" => "poem", "data" => { "lines" => 3 } }] }).expect("a value");
+    assert_eq!(decode::<ToPeer>(&encode(&news)), Ok(ToPeer::News { at: Position { epoch: 1, n: 3 }, news: vec![News::PostGone { id: id(1) }, News::Unknown] }), "news it doesn't know");
+    // Frames and requests of a later version.
+    assert_eq!(decode::<ToPeer>(&encode(&cbor!({ "t" => "sparkle", "how_many" => 3 }).expect("a value"))), Ok(ToPeer::Unknown));
+    assert_eq!(decode::<PeerAsk>(&encode(&cbor!({ "ask" => "sparkle", "how_many" => 3 }).expect("a value"))), Ok(PeerAsk::Unknown));
 }
 
 /// What version 1 looks like on the wire. If this fails, apps already out there can't read us.

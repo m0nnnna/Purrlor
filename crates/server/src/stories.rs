@@ -34,7 +34,8 @@ pub async fn row(app: &App, db: &mut PgConnection, who: &Who, home: bool) -> Res
     let rows: Vec<Row> = sqlx::query_as(concat!(
         "with there as (
             select s.*, exists (select from stories_seen v where v.account = $1 and v.story = s.id) as seen from stories s
-            where ", live!("s"), " and (not $2 or s.account = $1 or exists (select from follows f where f.account = $1 and f.person = s.account))
+            join accounts b on b.id = s.account
+            where ", live!("s"), " and ((not $2 and ", crate::posts::shared!("b.server"), ") or s.account = $1 or exists (select from follows f where f.account = $1 and f.person = s.account))
         ), who as (
             select account, bool_and(seen) as done, max(at) as newest from there group by account
             order by account = $1 desc, done, newest desc, account limit $3

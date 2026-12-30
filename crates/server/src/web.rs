@@ -12,18 +12,16 @@ const POLICY: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; 
     media-src 'self' blob:; connect-src 'self'{calls}; {frames} manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 /// The players of link embeds are the only pages that may be put inside ours, and only these.
-fn policy(calls: Option<&Livekit>) -> HeaderValue {
+pub fn policy(calls: Option<&Livekit>, others: &[String]) -> HeaderValue {
     // LiveKit's kit asks for the reason over HTTP when it can't connect.
-    let calls = calls.map_or(String::new(), |calls| {
-        let own = calls.address.origin().ascii_serialization();
-        format!(" {own} {}", own.replacen("ws", "http", 1))
-    });
+    let own = calls.map(|calls| calls.address.origin().ascii_serialization());
+    let calls: String = own.iter().chain(others).map(|at| format!(" {at} {}", at.replacen("ws", "http", 1))).collect();
     let frames = format!("frame-src {}; ", purrlor_protocol::FRAMES.join(" "));
     HeaderValue::from_str(&POLICY.replace("{frames}", &frames).replace("{calls}", &calls)).expect("the policy is plain text")
 }
 
 /// Everything that isn't the server's own address. One that isn't a file gets the app, which knows what to show.
-pub fn files<S: Clone + Send + Sync + 'static>(folder: &Path, calls: Option<&Livekit>) -> Router<S> {
+pub fn files<S: Clone + Send + Sync + 'static>(folder: &Path, policy: impl Fn() -> HeaderValue + Clone + Send + Sync + 'static) -> Router<S> {
     let app = ServeFile::new(folder.join("index.html")).precompressed_br();
     let header = |name: HeaderName, value: &'static str| SetResponseHeaderLayer::overriding(name, HeaderValue::from_static(value));
     // What has a hash in its name never changes. The rest is asked for again each time, which is quick if it is the same.
@@ -36,7 +34,7 @@ pub fn files<S: Clone + Send + Sync + 'static>(folder: &Path, calls: Option<&Liv
         .nest_service("/app", hashed)
         .fallback_service(ServeDir::new(folder).precompressed_br().fallback(app))
         .layer(SetResponseHeaderLayer::if_not_present(header::CACHE_CONTROL, keep))
-        .layer(SetResponseHeaderLayer::overriding(header::CONTENT_SECURITY_POLICY, policy(calls)))
+        .layer(SetResponseHeaderLayer::overriding(header::CONTENT_SECURITY_POLICY, move |_: &Response| Some(policy())))
         .layer(header(header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
         .layer(header(header::REFERRER_POLICY, "no-referrer"))
 }

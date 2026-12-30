@@ -20,7 +20,8 @@ pub enum At {
     Space(Id, Option<Id>),
     /// The list of DMs, with none open. One that is open is a Space.
     Dms,
-    Invite(Id),
+    /// With the server that the Space is on, if the link says so.
+    Invite(Id, Option<String>),
     /// Letting the desktop app in.
     Connect,
     /// Home, everyone, or a Space's posts.
@@ -68,6 +69,21 @@ fn decoded(part: &str) -> String {
     String::from_utf8_lossy(&bytes).chars().take(MAX_WORDS).collect()
 }
 
+/// `<invite>` or `<invite>@other.example`, as it is in a link.
+fn invite_at(text: &str) -> Option<(Id, Option<String>)> {
+    let (invite, server) = text.split_once('@').map_or((text, None), |(invite, server)| (invite, Some(server)));
+    let fine = server.is_none_or(|server| (1..=253).contains(&server.len()) && server.bytes().all(|byte| byte.is_ascii_alphanumeric() || b".-:".contains(&byte)));
+    fine.then(|| Some((invite.parse().ok()?, server.map(str::to_lowercase))))?
+}
+
+/// The invite in a link, or in what someone pasted, and the server it is to if that isn't the one at `origin`.
+pub fn invite_in(text: &str, origin: &str) -> Option<(Id, Option<String>)> {
+    let text = text.trim().trim_end_matches('/');
+    let (invite, server) = invite_at(text.rsplit('/').next()?)?;
+    let host = |address: &str| address.split_once("://").map(|(_, rest)| rest.split('/').next().unwrap_or_default().to_lowercase());
+    Some((invite, server.or_else(|| host(text).filter(|there| Some(there) != host(origin).as_ref()))))
+}
+
 impl At {
     pub fn read(path: &str) -> Self {
         let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
@@ -75,7 +91,7 @@ impl At {
             ["s", space] => space.parse().map_or(Self::Nowhere, |space| Self::Space(space, None)),
             ["s", space, "posts"] => space.parse().map_or(Self::Nowhere, |space| Self::Feed(Feed::Space(space))),
             ["s", space, channel] => space.parse().map_or(Self::Nowhere, |space| Self::Space(space, channel.parse().ok())),
-            ["invite", invite] => invite.parse().map_or(Self::Nowhere, Self::Invite),
+            ["invite", invite] => invite_at(invite).map_or(Self::Nowhere, |(invite, server)| Self::Invite(invite, server)),
             ["dms"] => Self::Dms,
             ["connect"] => Self::Connect,
             ["home"] => Self::Feed(Feed::Home),
@@ -98,7 +114,8 @@ impl At {
             Self::Dms => "/dms".into(),
             Self::Space(space, None) => format!("/s/{space}"),
             Self::Space(space, Some(channel)) => format!("/s/{space}/{channel}"),
-            Self::Invite(invite) => format!("/invite/{invite}"),
+            Self::Invite(invite, None) => format!("/invite/{invite}"),
+            Self::Invite(invite, Some(ref server)) => format!("/invite/{invite}@{server}"),
             Self::Connect => "/connect".into(),
             Self::Feed(Feed::Space(space)) => format!("/s/{space}/posts"),
             Self::Feed(Feed::Everyone) => "/everyone".into(),

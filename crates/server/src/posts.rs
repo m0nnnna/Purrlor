@@ -19,6 +19,15 @@ macro_rules! seen {
 }
 pub(crate) use seen;
 
+/// Whether a post or account is of this server, or of one whose public posts everyone here is to see: both
+/// admins have to want that.
+macro_rules! shared {
+    ($server:literal) => {
+        concat!("(", $server, " is null or ", $server, " = any(array(select domain from peers where everyone and theirs and not removed)))")
+    };
+}
+pub(crate) use shared;
+
 /// What a page of activity holds at most.
 const HAPPENED: usize = 50;
 /// People looked up at once.
@@ -88,7 +97,7 @@ struct Row {
     views: i64,
 }
 
-async fn rows(db: &mut PgConnection, viewer: Id, ids: &[Uuid]) -> Result<Vec<Row>> {
+async fn rows(db: &mut PgConnection, viewer: Option<Id>, ids: &[Uuid]) -> Result<Vec<Row>> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
@@ -97,12 +106,27 @@ async fn rows(db: &mut PgConnection, viewer: Id, ids: &[Uuid]) -> Result<Vec<Row
             exists (select from post_likes l where l.post = p.id and l.account = $1) as liked,
             (select b.id from posts b where b.original = p.id and b.account = $1 and b.bare) as reposted
          from posts p join accounts a on a.id = p.account left join profiles o on o.account = p.account
-         where p.id = any($2) and ", seen!("p", "$1")
-    )).bind(viewer.0).bind(ids).fetch_all(db).await?)
+         where p.id = any($2) and ($1 is null or ", seen!("p", "$1"), ")"
+    )).bind(viewer.map(|viewer| viewer.0)).bind(ids).fetch_all(db).await?)
 }
 
 /// These posts for one person, newest first, with what they repost. Ones they can't see are left out.
-async fn load(app: &App, db: &mut PgConnection, viewer: Id, ids: &[Uuid]) -> Result<Vec<Post>> {
+pub(crate) async fn load(app: &App, db: &mut PgConnection, viewer: Id, ids: &[Uuid]) -> Result<Vec<Post>> {
+    whole(app, db, Some(viewer), ids).await
+}
+
+/// These posts for a server that may have them. What they repost is for as many or more.
+pub(crate) async fn plain(app: &App, db: &mut PgConnection, ids: &[Uuid]) -> Result<Vec<Post>> {
+    whole(app, db, None, ids).await
+}
+
+/// These people as they are shown.
+pub(crate) async fn persons(app: &App, db: &mut PgConnection, ids: &[Uuid]) -> Result<Vec<Person>> {
+    let rows: Vec<Someone> = sqlx::query_as("select a.id as account, a.name, o.display, o.avatar from accounts a left join profiles o on o.account = a.id where a.id = any($1)").bind(ids).fetch_all(db).await?;
+    Ok(rows.into_iter().map(|row| row.person(app)).collect())
+}
+
+async fn whole(app: &App, db: &mut PgConnection, viewer: Option<Id>, ids: &[Uuid]) -> Result<Vec<Post>> {
     let mut found = rows(db, viewer, ids).await?;
     found.sort_by_key(|row| std::cmp::Reverse(row.n));
     let mut wanted: Vec<Uuid> = found.iter().filter_map(|row| row.original).collect();
@@ -157,7 +181,7 @@ impl<'a> Opens<'a> {
         }
     }
 
-    fn post(&mut self, post: &Post) {
+    pub(crate) fn post(&mut self, post: &Post) {
         self.person(&post.by);
         self.files(&post.files);
         self.files(post.video.iter().map(|video| &video.thumbnail));
@@ -167,7 +191,7 @@ impl<'a> Opens<'a> {
         }
     }
 
-    fn comment(&mut self, comment: &Comment) {
+    pub(crate) fn comment(&mut self, comment: &Comment) {
         self.person(&comment.by);
         self.files(&comment.files);
     }
@@ -203,9 +227,9 @@ async fn newest(db: &mut PgConnection, viewer: Id, feed: Feed, before: i64, only
                     cross join lateral (select p.n, p.id, p.account from posts p where p.space = s.space and p.n < $2 order by p.n desc limit $3) x where s.account = $1
              ) found order by n desc limit $3"
         ), None),
-        Feed::Everyone => ("select n, id, account from posts where audience = 'public' and n < $2 and $1::uuid is not null order by n desc limit $3", None),
+        Feed::Everyone => (concat!("select n, id, account from posts where audience = 'public' and ", shared!("home"), " and n < $2 and $1::uuid is not null order by n desc limit $3"), None),
         Feed::Space(space) => ("select n, id, account from posts where space = $4 and n < $2 and $1::uuid is not null order by n desc limit $3", Some(space)),
-        Feed::Watch => (concat!("select p.n, p.id, p.account from posts p where p.title is not null and p.audience = 'public' and p.n < $2 and ", seen!("p", "$1"), " order by p.n desc limit $3"), None),
+        Feed::Watch => (concat!("select p.n, p.id, p.account from posts p where p.title is not null and p.audience = 'public' and ", shared!("p.home"), " and p.n < $2 and ", seen!("p", "$1"), " order by p.n desc limit $3"), None),
         // As the home feed, of videos.
         Feed::WatchFollowing => (concat!(
             "select n, id, account from (
@@ -335,7 +359,7 @@ struct ProfileRow {
 }
 
 pub async fn profile(app: &App, db: &mut PgConnection, who: &Who, name: &str) -> Result<Answer> {
-    let name = app.own_name(name).ok_or(Code::NotFound)?;
+    let name = app.stored_name(name);
     let row: Option<ProfileRow> = sqlx::query_as(
         "select a.id as account, a.name, o.display, o.avatar, o.bio, o.color, o.banner, o.page, exists (select from follows where account = $1 and person = a.id) as following
          from accounts a left join profiles o on o.account = a.id where a.name = $2",
@@ -395,8 +419,8 @@ struct Line {
 macro_rules! happened {
     ($more:literal) => {
         concat!(
-            "select x.n, x.id, x.at, x.what, x.by as account, a.name, o.display, o.avatar, x.post, coalesce(x.comment, x.repost) as about,
-                case when c.id is not null then c.text when r.text <> '' then r.text else coalesce(nullif(p.text, ''), p.title, '') end as text, x.seen
+            "select x.n, x.id, x.at, x.what, x.by as account, a.name, o.display, o.avatar, x.post, coalesce(x.comment, x.repost, x.about) as about,
+                case when x.said is not null then x.said when c.id is not null then c.text when r.text <> '' then r.text else coalesce(nullif(p.text, ''), p.title, '') end as text, x.seen
              from activity x join posts p on p.id = x.post join accounts a on a.id = x.by left join profiles o on o.account = x.by
              left join comments c on c.id = x.comment left join posts r on r.id = x.repost
              where x.account = $1 and ", seen!("p", "$1"), " and (x.repost is null or ", seen!("r", "$1"), ") ", $more
@@ -468,7 +492,7 @@ pub async fn announce(app: &App, post: Id) -> Result<()> {
     accounts.dedup();
     type Theirs = (Uuid, Uuid, Option<Uuid>, bool, bool, bool);
     let rows: Vec<Theirs> = sqlx::query_as(concat!(
-        "select v.id, p.account, p.space, p.audience = 'public',
+        "select v.id, p.account, p.space, p.audience = 'public' and ", shared!("p.home"), ",
             exists (select from follows where account = v.id and person = p.account) or exists (select from space_follows where account = v.id and space = p.space), p.title is not null
          from posts p cross join unnest($2::uuid[]) v(id) where p.id = $1 and p.account <> v.id and ", seen!("p", "v.id")
     )).bind(post.0).bind(&accounts).fetch_all(&app.db).await?;

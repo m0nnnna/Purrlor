@@ -129,7 +129,11 @@ fn Root() -> Element {
     });
 
     let status = (app.status)();
-    let known = app.account().is_some();
+    let account = app.account();
+    if let Some(account) = &account {
+        words::at_home(&account.name);
+    }
+    let known = account.is_some();
     let screen = match (signed_in(), status) {
         #[cfg(not(target_family = "wasm"))]
         (Some(false), _) | (_, Status::Stopped(Code::SignedOut)) => rsx! { sign_in::PickServer { onin: again } },

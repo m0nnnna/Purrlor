@@ -27,15 +27,15 @@ pub async fn place(db: &mut PgConnection, log: LogId) -> Result<Option<Place>> {
     Ok(row.map(|(epoch, last, first, shaped)| Place { epoch, last, first, shaped }))
 }
 
-type EventRow = (i64, i64, String, Option<Uuid>, String, Vec<u8>);
+type EventRow = (i64, i64, String, Option<Uuid>, String, Vec<u8>, bool);
 
 /// A log's events after one number up to another. `about` leaves messages out.
 pub async fn events(db: &mut PgConnection, log: LogId, after: i64, to: i64, about: bool) -> Result<Vec<Arc<Entry>>> {
-    let rows: Vec<EventRow> = sqlx::query_as("select n, at, by, channel, kind, data from events where log = $1 and n > $2 and n <= $3 and (not $4 or channel is null) order by n")
+    let rows: Vec<EventRow> = sqlx::query_as("select n, at, by, channel, kind, data, shapes from events where log = $1 and n > $2 and n <= $3 and (not $4 or channel is null) order by n")
         .bind(log.to_string()).bind(after).bind(to).bind(about).fetch_all(db).await?;
-    let read = |(n, at, by, channel, kind, data): EventRow| {
+    let read = |(n, at, by, channel, kind, data, shapes): EventRow| {
         let data = decode(&data).map_err(|error| Error::ours(format!("event {n} of {log} doesn't read: {error}")))?;
-        Ok(Arc::new(Entry::from(Event { n, at, by, channel: channel.map(Id), kind, data })))
+        Ok(Arc::new(Entry::new(Event { n, at, by, channel: channel.map(Id), kind, data }, shapes)))
     };
     rows.into_iter().map(read).collect()
 }
@@ -91,8 +91,9 @@ pub async fn shape(app: &App, db: &mut PgConnection, id: Id, place: &Place) -> R
 }
 
 pub async fn space(app: &App, db: &mut PgConnection, id: Id) -> Result<Option<Space>> {
-    let row: Option<(String, String, Uuid, bool, Option<String>)> = sqlx::query_as("select name, description, owner, public, dm from spaces where id = $1").bind(id.0).fetch_optional(&mut *db).await?;
-    let Some((name, description, owner, public, dm)) = row else { return Ok(None) };
+    type Row = (String, String, Uuid, bool, Option<String>, Option<String>);
+    let row: Option<Row> = sqlx::query_as("select name, description, owner, public, dm, home from spaces where id = $1").bind(id.0).fetch_optional(&mut *db).await?;
+    let Some((name, description, owner, public, dm, server)) = row else { return Ok(None) };
     let dm = match dm {
         Some(dm) => {
             let people: Vec<(Uuid, String)> = sqlx::query_as("select a.id, a.name from members m join accounts a on a.id = m.account where m.space = $1 order by m.since, a.id").bind(id.0).fetch_all(db).await?;
@@ -100,7 +101,7 @@ pub async fn space(app: &App, db: &mut PgConnection, id: Id) -> Result<Option<Sp
         }
         None => None,
     };
-    Ok(Some(Space { id, name, description, owner: Id(owner), public, dm }))
+    Ok(Some(Space { id, name, description, owner: Id(owner), public, dm, server }))
 }
 
 /// The number a member can read from: in a DM only what was written since they came.
@@ -254,6 +255,11 @@ pub async fn opened(db: &mut PgConnection, channel: Id, have: i64, floor: i64) -
 async fn older(db: &mut PgConnection, channel: Id, before: i64, floor: i64, most: i64, room: usize) -> Result<(Vec<Message>, bool)> {
     let rows: Vec<Stored> = sqlx::query_as("select * from messages where channel = $1 and n < $2 and n > $4 order by n desc limit $3").bind(channel.0).bind(before).bind(most + 1).bind(floor).fetch_all(db).await?;
     Ok(fit(rows, most as usize, room))
+}
+
+/// As many messages before a number as fit, newest first, for another server. True if nothing comes before them.
+pub async fn page_before(db: &mut PgConnection, channel: Id, before: i64, floor: i64, most: i64) -> Result<(Vec<Message>, bool)> {
+    older(db, channel, before, floor, most, FITS).await
 }
 
 /// Up to `most` messages from a number on, oldest first. True if nothing comes after them.

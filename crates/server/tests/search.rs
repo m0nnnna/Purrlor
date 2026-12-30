@@ -22,7 +22,7 @@ async fn den(db: PgPool) -> Den {
     let (space, channel) = mochi.space().await;
     let other = server.sign_up("tofu").await;
     let (mut tofu, _) = server.hello(&other, &[], 0).await;
-    tofu.act(Action::SpaceJoin { space, invite: None }).await.unwrap();
+    tofu.act(Action::SpaceJoin { space, invite: None, server: None }).await.unwrap();
     Den { server, space, channel, token, mochi, tofu }
 }
 

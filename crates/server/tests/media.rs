@@ -25,7 +25,7 @@ async fn den(db: PgPool) -> Den {
     let (space, channel) = live.space().await;
     let other = server.sign_up("tofu").await;
     let (mut tofu, _) = server.hello(&other, &[], 0).await;
-    tofu.act(Action::SpaceJoin { space, invite: None }).await.unwrap();
+    tofu.act(Action::SpaceJoin { space, invite: None, server: None }).await.unwrap();
     Den { server, space, channel, mochi: (token, live), tofu: (other, tofu) }
 }
 
@@ -182,7 +182,8 @@ async fn knowing_a_hash_gets_nothing(db: PgPool) {
         let status = den.server.fetch(&file.media, &query).await.status();
         assert!(status == StatusCode::NOT_FOUND || status == StatusCode::BAD_REQUEST, "{query}: {status}");
     }
-    assert_eq!(den.server.fetch(&file.media.replace("purr", "other"), &mine).await.status(), StatusCode::NOT_FOUND);
+    // The hash says which file it is. A name of another server before it is where the file came from, and no other file.
+    assert_eq!(den.server.fetch(&file.media.replace("purr", "other"), &mine).await.bytes().await.unwrap(), picture);
 
     // Uploading it oneself gives what a new file would, and then it is theirs to use.
     let again = upload(&den.server, &den.tofu.0, &picture).await;

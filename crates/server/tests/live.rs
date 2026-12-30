@@ -12,7 +12,7 @@ async fn two(server: &Server) -> (Live, Live, Id, Id) {
     let (mut first, _) = server.hello(&mochi, &[], 0).await;
     let (space, channel) = first.space().await;
     let (mut second, _) = server.hello(&luna, &[], 0).await;
-    second.act(Action::SpaceJoin { space, invite: None }).await.unwrap();
+    second.act(Action::SpaceJoin { space, invite: None, server: None }).await.unwrap();
     let (mochi, _) = server.hello(&mochi, &[], 1).await;
     let (luna, _) = server.hello(&luna, &[], 1).await;
     (mochi, luna, space, channel)
@@ -93,7 +93,7 @@ async fn coming_back_gets_what_was_missed(db: PgPool) {
     let (space, channel) = first.space().await;
     let log = LogId::Space(space);
     let (mut second, _) = server.hello(&luna, &[], 0).await;
-    let here = second.act(Action::SpaceJoin { space, invite: None }).await.unwrap();
+    let here = second.act(Action::SpaceJoin { space, invite: None, server: None }).await.unwrap();
     drop(second);
     let more = Id::new();
     first.say(space, channel, "one").await;
@@ -198,7 +198,7 @@ async fn leaving_ends_what_you_see(db: PgPool) {
     assert_eq!(mochi.act(Action::SpaceLeave { space }).await, Err(Code::Conflict), "an owner can't walk out");
 
     // Back again, with what was said meanwhile not unread.
-    luna.act(Action::SpaceJoin { space, invite: None }).await.unwrap();
+    luna.act(Action::SpaceJoin { space, invite: None, server: None }).await.unwrap();
     loop {
         if let FromServer::Snapshot { state: Snapshot::Space { counts, .. }, .. } = luna.next().await {
             assert_eq!(counts[&channel].unread, 0);
@@ -224,7 +224,7 @@ async fn many_at_once_make_no_holes(db: PgPool) {
         let token = server.sign_up(&format!("cat{writer}")).await;
         let (mut live, _) = server.hello(&token, &[], 0).await;
         tasks.push(tokio::spawn(async move {
-            live.act(Action::SpaceJoin { space, invite: None }).await.unwrap();
+            live.act(Action::SpaceJoin { space, invite: None, server: None }).await.unwrap();
             for n in 0..25 {
                 live.say(space, channel, &n.to_string()).await;
             }

@@ -44,7 +44,7 @@ pub async fn change_settings(State(app): State<App>, Admin(who): Admin, Json(new
     sqlx::query("update settings set second_step_for = $1").bind(text).execute(&mut *tx).await?;
     sqlx::query("insert into server_audit (by, action) values ($1, $2)").bind(who.account.0).bind(action).execute(&mut *tx).await?;
     let without: Vec<Uuid> = sqlx::query_scalar(
-        "select id from accounts a where ($1 = 'everyone' or $1 = 'admins' and admin)
+        "select id from accounts a where server is null and ($1 = 'everyone' or $1 = 'admins' and admin)
             and not exists (select from passkeys where account = a.id) and not exists (select from authenticators where account = a.id)",
     ).bind(text).fetch_all(&mut *tx).await?;
     tx.commit().await?;
@@ -55,7 +55,7 @@ pub async fn change_settings(State(app): State<App>, Admin(who): Admin, Json(new
 
 /// For someone who lost them all. Signs them out everywhere; their password still works.
 pub async fn remove_second_steps(State(app): State<App>, Admin(who): Admin, Path(name): Path<String>) -> Result<StatusCode> {
-    let account: Option<Uuid> = sqlx::query_scalar("select id from accounts where name = $1").bind(plain_name(&app, &name)).fetch_optional(&app.db).await?;
+    let account: Option<Uuid> = sqlx::query_scalar("select id from accounts where name = $1 and server is null").bind(plain_name(&app, &name)).fetch_optional(&app.db).await?;
     let account = Id(account.ok_or(Code::NotFound)?);
     let mut write = Write::begin(&app.db).await?;
     sqlx::query("delete from passkeys where account = $1").bind(account.0).execute(write.db()).await?;
@@ -71,7 +71,6 @@ pub async fn remove_second_steps(State(app): State<App>, Admin(who): Admin, Path
 
 /// Run from the server's command line, for the first admin. False if there is no such account.
 pub async fn make_admin(pool: &PgPool, name: &str) -> sqlx::Result<bool> {
-    let name = name.trim().trim_start_matches('@');
-    let name = name.split(':').next().unwrap_or(name).to_lowercase();
-    Ok(sqlx::query("update accounts set admin = true where name = $1").bind(name).execute(pool).await?.rows_affected() == 1)
+    let name = name.trim().trim_start_matches('@').to_lowercase();
+    Ok(sqlx::query("update accounts set admin = true where name = $1 and server is null").bind(name).execute(pool).await?.rows_affected() == 1)
 }

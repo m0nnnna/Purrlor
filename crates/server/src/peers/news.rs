@@ -1,0 +1,373 @@
+//! Posts, stories, profiles and keys: what changed here, told to every server that may know it, and what others
+//! tell. Posts of other servers are stored as they come, so that reading a feed waits for nobody.
+use std::{collections::BTreeSet, time::Duration};
+
+use purrlor_protocol::{Account, Answer, Audience, Code, Embed, File, Id, MAX_BIO, MAX_DISPLAY, MAX_POST_FILES, MAX_STORY, MAX_TEXT, MAX_TITLE, News, Page, PageBlock, Person, Post, Profile, STORY_LIFE, Shows, encode, hash_of, is_hash, is_page_link};
+use sqlx::{PgConnection, types::Uuid};
+use tokio::time::timeout;
+
+use super::{Peer, files, malformed, people};
+use crate::{App, error::Result, log::now, notify::Job, posts, stories::live};
+
+/// Changes in one frame.
+pub const PART: usize = 25;
+/// How often what changed is numbered at the least.
+const OFTEN: Duration = Duration::from_secs(5);
+/// What a server gets that is new here: posts of this many milliseconds, and at most this many.
+const RECENT: i64 = 30 * 24 * 60 * 60 * 1000;
+const MOST: i64 = 500;
+
+/// Whether server `$1` has someone in a Space with the account.
+macro_rules! near {
+    ($account:literal) => {
+        concat!("exists (select from members nm join members nt on nt.space = nm.space join accounts na on na.id = nt.account where nm.account = ", $account, " and na.server = $1)")
+    };
+}
+
+/// Whether someone of server `$1` follows the account.
+macro_rules! followed {
+    ($account:literal) => {
+        concat!("exists (select from follows ff join accounts fa on fa.id = ff.account where ff.person = ", $account, " and fa.server = $1)")
+    };
+}
+
+/// Whether the post `p` is for server `$1`. `$2`: each side gives the other what is public.
+macro_rules! gives {
+    () => {
+        concat!(
+            "(p.home is null and ((p.audience = 'public' and ($2 or ", followed!("p.account"), " or exists (select from posts_lent pl where pl.post = p.id and pl.server = $1)))
+              or (p.audience = 'followers' and ", followed!("p.account"), ")
+              or (p.audience = 'space' and exists (select from members gm join accounts ga on ga.id = gm.account where gm.space = p.space and ga.server = $1))))"
+        )
+    };
+}
+
+/// Numbers what changed, for as long as the server runs. One task does this, so whoever has read up to a number
+/// has missed nothing before it.
+pub async fn number(app: App) {
+    loop {
+        let _ = timeout(OFTEN, app.peers.touched.notified()).await;
+        match round(&app).await {
+            Ok(0) => {}
+            Ok(_) => app.peers.numbered.send_modify(|count| *count += 1),
+            Err(error) => {
+                tracing::warn!("numbering what changed: {:?}", error.0);
+                tokio::time::sleep(OFTEN).await;
+            }
+        }
+    }
+}
+
+async fn round(app: &App) -> Result<u64> {
+    if app.peers.none() {
+        return Ok(0);
+    }
+    let mut tx = app.db.begin().await?;
+    let rows: Vec<(String, Uuid)> = sqlx::query_as("delete from touched returning what, about").fetch_all(&mut *tx).await?;
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let (what, about): (Vec<String>, Vec<Uuid>) = rows.into_iter().collect::<BTreeSet<_>>().into_iter().unzip();
+    let done = sqlx::query("insert into news (n, what, about) select nextval('news_n'), * from unnest($1::text[], $2::uuid[]) on conflict (what, about) do update set n = excluded.n").bind(what).bind(about).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(done.rows_affected())
+}
+
+/// Everything a server should have that begins with nothing, in parts.
+pub async fn all(app: &App, peer: &Peer) -> Result<Vec<Vec<(String, Id)>>> {
+    let mut db = app.db.acquire().await?;
+    let mut all: Vec<(String, Id)> = Vec::new();
+    let people: Vec<Uuid> = sqlx::query_scalar(concat!("select a.id from accounts a where a.server is null and ", near!("a.id"))).bind(&peer.domain).fetch_all(&mut *db).await?;
+    for account in people {
+        all.extend([("person".into(), Id(account)), ("keys".into(), Id(account))]);
+    }
+    let posts: Vec<Uuid> = sqlx::query_scalar(concat!("select id from (select p.id, p.n from posts p where p.at > $3 and ", gives!(), " order by p.n desc limit $4) x order by n"))
+        .bind(&peer.domain).bind(peer.shares()).bind(now() - RECENT).bind(MOST).fetch_all(&mut *db).await?;
+    all.extend(posts.into_iter().map(|id| ("post".into(), Id(id))));
+    let stories: Vec<Uuid> = sqlx::query_scalar(concat!("select s.id from stories s join accounts a on a.id = s.account where a.server is null and ", live!("s"), " order by s.at")).fetch_all(&mut *db).await?;
+    all.extend(stories.into_iter().map(|id| ("story".into(), Id(id))));
+    Ok(all.chunks(PART).map(<[_]>::to_vec).collect())
+}
+
+/// How people here who are in a Space are shown, for a server that has just begun to copy it.
+pub async fn of_space(app: &App, space: Id) -> Result<Vec<Vec<(String, Id)>>> {
+    let rows: Vec<Uuid> = sqlx::query_scalar("select m.account from members m join accounts a on a.id = m.account join profiles o on o.account = a.id where m.space = $1 and a.server is null limit 5000").bind(space.0).fetch_all(&app.db).await?;
+    let all: Vec<(String, Id)> = rows.into_iter().map(|id| ("person".into(), Id(id))).collect();
+    Ok(all.chunks(200).map(<[_]>::to_vec).collect())
+}
+
+/// These things as they are now, as far as that server may know them.
+pub async fn items(app: &App, peer: &Peer, part: &[(String, Id)]) -> Result<Vec<News>> {
+    let mut db = app.db.acquire().await?;
+    let of = |kind: &str| part.iter().filter(|(what, _)| what == kind).map(|(_, id)| id.0).collect::<Vec<Uuid>>();
+    let mut news = Vec::new();
+
+    let known: Vec<Uuid> = sqlx::query_scalar(concat!("select a.id from accounts a where a.id = any($2) and a.server is null and (", near!("a.id"), " or ", followed!("a.id"), " or $3)"))
+        .bind(&peer.domain).bind(of("person")).bind(peer.shares()).fetch_all(&mut *db).await?;
+    news.extend(posts::persons(app, &mut db, &known).await?.into_iter().map(News::Person));
+
+    let near: Vec<Uuid> = sqlx::query_scalar(concat!("select a.id from accounts a where a.id = any($2) and a.server is null and ", near!("a.id"))).bind(&peer.domain).bind(of("keys")).fetch_all(&mut *db).await?;
+    news.extend(crate::queries::keys(app, &mut db, &near, None).await?.into_iter().map(|keys| News::Keys(Box::new(keys))));
+
+    let asked = of("post");
+    let given: Vec<Uuid> = sqlx::query_scalar(concat!("select p.id from posts p where p.id = any($3) and ", gives!())).bind(&peer.domain).bind(peer.shares()).bind(&asked).fetch_all(&mut *db).await?;
+    let there = posts::plain(app, &mut db, &given).await?;
+    // Only an ID, which says nothing to a server that never had it.
+    let gone = asked.into_iter().filter(|id| !there.iter().any(|post| post.id.0 == *id)).map(|id| News::PostGone { id: Id(id) }).collect::<Vec<_>>();
+    news.extend(there.into_iter().rev().map(|post| News::Post(Box::new(post))));
+    news.extend(gone);
+
+    let asked = of("story");
+    type Row = (Uuid, Uuid, i64, String, Option<Vec<u8>>);
+    let rows: Vec<Row> = sqlx::query_as(concat!("select s.id, s.account, s.at, s.text, s.file from stories s join accounts a on a.id = s.account where s.id = any($2) and a.server is null and ", live!("s"), " and ($3 or ", followed!("s.account"), ") order by s.at"))
+        .bind(&peer.domain).bind(&asked).bind(peer.shares()).fetch_all(&mut *db).await?;
+    news.extend(asked.into_iter().filter(|id| !rows.iter().any(|row| row.0 == *id)).map(|id| News::StoryGone { id: Id(id) }));
+    for (id, account, at, text, file) in rows {
+        if let Some(by) = people::person(app, &mut db, Id(account)).await? {
+            news.push(News::Story { id: Id(id), by, at, text, file: file.and_then(|bytes| purrlor_protocol::decode(&bytes).ok()).map(Box::new) });
+        }
+    }
+    Ok(news)
+}
+
+/// Remembers which posts a server has seen, so that it hears when they change.
+pub async fn lent(app: &App, peer: &Peer, answer: &Answer) -> Result<()> {
+    let ids: Vec<Uuid> = match answer {
+        Answer::Feed { posts, .. } => posts.iter().map(|post| post.id.0).collect(),
+        Answer::Post { post, .. } => vec![post.id.0],
+        _ => return Ok(()),
+    };
+    sqlx::query("insert into posts_lent (post, server) select p.id, $2 from posts p where p.id = any($1) and p.home is null on conflict (post, server) do update set at = now()").bind(ids).bind(&peer.domain).execute(&app.db).await?;
+    Ok(())
+}
+
+/// Stores what a server tells. What makes no sense is left out, and doesn't keep the rest from coming.
+pub async fn take(app: &App, peer: &Peer, items: Vec<News>) -> Result<()> {
+    for item in items {
+        match one(app, peer, item).await {
+            Err(error) if error.0.code == Code::ServerError => return Err(error),
+            Err(error) => tracing::debug!("news of {}: {:?}", peer.domain, error.0.code),
+            Ok(()) => {}
+        }
+    }
+    Ok(())
+}
+
+async fn one(app: &App, peer: &Peer, item: News) -> Result<()> {
+    let mut tx = app.db.begin().await?;
+    match item {
+        News::Post(post) => {
+            let wanted: bool = sqlx::query_scalar("select $3 or exists (select from posts where id = $1) or exists (select from follows f join accounts a on a.id = f.account where f.person = $2 and a.server is null) or exists (select from spaces where id = $4 and home = $5)")
+                .bind(post.id.0).bind(post.by.account.0).bind(peer.shares()).bind(match post.audience { Audience::Space(space) => Some(space.0), _ => None }).bind(&peer.domain).fetch_one(&mut *tx).await?;
+            if wanted {
+                let new = store_post(app, &mut tx, peer, &post).await?;
+                tx.commit().await?;
+                if new {
+                    posts::announce(app, post.id).await?;
+                }
+            }
+        }
+        News::PostGone { id } => {
+            drop(tx);
+            forget_post(app, peer, id).await?;
+        }
+        News::Story { id, by, at, text, file } => {
+            let wanted: bool = sqlx::query_scalar("select $2 or exists (select from follows f join accounts a on a.id = f.account where f.person = $1 and a.server is null)").bind(by.account.0).bind(peer.shares()).fetch_one(&mut *tx).await?;
+            let fine = peer.owns(&by.name) && at <= now() + 60_000 && at > now() - STORY_LIFE && text.chars().count() <= MAX_STORY && file.as_ref().is_none_or(|file| matches!(file.shown_as(), Shows::Picture | Shows::Video));
+            if wanted && fine && store_person(app, &mut tx, peer, &by).await? {
+                let hash = match &file {
+                    Some(file) if files::note(app, &mut tx, &peer.domain, file).await? => Some(file.hash().to_owned()),
+                    Some(_) => return Err(malformed(peer, "a story's file")),
+                    None => None,
+                };
+                sqlx::query("insert into stories (id, account, at, text, file, hash) values ($1, $2, $3, $4, $5, $6) on conflict do nothing").bind(id.0).bind(by.account.0).bind(at.min(now())).bind(text).bind(file.map(|file| encode(&*file))).bind(hash).execute(&mut *tx).await?;
+                tx.commit().await?;
+            }
+        }
+        News::StoryGone { id } => {
+            sqlx::query("delete from stories s using accounts a where s.id = $1 and a.id = s.account and a.server = $2").bind(id.0).bind(&peer.domain).execute(&mut *tx).await?;
+            tx.commit().await?;
+        }
+        News::Person(person) => {
+            if !peer.owns(&person.name) {
+                return Err(malformed(peer, "someone who isn't its own"));
+            }
+            store_person(app, &mut tx, peer, &person).await?;
+            tx.commit().await?;
+        }
+        News::Keys(keys) => {
+            people::store_keys(app, &mut tx, peer, &keys).await?;
+            tx.commit().await?;
+        }
+        News::Unknown => {}
+    }
+    Ok(())
+}
+
+/// Stores how someone is shown. Only their own server has a say in that; false if they aren't who is said.
+pub async fn store_person(app: &App, db: &mut PgConnection, peer: &Peer, person: &Person) -> Result<bool> {
+    // One at a time for each server: the same post can come as news and in an answer at the same moment.
+    sqlx::query("select pg_advisory_xact_lock(hashtextextended('peer ' || $1, 0))").bind(&peer.domain).execute(&mut *db).await?;
+    if !people::note_one(app, db, &peer.domain, &Account { id: person.account, name: person.name.clone() }).await? {
+        return Ok(false);
+    }
+    if !peer.owns(&person.name) {
+        return Ok(true);
+    }
+    let display: String = person.display.chars().filter(|c| !c.is_control()).take(MAX_DISPLAY).collect();
+    let avatar = match &person.avatar {
+        Some(avatar) if files::note(app, db, &peer.domain, &File { media: avatar.clone(), kind: "image/png".into(), ..Default::default() }).await? => Some(hash_of(avatar)),
+        _ => None,
+    };
+    sqlx::query("with old as (select avatar from profiles where account = $1) delete from profile_media x using old where x.account = $1 and x.hash = old.avatar and old.avatar is distinct from $2").bind(person.account.0).bind(avatar).execute(&mut *db).await?;
+    sqlx::query("insert into profiles (account, display, avatar) values ($1, $2, $3) on conflict (account) do update set display = $2, avatar = $3 where (profiles.display, profiles.avatar) is distinct from ($2, $3)")
+        .bind(person.account.0).bind(display).bind(avatar).execute(&mut *db).await?;
+    if let Some(avatar) = avatar {
+        sqlx::query("insert into profile_media (account, hash) values ($1, $2) on conflict do nothing").bind(person.account.0).bind(avatar).execute(db).await?;
+    }
+    Ok(true)
+}
+
+/// Stores a whole profile, for when its server is away.
+pub async fn store_profile(app: &App, db: &mut PgConnection, peer: &Peer, profile: &Profile) -> Result<()> {
+    if !peer.owns(&profile.person.name) || profile.bio.chars().count() > MAX_BIO || profile.color.len() > 20 || encode(&profile.page).len() > 256 * 1024 || !store_person(app, db, peer, &profile.person).await? {
+        return Err(malformed(peer, "a profile"));
+    }
+    let mut page = Page::default();
+    for block in &profile.page.0 {
+        // Links lead only to sites, as here.
+        let fine = match block {
+            PageBlock::Links { links } => links.iter().all(|link| is_page_link(&link.url)),
+            PageBlock::Unknown => false,
+            _ => true,
+        };
+        if fine {
+            page.0.push(block.clone());
+        }
+    }
+    let mut shown: Vec<String> = Vec::new();
+    for file in page.0.iter().flat_map(|block| block.files()).chain(&profile.banner) {
+        if files::note(app, db, &peer.domain, file).await? {
+            shown.push(file.hash().into());
+        }
+    }
+    shown.extend(profile.person.avatar.as_deref().map(hash_of).filter(|hash| is_hash(hash)).map(str::to_owned));
+    shown.sort();
+    shown.dedup();
+    let account = profile.person.account.0;
+    sqlx::query("update profiles set bio = $2, color = $3, banner = $4, page = $5 where account = $1").bind(account).bind(&profile.bio).bind(&profile.color).bind(profile.banner.as_ref().map(encode)).bind((!page.0.is_empty()).then(|| encode(&page))).execute(&mut *db).await?;
+    sqlx::query("delete from profile_media where account = $1 and hash <> all($2)").bind(account).bind(&shown).execute(&mut *db).await?;
+    sqlx::query("insert into profile_media (account, hash) select $1, unnest($2::text[]) on conflict do nothing").bind(account).bind(&shown).execute(db).await?;
+    Ok(())
+}
+
+fn sane(post: &Post) -> bool {
+    post.text.chars().count() <= MAX_TEXT && post.files.len() <= MAX_POST_FILES && post.embeds.len() <= 20 && post.mentions.len() <= 100 && post.at > 0
+        && post.video.as_ref().is_none_or(|video| video.title.chars().count() <= MAX_TITLE && !video.title.trim().is_empty())
+}
+
+/// Stores a post of a peer, or how it is now. True if it is new here.
+pub async fn store_post(app: &App, db: &mut PgConnection, peer: &Peer, post: &Post) -> Result<bool> {
+    let (name, space) = match post.audience {
+        Audience::Public => ("public", None),
+        Audience::Followers => ("followers", None),
+        Audience::Space(space) => ("space", Some(space.0)),
+        Audience::OnlyMe | Audience::Unknown => return Err(malformed(peer, "a post for nobody")),
+    };
+    // In a Space there others write too. Anywhere else a server speaks only for its own people.
+    let may = match space {
+        Some(space) => sqlx::query_scalar("select exists (select from spaces where id = $1 and home = $2)").bind(space).bind(&peer.domain).fetch_one(&mut *db).await?,
+        None => peer.owns(&post.by.name),
+    };
+    if !may || !sane(post) || !store_person(app, db, peer, &post.by).await? {
+        return Err(malformed(peer, "a post"));
+    }
+    let there: Option<Option<String>> = sqlx::query_scalar("select home from posts where id = $1").bind(post.id.0).fetch_optional(&mut *db).await?;
+    if there.as_ref().is_some_and(|home| home.as_ref() != Some(&peer.domain)) {
+        return Err(malformed(peer, "a post that is somewhere else"));
+    }
+    let mut original = None;
+    if let Some(shown) = &post.original {
+        // One of its own comes with it. Of anyone else's it only counts if it is here.
+        let here: bool = sqlx::query_scalar("select exists (select from posts where id = $1)").bind(shown.id.0).fetch_one(&mut *db).await?;
+        if shown.original.is_none() && (peer.owns(&shown.by.name) || space.is_some()) && shown.audience == if space.is_some() && shown.audience != Audience::Public { post.audience } else { Audience::Public } {
+            // Not a reason to go without the repost.
+            if let Err(error) = Box::pin(store_post(app, db, peer, shown)).await && error.0.code == Code::ServerError {
+                return Err(error);
+            }
+        }
+        let now: bool = here || sqlx::query_scalar("select exists (select from posts where id = $1)").bind(shown.id.0).fetch_one(&mut *db).await?;
+        original = now.then_some(shown.id.0);
+    }
+    let (kept, embeds, mentions) = ((!post.files.is_empty()).then(|| encode(&post.files)), (!post.embeds.is_empty()).then(|| encode(&post.embeds)), (!post.mentions.is_empty()).then(|| encode(&post.mentions)));
+    let (title, duration, thumbnail, views) = post.video.as_ref().map_or((None, None, None, 0), |video| (Some(video.title.trim()), Some(video.duration.min(i32::MAX as u32) as i32), Some(encode(&video.thumbnail)), video.views.max(0)));
+    let (likes, comments, reposts) = (post.likes.max(0), post.comments.max(0), post.reposts.max(0));
+    if there.is_none() {
+        // Where it belongs by its own server's clock, or next to that, and never ahead of ours.
+        let last: i64 = sqlx::query_scalar("select last from feed_clock for update").fetch_one(&mut *db).await?;
+        let at = post.n.clamp(1, last.max(now()));
+        let n: i64 = sqlx::query_scalar("select g from generate_series($1::bigint, $1::bigint + 100000) g where not exists (select from posts where n = g) limit 1").bind(at).fetch_one(&mut *db).await?;
+        sqlx::query("update feed_clock set last = greatest(last, $1)").bind(n).execute(&mut *db).await?;
+        sqlx::query("insert into posts (id, account, n, at, audience, space, text, repost, bare, home) values ($1, $2, $3, $4, $5, $6, '', $7, $8, $9)")
+            .bind(post.id.0).bind(post.by.account.0).bind(n).bind(post.at.min(now())).bind(name).bind(space).bind(post.repost).bind(post.repost && post.text.trim().is_empty() && post.files.is_empty()).bind(&peer.domain).execute(&mut *db).await?;
+    }
+    sqlx::query("update posts set audience = $2, space = $3, text = $4, edited = $5, files = $6, embeds = $7, mentions = $8, original = coalesce($9, original), likes = $10, comments = $11, reposts = $12, title = $13, duration = $14, thumbnail = $15, views = $16 where id = $1 and account = $17")
+        .bind(post.id.0).bind(name).bind(space).bind(&post.text).bind(post.edited).bind(kept).bind(embeds).bind(mentions).bind(original.filter(|_| post.repost)).bind(likes).bind(comments).bind(reposts)
+        .bind(title).bind(duration).bind(thumbnail).bind(views).bind(post.by.account.0).execute(&mut *db).await?;
+    let shown: Vec<&File> = post.files.iter().chain(post.video.iter().map(|video| &video.thumbnail)).chain(post.embeds.iter().flat_map(Embed::files)).collect();
+    files::show(app, db, &peer.domain, post.id.0, &shown, false).await?;
+    Ok(there.is_none())
+}
+
+/// Deletes the copy of a post, and what shows nothing without it.
+pub async fn forget_post(app: &App, peer: &Peer, id: Id) -> Result<()> {
+    let mut tx = app.db.begin().await?;
+    let there: bool = sqlx::query_scalar("select exists (select from posts where id = $1 and home = $2 for update)").bind(id.0).bind(&peer.domain).fetch_one(&mut *tx).await?;
+    if !there {
+        return Ok(());
+    }
+    let mut all: Vec<Uuid> = sqlx::query_scalar("select id from posts where original = $1 and bare").bind(id.0).fetch_all(&mut *tx).await?;
+    sqlx::query("insert into posts_gone (id) select id from posts where id = any($1) and home is null on conflict do nothing").bind(&all).execute(&mut *tx).await?;
+    all.push(id.0);
+    sqlx::query("delete from posts where id = any($1)").bind(&all).execute(&mut *tx).await?;
+    tx.commit().await?;
+    for id in all {
+        app.notifier.tell(Job::PostGone(Id(id)));
+    }
+    app.peers.touched();
+    Ok(())
+}
+
+/// Lets go of copies that nobody here has a use for.
+pub async fn tidy(app: &App) -> Result<()> {
+    sqlx::query(
+        "delete from posts p where p.home is not null and p.shown_at < now() - interval '14 days' and p.audience <> 'space'
+            and not exists (select from follows f join accounts a on a.id = f.account where f.person = p.account and a.server is null)
+            and not exists (select from peers where domain = p.home and everyone and theirs)
+            and not exists (select from posts r where r.original = p.id)
+            and not exists (select from activity x where x.post = p.id and x.at > $1)",
+    ).bind(now() - RECENT).execute(&app.db).await?;
+    sqlx::query("delete from posts_lent where at < now() - interval '60 days'").execute(&app.db).await?;
+    Ok(())
+}
+
+/// Deletes the posts, stories and profiles of a server that is no peer any more. What its people wrote on things
+/// here stays under their names.
+pub async fn forget_server(app: &App, domain: &str) -> Result<()> {
+    let mut tx = app.db.begin().await?;
+    for query in [
+        "delete from posts where home = $1",
+        "delete from posts_lent where server = $1",
+        "delete from lent where server = $1",
+        "delete from stories s using accounts a where a.id = s.account and a.server = $1",
+        "delete from follows f using accounts a where a.server = $1 and (f.person = a.id or f.account = a.id)",
+        "delete from profile_media m using accounts a where a.id = m.account and a.server = $1",
+        "delete from profiles o using accounts a where a.id = o.account and a.server = $1",
+        "delete from devices d using accounts a where a.id = d.account and a.server = $1",
+        "update accounts set vouched = false where server = $1",
+    ] {
+        sqlx::query(query).bind(domain).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}

@@ -1,7 +1,7 @@
 //! The live connection: `docs/protocol.md`, "The connection".
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{Arc, atomic::{AtomicUsize, Ordering}},
     time::{Duration, Instant},
 };
 
@@ -10,10 +10,10 @@ use axum::{
     http::HeaderMap,
     response::Response,
 };
-use purrlor_protocol::{Change, Code, Counts, FromApp, FromServer, Id, Event, Kind, Limits, LogId, MAX_CATCH_UP, MAX_FRAME, MAX_TEXT, Member, Message, PROTOCOL, Position, decode, encode};
-use tokio::time::timeout;
+use purrlor_protocol::{Action, Change, Code, Counts, FromApp, FromServer, Id, Event, Kind, Limits, LogId, MAX_CATCH_UP, MAX_FRAME, MAX_TEXT, Member, Message, PAGE, PROTOCOL, Position, SILENT, decode, encode};
+use tokio::{sync::{Semaphore, mpsc}, time::timeout};
 
-use crate::{App, actions, auth::sessions::{self, Who}, error::{Error, Result}, hub::{Attention, Entry, Stop, Wire}, log::now, posts, queries, read, streams};
+use crate::{App, actions, auth::sessions::{self, Who}, error::{Error, Result}, hub::{Attention, Entry, Stop, Wire}, log::now, peers::{self, Route}, posts, queries, read, streams};
 
 const PING: Duration = Duration::from_secs(25);
 const SILENCE: Duration = Duration::from_secs(60);
@@ -21,6 +21,11 @@ const HELLO: Duration = Duration::from_secs(10);
 /// How long one frame may take to leave. Someone slower is dropped, and catches up when they are back.
 const SLOW: Duration = Duration::from_secs(30);
 const MAX_OPEN: usize = 20;
+/// What one connection may have waiting for other servers.
+const LINE: usize = 200;
+/// Questions to other servers at once, for one connection.
+const ASKING: usize = 8;
+
 /// What a closing server asks for before the next try, at most: apps spread out over it.
 const COME_BACK: u64 = 2000;
 
@@ -115,6 +120,64 @@ struct Live<'a> {
     /// Where it is in its own account's log.
     mine: (i64, i32),
     spaces: BTreeMap<Id, Following>,
+    /// What waits for another server, or for something before it in the same line.
+    away: Away,
+}
+
+/// Things that are done or asked elsewhere, while this connection goes on.
+struct Away {
+    line: mpsc::Sender<(u64, Action)>,
+    /// How many are in it.
+    waiting: Arc<AtomicUsize>,
+    asking: Arc<Semaphore>,
+    done: mpsc::Sender<Done>,
+}
+
+/// What came of it.
+enum Done {
+    Told(FromServer),
+    /// Older messages are here now, or can't be had: this can be answered.
+    Ready(FromApp, Option<Error>),
+}
+
+/// Whether something isn't done here right away. What isn't known here may come with something that waits in line.
+async fn is_away(app: &App, who: &Who, away: &Away, action: &Action) -> bool {
+    match peers::route(app, who, action).await {
+        Ok(Route::Unknown) => away.waiting.load(Ordering::Relaxed) > 0,
+        Ok(Route::There(_) | Route::Lost) => true,
+        Ok(Route::Here) | Err(_) => false,
+    }
+}
+
+impl Away {
+    fn new(app: &App, who: &Who) -> (Self, mpsc::Receiver<Done>) {
+        let (line, mut next) = mpsc::channel::<(u64, Action)>(LINE);
+        let (done, back) = mpsc::channel(LINE);
+        let waiting = Arc::new(AtomicUsize::new(0));
+        // One after the other, as they were done: writing in a Space comes after joining it. It ends with the connection.
+        let (app, who, told, left) = (app.clone(), who.clone(), done.clone(), waiting.clone());
+        tokio::spawn(async move {
+            while let Some((id, action)) = next.recv().await {
+                let frame = match elsewhere(&app, &who, action).await {
+                    Ok((log, n)) => FromServer::Done { id, log, n },
+                    Err(error) => FromServer::Error { id: Some(id), failure: error.0 },
+                };
+                left.fetch_sub(1, Ordering::Relaxed);
+                if told.send(Done::Told(frame)).await.is_err() {
+                    return;
+                }
+            }
+        });
+        (Self { line, waiting, asking: Arc::new(Semaphore::new(ASKING)), done }, back)
+    }
+}
+
+async fn elsewhere(app: &App, who: &Who, action: Action) -> Result<(LogId, i64)> {
+    match peers::route(app, who, &action).await? {
+        Route::Here | Route::Unknown => actions::act(app, who, action).await,
+        Route::There(peer) => peers::forward(app, &peer, who, action).await,
+        Route::Lost => Err(Code::HomeOffline.into()),
+    }
 }
 
 impl Drop for Live<'_> {
@@ -127,7 +190,8 @@ async fn run(app: &App, socket: &mut Socket, token: Option<String>, logs: BTreeM
     let token = token.ok_or(Error::from(Code::SignedOut))?;
     let who = sessions::find(app, &token).await?;
     let wire = app.hub.connect(who.account, who.session);
-    let mut live = Live { app, socket, wire, who, mine: (0, 0), spaces: BTreeMap::new() };
+    let (away, mut back) = Away::new(app, &who);
+    let mut live = Live { app, socket, wire, who, mine: (0, 0), spaces: BTreeMap::new(), away };
     // Once more, now that ending the session would end this: it may have ended in between.
     live.who = sessions::find(app, &token).await?;
     if live.who.needs_second {
@@ -156,6 +220,14 @@ async fn run(app: &App, socket: &mut Socket, token: Option<String>, logs: BTreeM
                 }
             }
             () = live.wire.news.notified() => live.news().await?,
+            Some(done) = back.recv() => match done {
+                Done::Told(frame) => {
+                    // What it did here is told first, or an app would show it as missing for a moment.
+                    live.news().await?;
+                    live.socket.send(&frame).await?;
+                }
+                Done::Ready(frame, why) => live.ready(frame, why).await?,
+            },
             _ = ping.tick() => {
                 if live.wire.heard().elapsed() > SILENCE {
                     return Err(End::Lost);
@@ -221,7 +293,7 @@ impl Live<'_> {
         let counts = read::counts(&mut db, self.who.account, &self.who.name, space, shape.visible(&me), place.last).await?;
         let frame_counts = counts.clone();
         let state = shape.snapshot(&me, &counts, read::emotes(&self.app.config.domain, &mut db, space).await?, read::calls(self.app, &mut db, space).await?, posts::posts_at(&mut db, self.who.account, space).await?);
-        let sees = |entry: &Arc<Entry>| entry.change.as_ref().and_then(Change::call).is_none_or(|channel| counts.contains_key(&channel));
+        let sees = |entry: &Arc<Entry>| entry.change.as_ref().and_then(Change::call).is_none_or(|channel| counts.contains_key(&channel)) && entry.event.kind != SILENT;
         // What they could see when they were last here isn't known, so after a change to that they get it all.
         let from = can_catch_up(&place, have).filter(|from| *from >= place.shaped.max(changed));
         let events = match from {
@@ -331,7 +403,7 @@ impl Live<'_> {
         if to == from {
             return Ok(());
         }
-        let version = events.iter().rev().find(|entry| entry.change.as_ref().is_some_and(Change::shapes)).map(|entry| entry.event.n);
+        let version = events.iter().rev().find(|entry| entry.shapes).map(|entry| entry.event.n);
         let mut shape = version.and_then(|version| self.app.hub.shape(space, version));
         if let (Some(version), None) = (version, &shape) {
             let _one = self.app.shaping.lock().await;
@@ -430,13 +502,13 @@ impl Live<'_> {
                 _ => {}
             }
             let hidden = entry.change.as_ref().and_then(Change::call).is_some_and(|channel| !following.counts.contains_key(&channel));
-            if !hidden && entry.event.channel.is_none_or(|channel| following.open.contains(&channel)) {
+            if !hidden && entry.event.kind != SILENT && entry.event.channel.is_none_or(|channel| following.open.contains(&channel)) {
                 wanted.push(entry);
             }
         }
         wanted.extend(now_there.into_iter().map(|change| {
             let (kind, data) = change.parts();
-            Arc::new(Entry { event: Event { n: to, at, by: by.clone(), channel: None, kind, data }, change: Some(change) })
+            Arc::new(Entry { event: Event { n: to, at, by: by.clone(), channel: None, kind, data }, change: Some(change), shapes: false })
         }));
         let mut counts = BTreeMap::new();
         for channel in recount {
@@ -472,17 +544,48 @@ impl Live<'_> {
 
     async fn answer(&mut self, frame: FromApp) -> Going {
         let (id, answer) = match frame {
+            FromApp::Do { id, action } if is_away(self.app, &self.who, &self.away, &action).await => {
+                self.away.waiting.fetch_add(1, Ordering::Relaxed);
+                if self.away.line.try_send((id, action)).is_ok() {
+                    return Ok(());
+                }
+                self.away.waiting.fetch_sub(1, Ordering::Relaxed);
+                (id, Err(Error::wait(1000)))
+            }
             FromApp::Do { id, action } => (id, actions::act(self.app, &self.who, action).await.map(|(log, n)| FromServer::Done { id, log, n })),
             // Up to date first: they may have been shut out a moment ago.
             FromApp::Open { id, space, channel, have } => {
                 self.space_news(space).await?;
+                if self.fetches(channel, i64::MAX, FromApp::Open { id, space, channel, have }).await? {
+                    return Ok(());
+                }
                 (id, self.open(id, space, channel, have).await)
             }
             FromApp::History { id, space, channel, before, after, around } => {
                 self.space_news(space).await?;
+                let from = around.or(after).unwrap_or(before);
+                if self.fetches(channel, from, FromApp::History { id, space, channel, before, after, around }).await? {
+                    return Ok(());
+                }
                 (id, self.history(id, space, channel, before, after, around).await)
             }
-            FromApp::Get { id, query } => (id, queries::answer(self.app, &self.who, query).await.map(|answer| FromServer::Got { id, answer })),
+            FromApp::Get { id, query } => match peers::route_query(self.app, &query).await {
+                Ok(Route::There(peer)) => {
+                    let (app, who, done, asking) = (self.app.clone(), self.who.clone(), self.away.done.clone(), self.away.asking.clone());
+                    tokio::spawn(async move {
+                        let _one = asking.acquire().await;
+                        let frame = match peers::answer(&app, &peer, &who, query).await {
+                            Ok(answer) => FromServer::Got { id, answer },
+                            Err(error) => FromServer::Error { id: Some(id), failure: error.0 },
+                        };
+                        let _ = done.send(Done::Told(frame)).await;
+                    });
+                    return Ok(());
+                }
+                Ok(Route::Lost) => (id, Err(Code::HomeOffline.into())),
+                Err(error) => (id, Err(error)),
+                Ok(Route::Here | Route::Unknown) => (id, queries::answer(self.app, &self.who, query).await.map(|answer| FromServer::Got { id, answer })),
+            },
             FromApp::Close { channel } => {
                 for following in self.spaces.values_mut() {
                     following.open.remove(&channel);
@@ -519,6 +622,48 @@ impl Live<'_> {
         self.socket.send(&frame).await
     }
 
+    /// Whether messages before a number have to come from another server first. It is answered when they are here.
+    async fn fetches(&mut self, channel: Id, before: i64, frame: FromApp) -> Going<bool> {
+        if self.app.peers.none() || !self.spaces.values().any(|following| following.counts.contains_key(&channel)) {
+            return Ok(false);
+        }
+        let mut db = self.app.db.acquire().await.map_err(Error::from)?;
+        let Some((from, _)) = peers::held(&mut db, channel).await? else { return Ok(false) };
+        let some: i64 = sqlx::query_scalar("select count(*) from (select from messages where channel = $1 and n < $2 and n >= $3 limit $4) few").bind(channel.0).bind(before).bind(from).bind(PAGE).fetch_one(&mut *db).await.map_err(Error::from)?;
+        let space = match &frame {
+            FromApp::Open { space, .. } | FromApp::History { space, .. } => *space,
+            _ => return Ok(false),
+        };
+        if some >= PAGE {
+            return Ok(false);
+        }
+        let (app, done, asking) = (self.app.clone(), self.away.done.clone(), self.away.asking.clone());
+        tokio::spawn(async move {
+            let _one = asking.acquire().await;
+            let why = peers::reach(&app, space, channel, before).await.err();
+            let _ = done.send(Done::Ready(frame, why)).await;
+        });
+        Ok(true)
+    }
+
+    async fn ready(&mut self, frame: FromApp, why: Option<Error>) -> Going {
+        let (id, answer) = match frame {
+            FromApp::Open { id, space, channel, have } => {
+                self.space_news(space).await?;
+                // Opened all the same: what is written from now on comes.
+                let opened = self.open(id, space, channel, have).await;
+                (id, if let Some(why) = why { Err(why) } else { opened })
+            }
+            FromApp::History { id, space, channel, before, after, around } => {
+                self.space_news(space).await?;
+                (id, if let Some(why) = why { Err(why) } else { self.history(id, space, channel, before, after, around).await })
+            }
+            _ => return Ok(()),
+        };
+        let frame = answer.unwrap_or_else(|error| FromServer::Error { id: Some(id), failure: error.0 });
+        self.socket.send(&frame).await
+    }
+
     async fn open(&mut self, id: u64, space: Id, channel: Id, have: i64) -> Result<FromServer> {
         self.app.buckets.take(format!("read {}", self.who.account), self.app.config.limits.reads)?;
         let open: usize = self.spaces.values().map(|following| following.open.len()).sum();
@@ -530,6 +675,8 @@ impl Live<'_> {
         let mut db = self.app.db.acquire().await?;
         // What is read here can be newer than `at`. Those events come again in a batch, which changes nothing.
         let (messages, joined) = read::opened(&mut db, channel, have.clamp(0, at), following.floor).await?;
+        // With older ones that aren't here there is a hole before these.
+        let joined = joined && peers::held(&mut db, channel).await?.is_none_or(|(from, _)| have + 1 >= from);
         let messages = trimmed(messages, self.who.account);
         following.open.insert(channel);
         Ok(FromServer::Opened { id, channel, at, joined, messages })
@@ -540,6 +687,7 @@ impl Live<'_> {
         let floor = self.spaces.get(&space).filter(|following| following.counts.contains_key(&channel)).ok_or(Code::NotFound)?.floor;
         let mut db = self.app.db.acquire().await?;
         let (messages, start, end) = read::history(&mut db, channel, before, after, around, floor).await?;
+        let start = start && peers::held(&mut db, channel).await?.is_none();
         Ok(FromServer::History { id, channel, start, end, messages: trimmed(messages, self.who.account) })
     }
 }
@@ -551,7 +699,7 @@ fn trimmed(mut messages: Vec<Message>, account: Id) -> Vec<Message> {
 }
 
 /// A log's events after a number, and the number they go up to.
-async fn after(app: &App, log: LogId, at: i64) -> Result<(Vec<Arc<Entry>>, i64)> {
+pub async fn after(app: &App, log: LogId, at: i64) -> Result<(Vec<Arc<Entry>>, i64)> {
     if let Some(events) = app.hub.after(log, at) {
         let to = events.last().map_or(at, |entry| entry.event.n);
         return Ok((events, to));

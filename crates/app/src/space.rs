@@ -223,7 +223,9 @@ fn Invites(space: Id) -> Element {
         _ => vec![],
     };
     let copy = move |invite: Id| {
-        page::call("copy", &[json!(format!("{}/invite/{invite}", host::origin()))]);
+        // For one on another server people of this one need its name, and that server finds itself in it too.
+        let server = app.place(space).and_then(|place| place.space.server).map(|server| format!("@{server}")).unwrap_or_default();
+        page::call("copy", &[json!(format!("{}/invite/{invite}{server}", host::origin()))]);
         app.say("The link is copied.");
     };
     let make = move |_| async move {

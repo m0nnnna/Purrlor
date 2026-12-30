@@ -180,6 +180,13 @@ window.purrlor = (() => {
       for (const { target, isIntersecting } of all) {
         show.delete(target);
         hide.delete(target);
+        // One that was taken away isn't near. Its post may have a new place, which that says nothing about.
+        if (!target.isConnected) {
+          near.unobserve(target);
+          sizes?.unobserve(target);
+          seen.delete(target);
+          continue;
+        }
         if (isIntersecting && !drawn.has(target)) show.add(target);
         if (!isIntersecting && drawn.has(target)) hide.add(target);
       }
@@ -209,6 +216,11 @@ window.purrlor = (() => {
         if (target.classList.contains('slot')) {
           // What is taken away leaves a mark of Rust's own behind, so it is elements that count.
           if (target.childElementCount) target.style.height = '';
+          else if (drawn.delete(target)) {
+            // Emptied by news about an older place of the same post. Look again whether it is near.
+            near.unobserve(target);
+            near.observe(target);
+          }
         } else fresh = true;
       }
       if (fresh) gather();

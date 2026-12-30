@@ -244,10 +244,6 @@ fn default_level(space: &Space) -> Level {
     if space.dm.is_some() { Level::All } else { Level::default() }
 }
 
-fn short(name: &str) -> &str {
-    name.trim_start_matches('@').split(':').next().unwrap_or(name)
-}
-
 /// What a notice says of a message.
 fn preview(said: &Said) -> String {
     let line = posts::preview(&said.text);
@@ -255,14 +251,16 @@ fn preview(said: &Said) -> String {
 }
 
 /// How a notice about `count` new messages reads, the newest being this one.
-fn notice(space: &Space, channel: (Id, &str), said: &Said, message: Id, count: i64) -> Notice {
+fn notice(app: &App, space: &Space, channel: (Id, &str), said: &Said, message: Id, count: i64) -> Notice {
+    // Someone of another server is called by their whole name, or they could pass for someone here.
+    let by = app.stored_name(&said.by);
     let url = format!("/s/{}/{}", space.id, channel.0);
     if let Some(dm) = &space.dm {
         // The server knows who wrote, and not what.
         let title = match (dm.pair, space.name.as_str()) {
-            (true, _) => short(&said.by).to_owned(),
-            (false, "") => format!("{} in a group DM", short(&said.by)),
-            (false, name) => format!("{} in {name}", short(&said.by)),
+            (true, _) => by,
+            (false, "") => format!("{by} in a group DM"),
+            (false, name) => format!("{by} in {name}"),
         };
         let body = if count > 1 { format!("{} new messages", if count >= 100 { "100+".into() } else { count.to_string() }) } else { "Sent you a message".into() };
         return Notice { title, body, url, tag: channel.0.to_string(), message: Some(message), quiet: false };
@@ -270,9 +268,9 @@ fn notice(space: &Space, channel: (Id, &str), said: &Said, message: Id, count: i
     let place = format!("#{} · {}", channel.1, space.name);
     let (title, body) = if count > 1 {
         let count = if count >= 100 { "100+".into() } else { count.to_string() };
-        (format!("{count} new in {place}"), format!("{}: {}", short(&said.by), preview(said)))
+        (format!("{count} new in {place}"), format!("{by}: {}", preview(said)))
     } else {
-        (format!("{} in {place}", short(&said.by)), preview(said))
+        (format!("{by} in {place}"), preview(said))
     };
     Notice { title, body, url, tag: channel.0.to_string(), message: Some(message), quiet: false }
 }
@@ -318,12 +316,12 @@ async fn message_sent(app: &App, space_id: Id, channel_id: Id, message: Id) -> R
                 when 'all' then true
                 when 'mentions' then m.space = any($4) or m.account = any($4) or exists (select from member_roles r where r.space = m.space and r.account = m.account and r.role = any($4))
                 else false end",
-    ).bind(space_id.0).bind(channel_id.0).bind(short(&said.by)).bind(&mentioned).bind(&connected).bind(default_level(&space).name()).fetch_all(&mut *db).await?;
+    ).bind(space_id.0).bind(channel_id.0).bind(app.stored_name(&said.by)).bind(&mentioned).bind(&connected).bind(default_level(&space).name()).fetch_all(&mut *db).await?;
     let reachable: Vec<Uuid> = sqlx::query_scalar("select distinct account from push_subscriptions where account = any($1)")
         .bind(candidates.iter().map(|candidate| candidate.0).collect::<Vec<_>>()).fetch_all(&mut *db).await?;
     let reachable: BTreeSet<Uuid> = reachable.into_iter().collect();
     drop(db);
-    let ring = notice(&space, (channel_id, &channel.name), &said, message, 1);
+    let ring = notice(app, &space, (channel_id, &channel.name), &said, message, 1);
     for (account, held) in candidates {
         let member = Member { account: Id(account), name: String::new(), roles: held.into_iter().map(Id).collect(), timeout: 0, muted: false };
         if !space.standing(&roles, &member).can(Permission::ChannelSee, Some(&channel.rules), 0) {
@@ -411,7 +409,7 @@ async fn about_post(app: &App, account: Id, post: Id, from: i64, quiet: bool) ->
     let mut db = app.db.acquire().await?;
     let new = posts::unseen_on(app, &mut db, account, post, from, quiet).await?;
     let Some(newest) = new.first() else { return Ok(None) };
-    let (by, count) = (short(&newest.by.name), new.len());
+    let (by, count) = (app.stored_name(&newest.by.name), new.len());
     let title = if quiet {
         // Whoever likes it and reposts it is one person.
         let did = if newest.what == Happened::Repost { "reposted" } else { "liked" };
@@ -425,7 +423,7 @@ async fn about_post(app: &App, account: Id, post: Id, from: i64, quiet: bool) ->
     } else if count > 1 {
         format!("{} new on a post", if count >= 100 { "100+".into() } else { count.to_string() })
     } else {
-        said(newest, by)
+        said(newest, &by)
     };
     let text = if newest.text.is_empty() { "A picture or video".into() } else { newest.text.clone() };
     let body = if !quiet && count > 1 { format!("{by}: {text}") } else { text };
@@ -521,7 +519,7 @@ async fn still_worth_it(app: &App, key: Key, channel_id: Id, space_id: Id, ids: 
     if !level.wants(mentioned) {
         return Ok(None);
     }
-    Ok(Some(notice(&space, (channel_id, &channel.name), &Said { by, text: said, files }, Id(id), count.max(1))))
+    Ok(Some(notice(app, &space, (channel_id, &channel.name), &Said { by, text: said, files }, Id(id), count.max(1))))
 }
 
 async fn deliver(app: &App, key: Key, waiting: Waiting) -> Result<()> {

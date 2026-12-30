@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use purrlor_protocol::{Change, Code, Event, Id, LogId, encode};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
-use crate::{App, error::{Error, Result}, notify::Job, streams, voice};
+use crate::{App, error::{Error, Result}, hub::Entry, notify::Job, streams, voice};
 
 /// Events are kept for this long. An app that was away longer gets snapshots.
 const KEEP_DAYS: i64 = 30;
@@ -22,7 +22,9 @@ pub fn now() -> i64 {
 /// can't each wait for the other.
 pub struct Write {
     tx: Transaction<'static, Postgres>,
-    events: Vec<(LogId, Event)>,
+    events: Vec<(LogId, Entry)>,
+    /// These are events of another server's Space, which looks after its calls itself.
+    copied: bool,
     /// What to notify about once this is stored.
     pub jobs: Vec<Job>,
     /// Calls to look at once this is stored, apart from those its events are about.
@@ -34,7 +36,7 @@ pub struct Write {
 
 impl Write {
     pub async fn begin(pool: &PgPool) -> Result<Self> {
-        Ok(Self { tx: pool.begin().await?, events: Vec::new(), jobs: Vec::new(), rooms: Vec::new(), streams: Vec::new(), at: now() })
+        Ok(Self { tx: pool.begin().await?, events: Vec::new(), copied: false, jobs: Vec::new(), rooms: Vec::new(), streams: Vec::new(), at: now() })
     }
 
     pub fn db(&mut self) -> &mut PgConnection {
@@ -71,8 +73,32 @@ impl Write {
         sqlx::query("insert into events (log, n, at, by, channel, message, kind, data) values ($1, $2, $3, $4, $5, $6, $7, $8)")
             .bind(log.to_string()).bind(n).bind(event.at).bind(&event.by).bind(channel.map(|id| id.0)).bind(message)
             .bind(&event.kind).bind(encode(&event.data)).execute(self.db()).await?;
-        self.events.push((log, event));
+        self.events.push((log, Entry::new(event, false)));
         Ok(n)
+    }
+
+    /// Adds an event of another server's Space under the number it has there. `carry_on` says how far that is.
+    pub async fn put(&mut self, log: LogId, event: Event, shapes: bool) -> Result<()> {
+        let entry = Entry::new(event, shapes);
+        let message = match &entry.change {
+            Some(Change::MessageNew(message) | Change::MessageEdited(message)) => Some(message.id.0),
+            Some(Change::MessageEmbeds { id, .. }) => Some(id.0),
+            _ => None,
+        };
+        let event = &entry.event;
+        sqlx::query("insert into events (log, n, at, by, channel, message, kind, data, shapes) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)")
+            .bind(log.to_string()).bind(event.n).bind(event.at).bind(&event.by).bind(event.channel.map(|id| id.0)).bind(message)
+            .bind(&event.kind).bind(encode(&event.data)).bind(shapes).execute(self.db()).await?;
+        self.copied = true;
+        self.events.push((log, entry));
+        Ok(())
+    }
+
+    /// Everything of a copied log up to this number is here or not for this server.
+    pub async fn carry_on(&mut self, log: LogId, to: i64) -> Result<()> {
+        let shaped = self.events.iter().filter(|(of, entry)| *of == log && entry.shapes).map(|(_, entry)| entry.event.n).max();
+        sqlx::query("update logs set last = $2, shaped = greatest(shaped, $3) where id = $1").bind(log.to_string()).bind(to).bind(shaped.unwrap_or(0)).execute(self.db()).await?;
+        Ok(())
     }
 
     /// Notes something in a Space's audit log.
@@ -89,12 +115,17 @@ impl Write {
         // A task of its own, so that a visitor hanging up can't come between the two.
         let done = tokio::spawn(async move {
             self.tx.commit().await?;
-            for job in self.rooms.into_iter().chain(self.events.iter().filter_map(|(log, event)| voice::Job::after(*log, event))) {
+            let after = self.events.iter().filter(|_| !self.copied).filter_map(|(log, entry)| voice::Job::after(*log, &entry.event));
+            for job in self.rooms.into_iter().chain(after) {
                 app.voice.tell(job);
             }
-            for (log, event) in self.events {
-                app.hub.publish(log, event);
+            if self.events.iter().any(|(_, entry)| matches!(entry.change, Some(Change::SpaceJoined { .. } | Change::SpaceGone { .. }))) {
+                app.peers.moved();
             }
+            for (log, entry) in self.events {
+                app.hub.publish(log, entry);
+            }
+            app.peers.touched();
             for job in self.jobs {
                 app.notifier.tell(job);
             }
@@ -127,5 +158,7 @@ pub async fn drop_old(pool: &PgPool) -> sqlx::Result<u64> {
 /// For after a backup is put back: numbers handed out since that backup now mean something else, so every
 /// app is made to start its copy of each log again.
 pub async fn restored(pool: &PgPool) -> sqlx::Result<u64> {
+    // Other servers get the list of what changed again too.
+    sqlx::query("update settings set epoch = epoch + 1").execute(pool).await?;
     Ok(sqlx::query("update logs set epoch = epoch + 1").execute(pool).await?.rows_affected())
 }

@@ -1,5 +1,5 @@
 //! A Space's own emotes.
-use purrlor_protocol::{Change, Code, Emote, Id, LogId, MAX_EMOTE_SIZE, MAX_EMOTES, Permission, Shows, is_emote_name, is_hash, shows};
+use purrlor_protocol::{Change, Code, Emote, Id, LogId, MAX_EMOTE_SIZE, MAX_EMOTES, Permission, Shows, hash_of, is_emote_name, is_hash, shows};
 
 use super::{Doing, Done};
 use crate::{error::Result, media, read};
@@ -15,7 +15,7 @@ impl Doing<'_> {
     pub(super) async fn emote_add(&mut self, space: Id, id: Id, name: String, media: String) -> Done {
         let (log, last, all) = self.emotes(space).await?;
         if let Some(there) = all.iter().find(|emote| emote.id == id) {
-            return if there.name == name && there.media == media { Ok((log, last)) } else { Err(Code::Conflict.into()) };
+            return if there.name == name && hash_of(&there.media) == hash_of(&media) { Ok((log, last)) } else { Err(Code::Conflict.into()) };
         }
         if !is_emote_name(&name) {
             return Err(Code::BadRequest.into());
@@ -26,7 +26,7 @@ impl Doing<'_> {
         if all.iter().any(|emote| emote.name == name) {
             return Err(Code::Conflict.into());
         }
-        let hash = media.split_once('/').filter(|(server, hash)| *server == self.app.config.domain && is_hash(hash)).map(|(_, hash)| hash).ok_or(Code::NotFound)?;
+        let hash = Some(hash_of(&media)).filter(|hash| is_hash(hash)).ok_or(Code::NotFound)?;
         let file = media::Sight::new(self.who.account).find(self.app, self.write.db(), hash).await?.ok_or(Code::NotFound)?;
         if shows(&file.kind) != Shows::Picture {
             return Err(Code::BadRequest.into());
@@ -40,6 +40,7 @@ impl Doing<'_> {
             return Err(Code::Conflict.into());
         }
         self.note(space, "emote.add", &name, "").await?;
+        let media = self.app.media_name(hash);
         self.tell(space, Change::EmoteChanged(Emote { id, name, media })).await
     }
 

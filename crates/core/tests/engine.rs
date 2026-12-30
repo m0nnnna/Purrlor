@@ -52,7 +52,7 @@ impl Test {
 
     fn snapshot(&mut self, epoch: i32, n: i64) {
         let state = Snapshot::Space {
-            space: Space { id: self.space, name: "Cats".into(), description: String::new(), owner: Id::new(), public: false, dm: None },
+            space: Space { id: self.space, name: "Cats".into(), description: String::new(), owner: Id::new(), public: false, dm: None, server: None },
             roles: vec![role(self.space, 0, &[Permission::ChannelSee, Permission::MessageSend])],
             me: Member { account: self.account, name: ME.into(), roles: vec![], timeout: 0, muted: false },
             channels: vec![channel(self.channel, "general", 0)],

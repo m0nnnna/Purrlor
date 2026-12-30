@@ -184,7 +184,7 @@ impl Doing<'_> {
             return Err(Code::Conflict.into());
         }
         sqlx::query("delete from devices where session = $1 and key <> $2").bind(session).bind(&device.key[..]).execute(self.write.db()).await?;
-        sqlx::query("insert into devices (session, account, key, signed) values ($1, $2, $3, $4) on conflict do nothing")
+        sqlx::query("insert into devices (session, account, key, signed, here) values ($1, $2, $3, $4, $1) on conflict do nothing")
             .bind(session).bind(self.who.account.0).bind(&device.key[..]).bind(&device.signed[..]).execute(self.write.db()).await?;
         for package in packages {
             sqlx::query("insert into key_packages (session, package) values ($1, $2)").bind(session).bind(&package[..]).execute(self.write.db()).await?;

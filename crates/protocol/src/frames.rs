@@ -97,9 +97,16 @@ pub enum Action {
     SpaceGive { space: Id, account: Id },
     #[serde(rename = "space.delete")]
     SpaceDelete { space: Id },
-    /// Without an invite only a public Space can be joined.
+    /// Without an invite only a public Space can be joined. `server` is where it lives, as an invite link to
+    /// another server says it: `purr.example`. Left out for one of this server.
     #[serde(rename = "space.join")]
-    SpaceJoin { space: Id, #[serde(default, skip_serializing_if = "Option::is_none")] invite: Option<Id> },
+    SpaceJoin {
+        space: Id,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        invite: Option<Id>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server: Option<String>,
+    },
     #[serde(rename = "space.leave")]
     SpaceLeave { space: Id },
     #[serde(rename = "channel.create")]
@@ -418,6 +425,44 @@ pub enum Action {
     KeysGot { recovered: bool },
 }
 
+impl Action {
+    /// The Space it is done in, for whatever belongs to that Space's server. Not for what is about how someone
+    /// here follows it.
+    pub fn space(&self) -> Option<Id> {
+        match *self {
+            Self::SpaceChange { space, .. } | Self::SpaceGive { space, .. } | Self::SpaceDelete { space } | Self::SpaceLeave { space }
+            | Self::ChannelCreate { space, .. } | Self::ChannelChange { space, .. } | Self::ChannelMove { space, .. } | Self::ChannelRole { space, .. } | Self::ChannelDelete { space, .. }
+            | Self::RoleCreate { space, .. } | Self::RoleChange { space, .. } | Self::RoleOrder { space, .. } | Self::RoleDelete { space, .. }
+            | Self::MemberRole { space, .. } | Self::MemberTimeout { space, .. } | Self::MemberKick { space, .. } | Self::MemberBan { space, .. } | Self::MemberUnban { space, .. }
+            | Self::InviteCreate { space, .. } | Self::InviteDelete { space, .. } | Self::VoiceMute { space, .. } | Self::VoiceMove { space, .. }
+            | Self::MessageSend { space, .. } | Self::MessageEdit { space, .. } | Self::MessageDelete { space, .. } | Self::MessageUnembed { space, .. }
+            | Self::EmoteAdd { space, .. } | Self::EmoteRename { space, .. } | Self::EmoteDelete { space, .. } | Self::DmAdd { space, .. }
+            | Self::PostCreate { audience: Audience::Space(space), .. } => Some(space),
+            _ => None,
+        }
+    }
+
+    /// The post it is done to, which belongs to that post's server.
+    pub fn post(&self) -> Option<Id> {
+        match *self {
+            Self::PostEdit { post, .. } | Self::PostAudience { post, .. } | Self::PostDelete { post } | Self::PostUnembed { post, .. } | Self::PostLike { post, .. } | Self::PostView { post }
+            | Self::CommentCreate { post, .. } | Self::CommentEdit { post, .. } | Self::CommentDelete { post, .. } => Some(post),
+            _ => None,
+        }
+    }
+
+    /// The files it names, as `purr.example/<hash>`.
+    pub fn media(&self) -> Vec<&str> {
+        match self {
+            Self::MessageSend { files, .. } | Self::CommentCreate { files, .. } => files.iter().map(|file| file.media.as_str()).collect(),
+            Self::PostCreate { files, video, .. } => files.iter().chain(video.iter().map(|video| &video.thumbnail)).map(|file| file.media.as_str()).collect(),
+            Self::PostEdit { video: Some(video), .. } => video.thumbnail.iter().map(|file| file.media.as_str()).collect(),
+            Self::EmoteAdd { media, .. } => vec![media],
+            _ => Vec::new(),
+        }
+    }
+}
+
 /// Something to look at. Lists come in pages: ask again after the last one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "get", content = "data")]
@@ -429,7 +474,12 @@ pub enum Query {
     Invites { space: Id },
     /// What an invite is to, for someone who isn't in there yet.
     #[serde(rename = "invite")]
-    Invite { invite: Id },
+    Invite {
+        invite: Id,
+        /// The server in the link, if it isn't this one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server: Option<String>,
+    },
     #[serde(rename = "bans")]
     Bans { space: Id },
     /// The audit log, newest first.

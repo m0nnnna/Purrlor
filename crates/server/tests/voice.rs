@@ -111,7 +111,7 @@ impl Den {
         let (space, _) = mochi.live.space().await;
         let talk = Id::new();
         mochi.live.act(voice(space, talk, "talk", vec![])).await.unwrap();
-        luna.live.act(Action::SpaceJoin { space, invite: None }).await.unwrap();
+        luna.live.act(Action::SpaceJoin { space, invite: None, server: None }).await.unwrap();
         Self { server, fake, space, talk, mochi, luna }
     }
 
@@ -318,7 +318,7 @@ async fn losing_the_right_to_be_there_ends_it(db: PgPool) {
         }
     }
     // A token from before the kick still opens LiveKit's door, and is of no use.
-    luna.live.act(Action::SpaceJoin { space, invite: None }).await.unwrap();
+    luna.live.act(Action::SpaceJoin { space, invite: None, server: None }).await.unwrap();
     let Answer::Voice { token, .. } = luna.live.get(Query::Voice { space, channel: talk }).await.unwrap() else { panic!() };
     den.mochi.live.act(Action::MemberBan { space, account: luna.id, reason: String::new() }).await.unwrap();
     den.arrive(&token);
@@ -375,7 +375,7 @@ async fn moderators_can_mute_move_and_remove(db: PgPool) {
 
     // Someone without the permissions can't, and nobody can to an owner.
     let mut tofu = cat(&den.server, "tofu").await;
-    tofu.live.act(Action::SpaceJoin { space, invite: None }).await.unwrap();
+    tofu.live.act(Action::SpaceJoin { space, invite: None, server: None }).await.unwrap();
     for action in [&muted, &moved, &removed] {
         assert_eq!(tofu.live.act(action.clone()).await, Err(Code::Forbidden), "{action:?}");
     }
@@ -395,7 +395,7 @@ async fn moderators_can_mute_move_and_remove(db: PgPool) {
     // Leaving the Space and coming back is no way out of it.
     luna.live.act(Action::SpaceLeave { space }).await.unwrap();
     den.holds(talk, &[]).await;
-    luna.live.act(Action::SpaceJoin { space, invite: None }).await.unwrap();
+    luna.live.act(Action::SpaceJoin { space, invite: None, server: None }).await.unwrap();
     den.enter(&mut luna, talk).await;
     den.holds(talk, &[&luna]).await;
     assert_eq!(den.sends(talk, &luna), ["CAMERA", "SCREEN_SHARE", "SCREEN_SHARE_AUDIO"]);

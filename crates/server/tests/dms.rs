@@ -123,7 +123,7 @@ impl Den {
         let (space, channel) = mochi.live.space().await;
         let (mut luna, mut tofu) = (Cat::new(&server, "luna", LUNA).await, Cat::new(&server, "tofu", TOFU).await);
         for cat in [&mut luna, &mut tofu] {
-            cat.ok(Action::SpaceJoin { space, invite: None }).await;
+            cat.ok(Action::SpaceJoin { space, invite: None, server: None }).await;
         }
         Self { server, space, channel, mochi, luna, tofu }
     }
@@ -198,7 +198,7 @@ async fn nobody_runs_a_dm(db: PgPool) {
         ] {
             den.mochi.no(action, Code::Forbidden).await;
         }
-        assert_eq!(den.tofu.live.act(Action::SpaceJoin { space, invite: None }).await.is_ok(), both, "only someone already in it");
+        assert_eq!(den.tofu.live.act(Action::SpaceJoin { space, invite: None, server: None }).await.is_ok(), both, "only someone already in it");
         assert_eq!(den.mochi.live.get(Query::Search { space, channel: None, text: "cat".into(), author: None, files: false, links: false, before: None }).await, Err(Code::BadRequest));
     }
     // Between two it is for good. Neither can end it or bring in a third.
@@ -261,7 +261,7 @@ async fn a_message_is_sealed_to_everyone_there_and_to_nobody_else(db: PgPool) {
 async fn a_group_dm_starts_for_someone_when_they_come(db: PgPool) {
     let mut den = Den::new(db.clone()).await;
     let mut kiki = Cat::new(&den.server, "kiki", 50).await;
-    kiki.ok(Action::SpaceJoin { space: den.space, invite: None }).await;
+    kiki.ok(Action::SpaceJoin { space: den.space, invite: None, server: None }).await;
     let (space, channel) = den.dm(true).await;
     den.mochi.ok(say(space, channel, "", den.mochi.secret(MOCHI, &[&den.mochi, &den.luna, &den.tofu], None))).await;
     den.tofu.ok(Action::DmAdd { space, people: vec![kiki.id, den.luna.id] }).await;

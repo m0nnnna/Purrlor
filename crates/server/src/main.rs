@@ -6,7 +6,14 @@ use tokio::{net::TcpListener, signal::unix::{SignalKind, signal}};
 
 const HELP: &str = "purrlor-server                 run the server
 purrlor-server admin <name>    make an account an admin
-purrlor-server restored        run once after putting back a backup, before starting";
+purrlor-server restored        run once after putting back a backup, before starting
+
+Other servers:
+purrlor-server peers                                list them, and say who this one is
+purrlor-server peers add <address>                  ask a server who it is
+purrlor-server peers add <address> <fingerprint>    approve it. Its admin has to approve this one too
+purrlor-server peers everyone <server> on|off       share everyone's public posts with it, if its admin wants that too
+purrlor-server peers remove <server>                have nothing to do with it any more";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -20,10 +27,66 @@ async fn main() -> ExitCode {
     }
 }
 
+/// Knowing other servers. The running server looks at what this changes within seconds.
+async fn peers(db: &sqlx::PgPool, args: &[&str]) -> Result<(), String> {
+    let config = Config::from_env()?;
+    let broken = |error: sqlx::Error| format!("the database: {error}");
+    match *args {
+        ["add", address, ref said @ ..] => {
+            let about = purrlor_server::ask_about(&config, address).await?;
+            let print = purrlor_server::fingerprint_of(&about);
+            let said = said.concat().replace(' ', "");
+            if said.is_empty() {
+                println!("{} says that its key is\n\n    {print}\n\nAsk its admin whether that is so, not over that server itself. They see it with `peers`.\nIf it is, approve it:\n\n    peers add {address} {}", about.server, print.replace(' ', ""));
+                return Ok(());
+            }
+            if said != print.replace(' ', "") {
+                return Err(format!("that isn't the key of {}, which is {print}. Somebody may be in between.", about.server));
+            }
+            purrlor_server::add_peer(&config, db, &about).await?;
+            println!("{} is approved. Its admin has to approve {} too:\n\n    peers add {} {}", about.server, config.domain, purrlor_server::own_peer(&config).origin, purrlor_server::own_peer(&config).fingerprint.replace(' ', ""));
+        }
+        ["everyone", server, wants] => {
+            if !purrlor_server::share_with_peer(db, server, wants == "on").await.map_err(broken)? {
+                return Err(format!("{server} isn't approved here"));
+            }
+            println!("Public posts of everyone are {} with {server}{}.", if wants == "on" { "shared" } else { "not shared any more" }, if wants == "on" { ", once its admin wants that too" } else { "" });
+        }
+        ["remove", server] => {
+            if !purrlor_server::remove_peer(db, server).await.map_err(broken)? {
+                return Err(format!("{server} isn't approved here"));
+            }
+            println!("{server} is removed. Its people leave the Spaces here, and copies of its Spaces and posts are deleted, within seconds if the server runs.");
+        }
+        _ => {
+            let own = purrlor_server::own_peer(&config);
+            println!("This is {} at {}, with the key\n\n    {}\n", own.domain, own.origin, own.fingerprint);
+            let all = purrlor_server::peers(db).await.map_err(broken)?;
+            if all.is_empty() {
+                println!("It knows no other servers.");
+            }
+            for peer in all {
+                let heard = peer.quiet.map_or("never heard of".into(), |hours| match hours {
+                    0 => "heard of within the last hour".into(),
+                    hours => format!("last heard of {hours} hours ago"),
+                });
+                let shares = match (peer.everyone, peer.theirs) {
+                    (true, true) => "everyone's public posts are shared",
+                    (true, false) => "its admin doesn't want to share everyone's public posts yet",
+                    (false, true) => "its admin wants to share everyone's public posts",
+                    (false, false) => "only posts of people someone follows are shared",
+                };
+                println!("{} at {}\n    {}\n    {heard}; {shares}", peer.domain, peer.origin, peer.fingerprint);
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn run() -> Result<(), String> {
     let args: Vec<String> = env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    if !matches!(args[..], [] | ["admin", _] | ["restored"]) {
+    if !matches!(args[..], [] | ["admin", _] | ["restored"] | ["peers"] | ["peers", "add", _, ..] | ["peers", "everyone", _, "on" | "off"] | ["peers", "remove", _]) {
         return Err(HELP.into());
     }
     let address = env::var("DATABASE_URL").map_err(|_| "DATABASE_URL is not set")?;
@@ -31,7 +94,9 @@ async fn run() -> Result<(), String> {
     let db = PgPoolOptions::new().max_connections(20).acquire_timeout(Duration::from_secs(10)).connect(&address).await.map_err(broken)?;
     match args[..] {
         ["admin", name] => {
-            if !make_admin(&db, name).await.map_err(broken)? {
+            // With the name of this server or without. Someone of another one can't be an admin here.
+            let own = format!(":{}", Config::from_env()?.domain);
+            if !make_admin(&db, name.strip_suffix(&own).unwrap_or(name)).await.map_err(broken)? {
                 return Err(format!("nobody here is called {name}"));
             }
             println!("{name} is an admin now.");
@@ -41,6 +106,7 @@ async fn run() -> Result<(), String> {
             println!("{} logs start again. Every app gets a fresh copy when it connects.", restored(&db).await.map_err(broken)?);
             return Ok(());
         }
+        ["peers", ref rest @ ..] => return peers(&db, rest).await,
         _ => {}
     }
 

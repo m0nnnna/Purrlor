@@ -3,9 +3,9 @@ use dioxus::prelude::*;
 use purrlor_core::{Badge, Status, now, protocol::{Action, Answer, Channel, Feed, Id, Kind, Level, Permission, Query, Rule}};
 
 use crate::{
-    call::{CallBar, ChooseSource, Inside, TalkKey, use_voice}, card::{AudienceWindow, RepostWindow}, chat::Chat, dms::{DmPeople, Dms, KeysWindow, NewDm, NoDm}, feed::SocialScreen, files::Viewer, golive::{self, AirBar, EndAsk, GoLive}, live, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify},
+    call::{CallBar, ChooseSource, Inside, TalkKey, use_voice}, card::{AudienceWindow, RepostWindow}, chat::Chat, dms::{DmPeople, Dms, KeysWindow, NewDm, NoDm}, feed::SocialScreen, files::Viewer, host, golive::{self, AirBar, EndAsk, GoLive}, live, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify},
     profile::{EditProfile, Following}, search::Search, social, space::{ChannelSettings, SpaceSettings},
-    state::{Ask, At, Open, Watching, may, provide_crowd, use_app}, stories::{NewStory, StoryViewer}, ui::{Avatar, Dialog, Field, Icon, Pick, Spinner, Switch}, video::{Edit as EditVideo, Upload}, words,
+    state::{Ask, At, Open, Watching, invite_in, may, provide_crowd, use_app}, stories::{NewStory, StoryViewer}, ui::{Avatar, Dialog, Field, Icon, Pick, Spinner, Switch}, video::{Edit as EditVideo, Upload}, words,
 };
 
 #[component]
@@ -106,8 +106,8 @@ pub fn Shell() -> Element {
                 Welcome {}
             }
         }
-        if let At::Invite(invite) = at {
-            Invited { key: "{invite}", invite }
+        if let At::Invite(invite, server) = at {
+            Invited { key: "{invite}", invite, server }
         }
         match (app.open)() {
             Some(Open::NewSpace) => rsx! { NewSpace {} },
@@ -263,7 +263,9 @@ fn Channels(space: Id, open: Option<Id>, #[props(default)] posts: bool) -> Eleme
     rsx! {
         nav { class: "channels", "aria-label": "Channels",
             header {
-                button { class: "title", onclick: move |_| app.show(Open::Space(space)), title: "About this Space", h2 { "{place.space.name}" } Icon { name: "down" } }
+                button { class: "title", onclick: move |_| app.show(Open::Space(space)), title: "About this Space",
+                    h2 { "{place.space.name}" }
+                    if let Some(server) = &place.space.server { small { "{server}" } } Icon { name: "down" } }
             }
             div { class: "list",
                 button { class: "find", r#type: "button", onclick: move |_| app.show(Open::Search(space, None)), Icon { name: "search" } "Search this Space" }
@@ -341,11 +343,6 @@ fn Welcome() -> Element {
     }
 }
 
-/// The invite in a link, or in what someone pasted.
-fn invite_in(text: &str) -> Option<Id> {
-    text.trim().trim_end_matches('/').rsplit('/').next()?.parse().ok()
-}
-
 #[component]
 fn NewSpace() -> Element {
     let app = use_app();
@@ -363,10 +360,10 @@ fn NewSpace() -> Element {
     };
     let join = move |event: FormEvent| {
         event.prevent_default();
-        match invite_in(&link()) {
-            Some(invite) => {
+        match invite_in(&link(), &host::origin()) {
+            Some((invite, server)) => {
                 app.close();
-                app.go(At::Invite(invite));
+                app.go(At::Invite(invite, server));
             }
             None => app.say_bad("That isn't an invite link."),
         }
@@ -389,25 +386,27 @@ fn NewSpace() -> Element {
 }
 
 #[component]
-fn Invited(invite: Id) -> Element {
+fn Invited(invite: Id, server: Option<String>) -> Element {
     let app = use_app();
     let mut busy = use_signal(|| false);
+    let to = use_hook(|| CopyValue::new(server.clone()));
     let found = use_resource(move || async move {
         // Again once there is a connection.
         if (app.status)() != Status::Online {
             return None;
         }
-        Some(app.now()?.get(Query::Invite { invite }).await)
+        Some(app.now()?.get(Query::Invite { invite, server: to.cloned() }).await)
     });
     let leave = move |()| app.move_to(At::Nowhere);
     let (title, body) = match found().flatten() {
         None => ("An invite".to_owned(), rsx! { p { "Looking it up…" } }),
         Some(Ok(Answer::Invite { space, members })) => {
             let there = app.look(|store| store.spaces()).iter().any(|there| there.id == space.id);
+            let id = space.id;
             let join = move |_| async move {
                 busy.set(true);
-                if there || app.settle(Action::SpaceJoin { space: space.id, invite: Some(invite) }).await {
-                    app.go_when_there(space.id, None).await;
+                if there || app.settle(Action::SpaceJoin { space: id, invite: Some(invite), server: to.cloned() }).await {
+                    app.go_when_there(id, None).await;
                 }
                 busy.set(false);
             };
@@ -415,9 +414,16 @@ fn Invited(invite: Id) -> Element {
                 if !space.description.is_empty() {
                     p { "{space.description}" }
                 }
-                p { class: "quiet", if members == 1 { "1 member" } else { "{members} members" } }
+                p { class: "quiet",
+                    if members == 1 { "1 member" } else { "{members} members" }
+                    if let Some(server) = &space.server { ", on {server}" }
+                }
                 button { class: "main", disabled: busy(), "data-focus": "true", onclick: join, if there { "Open it" } else { "Join" } }
             })
+        }
+        Some(Err(purrlor_core::protocol::Code::HomeOffline)) => {
+            let there = to.cloned().unwrap_or_else(|| "That server".into());
+            ("Not from here".to_owned(), rsx! { p { "{there} can't be reached, or the people who run your server haven't connected the two." } button { class: "wide", onclick: move |_| leave(()), "Close" } })
         }
         Some(_) => ("This invite is over".to_owned(), rsx! { p { "It ran out, was used up or was withdrawn. Ask for a new one." } button { class: "wide", onclick: move |_| leave(()), "Close" } }),
     };

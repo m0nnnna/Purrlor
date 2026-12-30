@@ -511,7 +511,7 @@ async fn begin(app: &App, set: &Mediamtx, account: Id, path: &There) -> Result<s
     // Nobody is there for an account that isn't.
     let made = sqlx::query(
         "insert into streams (id, account, title, cover, cover_hash, at, source)
-         select $1, a.id, coalesce(s.title, ''), s.cover, s.cover_hash, coalesce(least(extract(epoch from $5::text::timestamptz) * 1000, $3), $3)::bigint, $4 from accounts a left join stream_setups s on s.account = a.id where a.id = $2
+         select $1, a.id, coalesce(s.title, ''), s.cover, s.cover_hash, coalesce(least(extract(epoch from $5::text::timestamptz) * 1000, $3), $3)::bigint, $4 from accounts a left join stream_setups s on s.account = a.id where a.id = $2 and a.server is null
          on conflict (account) where ended is null do nothing",
     ).bind(id.0).bind(account.0).bind(now()).bind(source).bind(&path.since).execute(&mut *tx).await?;
     tx.commit().await?;
@@ -678,7 +678,7 @@ pub async fn door(State(app): State<App>, Query(known): Query<Known>, Json(asks)
             let account = asks.path.strip_prefix("live/").and_then(long).ok_or(Code::Forbidden)?;
             let given = asks.query.split('&').find_map(|part| part.strip_prefix("key=")).unwrap_or(&asks.token);
             let mut db = app.db.acquire().await?;
-            let key: Option<Uuid> = sqlx::query_scalar("select coalesce(s.key, a.id) from accounts a left join stream_setups s on s.account = a.id where a.id = $1").bind(account.0).fetch_optional(&mut *db).await?;
+            let key: Option<Uuid> = sqlx::query_scalar("select coalesce(s.key, a.id) from accounts a left join stream_setups s on s.account = a.id where a.id = $1 and a.server is null").bind(account.0).fetch_optional(&mut *db).await?;
             if !key.is_some_and(|key| same(given, &secret_of(&app, account, Id(key)))) {
                 return Err(Code::Forbidden.into());
             }
