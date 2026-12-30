@@ -175,6 +175,16 @@ const lookAway = (page, away) => page.evaluate((away) => {
 
 /** A post on the screen, by what it says. */
 const post = (page, text) => page.locator('article.post:not(.unsent)').filter({ has: page.locator('.text', { hasText: text }) });
+/** Finds a post on the page for people who aren't signed in, where other stories may have put more than a page above it. */
+const reach = async (page, text) => {
+  const older = button(page, 'Older posts');
+  await post(page, text).or(older).first().waitFor();
+  while (!(await post(page, text).count())) {
+    const before = await page.locator('article.post').count();
+    await older.click();
+    await eventually(async () => (await page.locator('article.post').count()) > before, 'older posts');
+  }
+};
 /** Writes a post in the box at the top of the feed on the screen. */
 const write = async (page, text, who) => {
   const form = page.locator('.column > .writer');
@@ -839,11 +849,11 @@ const parts = {
       await visitor.getByRole('heading', { name: 'Sign in to see this page' }).waitFor();
       return visitor.locator('.visitor .column').innerText();
     };
-    const loaded = () => visitor.waitForFunction(() => document.querySelector('.files img')?.naturalWidth > 0);
+    const loaded = () => eventually(() => post(visitor, 'Fen news for the whole web').locator('.files img').first().evaluate((img) => img.naturalWidth > 0), 'its picture');
 
     // The feed has what is for everyone, with its picture, and nothing else.
     await visitor.goto(`${origin}/feed`);
-    await post(visitor, 'Fen news for the whole web').waitFor();
+    await reach(visitor, 'Fen news for the whole web');
     await loaded();
     assert.equal(await visitor.getByText('Fen news for followers').count(), 0);
     assert.equal(await visitor.getByText('Fen news for the Space').count(), 0);
@@ -900,7 +910,7 @@ const parts = {
     // On a phone nothing is wider than the screen.
     const phone = await device('passer-by', { viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true });
     await phone.goto(`${origin}/feed`);
-    await post(phone, 'Fen news for the whole web').waitFor();
+    await reach(phone, 'Fen news for the whole web');
     assert.equal(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await shot(phone, 'public-phone');
   },
