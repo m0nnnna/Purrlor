@@ -43,14 +43,33 @@ async fn an_open_channel_gets_messages_and_a_closed_one_gets_a_badge(db: PgPool)
     assert_eq!(luna.act(Action::MessageDelete { space, channel, message: id }).await, Err(Code::Forbidden));
 
     // Reading on one device clears the badge on it and the others.
-    luna.act(Action::Read { space, channel, n }).await.unwrap();
-    let (log, .., counts) = luna.batch().await;
-    assert!(matches!(log, LogId::Account(_)) && counts[&channel].unread == 0 && counts[&channel].read == n);
+    let (_, before) = luna.told(Action::Read { space, channel, n }).await;
+    assert!(matches!(&before[..], [FromServer::Batch { log: LogId::Account(_), counts, .. }] if counts[&channel].unread == 0 && counts[&channel].read == n), "{before:?}");
 
     luna.send(FromApp::Close { channel }).await;
-    let (_, unread) = luna.say(space, channel, "mine").await;
-    let (.., to, events, counts) = luna.batch().await;
-    assert_eq!((to, events.len(), counts[&channel].unread), (unread, 0, 0), "your own aren't unread");
+    let mine = Action::MessageSend { space, channel, message: Id::new(), text: "mine".into(), reply: None, thread: None, poll: None, files: vec![], secret: None };
+    let (n, before) = luna.told(mine).await;
+    assert!(matches!(&before[..], [FromServer::Batch { to, events, counts, .. }] if *to == n && events.is_empty() && counts[&channel].unread == 0), "your own aren't unread: {before:?}");
+}
+
+/// An app takes something out of what it has yet to send at `done`. If it hadn't heard of it by then, it would
+/// show it as undone for a moment.
+#[sqlx::test]
+async fn what_someone_did_comes_before_done(db: PgPool) {
+    let server = server(db).await;
+    let (mut mochi, _, space, channel) = two(&server).await;
+    mochi.open(space, channel, 0).await;
+    let message = Id::new();
+    for action in [
+        Action::MessageSend { space, channel, message, text: "purr".into(), reply: None, thread: None, poll: None, files: vec![], secret: None },
+        Action::MessageReact { space, channel, message, what: "🐟".into(), on: true },
+        Action::MessageEdit { space, channel, message, text: "purrr".into(), secret: None },
+        Action::NotifyLevel { space, channel: None, level: Some(Level::Nothing) },
+        Action::MessageDelete { space, channel, message },
+    ] {
+        let (n, before) = mochi.told(action).await;
+        assert!(matches!(&before[..], [FromServer::Batch { to, events, .. }] if *to == n && events.len() == 1), "{before:?}");
+    }
 }
 
 #[sqlx::test]
@@ -183,11 +202,8 @@ async fn leaving_ends_what_you_see(db: PgPool) {
     let server = server(db).await;
     let (mut mochi, mut luna, space, channel) = two(&server).await;
     luna.open(space, channel, 0).await;
-    luna.act(Action::SpaceLeave { space }).await.unwrap();
-    let mut gone = false;
-    while !gone {
-        gone = matches!(luna.next().await, FromServer::Gone { log } if log == LogId::Space(space));
-    }
+    let (_, before) = luna.told(Action::SpaceLeave { space }).await;
+    assert!(before.contains(&FromServer::Gone { log: LogId::Space(space) }), "{before:?}");
     mochi.say(space, channel, "about luna").await;
     luna.quiet().await;
     let denied = luna.ask(|id| FromApp::Open { id, space, channel, have: 0 }).await;
@@ -198,13 +214,9 @@ async fn leaving_ends_what_you_see(db: PgPool) {
     assert_eq!(mochi.act(Action::SpaceLeave { space }).await, Err(Code::Conflict), "an owner can't walk out");
 
     // Back again, with what was said meanwhile not unread.
-    luna.act(Action::SpaceJoin { space, invite: None, server: None }).await.unwrap();
-    loop {
-        if let FromServer::Snapshot { state: Snapshot::Space { counts, .. }, .. } = luna.next().await {
-            assert_eq!(counts[&channel].unread, 0);
-            break;
-        }
-    }
+    let (_, before) = luna.told(Action::SpaceJoin { space, invite: None, server: None }).await;
+    let counts = before.iter().find_map(|frame| if let FromServer::Snapshot { state: Snapshot::Space { counts, .. }, .. } = frame { Some(counts) } else { None });
+    assert_eq!(counts.unwrap()[&channel].unread, 0);
     mochi.say(space, channel, "welcome back").await;
     loop {
         if let FromServer::Batch { counts, .. } = luna.next().await && let Some(counts) = counts.get(&channel) {

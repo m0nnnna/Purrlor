@@ -160,7 +160,8 @@ it. Browsers use an `HttpOnly`, `Secure`, `SameSite=Strict` cookie instead, and 
 
 A sent message is drawn at once, greyed. It is confirmed by `done` or by its own event, whichever
 comes first. Unsent ones wait in the app's store, in order per channel, and go out again after a
-reconnect with the same ID.
+reconnect with the same ID. The server sends the events of what someone did before its `done`, so that
+nothing looks undone in between.
 
 `notify.level` and `security.seen` are actions too.
 

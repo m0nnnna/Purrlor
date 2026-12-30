@@ -31,7 +31,7 @@ use std::{net::SocketAddr, ops::Deref, sync::Arc, time::Duration};
 
 use axum::{Router, middleware, routing::{get, patch, post}, serve::ListenerExt};
 use purrlor_protocol::{Code, Id};
-use sqlx::PgPool;
+use sqlx::{PgPool, postgres::PgConnectOptions};
 use tokio::{net::TcpListener, sync::mpsc};
 use webauthn_rs::prelude::{Webauthn, WebauthnBuilder};
 
@@ -42,6 +42,12 @@ pub use import::{Ask, Kept, Tally, import};
 pub use log::{drop_old, restored};
 /// Other servers, for the command line.
 pub use peers::{Known, add as add_peer, ask_about, fingerprint_of, known as peers, own as own_peer, remove as remove_peer, share as share_with_peer};
+
+/// How the server connects to its database. PostgreSQL compiles a query that it takes for a long one before it runs
+/// it, which costs far more than it saves with pages of twenty posts.
+pub fn connection(options: PgConnectOptions) -> PgConnectOptions {
+    options.options([("jit", "off")])
+}
 
 /// Links to a post or a person, which get the app's page with what other sites show of them.
 fn link_pages(folder: std::sync::Arc<std::path::Path>) -> Router<App> {

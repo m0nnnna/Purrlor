@@ -574,7 +574,18 @@ impl Live<'_> {
                 self.away.waiting.fetch_sub(1, Ordering::Relaxed);
                 (id, Err(Error::wait(1000)))
             }
-            FromApp::Do { id, action } => (id, actions::act(self.app, &self.who, action).await.map(|(log, n)| FromServer::Done { id, log, n })),
+            FromApp::Do { id, action } => {
+                let done = actions::act(self.app, &self.who, action).await;
+                // What it did is told first, or an app would show it as undone for a moment. What is done in a
+                // Space can be in their own log too, such as leaving it.
+                if let Ok((log, _)) = &done {
+                    self.my_news().await?;
+                    if let LogId::Space(space) = log {
+                        self.space_news(*space).await?;
+                    }
+                }
+                (id, done.map(|(log, n)| FromServer::Done { id, log, n }))
+            }
             // Up to date first: they may have been shut out a moment ago.
             FromApp::Open { id, space, channel, have } => {
                 self.space_news(space).await?;

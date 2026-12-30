@@ -230,32 +230,35 @@ pub enum Only {
     Videos,
 }
 
+/// The home feed's query, or that of the videos in it. Everyone's newest post says how far back a page can go at
+/// most: then only what is newer has to be read, and not a page of each person's posts.
+macro_rules! followed {
+    ($only:literal) => {
+        concat!(
+            "with who as materialized (select $1::uuid as account union select person from follows where account = $1),
+             low as (select x.n from who
+                cross join lateral (select p.n from posts p where p.account = who.account and p.n < $2", $only, " and ", seen!("p", "$1"), " order by p.n desc limit 1) x
+                order by x.n desc offset $3 - 1 limit 1)
+             select n, id, account from (
+                select x.* from who
+                    cross join lateral (select p.n, p.id, p.account from posts p where p.account = who.account and p.n < $2 and p.n >= coalesce((select n from low), 0)", $only, " and ", seen!("p", "$1"), " order by p.n desc limit $3) x
+                union
+                select x.* from space_follows s
+                    cross join lateral (select p.n, p.id, p.account from posts p where p.space = s.space and p.n < $2", $only, " and ", heeds!("$1", "p.account"), " order by p.n desc limit $3) x where s.account = $1
+             ) found order by n desc limit $3"
+        )
+    };
+}
+
 /// The newest posts of a feed before a number, newest first. Each part of the home feed is read from an index
 /// that is in order already, and only as far as a page goes, so that it doesn't matter how much there is.
 async fn newest(db: &mut PgConnection, viewer: Id, feed: Feed, before: i64, only: Only, most: i64) -> Result<Vec<Place>> {
     let (query, whose) = match feed {
-        Feed::Home => (concat!(
-            "select n, id, account from (
-                select x.* from (select $1::uuid as account union select person from follows where account = $1) who
-                    cross join lateral (select p.n, p.id, p.account from posts p where p.account = who.account and p.n < $2 and ", seen!("p", "$1"), " order by p.n desc limit $3) x
-                union
-                select x.* from space_follows s
-                    cross join lateral (select p.n, p.id, p.account from posts p where p.space = s.space and p.n < $2 and ", heeds!("$1", "p.account"), " order by p.n desc limit $3) x where s.account = $1
-             ) found order by n desc limit $3"
-        ), None),
+        Feed::Home => (followed!(""), None),
         Feed::Everyone => (concat!("select n, id, account from posts where audience = 'public' and ", shared!("home"), " and ", stays!("posts.account"), " and n < $2 and ", heeds!("$1", "posts.account"), " order by n desc limit $3"), None),
         Feed::Space(space) => (concat!("select n, id, account from posts where space = $4 and n < $2 and ", heeds!("$1", "posts.account"), " order by n desc limit $3"), Some(space)),
         Feed::Watch => (concat!("select p.n, p.id, p.account from posts p where p.title is not null and p.audience = 'public' and ", shared!("p.home"), " and ", stays!("p.account"), " and p.n < $2 and ", heeds!("$1", "p.account"), " and ", seen!("p", "$1"), " order by p.n desc limit $3"), None),
-        // As the home feed, of videos.
-        Feed::WatchFollowing => (concat!(
-            "select n, id, account from (
-                select x.* from (select $1::uuid as account union select person from follows where account = $1) who
-                    cross join lateral (select p.n, p.id, p.account from posts p where p.account = who.account and p.title is not null and p.n < $2 and ", seen!("p", "$1"), " order by p.n desc limit $3) x
-                union
-                select x.* from space_follows s
-                    cross join lateral (select p.n, p.id, p.account from posts p where p.space = s.space and p.title is not null and p.n < $2 and ", heeds!("$1", "p.account"), " and ", seen!("p", "$1"), " order by p.n desc limit $3) x where s.account = $1
-             ) found order by n desc limit $3"
-        ), None),
+        Feed::WatchFollowing => (followed!(" and p.title is not null"), None),
         Feed::Person(person) if only == Only::Videos => (concat!("select p.n, p.id, p.account from posts p where p.account = $4 and p.title is not null and p.n < $2 and ", seen!("p", "$1"), " order by p.n desc limit $3"), Some(person)),
         Feed::Person(person) if only == Only::Files => (concat!("select p.n, p.id, p.account from posts p where p.account = $4 and p.files is not null and p.n < $2 and ", seen!("p", "$1"), " order by p.n desc limit $3"), Some(person)),
         Feed::Person(person) => (concat!("select p.n, p.id, p.account from posts p where p.account = $4 and p.n < $2 and ", seen!("p", "$1"), " order by p.n desc limit $3"), Some(person)),

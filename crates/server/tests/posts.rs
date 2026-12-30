@@ -618,6 +618,16 @@ async fn a_hundred_thousand_posts_are_no_slower(db: PgPool) {
             assert!(best < Duration::from_millis(100), "{feed} before {before:?} took {best:?}");
         }
     }
+    // The home feed is what one gets by looking at every post, on each of its pages.
+    let mut before = None;
+    for _ in 0..10 {
+        let (posts, ..) = luna.page(Feed::Home, before).await;
+        let all: Vec<i64> = sqlx::query_scalar(
+            "select n from posts p where n < $2 and (p.space = $3 or p.audience in ('public', 'followers') and exists (select from follows where account = $1 and person = p.account)) order by n desc limit $4",
+        ).bind(luna.id.0).bind(before.unwrap_or(i64::MAX)).bind(space.0).bind(POSTS as i64).fetch_all(&server.db).await.unwrap();
+        assert_eq!(posts.iter().map(|post| post.n).collect::<Vec<_>>(), all);
+        before = all.last().copied();
+    }
     // The videos among them, one in ten, and finding them.
     let videos = |feed, before| Query::Feed { feed, before, files: false, videos: matches!(feed, Feed::Person(_)) };
     let mut queries: Vec<Query> = [Feed::Watch, Feed::WatchFollowing, Feed::Person(busy)].into_iter().flat_map(|feed| [videos(feed, None), videos(feed, Some(50_000))]).collect();

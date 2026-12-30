@@ -65,6 +65,7 @@ async fn begin(db: PgPool, config: Config, media: tempfile::TempDir, listener: T
     if std::env::var_os("TEST_LOG").is_some() {
         let _ = tracing_subscriber::fmt().with_max_level(tracing::Level::DEBUG).with_test_writer().try_init();
     }
+    db.set_connect_options(purrlor_server::connection((*db.connect_options()).clone()));
     let app = App::new(config.clone(), db.clone()).await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
     let (stop, stopped) = oneshot::channel();
@@ -202,6 +203,21 @@ impl Live {
             match &frame {
                 FromServer::Done { id, .. } | FromServer::Got { id, .. } | FromServer::Opened { id, .. } | FromServer::History { id, .. } | FromServer::Error { id: Some(id), .. } if *id == mine => return frame,
                 _ => {}
+            }
+        }
+    }
+
+    /// Does something, and gives its number and what came before the answer: what it did, for one.
+    pub async fn told(&mut self, action: Action) -> (i64, Vec<FromServer>) {
+        self.next += 1;
+        let mine = self.next;
+        self.send(FromApp::Do { id: mine, action }).await;
+        let mut before = Vec::new();
+        loop {
+            match self.next().await {
+                FromServer::Done { id, n, .. } if id == mine => return (n, before),
+                FromServer::Error { id: Some(id), failure } if id == mine => panic!("{failure:?}"),
+                other => before.push(other),
             }
         }
     }

@@ -1,6 +1,6 @@
 use std::{io::{IsTerminal, Read}, env, process::ExitCode, time::Duration};
 
-use purrlor_server::{App, Ask, Config, Kept, RUNNING, admin, import, restored};
+use purrlor_server::{App, Ask, Config, Kept, RUNNING, admin, connection, import, restored};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use tokio::{net::TcpListener, signal::unix::{SignalKind, signal}};
 
@@ -197,7 +197,7 @@ async fn run() -> Result<(), String> {
     let address = env::var("DATABASE_URL").map_err(|_| "DATABASE_URL is not set")?;
     let broken = |error: sqlx::Error| format!("the database: {error}");
     // Only the running server says that it is one.
-    let options: PgConnectOptions = address.parse().map_err(broken)?;
+    let options: PgConnectOptions = connection(address.parse().map_err(broken)?);
     let options = if args.is_empty() { options.application_name(RUNNING) } else { options };
     let db = PgPoolOptions::new().max_connections(20).acquire_timeout(Duration::from_secs(10)).connect_with(options).await.map_err(broken)?;
     match args[..] {
