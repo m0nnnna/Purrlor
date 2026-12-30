@@ -186,7 +186,7 @@ fn Second(steps: Vec<String>, ticket: String, onin: EventHandler<()>, onback: Ev
 #[cfg(not(target_family = "wasm"))]
 #[component]
 pub fn PickServer(onin: EventHandler<()>) -> Element {
-    let server = use_signal(String::new);
+    let server = use_signal(server_before);
     let mut waiting = use_signal(|| false);
     let mut wrong = use_signal(String::new);
     let submit = move |event: FormEvent| async move {
@@ -217,6 +217,15 @@ pub fn PickServer(onin: EventHandler<()>) -> Element {
             }
         }
     }
+}
+
+/// The server the desktop app before this one used.
+#[cfg(not(target_family = "wasm"))]
+fn server_before() -> String {
+    #[cfg(feature = "desktop")]
+    return crate::installed::server_before();
+    #[cfg(not(feature = "desktop"))]
+    String::new()
 }
 
 /// The browser's half of that: whether to let the app on this computer in.

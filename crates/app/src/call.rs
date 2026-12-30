@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 
 #[cfg(all(target_os = "linux", feature = "desktop"))]
 use crate::call_linux::{send, use_devices, use_news};
+#[cfg(feature = "desktop")]
+use crate::installed::{hotkeys::{KeySettings, Keys}, keys::{Action as Which, label}};
 use crate::{page::{self, use_page}, state::{App, At, may, use_app}, ui::{Avatar, Dialog, Icon, Pick, Switch}, words};
 
 /// How often a call that broke off is joined again before giving up, each time after a longer wait.
@@ -87,6 +89,11 @@ pub struct Chosen {
     /// Speak only while a key is held.
     talk: bool,
     key: String,
+    /// The desktop app's keys for mute and deafen.
+    #[cfg(feature = "desktop")]
+    mute: String,
+    #[cfg(feature = "desktop")]
+    deafen: String,
     /// All of the computer's sound goes with a shared screen.
     sound: bool,
     /// How loud people are here, in percent, where that isn't 100.
@@ -95,7 +102,7 @@ pub struct Chosen {
 
 impl Default for Chosen {
     fn default() -> Self {
-        Self { mic: true, input: String::new(), output: String::new(), camera: String::new(), talk: false, key: "ControlRight".into(), sound: false, volumes: BTreeMap::new() }
+        Self { mic: true, input: String::new(), output: String::new(), camera: String::new(), talk: false, key: "ControlRight".into(), #[cfg(feature = "desktop")] mute: String::new(), #[cfg(feature = "desktop")] deafen: String::new(), sound: false, volumes: BTreeMap::new() }
     }
 }
 
@@ -292,12 +299,13 @@ impl Calls {
         self.set_open();
     }
 
-    fn hold(mut self, now: bool) {
+    pub fn hold(mut self, now: bool) {
         if now {
             self.held.set(true);
             return self.set_open();
         }
-        spawn(async move {
+        // Not ended with whoever heard the key: the microphone would stay open.
+        dioxus::core::spawn_forever(async move {
             // Held again meanwhile, it stays open.
             let before = *self.run.peek();
             self.held.set(false);
@@ -306,6 +314,34 @@ impl Calls {
                 self.set_open();
             }
         });
+    }
+
+    /// The key to talk is let go of at once, when nothing listens for it any more.
+    #[cfg(feature = "desktop")]
+    pub fn let_go(mut self) {
+        self.held.set(false);
+        self.set_open();
+    }
+
+    #[cfg(feature = "desktop")]
+    pub fn keys(&self) -> Keys {
+        let chosen = self.chosen.read();
+        Keys { talk: chosen.talk, talk_key: chosen.key.clone(), mute: chosen.mute.clone(), deafen: chosen.deafen.clone() }
+    }
+
+    #[cfg(feature = "desktop")]
+    pub fn set_talk(self, on: bool) {
+        self.change(|chosen| chosen.talk = on);
+        self.set_open();
+    }
+
+    /// An empty key takes the binding away. Says why if the key can't be had.
+    #[cfg(feature = "desktop")]
+    pub fn bind(self, action: Which, key: String) -> Result<(), &'static str> {
+        let mut keys = self.keys();
+        keys.bind(action, key)?;
+        self.change(|chosen| (chosen.key, chosen.mute, chosen.deafen) = (keys.talk_key, keys.mute, keys.deafen));
+        Ok(())
     }
 
     pub fn volume(&self, account: Id) -> u8 {
@@ -378,18 +414,25 @@ pub fn use_voice() {
     });
 }
 
-/// Listens for the key to talk, while there is someone to talk to.
+/// Listens for the key to talk, while there is someone to talk to. The desktop app has keys of its own
+/// (`installed/hotkeys.rs`), which work whatever window is in front.
 #[component]
 pub fn TalkKey() -> Element {
-    let calls = use_calls();
-    let code = use_memo(move || calls.now.read().is_some().then(|| calls.chosen.read().clone()).filter(|chosen| chosen.talk).map(|chosen| chosen.key));
-    rsx! {
-        for code in code() {
-            Held { key: "{code}", code }
+    #[cfg(not(feature = "desktop"))]
+    {
+        let calls = use_calls();
+        let code = use_memo(move || calls.now.read().is_some().then(|| calls.chosen.read().clone()).filter(|chosen| chosen.talk).map(|chosen| chosen.key));
+        rsx! {
+            for code in code() {
+                Held { key: "{code}", code }
+            }
         }
     }
+    #[cfg(feature = "desktop")]
+    rsx! {}
 }
 
+#[cfg(not(feature = "desktop"))]
 #[component]
 fn Held(code: String) -> Element {
     let calls = use_calls();
@@ -428,6 +471,15 @@ pub fn ChooseSource() -> Element {
 
 /// `ControlRight` as `Right Ctrl`, and `KeyV` as `V`.
 fn key_name(code: &str) -> String {
+    #[cfg(feature = "desktop")]
+    return label(code);
+    #[cfg(not(feature = "desktop"))]
+    spaced(code)
+}
+
+/// `ControlRight` to `Right Control`.
+#[cfg(not(feature = "desktop"))]
+fn spaced(code: &str) -> String {
     if let Some(letter) = code.strip_prefix("Key").or_else(|| code.strip_prefix("Digit")) {
         return letter.into();
     }
@@ -759,7 +811,7 @@ struct Devices {
 pub fn VoiceSettings() -> Element {
     let calls = use_calls();
     let mut found = use_signal(|| None::<Devices>);
-    let mut asking = use_signal(|| false);
+    let asking = use_signal(|| false);
     use_devices(move |news| found.set(Devices::deserialize(&news).ok()));
     let chosen = (calls.chosen)();
     let options = |all: Vec<Device>, now: &str| {
@@ -791,6 +843,22 @@ pub fn VoiceSettings() -> Element {
         } else {
             p { class: "quiet", "Looking for your devices…" }
         }
+        {key_settings(calls, &chosen, asking)}
+        // The Linux app can't take the call itself out of that sound, and everyone would hear themselves.
+        if !cfg!(target_os = "linux") {
+            Switch { label: "Share the computer's sound with a screen", hint: "Everyone hears whatever plays here, other calls included. Without it, only a shared tab brings its own sound.", on: chosen.sound, onchange: move |on| calls.change(|chosen| chosen.sound = on) }
+        }
+    }
+}
+
+#[cfg(feature = "desktop")]
+fn key_settings(_: Calls, _: &Chosen, _: Signal<bool>) -> Element {
+    rsx! { KeySettings {} }
+}
+
+#[cfg(not(feature = "desktop"))]
+fn key_settings(calls: Calls, chosen: &Chosen, mut asking: Signal<bool>) -> Element {
+    rsx! {
         Switch { label: "Hold a key to talk", hint: "You are only heard while you hold it. It works while Purrlor is the window in front.", on: chosen.talk, onchange: move |on| { calls.change(|chosen| chosen.talk = on); calls.set_open(); } }
         if chosen.talk {
             div { class: "row",
@@ -806,13 +874,10 @@ pub fn VoiceSettings() -> Element {
                 } }
             }
         }
-        // The Linux app can't take the call itself out of that sound, and everyone would hear themselves.
-        if !cfg!(target_os = "linux") {
-            Switch { label: "Share the computer's sound with a screen", hint: "Everyone hears whatever plays here, other calls included. Without it, only a shared tab brings its own sound.", on: chosen.sound, onchange: move |on| calls.change(|chosen| chosen.sound = on) }
-        }
     }
 }
 
+#[cfg(not(feature = "desktop"))]
 #[component]
 fn NextKey(onkey: EventHandler<String>) -> Element {
     use_page("press", "", move |news| onkey.call(news["key"].as_str().unwrap_or_default().to_owned()));

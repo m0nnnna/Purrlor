@@ -61,7 +61,10 @@ mod here {
             on.call(json!({ "state": if !there { "unsupported" } else if off { "off" } else { "on" } }));
             while let Some(url) = futures_util::StreamExt::next(&mut clicked).await {
                 desktop::come_forward();
-                on.call(json!({ "open": url }));
+                // The app's own notices lead nowhere in particular.
+                if !url.is_empty() {
+                    on.call(json!({ "open": url }));
+                }
             }
         });
     }

@@ -309,7 +309,7 @@ mod here {
         SESSION.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    fn folder() -> PathBuf {
+    pub fn folder() -> PathBuf {
         let set = |name: &str| env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
         let folder = set("PURRLOR_DATA").or_else(|| set("LOCALAPPDATA").map(|there| there.join("Purrlor"))).or_else(|| set("XDG_DATA_HOME").map(|there| there.join("purrlor")));
         folder.or_else(|| set("HOME").map(|home| home.join(".local/share/purrlor"))).unwrap_or_else(|| "purrlor".into())

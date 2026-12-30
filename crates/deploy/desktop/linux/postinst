@@ -1,0 +1,7 @@
+#!/bin/sh
+# The command is made here and not packed: the old app's removal script, which runs when this replaces it,
+# deletes /usr/bin/purrlor.
+set -e
+ln -sfn /opt/Purrlor/purrlor /usr/bin/purrlor
+if command -v update-desktop-database >/dev/null 2>&1; then update-desktop-database -q /usr/share/applications || true; fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then gtk-update-icon-cache -qtf /usr/share/icons/hicolor || true; fi

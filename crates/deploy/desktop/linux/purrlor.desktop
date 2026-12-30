@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Purrlor
+Comment=Chat, calls and posts
+Exec=/opt/Purrlor/purrlor
+Icon=purrlor
+Terminal=false
+StartupWMClass=purrlor
+Categories=Network;InstantMessaging;Chat;
+Actions=Quit;
+
+[Desktop Action Quit]
+Name=Quit Purrlor
+Exec=/opt/Purrlor/purrlor --quit

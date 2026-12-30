@@ -6519,7 +6519,7 @@ dependencies = [
 
 [[package]]
 name = "purrlor-app"
-version = "0.0.0"
+version = "3.0.0"
 dependencies = [
  "aes-gcm",
  "chrono",
@@ -6533,6 +6533,8 @@ dependencies = [
  "js-sys",
  "livekit",
  "open",
+ "p256",
+ "png 0.18.1",
  "purrlor-core",
  "qrcode",
  "rand 0.10.5",
@@ -6546,6 +6548,8 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "windows-registry",
+ "windows-sys 0.61.2",
+ "x11rb",
 ]
 
 [[package]]

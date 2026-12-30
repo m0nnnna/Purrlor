@@ -17,6 +17,8 @@ mod feed;
 mod files;
 mod golive;
 mod host;
+#[cfg(all(feature = "desktop", not(target_family = "wasm")))]
+mod installed;
 mod live;
 mod me;
 mod members;
@@ -52,7 +54,12 @@ fn main() {
     #[cfg(feature = "desktop")]
     {
         use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
+        // Another copy may run already.
+        if installed::start().is_none() {
+            return;
+        }
         let window = WindowBuilder::new().with_title("Purrlor").with_inner_size(LogicalSize::new(1280.0, 820.0)).with_min_inner_size(LogicalSize::new(360.0, 480.0));
+        let window = installed::window(window);
         #[cfg(target_os = "linux")]
         let calls = [include_str!("../web/call_linux.js")];
         // The kit first: what follows doesn't look for it then.
@@ -60,7 +67,7 @@ fn main() {
         let calls = [include_str!("../web/livekit/livekit-client.umd.js"), include_str!("../web/call.js")];
         // hls.js and live.js with them, since this page can't fetch scripts.
         let head = format!("<style>{}</style><script>{}</script><script>{}</script><script>{}</script><script>{}</script><script>{}</script>", include_str!("../web/app.css"), include_str!("../web/page.js"), include_str!("../web/secret.js"), include_str!("../web/hls/hls.min.js"), include_str!("../web/live.js"), calls.join("</script><script>"));
-        LaunchBuilder::desktop().with_cfg(Config::new().with_window(window).with_menu(None).with_disable_drag_drop_handler(true).with_custom_head(head).with_background_color((5, 6, 7, 255))).launch(Root);
+        LaunchBuilder::desktop().with_cfg(Config::new().with_window(window).with_menu(None).with_close_behaviour(installed::close_behaviour()).with_data_directory(installed::web_folder()).with_disable_drag_drop_handler(true).with_custom_head(head).with_background_color((5, 6, 7, 255))).launch(Root);
     }
     #[cfg(not(feature = "desktop"))]
     dioxus::launch(Root);
@@ -156,5 +163,14 @@ fn Root() -> Element {
             Confirm {}
         }
         Notes {}
+        {program()}
     }
+}
+
+/// The tray, updates and the rest of being a program.
+fn program() -> Element {
+    #[cfg(feature = "desktop")]
+    return rsx! { installed::Desktop {} };
+    #[cfg(not(feature = "desktop"))]
+    rsx! {}
 }

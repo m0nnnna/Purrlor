@@ -32,6 +32,8 @@ pub fn come_forward() {
 }
 
 pub use system::{close, close_all, show, start};
+#[cfg(all(target_os = "linux", feature = "desktop"))]
+pub use system::launcher_count;
 
 #[cfg(target_os = "linux")]
 mod system {
@@ -68,6 +70,9 @@ mod system {
 
     /// Whether there is a service to show them.
     pub async fn start() -> bool {
+        if HERE.with_borrow(|here| here.bus.is_some()) {
+            return true;
+        }
         let (tell, told) = futures_channel::oneshot::channel();
         gio::bus_get(gio::BusType::Session, gio::Cancellable::NONE, move |bus| {
             let Ok(bus) = bus else {
@@ -82,8 +87,11 @@ mod system {
                     let _ = tell.send(false);
                     return;
                 };
-                listen(&bus);
                 HERE.with_borrow_mut(|here| {
+                    // Asked twice at once: once is enough to listen.
+                    if here.bus.is_none() {
+                        listen(&bus);
+                    }
                     here.markup = can.iter().any(|one| one == "body-markup");
                     here.bus = Some(bus);
                 });
@@ -113,10 +121,18 @@ mod system {
         });
     }
 
+    /// The count on the app's icon in the dock, which Ubuntu's and others show.
+    #[cfg(feature = "desktop")]
+    pub fn launcher_count(count: i64) {
+        let Some(bus) = HERE.with_borrow(|here| here.bus.clone()) else { return };
+        let about = ("application://purrlor.desktop", HashMap::from([("count".to_owned(), count.to_variant()), ("count-visible".to_owned(), (count > 0).to_variant())])).to_variant();
+        let _ = bus.emit_signal(None, "/net/meowops/purrlor", "com.canonical.Unity.LauncherEntry", "Update", Some(&about));
+    }
+
     pub fn show(notice: &Notice) {
         let Some((bus, markup, before)) = HERE.with_borrow(|here| here.bus.clone().map(|bus| (bus, here.markup, here.ids.get(&notice.tag).copied()))) else { return };
         let body = if markup { notice.body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;") } else { notice.body.clone() };
-        let hints = HashMap::from([("category".to_owned(), "im.received".to_variant()), ("suppress-sound".to_owned(), notice.quiet.to_variant())]);
+        let hints = HashMap::from([("category".to_owned(), "im.received".to_variant()), ("desktop-entry".to_owned(), "purrlor".to_variant()), ("suppress-sound".to_owned(), notice.quiet.to_variant())]);
         let about = ("Purrlor", before.unwrap_or(0), "", notice.title.as_str(), body.as_str(), vec!["default", "Open"], hints, -1_i32).to_variant();
         let (tag, url) = (notice.tag.clone(), notice.url.clone());
         call(&bus, "Notify", Some(&about), "(u)", move |answer| {

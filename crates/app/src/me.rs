@@ -31,7 +31,7 @@ pub fn Me() -> Element {
     rsx! {
         Dialog { title: "You", wide: true, onclose: move |()| app.close(),
             div { class: "settings",
-                Tabs { names: vec!["Signing in", "Devices", "Messages", "Notifications", "Calls", "Look"], at }
+                Tabs { names: tabs(), at }
                 div { class: "body",
                     p { class: "quiet", "Signed in as {name}" }
                     To { at: At::Person(social::handle(&name(), &social::home(app))), class: "link", "Your profile" }
@@ -41,6 +41,7 @@ pub fn Me() -> Element {
                         "Look" => rsx! { Look {} },
                         "Notifications" => rsx! { NotifySettings {} },
                         "Calls" => rsx! { VoiceSettings {} },
+                        "Desktop" => desktop_settings(),
                         _ => rsx! { Security {} },
                     }
                     hr {}
@@ -57,6 +58,21 @@ pub fn Me() -> Element {
             }
         }
     }
+}
+
+fn tabs() -> Vec<&'static str> {
+    let mut names = vec!["Signing in", "Devices", "Messages", "Notifications", "Calls", "Look"];
+    if cfg!(feature = "desktop") {
+        names.push("Desktop");
+    }
+    names
+}
+
+fn desktop_settings() -> Element {
+    #[cfg(feature = "desktop")]
+    return rsx! { crate::installed::Settings {} };
+    #[cfg(not(feature = "desktop"))]
+    rsx! {}
 }
 
 /// When a server only lets people in with a second step, and they have none yet.

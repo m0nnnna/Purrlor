@@ -69,6 +69,7 @@ pub fn Shell() -> Element {
     rsx! {
         div { class: "shell", "data-pane": if channel.is_some() || social { "chat" } else { "list" },
             div { class: "tops",
+                {update_pill()}
                 Offline {}
                 AirBar {}
             }
@@ -139,6 +140,13 @@ pub fn Shell() -> Element {
         ChooseSource {}
         EndAsk {}
     }
+}
+
+fn update_pill() -> Element {
+    #[cfg(feature = "desktop")]
+    return rsx! { crate::installed::UpdatePill {} };
+    #[cfg(not(feature = "desktop"))]
+    rsx! {}
 }
 
 /// Says so when there has been no connection for a moment. A short break isn't worth a word.

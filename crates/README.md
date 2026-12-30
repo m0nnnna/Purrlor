@@ -216,6 +216,47 @@ How it hangs together:
 The proofs that decided for Dioxus (the same screen in Dioxus and Slint, a call through LiveKit's Rust SDK with
 its picture passed to the Linux web view, and the Android build) are in the history: `git show a6b665d`.
 
+### The desktop app
+
+**Install:** `Purrlor-Setup.exe` (per person, in `%LOCALAPPDATA%\Programs\Purrlor`; it fetches Microsoft's WebView2
+where that is missing) or `purrlor_amd64.deb` (`/opt/Purrlor`, Ubuntu 22.04, Debian 12 and newer). The `.tar.gz` is
+for other Linux systems and doesn't update itself. There is no AppImage: it would have to carry WebKitGTK and
+GStreamer with their helper programs, and didn't promise to work. `deploy/desktop/package.sh [linux|windows]` builds
+them all in Docker into `target/desktop-dist`.
+
+**Files:** `settings.json`, the sign-in, the saved copy and downloaded updates are in `%LOCALAPPDATA%\Purrlor` or
+`~/.local/share/purrlor` (`PURRLOR_DATA`). Start at sign-in is the `Run` value `Purrlor` or
+`~/.config/autostart/purrlor.desktop`. An update or uninstall leaves the data alone.
+
+**As a program** (`app/src/installed.rs`): one copy at a time (a second one tells the first, and `--quit` ends it),
+`--tray` starts hidden, and closing hides unless that is turned off. On Linux the tray is spoken over D-Bus
+(`tray.rs`); where nothing shows one (GNOME without the extension), opening Purrlor again brings it back, and it
+quits by Ctrl+Q, the menu entry's Quit or the button in Settings. The window is always made hidden and then shown:
+a window that starts visible is drawn by Dioxus only on the page's frames, and a hidden one has none, so that
+nothing in the app would run.
+
+**Under Wayland** the app is a Wayland window: the compositor places it (only its size is remembered), and opening
+Purrlor again may flash it in the taskbar rather than raise it. Screen sharing goes through the desktop's portal
+(LiveKit's library does that); this hasn't been tried on a real Wayland desktop.
+
+**Keys and privacy** (`installed/hotkeys.rs`): keys are watched only in a call and only while some are bound. Each
+press is compared where it is read and forgotten, none is swallowed, nothing is logged. Windows uses low-level
+hooks (which see nothing typed into a program run as administrator), X11 XInput's raw events, Wayland the desktop's
+GlobalShortcuts portal. Without that portal they work only while Purrlor is in front, and Settings says so.
+
+**Updates** (`installed/update.rs`) are those of the app before this one (`apps/desktop/README.md`): releases tagged
+`desktop-vX.Y.Z` of `m0nnnna/Purrlor`, the same file names, signatures and public key, checked two minutes after the
+start and every six hours, verified after download and again before installing. So installed `desktop-v2` apps
+update themselves onto this one, as long as these stay: the two file names, the Windows install folder, uninstall
+key and `/S /RELAUNCH /TRAY`, and the Debian package name `purrlor`. The feature `test-updates` lets a test name
+another server and key in `PURRLOR_TEST_*`; a release build with it doesn't compile.
+
+**Releasing:** set `version` in `app/Cargo.toml` (the one place), add `deploy/desktop/release-notes/vX.Y.Z.md` if
+there is something to say, push, then push the tag `desktop-vX.Y.Z` (`.github/workflows/rust-desktop.yml` builds,
+signs with `DESKTOP_UPDATE_SIGNING_KEY` and publishes). **The first such release is the switch:** every installed
+app takes it. AppImage users of `desktop-v2` are only told to download from the release page. The `.deb`'s
+maintainer is `MeowOps` without an address unless the repository variable `PURRLOR_MAINTAINER` gives one.
+
 ## Feeds and profiles
 
 The screens for posts are `app/src/feed.rs` (their frame and a feed), `card.rs` (a post), `thread.rs` (a post with its
