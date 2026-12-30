@@ -9,6 +9,8 @@ publish.workspace = true
 [features]
 web = ["dioxus/web"]
 desktop = ["dioxus/desktop", "dep:gstreamer", "dep:gstreamer-app", "dep:livekit", "dep:p256", "dep:png", "dep:x11rb", "dep:windows-sys"]
+# The Android app (crates/deploy/android).
+android = ["dioxus/mobile"]
 # For tests: a drawn picture in place of the camera.
 made-up-camera = []
 # For tests: updates from a server and with a key that the environment names. A release build refuses it.
@@ -31,10 +33,19 @@ wasm-bindgen-futures = "0.4"
 # dioxus-web 0.7.10 uses window.location without asking web-sys for it.
 web-sys = { version = "0.3", features = ["Location", "Navigator", "Window"] }
 
+# Links to the system's browser. Android's page asks the app for that.
+[target.'cfg(not(any(target_family = "wasm", target_os = "android")))'.dependencies]
+open = "5"
+
+# There the certificates to trust are compiled in, as for the connection in the core: asking Android for its own
+# needs Java code of its own.
+[target.'cfg(target_os = "android")'.dependencies]
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+webpki-roots = "1"
+
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 aes-gcm = "0.11"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-open = "5"
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "alloc"], optional = true }
 png = { version = "0.18", optional = true }
 rand = "0.10"

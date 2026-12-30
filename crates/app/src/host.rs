@@ -292,6 +292,7 @@ mod here {
     use serde::{Deserialize, Serialize};
     use serde_json::{Value, json};
     use sha2::{Digest, Sha256};
+    #[cfg(not(target_os = "android"))]
     use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener, time::timeout};
 
     pub const WEB: bool = false;
@@ -338,11 +339,20 @@ mod here {
     /// Opens a file of a DM and puts it with this person's downloads. The answer is where.
     pub async fn save_secret(url: &str, key: &[u8], name: &str) -> Option<PathBuf> {
         use aes_gcm::{Aes256Gcm, KeyInit, aead::Aead};
-        let bytes = reqwest::get(url).await.ok()?.error_for_status().ok()?.bytes().await.ok()?;
+        let bytes = http().get(url).send().await.ok()?.error_for_status().ok()?.bytes().await.ok()?;
         let (&1, rest) = bytes.split_first()? else { return None };
         let (nonce, body) = rest.split_at_checked(12)?;
         let nonce: &[u8; 12] = nonce.try_into().ok()?;
         let whole = Aes256Gcm::new_from_slice(key).ok()?.decrypt(nonce.into(), body).ok()?;
+        // Android has its own way into Downloads, which the app takes.
+        #[cfg(target_os = "android")]
+        return crate::android::save(name, &whole);
+        #[cfg(not(target_os = "android"))]
+        return into_downloads(name, &whole);
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn into_downloads(name: &str, whole: &[u8]) -> Option<PathBuf> {
         #[cfg(target_os = "linux")]
         let downloads = gio::glib::user_special_dir(gio::glib::UserDirectory::Downloads);
         #[cfg(not(target_os = "linux"))]
@@ -354,7 +364,7 @@ mod here {
         let (stem, end) = name.rsplit_once('.').map_or((name.as_str(), String::new()), |(stem, end)| (stem, format!(".{end}")));
         (0..1000).map(|count| folder.join(if count == 0 { name.clone() } else { format!("{stem} ({count}){end}") })).find_map(|path| {
             let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&path).ok()?;
-            file.write_all(&whole).ok().map(|()| path)
+            file.write_all(whole).ok().map(|()| path)
         })
     }
 
@@ -368,6 +378,9 @@ mod here {
     }
 
     pub fn app_name() -> String {
+        #[cfg(target_os = "android")]
+        return crate::android::app_name();
+        #[cfg(not(target_os = "android"))]
         format!("Desktop app on {}", if cfg!(windows) { "Windows" } else { "Linux" })
     }
 
@@ -391,6 +404,9 @@ mod here {
     }
 
     pub fn leave_for(address: &str) {
+        #[cfg(target_os = "android")]
+        crate::android::say(json!({ "do": "open", "url": address }));
+        #[cfg(not(target_os = "android"))]
         let _ = open::that_detached(address);
     }
 
@@ -403,7 +419,7 @@ mod here {
 
     async fn send(origin: &str, method: &str, path: &str, body: Option<Value>, token: &str) -> Result<Value, Failure> {
         let method = method.parse().unwrap_or(reqwest::Method::GET);
-        let mut request = reqwest::Client::new().request(method, format!("{origin}/api/v1/{path}")).timeout(Duration::from_secs(20));
+        let mut request = http().request(method, format!("{origin}/api/v1/{path}")).timeout(Duration::from_secs(20));
         if !token.is_empty() {
             request = request.bearer_auth(token);
         }
@@ -413,6 +429,24 @@ mod here {
         let Ok(answer) = request.send().await else { return super::answered(0, Value::Null) };
         let status = answer.status().as_u16();
         super::answered(status, answer.json().await.unwrap_or_default())
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn http() -> reqwest::Client {
+        reqwest::Client::new()
+    }
+
+    /// With the certificates that are compiled in: see Cargo.toml.
+    #[cfg(target_os = "android")]
+    fn http() -> reqwest::Client {
+        use std::sync::{Arc, LazyLock};
+        static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+            let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+            let roots: rustls::RootCertStore = webpki_roots::TLS_SERVER_ROOTS.iter().cloned().collect();
+            let tls = rustls::ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions().map(|builder| builder.with_root_certificates(roots).with_no_client_auth());
+            tls.ok().and_then(|tls| reqwest::Client::builder().tls_backend_preconfigured(tls).build().ok()).unwrap_or_default()
+        });
+        CLIENT.clone()
     }
 
     pub fn has_passkeys() -> bool {
@@ -438,28 +472,44 @@ mod here {
         true
     }
 
-    /// Signs in with the system's browser, where passkeys and saved passwords are: it asks there whether to let
-    /// this app in, and sends a code back here that only we can use.
-    pub async fn sign_in(server: &str) -> Result<(), Failure> {
+    /// The first half of signing in from an app: the server there is one, and what only we know.
+    pub async fn begin_sign_in(server: &str) -> Result<(String, String, String), Failure> {
         let server = server.trim().trim_end_matches('/');
         let origin = if server.contains("://") { server.to_owned() } else { format!("https://{server}") };
         send(&origin, "GET", "server", None, "").await?;
-        let ours = |_| Failure::from(Code::ServerError);
-        let listener = TcpListener::bind("127.0.0.1:0").await.map_err(ours)?;
-        let port = listener.local_addr().map_err(ours)?.port();
         let verifier = BASE64URL_NOPAD.encode(&rand::random::<[u8; 32]>());
         let challenge = BASE64URL_NOPAD.encode(&Sha256::digest(verifier.as_bytes()));
-        leave_for(&format!("{origin}/connect?challenge={challenge}&port={port}"));
-        let code = timeout(Duration::from_secs(300), code_from(&listener, &origin)).await.map_err(|_| Failure::from(Code::HomeOffline))?;
+        Ok((origin, verifier, challenge))
+    }
+
+    /// The second half: the code the browser came back with, for a session.
+    pub async fn redeem(origin: String, code: &str, verifier: &str) -> Result<(), Failure> {
         let answer = send(&origin, "POST", "auth/app/token", Some(json!({ "code": code, "verifier": verifier, "app": app_name() })), "").await?;
         let token = answer["session"].as_str().ok_or(Code::ServerError)?.to_owned();
         let session = Session { origin, token };
-        keep(&session).map_err(ours)?;
+        keep(&session).map_err(|_| Failure::from(Code::ServerError))?;
         *SESSION.lock().unwrap_or_else(PoisonError::into_inner) = Some(session);
         Ok(())
     }
 
+    /// Signs in with the system's browser, where passkeys and saved passwords are: it asks there whether to let
+    /// this app in, and sends a code back here that only we can use.
+    #[cfg(not(target_os = "android"))]
+    pub async fn sign_in(server: &str) -> Result<(), Failure> {
+        let (origin, verifier, challenge) = begin_sign_in(server).await?;
+        let ours = |_| Failure::from(Code::ServerError);
+        let listener = TcpListener::bind("127.0.0.1:0").await.map_err(ours)?;
+        let port = listener.local_addr().map_err(ours)?.port();
+        leave_for(&format!("{origin}/connect?challenge={challenge}&port={port}"));
+        let code = timeout(Duration::from_secs(300), code_from(&listener, &origin)).await.map_err(|_| Failure::from(Code::HomeOffline))?;
+        redeem(origin, &code, &verifier).await
+    }
+
+    #[cfg(target_os = "android")]
+    pub use crate::android::sign_in;
+
     /// Waits for the browser to come by with the code.
+    #[cfg(not(target_os = "android"))]
     async fn code_from(listener: &TcpListener, origin: &str) -> String {
         loop {
             let Ok((mut socket, _)) = listener.accept().await else { continue };

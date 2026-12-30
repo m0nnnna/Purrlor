@@ -257,6 +257,64 @@ signs with `DESKTOP_UPDATE_SIGNING_KEY` and publishes). **The first such release
 app takes it. AppImage users of `desktop-v2` are only told to download from the release page. The `.deb`'s
 maintainer is `MeowOps` without an address unless the repository variable `PURRLOR_MAINTAINER` gives one.
 
+### The Android app
+
+The same screens in a phone's web view, run by the Rust library in the app, with a little Kotlin of our own for
+what only Android can do. It is `net.meowops.purrlor`, the name of the app before it (`apps/android`), so it
+updates that one in place. Android 7 and newer (`minSdk` 24), built for Android 16 (`targetSdk` 36), for
+`arm64-v8a` and `x86_64`.
+
+**Install:** the APK from the release. Signing in opens the phone's browser and comes back to the app.
+
+**Updating from the app before:** the server's address is filled in from what was chosen there, but the person
+signs in again: the old sign-in and keys were the old web client's and mean nothing to the new server. What the
+old web view kept stays on the phone, unused, until the app's storage is cleared or it is uninstalled. The
+notification settings in Android stay, since the channel names are the same.
+
+**Build:** `deploy/android/build.sh [debug|release] [arm64-v8a|x86_64 ...]` builds the Rust library with the NDK
+and the package with Gradle (the project is checked in; `dx` isn't needed). It wants `ANDROID_HOME`,
+`ANDROID_NDK_HOME` (r28), a JDK 17 or newer, Gradle 8.14 or newer (`GRADLE`, or `gradle` on the PATH), SDK platform
+36 and build-tools 36.0.0, and the Rust targets `aarch64-linux-android` and `x86_64-linux-android`. It doesn't
+download SDK packages. The APK is in `deploy/android/app/build/outputs/apk/`, the Play bundle in
+`app/build/outputs/bundle/release/`. The web view's Kotlin in `app/src/main/java/dev/dioxus/main` is written by
+the build (all but `MainActivity.kt`).
+
+**Another server's own build:** `purrlor.host`, `purrlor.applicationId` and `purrlor.appName` in
+`deploy/android/gradle.properties`, as before (`apps/android/README.md`, "Your own build"). The sign-in link
+stays `net.meowops.purrlor://`. For links to open in the app, set `PURRLOR_ANDROID_PACKAGE` and
+`PURRLOR_ANDROID_CERT_SHA256` on the server.
+
+**How it hangs together:**
+
+- `app/src/android.rs` and `phone.rs` are the Rust side; `app/web/android.js` is the page's. Page and app talk
+  in JSON over a `WebViewCompat` message listener that only the app's own page gets. There is no JNI or
+  `unsafe` of ours.
+- `PurrlorActivity.kt`: insets and the keyboard, the back button (a popover, then a dialog, then the members
+  panel, then the page's history, then out of the app, which keeps running), links, permissions, what is shared
+  into the app, downloads.
+- **Push** (`Push.kt`, `PushReceiver.kt`, `Notifier.kt`) is all Kotlin: a closed app reads and shows a push
+  without loading the Rust library. It needs a UnifiedPush app on the phone, such as ntfy.
+- **Calls** run in the page, as in a browser. `CallService.kt` is the foreground service that keeps them going,
+  with Mute and Leave on its notification.
+- The window is told to be invisible, so that changes are applied without waiting for a frame, which never
+  comes in the background (the desktop app has the same trap).
+- Only a debug build can be looked into from a computer. No build speaks `http` to anything but the phone itself.
+
+**Testing:** `node dev/android.mjs` with an emulator or a test phone running and the debug build made
+(`build.sh debug x86_64`), after `cargo build -p purrlor-server --features test-sites --example test-server`,
+`cargo build -p purrlor-server` and `node dev/web.mjs`. It clears the app's and Chrome's data on that device,
+so don't point it at a phone in use. `SHOTS=folder` keeps screenshots. It starts a LiveKit container of its own.
+
+**Releasing:** set `version` in `app/Cargo.toml` (the desktop app's too; `versionCode` is made from it), add
+`deploy/android/release-notes/vX.Y.Z.md` if there is something to say, push, then push the tag `android-vX.Y.Z`
+(`.github/workflows/rust-android.yml`). It signs with the same secrets as before: `ANDROID_KEYSTORE_BASE64`,
+`ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. It has to be the same key, or
+installed apps can't be updated.
+
+**Not as on the desktop:** no sharing of one's screen, no going live from the phone's screen, no keys held for
+talking, no tray or own updater (the store or the release page does that). A file picker offers what is on the
+phone, not the camera directly. A notification of something read elsewhere stays until the app runs.
+
 ## Feeds and profiles
 
 The screens for posts are `app/src/feed.rs` (their frame and a feed), `card.rs` (a post), `thread.rs` (a post with its

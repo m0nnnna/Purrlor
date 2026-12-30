@@ -3,12 +3,14 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod activity;
+#[cfg(target_os = "android")]
+mod android;
 mod call;
 mod card;
 #[cfg(all(target_os = "linux", feature = "desktop"))]
 mod call_linux;
 mod chat;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
 mod desktop;
 mod dms;
 mod embeds;
@@ -25,6 +27,9 @@ mod members;
 mod mentions;
 mod notify;
 mod page;
+// Read by the Android app, and tested anywhere.
+#[cfg(any(target_os = "android", test))]
+mod phone;
 mod profile;
 mod search;
 mod shell;
@@ -69,7 +74,17 @@ fn main() {
         let head = format!("<style>{}</style><script>{}</script><script>{}</script><script>{}</script><script>{}</script><script>{}</script>", include_str!("../web/app.css"), include_str!("../web/page.js"), include_str!("../web/secret.js"), include_str!("../web/hls/hls.min.js"), include_str!("../web/live.js"), calls.join("</script><script>"));
         LaunchBuilder::desktop().with_cfg(Config::new().with_window(window).with_menu(None).with_close_behaviour(installed::close_behaviour()).with_data_directory(installed::web_folder()).with_disable_drag_drop_handler(true).with_custom_head(head).with_background_color((5, 6, 7, 255))).launch(Root);
     }
-    #[cfg(not(feature = "desktop"))]
+    #[cfg(feature = "android")]
+    {
+        use dioxus::mobile::{Config, WindowBuilder};
+        let calls = [include_str!("../web/livekit/livekit-client.umd.js"), include_str!("../web/call.js")];
+        let head = format!("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content\"><style>{}</style><script>{}</script><script>{}</script><script>{}</script><script>{}</script><script>{}</script><script>{}</script>", include_str!("../web/app.css"), include_str!("../web/page.js"), include_str!("../web/android.js"), include_str!("../web/secret.js"), include_str!("../web/hls/hls.min.js"), include_str!("../web/live.js"), calls.join("</script><script>"));
+        // Said to be invisible, the renderer applies changes without waiting for a frame to be drawn, which never
+        // comes in the background: a call's buttons must work there too.
+        let window = WindowBuilder::new().with_visible(false);
+        LaunchBuilder::mobile().with_cfg(Config::new().with_window(window).with_custom_head(head).with_disable_drag_drop_handler(true).with_background_color((5, 6, 7, 255))).launch(Root);
+    }
+    #[cfg(not(any(feature = "desktop", feature = "android")))]
     dioxus::launch(Root);
 }
 
@@ -80,6 +95,8 @@ fn Root() -> Element {
     embeds::provide_playing();
     let air = golive::Air::provide();
     call::Calls::provide(app, air);
+    #[cfg(target_os = "android")]
+    android::Phone::provide();
     let (mut looking, mut narrow, mut at, mut idle, mut members) = (app.looking, app.narrow, app.at, app.idle, app.members);
     // Whether there is anyone to connect as. In a browser only the server knows.
     let mut signed_in = use_signal(|| None::<bool>);
@@ -163,14 +180,17 @@ fn Root() -> Element {
             Confirm {}
         }
         Notes {}
-        {program()}
+        {program(EventHandler::new(again))}
     }
 }
 
-/// The tray, updates and the rest of being a program.
-fn program() -> Element {
+/// The tray, updates and the rest of being a program, or what the phone says.
+#[cfg_attr(not(target_os = "android"), allow(unused_variables))]
+fn program(onin: EventHandler<()>) -> Element {
     #[cfg(feature = "desktop")]
     return rsx! { installed::Desktop {} };
-    #[cfg(not(feature = "desktop"))]
+    #[cfg(target_os = "android")]
+    return rsx! { android::Screen { onin } };
+    #[cfg(not(any(feature = "desktop", target_os = "android")))]
     rsx! {}
 }

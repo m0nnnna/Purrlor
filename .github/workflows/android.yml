@@ -7,7 +7,8 @@ name: Android
 on:
   push:
     branches: [master]
-    tags: ['android-v*']
+    # android-v3* is the app that replaces this one (rust-android.yml).
+    tags: ['android-v*', '!android-v3*']
     paths: ['apps/android/**', '.github/workflows/android.yml']
   pull_request:
     paths: ['apps/android/**', '.github/workflows/android.yml']

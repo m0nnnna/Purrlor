@@ -43,6 +43,9 @@ services:
       PURRLOR_BEHIND_PROXY: "on"
       PURRLOR_UPLOAD_LIMIT: ${PURRLOR_UPLOAD_LIMIT:-}
       PURRLOR_VIDEO_LIMIT: ${PURRLOR_VIDEO_LIMIT:-}
+      # For links to this server to open in the Android app.
+      PURRLOR_ANDROID_PACKAGE: ${PURRLOR_ANDROID_PACKAGE:-}
+      PURRLOR_ANDROID_CERT_SHA256: ${PURRLOR_ANDROID_CERT_SHA256:-}
       # Without the first, there are no calls and the others don't count.
       PURRLOR_LIVEKIT: ${PURRLOR_LIVEKIT:-}
       PURRLOR_LIVEKIT_INSIDE: http://livekit:7880

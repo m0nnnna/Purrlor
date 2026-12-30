@@ -347,13 +347,25 @@ says only who wrote.
   time, within 10 seconds each. Other answers aren't tried again. What waits is bounded, and is lost if the
   server restarts.
 
-**The Android app** (when it exists) uses UnifiedPush's `WEB_PUSH` form, which is this same encryption:
+**The Android app** uses UnifiedPush's `WEB_PUSH` form, which is this same encryption:
 
 1. It fetches `push/key` and registers with the person's distributor, giving that as the VAPID key.
-2. The distributor gives it an endpoint; the app makes the P-256 key pair and 16-byte auth secret (its
-   UnifiedPush library does), and sends all three with `PUT push/subscription`.
-3. On a new endpoint it sends it again. When the distributor unregisters it, it sends `DELETE`.
-4. A push decrypts to the `notice` JSON above. It shows it under `tag`, and opens `url` when tapped.
+2. The distributor gives it an endpoint; its UnifiedPush library makes the P-256 key pair and 16-byte auth
+   secret, and the app sends all three with `PUT push/subscription`, using the session it is signed in with.
+3. On a new endpoint it sends it again. When the distributor unregisters it, or notifications are turned off
+   or the person signs out, it sends `DELETE`.
+4. A push decrypts to the `notice` JSON above, without the screens being started. One that doesn't decrypt is
+   dropped. The app shows it under `tag`, and opens `url` when tapped.
+
+The server sends no push for something read on another device. A phone's notification is taken away while the
+app runs and hears of it over the connection, and otherwise stays until it is opened or swiped away.
+
+### Links that open in the Android app
+
+With `PURRLOR_ANDROID_PACKAGE` and `PURRLOR_ANDROID_CERT_SHA256` set (the app's package name, and the SHA-256
+fingerprints of the keys it is signed with, separated by commas), the server answers
+`GET /.well-known/assetlinks.json`, and Android opens the server's `https` links in the app. The published app
+claims links of one server, the one it is built to suggest; another server's links open in the browser.
 
 ### Security notes
 
@@ -420,6 +432,18 @@ listed in Settings with a button to end each. They last 90 days from last use.
 | Your account | `GET me`, `POST password`, `GET sessions`, `DELETE sessions/{id}`, `POST logout` |
 | Second steps | `POST passkeys/start` and `/finish`, `DELETE passkeys/{id}`, `POST authenticator/start` and `/finish`, `DELETE authenticator`, `POST recovery-codes` |
 | Admin | `GET` and `PUT admin/settings`, `POST admin/accounts/{name}/remove-second-steps` |
+
+**How the apps get back from the browser.** The app makes a random verifier, keeps it, and opens
+`/connect?challenge=…` (the base64url SHA-256 of the verifier) with `&port=N` from the desktop app or
+`&app=android` from the Android app. Once the person says to let it in, the page asks `POST app/code` and sends
+the code to `http://127.0.0.1:N/` or to `net.meowops.purrlor://signed-in`, and nowhere else: a link to the page
+can't name another place. The app trades the code and its verifier at `POST app/token`.
+
+A phone lets any app claim a link scheme of its own, so another app could receive the code. It is no use to it:
+without the verifier there is no token, and the code works once and not for long. The Android app takes a code
+only while it is waiting for one, and someone else's code fails against its verifier. What neither way can stop
+is another program on the device starting a sign-in of its own and hoping the person presses "Let it in", which
+is why the page says to go on only if they just started it themselves.
 
 - `login` answers `{ "session": … }`, or `{ "second": ["totp", "passkey", "recovery"], "ticket": … }`.
   The ticket is good for five minutes and that sign-in only, and **no session exists until the second

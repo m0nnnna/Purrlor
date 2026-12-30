@@ -27,7 +27,8 @@ export const NEWS_PORT = 57883;
 
 export async function start(what, more = {}, build = 'debug') {
   const program = join(here, `../target/${build}/purrlor-server`);
-  const port = more.PURRLOR_LIVEKIT ? NEWS_PORT : await freePort();
+  // `PORT`: for a LiveKit of the test's own, which sends its news there.
+  const port = Number(more.PORT) || (more.PURRLOR_LIVEKIT ? NEWS_PORT : await freePort());
   const origin = `http://localhost:${port}`;
   const folder = mkdtempSync(join(tmpdir(), `purrlor-${what}-`));
   const database = `${what}_${process.pid}`;

@@ -1,0 +1,79 @@
+name: Rust Android
+
+# Builds the Rust rebuild's Android app (crates/app and crates/deploy/android). Pull requests get a debug APK to
+# try. Pushing a tag named android-v3.Y.Z (matching "version" in crates/app/Cargo.toml) signs the release with
+# the upload key and publishes the APK and the Play bundle (AAB) as a GitHub release.
+#
+# Publishing such a release is the switch: it installs over the app of android-v2.
+on:
+  push:
+    tags: ['android-v3*']
+  pull_request:
+    paths: ['crates/app/**', 'crates/core/**', 'crates/protocol/**', 'crates/deploy/android/**', 'crates/Cargo.toml', 'crates/Cargo.lock', '.github/workflows/rust-android.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    name: android app
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      # No wrapper is checked in (it's a binary); the runner's Gradle builds it, at this version.
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.5'
+      - name: Check the tag matches the app version
+        if: startsWith(github.ref, 'refs/tags/android-v')
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/app/Cargo.toml | head -1)
+          [ "android-v$version" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME doesn't match the app's version $version"; exit 1; }
+      - name: Install what it is built with
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" "platforms;android-36" "build-tools;36.0.0"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          rustup target add aarch64-linux-android x86_64-linux-android
+      - name: Debug build
+        if: ${{ !startsWith(github.ref, 'refs/tags/android-v') }}
+        run: crates/deploy/android/build.sh debug
+      - uses: actions/upload-artifact@v4
+        if: ${{ !startsWith(github.ref, 'refs/tags/android-v') }}
+        with:
+          name: Purrlor-debug-apk
+          path: crates/deploy/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+      - name: Release build
+        if: startsWith(github.ref, 'refs/tags/android-v')
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          PURRLOR_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          PURRLOR_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          PURRLOR_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          [ -n "$KEYSTORE_BASE64" ] || { echo "ANDROID_KEYSTORE_BASE64 isn't set: the release would be unsigned"; exit 1; }
+          export PURRLOR_KEYSTORE="$RUNNER_TEMP/upload.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$PURRLOR_KEYSTORE"
+          crates/deploy/android/build.sh release
+          rm -f "$PURRLOR_KEYSTORE"
+          mkdir -p dist
+          cp crates/deploy/android/app/build/outputs/apk/release/app-release.apk dist/Purrlor.apk
+          cp crates/deploy/android/app/build/outputs/bundle/release/app-release.aab dist/Purrlor.aab
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/android-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#android-v}"
+          notes="crates/deploy/android/release-notes/v$version.md"
+          [ -f "$notes" ] || notes=crates/deploy/android/release-notes/default.md
+          gh release create "$GITHUB_REF_NAME" dist/Purrlor.apk dist/Purrlor.aab \
+            --title "Purrlor for Android $version" \
+            --notes-file "$notes"

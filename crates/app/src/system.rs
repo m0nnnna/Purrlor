@@ -39,7 +39,7 @@ mod here {
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
 mod here {
     use super::*;
     use crate::desktop;
@@ -85,5 +85,72 @@ mod here {
 
     pub fn forget(_: bool) {
         desktop::close_all();
+    }
+}
+
+/// The phone's notifications are Java's (crates/deploy/android), which also takes pushes while the app is closed.
+#[cfg(target_os = "android")]
+mod here {
+    use super::*;
+    use crate::{android::{say, use_phone}, host};
+    use dioxus::prelude::*;
+
+    /// Registers with the app on the phone that wakes Purrlor, if there is one. `ask` asks for the permission.
+    fn register(app: App, ask: bool) {
+        spawn(async move {
+            let key = host::request("GET", "push/key", None).await.ok().and_then(|answer| answer["key"].as_str().map(str::to_owned));
+            say(json!({ "do": "push", "on": true, "ask": ask, "key": key }));
+            app.set_note("notify", "on");
+        });
+    }
+
+    pub fn use_system(_: String, on: impl FnMut(Value) + 'static) {
+        let app = crate::state::use_app();
+        let mut phone = use_phone();
+        let on = use_callback({
+            let mut on = on;
+            move |news| on(news)
+        });
+        // Addresses change, and the app that wakes us may have been installed since.
+        use_hook(|| {
+            if app.note("notify").as_deref() == Some("on") {
+                register(app, false);
+            }
+        });
+        use_effect(move || {
+            let now = (phone.push)();
+            let wanted = app.note("notify").as_deref() == Some("on");
+            on.call(json!({ "state": match now.state.as_str() {
+                "denied" => "denied",
+                "on" if wanted => "on",
+                _ => "off",
+            } }));
+        });
+        use_effect(move || {
+            if (phone.open)().is_some() && let Some(path) = phone.open.write().take() {
+                on.call(json!({ "open": path }));
+            }
+        });
+    }
+
+    /// Android asks for the permission itself.
+    pub fn turn(app: App, on: bool) {
+        if on {
+            return register(app, true);
+        }
+        app.set_note("notify", "off");
+        say(json!({ "do": "push", "on": false }));
+    }
+
+    pub fn show(notice: &Notice) {
+        say(json!({ "do": "notify", "notice": notice }));
+    }
+
+    pub fn close(tags: &[String]) {
+        say(json!({ "do": "unnotify", "tags": tags }));
+    }
+
+    pub fn forget(_: bool) {
+        say(json!({ "do": "push", "on": false, "forget": true }));
     }
 }
