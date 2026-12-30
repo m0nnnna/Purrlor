@@ -3,7 +3,7 @@ use dioxus::prelude::*;
 use purrlor_core::now;
 use serde_json::{Value, json};
 
-use crate::{call::VoiceSettings, dms::{Keys, use_privacy}, host, notify::NotifySettings, page, sign_in::Gate, state::{App, use_app}, ui::{Dialog, Field, Icon, Tabs}, words};
+use crate::{call::VoiceSettings, dms::{Keys, use_privacy}, host, notify::NotifySettings, page, sign_in::Gate, social::{self, To}, state::{App, At, use_app}, ui::{Dialog, Field, Icon, Tabs}, words};
 
 #[component]
 pub fn Me() -> Element {
@@ -34,6 +34,7 @@ pub fn Me() -> Element {
                 Tabs { names: vec!["Signing in", "Devices", "Messages", "Notifications", "Calls", "Look"], at }
                 div { class: "body",
                     p { class: "quiet", "Signed in as {name}" }
+                    To { at: At::Person(social::handle(&name(), &social::home(app))), class: "link", "Your profile" }
                     match at() {
                         "Devices" => rsx! { Devices {} },
                         "Messages" => rsx! { Keys {} },

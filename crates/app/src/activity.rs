@@ -1,0 +1,162 @@
+//! What others did with one's posts and comments, newest first.
+use dioxus::prelude::*;
+use purrlor_core::{Status, now, protocol::{Action, Activity, Answer, Code, Happened, Id, Query}, text::plain};
+use serde_json::json;
+
+use crate::{files, page::use_page, social::{Face, To, called, use_social}, state::{At, use_app}, words};
+
+fn did(what: Happened) -> &'static str {
+    match what {
+        Happened::Like => "liked your post",
+        Happened::Repost => "reposted your post",
+        Happened::Comment => "commented on your post",
+        Happened::Reply => "answered your comment",
+        Happened::Mention => "mentioned you",
+        Happened::Unknown => "did something",
+    }
+}
+
+/// The newest page on top of what was there. As in a feed: if none of it was, the old ones go.
+fn topped(old: Option<(Vec<Activity>, bool)>, new: Vec<Activity>, more: bool) -> (Vec<Activity>, bool) {
+    let Some((old, old_more)) = old.filter(|(old, _)| new.iter().any(|one| old.iter().any(|there| there.id == one.id))) else { return (new, more) };
+    let oldest = new.last().map_or(i64::MAX, |one| one.n);
+    let rest: Vec<Activity> = old.into_iter().filter(|one| one.n < oldest).collect();
+    let more = if rest.is_empty() { more } else { old_more };
+    (new.into_iter().chain(rest).collect(), more)
+}
+
+#[component]
+pub fn ActivityList() -> Element {
+    let app = use_app();
+    let social = use_social();
+    let addresses = use_context::<files::Addresses>();
+    let mut list = social.activity;
+    let mut failed = use_signal(|| None::<Code>);
+    let mut loading = use_signal(|| false);
+    // What was new when it was opened stays marked while it is on the screen.
+    let mut new = use_signal(Vec::<i64>::new);
+    // Something came while the list was on its way.
+    let mut again = use_hook(|| CopyValue::new(false));
+    let load = use_callback(move |before: Option<i64>| {
+        if *loading.peek() {
+            again.set(true);
+            return;
+        }
+        loading.set(true);
+        spawn(async move {
+            let mut before = before;
+            loop {
+                let answer = match app.now() {
+                    Some(client) => client.get(Query::Activity { before }).await,
+                    None => Err(Code::HomeOffline),
+                };
+                match answer {
+                    Ok(Answer::Activity { activity, more, files }) => {
+                        addresses.take(files);
+                        let unseen: Vec<i64> = activity.iter().filter(|one| !one.seen).map(|one| one.n).collect();
+                        new.write().extend(unseen);
+                        match (before, &mut *list.write()) {
+                            (Some(_), Some((had, rest))) => {
+                                had.extend(activity);
+                                *rest = more;
+                            }
+                            (_, all) => *all = Some(topped(all.take(), activity, more)),
+                        }
+                        failed.set(None);
+                    }
+                    Ok(_) => failed.set(Some(Code::Unknown)),
+                    Err(code) => failed.set(Some(code)),
+                }
+                if !again.replace(false) {
+                    break;
+                }
+                before = None;
+            }
+            loading.set(false);
+        });
+    });
+    let unseen = use_memo(move || {
+        app.changed();
+        app.now().map_or(0, |client| client.unseen())
+    });
+    // Each time it is opened, the connection comes back, or something new is there.
+    use_effect(move || {
+        unseen.read();
+        if (app.status)() == Status::Online {
+            load.call(None);
+        }
+    });
+    // Looked at.
+    use_effect(move || {
+        let newest = list.read().as_ref().and_then(|(all, _)| all.first().filter(|one| !one.seen).map(|one| one.n));
+        if let Some(n) = newest && (app.looking)() {
+            app.act(Action::ActivitySeen { n });
+        }
+    });
+
+    // Held still while something new comes on top, as a feed is. All of it is drawn.
+    let id = use_hook(|| format!("activity-{}", Id::new()));
+    use_page("feed", json!({ "id": id, "top": 0, "post": null }).to_string(), |_| {});
+
+    let online = (app.status)() == Status::Online;
+    let all = list();
+    rsx! {
+        div { id: "{id}", class: "feed", tabindex: "0", role: "region", "aria-label": "Activity",
+            div { class: "column",
+                if let Some((all, more)) = all {
+                    if all.is_empty() {
+                        p { class: "nothing quiet", "Likes, reposts, comments and mentions show here." }
+                    }
+                    ul { class: "activity",
+                        for one in all.iter().cloned() {
+                            Row { key: "{one.id}", new: new.read().contains(&one.n), one }
+                        }
+                    }
+                    div { class: "end",
+                        if let Some(code) = failed() {
+                            p { class: "wrong", "{words::why(code)}" }
+                            button { class: "wide", r#type: "button", onclick: move |_| load.call(None), "Try again" }
+                        } else if more {
+                            button { class: "wide", r#type: "button", disabled: loading() || !online, onclick: move |_| load.call(all.last().map(|one| one.n)), "Show older" }
+                        }
+                    }
+                } else {
+                    div { class: "end",
+                        if let Some(code) = failed() {
+                            p { class: "wrong", "{words::why(code)}" }
+                            button { class: "wide", r#type: "button", onclick: move |_| { failed.set(None); load.call(None); }, "Try again" }
+                        } else if online {
+                            p { class: "quiet", role: "status", "Loading…" }
+                        } else {
+                            p { class: "quiet", role: "status", "You're offline. This isn't kept on this device, so it shows once you're back." }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn Row(one: Activity, new: bool) -> Element {
+    let app = use_app();
+    let words = plain(&one.text);
+    rsx! {
+        li { class: "slot", "data-post": "{one.id}", "data-new": if new { "true" },
+            To { at: At::Post(one.post), class: "happened",
+                Face { person: one.by.clone() }
+                span {
+                    b { {called(&one.by)} }
+                    " @{crate::social::handle(&one.by.name, &crate::social::home(app))} {did(one.what)}"
+                    if !words.is_empty() {
+                        small { "{words}" }
+                    }
+                    time { "{words::moment(one.at, now())}" }
+                }
+                if new {
+                    span { class: "dot", role: "img", "aria-label": "New" }
+                }
+            }
+        }
+    }
+}

@@ -7,7 +7,7 @@
 //
 // Each part is a story with people of its own, and they run side by side. SHOTS=folder keeps pictures.
 import assert from 'node:assert/strict';
-import { createDecipheriv, createECDH, createHmac, hkdfSync, randomBytes } from 'node:crypto';
+import { createDecipheriv, createECDH, createHmac, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
@@ -166,6 +166,62 @@ const lookAway = (page, away) => page.evaluate((away) => {
   dispatchEvent(new Event(away ? 'blur' : 'focus'));
 }, away);
 
+/** A post on the screen, by what it says. */
+const post = (page, text) => page.locator('article.post:not(.unsent)').filter({ has: page.locator('.text', { hasText: text }) });
+/** Writes a post in the box at the top of the feed on the screen. */
+const write = async (page, text, who) => {
+  const form = page.locator('.column > .writer');
+  if (who) await form.getByLabel('Who sees it').selectOption({ label: who });
+  await form.locator('textarea').fill(text);
+  await form.getByRole('button', { name: 'Post', exact: true }).click();
+  await eventually(async () => (await form.locator('textarea').inputValue()) === '', 'taken');
+};
+/** Changes a text that is open for changing. The old one is put in the box a moment after it opens. */
+async function rewrite(page, text) {
+  const box = page.getByRole('textbox', { name: 'Change the text' });
+  await eventually(async () => (await box.inputValue()) !== '', 'the old text is there');
+  await box.fill(text);
+  await button(page, 'Save').click();
+}
+/** Puts many posts in a Space, as if they had been written over the last days. */
+function seedPosts(space, by, count, called) {
+  sql(`with clock as (update feed_clock set last = last + ${count} returning last - ${count} as before)
+    insert into posts (id, account, n, at, audience, space, text)
+    select gen_random_uuid(), a.id, before + i, (extract(epoch from now()) * 1000)::bigint - (${count} - i)::bigint * 400000, 'space', '${space}',
+      '${called} ' || i || '. ' || repeat('Words of a post that may be long. ', i * 7 % 11) from clock, accounts a, generate_series(1, ${count}) i where a.name = '${by}'`);
+}
+
+/** Scrolls a feed from one end to the other (1 down, -1 up). Says which posts went by, any post that moved other
+ *  than by the scrolling, and the most that were drawn at once. Run in the page. */
+async function walkFeed(way) {
+  const feed = document.querySelector('.feed');
+  const frame = () => new Promise((done) => requestAnimationFrame(() => setTimeout(done, 30)));
+  const places = () => new Map([...feed.querySelectorAll('article.post')].map((post) => [post.closest('.slot').dataset.post, [post.getBoundingClientRect().top, post.textContent]]));
+  const [numbers, jumps] = [new Set(), []];
+  let [most, still] = [0, 0];
+  while (still < 40) {
+    const before = places();
+    const top = feed.scrollTop;
+    feed.scrollTop = top + way * 150;
+    const moved = feed.scrollTop - top;
+    await frame();
+    await frame();
+    const after = places();
+    most = Math.max(most, after.size);
+    for (const [id, [at, text]] of after) {
+      const number = text.match(/Entry (\d+)\./)?.[1];
+      if (number) numbers.add(+number);
+      const was = before.get(id);
+      if (was && at > 0 && at < innerHeight && Math.abs(at - was[0] + moved) > 2 && jumps.length < 5) jumps.push([number, Math.round(at - was[0] + moved)]);
+    }
+    still = moved === 0 ? still + 1 : 0;
+  }
+  return { numbers: [...numbers].sort((a, b) => a - b), jumps, most };
+}
+
+/** The whole browser, which alone shows notifications. */
+const wholeBrowser = () => (whole ??= chromium.launch({ channel: 'chromium' }));
+
 async function turnOnNotifications(page) {
   await button(page, 'You and your settings').click();
   await page.getByRole('tab', { name: 'Notifications' }).click();
@@ -174,6 +230,640 @@ async function turnOnNotifications(page) {
 }
 
 const parts = {
+  /** Posts: written for each audience, liked, reposted, changed and deleted, and what others then see. */
+  async posts() {
+    const mochi = await signUp('woodsage');
+    await makeSpace(mochi, 'Thicket');
+    const link = await invite(mochi);
+    const pepper = await signUp('nettle');
+    await join_(pepper, link);
+    await pepper.getByPlaceholder('Message #general').waitFor();
+    const stranger = await signUp('burdock');
+
+    // The rail leads to the feed, and it says what it has nothing of.
+    await mochi.getByRole('button', { name: /^Feed/ }).click();
+    await mochi.getByText('Nothing here yet.').waitFor();
+    assert.equal(new URL(mochi.url()).pathname, '/home');
+    await write(mochi, 'Words for **everyone**', 'Everyone');
+    await write(mochi, 'Words for followers', 'Followers');
+    await write(mochi, 'Words for myself', 'Only me');
+    await write(mochi, 'Words for the thicket', 'Thicket');
+    await mochi.getByText('Anyone can follow you without asking').waitFor({ state: 'detached' });
+    await mochi.getByLabel('Who sees it').selectOption({ label: 'Followers' });
+    await mochi.getByText('Anyone can follow you without asking, so this isn\'t private.').waitFor();
+    await eventually(() => sql("select count(*) from posts p join accounts a on a.id = p.account where a.name = 'woodsage'") === '4', 'all four are on the server');
+    await post(mochi, 'Words for everyone').locator('.text b').waitFor();
+    await shot(mochi, 'feed-home');
+
+    // A stranger sees what is public; a member also the Space's; whoever follows also what is for followers.
+    const shown = async (page, path) => {
+      await page.goto(`${origin}${path}`);
+      await post(page, 'Words for everyone').waitFor();
+      return (await page.locator('article.post .text').allTextContents()).filter((text) => text.startsWith('Words for')).sort();
+    };
+    assert.deepEqual(await shown(stranger, '/u/woodsage'), ['Words for everyone']);
+    assert.deepEqual(await shown(pepper, '/u/woodsage'), ['Words for everyone', 'Words for the thicket']);
+    await button(stranger, 'Follow').click();
+    await button(stranger, 'Following').waitFor();
+    await post(stranger, 'Words for followers').waitFor();
+    assert.deepEqual(await shown(stranger, '/home'), ['Words for everyone', 'Words for followers']);
+
+    // The Space's own posts: a dot says there is something new, and going there takes it away.
+    await pepper.goto(`${origin}/`);
+    await pepper.getByPlaceholder('Message #general').waitFor();
+    const entry = pepper.locator('.channels .channel button', { hasText: 'Posts' });
+    await pepper.locator('.channel[data-unread] .dot').waitFor();
+    await entry.click();
+    await post(pepper, 'Words for the thicket').waitFor();
+    await pepper.locator('.channel .dot').waitFor({ state: 'detached' });
+    assert.equal(await pepper.locator('article.post').count(), 1, "only the Space's");
+    await write(pepper, 'Answering in the thicket');
+    await eventually(() => sql("select audience from posts where text = 'Answering in the thicket'") === 'space', 'written there, it is for there');
+    await shot(pepper, 'feed-space');
+
+    // Likes show at once, count for others, and can be taken back.
+    await pepper.goto(`${origin}/u/woodsage`);
+    const liked = post(pepper, 'Words for everyone').getByRole('button', { name: /^Like/ });
+    await liked.click();
+    await post(pepper, 'Words for everyone').getByRole('button', { name: 'Like, 1', pressed: true }).waitFor();
+    await eventually(() => sql("select likes from posts where text = 'Words for **everyone**'") === '1', 'liked');
+    await mochi.goto(`${origin}/home`);
+    await post(mochi, 'Words for everyone').getByRole('button', { name: 'Like, 1', pressed: false }).waitFor();
+    await liked.click();
+    await post(pepper, 'Words for everyone').getByRole('button', { name: 'Like', exact: true, pressed: false }).waitFor();
+    await eventually(() => sql("select likes from posts where text = 'Words for **everyone**'") === '0', 'taken back');
+
+    // A repost, taken back, then one with words. A Space's post stays in its Space, and the rest can't be reposted.
+    assert.equal(await post(pepper, 'Words for the thicket').getByRole('button', { name: /^Repost/ }).count(), 1);
+    await post(pepper, 'Words for everyone').getByRole('button', { name: /^Repost/ }).click();
+    await button(pepper, 'Repost now').click();
+    await post(pepper, 'Words for everyone').getByRole('button', { name: 'Repost, 1' }).waitFor();
+    await eventually(() => sql('select count(*) from posts where bare') === '1', 'reposted');
+    await stranger.goto(`${origin}/u/nettle`);
+    await stranger.locator('.reposted', { hasText: 'nettle' }).waitFor();
+    await post(stranger, 'Words for everyone').waitFor();
+    await post(pepper, 'Words for everyone').getByRole('button', { name: /^Repost/ }).click();
+    await button(pepper, 'Take back your repost').click();
+    await eventually(() => sql('select count(*) from posts where bare') === '0', 'taken back');
+    await post(pepper, 'Words for everyone').getByRole('button', { name: 'Repost', exact: true }).waitFor();
+    await post(pepper, 'Words for everyone').getByRole('button', { name: /^Repost/ }).click();
+    await button(pepper, 'Repost with your words').click();
+    await pepper.getByRole('textbox', { name: 'Add your words' }).fill('Look at this');
+    await pepper.locator('.dialog').getByRole('button', { name: 'Post', exact: true }).click();
+    await pepper.locator('.dialog').waitFor({ state: 'detached' });
+    await eventually(() => sql("select count(*) from posts where text = 'Look at this' and original is not null") === '1', 'reposted with words');
+    await stranger.goto(`${origin}/u/nettle`);
+    await post(stranger, 'Look at this').locator('.quoted-post', { hasText: 'Words for everyone' }).waitFor();
+    await shot(stranger, 'feed-profile-quote');
+    await stranger.goto(`${origin}/u/woodsage`);
+    assert.equal(await post(stranger, 'Words for followers').getByRole('button', { name: /^Repost/ }).count(), 0, "what isn't public can't be reposted");
+
+    // Changing the words and who sees it.
+    await mochi.goto(`${origin}/home`);
+    await post(mochi, 'Words for followers').getByRole('button', { name: 'More' }).click();
+    await button(mochi, 'Edit').click();
+    await rewrite(mochi, 'Words for followers, mended');
+    await post(mochi, 'mended').locator('.about', { hasText: 'edited' }).waitFor();
+    await eventually(() => sql("select edited from posts where text = 'Words for followers, mended'") === 't', 'edited');
+    await post(mochi, 'mended').getByRole('button', { name: 'More' }).click();
+    await button(mochi, 'Change who sees it').click();
+    await mochi.locator('.dialog').getByRole('button', { name: 'Only me' }).click();
+    await mochi.locator('.dialog').waitFor({ state: 'detached' });
+    await post(mochi, 'mended').locator('.about', { hasText: 'Only me' }).waitFor();
+    await stranger.goto(`${origin}/u/woodsage`);
+    await post(stranger, 'Words for everyone').waitFor();
+    assert.equal(await post(stranger, 'mended').count(), 0);
+
+    // Deleting asks first. A repost of it with words stays, and says the original is gone.
+    await post(mochi, 'Words for everyone').first().getByRole('button', { name: 'More' }).first().click();
+    await button(mochi, 'Delete').click();
+    await button(mochi, 'Cancel').click();
+    assert.equal(await post(mochi, 'Words for everyone').count() > 0, true);
+    await post(mochi, 'Words for everyone').first().getByRole('button', { name: 'More' }).first().click();
+    await button(mochi, 'Delete').click();
+    await button(mochi, 'Delete it').click();
+    await eventually(async () => !(await post(mochi, 'Words for everyone').count()), 'gone from the screen');
+    await eventually(() => sql("select count(*) from posts where text = 'Words for **everyone**'") === '0', 'deleted');
+    await stranger.goto(`${origin}/u/nettle`);
+    await post(stranger, 'Look at this').getByText("The original post isn't there any more").waitFor();
+  },
+
+  /** A new post waits behind a button, and nothing moves until it is pressed. */
+  async fresh() {
+    const mochi = await signUp('teasel');
+    await makeSpace(mochi, 'Bramble');
+    const link = await invite(mochi);
+    const pepper = await signUp('vetch');
+    await join_(pepper, link);
+    await pepper.getByPlaceholder('Message #general').waitFor();
+    const space = mochi.url().split('/')[4];
+    seedPosts(space, 'teasel', 12, 'Older');
+    await pepper.goto(`${origin}/s/${space}/posts`);
+    await post(pepper, 'Older 12.').waitFor();
+    await pepper.locator('.feed').evaluate((feed) => (feed.scrollTop = 500));
+    await wait(500);
+    const place = () => pepper.locator('.feed').evaluate((feed) => {
+      const at = [...feed.querySelectorAll('.slot')].find((slot) => slot.getBoundingClientRect().bottom > feed.getBoundingClientRect().top);
+      return [at.dataset.post, Math.round(at.getBoundingClientRect().top), feed.scrollTop];
+    });
+    const before = await place();
+    await mochi.goto(`${origin}/s/${space}/posts`);
+    await write(mochi, 'Fresh one');
+    await write(mochi, 'Fresh two');
+    await pepper.getByRole('button', { name: '2 new posts' }).waitFor();
+    await wait(500);
+    assert.deepEqual(await place(), before, 'the page stays where it was');
+    assert.equal(await post(pepper, 'Fresh').count(), 0);
+    await shot(pepper, 'feed-new');
+    await pepper.getByRole('button', { name: '2 new posts' }).click();
+    await post(pepper, 'Fresh two').waitFor();
+    await eventually(async () => (await pepper.locator('.feed').evaluate((feed) => feed.scrollTop)) === 0, 'at the top');
+    await post(pepper, 'Fresh one').waitFor();
+    await pepper.getByRole('button', { name: /new post/ }).waitFor({ state: 'detached' });
+    assert.equal((await pepper.locator('article.post .text').first().textContent()), 'Fresh two');
+  },
+
+  /** A long feed, a page at a time: nothing twice, nothing missing, nothing jumps, and back to the same place. */
+  async long() {
+    const page = await signUp('sedge');
+    await makeSpace(page, 'Marsh');
+    const space = page.url().split('/')[4];
+    seedPosts(space, 'sedge', 130, 'Entry');
+    // The scrolling this browser does by itself, and then the app's own, as where a browser has none.
+    for (const query of ['', '?ownanchor']) {
+      await page.goto(`${origin}/s/${space}/posts${query}`);
+      await post(page, 'Entry 130.').waitFor();
+      const down = await page.evaluate(walkFeed, 1);
+      assert.deepEqual(down.numbers, Array.from({ length: 130 }, (_, i) => i + 1), `every one, once ${query}`);
+      assert.deepEqual(down.jumps, [], `nothing jumps on the way down ${query}`);
+      assert(down.most <= 40, `only those near the screen are drawn, not ${down.most}`);
+      const up = await page.evaluate(walkFeed, -1);
+      assert.deepEqual(up.jumps, [], `nothing jumps on the way up ${query}`);
+    }
+    // To a post and back, to the same place with the same posts.
+    await page.locator('.feed').evaluate((feed) => (feed.scrollTop = 4000));
+    await wait(600);
+    const place = () => page.locator('.feed').evaluate((feed) => {
+      const at = [...feed.querySelectorAll('.slot')].find((slot) => slot.getBoundingClientRect().bottom > feed.getBoundingClientRect().top + 100);
+      return [at.dataset.post, Math.round(at.getBoundingClientRect().top)];
+    });
+    const before = await place();
+    const slots = await page.locator('.slot').count();
+    for (const back of ['button', 'browser']) {
+      await page.locator(`.slot[data-post="${before[0]}"] .when`).click();
+      await page.waitForURL(/\/p\//);
+      await page.locator('article.post').waitFor();
+      if (back === 'button') await button(page, 'Back').click();
+      else await page.goBack();
+      await page.waitForURL(/\/posts/);
+      await wait(600);
+      const after = await place();
+      assert.equal(after[0], before[0], `the same post, by the ${back}`);
+      assert(Math.abs(after[1] - before[1]) <= 2, `at the same height by the ${back}: ${after[1]} for ${before[1]}`);
+      assert.equal(await page.locator('.slot').count(), slots);
+    }
+    // Reloading a post's page shows it, and "back" from there stays in the app.
+    await page.locator(`.slot[data-post="${before[0]}"] .when`).click();
+    await page.waitForURL(/\/p\//);
+    await page.reload();
+    await page.locator('article.post').waitFor();
+  },
+
+  /** A post's own page: comments, answers, earlier ones, changing and deleting them. */
+  async comments() {
+    const mochi = await signUp('rushes');
+    await makeSpace(mochi, 'Fen');
+    const link = await invite(mochi);
+    const pepper = await signUp('bulrush');
+    await join_(pepper, link);
+    await pepper.getByPlaceholder('Message #general').waitFor();
+    const space = mochi.url().split('/')[4];
+    await mochi.goto(`${origin}/s/${space}/posts`);
+    await write(mochi, 'What grows here?');
+    await eventually(() => sql("select count(*) from posts where text = 'What grows here?'") === '1', 'posted');
+    const id = sql("select id from posts where text = 'What grows here?'");
+    sql(`insert into comments (id, post, n, account, at, text) select gen_random_uuid(), '${id}', i, a.id, (extract(epoch from now()) * 1000)::bigint - (100 - i) * 60000, 'Seeded ' || i from accounts a, generate_series(1, 60) i where a.name = 'rushes';
+      update posts set comments = 60 where id = '${id}'`);
+
+    await pepper.goto(`${origin}/s/${space}/posts`);
+    await post(pepper, 'What grows here?').getByRole('link', { name: 'Comments, 60' }).click();
+    await pepper.waitForURL(`${origin}/p/${id}`);
+    const row = (page, text) => page.locator('.comment', { hasText: text });
+    await row(pepper, 'Seeded 60').waitFor();
+    assert.equal(await pepper.locator('.comment').count(), 50);
+    assert.equal(await pepper.evaluate(() => document.activeElement.id.startsWith('comment-')), true, 'the cursor is in the box');
+    await button(pepper, 'Earlier comments').click();
+    await eventually(async () => (await pepper.locator('.comment').count()) === 60, 'all sixty');
+    assert.equal(await pepper.locator('.comment .text').first().textContent(), 'Seeded 1');
+    const box = pepper.getByRole('textbox', { name: 'Write a comment' });
+    await box.fill('Mostly reeds');
+    await box.press('Enter');
+    await row(pepper, 'Mostly reeds').waitFor();
+    await eventually(() => sql("select count(*) from comments where text = 'Mostly reeds'") === '1', 'sent');
+    assert.equal(await box.inputValue(), '');
+    assert.equal(await pepper.locator('.comment').count(), 61, 'the earlier ones stay');
+
+    // Answering, with a picture.
+    await mochi.goto(`${origin}/p/${id}`);
+    await row(mochi, 'Mostly reeds').getByRole('button', { name: 'Answer bulrush' }).click();
+    await mochi.getByText('Answering bulrush').waitFor();
+    const chooser = mochi.waitForEvent('filechooser');
+    await button(mochi, 'Add pictures or videos').click();
+    await (await chooser).setFiles({ name: 'reeds.png', mimeType: 'image/png', buffer: png(600, 400) });
+    await mochi.locator('.chosen li small').waitFor();
+    await mochi.getByRole('textbox', { name: 'Write a comment' }).fill('And sedges');
+    await button(mochi, 'Send').click();
+    await row(mochi, 'And sedges').locator('.files img').waitFor();
+    await row(mochi, 'And sedges').getByText('Answering bulrush').waitFor();
+    await eventually(() => sql("select count(*) from comments where text = 'And sedges' and reply is not null and files is not null") === '1', 'answered');
+    await shot(mochi, 'post-page');
+
+    // More than fits can't be sent.
+    await box.fill('a'.repeat(2001));
+    assert.equal(await button(pepper, 'Send').isDisabled(), true);
+    await box.fill('');
+
+    // Their own they can change and delete, and nobody else's. The post's writer may delete any.
+    await pepper.reload();
+    await row(pepper, 'Mostly reeds').first().waitFor();
+    assert.equal(await row(pepper, 'And sedges').getByRole('button', { name: 'Comment' }).count(), 0);
+    await row(pepper, 'Mostly reeds').first().getByRole('button', { name: 'Comment' }).click();
+    await button(pepper, 'Edit').click();
+    await rewrite(pepper, 'Mostly rushes');
+    await row(pepper, 'Mostly rushes').getByText('edited').waitFor();
+    await eventually(() => sql("select count(*) from comments where text = 'Mostly rushes' and edited") === '1', 'changed');
+    await mochi.reload();
+    await row(mochi, 'Mostly rushes').getByRole('button', { name: 'Comment' }).click();
+    assert.equal(await button(mochi, 'Edit').count(), 0);
+    await button(mochi, 'Delete').click();
+    await button(mochi, 'Delete it').click();
+    await row(mochi, 'Mostly rushes').waitFor({ state: 'detached' });
+    await eventually(() => sql("select count(*) from comments where text = 'Mostly rushes'") === '0', 'deleted');
+
+    // So many new ones that there would be a hole after those that were asked for: then they are asked for again.
+    await button(mochi, 'Earlier comments').click();
+    await row(mochi, 'Seeded 1').first().waitFor();
+    sql(`insert into comments (id, post, n, account, at, text) select gen_random_uuid(), '${id}', (select max(n) from comments) + i, a.id, (extract(epoch from now()) * 1000)::bigint, 'Later ' || i from accounts a, generate_series(1, 70) i where a.name = 'bulrush';
+      update posts set comments = comments + 70 where id = '${id}'`);
+    await post(mochi, 'What grows here?').getByRole('button', { name: /^Like/ }).click();
+    await row(mochi, 'Later 70').waitFor();
+    assert.equal(await row(mochi, 'Seeded').count(), 0);
+    await button(mochi, 'Earlier comments').click();
+    await row(mochi, 'Later 1').first().waitFor();
+    assert.equal(await row(mochi, 'Later').count(), 70, 'none is missing');
+
+    // Deleted from its own page, which then says so.
+    await post(mochi, 'What grows here?').getByRole('button', { name: 'More' }).click();
+    await button(mochi, 'Delete').click();
+    await button(mochi, 'Delete it').click();
+    await mochi.getByText("This post isn't there any more, or isn't for you.").waitFor();
+    await eventually(() => sql(`select count(*) from posts where id = '${id}'`) === '0', 'deleted');
+    await pepper.goto(`${origin}/p/${id}`);
+    await pepper.getByText("This post isn't there any more, or isn't for you.").waitFor();
+  },
+
+  /** Profiles: what one says of oneself, the page, following people and Spaces. */
+  async profiles() {
+    const mochi = await signUp('comfrey');
+    await makeSpace(mochi, 'Hedge');
+    const link = await invite(mochi);
+    const pepper = await signUp('mallow');
+    await join_(pepper, link);
+    await pepper.getByPlaceholder('Message #general').waitFor();
+
+    // One's own, from the window behind the account button.
+    await button(mochi, 'You and your settings').click();
+    await mochi.getByRole('link', { name: 'Your profile' }).click();
+    await mochi.waitForURL(`${origin}/u/comfrey`);
+    await button(mochi, 'Edit profile').click();
+    const dialog = mochi.locator('.dialog');
+    await field(mochi, 'Name').fill('Comfrey <b>Green</b>');
+    await field(mochi, 'About you').fill('I keep a hedge.\nAnd bees.');
+    await mochi.locator('#profile-color').fill('#2e7d32');
+    const pick = async (name, width = 900, height = 300) => {
+      const chooser = mochi.waitForEvent('filechooser');
+      await dialog.getByRole('button', { name, exact: true }).click();
+      await (await chooser).setFiles({ name: 'p.png', mimeType: 'image/png', buffer: png(width, height) });
+    };
+    await pick('Change picture', 200, 200);
+    await dialog.locator('.row .avatar img').waitFor();
+    await pick('Change banner');
+    await dialog.locator('.banner img').waitFor();
+    await button(mochi, 'Add text').click();
+    await dialog.getByLabel('Heading').fill('The hedge');
+    await dialog.getByRole('textbox', { name: 'Text', exact: true }).fill('Hawthorn and sloe.');
+    await button(mochi, 'Add links').click();
+    await dialog.getByLabel('Name of the link').fill('Cats');
+    await dialog.getByLabel('Address').fill('http://cats.test/');
+    await button(mochi, 'Save').click();
+    await mochi.getByText('A link has to begin with https://').waitFor();
+    await dialog.getByLabel('Address').fill('https://cats.example/hedge');
+    await pick('Add a picture', 600, 400);
+    await dialog.locator('.parts .files img').waitFor();
+    await button(mochi, 'Add a gallery').click();
+    await pick('Add pictures', 300, 300);
+    await dialog.locator('.picked img').waitFor();
+    // Links go to the top.
+    await button(mochi, 'Move part 2 up').click();
+    await shot(mochi, 'profile-editor');
+    // Leaving asks first, with so much that isn't saved.
+    await mochi.keyboard.press('Escape');
+    await mochi.getByText("Your changes aren't saved.").waitFor();
+    await shot(mochi, 'profile-leaving');
+    await button(mochi, 'Keep editing').click();
+    await button(mochi, 'Save').click();
+    await dialog.waitFor({ state: 'detached' });
+    await mochi.locator('.profile h3', { hasText: 'Comfrey <b>Green</b>' }).waitFor();
+    await mochi.locator('.profile .banner img').waitFor();
+    await mochi.locator('.profile > .avatar img').waitFor();
+    assert.equal(await mochi.locator('.profile').evaluate((profile) => profile.style.getPropertyValue('--tint')), '#2e7d32');
+    // With nothing changed it just closes.
+    await button(mochi, 'Edit profile').click();
+    await dialog.getByLabel('Heading').waitFor();
+    await mochi.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+
+    // From a member card, as others see it.
+    await pepper.getByRole('button', { name: 'Members', exact: true }).waitFor().catch(() => {});
+    await pepper.locator('.members .member', { hasText: 'comfrey' }).click();
+    await pepper.getByRole('link', { name: 'See their profile' }).click();
+    await pepper.waitForURL(`${origin}/u/comfrey`);
+    await pepper.locator('.profile .names', { hasText: '@comfrey' }).waitFor();
+    await pepper.getByRole('button', { name: 'Page', exact: true }).click();
+    await pepper.getByRole('heading', { name: 'The hedge' }).waitFor();
+    assert.equal(await pepper.getByRole('link', { name: 'Cats' }).getAttribute('href'), 'https://cats.example/hedge');
+    assert.deepEqual(await pepper.locator('.block').evaluateAll((all) => all.map((block) => (block.querySelector('.links') ? 'links' : block.tagName === 'FIGURE' ? 'picture' : block.classList.contains('gallery') ? 'gallery' : 'text'))), ['links', 'text', 'picture', 'gallery']);
+    await eventually(() => pepper.evaluate(() => [...document.querySelectorAll('.block img')].length === 2 && [...document.querySelectorAll('.block img')].every((image) => image.naturalWidth > 0)), 'the pictures open for others');
+    await shot(pepper, 'profile');
+
+    // Following them and a Space puts their posts in one's home feed; unfollowing takes them out.
+    await mochi.goto(`${origin}/home`);
+    await write(mochi, 'Hedge news', 'Everyone');
+    await write(mochi, 'Only the hedge', 'Hedge');
+    await eventually(() => sql("select count(*) from posts where text in ('Hedge news', 'Only the hedge')") === '2', 'posted');
+    const space = sql("select id from spaces where name = 'Hedge'");
+    await pepper.goto(`${origin}/s/${space}/posts`);
+    await button(pepper, 'Add to home feed').click();
+    await button(pepper, 'In your home feed').waitFor();
+    await pepper.goto(`${origin}/home`);
+    await post(pepper, 'Only the hedge').waitFor();
+    assert.equal(await post(pepper, 'Hedge news').count(), 0, 'not followed yet');
+    await pepper.goto(`${origin}/u/comfrey`);
+    await button(pepper, 'Follow').click();
+    await button(pepper, 'Following').waitFor();
+    await pepper.goto(`${origin}/home`);
+    await post(pepper, 'Hedge news').locator('.who-wrote', { hasText: 'Comfrey <b>Green</b>' }).waitFor();
+    await post(pepper, 'Hedge news').locator('header .avatar img').waitFor();
+    await pepper.goto(`${origin}/u/mallow`);
+    await button(pepper, 'Who you follow').click();
+    await pepper.locator('.dialog li', { hasText: 'Comfrey' }).getByRole('button', { name: /^Stop following/ }).click();
+    await pepper.getByText('Nobody yet.').waitFor();
+    await pepper.locator('.dialog li', { hasText: 'Hedge' }).getByRole('button', { name: 'Follow Hedge' }).click();
+    await eventually(() => sql("select count(*) from space_follows f join accounts a on a.id = f.account where a.name = 'mallow'") === '0', 'the Space is left');
+    await button(pepper, 'Close').click();
+    await pepper.getByRole('link', { name: 'Home', exact: true }).click();
+    await pepper.getByText('Nothing here yet.').waitFor();
+
+    // Writing to them from their profile.
+    await pepper.goto(`${origin}/u/comfrey`);
+    await button(pepper, 'Message').click();
+    await pepper.locator('.composer textarea').waitFor();
+    assert.equal(sql("select count(*) from spaces d join members m on m.space = d.id join accounts a on a.id = m.account where d.dm is not null and a.name = 'mallow'"), '1');
+    // Nobody of that name.
+    await pepper.goto(`${origin}/u/nobody-at-all`);
+    await pepper.getByText('There is nobody here called @nobody-at-all.').waitFor();
+  },
+
+  /** Activity: what others did, marked until it is seen, and a notification that leads to the post. */
+  async activity() {
+    const mochi = await signUp('sowthistle', { on: await wholeBrowser(), permissions: ['notifications'] });
+    const pepper = await signUp('plantain');
+    const read = await fakePush(mochi, '/push/sowthistle');
+    await turnOnNotifications(mochi);
+    await mochi.keyboard.press('Escape');
+    await mochi.goto(`${origin}/home`);
+    await write(mochi, 'A small thistle', 'Everyone');
+    await eventually(() => sql("select count(*) from posts where text = 'A small thistle'") === '1', 'posted');
+    const id = sql("select id from posts where text = 'A small thistle'");
+    await lookAway(mochi, true);
+    await wait(300);
+
+    await pepper.goto(`${origin}/p/${id}`);
+    await post(pepper, 'A small thistle').getByRole('button', { name: /^Like/ }).click();
+    const box = pepper.getByRole('textbox', { name: 'Write a comment' });
+    await box.fill('Prickly, @sowthistle');
+    await box.press('Enter');
+    await mochi.getByRole('button', { name: /^Feed, \d+ new in activity/ }).waitFor();
+    // The like and the comment have one of their own each.
+    await eventually(async () => (await notifications(mochi)).some((one) => one.tag === `post-${id}` && one.url === `/p/${id}`), 'a notification');
+
+    // A click on it opens the post, and it goes away.
+    await lookAway(mochi, false);
+    await mochi.context().serviceWorkers()[0].evaluate(async (tag) => {
+      const [notification] = await registration.getNotifications({ tag });
+      dispatchEvent(new NotificationEvent('notificationclick', { notification }));
+    }, `post-${id}`);
+    await mochi.waitForURL(`${origin}/p/${id}`);
+    await mochi.locator('.comment', { hasText: 'Prickly' }).waitFor();
+    await eventually(async () => !(await notifications(mochi)).some((one) => one.tag === `post-${id}` || one.tag === `likes-${id}`), 'put away');
+
+    await mochi.getByRole('button', { name: /^Feed/ }).click();
+    await mochi.waitForURL(`${origin}/activity`);
+    await mochi.locator('.activity li', { hasText: 'liked your post' }).waitFor();
+    await mochi.locator('.activity li', { hasText: /commented on your post|mentioned you/ }).waitFor();
+    await mochi.locator('.activity li[data-new]').first().waitFor();
+    await shot(mochi, 'activity');
+    await mochi.getByRole('button', { name: 'Feed', exact: true }).waitFor();
+    await mochi.reload();
+    await mochi.locator('.activity li').first().waitFor();
+    assert.equal(await mochi.locator('.activity li[data-new]').count(), 0, 'seen is remembered');
+
+    // Older ones stay when something new comes, and what is being read doesn't move.
+    sql(`insert into activity (id, account, at, what, by, post, seen) select gen_random_uuid(), a.id, 0, 'like', b.id, '${id}', true from accounts a, accounts b, generate_series(1, 90) where a.name = 'sowthistle' and b.name = 'plantain'`);
+    await mochi.reload();
+    await button(mochi, 'Show older').click();
+    await eventually(async () => (await mochi.locator('.activity li').count()) === 92, 'all of them');
+    const place = () => mochi.evaluate(() => { const feed = document.querySelector('.feed'); const row = feed.querySelectorAll('li')[feed.querySelectorAll('li').length - 40]; return row.getBoundingClientRect().top; });
+    await mochi.evaluate(() => { const feed = document.querySelector('.feed'); feed.querySelectorAll('li')[52].scrollIntoView(); });
+    await wait(300);
+    const was = await place();
+    await box.fill('Still prickly');
+    await box.press('Enter');
+    await eventually(async () => (await mochi.locator('.activity li').count()) === 93, 'one more, and none lost');
+    await wait(300);
+    assert.ok(Math.abs((await place()) - was) < 2, 'it stood still');
+    await mochi.reload();
+    await mochi.locator('.activity li').first().waitFor();
+    await mochi.locator('.activity .happened').first().click();
+    await mochi.waitForURL(`${origin}/p/${id}`);
+  },
+
+  /** A post written offline is sent later, a draft is kept, and a refused post says so. */
+  async later() {
+    const page = await signUp('charlock');
+    await page.goto(`${origin}/home`);
+    await write(page, 'Before the fog', 'Everyone');
+    await eventually(() => sql("select count(*) from posts where text = 'Before the fog'") === '1', 'posted');
+    await page.reload();
+    await post(page, 'Before the fog').waitFor();
+    const context = page.context();
+    let blocked = true;
+    let live;
+    await context.routeWebSocket(/live/, (socket) => {
+      if (blocked) return socket.close();
+      live = socket.connectToServer();
+    });
+    await page.reload();
+    await page.getByText("You're offline. Feeds aren't kept on this device").waitFor();
+    await write(page, 'From inside the fog');
+    await page.locator('article.unsent', { hasText: 'From inside the fog' }).getByText("Waiting. It is sent when you're back.").waitFor();
+    await shot(page, 'feed-offline');
+    // Saved, a moment later.
+    await wait(800);
+    await page.reload();
+    await page.locator('article.unsent', { hasText: 'From inside the fog' }).waitFor();
+    await post(page, 'Before the fog').waitFor({ state: 'detached' });
+    blocked = false;
+    // The network is back, and nobody has to do anything. An attempt that hangs since a second isn't waited for.
+    await wait(1200);
+    await page.evaluate(() => dispatchEvent(new Event('online')));
+    await post(page, 'From inside the fog').locator('.who-wrote').waitFor();
+    await post(page, 'Before the fog').waitFor();
+    assert.equal(await page.locator('article.post', { hasText: 'From inside the fog' }).count(), 1, 'once');
+    assert.equal(sql("select count(*) from posts where text = 'From inside the fog'"), '1');
+
+    // A draft is still there after leaving.
+    const box = page.getByRole('textbox', { name: 'Write a post' });
+    await box.fill('Half a thought');
+    await page.getByRole('link', { name: 'Activity' }).click();
+    await page.waitForURL(`${origin}/activity`);
+    await page.getByRole('link', { name: 'Home', exact: true }).click();
+    await eventually(async () => (await box.inputValue()) === 'Half a thought', 'the draft is back');
+    await box.fill('');
+
+    // Refused by the server: it says so, and can be tried again or thrown away.
+    await button(page, 'Back').count();
+    await page.goto(`${origin}/`);
+    await makeSpace(page, 'Fogbank');
+    await page.getByRole('button', { name: /^Feed/ }).click();
+    await post(page, 'Before the fog').waitFor();
+    sql("delete from members where account = (select id from accounts where name = 'charlock')");
+    await write(page, 'For a Space that is gone', 'Fogbank');
+    const refused = page.locator('article.unsent', { hasText: 'For a Space that is gone' });
+    await refused.getByText('Not posted.').waitFor();
+    await refused.getByRole('button', { name: 'Try again' }).click();
+    await refused.getByText('Not posted.').waitFor();
+    await refused.getByRole('button', { name: 'Discard' }).click();
+    await refused.waitFor({ state: 'detached' });
+  },
+
+  /** Who may do what in a Space's posts, and what a post can hold. */
+  async rules() {
+    const mochi = await signUp('orache');
+    await makeSpace(mochi, 'Verge');
+    const link = await invite(mochi);
+    const pepper = await signUp('burnet');
+    await join_(pepper, link);
+    await pepper.getByPlaceholder('Message #general').waitFor();
+    const space = mochi.url().split('/')[4];
+    await mochi.goto(`${origin}/s/${space}/posts`);
+
+    // Someone is offered after an `@`, and the mention is marked for them.
+    const box = mochi.locator('.column > .writer textarea');
+    await box.fill('Hello @bur');
+    await mochi.locator('.writer .suggestions button', { hasText: 'burnet' }).click();
+    await eventually(async () => (await box.inputValue()).startsWith('Hello @burnet'), 'completed');
+    await box.pressSequentially(' see http://cats.test/cat');
+    await mochi.locator('.writer').getByRole('button', { name: 'Post', exact: true }).click();
+    await eventually(() => sql("select count(*) from posts where text like 'Hello @burnet%' and embeds is not null") === '1', 'posted, with a preview');
+    await pepper.goto(`${origin}/s/${space}/posts`);
+    await post(pepper, 'Hello').locator('.mention.me', { hasText: '@burnet' }).waitFor();
+    await post(pepper, 'Hello').locator('.embed .title', { hasText: 'A cat on a <b>wall</b>' }).waitFor();
+    await shot(pepper, 'post-embed');
+    assert.equal(await button(pepper, 'Remove this preview').count(), 0);
+    assert.equal(await post(pepper, 'Hello').getByRole('button', { name: 'More' }).count(), 1);
+    await post(pepper, 'Hello').getByRole('button', { name: 'More' }).click();
+    assert.equal(await button(pepper, 'Edit').count() + (await button(pepper, 'Delete').count()) + (await button(pepper, 'Change who sees it').count()), 0, "not theirs to change");
+    // The menu is done with by keyboard too.
+    await pepper.keyboard.press('Escape');
+    await button(pepper, 'Copy the link').waitFor({ state: 'detached' });
+    await mochi.reload();
+    await post(mochi, 'Hello').getByRole('button', { name: 'Remove this preview' }).click();
+    await mochi.locator('.embed').waitFor({ state: 'detached' });
+    await pepper.reload();
+    await post(pepper, 'Hello').waitFor();
+    assert.equal(await pepper.locator('.embed').count(), 0);
+
+    // Before others have commented it can go to anyone, and after that only to fewer.
+    const choices = async () => {
+      await post(mochi, 'Hello').getByRole('button', { name: 'More' }).click();
+      await button(mochi, 'Change who sees it').click();
+      await mochi.locator('.choices button').first().waitFor();
+      const all = await mochi.locator('.choices button').allTextContents();
+      await button(mochi, 'Close').click();
+      return all;
+    };
+    assert.deepEqual(await choices(), ['Everyone', 'Followers', 'Only me', 'Verge']);
+    await post(pepper, 'Hello').getByRole('link', { name: 'Comments' }).click();
+    await pepper.getByRole('textbox', { name: 'Write a comment' }).fill('Hello yourself');
+    await button(pepper, 'Send').click();
+    await eventually(() => sql("select count(*) from comments where text = 'Hello yourself'") === '1', 'commented');
+    await mochi.reload();
+    assert.deepEqual(await choices(), ['Only me', 'Verge']);
+
+    // A timeout stops writing and liking, and says until when.
+    await pepper.goto(`${origin}/s/${space}/posts`);
+    await pepper.locator('.column > .writer').waitFor();
+    await mochi.goto(`${origin}/s/${space}`);
+    await mochi.locator('.member', { hasText: 'burnet' }).click();
+    await button(mochi, 'Time out').click();
+    await pepper.getByText('You are timed out until').waitFor();
+    assert.equal(await pepper.locator('.column > .writer').count(), 0);
+    assert.equal(await post(pepper, 'Hello').getByRole('button', { name: /^Like/ }).isDisabled(), true);
+    await post(pepper, 'Hello').getByRole('link', { name: /^Comments/ }).click();
+    await pepper.locator('.comments').getByText('You are timed out until').waitFor();
+  },
+
+  /** On a phone: one pane at a time, with a way back, and nothing sticking out. */
+  async narrow() {
+    const page = await signUp('goosegrass', { viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true, colorScheme: 'light' });
+    await makeSpace(page, 'Ditch');
+    const fits = async () => assert.equal(await page.evaluate(() => [...document.querySelectorAll('.social *')].every((part) => part.closest('.places') || part.getBoundingClientRect().right <= innerWidth + 0.5) && document.documentElement.scrollWidth <= innerWidth), true, 'nothing sticks out');
+    await button(page, 'Back to the channels').click().catch(() => {});
+    await page.getByRole('button', { name: /^Feed/ }).click();
+    await page.waitForURL(`${origin}/home`);
+    assert.equal(await page.locator('.rail').isVisible(), false);
+    await write(page, 'A very-long-word-that-has-no-place-to-break-at-all-and-goes-on-and-on-and-on-and-on-and-on', 'Everyone');
+    const chooser = page.waitForEvent('filechooser');
+    await button(page, 'Add pictures or videos').click();
+    await (await chooser).setFiles({ name: 'wide.png', mimeType: 'image/png', buffer: png(1600, 500) });
+    await page.locator('.chosen li small').waitFor();
+    await write(page, 'With a picture http://cats.test/cat', 'Everyone');
+    await post(page, 'With a picture').locator('.embed img').waitFor().catch(() => {});
+    await post(page, 'With a picture').locator('.files img').waitFor();
+    await fits();
+    await shot(page, 'phone-feed');
+    await post(page, 'With a picture').locator('.when').click();
+    await page.waitForURL(/\/p\//);
+    await fits();
+    await shot(page, 'phone-post');
+    await button(page, 'Back').click();
+    await page.waitForURL(`${origin}/home`);
+    await page.getByRole('link', { name: 'You', exact: true }).click();
+    await post(page, 'With a picture').waitFor();
+    await fits();
+    await shot(page, 'phone-profile');
+    await page.getByRole('link', { name: 'Home', exact: true }).click();
+    await button(page, 'Back').click();
+    await page.locator('.channels').waitFor();
+    await page.locator('.channels .channel button', { hasText: 'Posts' }).click();
+    await page.waitForURL(/\/posts$/);
+    await fits();
+    await button(page, 'Back').click();
+    await page.locator('.channels').waitFor();
+    await shot(page, 'phone-list-posts');
+  },
+
   /** Mentions: offered while writing, drawn as chips, counted, and how much someone hears of. */
   async mentions() {
     const mochi = await signUp('yarrow');
@@ -276,8 +966,7 @@ const parts = {
     await makeSpace(mochi, 'Herbs');
     const link = await invite(mochi);
     // The usual headless browser shows no notifications. The whole one does.
-    whole = await chromium.launch({ channel: 'chromium' });
-    const pepper = await signUp('hyssop', { on: whole, permissions: ['notifications'] });
+    const pepper = await signUp('hyssop', { on: await wholeBrowser(), permissions: ['notifications'] });
     await join_(pepper, link);
     await pepper.getByPlaceholder('Message #general').waitFor();
     const read = await fakePush(pepper, '/push/hyssop');
@@ -496,7 +1185,22 @@ const parts = {
   /** Roles, a private channel, invites, a timeout and a ban. */
   async space() {
     const basil = await signUp('basil');
+    await makeSpace(basil, 'Pantry');
+    // A link to a Space so new that this device's saved copy doesn't have it goes there, and not to another one.
     await makeSpace(basil, 'Kitchen');
+    await basil.locator('.channels .title', { hasText: 'Kitchen' }).waitFor();
+    const kitchen = new URL(basil.url()).pathname;
+    await basil.goto(origin + kitchen.split('/').slice(0, 3).join('/') + '/posts');
+    await basil.getByText('Posts in Kitchen').waitFor();
+    await wait(500);
+    assert.ok(basil.url().endsWith('/posts'), 'it stays there');
+    await basil.goto(origin + kitchen);
+    await basil.getByPlaceholder('Message #general').waitFor();
+    // To one they aren't in, there is nowhere to go, and it doesn't load for ever.
+    await basil.goto(`${origin}/s/${randomUUID()}`);
+    await basil.getByPlaceholder('Message #general').waitFor();
+    await basil.goto(origin + kitchen);
+    await basil.locator('.channels .title', { hasText: 'Kitchen' }).waitFor();
     const link = await invite(basil);
     const clove = await signUp('clove');
     await join_(clove, link);
@@ -1264,7 +1968,7 @@ try {
   process.exitCode = results.every((result) => result.status === 'fulfilled') && !wrong.length ? 0 : 1;
 } finally {
   await browser.close();
-  await whole?.close();
+  await (await whole)?.close();
   await server.drop();
   site.close();
 }

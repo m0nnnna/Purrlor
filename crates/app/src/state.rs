@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, rc::Rc};
 
 use dioxus::prelude::*;
 use futures_channel::oneshot;
-use purrlor_core::{Badge, Client, Place, Status, Store, now, protocol::{Account, Action, Channel, Code, Failure, File, Id, Kind, Member, Permission}};
+use purrlor_core::{Badge, Client, Place, Status, Store, now, protocol::{Account, Action, Channel, Code, Failure, File, Feed, Id, Kind, Member, Permission, Post}};
 use serde_json::{Value, json};
 
 use crate::{host, page, words};
@@ -12,7 +12,7 @@ use crate::{host, page, words};
 const BURST: i64 = 50;
 
 /// Where someone is, which is also the page's address.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub enum At {
     #[default]
     Nowhere,
@@ -23,6 +23,14 @@ pub enum At {
     Invite(Id),
     /// Letting the desktop app in.
     Connect,
+    /// Home, everyone, or a Space's posts.
+    Feed(Feed),
+    /// One post with its comments.
+    Post(Id),
+    /// A profile, by the account's name without its `@`.
+    Person(String),
+    /// What others did with one's posts.
+    Activity,
 }
 
 impl At {
@@ -30,22 +38,34 @@ impl At {
         let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
         match parts[..] {
             ["s", space] => space.parse().map_or(Self::Nowhere, |space| Self::Space(space, None)),
+            ["s", space, "posts"] => space.parse().map_or(Self::Nowhere, |space| Self::Feed(Feed::Space(space))),
             ["s", space, channel] => space.parse().map_or(Self::Nowhere, |space| Self::Space(space, channel.parse().ok())),
             ["invite", invite] => invite.parse().map_or(Self::Nowhere, Self::Invite),
             ["dms"] => Self::Dms,
             ["connect"] => Self::Connect,
+            ["home"] => Self::Feed(Feed::Home),
+            ["everyone"] => Self::Feed(Feed::Everyone),
+            ["p", post] => post.parse().map_or(Self::Nowhere, Self::Post),
+            ["u", name] if name.len() <= 320 && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-:".contains(&byte)) => Self::Person(name.into()),
+            ["activity"] => Self::Activity,
             _ => Self::Nowhere,
         }
     }
 
-    pub fn path(self) -> String {
-        match self {
+    pub fn path(&self) -> String {
+        match *self {
             Self::Nowhere => "/".into(),
             Self::Dms => "/dms".into(),
             Self::Space(space, None) => format!("/s/{space}"),
             Self::Space(space, Some(channel)) => format!("/s/{space}/{channel}"),
             Self::Invite(invite) => format!("/invite/{invite}"),
             Self::Connect => "/connect".into(),
+            Self::Feed(Feed::Space(space)) => format!("/s/{space}/posts"),
+            Self::Feed(Feed::Everyone) => "/everyone".into(),
+            Self::Feed(_) => "/home".into(),
+            Self::Post(post) => format!("/p/{post}"),
+            Self::Person(ref name) => format!("/u/{name}"),
+            Self::Activity => "/activity".into(),
         }
     }
 }
@@ -72,6 +92,14 @@ pub enum Open {
     View(File),
     /// Looking through a Space, starting in one channel or in all.
     Search(Id, Option<Id>),
+    /// Reposting a post with words of one's own.
+    Repost(Rc<Post>),
+    /// Who a post of one's own is for.
+    Audience(Rc<Post>),
+    /// One's own profile and page.
+    EditProfile,
+    /// Who and which Spaces one follows.
+    Following,
 }
 
 /// A message someone wants to be taken to.
@@ -242,6 +270,14 @@ impl App {
         self.client.read().as_ref().and_then(|handle| handle.0.store(work).ok()).unwrap_or_default()
     }
 
+    /// Whether something that isn't here is really gone: the server has said how this Space is now, or without one,
+    /// which Spaces there are. A link to something new must not end up somewhere else before that. Without a
+    /// connection there is nobody to ask.
+    pub fn sure(&self, space: Option<Id>) -> bool {
+        self.tick.read();
+        (self.status)() == Status::Offline || self.now().is_some_and(|client| client.heard(space))
+    }
+
     /// Draws or runs again whenever the store may have changed.
     pub fn changed(&self) {
         self.tick.read();
@@ -294,11 +330,11 @@ impl App {
 
     pub fn go(mut self, at: At) {
         if *self.at.peek() != at {
-            self.at.set(at);
-            page::call("go", &[json!(at.path()), json!(false)]);
             if let At::Space(space, Some(channel)) = at {
                 self.remember(space, channel);
             }
+            page::call("go", &[json!(at.path()), json!(false)]);
+            self.at.set(at);
         }
     }
 
@@ -324,8 +360,13 @@ impl App {
 
     /// Goes there without a step for the back button.
     pub fn move_to(mut self, at: At) {
-        self.at.set(at);
         page::call("go", &[json!(at.path()), json!(true)]);
+        self.at.set(at);
+    }
+
+    /// Back to where they came from, or there if they came from nowhere in the app.
+    pub fn back(&self, otherwise: At) {
+        page::call("back", &[json!(otherwise.path())]);
     }
 
     fn remember(&self, space: Id, channel: Id) {

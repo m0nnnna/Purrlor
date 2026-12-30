@@ -1,0 +1,355 @@
+//! A post, as feeds and its own page show it.
+use std::rc::Rc;
+
+use dioxus::prelude::*;
+use purrlor_core::{Pending, now, protocol::{Action, Answer, Audience, Id, MAX_TEXT, Mentions, Permission, Post, Query}};
+use serde_json::json;
+
+use crate::{
+    chat::Text, embeds::Embeds, files::Files, host, mentions::Marks, page, social::{Face, To, Who, allowed, audience_name, audiences, home, is_bare, profile_of, use_social, with_waiting},
+    state::{App, Ask, At, Open, use_app}, ui::{Dialog, Icon, Spinner}, words, write::{Compose, Edit},
+};
+
+/// What a text mentions, to draw its words by. There are no roles outside a channel.
+pub fn marks(app: App, mentions: &[String]) -> Option<Rc<Marks>> {
+    let me = app.account()?.name;
+    (!mentions.is_empty()).then(|| Rc::new(Marks { mentions: Mentions { people: mentions.to_vec(), ..Mentions::default() }, roles: vec![], me, mine: vec![] }))
+}
+
+/// A button that opens a short list of others. It closes when one is chosen, on Escape, and on a press beside it.
+#[component]
+pub fn Menu(label: String, icon: &'static str, #[props(default)] count: i64, #[props(default)] pressed: bool, children: Element) -> Element {
+    let mut open = use_signal(|| false);
+    let id = use_hook(|| format!("menu-{}", Id::new()));
+    use_effect({
+        let id = id.clone();
+        move || {
+            if open() {
+                page::call("enter", &[json!(format!("{id}-list"))]);
+            }
+        }
+    });
+    rsx! {
+        span { id: "{id}", class: "menu-at",
+            onkeydown: {
+                let id = id.clone();
+                move |event: KeyboardEvent| {
+                    if open() && event.key() == Key::Escape {
+                        event.stop_propagation();
+                        open.set(false);
+                        page::call("enter", &[json!(id)]);
+                    }
+                }
+            },
+            button { class: "act", r#type: "button", title: "{label}", "aria-label": if count > 0 { "{label}, {count}" } else { "{label}" }, "aria-expanded": if open() { "true" } else { "false" }, "data-on": if pressed { "true" }, onclick: move |_| open.toggle(),
+                Icon { name: icon }
+                if count > 0 {
+                    span { "{count}" }
+                }
+            }
+            if open() {
+                span { class: "away", onclick: move |_| open.set(false) }
+                div { id: "{id}-list", class: "menu", role: "group", "aria-label": "{label}", onclick: move |_| open.set(false), {children} }
+            }
+        }
+    }
+}
+
+/// Something about a post that was refused, with what can be done about it.
+#[component]
+pub fn Refused(pending: Pending, what: String) -> Element {
+    let app = use_app();
+    let Some(code) = pending.failed else { return rsx! {} };
+    let seq = pending.seq;
+    rsx! {
+        p { class: "failed", role: "alert", Icon { name: "warn" } "{what} {words::why(code)}"
+            button { class: "link", r#type: "button", onclick: move |_| drop(app.now().map(|client| client.retry(seq))), "Try again" }
+            button { class: "link", r#type: "button", onclick: move |_| drop(app.now().map(|client| client.drop_unsent(seq))), "Discard" }
+        }
+    }
+}
+
+/// A post, with what waits to be sent about it. `full` is on its own page.
+#[component]
+pub fn Card(post: Rc<Post>, #[props(default)] full: bool) -> Element {
+    let app = use_app();
+    let social = use_social();
+    let waiting = (social.queue)();
+    let refused: Vec<Pending> = waiting.waiting.iter().filter(|pending| {
+        pending.failed.is_some() && crate::social::about(&pending.action) == Some(post.id)
+            && matches!(pending.action, Action::PostEdit { .. } | Action::PostAudience { .. } | Action::PostDelete { .. } | Action::PostUnembed { .. })
+    }).cloned().collect();
+    let Some(post) = with_waiting(&post, &waiting.waiting) else { return rsx! {} };
+    let mine = app.account().is_some_and(|account| account.id == post.by.account);
+    let id = post.id;
+    let notes = rsx! {
+        for pending in refused {
+            Refused { key: "{pending.seq}", what: if matches!(pending.action, Action::PostDelete { .. }) { "Not deleted." } else { "Your change wasn't saved." }, pending }
+        }
+    };
+    // A repost without a word of its own: the post it shows is what one reads and answers.
+    if is_bare(&post) {
+        let by = post.by.clone();
+        return rsx! {
+            article { class: "post", "aria-label": "Repost by {crate::social::called(&by)}",
+                p { class: "reposted",
+                    Icon { name: "repost" }
+                    To { at: profile_of(app, &by), "{crate::social::called(&by)} @{crate::social::handle(&by.name, &home(app))}" }
+                    " reposted"
+                }
+                if let Some(original) = post.original.clone() {
+                    Body { key: "{original.id}", post: Rc::<Post>::from(original), full }
+                } else {
+                    p { class: "gone", "The original post isn't there any more, or isn't for you." }
+                    if mine {
+                        button { class: "link", r#type: "button", onclick: move |_| social.act(app, Action::PostDelete { post: id }), "Take back your repost" }
+                    }
+                }
+                {notes}
+            }
+        };
+    }
+    rsx! {
+        article { class: "post", "aria-label": "Post by {crate::social::called(&post.by)}",
+            Body { key: "{post.id}", post: post.clone(), full }
+            {notes}
+        }
+    }
+}
+
+/// Who wrote it, when and for whom.
+#[component]
+fn Head(post: Rc<Post>) -> Element {
+    let app = use_app();
+    let at = At::Post(post.id);
+    rsx! {
+        header {
+            To { at: profile_of(app, &post.by), hidden: true, Face { person: post.by.clone() } }
+            div {
+                Who { person: post.by.clone() }
+                p { class: "about",
+                    To { at, class: "when", time { "{words::moment(post.at, now())}" } }
+                    span { "{audience_name(app, post.audience)}" }
+                    if post.edited {
+                        span { "edited" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn Body(post: Rc<Post>, full: bool) -> Element {
+    let app = use_app();
+    let social = use_social();
+    let mut editing = use_signal(|| false);
+    let id = post.id;
+    let mine = app.account().is_some_and(|account| account.id == post.by.account);
+    let space = matches!(post.audience, Audience::Space(_));
+    let may_edit = mine && allowed(app, post.audience, Permission::PostCreate);
+    let may_delete = mine || (space && allowed(app, post.audience, Permission::MessageDelete));
+    let may_like = post.liked || allowed(app, post.audience, Permission::MessageReact);
+    // Only what is public anyway, or within the same Space.
+    let may_repost = post.audience == Audience::Public || (space && allowed(app, post.audience, Permission::PostCreate));
+    let ask = Ask { title: "Delete this post?".into(), text: "It is gone for everyone, with its comments, and can't be brought back.".into(), yes: "Delete it".into(), action: Action::PostDelete { post: id } };
+    let (liked, likes, reposted) = (post.liked, post.likes, post.reposted);
+    let original = post.original.clone();
+    let (audience, shared) = (post.audience, post.clone());
+    let again = post.clone();
+    rsx! {
+        Head { post: post.clone() }
+        if editing() {
+            Edit {
+                id: "edit-{id}", text: post.text.clone(), most: MAX_TEXT, empty: !post.files.is_empty(),
+                onsave: {
+                    let old = post.text.clone();
+                    move |text: String| {
+                        if text != old {
+                            social.act(app, Action::PostEdit { post: id, text });
+                        }
+                        editing.set(false);
+                    }
+                },
+                oncancel: move |()| editing.set(false),
+            }
+        } else if !post.text.is_empty() {
+            Text { text: post.text.clone(), edited: false, marks: marks(app, &post.mentions) }
+        }
+        if !post.files.is_empty() {
+            Files { files: post.files.clone() }
+        }
+        if !post.embeds.is_empty() {
+            Embeds { of: id, embeds: post.embeds.clone(), onremove: mine.then(|| EventHandler::new(move |url| social.act(app, Action::PostUnembed { post: id, url }))) }
+        }
+        if post.repost {
+            if let Some(original) = original {
+                Quote { post: Rc::<Post>::from(original) }
+            } else {
+                p { class: "quoted-post gone", "The original post isn't there any more, or isn't for you." }
+            }
+        }
+        footer {
+            button {
+                class: "act like", r#type: "button", disabled: !may_like, "data-on": if liked { "true" },
+                title: if liked { "Take back your like" } else { "Like" },
+                "aria-label": if likes > 0 { "Like, {likes}" } else { "Like" },
+                "aria-pressed": if liked { "true" } else { "false" },
+                onclick: move |_| social.act(app, Action::PostLike { post: id, liked: !liked }),
+                Icon { name: "heart" }
+                if likes > 0 {
+                    span { "{likes}" }
+                }
+            }
+            if full {
+                span { class: "act", title: "Comments", Icon { name: "comment" } span { "{post.comments}" } }
+            } else {
+                To {
+                    at: At::Post(id), class: "act", label: if post.comments > 0 { format!("Comments, {}", post.comments) } else { "Comments".into() },
+                    onclick: move |()| { let mut answer = social.answer; answer.set(true); },
+                    Icon { name: "comment" }
+                    if post.comments > 0 {
+                        span { "{post.comments}" }
+                    }
+                }
+            }
+            if may_repost {
+                Menu { label: "Repost", icon: "repost", count: post.reposts, pressed: reposted.is_some(),
+                    if let Some(repost) = reposted {
+                        button { r#type: "button", onclick: move |_| social.act(app, Action::PostDelete { post: repost }), "Take back your repost" }
+                    } else {
+                        button { r#type: "button", onclick: move |_| social.act(app, Action::PostCreate { post: Id::new(), audience, text: String::new(), files: vec![], repost: Some(id) }), "Repost now" }
+                    }
+                    button { r#type: "button", onclick: move |_| app.show(Open::Repost(shared.clone())), "Repost with your words" }
+                }
+            } else if post.reposts > 0 {
+                span { class: "act", title: "Reposts", Icon { name: "repost" } span { "{post.reposts}" } }
+            }
+            Menu { label: "More", icon: "more",
+                button { r#type: "button", onclick: move |_| { page::call("copy", &[json!(format!("{}{}", host::origin(), At::Post(id).path()))]); app.say("Copied."); }, "Copy the link" }
+                if may_edit {
+                    button { r#type: "button", onclick: move |_| editing.set(true), "Edit" }
+                }
+                if mine {
+                    button { r#type: "button", onclick: move |_| app.show(Open::Audience(again.clone())), "Change who sees it" }
+                }
+                if may_delete {
+                    button { class: "danger", r#type: "button", onclick: move |_| app.show(Open::Ask(ask.clone())), "Delete" }
+                }
+            }
+        }
+    }
+}
+
+/// The post another one reposts with words of its own.
+#[component]
+fn Quote(post: Rc<Post>) -> Element {
+    let app = use_app();
+    rsx! {
+        div { class: "quoted-post",
+            Head { post: post.clone() }
+            if !post.text.is_empty() {
+                Text { text: post.text.clone(), edited: false, marks: marks(app, &post.mentions) }
+            }
+            if !post.files.is_empty() {
+                Files { files: post.files.clone() }
+            }
+            if !post.embeds.is_empty() {
+                Embeds { of: post.id, embeds: post.embeds.clone() }
+            }
+            if post.repost {
+                To { at: At::Post(post.id), class: "link", "It reposts another post" }
+            }
+        }
+    }
+}
+
+/// A new post of one's own that the server doesn't have yet.
+#[component]
+pub fn Unsent(pending: Pending) -> Element {
+    let app = use_app();
+    let Action::PostCreate { audience, text, files, repost, .. } = pending.action.clone() else { return rsx! {} };
+    // A repost without a word shows on the post it reposts.
+    if pending.failed.is_none() && text.is_empty() && files.is_empty() {
+        return rsx! {};
+    }
+    let refused = pending.failed.is_some();
+    rsx! {
+        article { class: "post unsent", "aria-label": "Your post that isn't sent yet", "data-failed": if refused { "true" },
+            p { class: "about", span { "{audience_name(app, audience)}" } if repost.is_some() { span { "with a repost" } } }
+            if !text.is_empty() {
+                Text { text: text.clone(), edited: false, marks: None }
+            }
+            if !files.is_empty() {
+                Files { files }
+            }
+            if refused {
+                Refused { what: if text.is_empty() && repost.is_some() { "Not reposted." } else { "Not posted." }, pending }
+            } else {
+                p { class: "quiet", role: "status", if (app.status)() == purrlor_core::Status::Online { "Sending…" } else { "Waiting. It is sent when you're back." } }
+            }
+        }
+    }
+}
+
+/// Reposting with words of one's own.
+#[component]
+pub fn RepostWindow(post: Rc<Post>) -> Element {
+    let app = use_app();
+    rsx! {
+        Dialog { title: "Repost with your words", onclose: move |()| app.close(),
+            div { class: "body social-window",
+                Compose { repost: post.clone(), onsent: move |()| app.close() }
+                Quote { post }
+            }
+        }
+    }
+}
+
+/// Changing who a post is for.
+#[component]
+pub fn AudienceWindow(post: Rc<Post>) -> Element {
+    let app = use_app();
+    let (id, now, comments, me) = (post.id, post.audience, post.comments, post.by.account);
+    let original = post.original.clone().map(|original| original.audience);
+    // Whether anyone else has commented: then it can only go to fewer people.
+    let others = use_resource(move || async move {
+        if comments == 0 {
+            return Some(false);
+        }
+        match app.now()?.get(Query::Post { post: id }).await {
+            Ok(Answer::Post { comments, more, .. }) => Some(more || comments.iter().any(|comment| comment.by.account != me)),
+            _ => None,
+        }
+    });
+    let repost = post.repost;
+    let social = use_social();
+    // Like any other change, it shows at once, and on the post if it can't be done.
+    let choose = move |new: Audience| {
+        if new != now {
+            social.act(app, Action::PostAudience { post: id, audience: new });
+        }
+        app.close();
+    };
+    rsx! {
+        Dialog { title: "Who sees it", onclose: move |()| app.close(),
+            div { class: "body",
+                match others() {
+                    None => rsx! { Spinner {} },
+                    Some(None) => rsx! { p { class: "wrong", "The server can't be reached, so this can't be changed now." } },
+                    Some(Some(others)) => rsx! {
+                        if others {
+                            p { class: "quiet", "Others have commented, so it can only go to fewer people." }
+                        }
+                        div { class: "choices",
+                            for to in audiences(app).into_iter().filter(|to| (!others || now.may_become(*to)) && (!repost || *to == Audience::OnlyMe || original.is_some_and(|original| to.may_repost(original)))) {
+                                button { key: "{to}", class: "wide", r#type: "button", "aria-pressed": if to == now { "true" } else { "false" }, onclick: move |_| choose(to), "{audience_name(app, to)}" }
+                            }
+                        }
+                        p { class: "quiet", "Anyone can follow you without asking, so “Followers” isn't private." }
+                    },
+                }
+            }
+        }
+    }
+}

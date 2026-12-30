@@ -75,6 +75,10 @@ pub fn use_notify() {
         let mentions: i64 = app.look(|store| store.unread()).values().map(|(_, mentions)| mentions).sum();
         let here = match (app.at)() {
             At::Space(space, Some(channel)) => app.channels(space).into_iter().find(|badge| badge.channel.id == channel).map(|badge| format!("#{} · ", badge.channel.name)),
+            At::Feed(_) => Some("Feed · ".into()),
+            At::Post(_) => Some("Post · ".into()),
+            At::Person(name) => Some(format!("@{name} · ")),
+            At::Activity => Some("Activity · ".into()),
             _ => None,
         };
         let count = if mentions > 0 { format!("({mentions}) ") } else { String::new() };

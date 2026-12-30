@@ -1,0 +1,632 @@
+//! What the screens for feeds, posts and profiles share. Posts aren't in the store: a screen asks for a page,
+//! and what was asked for is kept here while the app runs, so that going back finds it as it was. What someone
+//! has done and the server hasn't answered yet lies on top, from the outbox.
+use std::rc::Rc;
+
+use dioxus::prelude::*;
+use purrlor_core::{Pending, now, protocol::{Action, Activity, Answer, Audience, Code, Comment, Feed, Id, Permission, Person, Post, Profile, Query}};
+
+use crate::{files, host, state::{App, At, may, use_app}, ui::Avatar, words};
+
+/// Feeds and profiles that are kept for going back to.
+const KEPT: usize = 8;
+
+/// A feed as it was asked for: which, and whether only posts with pictures and videos.
+pub type Which = (Feed, bool);
+
+/// Where in a feed someone was: how far down, and the post at the top with how far into view it was.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Spot {
+    pub top: f64,
+    pub post: Option<(Id, f64)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Kept {
+    pub posts: Vec<Rc<Post>>,
+    pub more: bool,
+    /// The newest number there was, to hear of newer ones.
+    pub at: i64,
+}
+
+/// One post with the comments that were asked for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Thread {
+    pub post: Rc<Post>,
+    /// Oldest first.
+    pub comments: Vec<Comment>,
+    pub more: bool,
+}
+
+/// A profile as last seen, and which of its tabs was open.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Known {
+    pub name: String,
+    pub profile: Rc<Profile>,
+    pub tab: &'static str,
+}
+
+/// Who and which Spaces someone follows.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Follows {
+    pub people: Vec<Person>,
+    pub spaces: Vec<Id>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Social {
+    pub feeds: Signal<Vec<(Which, Kept)>>,
+    /// Written as someone scrolls, and nothing is drawn for that.
+    pub spots: CopyValue<Vec<(Which, Spot)>>,
+    pub thread: Signal<Option<Thread>>,
+    pub profiles: Signal<Vec<Known>>,
+    pub follows: Signal<Option<Follows>>,
+    /// Their own newest posts since the app started. A page that was asked for before the server had one is
+    /// missing it.
+    made: CopyValue<Vec<Rc<Post>>>,
+    pub activity: Signal<Option<(Vec<Activity>, bool)>>,
+    /// The post page is to put the cursor in the box for comments.
+    pub answer: CopyValue<bool>,
+    /// What waits in the outbox about posts.
+    pub queue: Memo<Rc<Queue>>,
+    /// What was last seen waiting, and what has been done since. The difference is what the server has answered.
+    had: CopyValue<Vec<Pending>>,
+    /// Which feed the server was last told is on the screen, counted so that only that one takes it back.
+    pub watching: CopyValue<u64>,
+}
+
+/// What is about posts in the outbox, and what has just left it: a new post or comment stays on the screen until
+/// the server's own copy of it is there.
+#[derive(Debug, Default, PartialEq)]
+pub struct Queue {
+    pub waiting: Vec<Pending>,
+    pub going: Vec<Pending>,
+}
+
+/// Whether a post is one of a feed's.
+fn belongs((feed, files): Which, post: &Post) -> bool {
+    match feed {
+        Feed::Home => true,
+        Feed::Everyone => post.audience == Audience::Public,
+        Feed::Space(space) => post.audience == Audience::Space(space),
+        Feed::Person(person) => person == post.by.account && (!files || !post.files.is_empty()),
+        Feed::Unknown => false,
+    }
+}
+
+pub fn use_social() -> Social {
+    use_context()
+}
+
+/// The post something in the outbox is about.
+pub fn about(action: &Action) -> Option<Id> {
+    match *action {
+        Action::PostCreate { post, .. } | Action::PostEdit { post, .. } | Action::PostAudience { post, .. } | Action::PostDelete { post } | Action::PostUnembed { post, .. } | Action::PostLike { post, .. }
+        | Action::CommentCreate { post, .. } | Action::CommentEdit { post, .. } | Action::CommentDelete { post, .. } => Some(post),
+        _ => None,
+    }
+}
+
+/// A repost without a word of its own.
+pub fn is_bare(post: &Post) -> bool {
+    post.repost && post.text.is_empty() && post.files.is_empty()
+}
+
+/// What an action does to a post, and to the one it shows.
+pub fn apply(post: &mut Post, action: &Action) {
+    if let Some(original) = &mut post.original {
+        apply(original, action);
+    }
+    let id = post.id;
+    match action {
+        Action::PostLike { post: of, liked } if *of == id && post.liked != *liked => {
+            post.liked = *liked;
+            post.likes = (post.likes + if *liked { 1 } else { -1 }).max(0);
+        }
+        Action::PostEdit { post: of, text } if *of == id => (post.text, post.edited) = (text.clone(), true),
+        Action::PostAudience { post: of, audience } if *of == id => post.audience = *audience,
+        Action::PostUnembed { post: of, url } if *of == id => post.embeds.retain(|embed| embed.url != *url),
+        Action::PostCreate { repost: Some(of), post: new, text, files, .. } if *of == id && post.reposted != Some(*new) => {
+            post.reposts += 1;
+            if text.trim().is_empty() && files.is_empty() {
+                post.reposted = Some(*new);
+            }
+        }
+        // Their own repost of it is taken back.
+        Action::PostDelete { post: of } if post.reposted == Some(*of) => (post.reposted, post.reposts) = (None, (post.reposts - 1).max(0)),
+        Action::CommentCreate { post: of, .. } if *of == id => post.comments += 1,
+        Action::CommentDelete { post: of, .. } if *of == id => post.comments = (post.comments - 1).max(0),
+        _ => {}
+    }
+}
+
+/// A post with what waits to be sent about it, unless that takes it away. What was refused doesn't count.
+pub fn with_waiting(post: &Rc<Post>, waiting: &[Pending]) -> Option<Rc<Post>> {
+    let touches = |action: &Action| {
+        let ids = |post: &Post| about(action) == Some(post.id) || matches!(action, Action::PostCreate { repost: Some(of), .. } if *of == post.id) || matches!(action, Action::PostDelete { post: of } if post.reposted == Some(*of));
+        ids(post) || post.original.as_deref().is_some_and(ids)
+    };
+    let mut done = post.clone();
+    for pending in waiting.iter().filter(|pending| pending.failed.is_none() && touches(&pending.action)) {
+        if matches!(pending.action, Action::PostDelete { post: of } if of == done.id) {
+            return None;
+        }
+        apply(Rc::make_mut(&mut done), &pending.action);
+    }
+    Some(done)
+}
+
+/// The newest comments with the earlier ones that were already there, and whether there are still earlier ones. If
+/// none of the newest was there, too many have come since, and the old ones go: there would be a hole between them.
+pub fn joined(had: Option<(&[Comment], bool)>, newest: Vec<Comment>, more: bool) -> (Vec<Comment>, bool) {
+    let Some((had, had_more)) = had.filter(|(had, _)| newest.iter().any(|new| had.iter().any(|there| there.id == new.id))) else { return (newest, more) };
+    let first = newest[0].n;
+    let earlier: Vec<Comment> = had.iter().filter(|comment| comment.n < first).cloned().collect();
+    let more = if earlier.is_empty() { more } else { had_more };
+    (earlier.into_iter().chain(newest).collect(), more)
+}
+
+/// Puts posts that were asked for again in place of the old ones, wherever they are shown.
+fn refresh(post: &mut Rc<Post>, new: &Rc<Post>) {
+    if post.id == new.id {
+        if *post != *new {
+            *post = new.clone();
+        }
+    } else if post.original.as_ref().is_some_and(|original| original.id == new.id && **original != **new) {
+        Rc::make_mut(post).original = Some(Box::new((**new).clone()));
+    }
+}
+
+impl Social {
+    /// Does something to a post. It is noted here and now, so that it is missed by nothing even if the server
+    /// answers before anything is drawn again.
+    pub fn act(mut self, app: App, action: Action) {
+        let Some(client) = app.now() else { return };
+        match client.act(action.clone()) {
+            Ok(seq) => self.had.write().push(Pending { seq, action, at: now(), failed: None }),
+            Err(_) => app.say_bad("This device has no room left to keep it."),
+        }
+    }
+
+    pub fn kept(&self, which: Which) -> Option<Kept> {
+        self.feeds.read().iter().find(|(there, _)| *there == which).map(|(_, kept)| kept.clone())
+    }
+
+    pub fn keep(mut self, which: Which, mut kept: Kept) {
+        for post in self.made.peek().iter().filter(|post| post.n > kept.at && belongs(which, post)) {
+            if !kept.posts.iter().any(|there| there.id == post.id) {
+                let at = kept.posts.partition_point(|there| there.n > post.n);
+                kept.posts.insert(at, post.clone());
+            }
+        }
+        let mut feeds = self.feeds.write();
+        match feeds.iter_mut().find(|(there, _)| *there == which) {
+            Some((_, old)) => *old = kept,
+            None => {
+                feeds.insert(0, (which, kept));
+                feeds.truncate(KEPT);
+            }
+        }
+    }
+
+    pub fn spot(&self, which: Which) -> Spot {
+        self.spots.read().iter().find(|(there, _)| *there == which).map(|(_, spot)| *spot).unwrap_or_default()
+    }
+
+    pub fn set_spot(mut self, which: Which, spot: Spot) {
+        let mut spots = self.spots.write();
+        spots.retain(|(there, _)| *there != which);
+        spots.push((which, spot));
+    }
+
+    /// A feed that is no longer what it was, such as home after following someone.
+    pub fn forget(mut self, feed: Feed) {
+        self.feeds.write().retain(|((there, _), _)| *there != feed);
+        self.spots.write().retain(|((there, _), _)| *there != feed);
+    }
+
+    /// Changes every post there is here.
+    fn change(mut self, mut work: impl FnMut(&mut Rc<Post>)) {
+        // Only what really changed is drawn again.
+        let mut feeds = self.feeds.peek().clone();
+        feeds.iter_mut().flat_map(|(_, kept)| &mut kept.posts).for_each(&mut work);
+        if feeds != *self.feeds.peek() {
+            self.feeds.set(feeds);
+        }
+        let mut thread = self.thread.peek().clone();
+        thread.iter_mut().for_each(|thread| work(&mut thread.post));
+        if thread != *self.thread.peek() {
+            self.thread.set(thread);
+        }
+    }
+
+    pub fn put(self, post: &Rc<Post>) {
+        self.change(|there| refresh(there, post));
+    }
+
+    /// A post that is gone, with the reposts of nothing else.
+    pub fn gone(mut self, id: Id) {
+        self.made.write().retain(|post| post.id != id);
+        let lost = |post: &Rc<Post>| post.id == id || (is_bare(post) && post.original.as_ref().is_some_and(|original| original.id == id));
+        let there = self.feeds.peek().iter().any(|(_, kept)| kept.posts.iter().any(lost));
+        if there {
+            self.feeds.write().iter_mut().for_each(|(_, kept)| kept.posts.retain(|post| !lost(post)));
+        }
+        if self.thread.peek().as_ref().is_some_and(|thread| thread.post.id == id) {
+            self.thread.set(None);
+        }
+        self.change(|post| {
+            if post.original.as_ref().is_some_and(|original| original.id == id) {
+                Rc::make_mut(post).original = None;
+            }
+        });
+    }
+
+    /// One's own new post goes on top of the feeds it is in.
+    fn add(mut self, post: &Rc<Post>) {
+        let mut made = self.made.write();
+        made.push(post.clone());
+        let many = made.len().saturating_sub(20);
+        made.drain(..many);
+        drop(made);
+        let mut feeds = self.feeds.write();
+        for (which, kept) in feeds.iter_mut() {
+            if belongs(*which, post) && !kept.posts.iter().any(|there| there.id == post.id) {
+                let at = kept.posts.partition_point(|there| there.n > post.n);
+                kept.posts.insert(at, post.clone());
+            }
+        }
+    }
+
+    /// What has left the outbox, as far as it shows before the server is asked how things are.
+    fn done(mut self, action: &Action) {
+        if let Action::PostDelete { post } = action {
+            self.change(|there| apply(Rc::make_mut(there), action));
+            return self.gone(*post);
+        }
+        self.change(|there| {
+            let mut new = (**there).clone();
+            apply(&mut new, action);
+            if new != **there {
+                *there = Rc::new(new);
+            }
+        });
+        if let Action::PostAudience { post, .. } = action {
+            // It may not be one of a feed's any more.
+            let out = |which: Which, there: &Rc<Post>| there.id == *post && !belongs(which, there);
+            if self.feeds.peek().iter().any(|(which, kept)| kept.posts.iter().any(|there| out(*which, there))) {
+                self.feeds.write().iter_mut().for_each(|(which, kept)| kept.posts.retain(|there| !out(*which, there)));
+            }
+        }
+        if let Some(thread) = &mut *self.thread.write() {
+            match action {
+                Action::CommentDelete { comment, .. } => thread.comments.retain(|there| there.id != *comment),
+                Action::CommentEdit { comment, text, .. } => {
+                    for there in thread.comments.iter_mut().filter(|there| there.id == *comment) {
+                        (there.text, there.edited) = (text.clone(), true);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Asks who and what this person follows, if that isn't known.
+    pub fn load_follows(mut self, app: App, addresses: files::Addresses) {
+        if self.follows.peek().is_some() {
+            return;
+        }
+        dioxus::core::spawn_forever(async move {
+            let Some(client) = app.now() else { return };
+            if let Ok(Answer::Follows { people, spaces, files }) = client.get(Query::Follows {}).await {
+                addresses.take(files);
+                self.follows.set(Some(Follows { people, spaces }));
+            }
+        });
+    }
+
+    /// Follows a Space or stops, and says why if that can't be done.
+    pub async fn follow_space(mut self, app: App, space: Id, following: bool) {
+        if app.settle(Action::FollowSpace { space, following }).await {
+            if let Some(follows) = &mut *self.follows.write() {
+                follows.spaces.retain(|there| *there != space);
+                follows.spaces.extend(following.then_some(space));
+            }
+            self.forget(Feed::Home);
+        }
+    }
+
+    pub async fn follow_person(mut self, app: App, person: Person, following: bool) {
+        if app.settle(Action::FollowPerson { account: person.account, following }).await {
+            if let Some(follows) = &mut *self.follows.write() {
+                follows.people.retain(|there| there.account != person.account);
+                follows.people.extend(following.then(|| person.clone()));
+            }
+            let mut profiles = self.profiles.write();
+            for known in profiles.iter_mut().filter(|known| known.profile.person.account == person.account) {
+                Rc::make_mut(&mut known.profile).following = following;
+            }
+            drop(profiles);
+            // What of theirs one may see changes with it.
+            self.forget(Feed::Home);
+            self.forget(Feed::Person(person.account));
+        }
+    }
+
+    /// Asks for one post and its newest comments, and puts them wherever they are shown. `open` is for the post
+    /// page, which shows this one from now on.
+    pub async fn ask(mut self, app: App, addresses: files::Addresses, id: Id, open: bool) -> Result<Rc<Post>, Code> {
+        let client = app.now().ok_or(Code::HomeOffline)?;
+        match client.get(Query::Post { post: id }).await {
+            Ok(Answer::Post { post, comments, more, files }) => {
+                addresses.take(files);
+                let post: Rc<Post> = Rc::from(post);
+                self.put(&post);
+                let had = self.thread.peek().clone().filter(|thread| thread.post.id == id);
+                if open || had.is_some() {
+                    let (comments, more) = joined(had.as_ref().map(|had| (&had.comments[..], had.more)), comments, more);
+                    let new = Thread { post: post.clone(), comments, more };
+                    if self.thread.peek().as_ref() != Some(&new) {
+                        self.thread.set(Some(new));
+                    }
+                }
+                Ok(post)
+            }
+            Ok(_) => Err(Code::Unknown),
+            Err(code) => {
+                if code == Code::NotFound {
+                    self.gone(id);
+                }
+                Err(code)
+            }
+        }
+    }
+}
+
+/// Call once, above every screen that shows posts.
+pub fn provide() {
+    let app = use_app();
+    let addresses = use_context::<files::Addresses>();
+    let mut going = use_signal(Vec::<Pending>::new);
+    let mut had = use_hook(|| CopyValue::new(Vec::<Pending>::new()));
+    let queue = use_memo(move || {
+        let mut waiting = app.look(|store| store.outbox());
+        waiting.retain(|pending| about(&pending.action).is_some());
+        Rc::new(Queue { waiting, going: going.read().clone() })
+    });
+    let social = Social {
+        feeds: use_signal(Vec::new),
+        spots: use_hook(|| CopyValue::new(Vec::new())),
+        thread: use_signal(|| None),
+        profiles: use_signal(Vec::new),
+        follows: use_signal(|| None),
+        made: use_hook(|| CopyValue::new(Vec::new())),
+        activity: use_signal(|| None),
+        answer: use_hook(|| CopyValue::new(false)),
+        queue,
+        had,
+        watching: use_hook(|| CopyValue::new(0)),
+    };
+    use_context_provider(|| social);
+
+    // What leaves the queue is done, or was refused. Either way the server is asked how the post is now.
+    use_effect(move || {
+        app.changed();
+        let Some(mut now) = app.now().and_then(|client| client.store(|store| store.outbox()).ok()) else { return };
+        now.retain(|pending| about(&pending.action).is_some());
+        let left: Vec<Pending> = had.peek().iter().filter(|old| !now.iter().any(|there| there.seq == old.seq)).cloned().collect();
+        had.set(now);
+        for pending in left {
+            let Pending { seq, action, failed, .. } = pending.clone();
+            // One that was refused and is let go of did nothing.
+            if failed.is_none() {
+                if matches!(action, Action::PostCreate { .. } | Action::CommentCreate { .. }) {
+                    going.write().push(pending);
+                }
+                social.done(&action);
+            }
+            let Some(id) = about(&action) else { continue };
+            spawn(async move {
+                let new = social.ask(app, addresses, id, false).await;
+                if let (Ok(post), Action::PostCreate { .. }) = (new, &action) {
+                    social.add(&post);
+                }
+                if going.peek().iter().any(|there| there.seq == seq) {
+                    going.write().retain(|there| there.seq != seq);
+                }
+                if let Action::PostCreate { repost: Some(original), .. } = action {
+                    let _ = social.ask(app, addresses, original, false).await;
+                }
+            });
+        }
+    });
+}
+
+/// The server part of this person's own name.
+pub fn home(app: App) -> String {
+    app.account().and_then(|account| account.name.split_once(':').map(|(_, server)| server.to_owned())).unwrap_or_default()
+}
+
+/// How a name is written: without the server, if it is this one.
+pub fn handle(name: &str, home: &str) -> String {
+    let bare = name.trim_start_matches('@');
+    match bare.split_once(':') {
+        Some((short, server)) if server == home => short.into(),
+        _ => bare.into(),
+    }
+}
+
+/// What someone likes to be called, or else their name.
+pub fn called(person: &Person) -> String {
+    if person.display.trim().is_empty() { words::short(&person.name).into() } else { person.display.clone() }
+}
+
+/// A link to a place in the app. The browser can open it in a tab of its own.
+#[component]
+pub fn To(at: At, #[props(default)] class: &'static str, #[props(default)] label: String, #[props(default)] current: bool, #[props(default)] hidden: bool, onclick: Option<EventHandler<()>>, children: Element) -> Element {
+    let app = use_app();
+    let href = at.path();
+    rsx! {
+        a {
+            href: "{href}", class,
+            "aria-label": if !label.is_empty() { "{label}" },
+            "aria-current": if current { "page" },
+            // A face beside a name that leads to the same place is one link, not two.
+            "aria-hidden": if hidden { "true" },
+            tabindex: if hidden { "-1" },
+            onclick: move |event| {
+                let held = event.modifiers();
+                if host::WEB && (held.ctrl() || held.meta() || held.shift()) {
+                    return;
+                }
+                event.prevent_default();
+                if let Some(onclick) = onclick {
+                    onclick.call(());
+                }
+                app.go(at.clone());
+                // Also from a window on top.
+                if app.open.peek().is_some() {
+                    app.close();
+                }
+            },
+            {children}
+        }
+    }
+}
+
+/// Someone's picture, or their initials.
+#[component]
+pub fn Face(person: Person, #[props(default)] small: bool) -> Element {
+    match person.avatar.clone() {
+        Some(media) => rsx! { Portrait { key: "{media}", media, name: person.name, small } },
+        None => rsx! { Avatar { name: person.name, small } },
+    }
+}
+
+#[component]
+fn Portrait(media: String, name: String, small: bool) -> Element {
+    let src = files::use_src(media);
+    rsx! {
+        span { class: if small { "avatar small" } else { "avatar" }, style: "--hue:{words::hue(&name)}", "aria-hidden": "true",
+            if let Some(src) = src() {
+                img { src: "{src}&size=thumb", alt: "" }
+            }
+        }
+    }
+}
+
+/// Where a person's profile is.
+pub fn profile_of(app: App, person: &Person) -> At {
+    At::Person(handle(&person.name, &home(app)))
+}
+
+/// Who wrote something: what they call themselves, and their name, which only they have.
+#[component]
+pub fn Who(person: Person) -> Element {
+    let app = use_app();
+    rsx! {
+        To { at: profile_of(app, &person), class: "who-wrote",
+            b { {called(&person)} }
+            span { "@{handle(&person.name, &home(app))}" }
+        }
+    }
+}
+
+/// Whether to offer something for a post: in a Space its roles decide, and elsewhere anyone may.
+pub fn allowed(app: App, audience: Audience, permission: Permission) -> bool {
+    match audience {
+        Audience::Space(space) => app.place(space).is_some_and(|place| may(&place, permission, None)),
+        _ => true,
+    }
+}
+
+/// Why someone can't write in a Space, if they are timed out there.
+pub fn timed_out(app: App, audience: Audience) -> Option<String> {
+    let Audience::Space(space) = audience else { return None };
+    let until = app.place(space)?.me.timeout;
+    (until > now()).then(|| format!("You are timed out until {}.", words::moment(until, now())))
+}
+
+/// Who sees something, in words.
+pub fn audience_name(app: App, audience: Audience) -> String {
+    match audience {
+        Audience::Public => "Everyone".into(),
+        Audience::Followers => "Followers".into(),
+        Audience::OnlyMe => "Only me".into(),
+        Audience::Space(space) => app.place(space).map_or_else(|| "A Space".into(), |place| place.space.name),
+        Audience::Unknown => "Unknown".into(),
+    }
+}
+
+/// Those someone can post for: everyone, followers, themselves, and the Spaces they may post in.
+pub fn audiences(app: App) -> Vec<Audience> {
+    let mut all = vec![Audience::Public, Audience::Followers, Audience::OnlyMe];
+    let spaces = app.look(|store| store.spaces());
+    all.extend(spaces.into_iter().map(|space| Audience::Space(space.id)).filter(|audience| allowed(app, *audience, Permission::PostCreate)));
+    all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn post() -> Post {
+        let by = Person { account: Id::new(), name: "@mochi:x".into(), display: String::new(), avatar: None };
+        Post { id: Id::new(), n: 5, at: 0, by, audience: Audience::Public, text: "hi".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 2, comments: 1, reposts: 0, liked: false, reposted: None, repost: false, original: None }
+    }
+
+    fn waits(action: Action, failed: Option<Code>) -> Pending {
+        Pending { seq: 1, action, at: 0, failed }
+    }
+
+    #[test]
+    fn what_waits_lies_on_top() {
+        let original = Rc::new(post());
+        let id = original.id;
+        let like = waits(Action::PostLike { post: id, liked: true }, None);
+        // Twice is once, and the server having it already too.
+        let liked = with_waiting(&original, &[like.clone(), like]).expect("it stays");
+        assert_eq!((liked.liked, liked.likes, original.likes), (true, 3, 2));
+        let unliked = with_waiting(&liked, &[waits(Action::PostLike { post: id, liked: false }, None)]).expect("it stays");
+        assert_eq!((unliked.liked, unliked.likes), (false, 2));
+        // What was refused doesn't show.
+        let refused = waits(Action::PostEdit { post: id, text: "no".into() }, Some(Code::Forbidden));
+        assert_eq!(with_waiting(&original, &[refused]).expect("it stays").text, "hi");
+        assert!(with_waiting(&original, &[waits(Action::PostDelete { post: id }, None)]).is_none());
+
+        // A repost counts on what it shows, and taking it back too.
+        let repost = Id::new();
+        let bare = waits(Action::PostCreate { post: repost, audience: Audience::Public, text: String::new(), files: vec![], repost: Some(id) }, None);
+        let reposted = with_waiting(&original, &[bare]).expect("it stays");
+        assert_eq!((reposted.reposts, reposted.reposted), (1, Some(repost)));
+        let back = with_waiting(&reposted, &[waits(Action::PostDelete { post: repost }, None)]).expect("it stays");
+        assert_eq!((back.reposts, back.reposted), (0, None));
+        let mut showing = post();
+        (showing.repost, showing.original) = (true, Some(Box::new((*original).clone())));
+        let comment = waits(Action::CommentCreate { post: id, comment: Id::new(), text: "a".into(), reply: None, files: vec![] }, None);
+        let showing = with_waiting(&Rc::new(showing), &[comment]).expect("it stays");
+        assert_eq!((showing.comments, showing.original.as_ref().expect("it stays").comments), (1, 2));
+    }
+
+    #[test]
+    fn earlier_comments_stay_under_a_newer_page() {
+        let comment = |n| Comment { id: Id::new(), n, at: 0, by: post().by, text: String::new(), edited: false, reply: None, files: vec![], mentions: vec![] };
+        let numbers = |all: Vec<Comment>| all.iter().map(|comment| comment.n).collect::<Vec<_>>();
+        let had: Vec<_> = (1..=4).map(comment).collect();
+        // The third was deleted, and one is new.
+        let newest = vec![had[1].clone(), had[3].clone(), comment(5)];
+        let (all, more) = joined(Some((&had, false)), newest.clone(), true);
+        assert_eq!((numbers(all), more), (vec![1, 2, 4, 5], false));
+        // Nothing earlier was there, so it is as the server says.
+        assert!(joined(Some((&had[1..], false)), newest, true).1);
+        // So many are new that some between are missing: those can be asked for again.
+        let (all, more) = joined(Some((&had, false)), vec![comment(8), comment(9)], true);
+        assert_eq!((numbers(all), more), (vec![8, 9], true));
+        assert!(joined(Some((&had, false)), vec![], false).0.is_empty());
+    }
+
+    #[test]
+    fn names_are_short_at_home() {
+        assert_eq!((handle("@mochi:x", "x"), handle("@mochi:y", "x"), handle("mochi", "x")), ("mochi".into(), "mochi:y".into(), "mochi".into()));
+    }
+}

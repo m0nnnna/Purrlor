@@ -261,3 +261,21 @@ async fn an_encrypted_connection_begins() {
     tokio::time::timeout(Duration::from_secs(5), socket.read_exact(&mut first)).await.unwrap().unwrap();
     assert_eq!(first[..2], [22, 3], "a TLS handshake");
 }
+
+/// An attempt that hangs isn't waited for once the network is back.
+#[tokio::test]
+async fn a_hanging_attempt_gives_way() {
+    let there = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let path = std::env::temp_dir().join(format!("purrlor-{}", Id::new()));
+    let client = Client::start(Store::open(&path).unwrap(), Options::new(format!("ws://{}/", there.local_addr().unwrap()), "x", "test"));
+    // Taken, and never answered.
+    let (first, _) = there.accept().await.unwrap();
+    client.hurry();
+    assert!(tokio::time::timeout(Duration::from_millis(500), there.accept()).await.is_err(), "a young one is left alone");
+    sleep(Duration::from_millis(700)).await;
+    client.hurry();
+    let again = tokio::time::timeout(Duration::from_secs(2), there.accept()).await;
+    assert!(again.is_ok(), "another one, at once");
+    drop((first, client));
+    let _ = std::fs::remove_file(path);
+}

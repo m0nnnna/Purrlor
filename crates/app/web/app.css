@@ -64,6 +64,8 @@ button:disabled { cursor: default; opacity: 0.5; }
 .link { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; color: var(--accent); }
 .link.danger { color: var(--danger); }
 .link:hover { text-decoration: underline; }
+a.link, a.wide { text-decoration: none; }
+a.wide { color: inherit; }
 .plain { display: inline-grid; place-items: center; width: 34px; height: 34px; flex: none; color: var(--faint); }
 .plain:hover:enabled, .plain[aria-pressed="true"] { color: var(--text); background: var(--raised); }
 .plain.danger:hover { color: var(--danger); }
@@ -98,6 +100,8 @@ input[type="color"] { width: 48px; height: 34px; padding: 2px; background: var(-
 .card form { display: grid; gap: 14px; }
 .mark { font: 400 14px/1 "Michroma", sans-serif; letter-spacing: 0.06em; color: var(--accent); }
 .splash { height: 100%; display: grid; place-content: center; justify-items: center; gap: 18px; }
+/* The page's own, until the app has drawn anything. It isn't the app's to take away. */
+#first:not(:only-child) { display: none; }
 .splash .bar { width: 120px; height: 2px; background: linear-gradient(90deg, transparent, var(--accent), transparent) no-repeat -60px 0 / 60px 2px var(--high); animation: slide 1.1s linear infinite; }
 @keyframes slide { to { background-position: 120px 0; } }
 
@@ -396,6 +400,122 @@ audio { width: min(360px, 100%); height: 40px; }
 .controls .leave { display: flex; align-items: center; gap: 8px; min-height: 42px; padding: 0 16px; background: var(--danger); color: var(--bg); font-weight: 600; }
 input[type="range"] { min-height: 0; padding: 0; background: none; border: 0; accent-color: var(--accent); }
 
+/* Feeds, posts and profiles */
+.social { grid-column: 2 / -1; grid-row: 2; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.channels ~ .social { grid-column: 3 / -1; }
+.social > header { display: flex; align-items: center; gap: 8px; min-height: 52px; padding: 0 12px; border-bottom: 1px solid var(--line); flex: none; }
+.social > header h2 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.social > .callbar { border-top: 0; border-bottom: 1px solid var(--line); }
+.places { display: flex; flex: none; gap: 2px; overflow-x: auto; border-bottom: 1px solid var(--line); }
+.social > .places { justify-content: center; }
+.places > * { display: inline-flex; align-items: center; gap: 6px; min-height: 42px; padding: 0 16px; color: var(--soft); text-decoration: none; white-space: nowrap; }
+.places > :hover { background: var(--raised); }
+.places > :is([aria-current], [aria-pressed="true"]) { color: var(--text); box-shadow: inset 0 -2px var(--accent); }
+.feed-wrap { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.feed { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; outline-offset: -2px; }
+.column { display: flow-root; width: min(640px, 100%); margin: 0 auto; padding: 0 16px max(48px, env(safe-area-inset-bottom)); }
+/* A post not drawn yet. One that was drawn keeps the height it had. */
+.slot:empty { height: 220px; }
+.fresh { position: absolute; inset-block-start: 10px; inset-inline: 0; z-index: 2; display: flex; align-items: center; gap: 8px; width: fit-content; min-height: 36px; margin: 0 auto; padding: 0 16px; background: var(--accent); color: var(--on-accent); font-weight: 600; clip-path: var(--cut); }
+.fresh:focus-visible { outline-offset: -4px; outline-color: var(--on-accent); }
+.end { display: grid; justify-items: center; gap: 12px; padding: 24px 0; text-align: center; }
+.nothing { padding: 32px 0 8px; text-align: center; }
+.column > .closed { padding: 14px 0; }
+.column > .link { margin-top: 8px; }
+
+.post { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 14px 0 8px; border-bottom: 1px solid var(--line); }
+.post header { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+.post header > div { min-width: 0; }
+.post header > a, .comment > a { text-decoration: none; }
+.who-wrote { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-width: 0; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
+.who-wrote span { color: var(--faint); font-size: 13px; }
+a.who-wrote:hover b { text-decoration: underline; }
+.post .about { display: flex; flex-wrap: wrap; gap: 0 10px; color: var(--faint); font-size: 13px; }
+.when { color: inherit; text-decoration: none; }
+.when:hover { text-decoration: underline; }
+.reposted { display: flex; align-items: center; gap: 6px; color: var(--faint); font-size: 13px; overflow-wrap: anywhere; }
+.reposted a { color: var(--soft); }
+.reposted .icon { width: 14px; height: 14px; }
+.quoted-post { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 10px 12px; border: 1px solid var(--line); }
+.post footer { display: flex; align-items: center; gap: 6px; margin-inline-start: -8px; }
+.post footer > .menu-at:last-child { margin-inline-start: auto; }
+.act { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 44px; min-height: 36px; padding: 0 8px; color: var(--faint); font: 13px var(--mono); text-decoration: none; }
+:is(button, a).act:hover:not(:disabled) { color: var(--text); background: var(--raised); }
+.act[data-on] { color: var(--accent); }
+.act.like[data-on] .icon { fill: currentColor; }
+.menu-at { position: relative; display: inline-flex; }
+.away { position: fixed; inset: 0; z-index: 3; }
+.menu { position: absolute; inset-block-start: 100%; inset-inline-start: 0; z-index: 4; display: flex; flex-direction: column; min-width: 190px; background: var(--raised); border: 1px solid var(--line); }
+.menu-at:last-child > .menu { inset-inline: auto 0; }
+.menu button { min-height: 40px; padding: 0 14px; white-space: nowrap; }
+.menu button:hover { background: var(--high); }
+.unsent > .text, .comment.unsent .text { opacity: 0.55; }
+
+.writer { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.column > .writer { padding: 14px 0; border-bottom: 1px solid var(--line); }
+.writer .under { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.writer .under > .main { margin-inline-start: auto; }
+.writer .field.inline { flex: 0 1 auto; white-space: nowrap; }
+.writer .field.inline > select { flex: 0 1 170px; min-height: 36px; padding-block: 4px; }
+.writer .hint { order: 9; flex-basis: 100%; color: var(--warning); }
+/* The box for a post is at the top of its feed, so what it offers goes below it. */
+.writer :is(.picker, .suggestions) { inset-block: 100% auto; }
+.comments .writer :is(.picker, .suggestions) { inset-block: auto 100%; }
+.writer[data-drop] .box, .writer .drop[data-drop] .box { border-style: dashed; border-color: var(--accent); }
+.writer .replying { gap: 6px; padding-block: 0; }
+.editor { display: grid; grid-template-columns: minmax(0, 1fr); }
+
+.comments { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding-top: 12px; }
+.comments > .link { justify-self: start; }
+.comment { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; align-items: start; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.comment .by { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; color: var(--faint); font-size: 13px; }
+.comment .by .who-wrote { color: var(--text); font-size: 15px; }
+.comment .about { color: var(--faint); font-size: 13px; }
+.on-it { display: flex; align-items: center; gap: 4px; }
+
+.profile { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 0 14px; padding-bottom: 14px; }
+.banner { grid-column: 1 / -1; aspect-ratio: 3 / 1; margin: 0 -16px; background: var(--tint, var(--raised)); overflow: hidden; }
+.banner img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.profile > .avatar { width: 84px; height: 84px; margin-top: -30px; font-size: 26px; box-shadow: 0 0 0 4px var(--tint, var(--bg)); }
+.avatar img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.profile .names { min-width: 0; padding-top: 8px; overflow-wrap: anywhere; }
+.profile .names h3 { font-size: 20px; }
+.profile .buttons { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; padding-top: 12px; }
+.profile .bio { grid-column: 1 / -1; padding-top: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.block { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin: 0; padding: 14px 0; border-bottom: 1px solid var(--line); }
+.block .words { white-space: pre-wrap; overflow-wrap: anywhere; }
+.links { display: grid; gap: 6px; }
+.links a { display: block; padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); overflow-wrap: anywhere; }
+.block figcaption { color: var(--faint); font-size: 13px; overflow-wrap: anywhere; }
+
+.social-window h3 { padding-top: 6px; }
+.social-window .things .who-wrote { flex: 1; }
+.social-window .things .link { margin-inline-start: auto; }
+.profile-form .banner { width: 150px; margin: 0; }
+.parts { display: grid; gap: 12px; }
+.parts > li { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: stretch; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); }
+.parts header { display: flex; align-items: center; gap: 2px; }
+.parts header b { flex: 1; }
+.parts label.field > span { font-size: 13px; font-weight: 600; color: var(--soft); }
+.parts .link-row { display: flex; flex-wrap: wrap; align-items: end; gap: 6px; }
+.parts .link-row .field { min-width: 150px; }
+.parts .link { justify-self: start; }
+.picked { display: flex; flex-wrap: wrap; gap: 10px; }
+.picked li { display: grid; justify-items: start; max-width: 160px; }
+.row.add { align-items: flex-start; }
+.leaving { position: sticky; inset-block-start: 0; z-index: 5; padding: 12px; background: var(--raised); border: 1px solid var(--warning); }
+.leaving span { flex: 1; }
+
+.activity .happened { display: flex; align-items: flex-start; gap: 10px; padding: 12px 6px; border-bottom: 1px solid var(--line); color: inherit; text-decoration: none; }
+.activity .happened:hover { background: var(--raised); }
+.activity li[data-new] { background: var(--own); }
+.activity .happened > span:not(.avatar, .dot) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.activity small { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.activity time { display: block; }
+.activity .dot { align-self: center; --dot: var(--accent); }
+.channel .dot { --dot: var(--accent); width: 8px; height: 8px; margin-inline-end: 8px; }
+.channel > button > .dot { flex: none; }
+
 @media (max-width: 1000px) {
   .members { position: absolute; inset-block: 0; inset-inline-end: 0; z-index: 3; width: min(300px, 100vw); box-shadow: -20px 0 40px rgb(0 0 0 / 0.4); }
   .members > header .plain { display: inline-grid; }
@@ -404,7 +524,10 @@ input[type="range"] { min-height: 0; padding: 0; background: none; border: 0; ac
 @media (max-width: 760px) {
   .shell { grid-template-columns: 64px minmax(0, 1fr); }
   .shell[data-pane="chat"] :is(.rail, .channels) { display: none; }
-  .shell[data-pane="chat"] .chat { grid-column: 1 / -1; }
+  .shell[data-pane="chat"] :is(.chat, .social) { grid-column: 1 / -1; }
+  .column { padding-inline: 12px; }
+  .banner { margin-inline: -12px; }
+  .social > .places > * { flex: 1; justify-content: center; padding: 0 6px; }
   .channel > button:first-child { min-height: 44px; }
   .channel > .plain, .category > .plain { opacity: 1; width: 40px; height: 40px; }
   .line > .row { padding-inline: 12px; grid-template-columns: 50px minmax(0, 1fr); }

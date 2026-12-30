@@ -794,6 +794,12 @@ impl Change<'_> {
         Ok(())
     }
 
+    /// Notes that this person is in a Space that the server is still to tell about, or that they are out again.
+    pub fn set_coming(&self, space: Id, coming: bool) -> Result<()> {
+        let sql = if coming { "insert into coming (space) select ?1 where not exists (select 1 from spaces where id = ?1) on conflict do nothing" } else { "delete from coming where space = ?1" };
+        self.0.execute(sql, [space.0]).map(|_| ())
+    }
+
     pub fn set_space(&self, space: &Space) -> Result<()> {
         self.0.execute("delete from coming where space = ?1", [space.id.0])?;
         self.0.execute("insert into spaces (id, data) values (?1, ?2) on conflict do update set data = ?2", params![space.id.0, encode(space)]).map(|_| ())

@@ -3,7 +3,7 @@ use dioxus::prelude::*;
 use purrlor_core::{Privacy, now, protocol::{Account, Action, Asking, Code, Id, Level, Space}};
 use serde_json::json;
 
-use crate::{call::CallBar, host, page, state::{App, Ask, At, Open, use_app}, ui::{Avatar, Dialog, Field, Icon, Pick, Switch}, words};
+use crate::{call::CallBar, host, page, social::{self, To}, state::{App, Ask, At, Open, use_app}, ui::{Avatar, Dialog, Field, Icon, Pick, Switch}, words};
 
 /// What a DM is called: what its people named it, or else who they are.
 pub fn title(space: &Space, me: Id) -> String {
@@ -251,7 +251,7 @@ pub fn DmPeople(space: Id) -> Element {
                     for person in dm.people.clone() {
                         li { key: "{person.id}",
                             Avatar { name: person.name.clone(), small: true }
-                            div { b { {words::short(&person.name)} } small { "{person.name}" } }
+                            To { at: At::Person(social::handle(&person.name, &social::home(app))), class: "who-wrote", b { {words::short(&person.name)} } small { "{person.name}" } }
                             if person.id == me {
                                 small { "You" }
                             } else {

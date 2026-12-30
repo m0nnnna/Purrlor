@@ -2,7 +2,9 @@
 //! and hold no logic of their own.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod activity;
 mod call;
+mod card;
 #[cfg(all(target_os = "linux", feature = "desktop"))]
 mod call_linux;
 mod chat;
@@ -11,6 +13,7 @@ mod desktop;
 mod dms;
 mod embeds;
 mod emotes;
+mod feed;
 mod files;
 mod host;
 mod me;
@@ -18,15 +21,19 @@ mod members;
 mod mentions;
 mod notify;
 mod page;
+mod profile;
 mod search;
 mod shell;
 mod sign_in;
+mod social;
 mod space;
 mod state;
 mod system;
+mod thread;
 mod ui;
 mod upload;
 mod words;
+mod write;
 
 use dioxus::prelude::*;
 use purrlor_core::{Status, Store, protocol::Code};
@@ -58,7 +65,7 @@ fn Root() -> Element {
     files::provide_addresses();
     embeds::provide_playing();
     call::Calls::provide(app);
-    let (mut looking, mut narrow, mut at, mut idle) = (app.looking, app.narrow, app.at, app.idle);
+    let (mut looking, mut narrow, mut at, mut idle, mut members) = (app.looking, app.narrow, app.at, app.idle, app.members);
     // Whether there is anyone to connect as. In a browser only the server knows.
     let mut signed_in = use_signal(|| None::<bool>);
 
@@ -78,6 +85,9 @@ fn Root() -> Element {
         }
         if let Some(now) = news["narrow"].as_bool() {
             narrow.set(now);
+        }
+        if let Some(room) = news["room"].as_bool() {
+            members.set(room);
         }
         if let Some(path) = news["moved"].as_str() {
             at.set(At::read(path));

@@ -99,6 +99,8 @@ pub struct Engine {
     greeted: bool,
     /// Spaces this connection has heard about. Before that, our numbers may be from another epoch.
     heard: BTreeSet<Id>,
+    /// This connection has said which Spaces there are.
+    listed: bool,
     /// Channels on a screen: their Space, and the last request to open them.
     wanted: BTreeMap<Id, (Id, Option<u64>)>,
     /// Channels whose messages this connection is sending us.
@@ -178,6 +180,7 @@ impl Engine {
             app: app.into(),
             greeted: false,
             heard: BTreeSet::new(),
+            listed: false,
             wanted: BTreeMap::new(),
             live: BTreeSet::new(),
             asked: HashMap::new(),
@@ -201,6 +204,7 @@ impl Engine {
     pub fn hello(&mut self, token: Option<String>) -> Stored<FromApp> {
         self.greeted = false;
         self.heard.clear();
+        self.listed = false;
         self.live.clear();
         self.asked.clear();
         self.paused.clear();
@@ -255,6 +259,12 @@ impl Engine {
         if let Some((feed, after, _)) = self.watching {
             self.out.push(FromApp::Watch { feed: Some(feed), after });
         }
+    }
+
+    /// Whether this connection has said how a Space is now, or without one, which Spaces there are. Until then
+    /// something that isn't in the store may just not have come yet.
+    pub fn heard(&self, space: Option<Id>) -> bool {
+        space.map_or(self.listed, |space| self.heard.contains(&space))
     }
 
     /// How many new posts there are in the feed on the screen, up to 100.
@@ -753,8 +763,11 @@ impl Engine {
                     _ => {}
                 }
             }
-        } else if events.iter().any(|(_, change)| matches!(change, Some(What::KeysChanged {}))) {
-            self.ask_keys();
+        } else {
+            self.listed = true;
+            if events.iter().any(|(_, change)| matches!(change, Some(What::KeysChanged {}))) {
+                self.ask_keys();
+            }
         }
         Ok(Verdict::Go)
     }
@@ -792,6 +805,7 @@ impl Engine {
                     change.set_security(&security)?;
                     change.move_to(log, at)
                 })?;
+                self.listed = true;
                 // The first time, there was no account to note this session at when the server greeted us.
                 if let Some(session) = self.session {
                     self.store.set_session(session)?;
@@ -923,6 +937,8 @@ fn apply(change: &Change, log: LogId, event: &Event, what: Option<What>) -> Stor
             What::Security { what, session } => change.add_security(&SecurityNote { n: event.n, at: event.at, what, session }),
             What::SecuritySeen { n } => change.security_seen(n),
             What::PostsSeen { space, n } => change.set_posts_at(space, PostsAt { last: 0, seen: n }),
+            What::SpaceJoined { space } => change.set_coming(space, true),
+            What::SpaceGone { space } => change.set_coming(space, false),
             _ => Ok(()),
         };
     };

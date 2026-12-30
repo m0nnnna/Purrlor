@@ -2,7 +2,7 @@
 use dioxus::prelude::*;
 use purrlor_core::{Place, now, protocol::{Action, Id, Member, Permission, Role}};
 
-use crate::{call::VoiceOf, dms, state::{Ask, Open, color, may, use_app, use_crowd}, ui::{Avatar, Dialog, Field, Icon, Pick, Switch, named}, words};
+use crate::{call::VoiceOf, dms, state::{At, Ask, Open, color, may, use_app, use_crowd}, ui::{Avatar, Dialog, Field, Icon, Pick, Switch, named}, words, social::{self, To}};
 
 /// Drawn at once. The rest can be searched for.
 const MOST: usize = 200;
@@ -102,6 +102,7 @@ pub fn MemberCard(space: Id, account: Id) -> Element {
         Dialog { title: short.clone(), onclose: move |()| app.close(),
             div { class: "body",
                 div { class: "who", Avatar { name: member.name.clone() } p { "{member.name}" } }
+                To { at: At::Person(social::handle(&member.name, &social::home(app))), class: "wide", "See their profile" }
                 if !me {
                     button { class: "wide", onclick: move |_| async move { if dms::write_to(app, vec![account]).await { app.close(); } }, Icon { name: "chat" } "Write to {short}" }
                 }

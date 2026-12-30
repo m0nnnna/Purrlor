@@ -7,7 +7,7 @@ use serde_json::json;
 
 use crate::{
     call::{CallBar, Stage, use_calls}, dms, embeds::Embeds, emotes::{self, Drawn, Emotes, Picker, Suggestions}, files::{self, Files},
-    mentions::{self, Marks, Offers}, page::{self, use_page}, shell::icon, state::{Ask, At, Found, Open, color, may, use_app, use_crowd}, ui::{Avatar, Icon}, upload::use_uploads, words,
+    mentions::{self, Marks, Offers}, page::{self, use_page}, shell::icon, state::{Ask, At, Found, Open, color, may, use_app, use_crowd}, ui::{Avatar, Icon}, upload::{Chosen, use_uploads}, words,
 };
 
 /// Drawn before a channel shows. The rest comes once it is on the screen.
@@ -501,7 +501,7 @@ fn Row(line: Line) -> Element {
                         Files { files: message.files.clone() }
                     }
                     if !message.embeds.is_empty() {
-                        Embeds { space: talk.space, channel: talk.channel, message: id, embeds: message.embeds.clone(), mine }
+                        Embeds { of: id, embeds: message.embeds.clone(), onremove: mine.then(|| EventHandler::new(move |url| app.act(Action::MessageUnembed { space: talk.space, channel: talk.channel, message: id, url }))) }
                     }
                 }
                 if doubt {
@@ -590,8 +590,9 @@ fn Tools(message: Message) -> Element {
     }
 }
 
+/// Text as it is formatted, in a message or a post.
 #[component]
-fn Text(text: String, edited: bool, marks: Option<Rc<Marks>>) -> Element {
+pub fn Text(text: String, edited: bool, marks: Option<Rc<Marks>>) -> Element {
     let blocks = text::parse(&text);
     let large = text::only_emotes(&blocks);
     let (last, ends_in_text) = (blocks.len().saturating_sub(1), matches!(blocks.last(), Some(Block::Text(_))));
@@ -652,7 +653,7 @@ fn Spoiler(spans: Vec<Span>, marks: Option<Rc<Marks>>) -> Element {
 }
 
 /// Whether this key press means "done": Enter, but not while an input method is still making a letter of it.
-fn done(event: &KeyboardEvent, narrow: bool) -> bool {
+pub fn done(event: &KeyboardEvent, narrow: bool) -> bool {
     event.key() == Key::Enter && !event.modifiers().shift() && !event.is_composing() && !narrow
 }
 
@@ -794,29 +795,7 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
             if let Some((begun, found)) = offered {
                 Offers { field: field.clone(), begun, found }
             }
-            if !files.read().is_empty() {
-                ul { class: "chosen", "aria-label": "Files to send",
-                    for one in files() {
-                        li { key: "{one.key}", "data-failed": if one.failed.is_some() { "true" },
-                            span { class: "called", "{one.name}" }
-                            if let Some(why) = &one.failed {
-                                small { class: "wrong", role: "alert", "{why}" }
-                            } else if one.file.is_some() {
-                                small { {files::bytes(one.size)} }
-                            } else {
-                                progress { max: "{one.size}", value: "{one.sent}", "aria-label": "Sending {one.name}" }
-                            }
-                            button { class: "plain", r#type: "button", "aria-label": "Remove {one.name}",
-                                onclick: move |_| {
-                                    page::call("unpick", &[json!(one.key)]);
-                                    files.write().retain(|there| there.key != one.key);
-                                },
-                                Icon { name: "close" }
-                            }
-                        }
-                    }
-                }
-            }
+            Chosen { files }
             div { class: "box",
                 if attach {
                     button { class: "tool", r#type: "button", title: "Attach files", "aria-label": "Attach files", "data-pick": "{form}", Icon { name: "attach" } }

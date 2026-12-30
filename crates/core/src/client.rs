@@ -44,6 +44,8 @@ const QUIET: Duration = Duration::from_secs(30);
 /// How long it then has to answer, before we take it for gone.
 const PONG: Duration = Duration::from_secs(10);
 const CONNECT: Duration = Duration::from_secs(15);
+/// How old an attempt is, in milliseconds, when a network that came back makes another one worth more.
+const STALE: i64 = 1000;
 
 struct Shared {
     engine: Mutex<Engine>,
@@ -272,6 +274,11 @@ impl Client {
         self.shared.send.notify_one();
     }
 
+    /// See [`Engine::heard`].
+    pub fn heard(&self, space: Option<Id>) -> bool {
+        self.shared.engine().heard(space)
+    }
+
     /// See [`Engine::new_posts`].
     pub fn new_posts(&self) -> i64 {
         self.shared.engine().new_posts()
@@ -410,6 +417,8 @@ enum Over {
     Lost,
     Asked(Option<u64>),
     Stop(Code),
+    /// It hung, and there is reason to try again now.
+    Stale,
 }
 
 async fn run(shared: Arc<Shared>, options: Options) {
@@ -427,6 +436,7 @@ async fn run(shared: Arc<Shared>, options: Options) {
         let pause = match over {
             Over::Stop(code) => return shared.set(Status::Stopped(code)),
             Over::Asked(Some(ms)) => Duration::from_millis(ms).mul_f64(rand::random_range(0.0..=1.0)),
+            Over::Stale => continue,
             Over::Asked(None) | Over::Lost => wait.mul_f64(rand::random_range(0.5..=1.0)),
         };
         wait = (wait * 2).min(longest);
@@ -448,7 +458,17 @@ async fn connection(shared: &Shared, options: &Options, greeted: &mut bool) -> O
         let (mut to, from) = connect(&options.address).await?;
         to.send(encode(&hello)).await.then_some((to, from))
     });
-    let Some(Some((mut to, mut from))) = start.await else { return Over::Lost };
+    let (mut start, began) = (std::pin::pin!(start), now());
+    let started = loop {
+        tokio::select! {
+            started = &mut start => break started,
+            // It may hang on a network that is gone. A young one is left to it.
+            () = shared.hurry.notified() => if now() - began > STALE {
+                return Over::Stale;
+            }
+        }
+    };
+    let Some(Some((mut to, mut from))) = started else { return Over::Lost };
     talk(shared, &mut to, &mut from, greeted).await
 }
 

@@ -4,7 +4,7 @@ use dioxus::prelude::*;
 use purrlor_core::protocol::{Answer, ByteBuf, Code, File, Id, MAX_FILES, Query};
 use serde_json::{Value, json};
 
-use crate::{host, page::{self, use_page}, state::{App, use_app}, words};
+use crate::{host, page::{self, use_page}, state::{App, use_app}, ui::Icon, words};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sending {
@@ -18,6 +18,45 @@ pub struct Sending {
     pub closed: Option<File>,
     pub file: Option<File>,
     pub failed: Option<String>,
+}
+
+impl Sending {
+    /// One that was sent before, such as the file of a draft.
+    pub fn kept(key: u64, file: File) -> Self {
+        Self { key, name: file.name.clone(), size: file.size, sent: file.size, claim: (0, 0), closed: None, file: Some(file), failed: None }
+    }
+}
+
+/// The files that are waiting to be sent with what is written.
+#[component]
+pub fn Chosen(files: Signal<Vec<Sending>>) -> Element {
+    let mut files = files;
+    if files.read().is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        ul { class: "chosen", "aria-label": "Files to send",
+            for one in files() {
+                li { key: "{one.key}", "data-failed": if one.failed.is_some() { "true" },
+                    span { class: "called", "{one.name}" }
+                    if let Some(why) = &one.failed {
+                        small { class: "wrong", role: "alert", "{why}" }
+                    } else if one.file.is_some() {
+                        small { {crate::files::bytes(one.size)} }
+                    } else {
+                        progress { max: "{one.size}", value: "{one.sent}", "aria-label": "Sending {one.name}" }
+                    }
+                    button { class: "plain", r#type: "button", "aria-label": "Remove {one.name}",
+                        onclick: move |_| {
+                            page::call("unpick", &[json!(one.key)]);
+                            files.write().retain(|there| there.key != one.key);
+                        },
+                        Icon { name: "close" }
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn why(code: Code) -> &'static str {

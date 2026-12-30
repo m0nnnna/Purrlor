@@ -42,6 +42,11 @@ try {
   end $$`);
   const channels = sql(`select id from channels where space = '${space}' order by position`).split('\n');
   for (const channel of channels) seed(sql, space, channel, 'mochi', channel === general ? 15000 : 300);
+  // A long feed in this Space.
+  sql(`with clock as (update feed_clock set last = last + 2000 returning last - 2000 as before)
+    insert into posts (id, account, n, at, audience, space, text, likes, comments)
+    select gen_random_uuid(), '${me}', before + i, (extract(epoch from now()) * 1000)::bigint - (2000 - i)::bigint * 400000, 'space', '${space}',
+      'Post ' || i || '. ' || repeat('Words of a post that may be long. ', i * 7 % 11) || case when i % 4 = 0 then 'With **some** of it marked, and a link: https://example.invalid/' || i else '' end, i % 30, i % 7 from clock, generate_series(1, 2000) i`);
   await server.down();
   await server.up();
   const state = await first.storageState();
@@ -126,6 +131,46 @@ try {
   for (const [name, speed] of [['Scrolling back at reading speed', 8], ['Scrolling back fast', 50]]) {
     const { late, rate } = await scroll(speed);
     note(`${name}, slowed 4 times, late frames at ${Math.round(rate)} fps`, late, '%', 1);
+  }
+  // The feed: how soon its first post is there, and whether it stays smooth while more of it arrives.
+  const feeds = await open.evaluate(async () => {
+    const times = [];
+    for (let i = 0; i < 6; i++) {
+      // The first time it is asked for. After that it is kept.
+      const from = performance.now();
+      [...document.querySelectorAll('.channel > button:first-child')].find((there) => there.textContent.trim() === 'Posts').click();
+      while (!document.querySelector('.social article.post')) await new Promise((done) => setTimeout(done, 0));
+      await new Promise((done) => requestAnimationFrame(() => setTimeout(done, 0)));
+      times.push(performance.now() - from);
+      await new Promise((done) => setTimeout(done, 300));
+      [...document.querySelectorAll('.channel > button:first-child')].find((there) => there.textContent.trim() === 'general').click();
+      await new Promise((done) => setTimeout(done, 300));
+    }
+    return times;
+  });
+  note('First post in the feed, slowed 4 times', feeds[0], 'ms', 1000);
+  note('The feed again, slowed 4 times, middle one', median(feeds.slice(1)), 'ms', 100);
+  await open.locator('.channel button', { hasText: 'Posts' }).click();
+  await open.locator('.social article.post').first().waitFor();
+  /** Scrolls down the feed for a while: the share of late frames, how far it got, and the most posts drawn. */
+  const down = (speed) => open.evaluate(async (speed) => {
+    const list = document.querySelector('.feed');
+    await new Promise((done) => setTimeout(done, 500));
+    const frames = [];
+    let [last, drawn] = [performance.now(), 0];
+    const end = last + 8000;
+    while (last < end) {
+      list.scrollTop += speed;
+      const now = await new Promise((done) => requestAnimationFrame(done));
+      frames.push(now - last);
+      last = now;
+      drawn = Math.max(drawn, list.getElementsByTagName('article').length);
+    }
+    return { late: (100 * frames.filter((time) => time > 20).length) / frames.length, rate: 1000 / (frames.reduce((all, time) => all + time, 0) / frames.length), posts: list.getElementsByClassName('slot').length, drawn };
+  }, speed);
+  for (const [name, speed] of [['Scrolling the feed at reading speed', 8], ['Scrolling the feed fast', 50]]) {
+    const { late, rate, posts, drawn } = await down(speed);
+    note(`${name}, slowed 4 times, late frames at ${Math.round(rate)} fps (${posts} posts, ${drawn} drawn at most)`, late, '%', 1);
   }
   await devtools.send('Emulation.setCPUThrottlingRate', { rate: 1 });
   console.table(results);

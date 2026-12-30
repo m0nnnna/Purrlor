@@ -29,6 +29,22 @@ pub fn provide_addresses() {
 }
 
 impl Addresses {
+    /// Addresses that came with an answer, so that nobody asks for them again.
+    pub fn take(mut self, answer: purrlor_core::protocol::Addresses) {
+        let until = now() + answer.seconds as i64 * 1000;
+        let origin = host::origin();
+        let new = |got: &HashMap<String, (String, i64)>| answer.addresses.iter().any(|address| got.get(&address.media).is_none_or(|(_, had)| *had <= now() + FRESH));
+        // One that works stays: a picture on the screen needn't be fetched again.
+        if new(&self.got.peek()) {
+            let mut got = self.got.write();
+            for address in answer.addresses {
+                if got.get(&address.media).is_none_or(|(_, had)| *had <= now() + FRESH) {
+                    got.insert(address.media.clone(), (format!("{origin}/media/{}?{}", address.media, address.query), until));
+                }
+            }
+        }
+    }
+
     fn want(mut self, app: App, media: String) {
         self.wanted.write().insert(media);
         if *self.asking.peek() {

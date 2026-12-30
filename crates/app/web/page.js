@@ -117,7 +117,146 @@ window.purrlor = (() => {
     } else if (tries) requestAnimationFrame(() => show(id, message, tries - 1));
   }
 
+  // --- Feeds -------------------------------------------------------------------------------------------------
+  // Only the posts near the screen are drawn. Each has a slot that is always there, which keeps the room it took.
+  const heights = new Map();
+
+  function feed(about, tell) {
+    const { id, top, post } = JSON.parse(about);
+    const list = by(id);
+    if (!list) return () => {};
+    let [slots, frame, anchor, offset] = [[], 0, null, 0];
+    // `drawn` is what Rust has been told is drawn, which the page may not show yet.
+    const [show, hide, drawn] = [new Set(), new Set(), new WeakSet()];
+    if (!anchors) list.style.overflowAnchor = 'none';
+    const from = (slot) => slot.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    /** The first slot that isn't above the screen. */
+    const first = () => {
+      const edge = list.getBoundingClientRect().top;
+      let [low, high] = [0, slots.length - 1];
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        if (slots[middle].getBoundingClientRect().bottom > edge) high = middle;
+        else low = middle + 1;
+      }
+      return slots[low] ?? null;
+    };
+    /** What is held still where there is no scroll anchoring: the first slot that starts on the screen, since
+     *  what is above it may still change its size. */
+    let [held, heldAt, scrolledTo] = [null, 0, 0];
+    const remember = () => {
+      anchor = first();
+      offset = anchor ? from(anchor) : 0;
+      if (anchors) return;
+      held = anchor && offset < 0 ? (slots[slots.indexOf(anchor) + 1] ?? anchor) : anchor;
+      heldAt = held ? from(held) : 0;
+      scrolledTo = list.scrollTop;
+    };
+    // A few a frame: a screen full at once would be a late frame.
+    const send = () => {
+      frame = 0;
+      const news = { show: [...show].slice(0, 3), hide: [...hide] };
+      news.show.forEach((slot) => show.delete(slot));
+      hide.clear();
+      for (const slot of news.show) drawn.add(slot);
+      for (const slot of news.hide) {
+        drawn.delete(slot);
+        // One asked for and not drawn yet has no height worth keeping.
+        if (!slot.childElementCount) continue;
+        const high = slot.offsetHeight;
+        heights.set(slot.dataset.post, high);
+        slot.style.height = `${high}px`;
+      }
+      // One wanted again before Rust let it go is still there, and takes the room it needs.
+      const kept = news.show;
+      requestAnimationFrame(() => requestAnimationFrame(() => kept.forEach((slot) => slot.childElementCount && (slot.style.height = ''))));
+      if (news.show.length || news.hide.length) tell({ show: news.show.map((slot) => slot.dataset.post), hide: news.hide.map((slot) => slot.dataset.post) });
+      if (show.size) frame = requestAnimationFrame(send);
+    };
+    const near = new IntersectionObserver((all) => {
+      for (const { target, isIntersecting } of all) {
+        show.delete(target);
+        hide.delete(target);
+        if (isIntersecting && !drawn.has(target)) show.add(target);
+        if (!isIntersecting && drawn.has(target)) hide.add(target);
+      }
+      frame ||= requestAnimationFrame(send);
+    }, { root: list, rootMargin: '1200px 0px' });
+    const sizes = anchors ? null : new ResizeObserver(() => {
+      // What they have scrolled since is theirs.
+      if (held?.isConnected) list.scrollTop += from(held) - heldAt + (list.scrollTop - scrolledTo);
+      remember();
+    });
+    const seen = new Set();
+    const gather = () => {
+      slots = [...list.getElementsByClassName('slot')];
+      for (const slot of slots) {
+        if (seen.has(slot)) continue;
+        seen.add(slot);
+        if (slot.childElementCount) drawn.add(slot);
+        const high = heights.get(slot.dataset.post);
+        if (high && !slot.childElementCount) slot.style.height = `${high}px`;
+        near.observe(slot);
+        sizes?.observe(slot);
+      }
+    };
+    const changes = new MutationObserver((all) => {
+      let fresh = false;
+      for (const { target } of all) {
+        if (target.classList.contains('slot')) {
+          // What is taken away leaves a mark of Rust's own behind, so it is elements that count.
+          if (target.childElementCount) target.style.height = '';
+        } else fresh = true;
+      }
+      if (fresh) gather();
+    });
+    changes.observe(list, { childList: true, subtree: true });
+    gather();
+    // Back where they were. The post at the top counts for more than how far down it was.
+    const back = () => {
+      const slot = post && slots.find((slot) => slot.dataset.post === post[0]);
+      if (slot) list.scrollTop += from(slot) - post[1];
+      else list.scrollTop = top;
+      remember();
+    };
+    if (top > 0) {
+      back();
+      requestAnimationFrame(back);
+    }
+    let told = 0;
+    const scrolled = () => {
+      told ||= requestAnimationFrame(() => {
+        told = 0;
+        remember();
+        tell({ top: list.scrollTop, post: anchor?.dataset.post, offset });
+      });
+    };
+    list.addEventListener('scroll', scrolled, { passive: true });
+    return () => {
+      for (const slot of slots) if (slot.childElementCount) heights.set(slot.dataset.post, slot.offsetHeight);
+      cancelAnimationFrame(frame);
+      cancelAnimationFrame(told);
+      near.disconnect();
+      sizes?.disconnect();
+      changes.disconnect();
+      list.removeEventListener('scroll', scrolled);
+    };
+  }
+
+  const toTop = (id) => {
+    const list = by(id);
+    if (!list) return;
+    list.scrollTop = 0;
+    list.focus({ preventScroll: true });
+  };
+
   // --- Dialogs, focus and typing ---------------------------------------------------------------------------
+  /** Puts the focus on the first thing in an element that takes it. */
+  const enter = (id) => requestAnimationFrame(() => {
+    const box = by(id);
+    (box?.querySelector('button:not(:disabled), a[href], input, textarea, select') ?? box)?.focus();
+  });
+
   /** Opens a <dialog>, which keeps the focus inside it, and says when the person wants it closed. */
   function dialog(id, tell) {
     const box = by(id);
@@ -471,6 +610,8 @@ window.purrlor = (() => {
     for (const what of touches) addEventListener(what, stir, { capture: true, passive: true });
     seen();
     wide();
+    // Where the list of members would lie over the chat (app.css), it waits to be asked for.
+    tell({ room: !matchMedia('(max-width: 1000px)').matches });
     return () => {
       clearInterval(still);
       touches.forEach((what) => removeEventListener(what, stir, { capture: true }));
@@ -478,8 +619,16 @@ window.purrlor = (() => {
     };
   }
 
+  // How many places back are in the app is kept with each, so that "back" never leaves it.
   const go = (path, replace) => {
-    if (location.pathname !== path) history[replace ? 'replaceState' : 'pushState'](null, '', path);
+    if (location.pathname === path) return;
+    const depth = history.state?.depth ?? 0;
+    history[replace ? 'replaceState' : 'pushState']({ depth: replace ? depth : depth + 1 }, '', path);
+  };
+  const back = (otherwise) => {
+    if (history.state?.depth > 0) return history.back();
+    history.replaceState(history.state, '', otherwise);
+    dispatchEvent(new PopStateEvent('popstate'));
   };
   const title = (text) => (document.title = text);
   /** The colours, now and the next time before anything is drawn. */
@@ -726,7 +875,7 @@ window.purrlor = (() => {
   }
 
   // --- How Rust listens ------------------------------------------------------------------------------------
-  const listeners = { keep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), talk, press, unlock, tabs };
+  const listeners = { keep, feed, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), talk, press, unlock, tabs };
   const stops = new Map();
   let next = 0;
   /** Starts one of the above that go on telling. `tell` gets JSON text. The number is for `stop`. */
@@ -745,5 +894,5 @@ window.purrlor = (() => {
     stops.delete(number);
   }
 
-  return { listen, stop, unpick, upload, insert, bottom, show, focus, grow, fill, put, raise, go, title, look, copy, hold, call, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, whole, download, tellTabs, persist };
+  return { listen, stop, unpick, upload, insert, bottom, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, copy, hold, call, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, whole, download, tellTabs, persist };
 })();

@@ -516,6 +516,17 @@ fn a_space_on_its_way_is_known() {
     assert_eq!(known(&test), (false, true));
     test.take(FromServer::Gone { log: LogId::Space(other) });
     assert_eq!(known(&test), (false, false));
+
+    // The same from the log. Until a connection has said how things are, nobody can tell what is missing.
+    let log = LogId::Account(test.account);
+    let word = |n, change| FromServer::Batch { log, epoch: 1, from: n, to: n, events: vec![event(n, None, change)], counts: BTreeMap::new() };
+    test.greet();
+    assert!(!test.engine.heard(None) && !test.engine.heard(Some(other)));
+    test.take(word(5, Change::SpaceJoined { space: other }));
+    assert!(test.engine.heard(None) && !test.engine.heard(Some(other)));
+    assert_eq!(known(&test), (false, true));
+    test.take(word(6, Change::SpaceGone { space: other }));
+    assert_eq!(known(&test), (false, false));
 }
 
 #[test]

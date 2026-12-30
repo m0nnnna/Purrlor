@@ -1,9 +1,10 @@
 //! The frame: Spaces on the rail, a Space's channels, and what is in the open one.
 use dioxus::prelude::*;
-use purrlor_core::{Badge, Status, now, protocol::{Action, Answer, Channel, Id, Kind, Level, Permission, Query, Rule}};
+use purrlor_core::{Badge, Status, now, protocol::{Action, Answer, Channel, Feed, Id, Kind, Level, Permission, Query, Rule}};
 
 use crate::{
-    call::{CallBar, ChooseSource, Inside, TalkKey, use_voice}, chat::Chat, dms::{DmPeople, Dms, KeysWindow, NewDm, NoDm}, files::Viewer, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify}, search::Search, space::{ChannelSettings, SpaceSettings},
+    call::{CallBar, ChooseSource, Inside, TalkKey, use_voice}, card::{AudienceWindow, RepostWindow}, chat::Chat, dms::{DmPeople, Dms, KeysWindow, NewDm, NoDm}, feed::SocialScreen, files::Viewer, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify},
+    profile::{EditProfile, Following}, search::Search, social, space::{ChannelSettings, SpaceSettings},
     state::{Ask, At, Open, may, provide_crowd, use_app}, ui::{Avatar, Dialog, Field, Icon, Pick, Spinner, Switch}, words,
 };
 
@@ -11,6 +12,7 @@ use crate::{
 pub fn Shell() -> Element {
     let app = use_app();
     provide_crowd();
+    social::provide();
     use_notify();
     use_voice();
     let spaces = use_memo(move || app.look(|store| store.spaces()));
@@ -22,11 +24,11 @@ pub fn Shell() -> Element {
         let gone = match (app.at)() {
             At::Nowhere => true,
             // On a new device the first moment has no Spaces yet, and a link must not end up somewhere else.
-            At::Space(space, _) => !app.look(|store| Ok(store.space(space)?.is_some() || store.coming(space)?)),
+            At::Space(space, _) | At::Feed(Feed::Space(space)) => !app.look(|store| Ok(store.space(space)?.is_some() || store.coming(space)?)) && app.sure(None),
             _ => false,
         };
         // Out of a group, back to the list of them.
-        let at = *app.at.peek();
+        let at = app.at.peek().clone();
         if gone && let At::Space(space, _) = at && app.note("last dm").is_some_and(|last| last == space.to_string()) {
             return app.move_to(At::Dms);
         }
@@ -43,7 +45,7 @@ pub fn Shell() -> Element {
     use_effect(move || {
         if let At::Space(space, channel) = (app.at)() {
             let there = channel.is_some_and(|channel| app.channels(space).iter().any(|badge| badge.channel.id == channel));
-            if !there && spaces.read().iter().any(|there| there.id == space) {
+            if !there && spaces.read().iter().any(|there| there.id == space) && (channel.is_none() || app.sure(Some(space))) {
                 let next = if (app.narrow)() { None } else { app.last_in(space) };
                 if next != channel {
                     app.move_to(At::Space(space, next));
@@ -53,19 +55,28 @@ pub fn Shell() -> Element {
     });
 
     let (space, channel) = match at {
-        At::Space(space, _) if app.look(|store| store.space(space)).is_none() => return rsx! { Spinner {} },
+        At::Space(space, _) | At::Feed(Feed::Space(space)) if app.look(|store| store.space(space)).is_none() => return rsx! { Spinner {} },
         At::Space(space, channel) => (Some(space), channel),
+        At::Feed(Feed::Space(space)) => (Some(space), None),
         _ => (None, None),
     };
+    // A link to a channel that is so new that it isn't here yet.
+    let coming = channel.zip(space).is_some_and(|(channel, space)| !app.sure(Some(space)) && !app.channels(space).iter().any(|badge| badge.channel.id == channel));
+    let social = matches!(at, At::Feed(_) | At::Post(_) | At::Person(_) | At::Activity);
     let dm = space.is_some_and(|space| app.look(|store| store.dm(space)).is_some());
     rsx! {
-        div { class: "shell", "data-pane": if channel.is_some() { "chat" } else { "list" },
+        div { class: "shell", "data-pane": if channel.is_some() || social { "chat" } else { "list" },
             Offline {}
             Rail {}
             if dm || at == At::Dms {
                 Dms { open: space }
             }
-            if at == At::Dms {
+            if social {
+                if let Some(space) = space {
+                    Channels { key: "{space}", space, open: None, posts: true }
+                }
+                SocialScreen { at: at.clone() }
+            } else if at == At::Dms {
                 if !(app.narrow)() {
                     NoDm {}
                 }
@@ -73,7 +84,9 @@ pub fn Shell() -> Element {
                 if !dm {
                     Channels { key: "{space}", space, open: channel }
                 }
-                if let Some(channel) = channel {
+                if coming {
+                    main { class: "empty", Spinner {} }
+                } else if let Some(channel) = channel {
                     // A list of one: keys only count inside a list, and each channel needs its own state.
                     for channel in [channel] {
                         Chat { key: "{channel}", space, channel }
@@ -105,6 +118,10 @@ pub fn Shell() -> Element {
             Some(Open::Ask(ask)) => rsx! { Asked { ask } },
             Some(Open::View(file)) => rsx! { Viewer { key: "{file.media}", file } },
             Some(Open::Search(space, channel)) => rsx! { Search { space, channel } },
+            Some(Open::Repost(post)) => rsx! { RepostWindow { key: "{post.id}", post } },
+            Some(Open::Audience(post)) => rsx! { AudienceWindow { key: "{post.id}", post } },
+            Some(Open::EditProfile) => rsx! { EditProfile {} },
+            Some(Open::Following) => rsx! { Following {} },
             None => rsx! {},
         }
         SecurityAlert {}
@@ -148,9 +165,14 @@ fn Rail() -> Element {
     let me = use_memo(move || app.account().map(|account| account.name).unwrap_or_default());
     let dms = use_memo(move || app.look(|store| store.dms()).into_iter().map(|(space, _)| space.id).collect::<Vec<_>>());
     let here = match (app.at)() {
-        At::Space(space, _) => Some(space),
+        At::Space(space, _) | At::Feed(Feed::Space(space)) => Some(space),
         _ => None,
     };
+    let in_feed = matches!((app.at)(), At::Feed(Feed::Home | Feed::Everyone) | At::Post(_) | At::Person(_) | At::Activity);
+    let unseen = use_memo(move || {
+        app.changed();
+        app.now().map_or(0, |client| client.unseen())
+    });
     let in_dms = (app.at)() == At::Dms || here.is_some_and(|here| dms.read().contains(&here));
     let written: i64 = dms.read().iter().filter_map(|dm| unread.read().get(dm).map(|(unread, _)| *unread)).sum();
     // To the one they had open last, or on a phone to the list.
@@ -161,6 +183,13 @@ fn Rail() -> Element {
     rsx! {
         nav { class: "rail", "aria-label": "Spaces",
             div { class: "spaces",
+                button { class: "space dms", title: "Feed", "aria-label": if unseen() > 0 { "Feed, {unseen} new in activity" } else { "Feed" }, "aria-current": if in_feed { "true" }, "data-unread": if unseen() > 0 { "true" },
+                    onclick: move |_| app.go(if unseen() > 0 { At::Activity } else { At::Feed(Feed::Home) }),
+                    Icon { name: "feed" }
+                    if unseen() > 0 {
+                        b { class: "count", "aria-hidden": "true", if unseen() > 99 { "99+" } else { "{unseen}" } }
+                    }
+                }
                 button { class: "space dms", title: "Direct messages", "aria-label": if written > 0 { "Direct messages, {written} unread" } else { "Direct messages" }, "aria-current": if in_dms { "true" }, "data-unread": if written > 0 { "true" }, onclick: to_dms,
                     Icon { name: "chat" }
                     if written > 0 {
@@ -191,8 +220,9 @@ fn Rail() -> Element {
 }
 
 #[component]
-fn Channels(space: Id, open: Option<Id>) -> Element {
+fn Channels(space: Id, open: Option<Id>, #[props(default)] posts: bool) -> Element {
     let app = use_app();
+    let new_posts = use_memo(move || app.look(|store| store.posts_at(space)));
     let place = use_memo(move || app.place(space));
     let channels = use_memo(move || app.channels(space));
     let mut folded = use_signal(|| app.note(&format!("folded {space}")).unwrap_or_default().split(' ').filter_map(|id| id.parse::<Id>().ok()).collect::<Vec<_>>());
@@ -219,6 +249,15 @@ fn Channels(space: Id, open: Option<Id>) -> Element {
             }
             div { class: "list",
                 button { class: "find", r#type: "button", onclick: move |_| app.show(Open::Search(space, None)), Icon { name: "search" } "Search this Space" }
+                div { class: "channel", "data-on": if posts { "true" }, "data-unread": if new_posts().last > new_posts().seen { "true" },
+                    button { "aria-current": if posts { "page" }, "aria-label": if new_posts().last > new_posts().seen { "Posts, new ones" } else { "Posts" }, onclick: move |_| app.go(At::Feed(Feed::Space(space))),
+                        Icon { name: "feed" }
+                        span { "Posts" }
+                        if new_posts().last > new_posts().seen {
+                            b { class: "dot" }
+                        }
+                    }
+                }
                 for Badge { channel, counts, level, .. } in shown {
                     if channel.kind == Kind::Category {
                         div { key: "{channel.id}", class: "category",
@@ -456,13 +495,18 @@ pub fn Under(categories: Vec<Channel>, parent: Option<Id>, onpick: EventHandler<
 #[component]
 fn Asked(ask: Ask) -> Element {
     let app = use_app();
+    let posts = social::use_social();
     let mut busy = use_signal(|| false);
     let action = ask.action.clone();
     let yes = move |_| {
         let action = action.clone();
         async move {
             busy.set(true);
-            if app.settle(action).await {
+            // What is done to a post shows at once, and on the post if it can't be done.
+            if social::about(&action).is_some() {
+                posts.act(app, action);
+                app.close();
+            } else if app.settle(action).await {
                 app.close();
             }
             busy.set(false);

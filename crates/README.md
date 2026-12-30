@@ -27,7 +27,7 @@ node dev/calls.mjs
 `cargo test` includes `core/tests/network.rs`, which cuts the network 1,000 times and takes about 40 seconds,
 and `core/tests/roles.rs`, which changes roles and channels at random and takes about 20. Who may do what is
 decided by `protocol/src/can.rs` alone, and `server/tests/roles.rs` tries to get around it.
-The last three need `npm ci` in `apps/web`, for Playwright. `dev/screens.mjs` plays sixteen stories with the real
+The last three need `npm ci` in `apps/web`, for Playwright. `dev/screens.mjs` plays twenty-five stories with the real
 screens (one of them needs Playwright's whole Chromium, since the headless shell shows no notifications); give it one's name to run only that, and `SHOTS=folder` for pictures. `dev/speed.mjs` measures the app
 against the plan's targets: run it on the full build, with nothing else going on.
 
@@ -112,3 +112,22 @@ How it hangs together:
 
 The proofs that decided for Dioxus (the same screen in Dioxus and Slint, a call through LiveKit's Rust SDK with
 its picture passed to the Linux web view, and the Android build) are in the history: `git show a6b665d`.
+
+## Feeds and profiles
+
+The screens for posts are `app/src/feed.rs` (their frame and a feed), `card.rs` (a post), `thread.rs` (a post with its
+comments), `write.rs` (the boxes), `profile.rs` and `activity.rs`, and `social.rs` is what they share. Their places are
+`/home`, `/everyone`, `/s/<space>/posts`, `/p/<post>`, `/u/<name>` and `/activity`.
+
+- **Posts aren't in the store.** A screen asks for a page, and `Social` keeps the last eight feeds, one post with its
+  comments and the profiles seen while the app runs, so that going back finds them as they were. Nothing is saved.
+- **What waits lies on top.** A card shows the post as the server last said it, with what is in the outbox applied
+  (`social::apply`). Do something to a post with `Social::act`, not `App::act`: it notes what was done there and then,
+  so that the server is asked again about the post even if it answers before anything is drawn.
+- **A feed draws only what is near the screen.** Every post has a slot that is always in the page; `page.js` (`feed`)
+  says which to draw, keeps the height of one that was, and finds the place again after going elsewhere. Engines
+  without scroll anchoring have it held there too (`?ownanchor`, as for messages). In a slot, what counts is elements:
+  Dioxus leaves a comment of its own behind where it takes something away.
+- A feed never moves by itself. Newer posts wait behind a button.
+- A link inside the app is `social::To`, a real link that the app follows itself.
+- The splash in `index.html` is the page's own, and Dioxus adds to `#main` without taking it away: `#first` hides it.
