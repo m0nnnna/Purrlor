@@ -366,6 +366,7 @@ impl Doing<'_> {
             if there.files.is_some() {
                 here.need(Permission::MessageFiles, None)?;
             }
+            self.allowed(&here, None, &[&there.text, there.title.as_deref().unwrap_or("")]).await?;
         }
         if !now.may_become(new) {
             let others: bool = sqlx::query_scalar("select exists (select from comments where post = $1 and account <> $2)").bind(id.0).bind(there.account).fetch_one(self.write.db()).await?;
@@ -541,6 +542,7 @@ impl Doing<'_> {
         }
         if let Some(here) = &here {
             here.need(Permission::MessageSend, None)?;
+            self.allowed(here, None, &[&said]).await?;
         }
         let people = self.named(post, &said).await?;
         let mentions = self.mentioned(&people);

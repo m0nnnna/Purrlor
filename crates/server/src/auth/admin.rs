@@ -69,8 +69,8 @@ pub async fn remove_second_steps(State(app): State<App>, Admin(who): Admin, Path
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Run from the server's command line, for the first admin. False if there is no such account.
-pub async fn make_admin(pool: &PgPool, name: &str) -> sqlx::Result<bool> {
+/// Run from the server's command line: makes someone an admin, or no longer one. False if there is no such account.
+pub async fn make_admin(pool: &PgPool, name: &str, admin: bool) -> sqlx::Result<bool> {
     let name = name.trim().trim_start_matches('@').to_lowercase();
-    Ok(sqlx::query("update accounts set admin = true where name = $1 and server is null").bind(name).execute(pool).await?.rows_affected() == 1)
+    Ok(sqlx::query("update accounts set admin = $2 where name = $1 and server is null").bind(name).bind(admin).execute(pool).await?.rows_affected() == 1)
 }

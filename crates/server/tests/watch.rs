@@ -512,7 +512,7 @@ async fn a_story_is_checked_and_deleted_by_its_author_or_an_admin(db: PgPool) {
 
     let story = Id::new();
     mochi.ok(tell(story, "rude", None)).await;
-    assert!(purrlor_server::make_admin(&server.db, "tofu").await.unwrap());
+    assert!(purrlor_server::make_admin(&server.db, "tofu", true).await.unwrap());
     let (mut admin, _) = server.hello(&tofu.token, &[], 0).await;
     admin.act(Action::StoryDelete { story }).await.unwrap();
     assert!(luna.told(false).await.is_empty());

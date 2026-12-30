@@ -24,7 +24,7 @@ openmls_traits = "0.7"
 openmls_memory_storage = "0.7"
 sha2 = "0.11"
 
-rusqlite = { version = "0.39", features = ["bundled", "serialize", "uuid"] }
+rusqlite = { version = "0.43", features = ["bundled", "serialize", "uuid"] }
 tokio = { version = "1", default-features = false, features = ["macros", "sync"] }
 tracing.workspace = true
 uuid.workspace = true
@@ -36,6 +36,8 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
+# Only so that it finds the browser's clock and random numbers. rusqlite brings it.
+sqlite-wasm-rs = { version = "0.6.3", default-features = false, features = ["wasm-bindgen"] }
 getrandom = { version = "0.4", features = ["wasm_js"] }
 gloo-net = { version = "0.8", default-features = false, features = ["websocket"] }
 gloo-timers = { version = "0.4", features = ["futures"] }
@@ -49,7 +51,7 @@ purrlor-server = { path = "../server" }
 sqlx = { version = "0.9", default-features = false, features = ["macros", "migrate", "postgres", "runtime-tokio", "uuid"] }
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
 serde_json.workspace = true
-rusqlite = { version = "0.39", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 tempfile = "3"
 
 [lints]

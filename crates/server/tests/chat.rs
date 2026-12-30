@@ -249,7 +249,13 @@ async fn blocked_words(db: PgPool) {
     luna.ok(start(asks)).await;
     luna.no(Action::MemberNick { space, account: luna.id, nick: "Hiss".into() }, Code::BlockedWord).await;
     luna.no(make(Id::new(), Audience::Space(space), "hiss"), Code::BlockedWord).await;
-    luna.ok(make(Id::new(), Audience::Public, "hiss")).await;
+    let post = Id::new();
+    luna.ok(make(post, Audience::Public, "hiss")).await;
+    luna.no(Action::PostAudience { post, audience: Audience::Space(space) }, Code::BlockedWord).await;
+    let (post, comment) = (Id::new(), Id::new());
+    luna.ok(make(post, Audience::Space(space), "purr")).await;
+    luna.ok(Action::CommentCreate { post, comment, text: "purr".into(), reply: None, files: vec![] }).await;
+    luna.no(Action::CommentEdit { post, comment, text: "Hiss".into() }, Code::BlockedWord).await;
     // Whoever may delete messages may say them, to talk about them.
     mochi.live.say(space, channel, "no hiss here").await;
 }

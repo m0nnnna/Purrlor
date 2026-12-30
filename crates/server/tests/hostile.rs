@@ -27,12 +27,12 @@ struct Rogue {
     eve: Person,
 }
 
-async fn line(With(line): With<Line>, socket: WebSocketUpgrade) -> impl IntoResponse {
+async fn line(With((line, calls)): With<(Line, Option<String>)>, socket: WebSocketUpgrade) -> impl IntoResponse {
     socket.on_upgrade(async move |mut socket: WebSocket| {
         let Some(Ok(Frame::Binary(hello))) = socket.recv().await else { return };
         assert!(matches!(decode::<FromPeer>(&hello), Ok(FromPeer::Hello { .. })));
         let (to, mut frames) = mpsc::unbounded_channel::<Vec<u8>>();
-        let _ = socket.send(Frame::Binary(encode(&ToPeer::Welcome { protocol: PEER_PROTOCOL, time: 0, everyone: false, calls: None }).into())).await;
+        let _ = socket.send(Frame::Binary(encode(&ToPeer::Welcome { protocol: PEER_PROTOCOL, time: 0, everyone: false, calls }).into())).await;
         *line.lock().unwrap() = Some(to);
         loop {
             tokio::select! {
@@ -45,11 +45,15 @@ async fn line(With(line): With<Line>, socket: WebSocketUpgrade) -> impl IntoResp
 
 impl Rogue {
     async fn new(purr: &Server) -> Self {
+        Self::with_calls(purr, None).await
+    }
+
+    async fn with_calls(purr: &Server, calls: Option<&str>) -> Self {
         let (key, line_) = (Forger::new(66, ROGUE), Line::default());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://localhost:{}", listener.local_addr().unwrap().port());
         // It has nothing that is asked of it.
-        let routes = Router::new().route("/api/v1/peer/live", get(line)).fallback(any(async || axum::http::StatusCode::NOT_FOUND)).with_state(line_.clone());
+        let routes = Router::new().route("/api/v1/peer/live", get(line)).fallback(any(async || axum::http::StatusCode::NOT_FOUND)).with_state((line_.clone(), calls.map(str::to_owned)));
         tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
         let about = AboutServer { server: ROGUE.into(), protocols: vec![PEER_PROTOCOL], origin, key: BASE64.encode(key.key.verifying_key().as_bytes()), calls: None };
         add_peer(&purr.config, &purr.db, &about).await.unwrap();
@@ -267,6 +271,42 @@ async fn a_server_that_lies_changes_nothing_that_isnt_its_own(db: PgPool) {
     let told = PeerAsk::Tell { told: Told::Happened { id: Id::new(), account: mochi.id, what: Happened::Like, by: mochi_there, at: now() * 1000, post, about: None, text: "a lie".into() } };
     rogue.key.ask(&purr, &told).await.unwrap();
     assert_eq!(own_things(&purr).await, before);
+}
+
+/// Where a server's calls are goes into the policy of our pages.
+#[sqlx::test]
+async fn where_its_calls_are_is_an_address_and_nothing_else(db: PgPool) {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("index.html"), "<p>the app").unwrap();
+    let web = folder.path().to_owned();
+    let purr = server_called(db, "purr.example", 1, |config| config.web = Some(web)).await;
+    let policy = async || {
+        let answer = reqwest::get(format!("http://{}/", purr.address)).await.unwrap();
+        answer.headers().get("content-security-policy").unwrap().to_str().unwrap().to_owned()
+    };
+    let before = policy().await;
+    for lie in ["wss://a;sandbox", "wss://*", "wss://a,b", "wss://*.example", "wss://a;script-src", "https://calls.example", "wss://", "data:x"] {
+        // It said so when it was approved, and says it again as it is followed.
+        let _rogue = Rogue::with_calls(&purr, Some(lie)).await;
+        soon("it was heard", || async { sqlx::query_scalar::<_, bool>("select heard_at is not null from peers where domain = $1").bind(ROGUE).fetch_one(&purr.db).await.unwrap().then_some(()) }).await;
+        assert_eq!(policy().await, before, "{lie}");
+        sqlx::query("delete from peers").execute(&purr.db).await.unwrap();
+        purr.app.look_at_peers().await;
+    }
+    let _rogue = Rogue::with_calls(&purr, Some("wss://calls.example:7443/x?y")).await;
+    let now = soon("the real one is there", || async { Some(policy().await).filter(|now| *now != before) }).await;
+    assert!(now.contains(" wss://calls.example:7443 ") || now.contains(" wss://calls.example:7443;"), "{now}");
+}
+
+#[sqlx::test]
+async fn a_strangers_megabytes_are_not_read(db: PgPool) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let purr = server_called(db, "purr.example", 1, |_| {}).await;
+    let mut stranger = tokio::net::TcpStream::connect(&purr.address).await.unwrap();
+    stranger.write_all(format!("POST /api/v1/peer/ask HTTP/1.1\r\nhost: {}\r\ncontent-length: 4000000\r\n\r\n", purr.address).as_bytes()).await.unwrap();
+    let mut answer = [0; 12];
+    tokio::time::timeout(Duration::from_secs(5), stranger.read_exact(&mut answer)).await.expect("it is told before it sent any").unwrap();
+    assert_eq!(&answer, b"HTTP/1.1 403");
 }
 
 #[sqlx::test]

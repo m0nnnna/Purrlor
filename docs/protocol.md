@@ -1038,6 +1038,8 @@ and deletes what was copied from it.
 | What | Default |
 |---|---|
 | Frame | 1 MB |
+| Live connections of one person | 100 |
+| Questions waiting for other servers | 108 on one connection |
 | Actions | 10 a second per person, bursts of 30 |
 | Messages | 5 in 5 seconds per person per channel |
 | Opening channels and fetching history | 10 a second per person, bursts of 50 |

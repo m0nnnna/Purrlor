@@ -290,6 +290,25 @@ async fn odd_visitors_are_handled(db: PgPool) {
     assert_eq!(live.maybe().await, None);
 }
 
+#[sqlx::test]
+async fn one_account_has_so_many_connections(db: PgPool) {
+    let server = server(db).await;
+    let (token, other) = (server.sign_up("mochi").await, server.sign_up("luna").await);
+    let mut all = Vec::new();
+    for _ in 0..100 {
+        all.push(server.hello(&token, &[], 0).await.0);
+    }
+    let mut more = server.live().await;
+    more.send(FromApp::Hello { protocol: 1, app: "test".into(), token: Some(token.clone()), features: vec![], logs: Default::default() }).await;
+    let FromServer::Error { id: None, failure } = more.next().await else { panic!() };
+    assert!(failure.code == Code::SlowDown && failure.wait.is_some(), "{failure:?}");
+    server.hello(&other, &[], 0).await;
+    // One that ends makes room.
+    all.pop();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    server.hello(&token, &[], 0).await;
+}
+
 /// Two small frames in a row were held back for 40 ms by the network code's own saving up.
 #[sqlx::test]
 async fn small_frames_leave_at_once(db: PgPool) {

@@ -325,7 +325,7 @@ async fn deleting_leaves_nothing(db: PgPool) {
     let noted: Vec<&str> = lines.iter().map(|line| line.action.as_str()).collect();
     assert!(noted.contains(&"post.delete") && noted.contains(&"comment.delete"), "{noted:?}");
     assert_eq!(mochi.no(Action::PostDelete { post: outside }).await, Code::Forbidden);
-    assert!(purrlor_server::make_admin(&server.db, "tofu").await.unwrap());
+    assert!(purrlor_server::make_admin(&server.db, "tofu", true).await.unwrap());
     let (mut admin, _) = server.hello(&tofu.token, &[], 0).await;
     admin.act(Action::PostDelete { post: outside }).await.unwrap();
     assert!(!luna.sees(outside).await);

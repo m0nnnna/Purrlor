@@ -171,6 +171,10 @@ impl<'a> Track<'a> {
             if count == 0 {
                 continue;
             }
+            // Before any is read: a number alone takes no room in the file.
+            if self.count as usize + count as usize > MOST_SAMPLES {
+                return Err(damaged("there is too much in it"));
+            }
             self.chunks.extend(from.to_be_bytes());
             self.in_chunks.push(count);
             for number in 0..count {

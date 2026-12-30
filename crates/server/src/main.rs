@@ -5,7 +5,8 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use tokio::{net::TcpListener, signal::unix::{SignalKind, signal}};
 
 const HELP: &str = "purrlor-server                 run the server
-purrlor-server admin <name>    make an account an admin
+purrlor-server admin <name> [off]
+                               make an account an admin, or no longer one
 purrlor-server restored        run once after putting back a backup, before starting
 purrlor-server import <people> [<views>] [again]
                                bring over what the Matrix server before this one holds: docs/importing.md
@@ -115,7 +116,7 @@ async fn bring(db: sqlx::PgPool, args: &[&str]) -> Result<(), String> {
 async fn run() -> Result<(), String> {
     let args: Vec<String> = env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    if !matches!(args[..], [] | ["admin", _] | ["restored"] | ["import", _, ..] | ["peers"] | ["peers", "add", _, ..] | ["peers", "everyone", _, "on" | "off"] | ["peers", "remove", _]) {
+    if !matches!(args[..], [] | ["admin", _] | ["admin", _, "off"] | ["restored"] | ["import", _, ..] | ["peers"] | ["peers", "add", _, ..] | ["peers", "everyone", _, "on" | "off"] | ["peers", "remove", _]) {
         return Err(HELP.into());
     }
     let address = env::var("DATABASE_URL").map_err(|_| "DATABASE_URL is not set")?;
@@ -125,13 +126,18 @@ async fn run() -> Result<(), String> {
     let options = if args.is_empty() { options.application_name(RUNNING) } else { options };
     let db = PgPoolOptions::new().max_connections(20).acquire_timeout(Duration::from_secs(10)).connect_with(options).await.map_err(broken)?;
     match args[..] {
-        ["admin", name] => {
+        ["admin", name, ref off @ ..] => {
+            let on = off.is_empty();
             // With the name of this server or without. Someone of another one can't be an admin here.
             let own = format!(":{}", Config::from_env()?.domain);
-            if !make_admin(&db, name.strip_suffix(&own).unwrap_or(name)).await.map_err(broken)? {
+            if !make_admin(&db, name.strip_suffix(&own).unwrap_or(name), on).await.map_err(broken)? {
                 return Err(format!("nobody here is called {name}"));
             }
-            println!("{name} is an admin now.");
+            if on {
+                println!("{name} is an admin now.");
+            } else {
+                println!("{name} is no longer an admin. If they are connected now, that ends within an hour, or when the server starts again.");
+            }
             return Ok(());
         }
         ["restored"] => {

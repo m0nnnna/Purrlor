@@ -322,7 +322,9 @@ fn allow_calls(app: &App) {
 /// Notes what a peer said of itself when a connection began.
 async fn told(app: &App, peer: &Peer, everyone: bool, calls: Option<String>) -> Result<()> {
     // It goes into the policy of our pages, so it is exactly an address of a server and nothing else.
-    let calls = calls.and_then(|calls| Url::parse(&calls).ok()).filter(|calls| calls.scheme() == "wss" || (calls.scheme() == "ws" && !app.config.secure())).map(|calls| origin(&calls)).filter(|calls| calls != "null");
+    let calls = calls.and_then(|calls| Url::parse(&calls).ok()).filter(|calls| calls.scheme() == "wss" || (calls.scheme() == "ws" && !app.config.secure())).map(|calls| origin(&calls))
+        // An address may have `;`, `,` or `*` in its host, and there those mean something.
+        .filter(|calls| calls.split_once("://").is_some_and(|(_, host)| sign::is_domain(host)));
     peer.theirs.store(everyone, Ordering::Relaxed);
     let new = std::mem::replace(&mut *lock(&peer.calls), calls.clone()) != calls;
     sqlx::query("update peers set theirs = $2, calls = $3, heard_at = now() where id = $1").bind(peer.id.0).bind(everyone).bind(calls).execute(&app.db).await?;

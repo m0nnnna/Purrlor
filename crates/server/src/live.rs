@@ -25,6 +25,10 @@ const MAX_OPEN: usize = 20;
 const LINE: usize = 200;
 /// Questions to other servers at once, for one connection.
 const ASKING: usize = 8;
+/// And how many more of them may wait for their turn.
+const ASKED: usize = 100;
+/// Connections of one account. Every tab and device has one.
+const CONNECTIONS: usize = 100;
 
 /// What a closing server asks for before the next try, at most: apps spread out over it.
 const COME_BACK: u64 = 2000;
@@ -130,6 +134,7 @@ struct Away {
     /// How many are in it.
     waiting: Arc<AtomicUsize>,
     asking: Arc<Semaphore>,
+    asked: Arc<Semaphore>,
     done: mpsc::Sender<Done>,
 }
 
@@ -168,7 +173,7 @@ impl Away {
                 }
             }
         });
-        (Self { line, waiting, asking: Arc::new(Semaphore::new(ASKING)), done }, back)
+        (Self { line, waiting, asking: Arc::new(Semaphore::new(ASKING)), asked: Arc::new(Semaphore::new(ASKING + ASKED)), done }, back)
     }
 }
 
@@ -192,6 +197,9 @@ async fn run(app: &App, socket: &mut Socket, token: Option<String>, logs: BTreeM
     let wire = app.hub.connect(who.account, who.session);
     let (away, mut back) = Away::new(app, &who);
     let mut live = Live { app, socket, wire, who, mine: (0, 0), spaces: BTreeMap::new(), away };
+    if app.hub.of(live.who.account) > CONNECTIONS {
+        return Err(End::Told(Error::wait(60_000)));
+    }
     // Once more, now that ending the session would end this: it may have ended in between.
     live.who = sessions::find(app, &token).await?;
     if live.who.needs_second {
@@ -235,7 +243,11 @@ async fn run(app: &App, socket: &mut Socket, token: Option<String>, logs: BTreeM
                 // Being connected is using it, so it doesn't run out under someone.
                 if used.elapsed() > Duration::from_secs(60 * 60) {
                     used = Instant::now();
-                    sessions::find(app, &token).await?;
+                    let now = sessions::find(app, &token).await?;
+                    if (now.admin, now.needs_second) != (live.who.admin, live.who.needs_second) {
+                        // It comes back as who they are now.
+                        return Err(End::Lost);
+                    }
                 }
                 live.socket.ping().await?;
             }
@@ -571,9 +583,12 @@ impl Live<'_> {
             }
             FromApp::Get { id, query } => match peers::route_query(self.app, &query).await {
                 Ok(Route::There(peer)) => {
+                    let Ok(place) = self.away.asked.clone().try_acquire_owned() else {
+                        return self.socket.send(&FromServer::Error { id: Some(id), failure: Error::wait(1000).0 }).await;
+                    };
                     let (app, who, done, asking) = (self.app.clone(), self.who.clone(), self.away.done.clone(), self.away.asking.clone());
                     tokio::spawn(async move {
-                        let _one = asking.acquire().await;
+                        let (_place, _one) = (place, asking.acquire().await);
                         let frame = match peers::answer(&app, &peer, &who, query).await {
                             Ok(answer) => FromServer::Got { id, answer },
                             Err(error) => FromServer::Error { id: Some(id), failure: error.0 },
@@ -630,16 +645,20 @@ impl Live<'_> {
         let mut db = self.app.db.acquire().await.map_err(Error::from)?;
         let Some((from, _)) = peers::held(&mut db, channel).await? else { return Ok(false) };
         let some: i64 = sqlx::query_scalar("select count(*) from (select from messages where channel = $1 and n < $2 and n >= $3 limit $4) few").bind(channel.0).bind(before).bind(from).bind(PAGE).fetch_one(&mut *db).await.map_err(Error::from)?;
-        let space = match &frame {
-            FromApp::Open { space, .. } | FromApp::History { space, .. } => *space,
+        let (id, space) = match &frame {
+            FromApp::Open { id, space, .. } | FromApp::History { id, space, .. } => (*id, *space),
             _ => return Ok(false),
         };
         if some >= PAGE {
             return Ok(false);
         }
+        let Ok(place) = self.away.asked.clone().try_acquire_owned() else {
+            self.socket.send(&FromServer::Error { id: Some(id), failure: Error::wait(1000).0 }).await?;
+            return Ok(true);
+        };
         let (app, done, asking) = (self.app.clone(), self.away.done.clone(), self.away.asking.clone());
         tokio::spawn(async move {
-            let _one = asking.acquire().await;
+            let (_place, _one) = (place, asking.acquire().await);
             let why = peers::reach(&app, space, channel, before).await.err();
             let _ = done.send(Done::Ready(frame, why)).await;
         });

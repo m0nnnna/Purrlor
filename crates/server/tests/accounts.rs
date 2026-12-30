@@ -24,6 +24,11 @@ fn code(secret: &str, ahead: i64) -> String {
 
 /// Turns an authenticator on. Gives its secret and the recovery codes.
 async fn authenticator(server: &common::Server, token: &str) -> (String, Vec<String>) {
+    // What follows is about the code of right now, so not in the last seconds of one.
+    let into = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() % 30;
+    if into > 22 {
+        tokio::time::sleep(std::time::Duration::from_secs(30 - into)).await;
+    }
     let start = server.ok("authenticator/start", token, Value::Null).await;
     let secret = start["secret"].as_str().unwrap().to_owned();
     let (status, _) = server.post("authenticator/finish", token, json!({ "ticket": start["ticket"], "code": "000000x" })).await;
@@ -253,8 +258,8 @@ async fn an_admin_can_require_a_second_step_and_help_someone_who_lost_theirs(db:
     let everyone = json!({ "second_step_for": "everyone" });
     let require = async |token: &str| server.call(Method::PUT, "admin/settings", token, everyone.clone()).await;
     assert_eq!(require(&boss).await.0, StatusCode::FORBIDDEN);
-    assert!(purrlor_server::make_admin(&db, "@Boss").await.unwrap());
-    assert!(!purrlor_server::make_admin(&db, "boss:meow.example").await.unwrap(), "nobody of another server");
+    assert!(purrlor_server::make_admin(&db, "@Boss", true).await.unwrap());
+    assert!(!purrlor_server::make_admin(&db, "boss:meow.example", true).await.unwrap(), "nobody of another server");
     assert_eq!(require(&boss).await, (StatusCode::FORBIDDEN, json!({ "code": "needs_second" })), "they need one themselves");
     authenticator(&server, &boss).await;
 

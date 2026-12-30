@@ -2,7 +2,7 @@
 //! can see them, and answers to what they ask.
 use std::{collections::{BTreeMap, BTreeSet}, sync::Arc, time::Duration};
 
-use axum::{body::Bytes, extract::{State as Of, WebSocketUpgrade, ws::{Message as Frame, WebSocket}}, http::{HeaderMap, StatusCode}, response::{IntoResponse, Response}};
+use axum::{body::{Body, to_bytes}, extract::{State as Of, WebSocketUpgrade, ws::{Message as Frame, WebSocket}}, http::{HeaderMap, StatusCode}, response::{IntoResponse, Response}};
 use purrlor_protocol::{Account, Change, Code, Event, FromPeer, FromServer, Id, LogId, MAX_PEER_FRAME, Member, Message, PEER_PAGE, PEER_PROTOCOL, PeerAsk, Permission, Placed, Position, State, ToPeer, decode, encode};
 use sqlx::{PgConnection, types::Uuid};
 use tokio::time::{Instant, timeout};
@@ -344,14 +344,16 @@ fn sealed_for(mut message: Message, people: &BTreeSet<Id>) -> Message {
 }
 
 /// `POST /api/v1/peer/ask`
-pub async fn ask(Of(app): Of<App>, headers: HeaderMap, body: Bytes) -> Response {
-    let answer = match app.peers.from(&app, "POST", "/api/v1/peer/ask", &headers) {
-        Ok((peer, digest)) if digest == super::sign::digest(&body) => match app.buckets.take(format!("peer {}", peer.id), ASKS) {
-            Ok(()) => answered(&app, &peer, decode(&body).unwrap_or(PeerAsk::Unknown)).await,
-            Err(error) => Err(error),
-        },
-        Ok(_) => return StatusCode::FORBIDDEN.into_response(),
-        Err(_) => return StatusCode::FORBIDDEN.into_response(),
+pub async fn ask(Of(app): Of<App>, headers: HeaderMap, body: Body) -> Response {
+    // Who asks comes first: a stranger's megabytes aren't even read.
+    let Ok((peer, digest)) = app.peers.from(&app, "POST", "/api/v1/peer/ask", &headers) else { return StatusCode::FORBIDDEN.into_response() };
+    let Ok(body) = to_bytes(body, MAX_PEER_FRAME).await else { return StatusCode::PAYLOAD_TOO_LARGE.into_response() };
+    if digest != super::sign::digest(&body) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let answer = match app.buckets.take(format!("peer {}", peer.id), ASKS) {
+        Ok(()) => answered(&app, &peer, decode(&body).unwrap_or(PeerAsk::Unknown)).await,
+        Err(error) => Err(error),
     };
     let frame = answer.unwrap_or_else(|error| FromServer::Error { id: None, failure: error.0 });
     encode(&frame).into_response()

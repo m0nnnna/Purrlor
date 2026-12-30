@@ -341,6 +341,11 @@ impl Hub {
         lock(&self.wires).values().cloned().collect()
     }
 
+    /// How many connections someone has.
+    pub fn of(&self, account: Id) -> usize {
+        lock(&self.wires).values().filter(|wire| wire.account == account).count()
+    }
+
     pub fn connected(&self) -> usize {
         lock(&self.wires).len()
     }

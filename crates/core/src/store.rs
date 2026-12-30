@@ -212,7 +212,7 @@ impl Store {
     }
 
     /// All of it, as the file would be. For a browser, which has no files and keeps this instead.
-    pub fn copy(&self) -> Result<Vec<u8>> {
+    pub fn copy(&mut self) -> Result<Vec<u8>> {
         self.db.serialize("main").map(|data| data.to_vec())
     }
 
