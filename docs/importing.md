@@ -6,8 +6,9 @@ The rebuilt Purrlor (`crates/`) doesn't speak Matrix. `purrlor-server import` br
 ## Doing it
 
 1. On the old server: `sudo purrlor backup`. It stops for a moment and writes `backups/purrlor-….tar.gz`.
-2. On the new one, set up `crates/deploy/compose.yml` with the **same name**: `PURRLOR_DOMAIN` has to be the old
-   `MATRIX_SERVER_NAME`. Start it once with `docker compose up -d`.
+2. Set the new one up (`crates/deploy/setup.sh`), with the address people open as its name. That needn't be the old
+   `MATRIX_SERVER_NAME`: `@mochi:matrix.purr.example` becomes `@mochi:purr.example`, everywhere it stands. The old name goes into
+   `.env` as `PURRLOR_OLD_NAME`, for old links and for signing in the first time.
 3. `./import.sh /path/to/purrlor-….tar.gz`. It says how much there was of everything, how much is here, and why the
    rest isn't. If the numbers don't add up, it says so and fails.
 4. `docker compose up -d`, and `docker compose exec purrlor purrlor-server admin <name>` for whoever ran the old one.
@@ -44,13 +45,15 @@ The order to do it in on a server that people use, and the way back: [switching.
 | Messages | with their date, author, edits, replies, threads, reactions, pins, polls with votes, mentions and files |
 | Posts | with pictures, likes, comments, reposts, and who can see them; private posts; videos with their views |
 | Pages for people who aren't signed in | who switched theirs on, and whom an admin hid. A page that an admin kept off is off, but its owner can switch it on here |
-| Who follows and blocks whom | also people of other servers, who are known here by name until their server moves too |
+| Who follows and blocks whom | among the people of this server |
 
-People of other Matrix servers stay the authors of what they wrote. They need an account here, or their server has to
-move too; when it does, its people and Spaces are recognised.
+**Nothing of other servers comes along**: not their Spaces, nor their people, posts, comments and likes, nor who follows, blocks or
+banned them. Their names are other ones once they have moved, so everyone finds each other anew, by themselves if both use the same relay
+(`docs/server.md`). What they wrote in channels of Spaces here stays, under the name they had, or conversations would have holes.
+**A ban of someone on another server has to be made again.**
 
 **What stays behind**, each counted in what the importer prints: encrypted messages and DMs, likes on comments, second
-hearts from one person, reactions that are neither an emoji nor an emote, reposts of what is gone, Spaces of other servers, and
+hearts from one person, reactions that are neither an emoji nor an emote, reposts of what is gone, and
 stories, streams and replays, which last days at most, and files an admin took down. A Space's own picture has no place here yet.
 
 **Kept for later** in the table `old_data`: guestbooks, commissions, music, and page blocks and styles that have no

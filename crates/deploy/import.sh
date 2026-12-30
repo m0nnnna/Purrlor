@@ -38,7 +38,10 @@ say "Unpacking the backup"
 tar -xzf "$backup" -C "$work"
 [ -f "$work/matrix-db.tar.gz" ] || die "That isn't a backup made by 'purrlor backup', or it has no homeserver in it."
 was=$(sed -n 's/^MATRIX_SERVER_NAME=//p' "$work/env" | tail -1 | tr -d "\"'")
-[ "$was" = "$domain" ] || die "The backup is of $was, and this server is $domain. It has to have the same name (PURRLOR_DOMAIN in .env)."
+[ -n "$was" ] || die "The backup doesn't say what its server was called."
+[ "$was" = "$domain" ] || say "Everyone is called @name:$domain from now on, and no longer @name:$was."
+# What the copy of the old server is called.
+set_env PURRLOR_OLD_NAME "$was"
 bot=$(sed -n 's/^MATRIX_BOT_USER_ID=//p' "$work/env" | tail -1 | tr -d "\"'")
 
 say "Stopping Purrlor here"
@@ -66,11 +69,20 @@ namespaces:
   rooms: []
   aliases: []
 \`\`\`"
-looking=$(compose run -d --use-aliases old /sbin/conduwuit --execute "$look" --execute 'users list-users' | tail -1)
 words() { docker logs "$looking" 2>&1 | sed 's/\x1b\[[0-9;]*m//g'; }
+# Closed accounts too, so that nobody gets their names. Older versions list them anyway, and don't know the option.
+list='users list-users --show-deactivated'
+start() { looking=$(compose run -d --use-aliases old /sbin/conduwuit --execute "$look" --execute "$list" | tail -1); }
+start
 tries=0
 until words | grep -q 'local user account'; do
   tries=$((tries + 1))
+  if [ "$list" != 'users list-users' ] && words | grep -q "unexpected argument '--show-deactivated'"; then
+    docker rm -f "$looking" >/dev/null
+    list='users list-users'
+    start
+    continue
+  fi
   if [ $tries -gt 600 ] || [ "$(docker inspect -f '{{.State.Running}}' "$looking")" != true ]; then
     words | tail -20 >&2
     die "The old server doesn't start. Is its image older or newer than the one that made the backup? OLD_IMAGE sets it."
@@ -80,7 +92,7 @@ done
 sleep 1
 mkdir "$work/give"
 words | sed -n '/local user account/,$p' | sed -n 's/^\(@[^[:space:]]*\)[[:space:]]*$/\1/p' | sort -u \
-  | grep -vxF -e "@conduit:$domain" -e "@purrlor-import:$domain" -e "${bot:-@conduit:$domain}" > "$work/give/people" || die "Nobody has an account there."
+  | grep -vxF -e "@conduit:$was" -e "@purrlor-import:$was" -e "${bot:-@conduit:$was}" > "$work/give/people" || die "Nobody has an account there."
 mkdir "$work/give/kept"
 for one in watch-views.json hidden-pages.txt public-off.txt blocked-media.txt; do
   if [ -f "$work/token-server/$one" ]; then cp "$work/token-server/$one" "$work/give/kept/"; fi

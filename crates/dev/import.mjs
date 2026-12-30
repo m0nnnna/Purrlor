@@ -47,7 +47,7 @@ try {
 
   // As deploy/import.sh does: another one starts on its data, which knows who has an account and lets us look.
   stop(name);
-  old = await run(name, name, await freePort(), ['users deactivate ghost', registration(token), 'users list-users']);
+  old = await run(name, name, await freePort(), ['users deactivate ghost', registration(token), 'users list-users --show-deactivated']);
   let names = [];
   for (let tries = 0; !names.length; tries++) {
     assert(tries < 50, `the old server says who is there:\n${log(name).slice(-2000)}`);
@@ -60,7 +60,7 @@ try {
   writeFileSync(people, names.join('\n'));
   told(`${names.length} people: ${names.join(' ')}`);
 
-  server = await start('import', { PURRLOR_DOMAIN: DOMAIN, PURRLOR_OLD_SERVER: old, PURRLOR_OLD_TOKEN: token, PURRLOR_WEB: join(import.meta.dirname, '../target/web') });
+  server = await start('import', { PURRLOR_DOMAIN: 'cats.test', PURRLOR_OLD_NAME: DOMAIN, PURRLOR_OLD_SERVER: old, PURRLOR_OLD_TOKEN: token, PURRLOR_WEB: join(import.meta.dirname, '../target/web') });
   assert.match(bring().said, /the server is running/, 'it leaves a running server alone');
   await server.down();
   const first = bring();
@@ -78,28 +78,28 @@ try {
   same(`select can from roles where name in ('Helper') `, ['{message.pin,member.timeout,member.kick}'], 'what a level could do');
   const rules = server.sql(`select c.name, r.name, x.allow, x.deny from channel_rules x join channels c on c.id = x.channel join roles r on r.id = x.role order by 1, 2`).split('\n');
   assert(rules.includes('secret|Member|{}|{channel.see}') && rules.includes('secret|In #secret|{channel.see}|{}') && rules.includes('staff|Moderator|{channel.see}|{}') && rules.includes('announcements|Member|{}|{message.send}') && rules.includes('announcements|Moderator|{message.send}|{}'), rules.join('\n'));
-  same(`select a.name, b.by, b.reason from bans b join accounts a on a.id = b.account`, ['pest:other.example|@mochi:purr.test|Barks'], 'bans');
+  same(`select a.name, b.by, b.reason from bans b join accounts a on a.id = b.account`, [''], 'bans of people of other servers stay behind: they have other names now');
   const emote = server.sql('select media from emotes');
   const texts = server.sql(`select m.by || ': ' || case when m.deleted then '(deleted)' else replace(left(m.text, 60), E'\\n', ' / ') end || case when m.edited then ' (edited)' else '' end || case when m.reply is null then '' else ' (reply)' end || case when m.thread is null then '' else ' (thread)' end || case when m.files is null then '' else ' (file)' end || case when m.pinned then ' (pinned)' else '' end from messages m join channels c on c.id = m.channel where c.name = 'general' order by m.n`).split('\n');
   assert.deepEqual(texts, [
-    `@mochi:purr.test: Hello @luna <:wave_hi:${emote}> **welcome**`.slice(0, '@mochi:purr.test: '.length + 60) + ' (pinned)',
-    '@luna:purr.test: Thank you so much! (edited) (reply)',
-    '@felix_cat:purr.test: First in the thread (thread)',
-    '@luna:purr.test: Second in the thread (reply) (thread)',
-    '@luna:purr.test: (deleted)',
-    '@felix_cat:purr.test: What was it? (thread)',
-    '@mochi:purr.test:  (file)',
-    '@mochi:purr.test: Spoiler! / Look, a sunset (file)',
-    '@mochi:purr.test:  (file)',
-    '@mochi:purr.test: [old.png was lost]',
-    '@luna:purr.test:  (file)',
-    '@felix_cat:purr.test: *yawns*',
-    '@mochi:purr.test: Everyone @everyone come here',
-    `@mochi:purr.test: ${'A long story. '.repeat(10).slice(0, 60)}`,
+    `@mochi:cats.test: Hello @luna <:wave_hi:${emote}> **welcome**`.slice(0, '@mochi:cats.test: '.length + 60) + ' (pinned)',
+    '@luna:cats.test: Thank you so much! (edited) (reply)',
+    '@felix_cat:cats.test: First in the thread (thread)',
+    '@luna:cats.test: Second in the thread (reply) (thread)',
+    '@luna:cats.test: (deleted)',
+    '@felix_cat:cats.test: What was it? (thread)',
+    '@mochi:cats.test:  (file)',
+    '@mochi:cats.test: Spoiler! / Look, a sunset (file)',
+    '@mochi:cats.test:  (file)',
+    '@mochi:cats.test: [old.png was lost]',
+    '@luna:cats.test:  (file)',
+    '@felix_cat:cats.test: *yawns*',
+    '@mochi:cats.test: Everyone @everyone come here',
+    `@mochi:cats.test: ${'A long story. '.repeat(10).slice(0, 60)}`,
     texts[14],
-    '@mochi:purr.test: Nap?',
+    '@mochi:cats.test: Nap?',
   ]);
-  assert.match(texts[14], /^@mochi:purr\.test: .*story/, 'the rest of the long one');
+  assert.match(texts[14], /^@mochi:cats\.test: .*story/, 'the rest of the long one');
   same(`select c.name, count(*) from messages m join channels c on c.id = m.channel where c.name <> 'general' group by 1 order by 1`, ['announcements|2', 'secret|1', 'staff|1'], 'the other channels');
   same(`select p.text, p.audience, p.repost, p.original is not null, p.bare, p.likes, p.comments, p.reposts, coalesce(p.title, ''), p.views from posts p order by p.n`, [
     'Dear diary|only_me|f|f|f|0|0|0||0',
@@ -108,12 +108,13 @@ try {
     '|public|t|t|t|0|0|0||0', 'Look at this|public|t|t|f|0|0|0||0', 'Only for the café|space|f|f|f|0|0|0||0',
   ].join('\n').split('\n'), 'posts and videos');
   same(`select c.text, a.name, r.text from comments c join accounts a on a.id = c.account left join comments r on r.id = c.reply order by c.at`, ['So cute|luna|', 'Thanks @luna|mochi|So cute', 'Pretty|luna|'], 'comments');
-  same(`select a.name, p.name from follows f join accounts a on a.id = f.account join accounts p on p.id = f.person order by 2, 1`, ['luna|friend:other.example', 'ghost|mochi', 'luna|mochi'], 'follows');
+  same(`select a.name, p.name from follows f join accounts a on a.id = f.account join accounts p on p.id = f.person order by 2, 1`, ['ghost|mochi', 'luna|mochi'], 'follows');
   same(`select display, bio, color, avatar is not null, banner is not null, page is not null from profiles p join accounts a on a.id = p.account where a.name = 'mochi'`, ['Mochi the Cat|Naps a lot.|#ffb547|t|t|t'], 'the profile');
-  same(`select name, public_page, public_hidden from accounts where public_page or public_hidden or name like 'felix%' order by name`, ['felix_cat|f|f', 'luna|t|t', 'mochi|t|f', 'stranger:other.example|f|t'], 'whose page is public, and who is hidden');
+  same(`select name, public_page, public_hidden from accounts where public_page or public_hidden or name like 'felix%' order by name`, ['felix_cat|f|f', 'luna|t|t', 'mochi|t|f'], 'whose page is public, and who is hidden');
   same(`select count(*) from profiles p join accounts a on a.id = p.account where a.name like 'felix%' and avatar is not null`, ['0'], 'what was taken down stays away');
   assert.match(first.said, /taken down by an admin/);
   same(`select what, data #>> '{content,body}' from old_data order by what`, ['xyz.nekous.guestbook|I was here', 'xyz.nekous.profile_page |'], 'what has no place here yet is kept');
+  same('select count(*) from accounts where server is not null', ['0'], 'nobody of another server');
   same(`select count(*) from old_files where keep`, ['4'], 'with its files');
 
   // ---- Once more ----
@@ -132,6 +133,7 @@ try {
   assert.equal((await signIn('luna', 'wrong')).status, 401, 'a wrong password');
   assert.equal((await signIn('luna', PASSWORDS.luna)).status, 200, 'the old password, though it is short');
   assert.equal((await signIn('felix=cat', PASSWORDS['felix=cat'])).status, 200, 'by the name it was there');
+  assert.equal((await signIn(`@mochi:${DOMAIN}`, PASSWORDS.mochi)).status, 200, 'or by the whole name');
   assert.equal((await signIn('ghost', PASSWORDS.ghost)).status, 401, 'an account that was closed stays closed');
   browser = await chromium.launch();
   const page = await (await browser.newContext({ viewport: { width: 1280, height: 900 }, colorScheme: 'dark' })).newPage();
@@ -161,7 +163,7 @@ try {
   }
   // What points at the old address leads here: an installed app looks at this, and people shared these.
   assert.match(await (await fetch(`${server.origin}/config.json`)).text(), /^\{.*"homeserver"/, 'the old apps open this server');
-  for (const [address, now, text] of [['/@mochi', /\/u\/mochi$/, 'Mochi the Cat'], [`/@mochi/post/${there.post}`, /\/p\/[-0-9a-f]{36}$/, 'My very first post'], [`/?${new URLSearchParams({ invite: there.space, via: DOMAIN })}`, /\/invite\/[-0-9a-f]{36}$/, 'Cat Café']]) {
+  for (const [address, now, text] of [[`/@mochi:${DOMAIN}`, /\/u\/mochi$/, 'Mochi the Cat'], ['/@mochi', /\/u\/mochi$/, 'Mochi the Cat'], [`/@mochi/post/${there.post}`, /\/p\/[-0-9a-f]{36}$/, 'My very first post'], [`/?${new URLSearchParams({ invite: there.space, via: DOMAIN })}`, /\/invite\/[-0-9a-f]{36}$/, 'Cat Café']]) {
     await page.goto(server.origin + address);
     await page.waitForURL(now);
     await page.getByText(text).first().waitFor();

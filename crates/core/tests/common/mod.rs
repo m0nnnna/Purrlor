@@ -25,7 +25,7 @@ pub async fn serve_with(db: &PgPool, change: impl FnOnce(&mut Config)) -> Server
         sign_up: true,
         behind_proxy: false,
         secret: [7; 32],
-        limits: Limits { actions: (1e6, 1e6), messages: (1e6, 1e6), posts: (1e6, 1e6), comments: (1e6, 1e6), stories: (1e6, 1e6), reads: (1e6, 1e6), ..Limits::default() }, web: None, old: None, voice: None, streams: None,
+        limits: Limits { actions: (1e6, 1e6), messages: (1e6, 1e6), posts: (1e6, 1e6), comments: (1e6, 1e6), stories: (1e6, 1e6), reads: (1e6, 1e6), ..Limits::default() }, web: None, old: None, old_name: None, voice: None, streams: None,
         // Nothing here uploads anything.
         media: std::env::temp_dir().join("purrlor-core-tests"),
     };

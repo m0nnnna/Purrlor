@@ -71,8 +71,7 @@ impl Kept {
     }
 }
 
-/// The same ID for the same thing every time and on every server, so that people and Spaces of a server that
-/// moves later are the ones others know already.
+/// The same ID for the same thing every time, so that it can be brought over again.
 fn id(what: &str) -> Id {
     let hash = blake3::derive_key("Purrlor 2026-12-30 what came from Matrix", what.as_bytes());
     let mut bytes = [0; 16];
@@ -182,9 +181,11 @@ fn wants(value: &Value, me: &str, keep: bool, into: &mut BTreeMap<String, Want>)
     }
 }
 
-/// Takes a file along, or says that it can't be.
-async fn fetch(app: &App, old: &Old, address: &str, want: &Want) -> Result<Option<(String, Option<media::Ready>)>> {
-    let Some(mut answer) = old.file(address, &want.me).await.map_err(Error::ours)? else { return Ok(None) };
+const BROKEN: &str = "empty, too large, or not what was uploaded";
+
+/// Takes a file along, or says why it can't be.
+async fn fetch(app: &App, old: &Old, address: &str, want: &Want) -> Result<std::result::Result<(String, media::Ready), &'static str>> {
+    let Some(mut answer) = old.file(address, &want.me).await.map_err(Error::ours)? else { return Ok(Err("not on the old server any more, or never were")) };
     let path = app.files.scratch();
     let mut out = fs::File::create(&path).await.map_err(Error::ours)?;
     let secret = |name: &str| BASE64URL_NOPAD.decode(text(&want.file, &[name]).trim_end_matches('=').as_bytes()).ok();
@@ -194,7 +195,7 @@ async fn fetch(app: &App, old: &Old, address: &str, want: &Want) -> Result<Optio
         let iv = BASE64_NOPAD.decode(text(&want.file, &["iv"]).trim_end_matches('=').as_bytes()).ok().or_else(|| secret("iv"));
         match key.zip(iv).and_then(|(key, iv)| ctr::Ctr64BE::<Aes256>::new_from_slices(&key, &iv).ok()) {
             Some(cipher) => Some(cipher),
-            None => return Ok(None),
+            None => return Ok(Err(BROKEN)),
         }
     };
     let (mut hash, mut size) = (Sha256::new(), 0);
@@ -222,13 +223,13 @@ async fn fetch(app: &App, old: &Old, address: &str, want: &Want) -> Result<Optio
     let same = cipher.is_none() || BASE64_NOPAD.encode(&hash.finalize()) == text(&want.file, &["hashes", "sha256"]).trim_end_matches('=');
     if !whole || !same || size == 0 {
         let _ = fs::remove_file(&path).await;
-        return Ok(None);
+        return Ok(Err(BROKEN));
     }
     // A picture that can't be read is no use to anyone.
     match media::prepare(app, path).await {
-        Ok(ready) => Ok(Some((address.into(), Some(ready)))),
+        Ok(ready) => Ok(Ok((address.into(), ready))),
         Err(error) if error.0.code == purrlor_protocol::Code::ServerError => Err(error),
-        Err(_) => Ok(None),
+        Err(_) => Ok(Err("of a kind that can't be shown here, or damaged")),
     }
 }
 
@@ -249,7 +250,13 @@ async fn files(app: &App, old: &Old, wanted: &BTreeMap<String, Want>, tally: &mu
         if done % 100 == 0 {
             tracing::info!("{done} of {} files", missing.len());
         }
-        let Some((address, Some(ready))) = one? else { continue };
+        let (address, ready) = match one? {
+            Ok(there) => there,
+            Err(why) => {
+                tally.left("files", why);
+                continue;
+            }
+        };
         let mut tx = app.db.begin().await?;
         let file = media::keep(app, &mut tx, &ready).await?;
         sqlx::query("insert into old_files (address, hash) values ($1, $2) on conflict (address) do update set hash = $2").bind(&address).bind(file.hash()).execute(&mut *tx).await?;
@@ -260,7 +267,6 @@ async fn files(app: &App, old: &Old, wanted: &BTreeMap<String, Want>, tally: &mu
     let kept: Vec<&str> = wanted.iter().filter(|(_, want)| want.keep).map(|(address, _)| address.as_str()).collect();
     sqlx::query("update old_files set keep = address = any($1)").bind(kept).execute(&app.db).await?;
     tally.found("files", wanted.len());
-    tally.less("files", "lost on the old server, or broken", (wanted.len() - all.len()) as i64);
     Ok(all)
 }
 
@@ -285,11 +291,15 @@ pub async fn import(config: Config, db: PgPool, ask: Ask) -> std::result::Result
         return Err("people have used this server since the last import. Doing it again loses what they did in the Spaces that came along, and the posts of the people who did. If that is fine, say `again`.".into());
     }
     let old = Old::new(ask.old, ask.token)?;
-    let end = format!(":{}", app.config.domain);
-    if let Some(other) = ask.people.iter().find(|name| !name.starts_with('@') || !name.ends_with(&end)) {
-        return Err(format!("{other} isn't a name of {}. This server has to have the old one's name.", app.config.domain));
-    }
     let Some(first) = ask.people.first() else { return Err("nobody is on the list".into()) };
+    let whole = |name: &str| name.strip_prefix('@').and_then(|name| name.split_once(':')).map(|(_, server)| server.to_owned());
+    let was = whole(first).ok_or(format!("{first} isn't someone's full name"))?;
+    if let Some(other) = ask.people.iter().find(|name| whole(name).as_ref() != Some(&was)) {
+        return Err(format!("{other} isn't a name of {was}, as {first} is"));
+    }
+    if was != app.config.domain {
+        tracing::info!("everyone's name ends in {} from now on, and no longer in {was}", app.config.domain);
+    }
     if old.get(&["v3", "account", "whoami"], &[], first).await?["user_id"] != first.as_str() {
         return Err(format!("the old server doesn't let us look as {first}"));
     }
@@ -301,7 +311,7 @@ pub async fn import(config: Config, db: PgPool, ask: Ask) -> std::result::Result
     tally.found("files", all - wanted.len());
     tally.less("files", "taken down by an admin", (all - wanted.len()) as i64);
     let files = files(&app, &old, &wanted, &mut tally).await.map_err(ours)?;
-    write::everything(&app, &world, &files, &ask.kept, &mut tally).await.map_err(ours)?;
+    write::everything(&app, &was, &world, &files, &ask.kept, &mut tally).await.map_err(ours)?;
     Ok(tally)
 }
 

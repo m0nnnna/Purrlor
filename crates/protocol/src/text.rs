@@ -235,14 +235,15 @@ pub fn mentions_in(text: &str, roles: &[&str]) -> Vec<(std::ops::Range<usize>, M
 
 /// How long the name at the start of this is, with its server if it says one.
 fn name(text: &str) -> Option<usize> {
-    let run = |text: &str, more: &str| text.bytes().take_while(|byte| byte.is_ascii_alphanumeric() || more.as_bytes().contains(byte)).count();
+    let run = |text: &str, more: &str, most: usize| text.bytes().take(most).take_while(|byte| byte.is_ascii_alphanumeric() || more.as_bytes().contains(byte)).count();
     let trimmed = |text: &str| text.trim_end_matches(['.', '-']).len();
     if !text.starts_with(|c: char| c.is_ascii_alphanumeric()) {
         return None;
     }
-    let mut length = run(&text[..text.len().min(33)], "._-");
+    // Counted in bytes, and what comes after may be any letter: it is only cut behind what was counted.
+    let mut length = run(text, "._-", 33);
     if let Some(server) = text[length..].strip_prefix(':') {
-        let host = trimmed(&server[..run(server, ".-")]);
+        let host = trimmed(&server[..run(server, ".-", usize::MAX)]);
         if host > 0 {
             let port = server[host..].strip_prefix(':').map_or(0, |port| port.bytes().take_while(u8::is_ascii_digit).count());
             return Some(length + 1 + host + if port > 0 { port + 1 } else { 0 });
@@ -442,9 +443,34 @@ mod tests {
         assert_eq!(found("```\n@everyone\n```"), []);
         assert_eq!(found("@everyones @everyone_"), [Name("everyones".into()), Name("everyone_".into())]);
         assert_eq!(found("mail me@cat.example"), []);
+        // Where the longest name would end there may be half a letter.
+        assert_eq!(found("@mochi likes naps and says: hi “cat” and more"), [Name("mochi".into())]);
+        assert_eq!(found(&format!("@mochi{}", "🐈".repeat(20))), [Name("mochi".into())]);
         // A role with a person's name doesn't take it over.
         assert_eq!(super::mentions("@mochi", &["mochi"]), [Either("mochi".into(), 0)]);
         assert_eq!(super::mentions("@mochi:x", &["mochi"]), [Name("mochi:x".into())]);
+    }
+
+    /// Anyone can write anything, and it is read on the server and in every app.
+    #[test]
+    fn nothing_that_is_written_breaks_it() {
+        const PARTS: [&str; 44] = [
+            "@", "mochi", "everyone", ":", ".", "-", "_", "*", "**", "~~", "||", "`", "```", "\n", " ", "“", "”", "é", "🐈", "👩\u{200d}🚀", "İ", "ß", "\u{0301}", "\u{202e}", "漢字", "[", "](", ")", "(", "<", ">", "<:", "blep",
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde", "f", "https://", "http://", "a.example", "/", "\\", "- ", "> ", "#", "1. ",
+        ];
+        let mut seed = 1u64;
+        let mut next = |most: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize % most
+        };
+        for _ in 0..60_000 {
+            let text: String = (0..next(24)).map(|_| PARTS[next(PARTS.len())]).collect();
+            let blocks = parse(&text);
+            super::only_emotes(&blocks);
+            super::links(&text);
+            super::has_link(&text);
+            super::mentions(&text, &["Éclair", "everyone", "İ"]);
+        }
     }
 
     #[test]

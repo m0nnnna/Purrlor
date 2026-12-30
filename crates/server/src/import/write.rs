@@ -54,18 +54,18 @@ struct Writer<'a> {
     files: &'a HashMap<String, File>,
     /// Everyone of this server by their old name: who they are, and what they are called here.
     people: BTreeMap<String, (Id, String)>,
-    /// People of other servers who left something here.
-    strangers: HashSet<String>,
+    /// What the old server was called. This one may have another name, and then everyone has.
+    was: &'a str,
     spaces: HashMap<String, Id>,
     tally: &'a mut Tally,
 }
 
-pub async fn everything(app: &App, world: &World, files: &HashMap<String, File>, kept: &Kept, tally: &mut Tally) -> Result<()> {
+pub async fn everything(app: &App, was: &str, world: &World, files: &HashMap<String, File>, kept: &Kept, tally: &mut Tally) -> Result<()> {
     let thumbnail = thumbnail(app).await?;
     // Files that nothing refers to yet aren't cleared out meanwhile.
     let _keeping = app.files.keeping.read().await;
     let mut tx = app.db.begin().await?;
-    let mut to = Writer { app, db: &mut tx, world, files, people: BTreeMap::new(), strangers: HashSet::new(), spaces: HashMap::new(), tally };
+    let mut to = Writer { app, db: &mut tx, world, files, people: BTreeMap::new(), was, spaces: HashMap::new(), tally };
     to.accounts().await?;
     to.clear().await?;
     for room in world.rooms.values().filter(|room| room.is_space()) {
@@ -125,24 +125,10 @@ impl<'a> Writer<'a> {
         self.people.get(who).map(|(id, _)| id.0)
     }
 
-    /// Someone who did something here, also if they are of another server. None if they have no account any more.
-    async fn anyone(&mut self, who: &str) -> Result<Option<Uuid>> {
-        if let Some(there) = self.local(who) {
-            return Ok(Some(there));
-        }
-        let Some((name, server)) = who.strip_prefix('@').and_then(|who| who.split_once(':')) else { return Ok(None) };
-        let fine = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'@' | b'/'));
-        if server == self.app.config.domain || !fine(name) || !fine(server) || who.len() > 255 {
-            return Ok(None);
-        }
-        let account = uuid(who);
-        if self.strangers.insert(who.into()) {
-            // Not vouched for: if that server moves here too, its word on who this is counts.
-            let made: Option<Uuid> = sqlx::query_scalar("insert into accounts (id, name, password, server, vouched) values ($1, $2, '', $3, false) on conflict (name) do update set name = excluded.name returning id")
-                .bind(account).bind(format!("{name}:{server}")).bind(server).fetch_optional(&mut *self.db).await?;
-            sqlx::query("insert into logs (id) values ($1) on conflict do nothing").bind(LogId::Account(Id(made.unwrap_or(account))).to_string()).execute(&mut *self.db).await?;
-        }
-        Ok(sqlx::query_scalar("select id from accounts where name = $1").bind(format!("{name}:{server}")).fetch_optional(&mut *self.db).await?)
+    /// Why something of someone isn't here. People of other servers get no account: what they are called once their
+    /// server has moved isn't known, and whoever claimed to be them would get what they left.
+    fn missing(&self, who: &str) -> &'static str {
+        if who.split_once(':').is_some_and(|(_, server)| server == self.was) { "of accounts that are gone" } else { "of people of other servers" }
     }
 
     fn file(&self, address: &str) -> Option<File> {
@@ -171,7 +157,7 @@ impl<'a> Writer<'a> {
         let mut taken: HashSet<String> = HashSet::new();
         // Those who can keep their name come first.
         let mut names: Vec<(&String, String)> = self.world.people.keys().map(|who| (who, say::name(who[1..].split(':').next().unwrap_or_default()))).collect();
-        names.sort_by_key(|(who, name)| (self.at_name(who) != format!("@{name}:{}", self.app.config.domain), (*who).clone()));
+        names.sort_by_key(|(who, name)| (**who != format!("@{name}:{}", self.was), (*who).clone()));
         for (who, name) in names {
             let mut name = name;
             let mut number = 2;
@@ -181,7 +167,7 @@ impl<'a> Writer<'a> {
                 name.push_str(&end);
                 number += 1;
             }
-            if format!("@{name}:{}", self.app.config.domain) != *who {
+            if format!("@{name}:{}", self.was) != *who {
                 tracing::warn!("{who} is called {name} here, since names have other rules");
             }
             self.people.insert(who.clone(), (id(who), name));
@@ -230,7 +216,7 @@ impl<'a> Writer<'a> {
 
     async fn space(&mut self, room: &'a Room) -> Result<()> {
         if !self.world.people.contains_key(room.maker()) {
-            self.tally.left("Spaces", "of other servers: they come back once those move too");
+            self.tally.left("Spaces", "of other servers");
             return Ok(());
         }
         let owner = Some(room.maker()).filter(|maker| room.joined().any(|name| name == *maker)).or_else(|| room.joined().filter(|name| self.people.contains_key(*name)).max_by_key(|name| (room.level(name), std::cmp::Reverse(*name))));
@@ -250,7 +236,7 @@ impl<'a> Writer<'a> {
         for name in room.joined() {
             self.tally.found("members", 1);
             let Some(account) = self.local(name) else {
-                self.tally.left("members", "of other servers: they join again once those know this one");
+                self.tally.left("members", "of other servers");
                 continue;
             };
             let nick = self.world.people[name].kept["xyz.nekous.space_nicknames"][&room.id].as_str().map(|nick| say::cut(nick, 50)).unwrap_or_default();
@@ -266,8 +252,8 @@ impl<'a> Writer<'a> {
         for event in room.all("m.room.member").into_iter().filter(|event| event.content["membership"] == "ban") {
             self.tally.found("bans", 1);
             let who = event.key.as_deref().unwrap_or_default();
-            let Some(account) = self.anyone(who).await? else {
-                self.tally.left("bans", "of accounts that are gone");
+            let Some(account) = self.local(who) else {
+                self.tally.left("bans", self.missing(who));
                 continue;
             };
             sqlx::query("insert into bans (space, account, by, reason, at) values ($1, $2, $3, $4, $5)")
@@ -687,9 +673,9 @@ impl<'a> Writer<'a> {
             let people = listed("users");
             self.tally.found("follows", people.len());
             for (count, who) in people.into_iter().enumerate() {
-                match self.anyone(who).await? {
+                match self.local(who) {
                     Some(them) if them != me && (count as i64) < MAX_FOLLOWS => self.pair("insert into follows (account, person) values ($1, $2) on conflict do nothing", me, them).await?,
-                    _ => self.tally.left("follows", "of accounts that are gone"),
+                    _ => self.tally.left("follows", self.missing(who)),
                 }
             }
             for space in listed("spaces") {
@@ -699,9 +685,9 @@ impl<'a> Writer<'a> {
             }
             for who in person.kept["m.ignored_user_list"]["ignored_users"].as_object().into_iter().flatten().map(|(who, _)| who) {
                 self.tally.found("blocks", 1);
-                match self.anyone(who).await? {
+                match self.local(who) {
                     Some(them) if them != me => self.pair("insert into blocks (account, blocked) values ($1, $2) on conflict do nothing", me, them).await?,
-                    _ => self.tally.left("blocks", "of accounts that are gone"),
+                    _ => self.tally.left("blocks", self.missing(who)),
                 }
             }
         }
@@ -759,8 +745,7 @@ impl<'a> Writer<'a> {
             sqlx::query("update accounts set public_page = $2 where id = $1").bind(me).bind(on).execute(&mut *self.db).await?;
         }
         for name in &kept.hidden {
-            // Also someone of another server, before anything of theirs comes.
-            if let Some(them) = self.anyone(name).await? {
+            if let Some(them) = self.local(name) {
                 sqlx::query("update accounts set public_hidden = true where id = $1").bind(them).execute(&mut *self.db).await?;
             }
         }
@@ -990,8 +975,8 @@ impl<'a> Writer<'a> {
                         self.tally.left("likes", "of posts that are gone");
                         continue;
                     };
-                    let Some(by) = self.anyone(&event.by).await? else {
-                        self.tally.left("likes", "by accounts that are gone");
+                    let Some(by) = self.local(&event.by) else {
+                        self.tally.left("likes", self.missing(&event.by));
                         continue;
                     };
                     let new = sqlx::query("insert into post_likes (post, account) values ($1, $2) on conflict do nothing").bind(post).bind(by).execute(&mut *self.db).await?;
@@ -1009,8 +994,8 @@ impl<'a> Writer<'a> {
                         self.tally.left("comments", "under posts that are gone");
                         continue;
                     };
-                    let Some(by) = self.anyone(&event.by).await? else {
-                        self.tally.left("comments", "by accounts that are gone");
+                    let Some(by) = self.local(&event.by) else {
+                        self.tally.left("comments", self.missing(&event.by));
                         continue;
                     };
                     let (mut text, mut files) = (self.said(content), Vec::new());

@@ -97,8 +97,8 @@ pub async fn login(State(app): State<App>, Address(address): Address, headers: H
     let name = plain_name(&app, &asked.name);
     // Someone from the server before this one can also use the name they had there, if it had to change.
     let row: Option<(Uuid, String, Option<String>)> = sqlx::query_as(
-        "select a.id, a.password, o.name from accounts a left join old_people o on o.account = a.id where a.server is null and a.gone is null and (a.name = $1 or o.name = $2) order by a.name = $1 desc limit 1",
-    ).bind(&name).bind(app.full_name(&name)).fetch_optional(&app.db).await?;
+        "select a.id, a.password, o.name from accounts a left join old_people o on o.account = a.id where a.server is null and a.gone is null and (a.name = $1 or o.name = $2 or split_part(o.name, ':', 1) = '@' || $1) order by a.name = $1 desc limit 1",
+    ).bind(&name).bind(format!("@{name}")).fetch_optional(&app.db).await?;
     // Someone who isn't here is checked against a password nobody has, so the answer takes as long.
     let (account, kept) = match row {
         Some((id, hash, Some(there))) if hash.is_empty() => (Some(Id(id)), Kept::There(there)),

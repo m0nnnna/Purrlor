@@ -220,7 +220,7 @@ impl App {
             .merge(peers::routes())
             .merge(android::routes())
             .nest("/api", Router::new().fallback(async || error::Error::from(Code::NotFound)))
-            .merge(web.layer(middleware::from_fn(before::links)))
+            .merge(web.layer(middleware::from_fn_with_state(self.clone(), before::links)))
             .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
             .layer(middleware::from_fn_with_state(self.clone(), auth::sessions::only_our_site))
             .with_state(self)
