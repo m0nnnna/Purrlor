@@ -687,3 +687,23 @@ async fn counts_hold_when_everyone_acts_at_once(db: PgPool) {
     println!("{left} posts left, done: {:?}", done.lock().unwrap());
     assert!(left > 20 && done.lock().unwrap().len() == 7 && done.lock().unwrap().values().all(|count| *count > 5), "it did too little");
 }
+
+/// Changing a repost and taking it away lock the two posts in the same order, or they can wait for each other.
+#[sqlx::test]
+async fn a_repost_is_changed_while_something_holds_what_it_reposts(db: PgPool) {
+    let Den { server, mut mochi, .. } = den(db).await;
+    let (original, repost) = (Id::new(), Id::new());
+    mochi.ok(make(original, Audience::Public, "a nap")).await;
+    mochi.ok(Action::PostCreate { post: repost, audience: Audience::Public, text: "look".into(), files: vec![], repost: Some(original), video: None }).await;
+    let mut held = server.db.begin().await.unwrap();
+    sqlx::query("select from posts where id = $1 for update").bind(original.0).execute(&mut *held).await.unwrap();
+    tokio::join!(mochi.ok(Action::PostEdit { post: repost, text: "look at that".into(), video: None }), async {
+        let waits = "select exists (select from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock')";
+        while !sqlx::query_scalar::<_, bool>(waits).fetch_one(&server.db).await.unwrap() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // What waits for the one holds nothing of the other.
+        sqlx::query("select from posts where id = $1 for update nowait").bind(repost.0).execute(&mut *held).await.unwrap();
+        held.commit().await.unwrap();
+    });
+}

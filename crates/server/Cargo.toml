@@ -59,6 +59,9 @@ tempfile = "3"
 tokio-tungstenite = "0.30"
 reqwest = { version = "0.13", default-features = false, features = ["cookies", "json"] }
 webauthn-authenticator-rs = { version = "0.6", features = ["softpasskey"] }
+ciborium.workspace = true
+# The app itself, to see what someone who stays connected ends with.
+purrlor-core.workspace = true
 
 [lints]
 workspace = true

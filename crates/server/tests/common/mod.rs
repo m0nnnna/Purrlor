@@ -1,6 +1,7 @@
 //! A server of a test's own, on a database of its own.
 #![allow(dead_code, clippy::unwrap_used)]
 pub mod peers;
+pub mod proxy;
 
 use std::time::Duration;
 
@@ -148,6 +149,11 @@ pub struct Live {
 }
 
 impl Live {
+    /// Over a connection that is already there, with nothing said on it yet.
+    pub fn over(socket: WebSocketStream<MaybeTlsStream<TcpStream>>) -> Self {
+        Self { socket, next: 0 }
+    }
+
     pub async fn hello(&mut self, token: &str, logs: &[(LogId, Position)]) {
         self.send(FromApp::Hello { protocol: 1, app: "test".into(), token: Some(token.into()), features: vec![], logs: logs.iter().copied().collect() }).await;
     }

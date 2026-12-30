@@ -82,7 +82,13 @@ async fn run(app: App, peer: Arc<Peer>, mut socket: Socket) -> Going {
         Ok(Some(Ok(Frame::Binary(bytes)))) => decode(&bytes).unwrap_or(FromPeer::Unknown),
         _ => return Err(None),
     };
-    let FromPeer::Hello { protocol: PEER_PROTOCOL, everyone, calls, spaces, news } = first else { return Err(None) };
+    let FromPeer::Hello { protocol, everyone, calls, spaces, news } = first else { return Err(None) };
+    if protocol != PEER_PROTOCOL {
+        // It is told which one is spoken here, so that it can say why there is no connection.
+        tracing::warn!("{} speaks version {protocol} to other servers, and this one {PEER_PROTOCOL}: update the older of the two", peer.domain);
+        socket.send(&ToPeer::Welcome { protocol: PEER_PROTOCOL, time: now(), everyone: false, calls: None }).await?;
+        return Err(None);
+    }
     told(&app, &peer, everyone, calls).await?;
     // One at a time: a new connection means that the old one is lost.
     app.hub.stop(Stop::Going, |account, _| account == peer.id);
@@ -363,7 +369,13 @@ async fn answered(app: &App, peer: &Arc<Peer>, ask: PeerAsk) -> Result<FromServe
     match ask {
         PeerAsk::Do { by, session, action, known } => {
             let who = people::stand_in(app, peer, &by, session).await?;
-            if !send::may_come(&action) || !matches!(send::route(app, &who, &action).await?, send::Route::Here) {
+            let here = match send::route(app, &who, &action).await? {
+                send::Route::Here => true,
+                // A post that isn't anywhere: gone, so that deleting it again is answered as here.
+                send::Route::Unknown => action.post().is_some(),
+                _ => false,
+            };
+            if !send::may_come(&action) || !here {
                 return Err(Code::NotFound.into());
             }
             super::files::receive(app, peer, &who, &known, &action.media()).await?;

@@ -190,6 +190,18 @@ fn a_question_that_came_too_soon_is_asked_again_on_the_same_connection() {
     assert_eq!(asked(test.engine.outgoing()).len(), 1);
 }
 
+/// What a Space on another server does can come back before "done" does.
+#[test]
+fn a_message_that_is_here_before_done_shows_once() {
+    let mut test = Test::new();
+    test.open(10, true, vec![]);
+    let (id, _) = test.send("one");
+    let channel = test.channel;
+    let arrived = Message { id, ..message(11, "one") };
+    assert_eq!(test.batch(11, 11, vec![event(11, Some(channel), Change::MessageNew(arrived))]), Verdict::Go);
+    assert_eq!(test.shown(), ["one"]);
+}
+
 #[test]
 fn edits_and_deletions_show_at_once() {
     let mut test = Test::new();

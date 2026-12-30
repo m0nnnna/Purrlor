@@ -82,7 +82,12 @@ impl Doing<'_> {
 
     /// One they can see. The others may as well not exist.
     async fn visible(&mut self, id: Id) -> Result<(There, Option<Here>)> {
-        let found = self.post(id, false).await?.ok_or(Code::NotFound)?;
+        self.visible_with(id, false).await
+    }
+
+    /// The same, holding what it reposts too if `both`.
+    async fn visible_with(&mut self, id: Id, both: bool) -> Result<(There, Option<Here>)> {
+        let found = self.post(id, both).await?.ok_or(Code::NotFound)?;
         if sees(self.write.db(), self.who.account, id).await? { Ok(found) } else { Err(Code::NotFound.into()) }
     }
 
@@ -289,7 +294,9 @@ impl Doing<'_> {
         if said.chars().count() > MAX_TEXT {
             return Err(Code::TooLarge.into());
         }
-        let (there, here) = self.visible(id).await?;
+        // An edit writes the row more than once (so does taking an embed away), and the second time the database holds the post it reposts, so that
+        // is taken first, in the order everyone takes the two.
+        let (there, here) = self.visible_with(id, true).await?;
         if there.account != self.who.account.0 {
             return Err(Code::Forbidden.into());
         }
@@ -434,7 +441,7 @@ impl Doing<'_> {
     }
 
     pub(super) async fn post_unembed(&mut self, id: Id, url: String) -> Done {
-        let (there, _) = self.visible(id).await?;
+        let (there, _) = self.visible_with(id, true).await?;
         if there.account != self.who.account.0 {
             return Err(Code::Forbidden.into());
         }

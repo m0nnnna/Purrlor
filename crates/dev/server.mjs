@@ -25,8 +25,8 @@ export const LIVEKIT = {
 };
 export const NEWS_PORT = 57883;
 
-export async function start(what, more = {}, build = 'debug') {
-  const program = join(here, `../target/${build}/purrlor-server`);
+/** `program` is another server than the one built here, such as an older one. */
+export async function start(what, more = {}, build = 'debug', program = join(here, `../target/${build}/purrlor-server`)) {
   // `PORT`: for a LiveKit of the test's own, which sends its news there.
   const port = Number(more.PORT) || (more.PURRLOR_LIVEKIT ? NEWS_PORT : await freePort());
   const origin = `http://localhost:${port}`;
@@ -34,7 +34,7 @@ export async function start(what, more = {}, build = 'debug') {
   const database = `${what}_${process.pid}`;
   const sql = (text, on = database) => execFileSync('docker', ['compose', '-f', join(here, 'compose.yml'), 'exec', '-T', 'postgres', 'psql', '-U', 'postgres', '-d', on, '-qAtv', 'ON_ERROR_STOP=1'], { input: text, encoding: 'utf8' }).trim();
   // With a site of the test's own for link previews, the server is the one built to reach it.
-  const serving = more.PURRLOR_TEST_SITE ? join(here, `../target/${build}/examples/test-server`) : program;
+  let serving = more.PURRLOR_TEST_SITE ? join(here, `../target/${build}/examples/test-server`) : program;
   const env = {
     ...process.env,
     DATABASE_URL: `postgres://postgres:purrlor@127.0.0.1:55432/${database}`,
@@ -50,15 +50,17 @@ export async function start(what, more = {}, build = 'debug') {
       await new Promise((done) => setTimeout(done, 100));
     }
   };
-  const down = async () => {
-    if (!running || running.exitCode !== null) return running?.exitCode;
+  const down = async (signal) => {
+    if (!running || running.exitCode !== null || running.signalCode !== null) return running?.exitCode;
     const ended = new Promise((done) => running.once('exit', done));
-    running.kill();
+    running.kill(signal);
     return ended;
   };
   await up();
   return {
     origin, sql, up, down,
+    /** Another program from the next `up` on, on the same database. */
+    swap: (other) => (serving = program = other),
     /** Runs one of its commands. */
     run: (...args) => execFileSync(program, args, { env }),
     secret: env.PURRLOR_SECRET_FILE,

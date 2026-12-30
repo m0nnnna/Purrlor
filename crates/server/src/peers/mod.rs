@@ -13,7 +13,7 @@ mod send;
 mod sign;
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     sync::{Arc, Mutex, PoisonError, RwLock, atomic::{AtomicBool, Ordering}},
     time::Duration,
 };
@@ -31,7 +31,7 @@ use tokio::{sync::{Mutex as Turn, Notify, watch}, task::AbortHandle};
 pub use copy::{held, reach};
 pub use files::{Brought, bring};
 pub use people::{keys_of, person};
-pub use send::{Route, answer, forward, route, route_query, tell};
+pub use send::{Route, answer, forward, missing_keys, ready, route, route_query, tell};
 
 use crate::{App, config::Config, error::{Error, Result}, hub::Stop, log::now, web};
 
@@ -61,12 +61,48 @@ pub struct Peer {
     waiting: Notify,
     /// Something new was copied from it.
     arrived: watch::Sender<u64>,
+    changed: Mutex<Changed>,
     /// One at a time for each channel or file that is fetched.
     turns: Mutex<HashMap<String, Arc<Turn<()>>>>,
     tasks: Mutex<Vec<AbortHandle>>,
 }
 
+/// What the news and changed messages of late were about, so that an answer from before isn't taken for how things
+/// are.
+#[derive(Default)]
+struct Changed {
+    count: u64,
+    recent: VecDeque<(u64, Id)>,
+}
+
+/// As many of them are remembered.
+const CHANGED: usize = 1000;
+
 impl Peer {
+    /// Where the news is now.
+    fn mark(&self) -> u64 {
+        lock(&self.changed).count
+    }
+
+    fn note(&self, about: Id) {
+        let mut changed = lock(&self.changed);
+        changed.count += 1;
+        let count = changed.count;
+        changed.recent.push_back((count, about));
+        if changed.recent.len() > CHANGED {
+            changed.recent.pop_front();
+        }
+    }
+
+    /// Which of these there was news of since then. All of them, if that is too long ago to say.
+    fn changed_since(&self, mark: u64, these: &[Id]) -> BTreeSet<Id> {
+        let changed = lock(&self.changed);
+        if changed.recent.front().is_some_and(|(first, _)| *first > mark + 1) {
+            return these.iter().copied().collect();
+        }
+        changed.recent.iter().filter(|(count, about)| *count > mark && these.contains(about)).map(|(_, about)| *about).collect()
+    }
+
     /// Whether each side's Everyone feed has the other's public posts.
     fn shares(&self) -> bool {
         self.everyone && self.theirs.load(Ordering::Relaxed)
@@ -287,7 +323,7 @@ pub async fn look(app: &App) -> Result<()> {
         };
         let peer = Arc::new(Peer {
             id: Id(id), domain: domain.clone(), origin, key, everyone, theirs: AtomicBool::new(theirs), calls: Mutex::new(calls), up: watch::Sender::new(false),
-            awake: Notify::new(), waiting: Notify::new(), arrived: watch::Sender::new(0), turns: Default::default(), tasks: Default::default(),
+            awake: Notify::new(), waiting: Notify::new(), arrived: watch::Sender::new(0), changed: Default::default(), turns: Default::default(), tasks: Default::default(),
         });
         app.peers.all.write().unwrap_or_else(PoisonError::into_inner).insert(domain, peer.clone());
         let tasks = [

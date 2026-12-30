@@ -26,12 +26,14 @@ node dev/streams.mjs
 node dev/live.mjs
 node dev/peers.mjs
 node dev/import.mjs
+node dev/outages.mjs
+node dev/mixed.mjs
 ```
 
 `cargo test` includes `core/tests/network.rs`, which cuts the network 1,000 times and takes about 40 seconds,
 and `core/tests/roles.rs`, which changes roles and channels at random and takes about 20. Who may do what is
 decided by `protocol/src/can.rs` alone, and `server/tests/roles.rs` tries to get around it.
-The last six need `npm ci` in `apps/web`, for Playwright. `dev/screens.mjs` plays thirty-four stories with the real
+`dev/passkeys.mjs`, `screens`, `calls`, `streams`, `live`, `peers` and `import` need `npm ci` in `apps/web`, for Playwright. `dev/screens.mjs` plays thirty-four stories with the real
 screens (one of them needs Playwright's whole Chromium, since the headless shell shows no notifications); give it one's name to run only that, and `SHOTS=folder` for pictures. `dev/speed.mjs` measures the app
 against the plan's targets: run it on the full build, with nothing else going on.
 
@@ -55,6 +57,17 @@ parting. `SHOTS=folder` keeps pictures.
 `dev/import.mjs` fills a real Matrix server (Continuwuity, in Docker) with some of everything that today's Purrlor
 keeps there, brings it over twice, compares, and signs in with an old password, in about 20 seconds.
 `docs/importing.md` says what comes along; `deploy/import.sh` does it on a server.
+
+`server/tests/outages.rs` (part of `cargo test`, about half a minute) runs three servers that know each other, with
+people on all of them doing things while the lines between them are cut at any byte, stall, lose answers, and the
+servers restart. Then every copy has to be as the original and everyone has to have been told the truth.
+`OUTAGES_SECONDS=300` makes it go on longer (20), and it prints the seed of its dice, which `OUTAGES_SEED` sets.
+The same seed makes the same choices, not at the same moments, so a failure may take a few runs to come back.
+
+`dev/outages.mjs` kills two real servers outright in the middle of traffic, in about half a minute. `dev/mixed.mjs`
+runs the server of an older commit against the one built here, both ways round, and upgrades the older one where it
+stands: give it a git ref (the first commit with federation unless you do). It builds that one once, in
+`target/mixed`, which takes a few minutes. Neither needs a browser.
 
 Link previews and push are tested against servers of the tests' own, so no real site or push service is ever contacted. Only a server built with the feature `test-sites`
 (`server/examples/test-server.rs`) can be told to reach one; no setting of the real server can.
@@ -144,8 +157,14 @@ fingerprint and approves it with that behind it, `peers everyone <server> on` sh
 - **What comes from a peer is checked as if from a stranger**: lengths, kinds, whose name it carries, and that it doesn't touch what
   isn't its own. Say `malformed` and go on without it.
 - **A new action or query** is passed on by `Action::space`, `post` and `media` in the protocol, and by `may_come` and `may_ask`.
+- **Things cross.** Events, news and answers come on different connections, late or twice. What is heard of someone
+  going may be from before they asked to come back (`joins.since`), an answer may be older than the news that
+  overtook it (`Peer::changed_since`), and the copy of a post may be gone while it is still someone's to delete
+  (`posts_away`). A copy may arrive while something is being done, so `act` looks once more before it commits.
 - `server/tests/peers.rs` runs two servers and a forger in one process. `server/tests/hostile.rs` is an approved server that lies:
   whatever a peer may newly say gets a lie of its own there.
+  `server/tests/versions.rs` is a server from the future and one of no version spoken here, `server/tests/common/proxy.rs`
+  the line that `tests/outages.rs` and `tests/peers.rs` break.
 
 To try it by hand, run two servers with different databases, ports, `PURRLOR_DOMAIN`s and secrets, both with `http://localhost:…` as origin.
 

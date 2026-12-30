@@ -150,7 +150,9 @@ async fn is_away(app: &App, who: &Who, away: &Away, action: &Action) -> bool {
     match peers::route(app, who, action).await {
         Ok(Route::Unknown) => away.waiting.load(Ordering::Relaxed) > 0,
         Ok(Route::There(_) | Route::Lost) => true,
-        Ok(Route::Here) | Err(_) => false,
+        // Done here, once the keys of those elsewhere that it takes have come.
+        Ok(Route::Here) => peers::missing_keys(app, who, action).await.is_ok_and(|missing| !missing.is_empty()),
+        Err(_) => false,
     }
 }
 
@@ -179,7 +181,10 @@ impl Away {
 
 async fn elsewhere(app: &App, who: &Who, action: Action) -> Result<(LogId, i64)> {
     match peers::route(app, who, &action).await? {
-        Route::Here | Route::Unknown => actions::act(app, who, action).await,
+        Route::Here | Route::Unknown => {
+            peers::ready(app, who, &action).await?;
+            actions::act(app, who, action).await
+        }
         Route::There(peer) => peers::forward(app, &peer, who, action).await,
         Route::Lost => Err(Code::HomeOffline.into()),
     }
@@ -345,6 +350,11 @@ impl Live<'_> {
         }
         if let Some(feed) = self.wire.freshness() {
             self.socket.send(&FromServer::Now { feed: Some(feed), activity: None }).await?;
+        }
+        for channel in self.wire.stale() {
+            let Some((space, at, epoch)) = self.spaces.iter().find(|(_, following)| following.counts.contains_key(&channel)).map(|(space, following)| (*space, following.at, following.epoch)) else { continue };
+            let counts = self.recount(channel).await?.into_iter().collect();
+            self.batch(LogId::Space(space), epoch, at, at, Vec::new(), counts).await?;
         }
         if self.wire.recounts() {
             let mut db = self.app.db.acquire().await.map_err(Error::from)?;

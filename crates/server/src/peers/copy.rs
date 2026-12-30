@@ -31,6 +31,12 @@ pub async fn follow(app: App, peer: Arc<Peer>) {
         peer.up.send_replace(false);
         match end {
             Ok(()) => tracing::debug!("{} hung up", peer.domain),
+            // Only an update helps, and its own tries to reach us are no reason to try sooner.
+            Err(error) if error.0.code == Code::TooOld => {
+                tracing::warn!("{} speaks another version: update the older of the two", peer.domain);
+                sleep(LAST_TRY).await;
+                continue;
+            }
             Err(error) => tracing::info!("the connection to {}: {:?}", peer.domain, error.0.code),
         }
         if begun.elapsed() > LAST_TRY {
@@ -127,7 +133,8 @@ async fn known(db: &mut PgConnection, peer: &Peer, space: Id) -> Result<bool> {
 /// Who of ours in this Space really asked to be there: its home can't put them in.
 async fn willing(app: &App, db: &mut PgConnection, space: Id, dm: bool, members: &[&Member]) -> Result<BTreeSet<Id>> {
     let accounts: Vec<Uuid> = members.iter().map(|member| member.account.0).collect();
-    let asked: Vec<Uuid> = sqlx::query_scalar("select account from joins where space = $1 and account = any($2)").bind(space.0).bind(&accounts).fetch_all(&mut *db).await?;
+    // Or is in the copy already, which was settled when they came.
+    let asked: Vec<Uuid> = sqlx::query_scalar("select account from joins where space = $1 and account = any($2) union select account from members where space = $1 and account = any($2)").bind(space.0).bind(&accounts).fetch_all(&mut *db).await?;
     let mut all: BTreeSet<Id> = asked.into_iter().map(Id).collect();
     if dm {
         // Someone they share a Space with may write to them, as here.
@@ -314,7 +321,7 @@ async fn whole(app: &App, peer: &Peer, space: Id, at: Position, state: State, me
         now_there.insert(member.account);
     }
     for account in before.difference(&now_there) {
-        out(&mut write, space, *account).await?;
+        out(&mut write, space, *account, at.n).await?;
     }
     // Those of ours who are new, in the order everyone takes accounts' logs in.
     for account in ours.iter().filter(|account| now_there.contains(account) && !before.contains(account)) {
@@ -329,19 +336,23 @@ async fn whole(app: &App, peer: &Peer, space: Id, at: Position, state: State, me
     Ok(())
 }
 
-/// Someone isn't in a copied Space any more. If they are ours, their apps hear of it.
-async fn out(write: &mut Write, space: Id, account: Id) -> Result<bool> {
-    let was = sqlx::query("delete from members where space = $1 and account = $2").bind(space.0).bind(account.0).execute(write.db()).await?;
+/// Takes someone out of a copy, as of this number of its log. True if they were in it and are one of ours.
+async fn unmember(db: &mut PgConnection, space: Id, account: Id, at: i64) -> Result<bool> {
+    let was = sqlx::query("delete from members where space = $1 and account = $2").bind(space.0).bind(account.0).execute(&mut *db).await?;
     if was.rows_affected() == 0 {
         return Ok(false);
     }
-    sqlx::query("delete from read_markers using channels where channel = channels.id and channels.space = $1 and account = $2").bind(space.0).bind(account.0).execute(write.db()).await?;
-    sqlx::query("delete from joins where space = $1 and account = $2").bind(space.0).bind(account.0).execute(write.db()).await?;
-    let ours: bool = sqlx::query_scalar("select server is null from accounts where id = $1").bind(account.0).fetch_one(write.db()).await?;
-    if ours {
+    sqlx::query("delete from read_markers using channels where channel = channels.id and channels.space = $1 and account = $2").bind(space.0).bind(account.0).execute(&mut *db).await?;
+    sqlx::query("delete from joins where space = $1 and account = $2 and since <= $3").bind(space.0).bind(account.0).bind(at).execute(&mut *db).await?;
+    Ok(sqlx::query_scalar("select server is null from accounts where id = $1").bind(account.0).fetch_one(db).await?)
+}
+
+/// Someone isn't in a copied Space any more. If they are ours, their apps hear of it.
+async fn out(write: &mut Write, space: Id, account: Id, at: i64) -> Result<()> {
+    if unmember(write.db(), space, account, at).await? {
         write.add(LogId::Account(account), "", None, |_| Change::SpaceGone { space }).await?;
     }
-    Ok(ours)
+    Ok(())
 }
 
 /// Deletes the copy of a Space. The posts in it go with it.
@@ -351,10 +362,10 @@ pub async fn forget_space(app: &App, domain: &str, space: Id) -> Result<()> {
     if !there {
         return Ok(());
     }
-    write.lock(LogId::Space(space)).await?;
+    let at = write.lock(LogId::Space(space)).await?;
     let members: Vec<Uuid> = sqlx::query_scalar("select m.account from members m join accounts a on a.id = m.account where m.space = $1 and a.server is null order by m.account").bind(space.0).fetch_all(write.db()).await?;
     for account in members {
-        out(&mut write, space, Id(account)).await?;
+        out(&mut write, space, Id(account), at).await?;
     }
     sqlx::query("delete from spaces where id = $1").bind(space.0).execute(write.db()).await?;
     sqlx::query("delete from logs where id = $1").bind(LogId::Space(space).to_string()).execute(write.db()).await?;
@@ -484,9 +495,13 @@ async fn batch(app: &App, peer: &Peer, space: Id, epoch: i32, (from, to): (i64, 
     let roles: BTreeSet<Id> = sqlx::query_scalar("select id from roles where space = $1").bind(space.0).fetch_all(write.db()).await?.into_iter().map(Id).collect();
 
     // Those of the events that count here.
-    let (mut kept, mut left) = (Vec::new(), Vec::new());
+    // And which of ours came or went by them. The last word counts: someone may have left and come back since we
+    // last heard.
+    let (mut kept, mut moved) = (Vec::new(), BTreeMap::new());
     for (mut event, change) in events.into_iter().zip(changes) {
         let Some(change) = change.filter(|change| about(change, space, &channels, &roles)) else { continue };
+        // Also of one that isn't here yet, for `page`.
+        change.touches().for_each(|message| peer.note(message));
         // Where it says that it is, and what it is about.
         if [event.channel, change.call()].into_iter().flatten().any(|channel| !channels.contains_key(&channel)) {
             continue;
@@ -504,7 +519,7 @@ async fn batch(app: &App, peer: &Peer, space: Id, epoch: i32, (from, to): (i64, 
                 store_member(db, space, member).await?;
                 let ours: bool = sqlx::query_scalar("select server is null from accounts where id = $1").bind(member.account.0).fetch_one(&mut *db).await?;
                 if ours {
-                    left.push((member.account, true));
+                    moved.insert(member.account, true);
                 }
             }
             Change::MemberChanged(member) => {
@@ -514,7 +529,11 @@ async fn batch(app: &App, peer: &Peer, space: Id, epoch: i32, (from, to): (i64, 
                 }
                 store_member(db, space, member).await?;
             }
-            Change::MemberLeft { account } => left.push((*account, false)),
+            Change::MemberLeft { account } => {
+                if unmember(db, space, *account, event.n).await? {
+                    moved.insert(*account, false);
+                }
+            }
             Change::MessageNew(message) => {
                 let Some(channel) = event.channel.filter(|_| message.n == event.n) else { continue };
                 if store_message(app, db, peer, space, channel, message).await? && now() - message.at < OLD_NEWS {
@@ -570,13 +589,13 @@ async fn batch(app: &App, peer: &Peer, space: Id, epoch: i32, (from, to): (i64, 
         write.put(log, event, marked).await?;
     }
     write.carry_on(log, to).await?;
-    left.sort();
-    for (account, came) in left {
+    // Accounts' logs in the order everyone takes them in.
+    for (account, came) in moved {
         if came {
             let name = app.who_is(write.db(), account).await?;
             write.add(LogId::Account(account), &name, None, |_| Change::SpaceJoined { space }).await?;
         } else {
-            out(&mut write, space, account).await?;
+            write.add(LogId::Account(account), "", None, |_| Change::SpaceGone { space }).await?;
         }
     }
     let begin_again = shapes && to < from;
@@ -600,6 +619,7 @@ pub async fn page(app: &App, peer: &Peer, space: Id, channel: Id) -> Result<bool
     let _one = peer.turn(format!("channel {channel}")).await;
     let held: Option<i64> = sqlx::query_scalar("select held_from from channels where id = $1").bind(channel.0).fetch_optional(&app.db).await?;
     let Some(held) = held.filter(|held| *held > 0) else { return Ok(false) };
+    let mark = peer.mark();
     let answer = send::ask(app, peer, &PeerAsk::Before { space, channel, before: held }, super::PATIENCE).await?;
     let FromServer::History { start, messages, .. } = answer else { return Err(malformed(peer, "an answer to something else")) };
     let first = messages.iter().map(|message| message.n).min();
@@ -613,12 +633,19 @@ pub async fn page(app: &App, peer: &Peer, space: Id, channel: Id) -> Result<bool
         // The copy began again in between.
         return Ok(still.is_some());
     }
+    // Changed or deleted while the page was on its way: it may be from before that, and is asked for again.
+    if !peer.changed_since(mark, &messages.iter().map(|message| message.id).collect::<Vec<_>>()).is_empty() {
+        return Ok(true);
+    }
     for message in &messages {
         store_message(app, write.db(), peer, space, channel, message).await?;
     }
     let from = if start { 0 } else { first.unwrap_or(0) };
     sqlx::query("update channels set held_from = $2 where id = $1").bind(channel.0).bind(from).execute(write.db()).await?;
     write.commit(app).await?;
+    if !messages.is_empty() {
+        app.hub.recount_channel(space, channel);
+    }
     Ok(from > 0)
 }
 
@@ -692,9 +719,8 @@ pub async fn forget_server(app: &App, domain: &str) -> Result<()> {
         let mut write = Write::begin(&app.db).await?;
         let log = LogId::Space(Id(space));
         write.lock(log).await?;
-        if out(&mut write, Id(space), Id(account)).await? || !sqlx::query_scalar::<_, bool>("select exists (select from members where space = $1 and account = $2)").bind(space).bind(account).fetch_one(write.db()).await? {
-            write.add(log, "", None, |_| Change::MemberLeft { account: Id(account) }).await?;
-        }
+        out(&mut write, Id(space), Id(account), i64::MAX).await?;
+        write.add(log, "", None, |_| Change::MemberLeft { account: Id(account) }).await?;
         write.commit(app).await?;
     }
     news::forget_server(app, domain).await

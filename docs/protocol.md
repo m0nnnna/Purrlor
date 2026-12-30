@@ -970,7 +970,9 @@ Each side opens a WebSocket to the other, `/api/v1/peer/live`, and sends one fra
 everyone, calls?, spaces: { <space>: { epoch, n } }, news: { epoch, n } }`: how far it is in each Space it
 has a copy of, and in the list of changes to other things. From then on only the other side sends.
 
-- `welcome { protocol, time, everyone, calls? }`.
+- `welcome { protocol, time, everyone, calls? }`. A follower that says a version of the protocol that isn't spoken gets
+  this, with the one that is, and nothing else. A server told a version it doesn't speak waits a minute before it tries
+  again.
 - **Spaces and DMs its people are in**, with the numbers of their log:
   `whole { space, at, state }` and then `members { space, members, more }` begin a copy, and
   `batch { space, epoch, from, to, events, state? }` goes on with it. `state` is the Space with its roles, and those of its channels,
@@ -1002,7 +1004,8 @@ What someone does to a thing that lives elsewhere is passed on by their server, 
 ```
 
 `known` has the files in it, which the home server fetches from there. The app hears `done` once the change has
-come back in the copy, so what it did is there when it looks. The other requests are `get` (a query, for one
+come back in the copy, so what it did is there when it looks (after ten seconds without the copy it hears `done` all
+the same). The other requests are `get` (a query, for one
 person), `before { space, channel, before }`, `keys { accounts, claim }` and `tell`:
 
 - `happened { id, account, what, by, at, post, about?, text }`: someone commented on, answered, liked, reposted or

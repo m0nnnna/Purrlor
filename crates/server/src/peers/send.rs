@@ -1,5 +1,5 @@
 //! Passing on what people here do and ask to the servers where those things live.
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use purrlor_protocol::{Account, Action, Answer, Code, Feed, File, FromServer, Happened, Id, LogId, PeerAsk, Post, Query, Reported, Space, Told, decode, encode};
 use reqwest::Url;
@@ -37,7 +37,7 @@ async fn of_space(app: &App, space: Id) -> Result<Route> {
 }
 
 async fn of_post(app: &App, post: Id) -> Result<Route> {
-    let home: Option<Option<String>> = sqlx::query_scalar("select home from posts where id = $1").bind(post.0).fetch_optional(&app.db).await?;
+    let home: Option<Option<String>> = sqlx::query_scalar("select home from posts where id = $1 union all select home from posts_away where post = $1 limit 1").bind(post.0).fetch_optional(&app.db).await?;
     Ok(home.map_or(Route::Unknown, |home| to(app, home.as_deref())))
 }
 
@@ -123,20 +123,26 @@ pub fn may_ask(query: &Query) -> bool {
 
 /// Before something is done here with the keys of people elsewhere, asks for those that aren't here.
 pub async fn ready(app: &App, who: &Who, action: &Action) -> Result<()> {
+    let missing = missing_keys(app, who, action).await?;
+    if !missing.is_empty() {
+        people::keys_of(app, &missing, false).await?;
+    }
+    Ok(())
+}
+
+/// Whose keys it needs, that are on another server and not here.
+pub async fn missing_keys(app: &App, who: &Who, action: &Action) -> Result<Vec<Id>> {
     if app.peers.none() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let people: Vec<Id> = match action {
         Action::DmStart { people, .. } | Action::DmAdd { people, .. } => people.iter().copied().chain([who.account]).collect(),
         Action::MessageSend { secret: Some(_), .. } | Action::MessageEdit { secret: Some(_), .. } => vec![who.account],
-        _ => return Ok(()),
+        _ => return Ok(Vec::new()),
     };
     let missing: Vec<Uuid> = sqlx::query_scalar("select a.id from accounts a where a.id = any($1) and a.server is not null and (not exists (select from account_keys where account = a.id) or (a.id = $2 and not exists (select from devices where session = $3)))")
         .bind(people.iter().map(|id| id.0).collect::<Vec<_>>()).bind(who.account.0).bind(who.session.0).fetch_all(&app.db).await?;
-    if !missing.is_empty() {
-        people::keys_of(app, &missing.into_iter().map(Id).collect::<Vec<_>>(), false).await?;
-    }
-    Ok(())
+    Ok(missing.into_iter().map(Id).collect())
 }
 
 /// One signed request to a server, and its answer.
@@ -189,7 +195,11 @@ pub async fn forward(app: &App, peer: &Arc<Peer>, who: &Who, action: Action) -> 
     };
     if let Some(space) = joins {
         // First, or the copy could be here before it is known that they want it.
-        sqlx::query("insert into joins (space, account) values ($1, $2) on conflict do nothing").bind(space.0).bind(who.account.0).execute(&app.db).await?;
+        sqlx::query("insert into joins (space, account) values ($1, $2) on conflict (space, account) do update set since = default").bind(space.0).bind(who.account.0).execute(&app.db).await?;
+    }
+    if let Action::PostCreate { post, .. } | Action::PostLike { post, .. } | Action::CommentCreate { post, .. } = &action {
+        // Before it is asked: it may be done and the answer lost.
+        sqlx::query("insert into posts_away (post, home) values ($1, $2) on conflict do nothing").bind(post.0).bind(&peer.domain).execute(&app.db).await?;
     }
     let known = files::known(app, peer, who, &action.media()).await?;
     let answer = ask(app, peer, &PeerAsk::Do { by: account(who), session: who.session, action: action.clone(), known }, PATIENCE).await;
@@ -203,11 +213,19 @@ pub async fn forward(app: &App, peer: &Arc<Peer>, who: &Who, action: Action) -> 
             return Err(error);
         }
     };
-    if let (Some(asked), LogId::Space(space)) = (joins, log) {
-        if space != asked {
-            sqlx::query("insert into joins (space, account) values ($1, $2) on conflict do nothing").bind(space.0).bind(who.account.0).execute(&app.db).await?;
+    if let LogId::Space(space) = log {
+        if let Some(asked) = joins {
+            if space != asked {
+                sqlx::query("delete from joins where space = $1 and account = $2").bind(asked.0).bind(who.account.0).execute(&app.db).await?;
+            }
+            sqlx::query("insert into joins (space, account, since) values ($1, $2, $3) on conflict (space, account) do update set since = $3").bind(space.0).bind(who.account.0).bind(n).execute(&app.db).await?;
         }
-        arrived(app, peer, space, who.account).await?;
+        arrived(app, peer, space, n, joins.is_some()).await?;
+        if joins.is_some() {
+            // Taken out again while the answer was on its way.
+            sqlx::query("delete from joins j using logs l where j.space = $1 and j.account = $2 and l.id = $3 and l.last >= j.since and not exists (select from members m where m.space = j.space and m.account = j.account)")
+                .bind(space.0).bind(who.account.0).bind(log.to_string()).execute(&app.db).await?;
+        }
     }
     after(app, peer, who, &action).await?;
     match log {
@@ -222,13 +240,14 @@ async fn own_log(app: &App, who: &Who) -> Result<(LogId, i64)> {
     Ok((mine, sqlx::query_scalar("select last from logs where id = $1").bind(mine.to_string()).fetch_one(&app.db).await?))
 }
 
-/// Waits until someone is in the copy of a Space.
-async fn arrived(app: &App, peer: &Peer, space: Id, account: Id) -> Result<()> {
+/// Waits until the copy of a Space has what was done, the event of this number. Someone who joins waits for there
+/// to be a copy, too.
+async fn arrived(app: &App, peer: &Peer, space: Id, n: i64, joins: bool) -> Result<()> {
     let (until, mut arrived) = (Instant::now() + ARRIVES, peer.arrived.subscribe());
     loop {
         arrived.borrow_and_update();
-        let there: bool = sqlx::query_scalar("select exists (select from members m join spaces s on s.id = m.space where s.id = $1 and s.home = $2 and m.account = $3)").bind(space.0).bind(&peer.domain).bind(account.0).fetch_one(&app.db).await?;
-        if there || !matches!(timeout_at(until, arrived.changed()).await, Ok(Ok(()))) {
+        let last: Option<i64> = sqlx::query_scalar("select l.last from logs l join spaces s on s.id = $2 where l.id = $1 and s.home = $3").bind(LogId::Space(space).to_string()).bind(space.0).bind(&peer.domain).fetch_optional(&app.db).await?;
+        if last.map_or(!joins, |last| last >= n) || !matches!(timeout_at(until, arrived.changed()).await, Ok(Ok(()))) {
             return Ok(());
         }
     }
@@ -250,7 +269,7 @@ async fn after(app: &App, peer: &Arc<Peer>, who: &Who, action: &Action) -> Resul
             // So that it is there when they look.
             let _ = answer(app, peer, who, Query::Post { post: *post }).await;
         }
-        Action::PostLike { post, liked: true } => { sqlx::query("insert into post_likes (post, account) select id, $2 from posts where id = $1 on conflict do nothing").bind(post.0).bind(who.account.0).execute(&app.db).await?; }
+        Action::PostLike { post, liked: true } => { sqlx::query("insert into post_likes (post, account) select id, $2 from posts where id = $1 for key share on conflict do nothing").bind(post.0).bind(who.account.0).execute(&app.db).await?; }
         Action::PostLike { post, .. } => { sqlx::query("delete from post_likes where post = $1 and account = $2").bind(post.0).bind(who.account.0).execute(&app.db).await?; }
         Action::PostDelete { post } => news::forget_post(app, peer, *post).await?,
         _ => {}
@@ -278,18 +297,44 @@ pub async fn answer(app: &App, peer: &Arc<Peer>, who: &Who, query: Query) -> Res
         _ => None,
     };
     let asked = PeerAsk::Get { by: account(who), session: who.session, query: query.clone() };
-    match ask(app, peer, &asked, PATIENCE).await {
-        Ok(FromServer::Got { answer, .. }) => localised(app, peer, who, about, answer).await,
-        Ok(_) => Err(malformed(peer, "an answer to something else")),
-        // What was copied can still be read.
-        Err(error) if error.0.code == Code::HomeOffline && matches!(query, Query::Feed { .. } | Query::Post { .. } | Query::Profile { .. }) => queries::answer(app, who, query).await,
-        Err(error) => Err(error),
+    let mut tries = 0;
+    loop {
+        let mark = peer.mark();
+        return match ask(app, peer, &asked, PATIENCE).await {
+            Ok(FromServer::Got { answer, .. }) => {
+                // No news is taken while this is stored.
+                let _turn = peer.turn("news".into()).await;
+                // News that came while this was on its way is newer than it, and is all there will be of that.
+                let stale = peer.changed_since(mark, &named(&answer));
+                tries += 1;
+                if !stale.is_empty() && tries < 3 {
+                    continue;
+                }
+                localised(app, peer, who, about, answer, &stale).await
+            }
+            Ok(_) => Err(malformed(peer, "an answer to something else")),
+            // What was copied can still be read.
+            Err(error) if error.0.code == Code::HomeOffline && matches!(query, Query::Feed { .. } | Query::Post { .. } | Query::Profile { .. }) => queries::answer(app, who, query).await,
+            Err(error) => Err(error),
+        };
+    }
+}
+
+/// The posts and people an answer says how they are.
+fn named(answer: &Answer) -> Vec<Id> {
+    let post = |post: &Post| [Some((post.id, post.by.account)), post.original.as_ref().map(|shown| (shown.id, shown.by.account))].into_iter().flatten().flat_map(|(id, by)| [id, by]);
+    match answer {
+        Answer::Feed { posts, .. } => posts.iter().flat_map(post).collect(),
+        Answer::Post { post: one, comments, .. } => post(one).chain(comments.iter().map(|comment| comment.by.account)).collect(),
+        Answer::Comments { comments, .. } => comments.iter().map(|comment| comment.by.account).collect(),
+        Answer::Profile { profile, .. } => vec![profile.person.account],
+        _ => Vec::new(),
     }
 }
 
 /// Another server's answer as one of this server: stored, so that what is in it may be seen, and with addresses
 /// that open it here.
-async fn localised(app: &App, peer: &Peer, who: &Who, about: Option<Id>, answer: Answer) -> Result<Answer> {
+async fn localised(app: &App, peer: &Peer, who: &Who, about: Option<Id>, answer: Answer, stale: &BTreeSet<Id>) -> Result<Answer> {
     let mut opens = Opens::new(app, who.account);
     let mut tx = app.db.begin().await?;
     let answer = match answer {
@@ -297,12 +342,12 @@ async fn localised(app: &App, peer: &Peer, who: &Who, about: Option<Id>, answer:
             if posts.len() > purrlor_protocol::POSTS {
                 return Err(malformed(peer, "too many posts"));
             }
-            let posts = kept(app, &mut tx, peer, who, posts).await?;
+            let posts = kept(app, &mut tx, peer, who, posts, stale).await?;
             posts.iter().for_each(|post| opens.post(post));
             Answer::Feed { posts, more, at, files: opens.done() }
         }
         Answer::Post { post, mut comments, more, .. } => {
-            let post = kept(app, &mut tx, peer, who, vec![*post]).await?.pop().ok_or(Code::NotFound)?;
+            let post = kept(app, &mut tx, peer, who, vec![*post], stale).await?.pop().ok_or(Code::NotFound)?;
             opens.post(&post);
             own_comments(app, &mut tx, peer, post.id, &mut comments).await?;
             comments.iter().for_each(|comment| opens.comment(comment));
@@ -358,11 +403,12 @@ async fn localised(app: &App, peer: &Peer, who: &Who, about: Option<Id>, answer:
 }
 
 /// Stores posts, and gives them as they are for someone here, where the other server had them.
-async fn kept(app: &App, db: &mut PgConnection, peer: &Peer, who: &Who, posts: Vec<Post>) -> Result<Vec<Post>> {
+async fn kept(app: &App, db: &mut PgConnection, peer: &Peer, who: &Who, posts: Vec<Post>, stale: &BTreeSet<Id>) -> Result<Vec<Post>> {
     let (mut ids, mut liked, mut places) = (Vec::new(), Vec::new(), Vec::new());
     for post in &posts {
         // Of someone else's only what is here can be shown.
-        if let Err(error) = news::store_post(app, db, peer, post).await && error.0.code == Code::ServerError {
+        // Of one that has changed since, what the news left is what there is.
+        if !stale.contains(&post.id) && let Err(error) = news::store_post(app, db, peer, post).await && error.0.code == Code::ServerError {
             return Err(error);
         }
         ids.push(post.id.0);
@@ -372,7 +418,7 @@ async fn kept(app: &App, db: &mut PgConnection, peer: &Peer, who: &Who, posts: V
         }
     }
     sqlx::query("update posts set shown_at = now() where id = any($1) and home = $2").bind(&ids).bind(&peer.domain).execute(&mut *db).await?;
-    sqlx::query("insert into post_likes (post, account) select id, $2 from posts where id = any($1) and home = $3 on conflict do nothing").bind(&liked).bind(who.account.0).bind(&peer.domain).execute(&mut *db).await?;
+    sqlx::query("insert into post_likes (post, account) select id, $2 from posts where id = any($1) and home = $3 order by id for key share on conflict do nothing").bind(&liked).bind(who.account.0).bind(&peer.domain).execute(&mut *db).await?;
     let mut found = posts::load(app, db, who.account, &ids).await?;
     Ok(places.into_iter().filter_map(|(id, n)| {
         let at = found.iter().position(|post| post.id == id)?;

@@ -88,6 +88,8 @@ struct Told {
     watching: Option<Watching>,
     /// What happened to their posts is to be counted again.
     unseen: bool,
+    /// Channels of which there is more now than when they were counted.
+    stale: BTreeSet<Id>,
     chatting: Option<Chatting>,
 }
 
@@ -227,6 +229,10 @@ impl Wire {
         std::mem::take(&mut lock(&self.told).unseen)
     }
 
+    pub fn stale(&self) -> BTreeSet<Id> {
+        std::mem::take(&mut lock(&self.told).stale)
+    }
+
     pub fn shown(&self, message: Id) {
         let mut told = lock(&self.told);
         if told.shown.len() == SHOWN {
@@ -262,7 +268,7 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Hub {
     pub fn connect(&self, account: Id, session: Id) -> Arc<Wire> {
         let number = self.next.fetch_add(1, Ordering::Relaxed);
-        let wire = Arc::new(Wire { number, account, session, news: Notify::new(), stop: OnceLock::new(), told: Mutex::new(Told { attention: Attention::default(), heard: Instant::now(), ask: false, outbox: VecDeque::new(), shown: VecDeque::new(), go: None, watching: None, unseen: false, chatting: None }) });
+        let wire = Arc::new(Wire { number, account, session, news: Notify::new(), stop: OnceLock::new(), told: Mutex::new(Told { attention: Attention::default(), heard: Instant::now(), ask: false, outbox: VecDeque::new(), shown: VecDeque::new(), go: None, watching: None, unseen: false, stale: BTreeSet::new(), chatting: None }) });
         lock(&self.wires).insert(number, wire.clone());
         wire
     }
@@ -287,6 +293,16 @@ impl Hub {
             entry.followers.remove(&wire.number);
             if entry.followers.is_empty() {
                 logs.remove(&log);
+            }
+        }
+    }
+
+    /// Has those who follow a Space count one of its channels again. For messages that turn up with no event.
+    pub fn recount_channel(&self, space: Id, channel: Id) {
+        if let Some(log) = lock(&self.logs).get(&LogId::Space(space)) {
+            for wire in log.followers.values() {
+                lock(&wire.told).stale.insert(channel);
+                wire.news.notify_one();
             }
         }
     }

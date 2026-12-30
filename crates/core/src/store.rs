@@ -544,7 +544,8 @@ impl Store {
             let Pending { seq, action, at, failed } = pending;
             let mark = |shown: &mut Shown| (shown.sending, shown.failed, shown.pending) = (failed.is_none(), failed, Some(seq));
             match action {
-                Action::MessageSend { message: id, text, reply, thread, poll, files, .. } if end == Some(thread) => {
+                // It may be here already, with "done" still to come.
+                Action::MessageSend { message: id, text, reply, thread, poll, files, .. } if end == Some(thread) && !all.iter().any(|old| old.message.id == id) => {
                     let marks = Marks { poll: poll.map(|poll| *poll), ..Marks::default() };
                     let mut new = shown(Message { id, n: 0, changed: 0, at, by: me.clone(), text, reply, thread, marks, edited: false, deleted: false, files, embeds: Vec::new(), mentions: Default::default(), secret: None });
                     mark(&mut new);

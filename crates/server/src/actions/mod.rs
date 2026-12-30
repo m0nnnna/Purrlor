@@ -108,7 +108,14 @@ pub async fn act(app: &App, who: &Who, action: Action) -> Result<(LogId, i64)> {
 async fn attempt(app: &App, who: &Who, action: Action) -> Result<((LogId, i64), Option<embed::On>, Vec<String>)> {
     let mut write = Write::begin(&app.db).await?;
     let (mut links, mut freed) = (None, Vec::new());
+    // What it is done to, which `route` found to be here, or nowhere.
+    let at = action.space().map(|space| ("select exists (select from spaces where id = $1 and home is not null)", space))
+        .or_else(|| action.post().map(|post| ("select exists (select from posts where id = $1 and home is not null)", post)));
     let done = Doing { app, who, write: &mut write, links: &mut links, freed: &mut freed }.perform(action).await?;
+    // A copy of it may have come since. Nothing is ever written into one from here: asked again, it goes to its home.
+    if let Some((elsewhere, id)) = at && sqlx::query_scalar(elsewhere).bind(id.0).fetch_one(write.db()).await? {
+        return Err(Code::HomeOffline.into());
+    }
     write.commit(app).await?;
     Ok((done, links, freed))
 }
