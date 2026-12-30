@@ -70,6 +70,16 @@ pub struct Report {
     pub done: Option<Closed>,
 }
 
+/// What the server calls the place of something in a DM. A channel's begins with `#`.
+pub const A_DM: &str = "a DM";
+
+impl Report {
+    /// It is about something the server couldn't read, so nobody can check that this is what it said.
+    pub fn is_hearsay(&self) -> bool {
+        matches!(self.about, Reported::Message { .. }) && self.place == A_DM
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Closed {
     pub by: String,

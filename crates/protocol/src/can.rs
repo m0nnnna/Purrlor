@@ -171,7 +171,7 @@ impl Standing<'_> {
             return true;
         }
         if self.dm {
-            return matches!(permission, Permission::ChannelSee | Permission::MessageSend | Permission::MessageReact | Permission::MessageFiles);
+            return matches!(permission, Permission::ChannelSee | Permission::MessageSend | Permission::MessageReact | Permission::MessageFiles | Permission::MessagePin);
         }
         if self.member.timeout > now && permission != Permission::ChannelSee {
             return false;
@@ -287,7 +287,7 @@ mod tests {
         person.owner = person.member.account;
         let standing = Standing { dm: true, ..person.standing() };
         for permission in Permission::ALL {
-            assert_eq!(standing.can(*permission, None, NOW), [ChannelSee, MessageSend, MessageReact, MessageFiles].contains(permission), "{permission:?}");
+            assert_eq!(standing.can(*permission, None, NOW), [ChannelSee, MessageSend, MessageReact, MessageFiles, MessagePin].contains(permission), "{permission:?}");
         }
         assert!(standing.rank() < i64::MAX);
     }

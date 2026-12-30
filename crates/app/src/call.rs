@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 #[cfg(all(target_os = "linux", feature = "desktop"))]
 use crate::call_linux::{send, use_devices, use_news};
-use crate::{page::{self, use_page}, state::{App, At, may, use_app}, ui::{Avatar, Dialog, Icon, Pick, Switch}, words};
+use crate::{people, page::{self, use_page}, state::{use_crowd, App, At, may, use_app}, ui::{Avatar, Dialog, Icon, Pick, Switch}, words};
 
 /// How often a call that broke off is joined again before giving up, each time after a longer wait.
 const TRIES: u32 = 6;
@@ -454,6 +454,7 @@ pub fn Inside(space: Id, channel: Id) -> Element {
         let now = calls.now.read();
         now.iter().filter(|call| call.channel == channel).flat_map(|call| &call.live.people).filter(|person| person.speaking).map(|person| person.id).collect::<Vec<_>>()
     });
+    let crowd = use_crowd();
     if people.read().is_empty() {
         return rsx! {};
     }
@@ -463,7 +464,7 @@ pub fn Inside(space: Id, channel: Id) -> Element {
                 li { key: "{person.account}",
                     button { class: "member", title: "{person.name}", "data-speaking": if speaking.read().contains(&person.account) { "true" }, onclick: move |_| app.show(crate::state::Open::Member(space, person.account)),
                         Avatar { name: person.name.clone(), small: true }
-                        span { {words::short(&person.name)} }
+                        span { {people::called(&crowd.read(), &person.name)} }
                     }
                 }
             }
@@ -648,7 +649,8 @@ fn Sends(what: &'static str, on: bool, ready: bool, label: &'static str) -> Elem
 fn Tile(shot: Shot, big: bool, onpick: EventHandler<()>) -> Element {
     let Shot { person, name, screen, me } = shot;
     let id = use_hook(|| format!("tile-{}", Id::new()));
-    let short = if me { "You".to_owned() } else { words::short(&name).to_owned() };
+    let crowd = use_crowd();
+    let short = if me { "You".to_owned() } else { people::called(&crowd.read(), &name) };
     let label = if screen && me { "Your screen".into() } else if screen { format!("{short}'s screen") } else { short.clone() };
     let whole = id.clone();
     rsx! {

@@ -1,6 +1,6 @@
 //! One post on a page of its own, with its comments.
 use dioxus::prelude::*;
-use purrlor_core::{Pending, Status, now, protocol::{Action, Answer, Audience, Code, Comment, Id, MAX_COMMENT, Permission, Query}};
+use purrlor_core::{Pending, Status, now, protocol::{Action, Answer, Audience, Code, Comment, Id, MAX_COMMENT, Permission, Query, Reported}};
 use serde_json::json;
 
 use crate::{
@@ -228,14 +228,15 @@ fn CommentRow(post: Id, comment: Comment, refused: Option<Pending>, mine: bool, 
                 if may {
                     button { class: "link", r#type: "button", "aria-label": "Answer {name}", onclick: move |_| onreply.call((id, name.clone())), "Answer" }
                 }
-                if (mine && may) || delete {
-                    Menu { label: "Comment", icon: "more",
-                        if mine && may {
-                            button { r#type: "button", onclick: move |_| editing.set(true), "Edit" }
-                        }
-                        if delete {
-                            button { class: "danger", r#type: "button", onclick: move |_| app.show(Open::Ask(ask.clone())), "Delete" }
-                        }
+                Menu { label: "Comment", icon: "more",
+                    if mine && may {
+                        button { r#type: "button", onclick: move |_| editing.set(true), "Edit" }
+                    }
+                    if delete {
+                        button { class: "danger", r#type: "button", onclick: move |_| app.show(Open::Ask(ask.clone())), "Delete" }
+                    }
+                    if !mine {
+                        button { r#type: "button", onclick: { let who = format!("a comment by {}", crate::social::called(&by)); move |_| app.show(Open::Report(Reported::Comment { post, comment: id }, who.clone(), None)) }, "Report" }
                     }
                 }
             }

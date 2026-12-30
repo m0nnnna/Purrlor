@@ -21,6 +21,11 @@ pub fn Drawn(name: String, hash: String) -> Element {
     }
 }
 
+/// The picture itself, for a button that chooses it.
+pub fn emote_image(emote: Emote) -> Element {
+    rsx! { Image { key: "{emote.media}", emote } }
+}
+
 #[component]
 fn Image(emote: Emote) -> Element {
     let src = use_src(emote.media.clone());

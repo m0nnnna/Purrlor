@@ -4,7 +4,7 @@ use purrlor_core::{Badge, Status, now, protocol::{Action, Answer, Channel, Feed,
 
 use crate::{
     call::{CallBar, ChooseSource, Inside, TalkKey, use_voice}, card::{AudienceWindow, RepostWindow}, chat::Chat, dms::{DmPeople, Dms, KeysWindow, NewDm, NoDm}, feed::SocialScreen, files::Viewer, host, golive::{self, AirBar, EndAsk, GoLive}, live, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify}, old::{self, Bringing, OldList, OldTalkView},
-    profile::{EditProfile, Following}, search::Search, social, space::{ChannelSettings, SpaceSettings},
+    marks::Pins, people, profile::{EditProfile, Following}, reports::{ReportWindow, Reports}, search::Search, social, space::{ChannelSettings, SpaceSettings},
     state::{Ask, At, Open, Watching, invite_in, may, provide_crowd, use_app}, stories::{NewStory, StoryViewer}, ui::{Avatar, Dialog, Field, Icon, Pick, Spinner, Switch}, video::{Edit as EditVideo, Upload}, words,
 };
 
@@ -13,6 +13,7 @@ pub fn Shell() -> Element {
     let app = use_app();
     provide_crowd();
     social::provide();
+    people::provide_blocked();
     live::provide();
     old::provide();
     use_notify();
@@ -27,7 +28,7 @@ pub fn Shell() -> Element {
         let gone = match (app.at)() {
             At::Nowhere => true,
             // On a new device the first moment has no Spaces yet, and a link must not end up somewhere else.
-            At::Space(space, _) | At::Feed(Feed::Space(space)) => !app.look(|store| Ok(store.space(space)?.is_some() || store.coming(space)?)) && app.sure(None),
+            At::Space(space, _) | At::Feed(Feed::Space(space)) | At::Reports(Some(space)) => !app.look(|store| Ok(store.space(space)?.is_some() || store.coming(space)?)) && app.sure(None),
             _ => false,
         };
         // Out of a group, back to the list of them.
@@ -60,6 +61,7 @@ pub fn Shell() -> Element {
     let (space, channel) = match at {
         At::Space(space, _) | At::Feed(Feed::Space(space)) if app.look(|store| store.space(space)).is_none() => return rsx! { Spinner {} },
         At::Space(space, channel) => (Some(space), channel),
+        At::Reports(Some(space)) => (Some(space), None),
         At::Feed(Feed::Space(space)) => (Some(space), None),
         _ => (None, None),
     };
@@ -68,7 +70,7 @@ pub fn Shell() -> Element {
     let social = matches!(at, At::Feed(_) | At::Post(_) | At::Person(_) | At::Activity | At::Watch(_) | At::Live(_));
     let dm = space.is_some_and(|space| app.look(|store| store.dm(space)).is_some());
     rsx! {
-        div { class: "shell", "data-pane": if channel.is_some() || social || matches!(at, At::Old(Some(_))) { "chat" } else { "list" },
+        div { class: "shell", "data-pane": if channel.is_some() || social || matches!(at, At::Old(Some(_)) | At::Reports(_)) { "chat" } else { "list" },
             div { class: "tops",
                 Offline {}
                 AirBar {}
@@ -86,6 +88,14 @@ pub fn Shell() -> Element {
                 }
                 if open.is_none() && !(app.narrow)() {
                     main { class: "empty", h1 { "Old messages" } p { "What you brought from the old Purrlor. Only you can read it." } }
+                }
+            } else if let At::Reports(of) = at {
+                if let Some(space) = of {
+                    Channels { key: "{space}", space, open: None }
+                }
+                // A list of one, for the key.
+                for of in [of] {
+                    Reports { key: "{of:?}", space: of }
                 }
             } else if social {
                 if let Some(space) = space {
@@ -107,7 +117,7 @@ pub fn Shell() -> Element {
                     for channel in [channel] {
                         Chat { key: "{channel}", space, channel }
                     }
-                    if (app.members)() && !dm {
+                    if (app.members)() && !dm && (app.thread)().is_none_or(|(there, _)| there != channel) {
                         Members { key: "{space}", space }
                     }
                 } else if !(app.narrow)() {
@@ -142,6 +152,8 @@ pub fn Shell() -> Element {
             Some(Open::EditVideo(post)) => rsx! { EditVideo { key: "{post.id}", post } },
             Some(Open::NewStory) => rsx! { NewStory {} },
             Some(Open::GoLive) => rsx! { GoLive {} },
+            Some(Open::Pins(space, channel)) => rsx! { Pins { key: "{channel}", space, channel } },
+            Some(Open::Report(about, what, text)) => rsx! { ReportWindow { about, what, text } },
             None => rsx! {},
         }
         StoryViewer {}
@@ -186,7 +198,10 @@ fn Rail() -> Element {
     let spaces = use_memo(move || app.look(|store| store.spaces()));
     let unread = use_memo(move || app.look(|store| store.unread()));
     let me = use_memo(move || app.account().map(|account| account.name).unwrap_or_default());
+    let blocked = people::use_blocked();
     let dms = use_memo(move || app.look(|store| store.dms()).into_iter().map(|(space, _)| space.id).collect::<Vec<_>>());
+    // What is written by somebody blocked isn't counted.
+    let shut = use_memo(move || app.look(|store| store.dms()).into_iter().filter(|(space, _)| crate::dms::shut(space, &blocked.read())).map(|(space, _)| space.id).collect::<Vec<_>>());
     let here = match (app.at)() {
         At::Space(space, _) | At::Feed(Feed::Space(space)) => Some(space),
         _ => None,
@@ -200,7 +215,7 @@ fn Rail() -> Element {
         app.now().map_or(0, |client| client.unseen())
     });
     let in_dms = matches!((app.at)(), At::Dms | At::Old(_)) || here.is_some_and(|here| dms.read().contains(&here));
-    let written: i64 = dms.read().iter().filter_map(|dm| unread.read().get(dm).map(|(unread, _)| *unread)).sum();
+    let written: i64 = dms.read().iter().filter(|dm| !shut.read().contains(dm)).filter_map(|dm| unread.read().get(dm).map(|(unread, _)| *unread)).sum();
     // To the one they had open last, or on a phone to the list.
     let to_dms = move |_| {
         let last = app.note("last dm").and_then(|id| id.parse::<Id>().ok()).filter(|last| !*app.narrow.peek() && dms.peek().contains(last));
@@ -266,6 +281,8 @@ fn Channels(space: Id, open: Option<Id>, #[props(default)] posts: bool) -> Eleme
     let Some(place) = place() else { return rsx! { nav { class: "channels" } } };
     let everyone = place.space.id;
     let manage = may(&place, Permission::ChannelManage, None);
+    let review = may(&place, Permission::ReportReview, None);
+    let reports = matches!((app.at)(), At::Reports(Some(of)) if of == space);
     let shown = channels().into_iter().filter(|Badge { channel, counts, level, .. }| {
         // A folded category still shows what is unread in it.
         let in_folded = channel.parent.is_some_and(|parent| folded.read().contains(&parent));
@@ -287,6 +304,11 @@ fn Channels(space: Id, open: Option<Id>, #[props(default)] posts: bool) -> Eleme
                         if new_posts().last > new_posts().seen {
                             b { class: "dot" }
                         }
+                    }
+                }
+                if review {
+                    div { class: "channel", "data-on": if reports { "true" },
+                        button { "aria-current": if reports { "page" }, onclick: move |_| app.go(At::Reports(Some(space))), Icon { name: "flag" } span { "Reports" } }
                     }
                 }
                 for Badge { channel, counts, level, .. } in shown {

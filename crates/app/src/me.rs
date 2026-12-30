@@ -3,12 +3,14 @@ use dioxus::prelude::*;
 use purrlor_core::now;
 use serde_json::{Value, json};
 
-use crate::{call::VoiceSettings, dms::{Keys, use_privacy}, host, notify::NotifySettings, old::Bring, page, sign_in::Gate, social::{self, To}, state::{App, At, use_app}, ui::{Dialog, Field, Icon, Tabs}, words};
+use crate::{people::BlockedList, call::VoiceSettings, dms::{Keys, use_privacy}, host, notify::NotifySettings, old::Bring, page, sign_in::Gate, social::{self, To}, state::{App, At, use_app}, ui::{Dialog, Field, Icon, Tabs}, words};
 
 #[component]
 pub fn Me() -> Element {
     let app = use_app();
     let at = use_signal(|| "Signing in");
+    // Who runs the server is told what is reported to it.
+    let admin = use_resource(move || async move { host::request("GET", "auth/me", None).await.ok().is_some_and(|me| me["admin"] == true) });
     let name = use_memo(move || app.account().map(|account| account.name).unwrap_or_default());
     let mut sure = use_signal(|| false);
     let unsent = app.now().and_then(|client| client.unsent().ok()).unwrap_or(0);
@@ -31,16 +33,20 @@ pub fn Me() -> Element {
     rsx! {
         Dialog { title: "You", wide: true, onclose: move |()| app.close(),
             div { class: "settings",
-                Tabs { names: vec!["Signing in", "Devices", "Messages", "Notifications", "Calls", "Look"], at }
+                Tabs { names: vec!["Signing in", "Devices", "Messages", "Notifications", "Calls", "Look", "Blocked"], at }
                 div { class: "body",
                     p { class: "quiet", "Signed in as {name}" }
                     To { at: At::Person(social::handle(&name(), &social::home(app))), class: "link", "Your profile" }
+                    if admin() == Some(true) {
+                        To { at: At::Reports(None), class: "link", "Reports to this server" }
+                    }
                     match at() {
                         "Devices" => rsx! { Devices {} },
                         "Messages" => rsx! { Keys {} if privacy().open { Bring {} } },
                         "Look" => rsx! { Look {} },
                         "Notifications" => rsx! { NotifySettings {} },
                         "Calls" => rsx! { VoiceSettings {} },
+                        "Blocked" => rsx! { BlockedList {} },
                         _ => rsx! { Security {} },
                     }
                     hr {}

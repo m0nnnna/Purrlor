@@ -53,6 +53,10 @@ pub fn Icon(name: &'static str) -> Element {
         "upload" => "M12 16V5M7 10l5-5 5 5M5 20h14",
         "pause" => "M8 5v14M16 5v14",
         "muted" => "M11 5 6 9H2v6h4l5 4V5zM16 9l6 6M22 9l-6 6",
+        "pin" => "M9 3h6l-1 6 4 4H6l4-4-1-6zM12 13v8",
+        "thread" => "M4 4h12v9H9l-4 3v-3H4zM9 13v3h6l4 3v-3h1V8h-4",
+        "poll" => "M5 20V10M12 20V4M19 20v-7",
+        "flag" => "M5 21V4M5 4h12l-2 4 2 4H5",
         _ => "",
     };
     rsx! {

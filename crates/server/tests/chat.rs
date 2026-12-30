@@ -157,6 +157,10 @@ async fn threads(db: PgPool) {
     tofu.ok(act).await;
     let (there, said, more) = thread(&mut luna, space, channel, root, None).await.unwrap();
     assert_eq!((there.id, there.marks.replies.unwrap().count, said, more), (root, 2, vec!["sofa".into(), "box".into()], false));
+    // An answer can be asked for by itself, which says whose thread it is in.
+    let Answer::Messages { messages, .. } = luna.live.get(Query::Message { space, channel, message: first }).await.unwrap() else { panic!() };
+    assert_eq!((messages[0].id, messages[0].thread), (first, Some(root)));
+    assert!(matches!(luna.live.get(Query::Message { space, channel, message: Id::new() }).await, Err(Code::NotFound)));
     assert_eq!(list(&mut tofu, Query::Threads { space, channel, before: None }).await, [root]);
     // Who had only the first message learns that there is a thread.
     let (_, _, news) = mochi.live.open(space, channel, at).await;

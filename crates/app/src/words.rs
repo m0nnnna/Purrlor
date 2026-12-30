@@ -23,6 +23,14 @@ pub fn why(code: Code) -> &'static str {
     }
 }
 
+/// Why something was refused, naming the word if it was for one.
+pub fn refused(code: Code, word: Option<&str>) -> String {
+    match (code, word) {
+        (Code::BlockedWord, Some(word)) => format!("This Space doesn't allow \u{201c}{word}\u{201d}."),
+        _ => why(code).into(),
+    }
+}
+
 pub fn failure(failure: &Failure) -> String {
     match (failure.code, failure.wait, &failure.reference) {
         (Code::SlowDown, Some(wait), _) => format!("Too many tries. Try again in {}.", length(wait as i64)),
@@ -163,10 +171,7 @@ pub fn permission(permission: Permission) -> (&'static str, &'static str) {
 
 /// Whether anything uses a permission yet. The rest are kept back until it does, so nobody sets what does nothing.
 pub fn in_use(permission: Permission) -> bool {
-    !matches!(
-        permission,
-        Permission::MessageReact | Permission::MessagePin | Permission::ReportReview | Permission::NewsEdit
-    )
+    permission != Permission::NewsEdit
 }
 
 pub const GROUPS: [(&str, &[Permission]); 3] = [
@@ -198,6 +203,11 @@ pub fn audit(line: &Audit) -> String {
         "member.ban" => "banned",
         "member.unban" => "lifted the ban of",
         "message.delete" => "deleted a message of",
+        "message.pin" => "pinned a message of",
+        "message.unpin" => "unpinned a message of",
+        "member.nick" => "changed the nickname of",
+        "space.words" => return format!("changed the words that can't be said: {}", line.detail),
+        "report.close" => return format!("closed a report about {}", short(&line.about)),
         "invite.delete" => "withdrew an invite of",
         "emote.add" => "added the emote",
         "emote.rename" => "renamed the emote",

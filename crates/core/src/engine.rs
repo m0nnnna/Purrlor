@@ -125,6 +125,8 @@ pub struct Engine {
     app: String,
     /// The server has greeted this connection.
     greeted: bool,
+    /// The blocked word that something was refused for, by its number in the outbox. Only until the app is closed.
+    refused: HashMap<i64, String>,
     /// Spaces this connection has heard about. Before that, our numbers may be from another epoch.
     heard: BTreeSet<Id>,
     /// This connection has said which Spaces there are.
@@ -224,6 +226,7 @@ impl Engine {
             people: HashMap::new(),
             past: None,
             thread: None,
+            refused: HashMap::new(),
             session: None,
             attention: None,
             notices: Vec::new(),
@@ -377,6 +380,11 @@ impl Engine {
         let seq = self.store.queue(&action, now)?;
         self.flush(now)?;
         Ok(seq)
+    }
+
+    /// Which word something in the outbox was refused for, if it was for one.
+    pub fn refused_word(&self, seq: i64) -> Option<&str> {
+        self.refused.get(&seq).map(String::as_str)
     }
 
     /// Tries something that was refused again.
@@ -780,6 +788,9 @@ impl Engine {
                         // There is nothing of theirs to keep, and nowhere to show it.
                         self.store.unqueue(pending.seq)?;
                     } else {
+                        if let Some(word) = failure.word {
+                            self.refused.insert(pending.seq, word);
+                        }
                         self.store.fail(pending.seq, Some(failure.code))?;
                     }
                     self.flush(now)?;

@@ -1,8 +1,8 @@
 //! Who is in a Space, and what can be done about one of them.
 use dioxus::prelude::*;
-use purrlor_core::{Place, now, protocol::{Action, Id, Member, Permission, Role}};
+use purrlor_core::{Place, now, protocol::{Action, Id, Member, Permission, Reported, Role}};
 
-use crate::{call::VoiceOf, dms, state::{At, Ask, Open, color, may, use_app, use_crowd}, ui::{Avatar, Dialog, Field, Icon, Pick, Switch, named}, words, social::{self, To}};
+use crate::{people::{self, BlockButton, Nickname}, call::VoiceOf, dms, state::{At, Ask, Open, color, may, use_app, use_crowd}, ui::{Avatar, Dialog, Field, Icon, Pick, Switch, named}, words, social::{self, To}};
 
 /// Drawn at once. The rest can be searched for.
 const MOST: usize = 200;
@@ -30,7 +30,7 @@ pub fn Members(space: Id) -> Element {
     let (mut search_now, mut open) = (search, app.members);
     let Some(there) = place() else { return rsx! {} };
     let wanted = search.read().trim().to_lowercase();
-    let mut found: Vec<Member> = crowd.read().0.values().filter(|member| wanted.is_empty() || words::short(&member.name).contains(&wanted)).cloned().collect();
+    let mut found: Vec<Member> = crowd.read().0.values().filter(|member| wanted.is_empty() || words::short(&member.name).contains(&wanted) || member.nick.to_lowercase().contains(&wanted)).cloned().collect();
     let more = found.len().saturating_sub(MOST);
     found.truncate(MOST);
     let owner = there.space.owner;
@@ -48,7 +48,7 @@ pub fn Members(space: Id) -> Element {
                         for member in members {
                             button { key: "{member.account}", class: "member", title: "{member.name}", "data-timeout": if member.timeout > now() { "true" }, onclick: move |_| app.show(Open::Member(space, member.account)),
                                 Avatar { name: member.name.clone(), small: true }
-                                span { class: "name", style: color(&there, &member).map(|color| format!("--name:{color}")), {words::short(&member.name)} }
+                                span { class: "name", style: color(&there, &member).map(|color| format!("--name:{color}")), {people::called(&crowd.read(), &member.name)} }
                                 if member.account == owner {
                                     small { "Owner" }
                                 }
@@ -83,7 +83,8 @@ pub fn MemberCard(space: Id, account: Id) -> Element {
     let above = !me && mine > there.space.standing(&there.roles, &member).rank();
     let can = |permission| above && may(&there, permission, None);
     let (roles, timeout, kick, ban) = (may(&there, Permission::RoleManage, None), can(Permission::MemberTimeout), can(Permission::MemberKick), can(Permission::MemberBan));
-    let short = words::short(&member.name).to_owned();
+    let short = people::called(&crowd.read(), &member.name);
+    let nicked = me || (above && may(&there, Permission::MemberTimeout, None));
     let mut listed: Vec<Role> = there.roles.iter().filter(|role| role.id != space).cloned().collect();
     listed.sort_by_key(|role| -role.position);
     let out = member.timeout > now();
@@ -108,6 +109,9 @@ pub fn MemberCard(space: Id, account: Id) -> Element {
                 }
                 if there.space.owner == account {
                     p { class: "quiet", "Owns this Space." }
+                }
+                if nicked {
+                    Nickname { key: "{member.nick}", space, account, now: member.nick.clone(), mine: me }
                 }
                 if out {
                     p { class: "wrong", "Timed out until {words::moment(member.timeout, now())}." }
@@ -150,6 +154,12 @@ pub fn MemberCard(space: Id, account: Id) -> Element {
                                 button { class: "wide danger", onclick: move |_| end(Action::MemberBan { space, account, reason: reason() }), "Ban" }
                             }
                         }
+                    }
+                }
+                if !me {
+                    div { class: "row",
+                        button { class: "link", r#type: "button", onclick: { let who = short.clone(); move |_| app.show(Open::Report(Reported::Person { account }, who.clone(), None)) }, "Report {short}" }
+                        BlockButton { account, name: member.name.clone() }
                     }
                 }
                 if !me && there.space.owner == there.me.account {

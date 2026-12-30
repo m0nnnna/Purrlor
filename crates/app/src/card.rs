@@ -2,7 +2,7 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use purrlor_core::{Pending, Status, now, protocol::{Action, Answer, Audience, Id, MAX_TEXT, Mentions, Permission, Person, Post, Query}};
+use purrlor_core::{Pending, Status, now, protocol::{Action, Answer, Audience, Id, MAX_TEXT, Mentions, Permission, Person, Post, Query, Reported}};
 use serde_json::json;
 
 use crate::{
@@ -276,6 +276,9 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
                 }
                 if mine {
                     button { r#type: "button", onclick: move |_| app.show(Open::Audience(again.clone())), "Change who sees it" }
+                }
+                if !mine {
+                    button { r#type: "button", onclick: { let who = format!("a post by {}", crate::social::called(&post.by)); move |_| app.show(Open::Report(Reported::Post { post: id }, who.clone(), None)) }, "Report" }
                 }
                 if may_delete {
                     button { class: "danger", r#type: "button", onclick: move |_| app.show(Open::Ask(ask.clone())), "Delete" }

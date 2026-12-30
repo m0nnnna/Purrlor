@@ -154,12 +154,16 @@ pub fn Chat(stream: Id, streamer: Id, moderator: bool, muted: Option<u64>, asked
 
 #[component]
 fn Said(line: Line, mine: bool, streamers: bool, stream: Id, moderator: bool, again: Callback<()>) -> Element {
+    let blocked = crate::people::use_blocked();
     let app = use_app();
     let person = line.by.clone();
     let (id, account) = (line.id, person.account);
     // The streamer can't be muted, and nobody mutes themselves.
     let mutable = moderator && !mine && !streamers;
     let mute = move |minutes: Option<u32>| now_or_never(app, Action::StreamMute { stream, account, minutes });
+    if blocked.read().contains(&line.by.name) {
+        return rsx! {};
+    }
     rsx! {
         div { class: "said", "data-n": "{line.n}",
             p {
