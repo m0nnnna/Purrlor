@@ -1,0 +1,319 @@
+//! Bringing everything over from the server before this one, which spoke Matrix. `docs/importing.md`.
+//!
+//! It can be done again: the same thing gets the same ID every time, and what an earlier run brought is replaced.
+//! Everything is written in one go, or nothing is.
+mod old;
+mod say;
+mod write;
+
+use std::{collections::{BTreeMap, HashMap}, fmt};
+
+use aes::{Aes256, cipher::{KeyIvInit, StreamCipher}};
+use data_encoding::{BASE64_NOPAD, BASE64URL_NOPAD};
+use futures_util::{StreamExt, stream};
+use purrlor_protocol::{File, Id};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use sqlx::{PgPool, types::Uuid};
+use tokio::{fs, io::AsyncWriteExt};
+use webauthn_rs::prelude::Url;
+
+use crate::{App, Config, error::{Error, Result}, media};
+use old::{Old, World, text};
+
+/// Files fetched at the same time.
+const AT_ONCE: usize = 6;
+/// The largest file that is taken along.
+const MOST: u64 = 2 << 30;
+
+pub struct Ask {
+    /// Where the old server is, and what lets us read it.
+    pub old: Url,
+    pub token: String,
+    /// Everyone who has an account there, by full name.
+    pub people: Vec<String>,
+    /// How often each video was watched, by `owner|id`.
+    pub views: HashMap<String, i64>,
+    /// Also if people have used this server since the last time. What they did in what came along is lost.
+    pub again: bool,
+}
+
+/// The same ID for the same thing every time and on every server, so that people and Spaces of a server that
+/// moves later are the ones others know already.
+fn id(what: &str) -> Id {
+    let hash = blake3::derive_key("Purrlor 2026-12-30 what came from Matrix", what.as_bytes());
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&hash[..16]);
+    Id(uuid::Builder::from_custom_bytes(bytes).into_uuid())
+}
+
+/// How much there was, how much is here, and why the rest isn't.
+#[derive(Default)]
+pub struct Tally(BTreeMap<&'static str, Count>);
+
+#[derive(Default)]
+struct Count {
+    old: i64,
+    here: i64,
+    left: BTreeMap<&'static str, i64>,
+}
+
+impl Tally {
+    fn found(&mut self, what: &'static str, count: usize) {
+        self.0.entry(what).or_default().old += count as i64;
+    }
+
+    fn left(&mut self, what: &'static str, why: &'static str) {
+        self.less(what, why, 1);
+    }
+
+    fn less(&mut self, what: &'static str, why: &'static str, count: i64) {
+        if count != 0 {
+            *self.0.entry(what).or_default().left.entry(why).or_default() += count;
+        }
+    }
+
+    /// Whether everything is here that wasn't left out on purpose.
+    pub fn whole(&self) -> bool {
+        self.0.values().all(|count| count.old == count.here + count.left.values().sum::<i64>())
+    }
+
+    fn json(&self) -> Value {
+        self.0.iter().map(|(what, count)| (what.to_string(), serde_json::json!({ "old": count.old, "here": count.here, "left": count.left }))).collect::<serde_json::Map<_, _>>().into()
+    }
+}
+
+impl fmt::Display for Tally {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "{:<22}{:>10}{:>10}", "", "there", "here")?;
+        for (what, count) in &self.0 {
+            let odd = count.old - count.here - count.left.values().sum::<i64>();
+            writeln!(f, "{what:<22}{:>10}{:>10}{}", count.old, count.here, if odd == 0 { String::new() } else { format!("   {odd} UNACCOUNTED FOR") })?;
+            for (why, count) in &count.left {
+                writeln!(f, "{:>34}  {why}", format!("{:+}", -count))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A file someone put on the old server.
+#[derive(Debug, Clone, PartialEq)]
+struct Want {
+    /// Who can see it.
+    me: String,
+    /// The key it is encrypted with, if it is.
+    file: Value,
+    /// It belongs to something that has no place here yet.
+    keep: bool,
+}
+
+/// Every file named in this, but not smaller copies and what others said.
+fn wants(value: &Value, me: &str, keep: bool, into: &mut BTreeMap<String, Want>) {
+    const NOT: [&str; 6] = ["thumbnail_url", "thumbnail_file", "xyz.nekous.repost_of", "com.beeper.linkpreviews", "m.new_content", "m.relates_to"];
+    match value {
+        Value::String(address) if address.starts_with("mxc://") => {
+            let there = into.entry(address.clone()).or_insert_with(|| Want { me: me.into(), file: Value::Null, keep });
+            there.keep |= keep;
+        }
+        Value::Array(all) => all.iter().for_each(|value| wants(value, me, keep, into)),
+        Value::Object(all) => {
+            if all.contains_key("key") && all.contains_key("iv") && let Some(address) = all.get("url").and_then(Value::as_str) {
+                into.insert(address.into(), Want { me: me.into(), file: value.clone(), keep });
+                return;
+            }
+            for (key, value) in all {
+                if key == "formatted_body" {
+                    say::emotes(value.as_str().unwrap_or_default()).into_iter().for_each(|(_, address)| wants(&address.into(), me, keep, into));
+                } else if !NOT.contains(&key.as_str()) {
+                    wants(value, me, keep, into);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Takes a file along, or says that it can't be.
+async fn fetch(app: &App, old: &Old, address: &str, want: &Want) -> Result<Option<(String, Option<media::Ready>)>> {
+    let Some(mut answer) = old.file(address, &want.me).await.map_err(Error::ours)? else { return Ok(None) };
+    let path = app.files.scratch();
+    let mut out = fs::File::create(&path).await.map_err(Error::ours)?;
+    let secret = |name: &str| BASE64URL_NOPAD.decode(text(&want.file, &[name]).trim_end_matches('=').as_bytes()).ok();
+    let mut cipher = if want.file.is_null() { None } else {
+        let key = BASE64URL_NOPAD.decode(text(&want.file, &["key", "k"]).trim_end_matches('=').as_bytes()).ok();
+        // This one is in the other alphabet.
+        let iv = BASE64_NOPAD.decode(text(&want.file, &["iv"]).trim_end_matches('=').as_bytes()).ok().or_else(|| secret("iv"));
+        match key.zip(iv).and_then(|(key, iv)| ctr::Ctr64BE::<Aes256>::new_from_slices(&key, &iv).ok()) {
+            Some(cipher) => Some(cipher),
+            None => return Ok(None),
+        }
+    };
+    let (mut hash, mut size) = (Sha256::new(), 0);
+    let whole = loop {
+        let mut chunk = match answer.chunk().await {
+            Ok(Some(chunk)) => chunk.to_vec(),
+            Ok(None) => break true,
+            Err(error) => {
+                let _ = fs::remove_file(&path).await;
+                return Err(Error::ours(format!("a file from the old server: {}", error.without_url())));
+            }
+        };
+        size += chunk.len() as u64;
+        if size > MOST {
+            break false;
+        }
+        if let Some(cipher) = &mut cipher {
+            hash.update(&chunk);
+            cipher.apply_keystream(&mut chunk);
+        }
+        out.write_all(&chunk).await.map_err(Error::ours)?;
+    };
+    out.flush().await.map_err(Error::ours)?;
+    drop(out);
+    let same = cipher.is_none() || BASE64_NOPAD.encode(&hash.finalize()) == text(&want.file, &["hashes", "sha256"]).trim_end_matches('=');
+    if !whole || !same || size == 0 {
+        let _ = fs::remove_file(&path).await;
+        return Ok(None);
+    }
+    // A picture that can't be read is no use to anyone.
+    match media::prepare(app, path).await {
+        Ok(ready) => Ok(Some((address.into(), Some(ready)))),
+        Err(error) if error.0.code == purrlor_protocol::Code::ServerError => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Everything someone may see here that came from there, and where it is now.
+async fn files(app: &App, old: &Old, wanted: &BTreeMap<String, Want>, tally: &mut Tally) -> Result<HashMap<String, File>> {
+    let names: Vec<&str> = wanted.keys().map(String::as_str).collect();
+    type Row = (String, String, String, i64, i32, i32, String);
+    let there: Vec<Row> = sqlx::query_as("select o.address, m.hash, m.type, m.size, m.width, m.height, m.blur from old_files o join media m on m.hash = o.hash where o.address = any($1)").bind(&names).fetch_all(&app.db).await?;
+    let mut all: HashMap<String, File> = there.into_iter().map(|(address, hash, kind, size, width, height, blur)| {
+        (address, File { media: app.media_name(&hash), name: String::new(), kind, size: size as u64, width: width as u32, height: height as u32, blur, key: None })
+    }).collect();
+    let missing: Vec<(&String, &Want)> = wanted.iter().filter(|(address, _)| !all.contains_key(*address)).collect();
+    tracing::info!("{} files, {} of them new", wanted.len(), missing.len());
+    let mut fetched = stream::iter(missing.iter().map(|(address, want)| async move { fetch(app, old, address, want).await })).buffer_unordered(AT_ONCE);
+    let mut done = 0;
+    while let Some(one) = fetched.next().await {
+        done += 1;
+        if done % 100 == 0 {
+            tracing::info!("{done} of {} files", missing.len());
+        }
+        let Some((address, Some(ready))) = one? else { continue };
+        let mut tx = app.db.begin().await?;
+        let file = media::keep(app, &mut tx, &ready).await?;
+        sqlx::query("insert into old_files (address, hash) values ($1, $2) on conflict (address) do update set hash = $2").bind(&address).bind(file.hash()).execute(&mut *tx).await?;
+        tx.commit().await?;
+        all.insert(address, file);
+    }
+    drop(fetched);
+    let kept: Vec<&str> = wanted.iter().filter(|(_, want)| want.keep).map(|(address, _)| address.as_str()).collect();
+    sqlx::query("update old_files set keep = address = any($1)").bind(kept).execute(&app.db).await?;
+    tally.found("files", wanted.len());
+    tally.less("files", "lost on the old server, or broken", (wanted.len() - all.len()) as i64);
+    Ok(all)
+}
+
+/// Whether anyone did anything here since the last time.
+async fn used(db: &PgPool) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "select exists (select from old_spaces o join logs l on l.id = 's/' || o.space where l.last > o.last)
+             or exists (select from old_imports, feed_clock where feed_clock.last > old_imports.feed)",
+    ).fetch_one(db).await
+}
+
+/// Reads the old server and makes this one hold what it held. The server mustn't be running meanwhile.
+pub async fn import(config: Config, db: PgPool, ask: Ask) -> std::result::Result<Tally, String> {
+    let ours = |error: Error| format!("it didn't work: {:?}", error.0);
+    let broken = |error: sqlx::Error| format!("the database: {error}");
+    let app = App::idle(config, db).await?;
+    let running: bool = sqlx::query_scalar("select exists (select from pg_stat_activity where datname = current_database() and application_name = $1)").bind(crate::RUNNING).fetch_one(&app.db).await.map_err(broken)?;
+    if running {
+        return Err("the server is running. Stop it first.".into());
+    }
+    if !ask.again && used(&app.db).await.map_err(broken)? {
+        return Err("people have used this server since the last import. Doing it again loses what they did in the Spaces that came along, and the posts of the people who did. If that is fine, say `again`.".into());
+    }
+    let old = Old::new(ask.old, ask.token)?;
+    let end = format!(":{}", app.config.domain);
+    if let Some(other) = ask.people.iter().find(|name| !name.starts_with('@') || !name.ends_with(&end)) {
+        return Err(format!("{other} isn't a name of {}. This server has to have the old one's name.", app.config.domain));
+    }
+    let Some(first) = ask.people.first() else { return Err("nobody is on the list".into()) };
+    if old.get(&["v3", "account", "whoami"], &[], first).await?["user_id"] != first.as_str() {
+        return Err(format!("the old server doesn't let us look as {first}"));
+    }
+    let world = old.world(&ask.people).await?;
+    let mut tally = Tally::default();
+    let wanted = wanted(&world);
+    let files = files(&app, &old, &wanted, &mut tally).await.map_err(ours)?;
+    write::everything(&app, &world, &files, &ask.views, &mut tally).await.map_err(ours)?;
+    Ok(tally)
+}
+
+/// Every file that anything that comes along shows.
+fn wanted(world: &World) -> BTreeMap<String, Want> {
+    let mut all = BTreeMap::new();
+    for (name, person) in &world.people {
+        for what in ["avatar_url", "xyz.nekous.banner_url"] {
+            wants(&person.profile[what], name, false, &mut all);
+        }
+        wants(&person.kept["xyz.nekous.private_posts"], name, false, &mut all);
+    }
+    for room in world.rooms.values() {
+        // Rooms nobody reads don't come along.
+        let ours = world.people.contains_key(room.maker());
+        if ours && (room.is_space() || !room.history.is_empty()) {
+            room.all(write::EMOTES).into_iter().for_each(|event| wants(&event.content, &room.reader, false, &mut all));
+        }
+        if ours && room.feed().is_some() {
+            for event in room.settings().filter(|event| event.kind.starts_with("xyz.nekous.")) {
+                wants(&event.content, &room.reader, !matches!(event.kind.as_str(), "xyz.nekous.video"), &mut all);
+            }
+        }
+        for said in write::latest(&room.history) {
+            if write::shows_files(&said.event.kind) {
+                wants(said.content, &room.reader, false, &mut all);
+            }
+        }
+    }
+    all
+}
+
+/// Checks a password with the old server, for someone who hasn't signed in here yet. None if there is no asking it.
+pub async fn knows(old: &Url, name: &str, password: &str) -> Option<std::result::Result<bool, u64>> {
+    let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(20)).build().ok()?;
+    let at = |path: &str| {
+        let mut url = old.clone();
+        url.path_segments_mut().ok()?.pop_if_empty().extend(["_matrix", "client", "v3", path]);
+        Some(url)
+    };
+    let ask = serde_json::json!({ "type": "m.login.password", "identifier": { "type": "m.id.user", "user": name }, "password": password, "initial_device_display_name": "Moving to the new Purrlor" });
+    let answer = http.post(at("login")?).json(&ask).send().await.inspect_err(|error| tracing::error!("the old server doesn't answer: {error}")).ok()?;
+    match answer.status().as_u16() {
+        200 => {
+            let said: Value = answer.json().await.ok()?;
+            // It is for this person, whatever the server made of the name.
+            let right = said["user_id"].as_str()?.eq_ignore_ascii_case(name);
+            if let Some(token) = said["access_token"].as_str() {
+                let _ = http.post(at("logout")?).bearer_auth(token).json(&serde_json::json!({})).send().await;
+            }
+            Some(Ok(right))
+        }
+        401 | 403 => Some(Ok(false)),
+        429 => {
+            let said: Value = answer.json().await.unwrap_or_default();
+            Some(Err(said["retry_after_ms"].as_u64().unwrap_or(5000).clamp(1000, 60_000)))
+        }
+        status => {
+            tracing::error!("the old server answers a sign-in with {status}");
+            None
+        }
+    }
+}
+
+fn uuid(what: &str) -> Uuid {
+    id(what).0
+}

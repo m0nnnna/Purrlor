@@ -94,7 +94,9 @@ async fn every_app_ends_up_with_what_a_new_one_sees(db: PgPool) {
                 3 | 4 if role != space => Action::MemberRole { space, account, role, has: random_bool(0.6) },
                 5 | 6 => {
                     let (allow, deny) = (some(2), some(2));
-                    let deny = deny.iter().filter(|permission| !allow.has(*permission)).collect();
+                    // Often enough one that hides it.
+                    let see = [Permission::ChannelSee].into_iter().filter(|_| random_bool(0.3));
+                    let deny = deny.iter().chain(see).filter(|permission| !allow.has(*permission)).collect();
                     Action::ChannelRole { space, channel, role: if random_bool(0.4) { space } else { role }, allow, deny, clear: some(1) }
                 }
                 7 => Action::ChannelChange { space, channel, name: Some(format!("channel {round}.{step}")), topic: None, slowmode: None },

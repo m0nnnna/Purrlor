@@ -29,7 +29,14 @@ async fn hashing<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -
 }
 
 async fn hash(password: String) -> Result<String> {
-    if password.chars().count() < 8 || password.len() > 1000 {
+    if password.chars().count() < 8 {
+        return Err(Code::BadRequest.into());
+    }
+    hash_any(password).await
+}
+
+async fn hash_any(password: String) -> Result<String> {
+    if password.len() > 1000 {
         return Err(Code::BadRequest.into());
     }
     let hashed = hashing(move || Argon2::default().hash_password(password.as_bytes()).map(|hash: PasswordHash| hash.to_string())).await?;
@@ -88,11 +95,23 @@ pub struct Login {
 
 pub async fn login(State(app): State<App>, Address(address): Address, headers: HeaderMap, Json(asked): Json<Login>) -> Result<Response> {
     let name = plain_name(&app, &asked.name);
-    let row: Option<(Uuid, String)> = sqlx::query_as("select id, password from accounts where name = $1 and server is null").bind(&name).fetch_optional(&app.db).await?;
+    // Someone from the server before this one can also use the name they had there, if it had to change.
+    let row: Option<(Uuid, String, Option<String>)> = sqlx::query_as(
+        "select a.id, a.password, o.name from accounts a left join old_people o on o.account = a.id where a.server is null and (a.name = $1 or o.name = $2) order by a.name = $1 desc limit 1",
+    ).bind(&name).bind(app.full_name(&name)).fetch_optional(&app.db).await?;
     // Someone who isn't here is checked against a password nobody has, so the answer takes as long.
-    let (account, hash) = row.map_or_else(|| (None, app.nobody.clone()), |(id, hash)| (Some(Id(id)), hash));
-    check_password(&app, &address, &name, asked.password, hash).await?;
+    let (account, kept) = match row {
+        Some((id, hash, Some(there))) if hash.is_empty() => (Some(Id(id)), Kept::There(there)),
+        Some((id, hash, _)) => (Some(Id(id)), Kept::Here(hash)),
+        None => (None, Kept::Here(app.nobody.clone())),
+    };
+    let first = matches!(kept, Kept::There(_));
+    check_password(&app, &address, &name, asked.password.clone(), kept).await?;
     let account = account.ok_or(Code::SignedOut)?;
+    if first {
+        // From now on it is known here. It may be shorter than new ones have to be.
+        sqlx::query("update accounts set password = $2 where id = $1 and password = ''").bind(account.0).bind(hash_any(asked.password).await?).execute(&app.db).await?;
+    }
     let steps = second::steps(&app, account).await?;
     if steps.is_empty() {
         return sessions::start(&app, &headers, account, &asked.app, Confirmed::Now).await;
@@ -100,13 +119,37 @@ pub async fn login(State(app): State<App>, Address(address): Address, headers: H
     Ok(Json(json!({ "second": steps, "ticket": app.tickets.issue(Ticket::Second(account)) })).into_response())
 }
 
+/// Where someone's password is known.
+enum Kept {
+    Here(String),
+    /// Still on the server before this one, for whoever had this name there.
+    There(String),
+}
+
 /// Checks a password, slowing down whoever keeps getting it wrong. The slowing is per address: if it were
 /// per account, anyone could keep anyone out.
-async fn check_password(app: &App, address: &str, name: &str, password: String, hash: String) -> Result<()> {
+async fn check_password(app: &App, address: &str, name: &str, password: String, kept: Kept) -> Result<()> {
     let (visitor, guesser) = (format!("wrong {address}"), format!("{name} {address}"));
     app.buckets.take(visitor.clone(), (20.0 / 900.0, 20.0))?;
     app.guesses.guess(&guesser).inspect_err(|_| app.buckets.give_back(&visitor))?;
-    if !matches(password, hash).await? {
+    let right = match kept {
+        Kept::Here(hash) => matches(password, hash).await?,
+        Kept::There(there) => {
+            let asked = match &app.config.old {
+                Some(old) if password.len() <= 1000 => crate::import::knows(old, &there, &password).await,
+                _ => None,
+            };
+            match asked {
+                Some(Ok(right)) => right,
+                Some(Err(wait)) => return Err(Error::wait(wait)),
+                None => {
+                    app.buckets.give_back(&visitor);
+                    return Err(Code::HomeOffline.into());
+                }
+            }
+        }
+    };
+    if !right {
         return Err(Code::SignedOut.into());
     }
     app.buckets.give_back(&visitor);
@@ -155,7 +198,7 @@ pub async fn step_up(State(app): State<App>, AnySession(who): AnySession, Addres
                 return Err(Code::Forbidden.into());
             }
             let (name, hash): (String, String) = sqlx::query_as("select name, password from accounts where id = $1").bind(who.account.0).fetch_one(&app.db).await?;
-            check_password(&app, &address, &name, password, hash).await?;
+            check_password(&app, &address, &name, password, Kept::Here(hash)).await?;
         }
         StepUp::Code { code } => {
             if second::check(&app, who.account, &code).await? {

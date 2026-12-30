@@ -25,12 +25,13 @@ node dev/calls.mjs
 node dev/streams.mjs
 node dev/live.mjs
 node dev/peers.mjs
+node dev/import.mjs
 ```
 
 `cargo test` includes `core/tests/network.rs`, which cuts the network 1,000 times and takes about 40 seconds,
 and `core/tests/roles.rs`, which changes roles and channels at random and takes about 20. Who may do what is
 decided by `protocol/src/can.rs` alone, and `server/tests/roles.rs` tries to get around it.
-The last five need `npm ci` in `apps/web`, for Playwright. `dev/screens.mjs` plays twenty-eight stories with the real
+The last six need `npm ci` in `apps/web`, for Playwright. `dev/screens.mjs` plays twenty-eight stories with the real
 screens (one of them needs Playwright's whole Chromium, since the headless shell shows no notifications); give it one's name to run only that, and `SHOTS=folder` for pictures. `dev/speed.mjs` measures the app
 against the plan's targets: run it on the full build, with nothing else going on.
 
@@ -50,6 +51,10 @@ afterwards. Its parts run three at a time, in about two minutes; give it one's n
 `dev/peers.mjs` runs two servers that know each other, in about 20 seconds, with the web build and someone on each:
 joining over an invite link, chat, pictures, an encrypted DM, following, one server going down and coming back, and
 parting. `SHOTS=folder` keeps pictures.
+
+`dev/import.mjs` fills a real Matrix server (Continuwuity, in Docker) with some of everything that today's Purrlor
+keeps there, brings it over twice, compares, and signs in with an old password, in about 20 seconds.
+`docs/importing.md` says what comes along; `deploy/import.sh` does it on a server.
 
 Link previews and push are tested against servers of the tests' own, so no real site or push service is ever contacted. Only a server built with the feature `test-sites`
 (`server/examples/test-server.rs`) can be told to reach one; no setting of the real server can.

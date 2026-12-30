@@ -24,6 +24,8 @@ pub struct Config {
     pub streams: Option<Mediamtx>,
     /// The folder with the web app, if this server is to serve it.
     pub web: Option<PathBuf>,
+    /// The Matrix server that was here before. People who come from it use the password they have there once.
+    pub old: Option<Url>,
 }
 
 /// The LiveKit that carries calls.
@@ -210,6 +212,7 @@ impl Config {
             }
         };
         Ok(Self {
+            old: get("PURRLOR_OLD_SERVER").map(|_| address("PURRLOR_OLD_SERVER", ["http", "https"])).transpose()?,
             voice,
             streams,
             domain: need("PURRLOR_DOMAIN")?.to_lowercase(),

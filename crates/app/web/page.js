@@ -15,6 +15,7 @@ window.purrlor = (() => {
     const list = by(id);
     if (!list) return () => {};
     let [pinned, told, before, frame, waiting] = [true, null, 0, 0, false];
+    let wheeled = -Infinity;
     let anchor = null;
     let offset = 0;
     if (!anchors) list.style.overflowAnchor = 'none';
@@ -54,7 +55,8 @@ window.purrlor = (() => {
     const settle = () => {
       // They may have scrolled since we last heard: that is theirs, and only the rest is ours to undo.
       const theirs = anchors ? 0 : before - list.scrollTop;
-      if (pinned && theirs > 2 && end() - list.scrollTop > 2) pin(false);
+      // The row under the mouse changes with the first turn of the wheel, before we hear of the scrolling.
+      if (pinned && (theirs > 2 || performance.now() - wheeled < 100) && end() - list.scrollTop > 2) pin(false);
       if (pinned) list.scrollTop = end();
       else if (!anchors && anchor?.isConnected) {
         const moved = anchor.getBoundingClientRect().top - list.getBoundingClientRect().top - offset - theirs;
@@ -71,6 +73,9 @@ window.purrlor = (() => {
       remember();
       soon();
     };
+    const wheel = (event) => {
+      if (event.deltaY < 0) wheeled = performance.now();
+    };
     const changes = new MutationObserver(() => {
       waiting = false;
       settle();
@@ -80,6 +85,7 @@ window.purrlor = (() => {
     sizes.observe(list);
     sizes.observe(list.querySelector('.rows'));
     list.addEventListener('scroll', scrolled, { passive: true });
+    list.addEventListener('wheel', wheel, { passive: true });
     lists.set(id, {
       bottom: () => {
         pin(true);
@@ -99,6 +105,7 @@ window.purrlor = (() => {
       changes.disconnect();
       sizes.disconnect();
       list.removeEventListener('scroll', scrolled);
+      list.removeEventListener('wheel', wheel);
       lists.delete(id);
     };
   }

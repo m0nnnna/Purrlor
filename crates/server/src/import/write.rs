@@ -1,0 +1,1192 @@
+//! Writing what the old server held to the tables here, in one go.
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use purrlor_protocol::{
+    Audience, File, Id, LogId, MAX_BIO, MAX_BLOCKS, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_EMOTES, MAX_FOLLOWS, MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_PAGE_LINKS, MAX_PAGE_PICTURES, MAX_PEOPLE, MAX_PINS, MAX_REACTIONS, MAX_TEXT, MAX_TITLE, MAX_WORD, MAX_WORDS,
+    Marks, Mentions, Page, PageBlock, PageLink, Permission, Poll, Reaction, Replies, Shows, encode, is_page_link, is_reaction, shows,
+    text::{self as written, Mention},
+};
+use serde_json::Value;
+use sqlx::{PgConnection, types::Uuid};
+
+use super::{Tally, id, old::{Event, Room, World, text}, say::{self, Words}, uuid};
+use crate::{App, error::{Error, Result}, media};
+
+pub const EMOTES: &str = "im.ponies.room_emotes";
+const POST: &str = "xyz.nekous.post";
+const COMMENT: &str = "xyz.nekous.comment";
+const FILES: &str = "xyz.nekous.attachments";
+const SPOILER: &str = "page.codeberg.everypizza.msc4193.spoiler";
+const MODERATOR: i64 = 50;
+const ADMIN: i64 = 100;
+
+pub fn shows_files(kind: &str) -> bool {
+    matches!(kind, "m.room.message" | "m.sticker" | POST | COMMENT)
+}
+
+/// Something said, as it was last edited.
+pub struct Said<'a> {
+    pub event: &'a Event,
+    pub content: &'a Value,
+    edited: bool,
+}
+
+/// What is there to see, oldest first.
+pub fn latest(history: &[Event]) -> Vec<Said<'_>> {
+    let mut edits: HashMap<&str, Vec<&Event>> = HashMap::new();
+    for event in history.iter().filter(|event| !event.gone) {
+        if let Some(about) = event.about("m.replace") {
+            edits.entry(about).or_default().push(event);
+        }
+    }
+    let shown = history.iter().filter(|event| !event.gone && event.key.is_none() && event.about("m.replace").is_none());
+    shown.map(|event| {
+        let mine = edits.get(event.id.as_str()).into_iter().flatten().filter(|edit| edit.by == event.by && edit.kind == event.kind);
+        let edit = mine.max_by_key(|edit| edit.at).map(|edit| &edit.content["m.new_content"]).filter(|content| content.is_object());
+        Said { event, content: edit.unwrap_or(&event.content), edited: edit.is_some() }
+    }).collect()
+}
+
+struct Writer<'a> {
+    app: &'a App,
+    db: &'a mut PgConnection,
+    world: &'a World,
+    files: &'a HashMap<String, File>,
+    /// Everyone of this server by their old name: who they are, and what they are called here.
+    people: BTreeMap<String, (Id, String)>,
+    /// People of other servers who left something here.
+    strangers: HashSet<String>,
+    spaces: HashMap<String, Id>,
+    tally: &'a mut Tally,
+}
+
+pub async fn everything(app: &App, world: &World, files: &HashMap<String, File>, views: &HashMap<String, i64>, tally: &mut Tally) -> Result<()> {
+    let thumbnail = thumbnail(app).await?;
+    // Files that nothing refers to yet aren't cleared out meanwhile.
+    let _keeping = app.files.keeping.read().await;
+    let mut tx = app.db.begin().await?;
+    let mut to = Writer { app, db: &mut tx, world, files, people: BTreeMap::new(), strangers: HashSet::new(), spaces: HashMap::new(), tally };
+    to.accounts().await?;
+    to.clear().await?;
+    for room in world.rooms.values().filter(|room| room.is_space()) {
+        to.tally.found("Spaces", 1);
+        to.space(room).await?;
+    }
+    to.others();
+    to.follows().await?;
+    to.profiles().await?;
+    to.posts(views, thumbnail).await?;
+    to.count().await?;
+    let counts = tally.json();
+    sqlx::query("insert into old_imports (counts, feed) select $1, last from feed_clock on conflict (only_row) do update set counts = $1, feed = excluded.feed, at = now()").bind(counts).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// What a video shows that has no picture of its own any more.
+async fn thumbnail(app: &App) -> Result<media::Ready> {
+    let path = app.files.scratch();
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(640, 360, image::Rgb([0x1a, 0x15, 0x24])).write_to(&mut bytes, image::ImageFormat::Png).map_err(Error::ours)?;
+    tokio::fs::write(&path, bytes.into_inner()).await.map_err(Error::ours)?;
+    media::prepare(app, path).await
+}
+
+/// What someone who wrote a message did, before it has its number.
+struct Line<'a> {
+    event: &'a str,
+    channel: Id,
+    at: i64,
+    by: String,
+    text: String,
+    files: Vec<File>,
+    /// Pictures of emotes in its text.
+    emotes: Vec<String>,
+    everyone: bool,
+    reply: Option<&'a str>,
+    thread: Option<&'a str>,
+    edited: bool,
+    gone: bool,
+    marks: Marks,
+}
+
+impl<'a> Writer<'a> {
+    fn full(&self, who: &str) -> String {
+        self.people.get(who).map_or_else(|| who.to_owned(), |(_, name)| self.app.full_name(name))
+    }
+
+    /// Their name as it is written in a text.
+    fn at_name(&self, who: &str) -> String {
+        self.people.get(who).map_or_else(|| who.to_lowercase(), |(_, name)| format!("@{name}"))
+    }
+
+    fn local(&self, who: &str) -> Option<Uuid> {
+        self.people.get(who).map(|(id, _)| id.0)
+    }
+
+    /// Someone who did something here, also if they are of another server. None if they have no account any more.
+    async fn anyone(&mut self, who: &str) -> Result<Option<Uuid>> {
+        if let Some(there) = self.local(who) {
+            return Ok(Some(there));
+        }
+        let Some((name, server)) = who.strip_prefix('@').and_then(|who| who.split_once(':')) else { return Ok(None) };
+        let fine = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'@' | b'/'));
+        if server == self.app.config.domain || !fine(name) || !fine(server) || who.len() > 255 {
+            return Ok(None);
+        }
+        let account = uuid(who);
+        if self.strangers.insert(who.into()) {
+            // Not vouched for: if that server moves here too, its word on who this is counts.
+            let made: Option<Uuid> = sqlx::query_scalar("insert into accounts (id, name, password, server, vouched) values ($1, $2, '', $3, false) on conflict (name) do update set name = excluded.name returning id")
+                .bind(account).bind(format!("{name}:{server}")).bind(server).fetch_optional(&mut *self.db).await?;
+            sqlx::query("insert into logs (id) values ($1) on conflict do nothing").bind(LogId::Account(Id(made.unwrap_or(account))).to_string()).execute(&mut *self.db).await?;
+        }
+        Ok(sqlx::query_scalar("select id from accounts where name = $1").bind(format!("{name}:{server}")).fetch_optional(&mut *self.db).await?)
+    }
+
+    fn file(&self, address: &str) -> Option<File> {
+        self.files.get(address).cloned()
+    }
+
+    /// What this content shows, and `false` if it shows something that got lost.
+    fn shown(&self, content: &Value) -> (Option<File>, bool) {
+        let address = content["url"].as_str().or(content["file"]["url"].as_str());
+        let Some(address) = address else { return (None, true) };
+        let Some(mut file) = self.file(address) else { return (None, false) };
+        let name = [text(content, &["filename"]), text(content, &["name"]), text(content, &["body"])].into_iter().find(|name| !name.is_empty()).unwrap_or_default();
+        file.name = say::cut(name, 200);
+        let side = |name: &str| content["info"][name].as_u64().filter(|side| *side <= 16_384).unwrap_or(0) as u32;
+        if file.width == 0 && shows(&file.kind) == Shows::Video {
+            (file.width, file.height) = (side("w"), side("h"));
+        }
+        (Some(file), true)
+    }
+
+    fn said(&self, content: &Value) -> String {
+        say::said(content, &Words { name: &|who| self.at_name(who), emote: &|address| self.file(address).map(|file| file.hash().to_owned()) })
+    }
+
+    async fn accounts(&mut self) -> Result<()> {
+        let mut taken: HashSet<String> = HashSet::new();
+        // Those who can keep their name come first.
+        let mut names: Vec<(&String, String)> = self.world.people.keys().map(|who| (who, say::name(who[1..].split(':').next().unwrap_or_default()))).collect();
+        names.sort_by_key(|(who, name)| (self.at_name(who) != format!("@{name}:{}", self.app.config.domain), (*who).clone()));
+        for (who, name) in names {
+            let mut name = name;
+            let mut number = 2;
+            while !taken.insert(name.clone()) {
+                let end = format!("_{number}");
+                name.truncate(32 - end.len());
+                name.push_str(&end);
+                number += 1;
+            }
+            if format!("@{name}:{}", self.app.config.domain) != *who {
+                tracing::warn!("{who} is called {name} here, since names have other rules");
+            }
+            self.people.insert(who.clone(), (id(who), name));
+        }
+        self.tally.found("accounts", self.people.len());
+        for (who, (account, name)) in &self.people.clone() {
+            let there: Option<Uuid> = sqlx::query_scalar("select id from accounts where name = $1 and id <> $2").bind(name).bind(account.0).fetch_optional(&mut *self.db).await?;
+            if there.is_some() {
+                // Whoever signed up as this here must not get what belongs to someone else.
+                return Err(Error::ours(format!("someone signed up here as {name}, which is a name of the old server. Import into a server nobody has used.")));
+            }
+            sqlx::query("insert into accounts (id, name, password) values ($1, $2, '') on conflict (id) do update set name = $2").bind(account.0).bind(name).execute(&mut *self.db).await?;
+            sqlx::query("insert into old_people (account, name) values ($1, $2) on conflict (account) do nothing").bind(account.0).bind(who).execute(&mut *self.db).await?;
+            self.log(LogId::Account(*account), 0).await?;
+        }
+        Ok(())
+    }
+
+    /// Makes a log end here, with nothing in it. Apps that knew an earlier one start again.
+    async fn log(&mut self, log: LogId, last: i64) -> Result<()> {
+        sqlx::query("delete from events where log = $1").bind(log.to_string()).execute(&mut *self.db).await?;
+        sqlx::query("insert into logs (id, last, first, shaped) values ($1, $2, $2 + 1, $2) on conflict (id) do update set epoch = logs.epoch + 1, last = $2, first = $2 + 1, shaped = $2")
+            .bind(log.to_string()).bind(last).execute(&mut *self.db).await?;
+        Ok(())
+    }
+
+    /// Takes out what an earlier run brought.
+    async fn clear(&mut self) -> Result<()> {
+        sqlx::query("delete from spaces using old_spaces where old_spaces.space = spaces.id").execute(&mut *self.db).await?;
+        let people: Vec<Uuid> = self.people.values().map(|(id, _)| id.0).collect();
+        for table in ["posts", "follows", "blocks", "profile_media", "profiles", "old_data"] {
+            sqlx::query(sqlx::AssertSqlSafe(format!("delete from {table} where account = any($1)"))).bind(&people).execute(&mut *self.db).await?;
+        }
+        Ok(())
+    }
+
+    /// Notes something that has no place here yet, so that it is there once it has.
+    async fn later(&mut self, account: Uuid, what: &str, data: &Value) -> Result<()> {
+        // PostgreSQL doesn't take this one character.
+        let data = data.to_string().replace("\\u0000", "");
+        sqlx::query("insert into old_data (account, what, data) values ($1, $2, $3::jsonb)").bind(account).bind(what).bind(data).execute(&mut *self.db).await?;
+        Ok(())
+    }
+
+    // ---- Spaces ----
+
+    async fn space(&mut self, room: &'a Room) -> Result<()> {
+        if !self.world.people.contains_key(room.maker()) {
+            self.tally.left("Spaces", "of other servers: they come back once those move too");
+            return Ok(());
+        }
+        let owner = Some(room.maker()).filter(|maker| room.joined().any(|name| name == *maker)).or_else(|| room.joined().filter(|name| self.people.contains_key(*name)).max_by_key(|name| (room.level(name), std::cmp::Reverse(*name))));
+        let Some(owner) = owner.and_then(|owner| self.local(owner)) else {
+            self.tally.left("Spaces", "nobody is in them");
+            return Ok(());
+        };
+        let space = id(&room.id);
+        self.spaces.insert(room.id.clone(), space);
+        let named = |text: &str, unnamed: &str| Some(say::cut(text, 100)).filter(|name| !name.is_empty()).unwrap_or(unnamed.into());
+        let words: Vec<String> = room.set("xyz.nekous.moderation")["blocked_words"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|word| say::cut(word, MAX_WORD)).filter(|word| !word.is_empty()).take(MAX_WORDS).collect();
+        sqlx::query("insert into spaces (id, name, owner, description, public, words) values ($1, $2, $3, $4, $5, $6)")
+            .bind(space.0).bind(named(text(room.set("m.room.name"), &["name"]), "Space")).bind(owner).bind(say::cut(text(room.set("m.room.topic"), &["topic"]), 1000)).bind(room.public).bind(words).execute(&mut *self.db).await?;
+        self.log(LogId::Space(space), 0).await?;
+
+        let roles = self.roles(space, room).await?;
+        for name in room.joined() {
+            self.tally.found("members", 1);
+            let Some(account) = self.local(name) else {
+                self.tally.left("members", "of other servers: they join again once those know this one");
+                continue;
+            };
+            let nick = self.world.people[name].kept["xyz.nekous.space_nicknames"][&room.id].as_str().map(|nick| say::cut(nick, 50)).unwrap_or_default();
+            sqlx::query("insert into members (space, account, since, nick) values ($1, $2, 0, $3)").bind(space.0).bind(account).bind(nick).execute(&mut *self.db).await?;
+            let level = room.level(name);
+            if let Some((_, role)) = roles.iter().rev().find(|(takes, _)| *takes <= level) {
+                self.hold(space, account, *role).await?;
+            }
+            if level < 0 {
+                tracing::warn!("{name} was muted in {}, which has no counterpart here", room.id);
+            }
+        }
+        for event in room.all("m.room.member").into_iter().filter(|event| event.content["membership"] == "ban") {
+            self.tally.found("bans", 1);
+            let who = event.key.as_deref().unwrap_or_default();
+            let Some(account) = self.anyone(who).await? else {
+                self.tally.left("bans", "of accounts that are gone");
+                continue;
+            };
+            sqlx::query("insert into bans (space, account, by, reason, at) values ($1, $2, $3, $4, $5)")
+                .bind(space.0).bind(account).bind(self.full(&event.by)).bind(say::cut(text(&event.content, &["reason"]), 500)).bind(event.at).execute(&mut *self.db).await?;
+        }
+        self.channels(space, room, &roles).await
+    }
+
+    async fn hold(&mut self, space: Id, account: Uuid, role: Id) -> Result<()> {
+        sqlx::query("insert into member_roles (space, account, role) values ($1, $2, $3) on conflict do nothing").bind(space.0).bind(account).bind(role.0).execute(&mut *self.db).await?;
+        Ok(())
+    }
+
+    async fn role(&mut self, space: Id, role: Id, name: &str, color: &str, position: i64, can: &BTreeSet<Permission>) -> Result<()> {
+        let can: Vec<&str> = can.iter().map(|permission| permission.name()).collect();
+        sqlx::query("insert into roles (id, space, name, color, position, can) values ($1, $2, $3, $4, $5, $6)").bind(role.0).bind(space.0).bind(name).bind(color).bind(position).bind(can).execute(&mut *self.db).await?;
+        Ok(())
+    }
+
+    /// Levels become roles: each one can do what its level could. Gives them with their levels, lowest first.
+    async fn roles(&mut self, space: Id, room: &Room) -> Result<Vec<(i64, Id)>> {
+        let everyone = everyone(room);
+        self.role(space, space, "Member", "", 0, &everyone).await?;
+        let mut tiers = vec![(MODERATOR, "Moderator".to_owned(), String::new()), (ADMIN, "Admin".to_owned(), String::new())];
+        for role in room.set("xyz.nekous.roles")["roles"].as_array().into_iter().flatten() {
+            let (level, name, color) = (role["level"].as_i64().unwrap_or(0), say::cut(text(role, &["name"]), 100), text(role, &["color"]));
+            if (1..100).contains(&level) && !name.is_empty() && tiers.iter().all(|(other, ..)| *other != level) && tiers.len() < 22 {
+                tiers.push((level, name, if is_color(color) { color.to_lowercase() } else { String::new() }));
+            }
+        }
+        tiers.sort_unstable();
+        let mut made = Vec::new();
+        for (position, (level, name, color)) in (1..).zip(tiers) {
+            let role = id(&format!("{} role {level}", room.id));
+            self.role(space, role, &name, &color, position, &tier(room, level)).await?;
+            made.push((level, role));
+        }
+        Ok(made)
+    }
+
+    async fn channels(&mut self, space: Id, room: &'a Room, roles: &[(i64, Id)]) -> Result<()> {
+        let (channels, hidden) = self.world.channels(room);
+        self.tally.found("channels", channels.len() + hidden);
+        self.tally.less("channels", "nobody here is in them", hidden as i64);
+        let categories = room.set("xyz.nekous.channel_categories")["categories"].as_array().cloned().unwrap_or_default();
+        let mut position = 0;
+        // Those in no category come first, as they were shown.
+        let (mut placed, mut order): (HashSet<&str>, Vec<(&Room, Option<Id>)>) = (HashSet::new(), Vec::new());
+        let named: HashSet<&str> = categories.iter().flat_map(|category| category["channelIds"].as_array().into_iter().flatten()).filter_map(Value::as_str).collect();
+        order.extend(channels.iter().filter(|channel| !named.contains(channel.id.as_str())).map(|channel| (*channel, None)));
+        let mut later = Vec::new();
+        for category in &categories {
+            let category_id = id(&format!("{} category {}", room.id, text(category, &["id"])));
+            let title = Some(say::cut(text(category, &["name"]), 100)).filter(|name| !name.is_empty()).unwrap_or("Channels".into());
+            if !placed.insert(text(category, &["id"])) {
+                continue;
+            }
+            let inside: Vec<(&Room, Option<Id>)> = category["channelIds"].as_array().into_iter().flatten().filter_map(Value::as_str).filter_map(|channel| channels.iter().find(|room| room.id == channel)).map(|channel| (*channel, Some(category_id))).collect();
+            later.push((category_id, title, inside));
+        }
+        let mut all = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for (channel, _) in order {
+            position += 1;
+            self.channel(space, room, channel, None, position, roles).await?;
+            all.push(channel);
+        }
+        for (category, title, inside) in later {
+            position += 1;
+            sqlx::query("insert into channels (id, space, name, position, kind) values ($1, $2, $3, $4, 'category')").bind(category.0).bind(space.0).bind(title).bind(position).execute(&mut *self.db).await?;
+            for (channel, parent) in inside {
+                if seen.insert(&channel.id) {
+                    position += 1;
+                    self.channel(space, room, channel, parent, position, roles).await?;
+                    all.push(channel);
+                }
+            }
+        }
+        self.emotes(space, room, &all).await?;
+        self.messages(space, &all).await
+    }
+
+    async fn channel(&mut self, space: Id, parent: &Room, room: &Room, category: Option<Id>, position: i64, roles: &[(i64, Id)]) -> Result<()> {
+        let channel = id(&room.id);
+        let voice = room.set("xyz.nekous.channel_type")["type"] == "voice" || room.set("m.room.create")["type"] == "org.matrix.msc3417.call";
+        let settings = room.set("xyz.nekous.channel_settings");
+        let name = Some(say::cut(text(room.set("m.room.name"), &["name"]), 100)).filter(|name| !name.is_empty()).unwrap_or("channel".into());
+        // The same channel can be in two Spaces, and goes to the first.
+        let made = sqlx::query("insert into channels (id, space, name, position, kind, parent, topic, slowmode) values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict (id) do nothing")
+            .bind(channel.0).bind(space.0).bind(&name).bind(position).bind(if voice { "voice" } else { "text" }).bind(category.map(|id| id.0))
+            .bind(say::cut(text(room.set("m.room.topic"), &["topic"]), 1000)).bind(settings["slowmode_seconds"].as_i64().unwrap_or(0).clamp(0, 21_600) as i32).execute(&mut *self.db).await?;
+        if made.rows_affected() == 0 {
+            self.tally.left("channels", "in two Spaces: they went to the first");
+            return Ok(());
+        }
+        if room.encrypted() {
+            tracing::warn!("#{name} was encrypted: only what was said before that is here");
+        }
+        type Rule = (BTreeSet<Permission>, BTreeSet<Permission>);
+        let mut rules: BTreeMap<Id, Rule> = BTreeMap::new();
+        let moderators = settings["moderators_only"] == true;
+        let private = !moderators && matches!(text(room.set("m.room.join_rules"), &["join_rule"]), "invite" | "knock" | "private");
+        let above = |level: i64| roles.iter().filter(move |(takes, _)| *takes >= level).map(|(_, role)| *role);
+        if moderators || private {
+            rules.entry(space).or_default().1.insert(Permission::ChannelSee);
+        }
+        if moderators {
+            for role in above(MODERATOR) {
+                rules.entry(role).or_default().0.insert(Permission::ChannelSee);
+            }
+        }
+        let posting = room.takes("events_default", 0);
+        if posting > parent.takes("events_default", 0) {
+            rules.entry(space).or_default().1.insert(Permission::MessageSend);
+            for role in above(posting) {
+                rules.entry(role).or_default().0.insert(Permission::MessageSend);
+            }
+        }
+        if private {
+            // Who was let in, as a role of its own.
+            let role = id(&format!("{} inside", room.id));
+            self.role(space, role, &say::cut(&format!("In #{name}"), 100), "", 0, &BTreeSet::new()).await?;
+            let inside: Vec<Uuid> = room.joined().filter_map(|name| self.local(name)).collect();
+            self.give(space, role, &inside).await?;
+            rules.entry(role).or_default().0.insert(Permission::ChannelSee);
+        }
+        let chosen: Vec<Uuid> = settings["moderators"].as_array().into_iter().flatten().filter_map(Value::as_str).filter_map(|name| self.local(name)).collect();
+        if !chosen.is_empty() {
+            let role = id(&format!("{} moderators", room.id));
+            self.role(space, role, &say::cut(&format!("Moderator of #{name}"), 100), "", 0, &BTreeSet::new()).await?;
+            self.give(space, role, &chosen).await?;
+            rules.entry(role).or_default().0.extend([Permission::ChannelSee, Permission::MessageSend, Permission::MessageDelete, Permission::MessagePin, Permission::SlowmodeExempt]);
+        }
+        for (role, (allow, deny)) in rules {
+            let names = |all: &BTreeSet<Permission>| all.iter().map(|permission| permission.name()).collect::<Vec<_>>();
+            sqlx::query("insert into channel_rules (channel, role, allow, deny) values ($1, $2, $3, $4)").bind(channel.0).bind(role.0).bind(names(&allow)).bind(names(&deny)).execute(&mut *self.db).await?;
+        }
+        Ok(())
+    }
+
+    async fn give(&mut self, space: Id, role: Id, to: &[Uuid]) -> Result<()> {
+        sqlx::query("insert into member_roles (space, account, role) select space, account, $2 from members where space = $1 and account = any($3) on conflict do nothing").bind(space.0).bind(role.0).bind(to).execute(&mut *self.db).await?;
+        Ok(())
+    }
+
+    async fn emotes(&mut self, space: Id, room: &Room, channels: &[&Room]) -> Result<()> {
+        let mut taken = HashSet::new();
+        for event in room.all(EMOTES).into_iter().chain(channels.iter().flat_map(|channel| channel.all(EMOTES))) {
+            for (name, picture) in event.content["images"].as_object().into_iter().flatten() {
+                self.tally.found("emotes", 1);
+                let Some(file) = picture["url"].as_str().and_then(|address| self.file(address)).filter(|file| shows(&file.kind) == Shows::Picture) else {
+                    self.tally.left("emotes", "their picture is lost");
+                    continue;
+                };
+                if taken.len() == MAX_EMOTES {
+                    self.tally.left("emotes", "more than a Space can have");
+                    continue;
+                }
+                let fine = say::emote_name(name);
+                let free = (1..).map(|number| if number == 1 { fine.clone() } else { format!("{}_{number}", &fine[..fine.len().min(28)]) }).find(|name| !taken.contains(name)).unwrap_or_default();
+                sqlx::query("insert into emotes (id, space, name, media) values ($1, $2, $3, $4)").bind(uuid(&format!("{} emote {free}", room.id))).bind(space.0).bind(&free).bind(file.hash()).execute(&mut *self.db).await?;
+                taken.insert(free);
+            }
+        }
+        Ok(())
+    }
+
+    // ---- Messages ----
+
+    async fn messages(&mut self, space: Id, channels: &[&'a Room]) -> Result<()> {
+        let mut lines: Vec<Line<'a>> = Vec::new();
+        for room in channels {
+            lines.extend(self.lines(room));
+        }
+        // One log for the whole Space, by time.
+        lines.sort_by_key(|line| line.at);
+        type Member = (String, Uuid);
+        let members: Vec<Member> = sqlx::query_as("select a.name, a.id from members m join accounts a on a.id = m.account where m.space = $1").bind(space.0).fetch_all(&mut *self.db).await?;
+        let members: HashMap<String, Uuid> = members.into_iter().collect();
+        let mut n = 0;
+        for line in lines {
+            let parts = say::parts(&line.text, MAX_TEXT);
+            self.tally.less("messages", "too long for one, so there are more here", 1 - parts.len() as i64);
+            for (number, said) in parts.iter().enumerate() {
+                n += 1;
+                let first = number == 0;
+                let message = if first { id(line.event) } else { id(&format!("{} part {number}", line.event)) };
+                let (mentions, mentioned) = self.mentions(space, &members, said, line.everyone);
+                let files = (first && !line.files.is_empty()).then(|| encode(&line.files));
+                let marks = first.then_some(&line.marks).filter(|marks| !marks.is_empty());
+                sqlx::query("insert into messages (id, channel, n, changed, at, by, text, reply, edited, deleted, files, linked, mentions, mentioned, thread, marks, pinned, replied) values ($1, $2, $3, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)")
+                    .bind(message.0).bind(line.channel.0).bind(n).bind(line.at).bind(&line.by).bind(said).bind(line.reply.filter(|_| first).map(uuid)).bind(line.edited).bind(line.gone).bind(files)
+                    .bind(written::has_link(said)).bind(mentions).bind(mentioned).bind(line.thread.map(uuid)).bind(marks.map(encode)).bind(marks.is_some_and(|marks| marks.pinned)).bind(marks.and_then(|marks| marks.replies).map(|replies| replies.at))
+                    .execute(&mut *self.db).await?;
+                if first {
+                    let shown: Vec<&str> = line.files.iter().map(File::hash).chain(line.emotes.iter().map(String::as_str)).collect();
+                    if !shown.is_empty() {
+                        sqlx::query("insert into message_media (message, hash, embed) select $1, unnest($2::text[]), false on conflict do nothing").bind(message.0).bind(shown).execute(&mut *self.db).await?;
+                    }
+                }
+            }
+        }
+        // Everything until here is known to everyone who was there.
+        self.log(LogId::Space(space), n).await?;
+        sqlx::query("update members set since = $2, changed = $2 where space = $1").bind(space.0).bind(n).execute(&mut *self.db).await?;
+        sqlx::query("insert into old_spaces (space, last) values ($1, $2)").bind(space.0).bind(n).execute(&mut *self.db).await?;
+        Ok(())
+    }
+
+    fn mentions(&self, space: Id, members: &HashMap<String, Uuid>, said: &str, everyone: bool) -> (Option<Vec<u8>>, Option<Vec<Uuid>>) {
+        let (mut found, mut to) = (Mentions::default(), Vec::new());
+        for mention in written::mentions(said, &[]) {
+            match mention {
+                Mention::Everyone if everyone => found.everyone = true,
+                Mention::Name(name) => {
+                    let stored = self.app.stored_name(&name);
+                    if let Some(account) = members.get(&stored).filter(|account| !to.contains(*account) && found.people.len() < MAX_PEOPLE) {
+                        found.people.push(self.app.full_name(&stored));
+                        to.push(*account);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if found.everyone {
+            to.push(space.0);
+        }
+        if found.is_empty() { (None, None) } else { (Some(encode(&found)), Some(to)) }
+    }
+
+    /// The messages of a channel with everything others did to them.
+    fn lines(&mut self, room: &'a Room) -> Vec<Line<'a>> {
+        let channel = id(&room.id);
+        let mut lines: Vec<Line<'a>> = Vec::new();
+        for said in latest(&room.history) {
+            let (event, content) = (said.event, said.content);
+            let poll = poll(event);
+            match event.kind.as_str() {
+                "m.room.message" | "m.sticker" => {}
+                "m.room.encrypted" => {
+                    self.tally.found("messages", 1);
+                    self.tally.left("messages", "encrypted: people bring theirs along themselves");
+                    continue;
+                }
+                _ if poll.is_some() => {}
+                _ => continue,
+            }
+            self.tally.found("messages", 1);
+            let mut text = self.said(content);
+            let (file, whole) = self.shown(content);
+            if poll.is_none() && (file.is_some() || !whole) {
+                let (name, body) = (text_of(content, "filename"), text_of(content, "body"));
+                // Without a name of its own, what it says is the file's name.
+                if event.kind == "m.sticker" || name.is_empty() || name == body {
+                    text = String::new();
+                }
+                if !whole {
+                    let name = if name.is_empty() { body } else { name };
+                    text = format!("[{} was lost]\n{text}", say::cut(name, 200)).trim_end().to_owned();
+                }
+                if content[SPOILER] == true {
+                    text = format!("Spoiler!\n{text}").trim_end().to_owned();
+                }
+            }
+            if content["msgtype"] == "m.emote" {
+                text = format!("*{}*", text.trim());
+            }
+            let sender = text_of(&content["com.beeper.per_message_profile"], "displayname");
+            if !sender.is_empty() {
+                text = format!("**{}**: {text}", say::cut(sender, 80).replace('*', ""));
+            }
+            let mut marks = Marks::default();
+            if let Some((asked, poll, _)) = poll {
+                text = asked;
+                marks.poll = Some(poll);
+                self.tally.found("polls", 1);
+            }
+            let relates = &event.content["m.relates_to"];
+            let thread = event.about("m.thread");
+            let reply = relates["m.in_reply_to"]["event_id"].as_str().filter(|_| relates["is_falling_back"] != true);
+            let emotes = say::emotes(text_of(content, "formatted_body")).into_iter().filter_map(|(_, address)| self.file(&address)).map(|file| file.hash().to_owned()).collect();
+            lines.push(Line {
+                event: &event.id, channel, at: event.at, by: self.full(&event.by), text, files: file.into_iter().collect(), emotes,
+                everyone: content["m.mentions"]["room"] == true, reply, thread, edited: said.edited, gone: false, marks,
+            });
+        }
+        // What is deleted but has a thread stays as a place for it.
+        let there: HashSet<&str> = lines.iter().map(|line| line.event).collect();
+        let roots: BTreeSet<&str> = lines.iter().filter_map(|line| line.thread).filter(|root| !there.contains(root)).collect();
+        for event in room.history.iter().filter(|event| roots.contains(event.id.as_str()) && event.key.is_none()) {
+            lines.push(Line { event: &event.id, channel, at: event.at, by: self.full(&event.by), text: String::new(), files: vec![], emotes: vec![], everyone: false, reply: None, thread: None, edited: false, gone: true, marks: Marks::default() });
+        }
+        let at: HashMap<&str, usize> = lines.iter().enumerate().map(|(at, line)| (line.event, at)).collect();
+        let inside: Vec<bool> = lines.iter().map(|line| line.thread.is_some()).collect();
+        for line in &mut lines {
+            line.reply = line.reply.filter(|reply| at.contains_key(reply));
+            line.thread = line.thread.filter(|root| at.get(root).is_some_and(|root| !inside[*root]));
+        }
+        for which in 0..lines.len() {
+            let (when, root) = (lines[which].at, lines[which].thread.and_then(|root| at.get(root)));
+            if let Some(root) = root {
+                let replies = lines[*root].marks.replies.get_or_insert(Replies { count: 0, at: when });
+                (replies.count, replies.at) = (replies.count + 1, replies.at.max(when));
+            }
+        }
+        self.reactions(room, &mut lines, &at);
+        self.votes(room, &mut lines, &at);
+        let pins = room.set("m.room.pinned_events")["pinned"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<BTreeSet<_>>();
+        self.tally.found("pins", pins.len());
+        for (count, event) in pins.into_iter().enumerate() {
+            match at.get(event).map(|at| &mut lines[*at]).filter(|line| !line.gone) {
+                Some(line) if (count as i64) < MAX_PINS => line.marks.pinned = true,
+                Some(_) => self.tally.left("pins", "more than a channel can have"),
+                None => self.tally.left("pins", "of messages that are gone"),
+            }
+        }
+        lines
+    }
+
+    fn reactions(&mut self, room: &Room, lines: &mut [Line], at: &HashMap<&str, usize>) {
+        let mut seen = HashSet::new();
+        for event in room.history.iter().filter(|event| event.kind == "m.reaction" && !event.gone) {
+            self.tally.found("reactions", 1);
+            let line = event.about("m.annotation").and_then(|about| at.get(about)).map(|at| &mut lines[*at]).filter(|line| !line.gone);
+            let Some(line) = line else {
+                self.tally.left("reactions", "to what is gone");
+                continue;
+            };
+            let key = text(&event.content, &["m.relates_to", "key"]);
+            let named = text_of(&event.content, "com.beeper.reaction.shortcode");
+            let what = if key.starts_with("mxc://") { format!(":{}:", say::emote_name(named)) } else { key.to_owned() };
+            if !is_reaction(&what) {
+                self.tally.left("reactions", "neither an emoji nor an emote");
+                continue;
+            }
+            let by = self.people.get(&event.by).map_or_else(|| event.by.clone(), |(_, name)| self.app.full_name(name));
+            if !seen.insert((line.event.to_owned(), what.clone(), by.clone())) {
+                self.tally.left("reactions", "made twice");
+                continue;
+            }
+            let there = line.marks.reactions.iter().position(|reaction| reaction.what == what);
+            if (there.is_none() && line.marks.reactions.len() == MAX_REACTIONS) || line.marks.count() >= MAX_MARKS {
+                self.tally.left("reactions", "more than a message can have");
+                continue;
+            }
+            match there {
+                Some(there) => line.marks.reactions[there].by.push(by),
+                None => line.marks.reactions.push(Reaction { what, by: vec![by] }),
+            }
+        }
+    }
+
+    fn votes(&self, room: &Room, lines: &mut [Line], at: &HashMap<&str, usize>) {
+        let mut ended: HashMap<&str, i64> = HashMap::new();
+        let end = |event: &&Event| matches!(event.kind.as_str(), "m.poll.end" | "org.matrix.msc3381.poll.end") && !event.gone;
+        for event in room.history.iter().filter(end) {
+            if let Some(line) = event.about("m.reference").and_then(|about| at.get(about)).map(|at| &lines[*at])
+                && (line.by == self.full(&event.by) || room.level(&event.by) >= room.takes("redact", 50))
+            {
+                let when = ended.entry(event.about("m.reference").unwrap_or_default()).or_insert(event.at);
+                *when = event.at.min(*when);
+            }
+        }
+        // Someone's last word counts.
+        let mut votes: BTreeMap<(&str, &str), &Event> = BTreeMap::new();
+        for event in room.history.iter().filter(|event| matches!(event.kind.as_str(), "m.poll.response" | "org.matrix.msc3381.poll.response") && !event.gone) {
+            if let Some(about) = event.about("m.reference").filter(|about| ended.get(about).is_none_or(|end| event.at <= *end)) {
+                votes.insert((about, &event.by), event);
+            }
+        }
+        for event in room.history.iter() {
+            let Some((_, _, names)) = poll(event) else { continue };
+            let Some(line) = at.get(event.id.as_str()).map(|at| &mut lines[*at]) else { continue };
+            let Some(poll) = &mut line.marks.poll else { continue };
+            poll.ended = ended.contains_key(event.id.as_str());
+            let mut theirs: Vec<&&Event> = votes.iter().filter(|((about, _), _)| *about == event.id).map(|(_, vote)| vote).collect();
+            theirs.sort_by_key(|vote| vote.at);
+            for vote in theirs.into_iter().take(MAX_MARKS) {
+                let chosen = ["m.poll.response", "m.selections", "org.matrix.msc3381.poll.response"].iter().find_map(|key| vote.content[*key].as_array().or(vote.content[*key]["answers"].as_array()));
+                let mut chosen: Vec<usize> = chosen.into_iter().flatten().filter_map(Value::as_str).filter_map(|answer| names.iter().position(|name| name == answer)).collect();
+                chosen.dedup();
+                chosen.truncate(poll.most as usize);
+                poll.votes.resize(poll.options.len(), Vec::new());
+                let by = self.full(&vote.by);
+                chosen.into_iter().for_each(|option| if !poll.votes[option].contains(&by) { poll.votes[option].push(by.clone()) });
+            }
+        }
+    }
+
+    /// The rooms that are neither a Space's nor someone's posts: DMs and groups.
+    fn others(&mut self) {
+        let mut linked: HashSet<&str> = HashSet::new();
+        for space in self.world.rooms.values().filter(|room| room.is_space()) {
+            linked.extend(space.all("m.space.child").into_iter().filter_map(|link| link.key.as_deref()));
+        }
+        for room in self.world.rooms.values().filter(|room| !room.is_space() && room.feed().is_none() && !linked.contains(room.id.as_str())) {
+            // Reports are kept in one of these too, and the server has one for its admins.
+            if room.set("m.room.create")["type"].is_null() && !room.maker().starts_with("@conduit:") {
+                self.tally.found("DMs and groups", 1);
+                self.tally.left("DMs and groups", "people bring theirs along themselves");
+            }
+        }
+    }
+
+    // ---- People ----
+
+    async fn follows(&mut self) -> Result<()> {
+        let world = self.world;
+        for (name, person) in &world.people {
+            let Some(me) = self.local(name) else { continue };
+            let follows = &person.kept["xyz.nekous.follows"];
+            let listed = |what: &str| follows[what].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<BTreeSet<_>>();
+            let people = listed("users");
+            self.tally.found("follows", people.len());
+            for (count, who) in people.into_iter().enumerate() {
+                match self.anyone(who).await? {
+                    Some(them) if them != me && (count as i64) < MAX_FOLLOWS => self.pair("insert into follows (account, person) values ($1, $2) on conflict do nothing", me, them).await?,
+                    _ => self.tally.left("follows", "of accounts that are gone"),
+                }
+            }
+            for space in listed("spaces") {
+                if let Some(space) = self.spaces.get(space) {
+                    sqlx::query("insert into space_follows (space, account) select space, account from members where space = $1 and account = $2").bind(space.0).bind(me).execute(&mut *self.db).await?;
+                }
+            }
+            for who in person.kept["m.ignored_user_list"]["ignored_users"].as_object().into_iter().flatten().map(|(who, _)| who) {
+                self.tally.found("blocks", 1);
+                match self.anyone(who).await? {
+                    Some(them) if them != me => self.pair("insert into blocks (account, blocked) values ($1, $2) on conflict do nothing", me, them).await?,
+                    _ => self.tally.left("blocks", "of accounts that are gone"),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn pair(&mut self, how: &'static str, one: Uuid, other: Uuid) -> Result<()> {
+        sqlx::query(how).bind(one).bind(other).execute(&mut *self.db).await?;
+        Ok(())
+    }
+
+    fn picture(&self, address: &Value) -> Option<File> {
+        address.as_str().and_then(|address| self.file(address)).filter(|file| shows(&file.kind) == Shows::Picture)
+    }
+
+    async fn profiles(&mut self) -> Result<()> {
+        let world = self.world;
+        for (name, person) in &world.people {
+            let Some(me) = self.local(name) else { continue };
+            let profile = &person.profile;
+            let (avatar, banner) = (self.picture(&profile["avatar_url"]), self.picture(&profile["xyz.nekous.banner_url"]));
+            let color = Some(text_of(profile, "xyz.nekous.name_color").to_lowercase()).filter(|color| is_color(color)).unwrap_or_default();
+            let mut page = Page::default();
+            // The newest room of theirs with a page, if there is more than one.
+            let own = world.rooms.values().filter(|room| room.feed() == Some(name) && text(room.set("xyz.nekous.feed"), &["spaceId"]).is_empty());
+            for room in own {
+                let old = room.set("xyz.nekous.profile_page");
+                if old["blocks"].as_array().is_some_and(|blocks| !blocks.is_empty()) {
+                    page = self.page(old);
+                }
+                for event in room.settings().filter(|event| event.kind.starts_with("xyz.nekous.") && !matches!(event.kind.as_str(), "xyz.nekous.feed" | "xyz.nekous.video" | "xyz.nekous.channel_type") && event.content.as_object().is_some_and(|content| !content.is_empty())) {
+                    self.later(me, &format!("{} {}", event.kind, event.key.as_deref().unwrap_or_default()), &event.content).await?;
+                }
+                let notes = room.history.iter().filter(|event| event.key.is_none() && !event.gone && matches!(event.kind.as_str(), "xyz.nekous.guestbook" | "xyz.nekous.commission_consent"));
+                for event in notes {
+                    let about = event.content.clone();
+                    self.later(me, &event.kind, &serde_json::json!({ "id": event.id, "by": self.full(&event.by), "at": event.at, "content": about })).await?;
+                }
+            }
+            sqlx::query("insert into profiles (account, display, bio, color, avatar, banner, page) values ($1, $2, $3, $4, $5, $6, $7)")
+                .bind(me).bind(crate::embed::html::line(text_of(profile, "displayname"), MAX_DISPLAY)).bind(say::cut(text_of(profile, "xyz.nekous.bio"), MAX_BIO)).bind(color)
+                .bind(avatar.as_ref().map(File::hash)).bind(banner.as_ref().map(encode)).bind((!page.0.is_empty()).then(|| encode(&page))).execute(&mut *self.db).await?;
+            let shown: BTreeSet<&str> = page.0.iter().flat_map(|block| block.files()).chain(&avatar).chain(&banner).map(File::hash).collect();
+            sqlx::query("insert into profile_media (account, hash) select $1, unnest($2::text[])").bind(me).bind(shown.into_iter().collect::<Vec<_>>()).execute(&mut *self.db).await?;
+        }
+        Ok(())
+    }
+
+    /// The parts of a page that there are here. The others wait in `old_data`.
+    fn page(&self, old: &Value) -> Page {
+        let (mut page, mut pictures) = (Page::default(), 0);
+        for block in old["blocks"].as_array().into_iter().flatten() {
+            let title = say::cut(text_of(block, "title"), 100);
+            match text_of(block, "type") {
+                "text" => {
+                    let text = say::cut(&self.said(&serde_json::json!({ "body": block["body"], "formatted_body": block["formatted"] })), MAX_COMMENT);
+                    if !title.is_empty() || !text.is_empty() {
+                        page.0.push(PageBlock::Text { title, text });
+                    }
+                }
+                "links" => {
+                    let links: Vec<PageLink> = block["items"].as_array().into_iter().flatten().map(|link| PageLink { title: say::cut(text_of(link, "label"), 100), url: text_of(link, "url").into() }).filter(|link| is_page_link(&link.url)).take(MAX_PAGE_LINKS).collect();
+                    if !links.is_empty() {
+                        page.0.push(PageBlock::Links { links });
+                    }
+                }
+                "image" => if let Some(file) = self.picture(&block["url"]).filter(|_| pictures < MAX_PAGE_PICTURES) {
+                    pictures += 1;
+                    page.0.push(PageBlock::Picture { file, caption: say::cut(text_of(block, "caption"), 200) });
+                },
+                "gallery" | "art" => {
+                    let albums = block["albums"].as_array().cloned().unwrap_or_else(|| vec![serde_json::json!({ "pieces": block["images"] })]);
+                    for album in albums {
+                        // Mature ones wait until pictures can be hidden here.
+                        let pieces = album["pieces"].as_array().into_iter().flatten().filter(|piece| piece["rating"] != "mature");
+                        let files: Vec<File> = pieces.filter_map(|piece| self.picture(&piece["url"])).take(MAX_PAGE_PICTURES - pictures).collect();
+                        pictures += files.len();
+                        if !files.is_empty() {
+                            page.0.push(PageBlock::Gallery { files });
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        page.0.truncate(MAX_BLOCKS);
+        page
+    }
+
+    // ---- Posts ----
+
+    async fn posts(&mut self, views: &HashMap<String, i64>, thumbnail: media::Ready) -> Result<()> {
+        let world = self.world;
+        let mut all: Vec<Post> = Vec::new();
+        // What each event is a post of, since comments and likes hang on the first version of a video.
+        let mut known: HashMap<String, usize> = HashMap::new();
+        let feeds: Vec<(&Room, &str)> = world.rooms.values().filter_map(|room| Some((room, room.feed()?))).filter(|(_, owner)| world.people.contains_key(*owner)).collect();
+        for (room, owner) in &feeds {
+            let Some(me) = self.local(owner) else { continue };
+            let there = text(room.set("xyz.nekous.feed"), &["spaceId"]);
+            let to = if there.is_empty() { Some(Audience::Public) } else { self.spaces.get(there).map(|space| Audience::Space(*space)) };
+            for said in latest(&room.history).into_iter().filter(|said| said.event.kind == POST && said.event.by == **owner) {
+                self.tally.found("posts", 1);
+                let Some(to) = to else {
+                    self.tally.left("posts", "in Spaces of other servers");
+                    continue;
+                };
+                let copy = &said.content["xyz.nekous.repost_of"];
+                let mut post = self.post(said.content, id(&said.event.id), me, said.event.at, to);
+                post.edited = said.edited;
+                if copy.is_object() {
+                    // What was under someone's post can't be reposted here.
+                    post.of = Some(if copy["commentOn"].is_null() { text_of(copy, "eventId").to_owned() } else { String::new() });
+                }
+                known.insert(said.event.id.clone(), all.len());
+                all.push(post);
+            }
+            for event in room.all("xyz.nekous.video").into_iter().filter(|event| event.content["url"].is_string()) {
+                self.tally.found("videos", 1);
+                let (video, key) = (&event.content, event.key.as_deref().unwrap_or_default());
+                let Some(mut file) = video["url"].as_str().and_then(|address| self.file(address)).filter(|file| matches!(file.kind.as_str(), "video/mp4" | "video/webm")) else {
+                    self.tally.left("videos", "their file is lost");
+                    continue;
+                };
+                let side = |name: &str| video[name].as_u64().filter(|side| *side <= 16_384).unwrap_or(0) as u32;
+                if file.width == 0 {
+                    (file.width, file.height) = (side("w"), side("h"));
+                }
+                let title = Some(crate::embed::html::line(text_of(video, "title"), MAX_TITLE)).filter(|title| !title.is_empty()).unwrap_or("Video".into());
+                file.name = title.clone();
+                let duration = (video["duration"].as_f64().unwrap_or(0.0).round() as i64).clamp(1, i64::from(MAX_DURATION)) as i32;
+                let mut post = Post::new(id(&format!("{} video {key}", room.id)), me, video["uploaded_at"].as_i64().filter(|at| *at > 0 && *at <= event.at).unwrap_or(event.at), if video["visibility"] == "private" { Audience::OnlyMe } else { Audience::Public });
+                post.text = say::cut(text_of(video, "description"), MAX_TEXT);
+                post.files = vec![file];
+                post.video = Some((title, duration, self.picture(&video["thumbnail"]), views.get(&format!("{owner}|{key}")).copied().unwrap_or(0).max(0)));
+                known.insert(video["anchor"].as_str().unwrap_or(&event.id).into(), all.len());
+                all.push(post);
+            }
+        }
+        for (name, person) in &world.people {
+            let Some(me) = self.local(name) else { continue };
+            for post in person.kept["xyz.nekous.private_posts"]["items"].as_array().into_iter().flatten() {
+                self.tally.found("posts", 1);
+                all.push(self.post(post, id(&format!("{name} private {}", text_of(post, "id"))), me, post["createdAt"].as_i64().unwrap_or(1), Audience::OnlyMe));
+            }
+        }
+        // Reposts of what isn't here, or what can't be reposted, keep only what was said with them.
+        let mut bare = HashSet::new();
+        let mut leave = vec![false; all.len()];
+        for at in 0..all.len() {
+            let Some(of) = all[at].of.clone() else { continue };
+            let mut original = known.get(&of).copied();
+            // Reposting a repost without a word reposts what that shows.
+            if let Some(there) = original.filter(|there| all[*there].is_bare()) {
+                original = all[there].of.as_ref().and_then(|of| known.get(of)).copied().filter(|there| !all[*there].is_bare());
+            }
+            let original = original.filter(|there| all[at].to.may_repost(all[*there].to) && *there != at);
+            all[at].original = original.map(|there| all[there].id);
+            if all[at].is_bare() {
+                leave[at] = match all[at].original {
+                    None => {
+                        self.tally.left("posts", "reposts of what is gone or on another server");
+                        true
+                    }
+                    Some(original) => {
+                        let again = !bare.insert((all[at].by, original));
+                        if again {
+                            self.tally.left("posts", "reposted twice");
+                        }
+                        again
+                    }
+                };
+            }
+        }
+        let mut order: Vec<usize> = (0..all.len()).filter(|at| !leave[*at]).collect();
+        order.sort_by_key(|at| all[*at].at);
+        let mut n = 0;
+        let blank = media::keep(self.app, &mut *self.db, &thumbnail).await?;
+        for at in order {
+            n = all[at].at.max(n + 1);
+            self.store(&all[at], n, &blank).await?;
+        }
+        for post in all.iter().zip(&leave).filter(|(_, leave)| !**leave).map(|(post, _)| post) {
+            if let Some(original) = post.original {
+                sqlx::query("update posts set original = $2, bare = $3 where id = $1").bind(post.id.0).bind(original.0).bind(post.is_bare()).execute(&mut *self.db).await?;
+            }
+        }
+        for (room, _) in &feeds {
+            self.answers(room, &known, &all, &leave).await?;
+        }
+        sqlx::query("update posts p set likes = (select count(*) from post_likes where post = p.id), comments = (select count(*) from comments where post = p.id), reposts = (select count(*) from posts where original = p.id) where p.account = any($1)")
+            .bind(self.people.values().map(|(id, _)| id.0).collect::<Vec<_>>()).execute(&mut *self.db).await?;
+        sqlx::query("update feed_clock set last = greatest(last, (select coalesce(max(n), 0) from posts))").execute(&mut *self.db).await?;
+        // None of it is new to anyone.
+        sqlx::query("insert into posts_seen (space, account, n) select m.space, m.account, (select max(n) from posts where space = m.space) from members m where m.space = any($1) and exists (select from posts where space = m.space) on conflict (space, account) do update set n = excluded.n")
+            .bind(self.spaces.values().map(|id| id.0).collect::<Vec<_>>()).execute(&mut *self.db).await?;
+        Ok(())
+    }
+
+    fn post(&self, content: &Value, post: Id, by: Uuid, at: i64, to: Audience) -> Post {
+        let mut post = Post::new(post, by, at, to);
+        post.text = self.said(content);
+        let warning = say::cut(text_of(content, "xyz.nekous.content_warning"), 200);
+        let warned = if !warning.is_empty() { format!("Content warning: {warning}") } else if content["xyz.nekous.sensitive"] == true { "Content warning: sensitive pictures".into() } else { String::new() };
+        if !warned.is_empty() {
+            post.text = format!("{warned}\n\n{}", post.text).trim_end().to_owned();
+        }
+        self.attached(content, &mut post.text, &mut post.files);
+        post.emotes = say::emotes(text_of(content, "formatted_body")).into_iter().filter_map(|(_, address)| self.file(&address)).map(|file| file.hash().to_owned()).collect();
+        post
+    }
+
+    /// Its pictures and videos, with a word on those that got lost.
+    fn attached(&self, content: &Value, said: &mut String, files: &mut Vec<File>) {
+        let all = content[FILES].as_array().or(content["attachments"].as_array());
+        for (file, whole) in all.into_iter().flatten().take(purrlor_protocol::MAX_POST_FILES).map(|file| self.shown(file)) {
+            files.extend(file.filter(|file| matches!(shows(&file.kind), Shows::Picture | Shows::Video)));
+            if !whole {
+                *said = format!("{said}\n[a picture was lost]").trim_start().to_owned();
+            }
+        }
+    }
+
+    async fn store(&mut self, post: &Post, n: i64, blank: &File) -> Result<()> {
+        let (name, space) = match post.to {
+            Audience::Space(space) => ("space", Some(space.0)),
+            Audience::OnlyMe => ("only_me", None),
+            _ => ("public", None),
+        };
+        let mut files = post.files.clone();
+        let video = post.video.as_ref().map(|(title, duration, thumbnail, views)| (title, duration, thumbnail.clone().unwrap_or(blank.clone()), views));
+        sqlx::query("insert into posts (id, account, n, at, audience, space, text, edited, files, mentions, repost, title, duration, thumbnail, views) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)")
+            .bind(post.id.0).bind(post.by).bind(n).bind(post.at).bind(name).bind(space).bind(say::cut(&post.text, MAX_TEXT)).bind(post.edited).bind((!files.is_empty()).then(|| encode(&files))).bind(self.named(&post.text)).bind(post.of.is_some())
+            .bind(video.as_ref().map(|video| video.0)).bind(video.as_ref().map(|video| video.1)).bind(video.as_ref().map(|video| encode(&video.2))).bind(video.as_ref().map_or(0, |video| *video.3)).execute(&mut *self.db).await?;
+        files.extend(video.map(|video| video.2));
+        let shown: BTreeSet<&str> = files.iter().map(File::hash).chain(post.emotes.iter().map(String::as_str)).collect();
+        sqlx::query("insert into post_media (post, hash, embed) select $1, unnest($2::text[]), false").bind(post.id.0).bind(shown.into_iter().collect::<Vec<_>>()).execute(&mut *self.db).await?;
+        Ok(())
+    }
+
+    /// The people of this server a text names.
+    fn named(&self, said: &str) -> Option<Vec<u8>> {
+        let mut found: Vec<String> = Vec::new();
+        for mention in written::mentions(said, &[]) {
+            if let Mention::Name(name) = mention {
+                let full = self.app.full_name(&self.app.stored_name(&name));
+                if found.len() < MAX_PEOPLE && !found.contains(&full) && self.people.values().any(|(_, name)| self.app.full_name(name) == full) {
+                    found.push(full);
+                }
+            }
+        }
+        (!found.is_empty()).then(|| encode(&found))
+    }
+
+    /// Likes and comments on the posts of one feed.
+    async fn answers(&mut self, room: &Room, known: &HashMap<String, usize>, all: &[Post], leave: &[bool]) -> Result<()> {
+        let post = |about: Option<&str>| about.and_then(|about| known.get(about)).filter(|at| !leave[**at]).map(|at| all[*at].id.0);
+        let mut last: HashMap<Uuid, i64> = HashMap::new();
+        let mut made: HashSet<&str> = HashSet::new();
+        for said in latest(&room.history) {
+            let (event, content) = (said.event, said.content);
+            match event.kind.as_str() {
+                "m.reaction" => {
+                    if text(&event.content, &["m.relates_to", "key"]).trim_end_matches('\u{fe0f}') != "\u{2764}" {
+                        continue;
+                    }
+                    self.tally.found("likes", 1);
+                    let Some(post) = post(event.about("m.annotation")) else {
+                        self.tally.left("likes", "of posts that are gone");
+                        continue;
+                    };
+                    let Some(by) = self.anyone(&event.by).await? else {
+                        self.tally.left("likes", "by accounts that are gone");
+                        continue;
+                    };
+                    let new = sqlx::query("insert into post_likes (post, account) values ($1, $2) on conflict do nothing").bind(post).bind(by).execute(&mut *self.db).await?;
+                    if new.rows_affected() == 0 {
+                        self.tally.left("likes", "made twice");
+                    }
+                }
+                "xyz.nekous.comment_like" => {
+                    self.tally.found("likes of comments", 1);
+                    self.tally.left("likes of comments", "comments can't be liked here");
+                }
+                COMMENT => {
+                    self.tally.found("comments", 1);
+                    let Some(post) = post(event.about("m.reference")) else {
+                        self.tally.left("comments", "under posts that are gone");
+                        continue;
+                    };
+                    let Some(by) = self.anyone(&event.by).await? else {
+                        self.tally.left("comments", "by accounts that are gone");
+                        continue;
+                    };
+                    let (mut text, mut files) = (self.said(content), Vec::new());
+                    self.attached(content, &mut text, &mut files);
+                    let text = say::cut(&text, MAX_COMMENT);
+                    let n = event.at.max(last.get(&post).map_or(1, |last| last + 1));
+                    last.insert(post, n);
+                    let reply = content["xyz.nekous.reply_to"]["event_id"].as_str().filter(|reply| made.contains(reply)).map(uuid);
+                    let comment = uuid(&event.id);
+                    sqlx::query("insert into comments (id, post, n, account, at, text, edited, reply, files, mentions) values ($1, $2, $3, $4, $5, $6, $7, (select id from comments where id = $8 and post = $2), $9, $10)")
+                        .bind(comment).bind(post).bind(n).bind(by).bind(event.at).bind(&text).bind(said.edited).bind(reply).bind((!files.is_empty()).then(|| encode(&files))).bind(self.named(&text)).execute(&mut *self.db).await?;
+                    made.insert(&event.id);
+                    let emotes = say::emotes(text_of(content, "formatted_body")).into_iter().filter_map(|(_, address)| self.file(&address));
+                    let shown: BTreeSet<String> = files.into_iter().chain(emotes).map(|file| file.hash().to_owned()).collect();
+                    sqlx::query("insert into post_media (post, comment, hash, embed) select $1, $2, unnest($3::text[]), false").bind(post).bind(comment).bind(shown.into_iter().collect::<Vec<_>>()).execute(&mut *self.db).await?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Counts what is here now, from the tables themselves.
+    async fn count(&mut self) -> Result<()> {
+        const HERE: [(&str, &str); 15] = [
+            ("accounts", "select count(*) from old_people"),
+            ("Spaces", "select count(*) from old_spaces"),
+            ("members", "select count(*) from members m join old_spaces o on o.space = m.space"),
+            ("bans", "select count(*) from bans b join old_spaces o on o.space = b.space"),
+            ("channels", "select count(*) from channels c join old_spaces o on o.space = c.space where c.kind <> 'category'"),
+            ("emotes", "select count(*) from emotes e join old_spaces o on o.space = e.space"),
+            ("messages", "select count(*) from messages m join channels c on c.id = m.channel join old_spaces o on o.space = c.space where not m.deleted"),
+            ("pins", "select count(*) from messages m join channels c on c.id = m.channel join old_spaces o on o.space = c.space where m.pinned"),
+            ("posts", "select count(*) from posts p join old_people o on o.account = p.account where p.title is null"),
+            ("videos", "select count(*) from posts p join old_people o on o.account = p.account where p.title is not null"),
+            ("likes", "select count(*) from post_likes l join posts p on p.id = l.post join old_people o on o.account = p.account"),
+            ("comments", "select count(*) from comments c join posts p on p.id = c.post join old_people o on o.account = p.account"),
+            ("follows", "select count(*) from follows f join old_people o on o.account = f.account"),
+            ("blocks", "select count(*) from blocks b join old_people o on o.account = b.account"),
+            ("files", "select count(*) from old_files where address = any($1)"),
+        ];
+        let wanted: Vec<&str> = self.files.keys().map(String::as_str).collect();
+        for (what, how) in HERE {
+            let ask = sqlx::query_scalar(how);
+            let here: i64 = if what == "files" { ask.bind(&wanted) } else { ask }.fetch_one(&mut *self.db).await?;
+            self.tally.0.entry(what).or_default().here = here;
+        }
+        // These are inside the messages.
+        let marks: Vec<Vec<u8>> = sqlx::query_scalar("select marks from messages m join channels c on c.id = m.channel join old_spaces o on o.space = c.space where marks is not null").fetch_all(&mut *self.db).await?;
+        let marks: Vec<Marks> = marks.iter().map(|bytes| purrlor_protocol::decode(bytes).map_err(Error::ours)).collect::<Result<_>>()?;
+        self.tally.0.entry("reactions").or_default().here = marks.iter().flat_map(|marks| &marks.reactions).map(|reaction| reaction.by.len() as i64).sum();
+        self.tally.0.entry("polls").or_default().here = marks.iter().filter(|marks| marks.poll.is_some()).count() as i64;
+        Ok(())
+    }
+}
+
+struct Post {
+    id: Id,
+    by: Uuid,
+    at: i64,
+    to: Audience,
+    text: String,
+    files: Vec<File>,
+    emotes: Vec<String>,
+    edited: bool,
+    /// The event it reposts, if it does, and the post that is here.
+    of: Option<String>,
+    original: Option<Id>,
+    /// Title, seconds, picture and views.
+    video: Option<(String, i32, Option<File>, i64)>,
+}
+
+impl Post {
+    fn new(id: Id, by: Uuid, at: i64, to: Audience) -> Self {
+        Self { id, by, at, to, text: String::new(), files: vec![], emotes: vec![], edited: false, of: None, original: None, video: None }
+    }
+
+    /// A repost without a word.
+    fn is_bare(&self) -> bool {
+        self.of.is_some() && self.text.trim().is_empty() && self.files.is_empty()
+    }
+}
+
+fn text_of<'a>(value: &'a Value, key: &str) -> &'a str {
+    text(value, &[key])
+}
+
+fn is_color(color: &str) -> bool {
+    color.strip_prefix('#').is_some_and(|rest| rest.len() == 6 && rest.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+/// What everyone in a Space may do.
+fn everyone(room: &Room) -> BTreeSet<Permission> {
+    let mut can: BTreeSet<Permission> = Permission::EVERYONE.iter().copied().collect();
+    if room.takes("invite", 0) > 0 {
+        can.remove(&Permission::InviteCreate);
+    }
+    if calls_all(room) <= 0 {
+        can.insert(Permission::MentionEveryone);
+    }
+    can
+}
+
+/// The level that `@room` takes.
+fn calls_all(room: &Room) -> i64 {
+    room.set("m.room.power_levels")["notifications"]["room"].as_i64().unwrap_or(50)
+}
+
+/// What someone of this level could do beyond everyone.
+fn tier(room: &Room, level: i64) -> BTreeSet<Permission> {
+    use Permission::*;
+    let mut can: BTreeSet<Permission> = [
+        (room.takes("redact", 50), MessageDelete), (room.takes_to_set("m.room.pinned_events"), MessagePin), (room.takes("kick", 50), MemberKick), (room.takes("kick", 50), MemberTimeout), (room.takes("ban", 50), MemberBan),
+        (room.takes("invite", 0), InviteCreate), (room.takes_to_set("xyz.nekous.space_news"), NewsEdit), (room.takes_to_set("m.space.child"), ChannelManage), (room.takes_to_set(EMOTES), EmoteManage),
+        (room.takes_to_set("m.room.name"), SpaceManage), (room.takes_to_set("m.room.power_levels"), RoleManage), (calls_all(room), MentionEveryone),
+        (MODERATOR, SlowmodeExempt), (MODERATOR, VoiceMute), (MODERATOR, VoiceMove), (MODERATOR, ReportReview), (MODERATOR, AuditRead), (ADMIN, Admin),
+    ].into_iter().filter(|(takes, _)| *takes <= level).map(|(_, permission)| permission).collect();
+    // Whoever can't do more than anyone has a name and a colour.
+    can.retain(|permission| !everyone(room).contains(permission));
+    can
+}
+
+/// What a poll asks, the poll, and the names of its options there.
+fn poll(event: &Event) -> Option<(String, Poll, Vec<String>)> {
+    if event.gone || !matches!(event.kind.as_str(), "m.poll.start" | "org.matrix.msc3381.poll.start") {
+        return None;
+    }
+    let poll = ["m.poll", "m.poll.start", "org.matrix.msc3381.poll.start"].iter().map(|key| &event.content[*key]).find(|poll| poll.is_object())?;
+    let said = |value: &Value| {
+        let text = ["org.matrix.msc1767.text", "m.text", "body"].iter().find_map(|key| value[*key].as_str().or(value[*key][0]["body"].as_str()));
+        text.unwrap_or_default().to_owned()
+    };
+    let asked = Some(say::cut(&said(&poll["question"]), MAX_TEXT)).filter(|asked| !asked.is_empty())?;
+    let answers: Vec<(String, String)> = poll["answers"].as_array()?.iter().take(MAX_OPTIONS).filter_map(|answer| {
+        let name = answer["id"].as_str().or(answer["m.id"].as_str())?;
+        Some((name.to_owned(), Some(say::cut(&said(answer), MAX_OPTION)).filter(|said| !said.is_empty()).unwrap_or("?".into())))
+    }).collect();
+    let (names, options): (Vec<String>, Vec<String>) = answers.into_iter().unzip();
+    let most = poll["max_selections"].as_u64().unwrap_or(1).clamp(1, options.len().max(1) as u64) as u32;
+    let hidden = !text(poll, &["kind"]).ends_with("poll.disclosed") && poll["kind"] != "m.disclosed";
+    (!options.is_empty()).then(|| (asked, Poll { options, most, hidden, ended: false, votes: vec![] }, names))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn event(id: &str, by: &str, at: i64, kind: &str, content: Value) -> Event {
+        Event { id: id.into(), kind: kind.into(), by: by.into(), at, key: None, content, gone: false }
+    }
+
+    fn set(kind: &str, content: Value) -> Event {
+        Event { key: Some(String::new()), ..event(&format!("${kind}"), "@a:b", 1, kind, content) }
+    }
+
+    #[test]
+    fn only_someones_own_newest_edit_counts() {
+        let edit = |id: &str, by: &str, at, said: &str| event(id, by, at, "m.room.message", json!({ "body": "* x", "m.new_content": { "body": said }, "m.relates_to": { "rel_type": "m.replace", "event_id": "$1" } }));
+        let mut history = vec![event("$1", "@a:b", 1, "m.room.message", json!({ "body": "first" })), edit("$3", "@a:b", 5, "third"), edit("$2", "@a:b", 3, "second"), edit("$4", "@evil:b", 9, "never said")];
+        let said = latest(&history);
+        assert_eq!((said.len(), &said[0].content["body"], said[0].edited), (1, &json!("third"), true));
+        history[1].gone = true;
+        assert_eq!(latest(&history)[0].content["body"], "second");
+        history[0].gone = true;
+        assert!(latest(&history).is_empty());
+    }
+
+    #[test]
+    fn levels_become_what_they_could_do() {
+        let room = |levels: Value| Room::of("!r:b", vec![set("m.room.create", json!({ "room_version": "11" })), set("m.room.power_levels", levels)]);
+        let plain = room(json!({}));
+        let (moderator, admin) = (tier(&plain, 50), tier(&plain, 100));
+        assert!(moderator.contains(&Permission::MessageDelete) && moderator.contains(&Permission::MemberBan) && !moderator.contains(&Permission::Admin));
+        assert!(admin.is_superset(&moderator) && admin.contains(&Permission::Admin));
+        assert!(tier(&plain, 25).is_empty() && everyone(&plain).contains(&Permission::InviteCreate) && !everyone(&plain).contains(&Permission::MentionEveryone));
+        let strict = room(json!({ "ban": 100, "invite": 50, "kick": 25, "events": { "m.room.pinned_events": 25, "m.room.power_levels": 100 }, "users": { "@m:b": 50 } }));
+        assert_eq!(tier(&strict, 25), BTreeSet::from([Permission::MessagePin, Permission::MemberKick, Permission::MemberTimeout]));
+        let moderator = tier(&strict, 50);
+        assert!(!moderator.contains(&Permission::MemberBan) && !moderator.contains(&Permission::RoleManage) && moderator.contains(&Permission::InviteCreate));
+        assert!(!everyone(&strict).contains(&Permission::InviteCreate));
+        // Whoever made an older room holds the level it was given; of a newer one, every level.
+        assert_eq!((strict.level("@a:b"), strict.level("@m:b")), (0, 50));
+        let newer = Room::of("!r", vec![set("m.room.create", json!({ "room_version": "12", "additional_creators": ["@c:b"] })), set("m.room.power_levels", json!({}))]);
+        assert_eq!((newer.level("@a:b"), newer.level("@c:b"), newer.level("@d:b")), (i64::MAX, i64::MAX, 0));
+    }
+
+    #[test]
+    fn both_ways_to_write_a_poll_are_read() {
+        let old = json!({ "org.matrix.msc3381.poll.start": { "question": { "org.matrix.msc1767.text": "Nap?" }, "kind": "org.matrix.msc3381.poll.disclosed", "max_selections": 9,
+            "answers": [{ "id": "a", "org.matrix.msc1767.text": "Yes" }, { "id": "b", "org.matrix.msc1767.text": "" }] } });
+        let (asked, poll, names) = super::poll(&event("$1", "@a:b", 1, "org.matrix.msc3381.poll.start", old)).unwrap();
+        assert_eq!((asked.as_str(), poll.options, poll.most, poll.hidden, names), ("Nap?", vec!["Yes".into(), "?".into()], 2, false, vec!["a".into(), "b".into()]));
+        let new = json!({ "m.poll": { "question": { "m.text": [{ "body": "Nap?" }] }, "kind": "m.undisclosed", "answers": [{ "m.id": "a", "m.text": [{ "body": "Yes" }] }] } });
+        let (asked, poll, _) = super::poll(&event("$1", "@a:b", 1, "m.poll.start", new)).unwrap();
+        assert_eq!((asked.as_str(), poll.options, poll.most, poll.hidden), ("Nap?", vec!["Yes".into()], 1, true));
+        assert!(super::poll(&event("$1", "@a:b", 1, "m.poll.start", json!({ "m.poll": 3 }))).is_none());
+    }
+}

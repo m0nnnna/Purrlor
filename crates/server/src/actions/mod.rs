@@ -86,10 +86,13 @@ pub async fn act(app: &App, who: &Who, action: Action) -> Result<(LogId, i64)> {
         Action::StoryCreate { .. } => app.buckets.take(format!("story {}", who.account), app.config.limits.stories)?,
         _ => {}
     }
-    let mut write = Write::begin(&app.db).await?;
-    let (mut links, mut freed) = (None, Vec::new());
-    let done = Doing { app, who, write: &mut write, links: &mut links, freed: &mut freed }.perform(action).await?;
-    write.commit(app).await?;
+    let mut tries = 1;
+    let (done, links, freed) = loop {
+        match attempt(app, who, action.clone()).await {
+            Err(error) if error.is_clash() && tries < 5 => tries += 1,
+            done => break done?,
+        }
+    };
     if let Some(on) = links {
         embed::later(app, who.account, on);
     }
@@ -98,6 +101,15 @@ pub async fn act(app: &App, who: &Who, action: Action) -> Result<(LogId, i64)> {
         tracing::warn!("freeing files: {error:?}");
     }
     Ok(done)
+}
+
+/// All of it, or nothing.
+async fn attempt(app: &App, who: &Who, action: Action) -> Result<((LogId, i64), Option<embed::On>, Vec<String>)> {
+    let mut write = Write::begin(&app.db).await?;
+    let (mut links, mut freed) = (None, Vec::new());
+    let done = Doing { app, who, write: &mut write, links: &mut links, freed: &mut freed }.perform(action).await?;
+    write.commit(app).await?;
+    Ok((done, links, freed))
 }
 
 /// Something being done: who does it, and the write it goes into.

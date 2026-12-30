@@ -20,6 +20,13 @@ impl Error {
     }
 }
 
+impl Error {
+    /// Two changes waited for each other, and the database undid this one. Doing it again works.
+    pub fn is_clash(&self) -> bool {
+        self.0.code == Code::ServerError && self.0.reference.is_none()
+    }
+}
+
 impl From<Code> for Error {
     fn from(code: Code) -> Self {
         Self(code.into())
@@ -28,6 +35,10 @@ impl From<Code> for Error {
 
 impl From<sqlx::Error> for Error {
     fn from(error: sqlx::Error) -> Self {
+        if error.as_database_error().and_then(|error| error.code()).is_some_and(|code| code == "40P01") {
+            tracing::warn!("{error}");
+            return Self(Code::ServerError.into());
+        }
         Self::ours(error)
     }
 }

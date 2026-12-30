@@ -1,0 +1,176 @@
+// Moving here from the Matrix server before this one: fills a real one with a bit of everything, brings it over
+// twice, compares, and signs in with an old password.
+//
+//   docker compose -f crates/dev/compose.yml up -d --wait
+//   cargo build -p purrlor-server && node dev/web.mjs --quick   (both in crates/)
+//   node crates/dev/import.mjs                                  (needs Docker, ffmpeg, and apps/web's npm ci)
+//
+// About a minute. SHOTS=folder keeps pictures.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DOMAIN, PASSWORDS, drop, fill, log, registration, run, stop, volume } from './old.mjs';
+import { chromium, freePort, start } from './server.mjs';
+
+const name = `purrlor-old-${process.pid}`;
+const token = randomBytes(24).toString('hex');
+const folder = mkdtempSync(join(tmpdir(), 'purrlor-import-'));
+const told = (step) => console.log(`${((Date.now() - began) / 1000).toFixed(1).padStart(6)} s  ${step}`);
+const began = Date.now();
+const same = (sql, wanted, what) => assert.deepEqual(server.sql(sql).split('\n'), wanted, what);
+let server, browser;
+
+/** What the importer says, and whether it is content. */
+const bring = (...more) => {
+  try {
+    return { fine: true, said: server.run('import', people, views, ...more).toString() };
+  } catch (error) {
+    return { fine: false, said: `${error.stdout}${error.stderr}` };
+  }
+};
+let people, views;
+
+try {
+  volume(name);
+  let old = await run(name, name, await freePort(), [...Object.entries(PASSWORDS).map(([who, password]) => `users create-user ${who} ${password}`)]);
+  // They are made one after the other once it runs.
+  for (let tries = 0; (log(name).match(/Created user/gi) ?? []).length < Object.keys(PASSWORDS).length; tries++) {
+    assert(tries < 50, `it makes everyone:\n${log(name).slice(-2000)}`);
+    await new Promise((done) => setTimeout(done, 100));
+  }
+  const there = await fill(old);
+  views = there.views;
+  told('the old server is full');
+
+  // As deploy/import.sh does: another one starts on its data, which knows who has an account and lets us look.
+  stop(name);
+  old = await run(name, name, await freePort(), ['users deactivate ghost', registration(token), 'users list-users']);
+  let names = [];
+  for (let tries = 0; !names.length; tries++) {
+    assert(tries < 50, `the old server says who is there:\n${log(name).slice(-2000)}`);
+    await new Promise((done) => setTimeout(done, 100));
+    const said = log(name);
+    names = said.includes('local user account') ? [...new Set(said.slice(said.indexOf('local user account')).match(/^@\S+(?=\s*$)/gm) ?? [])] : [];
+  }
+  names = names.filter((who) => !/^@(conduit|purrlor-import):/.test(who));
+  people = join(folder, 'people');
+  writeFileSync(people, names.join('\n'));
+  told(`${names.length} people: ${names.join(' ')}`);
+
+  server = await start('import', { PURRLOR_DOMAIN: DOMAIN, PURRLOR_OLD_SERVER: old, PURRLOR_OLD_TOKEN: token, PURRLOR_WEB: join(import.meta.dirname, '../target/web') });
+  assert.match(bring().said, /the server is running/, 'it leaves a running server alone');
+  await server.down();
+  const first = bring();
+  console.log(first.said);
+  assert(first.fine, 'the numbers add up');
+  told('imported');
+
+  // ---- What is there ----
+  same('select name from accounts where server is null order by name', ['felix_cat', 'ghost', 'luna', 'mochi', 'nova'], 'everyone has an account, and nobody else gets the name of who is gone');
+  same(`select s.name, s.description, s.public, s.words, a.name from spaces s join accounts a on a.id = s.owner`, ['Cat Café|For cats and their people|t|{catnip}|mochi'], 'the Space');
+  same(`select c.name, c.kind, p.name, c.slowmode from channels c left join channels p on p.id = c.parent order by c.position`,
+    ['announcements|text||0', 'Talk|category||0', 'Lounge|voice|Talk|0', 'general|text|Talk|5', 'Behind the scenes|category||0', 'staff|text|Behind the scenes|30', 'secret|text|Behind the scenes|0', 'hidden|text|Behind the scenes|0'], 'the channels, in order');
+  same(`select a.name, m.nick, string_agg(r.name, ', ' order by r.name) from members m join accounts a on a.id = m.account left join member_roles h on h.account = a.id and h.space = m.space left join roles r on r.id = h.role group by 1, 2 order by 1`,
+    ['felix_cat||Helper, Moderator of #general', 'luna|Moon|In #hidden, In #secret, Moderator', 'mochi||Admin, In #hidden, In #secret'], 'who is there as what');
+  same(`select can from roles where name in ('Helper') `, ['{message.pin,member.timeout,member.kick}'], 'what a level could do');
+  const rules = server.sql(`select c.name, r.name, x.allow, x.deny from channel_rules x join channels c on c.id = x.channel join roles r on r.id = x.role order by 1, 2`).split('\n');
+  assert(rules.includes('secret|Member|{}|{channel.see}') && rules.includes('secret|In #secret|{channel.see}|{}') && rules.includes('staff|Moderator|{channel.see}|{}') && rules.includes('announcements|Member|{}|{message.send}') && rules.includes('announcements|Moderator|{message.send}|{}'), rules.join('\n'));
+  same(`select a.name, b.by, b.reason from bans b join accounts a on a.id = b.account`, ['pest:other.example|@mochi:purr.test|Barks'], 'bans');
+  const emote = server.sql('select media from emotes');
+  const texts = server.sql(`select m.by || ': ' || case when m.deleted then '(deleted)' else replace(left(m.text, 60), E'\\n', ' / ') end || case when m.edited then ' (edited)' else '' end || case when m.reply is null then '' else ' (reply)' end || case when m.thread is null then '' else ' (thread)' end || case when m.files is null then '' else ' (file)' end || case when m.pinned then ' (pinned)' else '' end from messages m join channels c on c.id = m.channel where c.name = 'general' order by m.n`).split('\n');
+  assert.deepEqual(texts, [
+    `@mochi:purr.test: Hello @luna <:wave_hi:${emote}> **welcome**`.slice(0, '@mochi:purr.test: '.length + 60) + ' (pinned)',
+    '@luna:purr.test: Thank you so much! (edited) (reply)',
+    '@felix_cat:purr.test: First in the thread (thread)',
+    '@luna:purr.test: Second in the thread (reply) (thread)',
+    '@luna:purr.test: (deleted)',
+    '@felix_cat:purr.test: What was it? (thread)',
+    '@mochi:purr.test:  (file)',
+    '@mochi:purr.test: Spoiler! / Look, a sunset (file)',
+    '@mochi:purr.test:  (file)',
+    '@mochi:purr.test: [old.png was lost]',
+    '@luna:purr.test:  (file)',
+    '@felix_cat:purr.test: *yawns*',
+    '@mochi:purr.test: Everyone @everyone come here',
+    `@mochi:purr.test: ${'A long story. '.repeat(10).slice(0, 60)}`,
+    texts[14],
+    '@mochi:purr.test: Nap?',
+  ]);
+  assert.match(texts[14], /^@mochi:purr\.test: .*story/, 'the rest of the long one');
+  same(`select c.name, count(*) from messages m join channels c on c.id = m.channel where c.name <> 'general' group by 1 order by 1`, ['announcements|2', 'secret|1', 'staff|1'], 'the other channels');
+  same(`select p.text, p.audience, p.repost, p.original is not null, p.bare, p.likes, p.comments, p.reposts, coalesce(p.title, ''), p.views from posts p order by p.n`, [
+    'Dear diary|only_me|f|f|f|0|0|0||0',
+    'They move.|public|f|f|f|0|1|0|Many colours|41', 'They move.|only_me|f|f|f|0|0|0|A secret|0',
+    'My very first post|public|f|f|f|2|2|2||0', 'Content warning: spiders / / Be careful|public|f|f|f|0|0|0||0'.replace(' / / ', '\n\n'),
+    '|public|t|t|t|0|0|0||0', 'Look at this|public|t|t|f|0|0|0||0', 'Only for the café|space|f|f|f|0|0|0||0',
+  ].join('\n').split('\n'), 'posts and videos');
+  same(`select c.text, a.name, r.text from comments c join accounts a on a.id = c.account left join comments r on r.id = c.reply order by c.at`, ['So cute|luna|', 'Thanks @luna|mochi|So cute', 'Pretty|luna|'], 'comments');
+  same(`select a.name, p.name from follows f join accounts a on a.id = f.account join accounts p on p.id = f.person order by 2, 1`, ['luna|friend:other.example', 'ghost|mochi', 'luna|mochi'], 'follows');
+  same(`select display, bio, color, avatar is not null, banner is not null, page is not null from profiles p join accounts a on a.id = p.account where a.name = 'mochi'`, ['Mochi the Cat|Naps a lot.|#ffb547|t|t|t'], 'the profile');
+  same(`select what, data #>> '{content,body}' from old_data order by what`, ['xyz.nekous.guestbook|I was here', 'xyz.nekous.profile_page |'], 'what has no place here yet is kept');
+  same(`select count(*) from old_files where keep`, ['4'], 'with its files');
+
+  // ---- Once more ----
+  const dump = () => server.sql(`select 'account', id, name from accounts union all select 'space', id, name from spaces union all select 'role', id, name from roles union all select 'channel', id, name from channels
+    union all select 'emote', id, name from emotes union all select 'message ' || n || by, id, md5(text || coalesce(encode(marks, 'hex'), '') || coalesce(encode(files, 'hex'), '')) from messages union all select 'post ' || n, id, text from posts union all select 'comment ' || n, id, text from comments order by 1, 2`);
+  const before = dump();
+  const second = bring();
+  assert(second.fine, second.said);
+  assert.equal(second.said, first.said, 'the same numbers');
+  assert.equal(dump(), before, 'and the same of everything');
+  told('imported again, with the same result');
+
+  // ---- People come ----
+  await server.up();
+  const signIn = (who, password) => fetch(`${server.origin}/api/v1/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: who, password, app: 'Test' }) });
+  assert.equal((await signIn('luna', 'wrong')).status, 401, 'a wrong password');
+  assert.equal((await signIn('luna', PASSWORDS.luna)).status, 200, 'the old password, though it is short');
+  assert.equal((await signIn('felix=cat', PASSWORDS['felix=cat'])).status, 200, 'by the name it was there');
+  assert.equal((await signIn('ghost', PASSWORDS.ghost)).status, 401, 'an account that was closed stays closed');
+  browser = await chromium.launch();
+  const page = await (await browser.newContext({ viewport: { width: 1280, height: 900 }, colorScheme: 'dark' })).newPage();
+  const wrong = [];
+  page.on('pageerror', (error) => wrong.push(error.message));
+  page.setDefaultTimeout(10_000);
+  await page.goto(server.origin);
+  await page.getByLabel('Name', { exact: true }).fill('mochi');
+  await page.getByLabel('Password', { exact: true }).fill(PASSWORDS.mochi);
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByText('general', { exact: true }).first().click();
+  await page.locator('.line .text', { hasText: 'Nap?' }).waitFor();
+  await page.mouse.move(680, 400);
+  for (let tries = 0; tries < 40 && !(await page.locator('.line .text', { hasText: 'Hello @luna' }).isVisible()); tries++) {
+    await page.mouse.wheel(0, -400);
+    await page.waitForTimeout(50);
+  }
+  await page.locator('.line .text', { hasText: 'Hello @luna' }).waitFor();
+  const shot = (what) => process.env.SHOTS && page.screenshot({ path: join(process.env.SHOTS, `import-${what}.png`) });
+  await page.waitForTimeout(500);
+  await shot('chat');
+  for (const [address, text] of [['/u/mochi', 'My very first post'], ['/watch', 'Many colours'], ['/everyone', 'My very first post']]) {
+    await page.goto(server.origin + address);
+    await page.getByText(text).first().waitFor();
+    await page.waitForTimeout(500);
+    await shot(address.slice(1).replace('/', '-'));
+  }
+  assert.deepEqual(wrong, []);
+  told('someone from there signs in, and sees it all');
+
+  // With the old server gone, those who came already don't miss it.
+  stop(name);
+  assert.equal((await signIn('luna', PASSWORDS.luna)).status, 200, 'known here now');
+  assert.equal((await signIn('nova', PASSWORDS.nova)).status, 502, 'and it says so if it can\'t ask');
+  await server.down();
+  told('done');
+} catch (error) {
+  for (const page of browser?.contexts().flatMap((context) => context.pages()) ?? []) if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, 'import-failed.png') });
+  throw error;
+} finally {
+  await browser?.close();
+  await server?.drop();
+  drop(name, name);
+  execFileSync('rm', ['-rf', folder]);
+}

@@ -25,6 +25,8 @@
 # room for 14. PURRLOR_STREAMS_MOST (2) is how many can be live, PURRLOR_STREAM_KBPS (6000) the most each may send,
 # PURRLOR_REPLAY_HOURS (72) how long replays stay, 0 for none, and PURRLOR_REPLAYS_GB (50) what they may take.
 #
+# To bring over what the Purrlor before this one held, run ./import.sh: docs/importing.md.
+#
 # Back up the first three volumes. Without `keys`, nobody's authenticator or recovery codes work; `media` holds the
 # uploaded files. PURRLOR_UPLOAD_LIMIT in .env is the largest one, in MB (100 without it), and PURRLOR_VIDEO_LIMIT the
 # largest video of WATCH (500 without it). A proxy in front has to
@@ -57,6 +59,9 @@ services:
       PURRLOR_STREAM_KBPS: ${PURRLOR_STREAM_KBPS:-}
       PURRLOR_REPLAY_HOURS: ${PURRLOR_REPLAY_HOURS:-}
       PURRLOR_REPLAYS_GB: ${PURRLOR_REPLAYS_GB:-}
+      # Whoever came from the server before this one and signs in for the first time is asked for there.
+      PURRLOR_OLD_SERVER: ${PURRLOR_OLD_SERVER:-}
+    networks: [default, old]
     ports: ["127.0.0.1:${PURRLOR_PORT:-8080}:8080"]
     volumes: ["keys:/data", "media:/media", "recordings:/recordings"]
   livekit:
@@ -86,6 +91,20 @@ services:
       MTX_WEBRTCADDITIONALHOSTS: ${PURRLOR_MEDIAMTX_IP:-127.0.0.1}
     volumes: ["./mediamtx.yml:/mediamtx.yml:ro", "recordings:/recordings"]
     ports: ["1935:1935", "8189:8189/udp"]
+  # A copy of the server before this one, which only Purrlor can reach. import.sh fills it.
+  old:
+    profiles: [old]
+    image: ${OLD_IMAGE:-forgejo.ellis.link/continuwuation/continuwuity:latest}
+    restart: unless-stopped
+    environment:
+      CONTINUWUITY_SERVER_NAME: ${PURRLOR_DOMAIN:?}
+      CONTINUWUITY_DATABASE_PATH: /var/lib/continuwuity
+      CONTINUWUITY_ADDRESS: 0.0.0.0
+      CONTINUWUITY_PORT: 8008
+      CONTINUWUITY_ALLOW_REGISTRATION: "false"
+      CONTINUWUITY_ALLOW_FEDERATION: "false"
+    networks: [old]
+    volumes: ["old:/var/lib/continuwuity"]
   postgres:
     image: postgres:18-alpine
     restart: unless-stopped
@@ -101,3 +120,6 @@ volumes:
   keys:
   media:
   recordings:
+  old:
+networks:
+  old: { internal: true }

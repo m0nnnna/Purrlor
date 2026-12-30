@@ -6600,11 +6600,13 @@ dependencies = [
 name = "purrlor-server"
 version = "0.0.0"
 dependencies = [
+ "aes",
  "aes-gcm",
  "argon2",
  "axum",
  "blake3",
  "chacha20poly1305",
+ "ctr",
  "data-encoding",
  "ed25519-dalek",
  "encoding_rs",

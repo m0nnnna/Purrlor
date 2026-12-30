@@ -1,0 +1,235 @@
+// A Matrix homeserver with a bit of everything that today's Purrlor keeps there, for trying the importer.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createCipheriv, createHash, randomBytes } from 'node:crypto';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { crc32, deflateSync } from 'node:zlib';
+
+export const IMAGE = process.env.OLD_IMAGE ?? 'forgejo.ellis.link/continuwuation/continuwuity:latest';
+export const DOMAIN = 'purr.test';
+const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+
+/** Runs one on a database that is kept between runs, and tells it these things as its admin first. */
+export async function run(name, volume, port, commands) {
+  docker('run', '-d', '--name', name, '-v', `${volume}:/var/lib/continuwuity`, '-p', `127.0.0.1:${port}:8008`,
+    ...Object.entries({ SERVER_NAME: DOMAIN, DATABASE_PATH: '/var/lib/continuwuity', ADDRESS: '0.0.0.0', PORT: 8008, ALLOW_REGISTRATION: 'false', ALLOW_FEDERATION: 'false', NEW_USER_DISPLAYNAME_SUFFIX: '' }).flatMap(([key, value]) => ['-e', `CONTINUWUITY_${key}=${value}`]),
+    IMAGE, '/sbin/conduwuit', ...commands.flatMap((command) => ['--execute', command]));
+  const at = `http://127.0.0.1:${port}`;
+  for (let tries = 0; !(await fetch(`${at}/_matrix/client/versions`).catch(() => null))?.ok; tries++) {
+    assert(tries < 300, `the old server starts:\n${tries < 300 ? '' : log(name)}`);
+    await wait(100);
+  }
+  return at;
+}
+export const log = (name) => execFileSync('sh', ['-c', `docker logs ${name} 2>&1`], { encoding: 'utf8' }).replace(/\x1b\[[0-9;]*m/g, '');
+export const stop = (name) => {
+  docker('stop', name);
+  docker('rm', name);
+};
+export const volume = (name) => docker('volume', 'create', name);
+export const drop = (name, kept) => {
+  for (const args of [['rm', '-f', name], ['volume', 'rm', '-f', kept]]) try { docker(...args); } catch { /* it isn't there */ }
+};
+
+/** What lets the importer look at everything. */
+export const registration = (token) => `appservices register\n\`\`\`\nid: purrlor-import\nurl: null\nas_token: ${token}\nhs_token: ${randomBytes(16).toString('hex')}\nsender_localpart: purrlor-import\nrate_limited: false\nnamespaces:\n  users:\n    - exclusive: false\n      regex: "@.*"\n  rooms: []\n  aliases: []\n\`\`\``;
+
+export function png(width, height, color) {
+  const chunk = (kind, data) => {
+    const body = Buffer.concat([Buffer.from(kind), data]);
+    const [size, sum] = [Buffer.alloc(4), Buffer.alloc(4)];
+    size.writeUInt32BE(data.length);
+    sum.writeUInt32BE(crc32(body));
+    return Buffer.concat([size, body, sum]);
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(width, 0);
+  head.writeUInt32BE(height, 4);
+  head.set([8, 2], 8);
+  const line = Buffer.from([0, ...Array(width).fill(color).flat()]);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', head), chunk('IDAT', deflateSync(Buffer.concat(Array(height).fill(line)))), chunk('IEND', Buffer.alloc(0))]);
+}
+
+/** Someone who uses it. */
+export async function person(at, name, password) {
+  const call = async (method, path, body, more = {}) => {
+    const answer = await fetch(`${at}/_matrix/${path}`, { method, headers: { ...(me.token && { authorization: `Bearer ${me.token}` }), ...(body !== undefined && { 'content-type': 'application/json' }), ...more }, body: body === undefined ? undefined : Buffer.isBuffer(body) ? body : JSON.stringify(body) });
+    const said = await answer.json();
+    assert(answer.ok, `${method} ${path}: ${answer.status} ${JSON.stringify(said)}`);
+    return said;
+  };
+  const me = { id: `@${name}:${DOMAIN}`, token: '' };
+  const signed = await call('POST', 'client/v3/login', { type: 'm.login.password', identifier: { type: 'm.id.user', user: name }, password });
+  me.token = signed.access_token;
+  const e = encodeURIComponent;
+  let count = 0;
+  Object.assign(me, {
+    room: async (options) => (await call('POST', 'client/v3/createRoom', { room_version: '12', preset: 'public_chat', ...options })).room_id,
+    join: (room) => call('POST', `client/v3/rooms/${e(room)}/join`, {}),
+    invite: (room, who) => call('POST', `client/v3/rooms/${e(room)}/invite`, { user_id: who }),
+    ban: (room, who, reason) => call('POST', `client/v3/rooms/${e(room)}/ban`, { user_id: who, reason }),
+    list: (room) => call('PUT', `client/v3/directory/list/room/${e(room)}`, { visibility: 'public' }),
+    state: async (room, kind, content, key = '') => (await call('PUT', `client/v3/rooms/${e(room)}/state/${e(kind)}/${e(key)}`, content)).event_id,
+    send: async (room, kind, content) => (await call('PUT', `client/v3/rooms/${e(room)}/send/${e(kind)}/t${count++}-${Date.now()}`, content)).event_id,
+    say: (room, body, more = {}) => me.send(room, 'm.room.message', { msgtype: 'm.text', body, ...more }),
+    redact: (room, event) => call('PUT', `client/v3/rooms/${e(room)}/redact/${e(event)}/t${count++}`, {}),
+    keep: (kind, content) => call('PUT', `client/v3/user/${e(me.id)}/account_data/${e(kind)}`, content),
+    profile: (key, value) => call('PUT', `client/v3/profile/${e(me.id)}/${e(key)}`, { [key]: value }),
+    upload: async (bytes, kind) => (await call('POST', 'media/v3/upload', bytes, { 'content-type': kind })).content_uri,
+    /** As the old app does in private places. */
+    async hide(bytes) {
+      const [key, iv] = [randomBytes(32), Buffer.concat([randomBytes(8), Buffer.alloc(8)])];
+      const cipher = createCipheriv('aes-256-ctr', key, iv);
+      const secret = Buffer.concat([cipher.update(bytes), cipher.final()]);
+      const plain = (bytes) => bytes.toString('base64').replace(/=+$/, '');
+      return {
+        v: 'v2', url: await me.upload(secret, 'application/octet-stream'), iv: plain(iv), hashes: { sha256: plain(createHash('sha256').update(secret).digest()) },
+        key: { alg: 'A256CTR', ext: true, kty: 'oct', key_ops: ['encrypt', 'decrypt'], k: key.toString('base64url') },
+      };
+    },
+  });
+  return me;
+}
+
+export const PASSWORDS = { mochi: 'the-old-password', luna: 'short', 'felix=cat': 'another-old-one', nova: 'never-signed-in', ghost: 'gone-for-good' };
+
+/** Puts it all there. Gives what the test needs to know. */
+export async function fill(at) {
+  const [mochi, luna, felix, ghost] = await Promise.all(['mochi', 'luna', 'felix=cat', 'ghost'].map((name) => person(at, name, PASSWORDS[name])));
+  const link = (who, name) => `<a href="https://matrix.to/#/${who.id}">${name}</a>`;
+  const about = (rel_type, event_id, more = {}) => ({ 'm.relates_to': { rel_type, event_id, ...more } });
+  const info = (mimetype, w, h) => ({ mimetype, size: 1, w, h });
+
+  // People.
+  const [orange, blue, green, pink] = await Promise.all([[255, 181, 71], [90, 140, 255], [90, 200, 120], [250, 140, 190]].map((color, at) => mochi.upload(png(320 + at, 200, color), 'image/png')));
+  for (const [key, value] of Object.entries({ displayname: 'Mochi the Cat', avatar_url: orange, 'xyz.nekous.bio': 'Naps a lot.', 'xyz.nekous.banner_url': blue, 'xyz.nekous.name_color': '#FFB547' })) await mochi.profile(key, value);
+  await luna.profile('displayname', 'Luna');
+  await mochi.keep('m.ignored_user_list', { ignored_users: { '@pest:other.example': {} } });
+
+  // A Space with roles, categories and channels of every kind.
+  const space = await mochi.room({ name: 'Cat Café', topic: 'For cats and their people', creation_content: { type: 'm.space' } });
+  await mochi.list(space);
+  const via = { via: [DOMAIN] };
+  const channel = async (name, options = {}, order = undefined) => {
+    const room = await mochi.room({ name, ...options });
+    await mochi.state(space, 'm.space.child', { ...via, ...(order && { order }) }, room);
+    return room;
+  };
+  const general = await channel('general', { topic: 'Anything' }, '1');
+  const lounge = await channel('Lounge', { initial_state: [{ type: 'xyz.nekous.channel_type', state_key: '', content: { type: 'voice' } }] }, '2');
+  const news = await channel('announcements', { power_level_content_override: { events_default: 50, events: { 'm.reaction': 0 } } }, '0');
+  const secret = await channel('secret', { preset: 'private_chat' }, '3');
+  const staff = await channel('staff', { preset: 'private_chat', initial_state: [{ type: 'xyz.nekous.channel_settings', state_key: '', content: { moderators_only: true, slowmode_seconds: 30 } }] }, '4');
+  const hidden = await channel('hidden', { preset: 'private_chat', initial_state: [{ type: 'm.room.encryption', state_key: '', content: { algorithm: 'm.megolm.v1.aes-sha2' } }] }, '5');
+  await mochi.state(general, 'xyz.nekous.channel_settings', { moderators: [felix.id], slowmode_seconds: 5 });
+  await mochi.state(space, 'xyz.nekous.channel_categories', { categories: [{ id: 'k1', name: 'Talk', channelIds: [lounge, general] }, { id: 'k2', name: 'Behind the scenes', channelIds: [staff, secret, hidden] }] });
+  await mochi.state(space, 'xyz.nekous.roles', { roles: [{ id: 'h', name: 'Helper', level: 25, color: '#7fb2ff' }] });
+  await mochi.state(space, 'm.room.power_levels', { users: { [luna.id]: 50, [felix.id]: 25 }, kick: 25, invite: 50, events: { 'm.room.pinned_events': 25 } });
+  await mochi.state(space, 'xyz.nekous.moderation', { blocked_words: ['catnip', ''] });
+  const wave = await mochi.upload(png(40, 40, [250, 250, 90]), 'image/png');
+  await mochi.state(space, 'im.ponies.room_emotes', { images: { 'Wave-Hi': { url: wave, usage: ['emoticon'] }, gone: { url: `mxc://${DOMAIN}/thisoneislost` } } });
+  for (const someone of [luna, felix]) for (const room of [space, general, lounge, news]) await someone.join(room);
+  for (const room of [secret, staff, hidden]) {
+    await mochi.invite(room, luna.id);
+    await luna.join(room);
+  }
+  await luna.keep('xyz.nekous.space_nicknames', { [space]: 'Moon' });
+  await mochi.ban(space, '@pest:other.example', 'Barks');
+
+  // Everything that can be said.
+  const html = 'org.matrix.custom.html';
+  const hello = await mochi.say(general, 'Hello @Luna :Wave-Hi: **welcome**', { format: html, formatted_body: `Hello ${link(luna, '@Luna')} <img data-mx-emoticon src="${wave}" alt=":Wave-Hi:" title=":Wave-Hi:" height="32"> <strong>welcome</strong>`, 'm.mentions': { user_ids: [luna.id] } });
+  const answer = await luna.say(general, `> <${mochi.id}> Hello\n\nThank you!`, { 'm.relates_to': { 'm.in_reply_to': { event_id: hello } } });
+  await luna.say(general, '* Thank you so much!', { 'm.new_content': { msgtype: 'm.text', body: 'Thank you so much!' }, ...about('m.replace', answer) });
+  await felix.say(general, '* I was hacked', { 'm.new_content': { msgtype: 'm.text', body: 'I was hacked' }, ...about('m.replace', answer) });
+  await felix.say(general, 'First in the thread', about('m.thread', hello, { is_falling_back: true, 'm.in_reply_to': { event_id: hello } }));
+  await luna.say(general, 'Second in the thread', about('m.thread', hello, { 'm.in_reply_to': { event_id: hello } }));
+  const typo = await luna.say(general, 'A typo');
+  await luna.redact(general, typo);
+  const root = await luna.say(general, 'Something deleted later');
+  await felix.say(general, 'What was it?', about('m.thread', root, { is_falling_back: true, 'm.in_reply_to': { event_id: root } }));
+  await luna.redact(general, root);
+  await mochi.send(general, 'm.room.message', { msgtype: 'm.image', body: 'nap.png', url: green, info: info('image/png', 322, 200) });
+  await mochi.send(general, 'm.room.message', { msgtype: 'm.image', body: 'Look, a sunset', filename: 'sunset.png', file: await mochi.hide(png(300, 180, [240, 120, 60])), info: info('image/png', 300, 180), 'page.codeberg.everypizza.msc4193.spoiler': true });
+  await mochi.send(general, 'm.room.message', { msgtype: 'm.file', body: 'notes.txt', url: await mochi.upload(Buffer.from('Buy tuna.\n'), 'text/plain'), info: { mimetype: 'text/plain', size: 10 } });
+  await mochi.send(general, 'm.room.message', { msgtype: 'm.image', body: 'old.png', url: `mxc://${DOMAIN}/alsolostforever` });
+  await luna.send(general, 'm.sticker', { body: 'Purr', url: pink, info: info('image/png', 323, 200) });
+  await felix.send(general, 'm.room.message', { msgtype: 'm.emote', body: 'yawns' });
+  await mochi.say(general, 'Everyone @room come here', { 'm.mentions': { room: true } });
+  await mochi.say(general, `${'A long story. '.repeat(700)}The end.`);
+  const poll = await mochi.send(general, 'org.matrix.msc3381.poll.start', { 'org.matrix.msc1767.text': 'Nap?', 'org.matrix.msc3381.poll.start': { question: { 'org.matrix.msc1767.text': 'Nap?' }, kind: 'org.matrix.msc3381.poll.disclosed', max_selections: 1, answers: [{ id: 'y', 'org.matrix.msc1767.text': 'Yes' }, { id: 'n', 'org.matrix.msc1767.text': 'No' }] } });
+  const vote = (who, answers) => who.send(general, 'org.matrix.msc3381.poll.response', { ...about('m.reference', poll), 'org.matrix.msc3381.poll.response': { answers } });
+  await vote(luna, ['n']);
+  await vote(luna, ['y']);
+  await vote(felix, ['n']);
+  await mochi.send(general, 'org.matrix.msc3381.poll.end', { ...about('m.reference', poll), 'org.matrix.msc3381.poll.end': {} });
+  await vote(felix, ['y']);
+  const react = (who, room, event, key, more = {}) => who.send(room, 'm.reaction', { ...about('m.annotation', event, { key }), ...more });
+  await react(luna, general, hello, '👍');
+  await react(felix, general, hello, '👍');
+  await react(felix, general, hello, wave, { 'com.beeper.reaction.shortcode': ':Wave-Hi:' });
+  await react(felix, general, hello, 'lol');
+  await mochi.state(general, 'm.room.pinned_events', { pinned: [hello, typo] });
+  await ghost.join(space);
+  await ghost.join(news);
+  await mochi.say(news, 'We are moving!');
+  await react(ghost, news, await mochi.say(news, 'Soon'), '👍');
+  await ghost.keep('xyz.nekous.follows', { users: [mochi.id] });
+  await luna.say(secret, 'Only for us');
+  await mochi.say(staff, 'Be nice');
+  await luna.send(hidden, 'm.room.encrypted', { algorithm: 'm.megolm.v1.aes-sha2', ciphertext: 'x', session_id: 's', device_id: 'd', sender_key: 'k' });
+
+  // Posts.
+  const feed = (who, more = {}) => who.room({
+    ...(!more.spaceId && { creation_content: { type: 'xyz.nekous.profile' } }),
+    initial_state: [{ type: 'xyz.nekous.feed', state_key: '', content: { owner: who.id, ...more } }, { type: 'xyz.nekous.channel_type', state_key: '', content: { type: 'feed' } }],
+  });
+  const [mine, hers, inside] = [await feed(mochi), await feed(luna), await feed(mochi, { spaceId: space })];
+  await luna.join(mine);
+  await felix.join(mine);
+  await luna.join(inside);
+  await mochi.join(hers);
+  const attached = (url, w, h) => ({ kind: 'image', url, name: 'pic.png', info: info('image/png', w, h) });
+  const post = await mochi.send(mine, 'xyz.nekous.post', { body: 'My first post, @Luna', format: html, formatted_body: `My first post, ${link(luna, '@Luna')}`, 'xyz.nekous.attachments': [attached(green, 322, 200)] });
+  await mochi.send(mine, 'xyz.nekous.post', { body: '* My first post', 'm.new_content': { body: 'My very first post', 'xyz.nekous.attachments': [attached(green, 322, 200)] }, ...about('m.replace', post) });
+  await mochi.send(mine, 'xyz.nekous.post', { body: 'Be careful', 'xyz.nekous.content_warning': 'spiders' });
+  const removed = await mochi.send(mine, 'xyz.nekous.post', { body: 'Not this' });
+  await react(luna, mine, removed, '❤️');
+  await mochi.redact(mine, removed);
+  const copy = { roomId: mine, eventId: post, sender: mochi.id, senderName: 'Mochi', origin: { kind: 'global' }, ts: 1, body: 'My very first post' };
+  await luna.send(hers, 'xyz.nekous.post', { body: '', 'xyz.nekous.repost_of': copy });
+  await luna.send(hers, 'xyz.nekous.post', { body: 'Look at this', 'xyz.nekous.repost_of': copy });
+  await luna.send(hers, 'xyz.nekous.post', { body: '', 'xyz.nekous.repost_of': { ...copy, eventId: removed } });
+  await mochi.send(inside, 'xyz.nekous.post', { body: 'Only for the café', 'xyz.nekous.attachments': [{ kind: 'image', file: await mochi.hide(png(200, 100, [10, 200, 200])), name: 'cup.png', info: info('image/png', 200, 100) }] });
+  await mochi.keep('xyz.nekous.private_posts', { items: [{ id: 'p1', spaceId: '', body: 'Dear diary', createdAt: Date.now() - 86_400_000 }] });
+  for (const someone of [luna, felix, felix]) await react(someone, mine, post, '❤️');
+  await react(felix, mine, post, '😂');
+  const comment = await luna.send(mine, 'xyz.nekous.comment', { body: 'So cute', ...about('m.reference', post) });
+  await mochi.send(mine, 'xyz.nekous.comment', { body: 'Thanks @Luna', format: html, formatted_body: `Thanks ${link(luna, '@Luna')}`, 'xyz.nekous.reply_to': { event_id: comment, sender: luna.id }, ...about('m.reference', post) });
+  await felix.send(mine, 'xyz.nekous.comment_like', { 'xyz.nekous.comment': comment, ...about('m.reference', post) });
+  const folder = mkdtempSync(join(tmpdir(), 'purrlor-old-'));
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=15:duration=2', '-c:v', 'libvpx', '-b:v', '200k', '-y', join(folder, 'v.webm')]);
+  const clip = await mochi.upload(readFileSync(join(folder, 'v.webm')), 'video/webm');
+  const video = { url: clip, mimetype: 'video/webm', size: 1, duration: 2, w: 320, h: 180, title: 'Colours', description: 'They move.', thumbnail: blue, visibility: 'public', uploaded_at: Date.now() - 1000 };
+  const anchor = await mochi.state(mine, 'xyz.nekous.video', video, 'videovideovideo1');
+  await mochi.state(mine, 'xyz.nekous.video', { ...video, title: 'Many colours', anchor }, 'videovideovideo1');
+  await mochi.state(mine, 'xyz.nekous.video', { ...video, title: 'A secret', visibility: 'private', thumbnail: `mxc://${DOMAIN}/nothumbnail` }, 'videovideovideo2');
+  await luna.send(mine, 'xyz.nekous.comment', { body: 'Pretty', ...about('m.reference', anchor) });
+  await mochi.state(mine, 'xyz.nekous.profile_page', { version: 1, style: {}, blocks: [
+    { id: 'a', type: 'text', title: 'Hi', body: 'I am **Mochi**' }, { id: 'b', type: 'links', items: [{ label: 'Site', url: 'https://purr.example/' }, { label: 'Bad', url: 'javascript:alert(1)' }] },
+    { id: 'c', type: 'image', url: orange, caption: 'Me' }, { id: 'd', type: 'gallery', ratings: true, albums: [{ id: 'x', title: 'Art', pieces: [{ url: blue, tags: [], rating: 'general' }, { url: pink, tags: [], rating: 'mature' }] }] },
+    { id: 'e', type: 'music', albums: [{ id: 'm', tracks: [{ url: await mochi.upload(Buffer.concat([Buffer.from('ID3'), Buffer.alloc(200)]), 'audio/mpeg'), mimetype: 'audio/mpeg', title: 'Purr' }] }] }, { id: 'f', type: 'guestbook', who: 'everyone', slowmode: 0, blockedWords: [] },
+  ] });
+  await luna.send(mine, 'xyz.nekous.guestbook', { body: 'I was here' });
+  await luna.keep('xyz.nekous.follows', { users: [mochi.id, `@nobody:${DOMAIN}`, '@friend:other.example'], spaces: [space] });
+
+  // A DM, which only the two of them can read.
+  const dm = await mochi.room({ preset: 'trusted_private_chat', is_direct: true, invite: [luna.id], initial_state: [{ type: 'm.room.encryption', state_key: '', content: { algorithm: 'm.megolm.v1.aes-sha2' } }] });
+  await luna.join(dm);
+  const views = join(folder, 'views.json');
+  writeFileSync(views, JSON.stringify({ views: { [`${mochi.id}|videovideovideo1`]: 41 } }));
+  return { views, space, general };
+}

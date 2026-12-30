@@ -501,6 +501,9 @@ listed in Settings with a button to end each. They last 90 days from last use.
   The ticket is good for five minutes and that sign-in only, and **no session exists until the second
   step is done**.
 - A wrong name and a wrong password look the same and take as long.
+- **Someone who came from the Matrix server before this one** (`docs/importing.md`) has no password here at first.
+  `login` then asks that server, and keeps the password in its own way once it was right; `home_offline` means it
+  can't be asked. The name they had there works too, if it had to change. Such a sign-in takes longer than a wrong name.
 - A passkey that checked the person (PIN, fingerprint or face) counts as both steps. Ours always must.
   To use one as the second step, give `passkey/start` the ticket.
 - Adding a passkey turns the second step on, like an authenticator does. Otherwise the password alone

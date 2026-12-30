@@ -1,12 +1,14 @@
-use std::{env, process::ExitCode, time::Duration};
+use std::{io::IsTerminal, env, process::ExitCode, time::Duration};
 
-use purrlor_server::{App, Config, make_admin, restored};
-use sqlx::postgres::PgPoolOptions;
+use purrlor_server::{App, Ask, Config, RUNNING, import, make_admin, restored};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use tokio::{net::TcpListener, signal::unix::{SignalKind, signal}};
 
 const HELP: &str = "purrlor-server                 run the server
 purrlor-server admin <name>    make an account an admin
 purrlor-server restored        run once after putting back a backup, before starting
+purrlor-server import <people> [<views>] [again]
+                               bring over what the Matrix server before this one holds: docs/importing.md
 
 Other servers:
 purrlor-server peers                                list them, and say who this one is
@@ -17,7 +19,7 @@ purrlor-server peers remove <server>                have nothing to do with it a
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    tracing_subscriber::fmt().with_target(false).init();
+    tracing_subscriber::fmt().with_target(false).with_writer(std::io::stderr).with_ansi(std::io::stderr().is_terminal()).init();
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
@@ -83,15 +85,45 @@ async fn peers(db: &sqlx::PgPool, args: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+/// Everything from the server before this one: whose names are in the file `people`, one in a line, and how often
+/// videos were watched in the file its token server kept that in.
+async fn bring(db: sqlx::PgPool, args: &[&str]) -> Result<(), String> {
+    let read = |path: &str| std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"));
+    let need = |name: &str| env::var(name).ok().filter(|value| !value.is_empty()).ok_or(format!("{name} is not set"));
+    let (again, files): (Vec<&str>, Vec<&str>) = args.iter().partition(|arg| **arg == "again");
+    let [people, views @ ..] = &files[..] else { return Err(HELP.into()) };
+    let views = match views {
+        [] => Default::default(),
+        [views] => {
+            let kept: serde_json::Value = serde_json::from_str(&read(views)?).map_err(|error| format!("{views}: {error}"))?;
+            kept["views"].as_object().into_iter().flatten().filter_map(|(video, count)| Some((video.clone(), count.as_i64()?))).collect()
+        }
+        _ => return Err(HELP.into()),
+    };
+    let ask = Ask {
+        old: need("PURRLOR_OLD_SERVER")?.parse().map_err(|error| format!("PURRLOR_OLD_SERVER is not an address: {error}"))?,
+        token: need("PURRLOR_OLD_TOKEN")?,
+        people: read(people)?.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect(),
+        views,
+        again: !again.is_empty(),
+    };
+    let tally = import(Config::from_env()?, db, ask).await?;
+    println!("{tally}");
+    if tally.whole() { Ok(()) } else { Err("It is all stored, but the numbers don't add up. Don't switch over before it is known why.".into()) }
+}
+
 async fn run() -> Result<(), String> {
     let args: Vec<String> = env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    if !matches!(args[..], [] | ["admin", _] | ["restored"] | ["peers"] | ["peers", "add", _, ..] | ["peers", "everyone", _, "on" | "off"] | ["peers", "remove", _]) {
+    if !matches!(args[..], [] | ["admin", _] | ["restored"] | ["import", _, ..] | ["peers"] | ["peers", "add", _, ..] | ["peers", "everyone", _, "on" | "off"] | ["peers", "remove", _]) {
         return Err(HELP.into());
     }
     let address = env::var("DATABASE_URL").map_err(|_| "DATABASE_URL is not set")?;
     let broken = |error: sqlx::Error| format!("the database: {error}");
-    let db = PgPoolOptions::new().max_connections(20).acquire_timeout(Duration::from_secs(10)).connect(&address).await.map_err(broken)?;
+    // Only the running server says that it is one.
+    let options: PgConnectOptions = address.parse().map_err(broken)?;
+    let options = if args.is_empty() { options.application_name(RUNNING) } else { options };
+    let db = PgPoolOptions::new().max_connections(20).acquire_timeout(Duration::from_secs(10)).connect_with(options).await.map_err(broken)?;
     match args[..] {
         ["admin", name] => {
             // With the name of this server or without. Someone of another one can't be an admin here.
@@ -106,6 +138,7 @@ async fn run() -> Result<(), String> {
             println!("{} logs start again. Every app gets a fresh copy when it connects.", restored(&db).await.map_err(broken)?);
             return Ok(());
         }
+        ["import", ref rest @ ..] => return bring(db, rest).await,
         ["peers", ref rest @ ..] => return peers(&db, rest).await,
         _ => {}
     }

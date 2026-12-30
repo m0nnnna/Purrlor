@@ -1,0 +1,67 @@
+# Moving from the Purrlor before this one
+
+The rebuilt Purrlor (`crates/`) doesn't speak Matrix. `purrlor-server import` brings over what the old server holds, and
+`crates/deploy/import.sh` does everything around it. The old server is only ever read, and out of a copy.
+
+## Doing it
+
+1. On the old server: `sudo purrlor backup`. It stops for a moment and writes `backups/purrlor-….tar.gz`.
+2. On the new one, set up `crates/deploy/compose.yml` with the **same name**: `PURRLOR_DOMAIN` has to be the old
+   `MATRIX_SERVER_NAME`. Start it once with `docker compose up -d`.
+3. `./import.sh /path/to/purrlor-….tar.gz`. It says how much there was of everything, how much is here, and why the
+   rest isn't. If the numbers don't add up, it says so and fails.
+4. `docker compose up -d`, and `docker compose exec purrlor purrlor-server admin <name>` for whoever ran the old one.
+
+**It can be repeated** with a newer backup, for a trial and then for real. The same message, person or Space gets the
+same ID every time, and what an earlier run brought is replaced. Files that are here already aren't fetched again. If
+people have used the new server meanwhile, it stops, because what they did in the Spaces that came along would be
+lost: `./import.sh <backup> again` does it all the same. Passwords and second steps set here stay.
+
+Everything is written in one go. If it fails halfway, the server is as it was.
+
+## What people notice
+
+- **They sign in with the name and password they had.** The first time, the new server asks the copy of the old one
+  whether it is right, and then keeps it itself in its own way. So the copy (`old` in `compose.yml`) has to stay for as
+  long as people may still come; 90 days is a good while. After that, take `PURRLOR_OLD_SERVER` and `old` in
+  `COMPOSE_PROFILES` out of `.env`, and delete the volume. Whoever comes later needs a new password from an admin.
+- Second steps and sessions don't come along. The new app offers a second step again.
+- **Encrypted messages** can't be read by any server. The old app has **Move my messages** in its settings, for which
+  people need the old app and their keys: they should do that before the old server goes.
+
+## What comes along
+
+| | |
+|---|---|
+| Accounts | name, display name, bio, colour, picture, banner and page. A name with characters that names can't have here gets others, which the importer lists; both work for signing in. Closed accounts keep their name, and nobody can sign in to them |
+| Spaces | name, topic, members with nicknames, bans, blocked words, emotes. Its owner is who made it, or else the highest there |
+| Roles | the levels become Moderator and Admin and the Space's own roles, each allowed what its level was |
+| Channels | order, categories, topics, slowmode, who can see and write. Someone let into a private channel gets a role for it |
+| Messages | with their date, author, edits, replies, threads, reactions, pins, polls with votes, mentions and files |
+| Posts | with pictures, likes, comments, reposts, and who can see them; private posts; videos with their views |
+| Who follows and blocks whom | also people of other servers, who are known here by name until their server moves too |
+
+People of other Matrix servers stay the authors of what they wrote. They need an account here, or their server has to
+move too; when it does, its people and Spaces are recognised.
+
+**What stays behind**, each counted in what the importer prints: encrypted messages and DMs, likes on comments, second
+hearts from one person, reactions that are neither an emoji nor an emote, reposts of what is gone, Spaces of other servers, and
+stories, streams and replays, which last days at most. A Space's own picture has no place here yet.
+
+**Kept for later** in the table `old_data`: guestbooks, commissions, music, and page blocks and styles that have no
+screen here yet, with their files.
+
+Levels below zero (people muted in one channel) and accounts that ran the old server are named in the log or left to the
+admin: nobody becomes an admin of the new server by themselves.
+
+## By hand
+
+```
+PURRLOR_OLD_SERVER=http://127.0.0.1:8008 PURRLOR_OLD_TOKEN=… purrlor-server import people.txt [watch-views.json] [again]
+```
+
+`people.txt` has the full name of everyone with an account, one in a line. The token is of an application service that
+may act as anyone there; `import.sh` registers one on the copy and takes it away again. The server itself must be
+stopped meanwhile.
+
+`crates/dev/import.mjs` fills a real old server with some of everything, imports it twice, compares, and signs in.

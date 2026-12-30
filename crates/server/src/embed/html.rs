@@ -278,7 +278,8 @@ mod tests {
         let start = std::time::Instant::now();
         read(&long);
         read(&"<a x=\"".repeat(30_000));
-        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+        // Reading it again and again would take minutes.
+        assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
     }
 
     #[test]

@@ -6,6 +6,7 @@ mod embed;
 mod error;
 mod guard;
 mod hub;
+mod import;
 mod live;
 mod log;
 mod media;
@@ -27,15 +28,22 @@ use std::{net::SocketAddr, ops::Deref, sync::Arc, time::Duration};
 use axum::{Router, middleware, routing::{get, patch, post}, serve::ListenerExt};
 use purrlor_protocol::{Code, Id};
 use sqlx::PgPool;
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, sync::mpsc};
 use webauthn_rs::prelude::{Webauthn, WebauthnBuilder};
 
 pub use auth::make_admin;
 pub use config::{Config, Limits, Livekit, Mediamtx};
 pub use error::Error;
+pub use import::{Ask, Tally, import};
 pub use log::{drop_old, restored};
 /// Other servers, for the command line.
 pub use peers::{Known, add as add_peer, ask_about, fingerprint_of, known as peers, own as own_peer, remove as remove_peer, share as share_with_peer};
+
+/// What a running server calls itself to the database, so that nobody works on it at the same time.
+pub const RUNNING: &str = "purrlor-server";
+
+/// What the background is told to do.
+type Waiting = (mpsc::Receiver<notify::Job>, mpsc::UnboundedReceiver<voice::Job>, mpsc::UnboundedReceiver<streams::Job>);
 
 /// Everything a request may need. Cheap to clone.
 #[derive(Clone)]
@@ -71,6 +79,20 @@ impl Deref for App {
 impl App {
     /// Brings the database up to this version and gets ready to serve.
     pub async fn new(config: Config, db: PgPool) -> Result<Self, String> {
+        let (app, waiting) = Self::build(config, db).await?;
+        notify::start(app.clone(), waiting.0);
+        voice::start(app.clone(), waiting.1);
+        streams::start(app.clone(), waiting.2);
+        peers::start(app.clone());
+        Ok(app)
+    }
+
+    /// The same without anything going on in the background, to work on what is stored.
+    async fn idle(config: Config, db: PgPool) -> Result<Self, String> {
+        Ok(Self::build(config, db).await?.0)
+    }
+
+    async fn build(config: Config, db: PgPool) -> Result<(Self, Waiting), String> {
         sqlx::migrate!().run(&db).await.map_err(|error| format!("the database can't be brought up to date: {error}"))?;
         let host = config.origin.host_str().ok_or("PURRLOR_ORIGIN has no host")?;
         let webauthn = WebauthnBuilder::new(host, &config.origin).and_then(|builder| builder.rp_name("Purrlor").build()).map_err(|error| format!("passkeys can't be set up: {error}"))?;
@@ -83,11 +105,7 @@ impl App {
         let (streams, about) = streams::Streams::new(config.streams.clone())?;
         let peers = peers::Peers::new(&config)?;
         let app = Self(Arc::new(Inner { config, db, hub: Default::default(), webauthn, tickets: Default::default(), buckets: Default::default(), guesses: Default::default(), nobody, shaping: Default::default(), files, embeds, push, notifier, voice, streams, peers }));
-        notify::start(app.clone(), jobs);
-        voice::start(app.clone(), rooms);
-        streams::start(app.clone(), about);
-        peers::start(app.clone());
-        Ok(app)
+        Ok((app, (jobs, rooms, about)))
     }
 
     /// An account's name as everyone sees it. Someone of another server is stored with it: `luna:other.example`.
