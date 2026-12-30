@@ -110,6 +110,10 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: node dev/streams.mjs
       - run: node dev/live.mjs
+      - run: node dev/peers.mjs
+      - run: node dev/outages.mjs
+      - run: node dev/import.mjs
+      - run: bash dev/deploy.test.sh
 
   token-server:
     name: token-server

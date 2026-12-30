@@ -159,6 +159,12 @@ async fn a_server_that_lies_changes_nothing_that_isnt_its_own(db: PgPool) {
     assert!(matches!(rogue.ask(&purr, Action::SpaceJoin { space, invite: None, server: None }).await, Some(FromServer::Done { .. })));
     let hers = Id::new();
     assert!(matches!(rogue.ask(&purr, make(hers, Audience::Space(space), "as eve wrote it")).await, Some(FromServer::Done { .. })));
+    // Everyone it will speak for is followed here, or their posts would be passed over before anything is checked.
+    let pip = Person { account: Id::new(), name: "@pip:third.example".into(), display: "Pip".into(), avatar: None };
+    sqlx::query("insert into accounts (id, name, password, server) values ($1, $2, '', 'third.example')").bind(pip.account.0).bind(&pip.name[1..]).execute(&purr.db).await.unwrap();
+    for (who, person) in [(mochi.id, rogue.eve.account), (mochi.id, pip.account), (tofu.id, mochi.id)] {
+        sqlx::query("insert into follows (account, person) values ($1, $2)").bind(who.0).bind(person.0).execute(&purr.db).await.unwrap();
+    }
     // Its Space has the numbers that would come next in the one here, so nothing it says is too old to count.
     let next: i64 = 1 + sqlx::query_scalar::<_, i64>("select last from logs where id = $1").bind(LogId::Space(space).to_string()).fetch_one(&purr.db).await.unwrap();
     // First something true: a Space of its own, that Mochi asked to be in and Tofu didn't.
@@ -215,14 +221,18 @@ async fn a_server_that_lies_changes_nothing_that_isnt_its_own(db: PgPool) {
         ("someone from here is in its call", batch(den, next, vec![event(next, Some(lair), Change::VoiceJoined(in_call(mochi.id, &mochi.name)))], None)),
         ("someone left the call here", batch(den, next, vec![event(next, Some(lair), Change::VoiceLeft { channel: sofa, account: mochi.id })], None)),
         ("they were in its call from the start", batch(den, next, vec![], Some(with(&|state| state.calls.push(in_call(mochi.id, &mochi.name)))))),
-        ("a post by someone here", news(News::Post(Box::new(person_post(&mochi_there, Id::new(), Audience::Public, "a lie"))))),
-        ("a post from here is its own", news(News::Post(Box::new(person_post(&rogue.eve, post, Audience::Public, "a lie"))))),
-        ("a post here by its own", news(News::Post(Box::new(person_post(&rogue.eve, hers, Audience::Space(space), "a lie"))))),
-        ("the same, moved", news(News::Post(Box::new(person_post(&rogue.eve, hers, Audience::Public, "a lie"))))),
+        ("a post by someone here", news(News::Post(Box::new(person_post(&mochi_there, Id::new(), Audience::Public, "Hacked"))))),
+        ("a post by someone of a third server", news(News::Post(Box::new(person_post(&pip, Id::new(), Audience::Public, "Hacked"))))),
+        ("how someone of a third server is shown", news(News::Person(Person { display: "Hacked".into(), ..pip.clone() }))),
+        ("the same, with what they wrote in its Space", news(News::Post(Box::new(person_post(&Person { display: "Hacked".into(), ..pip.clone() }, Id::new(), Audience::Space(den), "in the den"))))),
+        ("a post from here is its own", news(News::Post(Box::new(person_post(&rogue.eve, post, Audience::Public, "Hacked"))))),
+        ("a post here by its own", news(News::Post(Box::new(person_post(&rogue.eve, hers, Audience::Space(space), "Hacked"))))),
+        ("the same, moved", news(News::Post(Box::new(person_post(&rogue.eve, hers, Audience::Public, "Hacked"))))),
         ("the same, gone", news(News::PostGone { id: hers })),
-        ("a post in a Space here", news(News::Post(Box::new(person_post(&rogue.eve, Id::new(), Audience::Space(space), "a lie"))))),
+        ("a post in a Space here", news(News::Post(Box::new(person_post(&rogue.eve, Id::new(), Audience::Space(space), "Hacked"))))),
         ("a post from here is gone", news(News::PostGone { id: post })),
-        ("a story by someone here", news(News::Story { id: Id::new(), by: mochi_there.clone(), at: now() * 1000, text: "a lie".into(), file: None })),
+        ("a story by someone here", news(News::Story { id: Id::new(), by: mochi_there.clone(), at: now() * 1000, text: "Hacked".into(), file: None })),
+        ("a story by someone of a third server", news(News::Story { id: Id::new(), by: pip.clone(), at: now() * 1000, text: "Hacked".into(), file: None })),
         ("a story from here is gone", news(News::StoryGone { id: story })),
         ("how someone here is shown", news(News::Person(mochi_there.clone()))),
         ("keys of someone here", news(News::Keys(Box::new(PersonKeys { keys: AccountKeys { identity: bytes(9, 32), ..own_keys.clone() }, name: mochi.name.clone(), devices: vec![] })))),
@@ -237,6 +247,11 @@ async fn a_server_that_lies_changes_nothing_that_isnt_its_own(db: PgPool) {
         assert_eq!(there().await, [rogue.eve.account, mochi.id].into(), "{what}");
         begin(&mut rogue, den, &state).await;
     }
+    // Said of its own person, the same is taken.
+    rogue.say(&purr, news(News::Post(Box::new(person_post(&rogue.eve, Id::new(), Audience::Public, "true enough"))))).await;
+    rogue.say(&purr, news(News::Story { id: Id::new(), by: rogue.eve.clone(), at: now() * 1000, text: "a true story".into(), file: None })).await;
+    assert!(anywhere(&purr, "true enough").await && anywhere(&purr, "a true story").await);
+    let before = own_things(&purr).await;
     // A whole copy of what is here, or of its own under another's name.
     begin(&mut rogue, space, &State { space: Space { id: space, ..state.space.clone() }, ..state.clone() }).await;
     assert_eq!(own_things(&purr).await, before);

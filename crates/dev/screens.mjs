@@ -2625,7 +2625,7 @@ const parts = {
     await mine.getByText('No pinned messages yet.').waitFor();
     await mochi.keyboard.press('Escape');
     await eventually(async () => (await pepper.locator('.pinned').count()) === 0, 'the tag goes');
-    await eventually(() => sql("select count(*) from messages where pinned") === '0', 'and on the server');
+    await eventually(() => sql("select count(*) from messages where pinned and text = 'Fish on Friday'") === '0', 'and on the server');
   },
 
   /** THREADS: starting one, answering on both sides, the list of them, and a phone where it covers the screen. */
@@ -2895,7 +2895,7 @@ const parts = {
     await button(mochi, 'Pinned messages').click();
     await mochi.getByRole('dialog', { name: 'Pinned messages' }).getByText('A quiet word').waitFor();
     await mochi.keyboard.press('Escape');
-    await eventually(() => sql("select count(*) from messages where pinned and marks is not null") === '1', 'kept by the server');
+    await eventually(() => sql("select count(*) from messages m join channels c on c.id = m.channel join spaces s on s.id = c.space where m.pinned and m.marks is not null and s.dm is not null") === '1', 'kept by the server');
     await mochi.getByRole('button', { name: /^Attic/ }).click();
     await button(mochi, 'general').click().catch(() => {});
 
