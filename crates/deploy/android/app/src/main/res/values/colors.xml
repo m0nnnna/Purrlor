@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Behind the icon, as in the app before. -->
+    <color name="background">#0D0A13</color>
+    <!-- The screens' own darkest (crates/app/web/app.css), until they are drawn. -->
+    <color name="screen">#050607</color>
+</resources>

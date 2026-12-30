@@ -7,7 +7,7 @@ mod sound;
 
 use std::{collections::HashMap, future::pending, sync::{LazyLock, Mutex, PoisonError}, time::Duration};
 
-use dioxus::{desktop::{tao::event::{Event, WindowEvent}, use_asset_handler, use_wry_event_handler}, prelude::*};
+use dioxus::{desktop::use_asset_handler, prelude::*};
 use livekit::{options::{TrackPublishOptions, VideoEncoding}, DisconnectReason, prelude::*, webrtc::rtp_parameters::DegradationPreference};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -17,7 +17,7 @@ use self::{devices::{Camera, Screen}, pictures::Tile, sound::{Mic, Speakers}};
 
 /// How long LiveKit gets to take or give back something this device sends.
 const PATIENCE: Duration = Duration::from_secs(10);
-/// How long closing the window waits for the call to end, so that nobody seems to be there still.
+/// How long quitting waits for the call to end, so that nobody seems to be there still.
 const GOODBYE: Duration = Duration::from_millis(700);
 
 enum Word {
@@ -54,13 +54,6 @@ pub fn send(what: &str, about: Value) {
 
 pub fn use_news(mut on: impl FnMut(Value) + 'static) {
     use_asset_handler("call", |_, answer| pictures::ask(answer));
-    use_wry_event_handler(|event, _| {
-        if let Event::WindowEvent { event: WindowEvent::CloseRequested, .. } = event {
-            let (done, wait) = std::sync::mpsc::channel();
-            let _ = WORDS.send(Word::Close(done));
-            let _ = wait.recv_timeout(GOODBYE);
-        }
-    });
     use_hook(|| {
         let (to, mut news) = unbounded_channel();
         *NEWS.lock().unwrap_or_else(PoisonError::into_inner) = Some(to);
@@ -70,6 +63,13 @@ pub fn use_news(mut on: impl FnMut(Value) + 'static) {
             }
         });
     });
+}
+
+/// Ends the call before the app ends, and waits a moment so that nobody seems to be there still.
+pub fn goodbye() {
+    let (done, wait) = std::sync::mpsc::channel();
+    let _ = WORDS.send(Word::Close(done));
+    let _ = wait.recv_timeout(GOODBYE);
 }
 
 pub fn use_devices(mut on: impl FnMut(Value) + 'static) {

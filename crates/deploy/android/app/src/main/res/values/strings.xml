@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="changeServer">Change server</string>
+    <string name="channelMessages">Messages</string>
+    <string name="channelCall">Voice call</string>
+    <string name="callOngoing">In a voice call</string>
+    <string name="callMute">Mute</string>
+    <string name="callUnmute">Unmute</string>
+    <string name="callLeave">Leave</string>
+    <string name="callTapToReturn">Tap to go back to Purrlor</string>
+    <string name="notShared">That couldn\'t be shared.</string>
+    <string name="notSaved">The file couldn\'t be saved.</string>
+    <string name="saving">Saving to Downloads…</string>
+    <string name="noBrowser">No app on this phone opens that.</string>
+</resources>

@@ -1,0 +1,5 @@
+plugins {
+    id 'com.android.application' version '8.13.2' apply false
+    // The web view's library (wry) comes as Kotlin, and the UnifiedPush connector is built with this one.
+    id 'org.jetbrains.kotlin.android' version '2.2.10' apply false
+}

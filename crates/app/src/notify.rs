@@ -93,6 +93,12 @@ pub fn use_notify() {
 pub fn NotifySettings() -> Element {
     let app = use_app();
     let state = (app.notify)();
+    #[cfg(target_os = "android")]
+    let why = match state {
+        "denied" => "Notifications are blocked for Purrlor. Allow them in the phone's settings, then turn this on.",
+        _ => "",
+    };
+    #[cfg(not(target_os = "android"))]
     let why = match state {
         "denied" => "Your browser has blocked notifications from this site. Allow them in the browser's settings for this site, then turn this on.",
         "install" => "On an iPhone or iPad, first add Purrlor to the home screen (Share, then Add to Home Screen), open it from there, and turn this on.",
@@ -106,8 +112,19 @@ pub fn NotifySettings() -> Element {
         if !why.is_empty() {
             p { class: "wrong", role: "status", "{why}" }
         }
+        {wake_hint(state)}
         p { class: "quiet", "What you hear of is chosen in each Space's settings, and with the bell at the top of a channel." }
     }
+}
+
+/// On a phone, a closed app hears of nothing without another app to wake it.
+fn wake_hint(state: &str) -> Element {
+    #[cfg(target_os = "android")]
+    if state == "on" && !(consume_context::<crate::android::Phone>().push)().distributor {
+        return rsx! { p { class: "wrong", role: "status", "No UnifiedPush app is installed, so you only hear of things while Purrlor is running. Install one such as ntfy, then turn this off and on again." } };
+    }
+    let _ = state;
+    rsx! {}
 }
 
 fn called(level: Level) -> &'static str {

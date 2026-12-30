@@ -1,0 +1,22 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Stands in for a UnifiedPush app (ntfy and the like) in the tests: crates/dev/android.mjs.
+android {
+    namespace 'test.distributor'
+    compileSdk 36
+    buildToolsVersion '36.0.0'
+
+    defaultConfig {
+        minSdk 26
+        targetSdk 36
+        versionCode 1
+        versionName '1'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

@@ -1,5 +1,6 @@
 //! The Purrlor server. `docs/protocol.md` says what it speaks.
 mod actions;
+mod android;
 mod auth;
 mod before;
 mod config;
@@ -187,6 +188,7 @@ impl App {
             .route("/api/v1/media", post(media::upload).options(media::preflight))
             .route("/media/{server}/{hash}", get(media::serve))
             .merge(peers::routes())
+            .merge(android::routes())
             .nest("/api", Router::new().fallback(async || error::Error::from(Code::NotFound)))
             .merge(web.layer(middleware::from_fn(before::links)))
             .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))

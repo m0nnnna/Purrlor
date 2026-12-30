@@ -114,6 +114,12 @@ impl Air {
         self.now.peek().as_ref().is_some_and(|air| !matches!(air.stage, Stage::Asking | Stage::Preview))
     }
 
+    /// The same, for what is to change when it does.
+    #[cfg(target_os = "android")]
+    pub fn on_air(&self) -> bool {
+        self.now.read().as_ref().is_some_and(|air| !matches!(air.stage, Stage::Asking | Stage::Preview))
+    }
+
     /// Whether what is sent from here is this stream.
     pub fn is_sending(&self, stream: Id) -> bool {
         self.is_live() && self.now.peek().as_ref().is_some_and(|air| air.stream == Some(stream))

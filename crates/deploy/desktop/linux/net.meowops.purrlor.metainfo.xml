@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>net.meowops.purrlor</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Purrlor</name>
+  <summary>Chat, calls and posts on your own server</summary>
+  <description><p>The desktop app for a Purrlor server: spaces, direct messages, calls, posts and videos, with a tray icon, keys that work while another window is in front, and updates.</p></description>
+  <launchable type="desktop-id">purrlor.desktop</launchable>
+  <url type="homepage">https://github.com/m0nnnna/Purrlor</url>
+  <developer_name>MeowOps</developer_name>
+  <content_rating type="oars-1.1"><content_attribute id="social-chat">intense</content_attribute></content_rating>
+</component>

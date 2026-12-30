@@ -231,6 +231,105 @@ How it hangs together:
 The proofs that decided for Dioxus (the same screen in Dioxus and Slint, a call through LiveKit's Rust SDK with
 its picture passed to the Linux web view, and the Android build) are in the history: `git show a6b665d`.
 
+### The desktop app
+
+**Install:** `Purrlor-Setup.exe` (per person, in `%LOCALAPPDATA%\Programs\Purrlor`; it fetches Microsoft's WebView2
+where that is missing) or `purrlor_amd64.deb` (`/opt/Purrlor`, Ubuntu 22.04, Debian 12 and newer). The `.tar.gz` is
+for other Linux systems and doesn't update itself. There is no AppImage: it would have to carry WebKitGTK and
+GStreamer with their helper programs, and didn't promise to work. `deploy/desktop/package.sh [linux|windows]` builds
+them all in Docker into `target/desktop-dist`.
+
+**Files:** `settings.json`, the sign-in, the saved copy and downloaded updates are in `%LOCALAPPDATA%\Purrlor` or
+`~/.local/share/purrlor` (`PURRLOR_DATA`). Start at sign-in is the `Run` value `Purrlor` or
+`~/.config/autostart/purrlor.desktop`. An update or uninstall leaves the data alone.
+
+**As a program** (`app/src/installed.rs`): one copy at a time (a second one tells the first, and `--quit` ends it),
+`--tray` starts hidden, and closing hides unless that is turned off. On Linux the tray is spoken over D-Bus
+(`tray.rs`); where nothing shows one (GNOME without the extension), opening Purrlor again brings it back, and it
+quits by Ctrl+Q, the menu entry's Quit or the button in Settings. The window is always made hidden and then shown:
+a window that starts visible is drawn by Dioxus only on the page's frames, and a hidden one has none, so that
+nothing in the app would run.
+
+**Under Wayland** the app is a Wayland window: the compositor places it (only its size is remembered), and opening
+Purrlor again may flash it in the taskbar rather than raise it. Screen sharing goes through the desktop's portal
+(LiveKit's library does that); this hasn't been tried on a real Wayland desktop.
+
+**Keys and privacy** (`installed/hotkeys.rs`): keys are watched only in a call and only while some are bound. Each
+press is compared where it is read and forgotten, none is swallowed, nothing is logged. Windows uses low-level
+hooks (which see nothing typed into a program run as administrator), X11 XInput's raw events, Wayland the desktop's
+GlobalShortcuts portal. Without that portal they work only while Purrlor is in front, and Settings says so.
+
+**Updates** (`installed/update.rs`) are those of the app before this one (`apps/desktop/README.md`): releases tagged
+`desktop-vX.Y.Z` of `m0nnnna/Purrlor`, the same file names, signatures and public key, checked two minutes after the
+start and every six hours, verified after download and again before installing. So installed `desktop-v2` apps
+update themselves onto this one, as long as these stay: the two file names, the Windows install folder, uninstall
+key and `/S /RELAUNCH /TRAY`, and the Debian package name `purrlor`. The feature `test-updates` lets a test name
+another server and key in `PURRLOR_TEST_*`; a release build with it doesn't compile.
+
+**Releasing:** set `version` in `app/Cargo.toml` (the one place), add `deploy/desktop/release-notes/vX.Y.Z.md` if
+there is something to say, push, then push the tag `desktop-vX.Y.Z` (`.github/workflows/rust-desktop.yml` builds,
+signs with `DESKTOP_UPDATE_SIGNING_KEY` and publishes). **The first such release is the switch:** every installed
+app takes it. AppImage users of `desktop-v2` are only told to download from the release page. The `.deb`'s
+maintainer is `MeowOps` without an address unless the repository variable `PURRLOR_MAINTAINER` gives one.
+
+### The Android app
+
+The same screens in a phone's web view, run by the Rust library in the app, with a little Kotlin of our own for
+what only Android can do. It is `net.meowops.purrlor`, the name of the app before it (`apps/android`), so it
+updates that one in place. Android 7 and newer (`minSdk` 24), built for Android 16 (`targetSdk` 36), for
+`arm64-v8a` and `x86_64`.
+
+**Install:** the APK from the release. Signing in opens the phone's browser and comes back to the app.
+
+**Updating from the app before:** the server's address is filled in from what was chosen there, but the person
+signs in again: the old sign-in and keys were the old web client's and mean nothing to the new server. What the
+old web view kept stays on the phone, unused, until the app's storage is cleared or it is uninstalled. The
+notification settings in Android stay, since the channel names are the same.
+
+**Build:** `deploy/android/build.sh [debug|release] [arm64-v8a|x86_64 ...]` builds the Rust library with the NDK
+and the package with Gradle (the project is checked in; `dx` isn't needed). It wants `ANDROID_HOME`,
+`ANDROID_NDK_HOME` (r28), a JDK 17 or newer, Gradle 8.14 or newer (`GRADLE`, or `gradle` on the PATH), SDK platform
+36 and build-tools 36.0.0, and the Rust targets `aarch64-linux-android` and `x86_64-linux-android`. It doesn't
+download SDK packages. The APK is in `deploy/android/app/build/outputs/apk/`, the Play bundle in
+`app/build/outputs/bundle/release/`. The web view's Kotlin in `app/src/main/java/dev/dioxus/main` is written by
+the build (all but `MainActivity.kt`).
+
+**Another server's own build:** `purrlor.host`, `purrlor.applicationId` and `purrlor.appName` in
+`deploy/android/gradle.properties`, as before (`apps/android/README.md`, "Your own build"). The sign-in link
+stays `net.meowops.purrlor://`. For links to open in the app, set `PURRLOR_ANDROID_PACKAGE` and
+`PURRLOR_ANDROID_CERT_SHA256` on the server.
+
+**How it hangs together:**
+
+- `app/src/android.rs` and `phone.rs` are the Rust side; `app/web/android.js` is the page's. Page and app talk
+  in JSON over a `WebViewCompat` message listener that only the app's own page gets. There is no JNI or
+  `unsafe` of ours.
+- `PurrlorActivity.kt`: insets and the keyboard, the back button (a popover, then a dialog, then the members
+  panel, then the page's history, then out of the app, which keeps running), links, permissions, what is shared
+  into the app, downloads.
+- **Push** (`Push.kt`, `PushReceiver.kt`, `Notifier.kt`) is all Kotlin: a closed app reads and shows a push
+  without loading the Rust library. It needs a UnifiedPush app on the phone, such as ntfy.
+- **Calls** run in the page, as in a browser. `CallService.kt` is the foreground service that keeps them going,
+  with Mute and Leave on its notification.
+- The window is told to be invisible, so that changes are applied without waiting for a frame, which never
+  comes in the background (the desktop app has the same trap).
+- Only a debug build can be looked into from a computer. No build speaks `http` to anything but the phone itself.
+
+**Testing:** `node dev/android.mjs` with an emulator or a test phone running and the debug build made
+(`build.sh debug x86_64`), after `cargo build -p purrlor-server --features test-sites --example test-server`,
+`cargo build -p purrlor-server` and `node dev/web.mjs`. It clears the app's and Chrome's data on that device,
+so don't point it at a phone in use. `SHOTS=folder` keeps screenshots. It starts a LiveKit container of its own.
+
+**Releasing:** set `version` in `app/Cargo.toml` (the desktop app's too; `versionCode` is made from it), add
+`deploy/android/release-notes/vX.Y.Z.md` if there is something to say, push, then push the tag `android-vX.Y.Z`
+(`.github/workflows/rust-android.yml`). It signs with the same secrets as before: `ANDROID_KEYSTORE_BASE64`,
+`ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. It has to be the same key, or
+installed apps can't be updated.
+
+**Not as on the desktop:** no sharing of one's screen, no going live from the phone's screen, no keys held for
+talking, no tray or own updater (the store or the release page does that). A file picker offers what is on the
+phone, not the camera directly. A notification of something read elsewhere stays until the app runs.
+
 ## Feeds and profiles
 
 The screens for posts are `app/src/feed.rs` (their frame and a feed), `card.rs` (a post), `thread.rs` (a post with its

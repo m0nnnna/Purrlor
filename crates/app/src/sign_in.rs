@@ -186,7 +186,7 @@ fn Second(steps: Vec<String>, ticket: String, onin: EventHandler<()>, onback: Ev
 #[cfg(not(target_family = "wasm"))]
 #[component]
 pub fn PickServer(onin: EventHandler<()>) -> Element {
-    let server = use_signal(String::new);
+    let server = use_signal(server_before);
     let mut waiting = use_signal(|| false);
     let mut wrong = use_signal(String::new);
     let submit = move |event: FormEvent| async move {
@@ -209,6 +209,7 @@ pub fn PickServer(onin: EventHandler<()>) -> Element {
                 Field { label: "Server address", value: server, placeholder: "purr.example", focus: true, hint: "You sign in with your browser, so passkeys and saved passwords work." }
                 if waiting() {
                     p { role: "status", "Waiting for your browser…" }
+                    {give_up()}
                 }
                 if !wrong().is_empty() {
                     p { class: "wrong", role: "alert", "{wrong}" }
@@ -219,6 +220,26 @@ pub fn PickServer(onin: EventHandler<()>) -> Element {
     }
 }
 
+/// On a phone the browser may be left without an answer, and nothing times out soon.
+#[cfg(not(target_family = "wasm"))]
+fn give_up() -> Element {
+    #[cfg(target_os = "android")]
+    return rsx! { button { class: "link", r#type: "button", onclick: move |_| crate::android::stop_waiting(), "Cancel" } };
+    #[cfg(not(target_os = "android"))]
+    rsx! {}
+}
+
+/// The server the app before this one used.
+#[cfg(not(target_family = "wasm"))]
+fn server_before() -> String {
+    #[cfg(feature = "desktop")]
+    return crate::installed::server_before();
+    #[cfg(target_os = "android")]
+    return crate::android::server_before();
+    #[cfg(not(any(feature = "desktop", target_os = "android")))]
+    String::new()
+}
+
 /// The browser's half of that: whether to let the app on this computer in.
 #[component]
 pub fn Connect() -> Element {
@@ -226,26 +247,41 @@ pub fn Connect() -> Element {
     let asked = use_hook(host::search);
     let part = |name: &str| asked.trim_start_matches('?').split('&').find_map(|pair| pair.strip_prefix(name)?.strip_prefix('=')).unwrap_or_default().to_owned();
     let (challenge, port, done) = (part("challenge"), part("port").parse::<u16>().ok(), part("done") == "1");
+    // The phone's app takes the code from a link, the desktop's from itself.
+    let phone = part("app") == "android";
+    // The way back, to press if the browser didn't take it by itself.
+    let mut back = use_signal(|| None::<String>);
     let name = app.account().map(|account| account.name).unwrap_or_default();
     if done {
         return rsx! { Gate { title: "The app is signed in", p { "You can close this page." } } };
     }
-    let (Some(port), false) = (port, challenge.is_empty()) else {
-        return rsx! { Gate { title: "Nothing to connect", p { "Start from the desktop app." } button { class: "wide", onclick: move |_| app.move_to(At::Nowhere), "Open Purrlor" } } };
-    };
+    if let Some(back) = back() {
+        return rsx! { Gate { title: "Back to the app", a { class: "main", href: "{back}", "Open Purrlor" } p { class: "quiet", "If nothing happens, start again from the app." } } };
+    }
+    if challenge.is_empty() || (port.is_none() && !phone) {
+        return rsx! { Gate { title: "Nothing to connect", p { "Start from the app." } button { class: "wide", onclick: move |_| app.move_to(At::Nowhere), "Open Purrlor" } } };
+    }
     let allow = move |_| {
         let challenge = challenge.clone();
         async move {
             let Some(answer) = app.ask("POST", "auth/app/code", Some(json!({ "challenge": challenge }))).await else { return };
             if let Some(code) = answer["code"].as_str() {
-                // Always this computer: a link can't send the code anywhere else.
-                host::leave_for(&format!("http://127.0.0.1:{port}/?code={code}"));
+                // Always this device: a link can't send the code anywhere else. The app's link is one only an
+                // app can take, and the code is no use without what that app kept to itself.
+                let to = match port {
+                    Some(port) if !phone => format!("http://127.0.0.1:{port}/?code={code}"),
+                    _ => format!("net.meowops.purrlor://signed-in?code={code}"),
+                };
+                if phone {
+                    back.set(Some(to.clone()));
+                }
+                host::leave_for(&to);
             }
         }
     };
     rsx! {
-        Gate { title: "Let the desktop app in?",
-            p { "The Purrlor app on this computer will be signed in as " b { "{name}" } "." }
+        Gate { title: if phone { "Let the Android app in?" } else { "Let the desktop app in?" },
+            p { "The Purrlor app on this " {if phone { "phone" } else { "computer" }} " will be signed in as " b { "{name}" } "." }
             p { class: "quiet", "Only go on if you just started this from the app yourself." }
             button { class: "main", onclick: allow, "Let it in" }
             button { class: "link", onclick: move |_| app.move_to(At::Nowhere), "Cancel" }

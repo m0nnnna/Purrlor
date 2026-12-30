@@ -1,0 +1,11 @@
+.gradle/
+.kotlin/
+build/
+local.properties
+*.jks
+*.keystore
+# Made by build.sh: the Rust library for each processor, and the web view's Kotlin that goes with it.
+app/src/main/jniLibs/
+app/src/main/java/dev/dioxus/main/*.kt
+!app/src/main/java/dev/dioxus/main/MainActivity.kt
+app/src/main/java/dev/dioxus/main/proguard-wry.pro
