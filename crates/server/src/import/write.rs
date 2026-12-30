@@ -272,6 +272,10 @@ impl<'a> Writer<'a> {
             sqlx::query("insert into bans (space, account, by, reason, at) values ($1, $2, $3, $4, $5)")
                 .bind(space.0).bind(account).bind(self.full(&event.by)).bind(say::cut(text(&event.content, &["reason"]), 500)).bind(event.at).execute(&mut *self.db).await?;
         }
+        // Whoever had the link could join, and those links are still about.
+        if text(room.set("m.room.join_rules"), &["join_rule"]) == "public" {
+            sqlx::query("insert into invites (id, space, account) values ($1, $2, $3)").bind(super::invite_of(&room.id).0).bind(space.0).bind(owner).execute(&mut *self.db).await?;
+        }
         self.channels(space, room, &roles).await
     }
 

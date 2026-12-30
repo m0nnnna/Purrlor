@@ -6,7 +6,7 @@
 | `server` | `purrlor-server`: accounts, Spaces and their logs, files, link embeds, search, posts with their feeds and profiles, videos and stories, mentions and notifications (with Web Push), who may be in which call, DMs it can't read, live streams with their replays and chats, and what it shares with other servers, on PostgreSQL. LiveKit carries the calls and MediaMTX the streams |
 | `core` | `purrlor-core`: the app's own database, catching up, the queue of unsent messages, and the encryption of DMs |
 | `app` | `purrlor-app`: the screens, in Dioxus, for the browser and the desktop. `app/web` is what only a page can do |
-| `deploy` | An image and a compose file for a test server, web app included |
+| `deploy` | An image and a compose file for a test server, web app included, and what the switch from today's Purrlor needs ([switching](../docs/switching.md)) |
 | `dev` | The tests' database, the web build, and the tests in a real browser |
 
 ## Checks

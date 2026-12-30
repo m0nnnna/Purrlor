@@ -156,6 +156,15 @@ try {
     await page.waitForTimeout(500);
     await shot(address.slice(1).replace('/', '-'));
   }
+  // What points at the old address leads here: an installed app looks at this, and people shared these.
+  assert.match(await (await fetch(`${server.origin}/config.json`)).text(), /^\{.*"homeserver"/, 'the old apps open this server');
+  for (const [address, now, text] of [['/@mochi', /\/u\/mochi$/, 'Mochi the Cat'], [`/@mochi/post/${there.post}`, /\/p\/[-0-9a-f]{36}$/, 'My very first post'], [`/?${new URLSearchParams({ invite: there.space, via: DOMAIN })}`, /\/invite\/[-0-9a-f]{36}$/, 'Cat Café']]) {
+    await page.goto(server.origin + address);
+    await page.waitForURL(now);
+    await page.getByText(text).first().waitFor();
+    await page.waitForTimeout(500);
+    await shot(`from-${address.slice(1, 7).replace(/\W/g, '')}${now.source.length}`);
+  }
   assert.deepEqual(wrong, []);
   told('someone from there signs in, and sees it all');
 

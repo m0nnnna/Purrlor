@@ -19,12 +19,16 @@ lost: `./import.sh <backup> again` does it all the same. Passwords and second st
 
 Everything is written in one go. If it fails halfway, the server is as it was.
 
+The order to do it in on a server that people use, and the way back: [switching.md](switching.md).
+
 ## What people notice
 
 - **They sign in with the name and password they had.** The first time, the new server asks the copy of the old one
   whether it is right, and then keeps it itself in its own way. So the copy (`old` in `compose.yml`) has to stay for as
   long as people may still come; 90 days is a good while. After that, take `PURRLOR_OLD_SERVER` and `old` in
   `COMPOSE_PROFILES` out of `.env`, and delete the volume. Whoever comes later needs a new password from an admin.
+- **Links they shared** go on working: to their page, to a post, and to join a public Space (it has an invite for them,
+  which its managers can delete). `crates/server/src/before.rs` knows them.
 - Second steps and sessions don't come along. The new app offers a second step again.
 - **DMs and encrypted messages** can't be brought over by any server. The old app has **Move my messages** in its
   settings, for which people need the old app and their keys: they should do that before the old server goes. See below.

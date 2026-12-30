@@ -1,6 +1,7 @@
 //! The Purrlor server. `docs/protocol.md` says what it speaks.
 mod actions;
 mod auth;
+mod before;
 mod config;
 mod embed;
 mod error;
@@ -173,6 +174,7 @@ impl App {
             .route("/api/v1/server", get(about))
             .route("/api/v1/live", get(live::connect))
             .route("/healthz", get(healthy))
+            .route("/config.json", get(before::config))
             .nest("/api/v1/auth", auth::routes())
             .route("/api/v1/voice/news", post(voice::news))
             .route("/api/v1/voice/leave", post(voice::gone))
@@ -186,7 +188,7 @@ impl App {
             .route("/media/{server}/{hash}", get(media::serve))
             .merge(peers::routes())
             .nest("/api", Router::new().fallback(async || error::Error::from(Code::NotFound)))
-            .merge(web)
+            .merge(web.layer(middleware::from_fn(before::links)))
             .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
             .layer(middleware::from_fn_with_state(self.clone(), auth::sessions::only_our_site))
             .with_state(self)

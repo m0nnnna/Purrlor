@@ -47,6 +47,21 @@ fn id(what: &str) -> Id {
     Id(uuid::Builder::from_custom_bytes(bytes).into_uuid())
 }
 
+/// The invite that a public Space's join link has become: such a link names the Space's room.
+pub fn invite_of(room: &str) -> Id {
+    id(&format!("{room} link"))
+}
+
+/// The post that an event has become.
+pub fn post_of(event: &str) -> Id {
+    id(event)
+}
+
+/// What someone is called here, from the first half of their name there.
+pub fn name_of(name: &str) -> String {
+    say::name(name)
+}
+
 /// How much there was, how much is here, and why the rest isn't.
 #[derive(Default)]
 pub struct Tally(BTreeMap<&'static str, Count>);

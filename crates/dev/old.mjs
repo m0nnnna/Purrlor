@@ -231,5 +231,5 @@ export async function fill(at) {
   await luna.join(dm);
   const views = join(folder, 'views.json');
   writeFileSync(views, JSON.stringify({ views: { [`${mochi.id}|videovideovideo1`]: 41 } }));
-  return { views, space, general };
+  return { views, space, general, post };
 }

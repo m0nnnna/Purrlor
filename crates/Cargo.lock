@@ -6629,6 +6629,7 @@ dependencies = [
  "image",
  "mime",
  "p256",
+ "percent-encoding",
  "purrlor-protocol",
  "purrlor-server",
  "rand 0.10.5",
