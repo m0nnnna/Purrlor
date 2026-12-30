@@ -20,6 +20,8 @@ pub enum At {
     Space(Id, Option<Id>),
     /// The list of DMs, with none open. One that is open is a Space.
     Dms,
+    /// What was brought from the old Purrlor, and which conversation of it.
+    Old(Option<u32>),
     /// With the server that the Space is on, if the link says so.
     Invite(Id, Option<String>),
     /// Letting the desktop app in.
@@ -93,6 +95,8 @@ impl At {
             ["s", space, channel] => space.parse().map_or(Self::Nowhere, |space| Self::Space(space, channel.parse().ok())),
             ["invite", invite] => invite_at(invite).map_or(Self::Nowhere, |(invite, server)| Self::Invite(invite, server)),
             ["dms"] => Self::Dms,
+            ["old"] => Self::Old(None),
+            ["old", talk] => Self::Old(talk.parse().ok()),
             ["connect"] => Self::Connect,
             ["home"] => Self::Feed(Feed::Home),
             ["everyone"] => Self::Feed(Feed::Everyone),
@@ -112,6 +116,8 @@ impl At {
         match *self {
             Self::Nowhere => "/".into(),
             Self::Dms => "/dms".into(),
+            Self::Old(None) => "/old".into(),
+            Self::Old(Some(talk)) => format!("/old/{talk}"),
             Self::Space(space, None) => format!("/s/{space}"),
             Self::Space(space, Some(channel)) => format!("/s/{space}/{channel}"),
             Self::Invite(invite, None) => format!("/invite/{invite}"),

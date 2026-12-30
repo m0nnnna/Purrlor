@@ -27,6 +27,11 @@ describe('parseRuntimeConfig', () => {
     });
   });
 
+  it('says that people are moving only where a server set it', () => {
+    expect(parseRuntimeConfig({ moving: 'on' })).toEqual({ moving: 'on' });
+    expect(parseRuntimeConfig({ moving: '' })).toEqual({});
+  });
+
   it('ignores anything that is not an object with a string homeserver', () => {
     expect(parseRuntimeConfig(null)).toEqual({});
     expect(parseRuntimeConfig('https://x')).toEqual({});

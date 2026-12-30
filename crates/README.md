@@ -31,7 +31,7 @@ node dev/import.mjs
 `cargo test` includes `core/tests/network.rs`, which cuts the network 1,000 times and takes about 40 seconds,
 and `core/tests/roles.rs`, which changes roles and channels at random and takes about 20. Who may do what is
 decided by `protocol/src/can.rs` alone, and `server/tests/roles.rs` tries to get around it.
-The last six need `npm ci` in `apps/web`, for Playwright. `dev/screens.mjs` plays twenty-eight stories with the real
+The last six need `npm ci` in `apps/web`, for Playwright. `dev/screens.mjs` plays twenty-nine stories with the real
 screens (one of them needs Playwright's whole Chromium, since the headless shell shows no notifications); give it one's name to run only that, and `SHOTS=folder` for pictures. `dev/speed.mjs` measures the app
 against the plan's targets: run it on the full build, with nothing else going on.
 
@@ -195,6 +195,8 @@ How it hangs together:
 - **The saved copy:** in a browser the database is in memory, and the 32 KB pieces of it that changed go to
   IndexedDB in one step. One tab does that. The others start from the copy, and warn before they are closed with
   something unsent. When the first tab goes, the next one takes over.
+- **Messages from the old Purrlor:** `app/src/old.rs` brings the file (`bring` in `page.js` reads it) and shows what came; `core/src/old.rs` seals it. The bar in
+  `shell.rs` does the work, so it goes on while someone looks at something else.
 - **DMs:** `core/src/keys.rs` keeps the keys and MLS groups, in the store, and `secret.rs` is what a message is locked in.
   The app works with opened messages like any others. `app/web/secret.js` (fetched when someone first needs it) encrypts
   and opens files in the page; the desktop app saves one with `host::save_secret`. `core/tests/dms.rs` and the stories

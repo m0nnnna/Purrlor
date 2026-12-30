@@ -139,6 +139,10 @@ pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
             let (messages, whole) = read::fit(rows, PAGE as usize, FITS);
             Ok(Answer::Messages { messages, more: !whole })
         }
+        Query::Old { id } => {
+            let sealed: Option<Vec<u8>> = sqlx::query_scalar("select sealed from old_messages where account = $1 and id = $2").bind(who.account.0).bind(id.0).fetch_optional(&mut *db).await?;
+            Ok(Answer::Old { sealed: sealed.map(ByteBuf::from) })
+        }
         Query::Words { space } => {
             Here::find(app, &mut db, who, space, now()).await?.need(Permission::SpaceManage, None)?;
             let words = sqlx::query_scalar("select words from spaces where id = $1").bind(space.0).fetch_one(&mut *db).await?;
@@ -233,13 +237,14 @@ async fn my_keys(db: &mut PgConnection, who: &Who) -> Result<MyKeys> {
     let Some((identity, archive, signed, backup)) = row else { return Ok(MyKeys::default()) };
     let device: Option<Vec<u8>> = sqlx::query_scalar("select key from devices where session = $1").bind(who.session.0).fetch_optional(&mut *db).await?;
     let packages = sqlx::query_scalar("select count(*) from key_packages where session = $1 and not last").bind(who.session.0).fetch_one(&mut *db).await?;
+    let old = sqlx::query_scalar("select exists (select from old_messages where account = $1)").bind(who.account.0).fetch_one(&mut *db).await?;
     type AskRow = (Uuid, String, i64, Vec<u8>, Option<Vec<u8>>);
     let asks: Vec<AskRow> = sqlx::query_as("select d.session, s.app, d.at, d.key, d.given from device_asks d join sessions s on s.id = d.session where d.account = $1 and d.at > $2 order by d.at")
         .bind(who.account.0).bind(now() - ASKING).fetch_all(db).await?;
     let given = asks.iter().find(|ask| ask.0 == who.session.0).and_then(|ask| ask.4.clone()).map(ByteBuf::from);
     let asking = asks.into_iter().filter(|ask| ask.0 != who.session.0 && ask.4.is_none()).map(|(session, app, at, key, _)| Asking { session: Id(session), app, at, key: key.into() }).collect();
     let keys = AccountKeys { account: who.account, identity: identity.into(), archive: archive.into(), signed: signed.into() };
-    Ok(MyKeys { keys: Some(keys), backup: backup.map(ByteBuf::from), device: device.map(ByteBuf::from), packages, asking, given })
+    Ok(MyKeys { keys: Some(keys), backup: backup.map(ByteBuf::from), device: device.map(ByteBuf::from), packages, asking, given, old })
 }
 
 /// A device as it is stored, and a key package of it.

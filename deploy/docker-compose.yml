@@ -311,6 +311,8 @@ services:
       - PURRLOR_LIVEKIT_URL=${PURRLOR_LIVEKIT_URL:-}
       - PURRLOR_TOKEN_ENDPOINT=${PURRLOR_TOKEN_ENDPOINT:-}
       - PURRLOR_PUSH_GATEWAY_URL=${PURRLOR_PUSH_GATEWAY_URL:-}
+      # "on" while people are asked to move to the rebuilt Purrlor (docs/importing.md). Unset: nothing shows.
+      - PURRLOR_MOVING=${PURRLOR_MOVING:-}
       # The Android app this site vouches for (apps/android/README.md): its package name and the
       # SHA-256 fingerprints of its signing keys, comma-separated. Unset: no assetlinks.json, and
       # the app opens the site with Chrome's address bar showing.

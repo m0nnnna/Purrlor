@@ -93,11 +93,32 @@ impl Whole {
         Device { account, session, key: key.to_vec().into(), identity: identity.verifying_key().to_bytes().to_vec().into(), signed: signed.to_vec().into() }
     }
 
+    /// Seals something for this account alone. It can be sealed again as another text: each time has its own salt,
+    /// and so its own key.
+    pub fn seal_own(&self, account: Id, id: Id, what: &impl Serialize) -> Option<Vec<u8>> {
+        let salt = random();
+        let locked = lock(&self.own_key(&salt), &own_words(account, id), &encode(what))?;
+        Some([&salt[..], &locked].concat())
+    }
+
+    pub fn read_own<T: serde::de::DeserializeOwned>(&self, account: Id, id: Id, sealed: &[u8]) -> Option<T> {
+        let (salt, locked) = sealed.split_first_chunk()?;
+        decode(&unlock(&self.own_key(salt), &own_words(account, id), locked)?).ok()
+    }
+
+    fn own_key(&self, salt: &Key) -> Key {
+        derive(&[&derive(&self.0, "purrlor old messages 1")[..], salt].concat(), "purrlor old piece 1")
+    }
+
     /// The key to a message, from the copy that was sealed to this account.
     pub fn unseal(&self, account: Id, message: Id, seals: &[Seal]) -> Option<Key> {
         let mine = seals.iter().find(|seal| seal.account == account)?;
         unseal(&self.archive()?, "purrlor seal 1", message.0.as_bytes(), &mine.sealed)?.try_into().ok()
     }
+}
+
+fn own_words(account: Id, id: Id) -> Vec<u8> {
+    [&account.0.as_bytes()[..], id.0.as_bytes()].concat()
 }
 
 fn archive_words(account: Id, archive: &[u8]) -> Vec<u8> {

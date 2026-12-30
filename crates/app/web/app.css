@@ -600,6 +600,15 @@ a.who-wrote:hover b { text-decoration: underline; }
 /* Live streams: their cards, a stream's page with its chat, and going live */
 .tops { grid-column: 1 / -1; grid-row: 1; }
 .airbar { display: flex; align-items: center; gap: 10px; padding: 4px max(12px, env(safe-area-inset-right)) 4px 12px; background: var(--raised); border-bottom: 1px solid var(--danger); }
+/* While old messages come in. */
+.bringing { display: flex; align-items: center; gap: 10px; padding: 6px max(12px, env(safe-area-inset-right)) 6px 12px; background: var(--raised); border-bottom: 1px solid var(--line); font-size: 14px; }
+.bringing[data-bad] b { color: var(--danger); }
+.bringing b { font-weight: 600; min-width: 0; }
+.bringing progress { width: 90px; height: 6px; flex: none; accent-color: var(--accent); }
+.bringing .where { flex: 1; min-width: 0; font-size: 13px; color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bringing button { margin-inline-start: auto; }
+.old-messages { display: grid; justify-items: start; gap: 10px; padding-top: 18px; }
+.read-only { padding: 10px 16px; border-top: 1px solid var(--line); color: var(--faint); font-size: 14px; }
 .airbar b { color: var(--danger); font-size: 14px; white-space: nowrap; }
 .airbar .where { flex: 1; min-width: 0; font-size: 13px; color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .end-stream { min-height: 32px; padding: 0 16px; background: var(--danger); color: var(--bg); font-weight: 600; }

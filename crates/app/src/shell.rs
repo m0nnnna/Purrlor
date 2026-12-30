@@ -3,7 +3,7 @@ use dioxus::prelude::*;
 use purrlor_core::{Badge, Status, now, protocol::{Action, Answer, Channel, Feed, Id, Kind, Level, Permission, Query, Rule}};
 
 use crate::{
-    call::{CallBar, ChooseSource, Inside, TalkKey, use_voice}, card::{AudienceWindow, RepostWindow}, chat::Chat, dms::{DmPeople, Dms, KeysWindow, NewDm, NoDm}, feed::SocialScreen, files::Viewer, host, golive::{self, AirBar, EndAsk, GoLive}, live, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify},
+    call::{CallBar, ChooseSource, Inside, TalkKey, use_voice}, card::{AudienceWindow, RepostWindow}, chat::Chat, dms::{DmPeople, Dms, KeysWindow, NewDm, NoDm}, feed::SocialScreen, files::Viewer, host, golive::{self, AirBar, EndAsk, GoLive}, live, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify}, old::{self, Bringing, OldList, OldTalkView},
     profile::{EditProfile, Following}, search::Search, social, space::{ChannelSettings, SpaceSettings},
     state::{Ask, At, Open, Watching, invite_in, may, provide_crowd, use_app}, stories::{NewStory, StoryViewer}, ui::{Avatar, Dialog, Field, Icon, Pick, Spinner, Switch}, video::{Edit as EditVideo, Upload}, words,
 };
@@ -14,6 +14,7 @@ pub fn Shell() -> Element {
     provide_crowd();
     social::provide();
     live::provide();
+    old::provide();
     use_notify();
     use_voice();
     golive::use_air_keeper();
@@ -67,16 +68,26 @@ pub fn Shell() -> Element {
     let social = matches!(at, At::Feed(_) | At::Post(_) | At::Person(_) | At::Activity | At::Watch(_) | At::Live(_));
     let dm = space.is_some_and(|space| app.look(|store| store.dm(space)).is_some());
     rsx! {
-        div { class: "shell", "data-pane": if channel.is_some() || social { "chat" } else { "list" },
+        div { class: "shell", "data-pane": if channel.is_some() || social || matches!(at, At::Old(Some(_))) { "chat" } else { "list" },
             div { class: "tops",
                 Offline {}
                 AirBar {}
+                Bringing {}
             }
             Rail {}
             if dm || at == At::Dms {
                 Dms { open: space }
             }
-            if social {
+            if let At::Old(open) = at {
+                OldList { open }
+                // A list of one, for the key.
+                for talk in open {
+                    OldTalkView { key: "{talk}", at: talk }
+                }
+                if open.is_none() && !(app.narrow)() {
+                    main { class: "empty", h1 { "Old messages" } p { "What you brought from the old Purrlor. Only you can read it." } }
+                }
+            } else if social {
                 if let Some(space) = space {
                     Channels { key: "{space}", space, open: None, posts: true }
                 }
@@ -106,8 +117,8 @@ pub fn Shell() -> Element {
                 Welcome {}
             }
         }
-        if let At::Invite(invite, server) = at {
-            Invited { key: "{invite}", invite, server }
+        if let At::Invite(invite, ref server) = at {
+            Invited { key: "{invite}", invite, server: server.clone() }
         }
         match (app.open)() {
             Some(Open::NewSpace) => rsx! { NewSpace {} },
@@ -188,7 +199,7 @@ fn Rail() -> Element {
         app.changed();
         app.now().map_or(0, |client| client.unseen())
     });
-    let in_dms = (app.at)() == At::Dms || here.is_some_and(|here| dms.read().contains(&here));
+    let in_dms = matches!((app.at)(), At::Dms | At::Old(_)) || here.is_some_and(|here| dms.read().contains(&here));
     let written: i64 = dms.read().iter().filter_map(|dm| unread.read().get(dm).map(|(unread, _)| *unread)).sum();
     // To the one they had open last, or on a phone to the list.
     let to_dms = move |_| {

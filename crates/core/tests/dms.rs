@@ -5,7 +5,7 @@ mod common;
 use std::{path::Path, sync::atomic::Ordering::Relaxed, time::Duration};
 
 use common::{Line, Server, call, serve, sign_in, sign_up};
-use purrlor_core::{Client, Options, Shown, Store, protocol::*};
+use purrlor_core::{Client, OldLine, OldPart, OldPiece, OldShelf, OldTalk, Options, Shown, Store, old_id, protocol::*};
 use serde_json::json;
 use sqlx::PgPool;
 use tokio::time::{Instant, sleep};
@@ -358,4 +358,37 @@ async fn a_bad_network_loses_nothing_and_leaves_nothing_closed(db: PgPool) {
     over += mochi.client.opened_over().0 + luna.client.opened_over().0;
     println!("{CUTS} cuts, {count} messages, {over} opened over MLS, in {:?}", start_at.elapsed());
     assert!(over > 20);
+}
+
+#[sqlx::test]
+async fn what_was_brought_from_the_old_server(db: PgPool) {
+    let server = serve(&db).await;
+    let mochi = Cat::new(&server, "mochi").await;
+    assert_eq!(mochi.client.old_shelf().await, Ok(None));
+    let (book, line) = (Id::new(), |text: &str| OldLine { at: 5, by: "Tom".into(), me: false, text: text.into(), files: vec![], lost: vec!["cat.mov".into()] });
+    let (first, second) = (old_id(book, 0, 0), old_id(book, 0, 1));
+    assert!(first == old_id(book, 0, 0) && first != second && first != old_id(book, 1, 0));
+    let piece = OldPiece { lines: vec![line("an old secret")] };
+    let shelf = OldShelf { talks: vec![OldTalk { book, number: 0, name: "Tom".into(), dm: true, people: vec!["Tom".into()], pieces: vec![OldPart { id: first, at: 5, count: 1 }], whole: true }] };
+    mochi.client.keep_piece(first, &piece).await.unwrap();
+    mochi.client.keep_shelf(&shelf).await.unwrap();
+    mochi.client.keep_shelf(&shelf).await.unwrap();
+    until("the news of it", || mochi.client.privacy().old).await;
+    nowhere_on_the_server(&db, &["an old secret", "cat.mov"]).await;
+
+    // Another device reads it once it has the account's secret, and not before.
+    let recovery = mochi.client.new_recovery().unwrap();
+    let phone = mochi.again(&server).await;
+    until("to know of it", || phone.client.privacy().old).await;
+    assert_eq!(phone.client.old_shelf().await, Err(Code::Forbidden));
+    call(&server, "POST", "auth/keys/backup", &mochi.token, json!({ "sealed": recovery.sealed, "identity": recovery.identity })).await;
+    until("the recovery key", || phone.client.privacy().backup).await;
+    assert!(phone.client.recover(&recovery.words).unwrap());
+    assert_eq!(phone.client.old_shelf().await, Ok(Some(shelf)));
+    assert_eq!(phone.client.old_piece(first).await, Ok(Some(piece)));
+    assert_eq!(phone.client.old_piece(second).await, Ok(None));
+
+    // A server that hands out one piece for another is found out.
+    sqlx::query("update old_messages set id = $1 where id = $2").bind(second.0).bind(first.0).execute(&db).await.unwrap();
+    assert_eq!(phone.client.old_piece(second).await, Err(Code::BadRequest));
 }

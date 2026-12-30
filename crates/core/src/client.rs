@@ -9,7 +9,7 @@ use futures_util::future::{AbortHandle, abortable};
 use purrlor_protocol::{Account, AccountKeys, Action, Answer, Code, Emote, Feed, FromApp, FromServer, Id, Member, Notice, Query, StreamPage, decode, encode};
 use tokio::sync::{Notify, oneshot, watch};
 
-use crate::{Badge, Engine, Place, Privacy, Recovery, Room, Shown, Store, Verdict, net::{In, Out, connect, now, sleep, spawn, within}, protocol::Space};
+use crate::{Badge, Engine, Place, Privacy, Recovery, Room, Shown, Store, Verdict, net::{In, Out, connect, now, sleep, spawn, within}, protocol::Space, secret::Whole};
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -196,6 +196,11 @@ impl Client {
     /// See [`Engine::give`].
     pub fn give(&self, session: Id, code: &str) -> bool {
         self.with(|engine| Ok(engine.give(session, code))).unwrap_or(false)
+    }
+
+    /// Something done with the account's secret, if this device has it.
+    pub(crate) fn whole<T>(&self, work: impl FnOnce(&Whole) -> T) -> Option<T> {
+        self.shared.engine().whole().map(|whole| work(&whole))
     }
 
     /// See [`Engine::new_recovery`].

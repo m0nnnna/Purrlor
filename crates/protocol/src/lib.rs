@@ -22,7 +22,7 @@ pub use frames::{Action, Address, Answer, Code, Failure, FromApp, FromServer, Hi
 pub use id::{Id, LogId, ParseError};
 pub use marks::{MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_PINS, MAX_REACTIONS, Marks, Poll, Reaction, Replies, is_reaction};
 pub use media::{Embed, EmbedKind, Emote, FRAMES, File, MAX_EMBEDS, MAX_EMOTE_SIZE, MAX_EMOTES, MAX_FILES, MAX_SEARCH, PART, Player, Shows, hash_of, is_emote_name, is_hash, player_address, shows};
-pub use secret::{AccountKeys, Asking, ByteBuf, Device, DeviceKeys, Dm, LOW_PACKAGES, MAX_BODY, MAX_DM, MAX_PACKAGES, MAX_WELCOME, Mls, MyKeys, PersonKeys, Seal, Secret, Starts};
+pub use secret::{AccountKeys, Asking, ByteBuf, Device, DeviceKeys, Dm, LOW_PACKAGES, MAX_BODY, MAX_DM, MAX_OLD, MAX_PACKAGES, MAX_WELCOME, MOST_OLD, Mls, MyKeys, PersonKeys, Seal, Secret, Starts};
 pub use notify::{Level, LevelSet, MAX_PEOPLE, MAX_ROLES, Mentions, Notice, SecurityNote, security_words};
 pub use peers::{AboutServer, FromPeer, MAX_PEER_FRAME, News, PEER_CLOCK, PEER_PAGE, PEER_PROTOCOL, PeerAsk, Placed, State, ToPeer, Told};
 pub use posts::{Activity, Addresses, Answered, Audience, COMMENTS, Comment, Feed, Happened, MAX_BIO, MAX_BLOCKS, MAX_COMMENT, MAX_DISPLAY, MAX_FOLLOWS, MAX_PAGE_LINKS, MAX_PAGE_PICTURES, MAX_DURATION, MAX_POST_FILES, MAX_STORIES, MAX_STORY, MAX_TITLE, MAX_VIDEOS, POSTS, Page, PageBlock, PageLink, Person, Post, PostsAt, Profile, STORY_LIFE, StoriesOf, Story, Video, VideoChange, is_page_link};

@@ -20,11 +20,14 @@ export type RuntimeConfig = {
   /** This deployment's push gateway: what background notifications use until someone picks
    *  another in Account Settings. */
   pushGateway?: string;
+  /** Anything here means that people are about to move to the rebuilt Purrlor (docs/importing.md):
+   *  Account Settings → Your data then offers "Move my messages". */
+  moving?: string;
 };
 
 let config: RuntimeConfig = {};
 
-const FIELDS = ['homeserver', 'livekitUrl', 'tokenEndpoint', 'pushGateway'] as const;
+const FIELDS = ['homeserver', 'livekitUrl', 'tokenEndpoint', 'pushGateway', 'moving'] as const;
 
 export function parseRuntimeConfig(raw: unknown): RuntimeConfig {
   if (!raw || typeof raw !== 'object') return {};

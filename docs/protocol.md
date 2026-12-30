@@ -598,6 +598,22 @@ with what a picture or film was made. The server gives them out as unnamed bytes
 An app keeps 40 key packages on the server and adds more when fewer than 20 are left. News of keys comes as
 `keys.changed` in the account's log.
 
+### Messages from the old server
+
+What someone brought from today's Purrlor with "Move my messages" (`docs/importing.md`) is their own copy, for
+nobody else, and can only be read. It isn't in any DM's log: nobody can say that the others really wrote it.
+
+| | |
+|---|---|
+| `do old.keep` | `{ id, sealed, files }`: one piece, at most 512 KB, at most 2,000 of them. The same `id` replaces it |
+| `do old.drop` | deletes them all |
+| `get old` | `{ id }` answers `{ sealed? }`, one's own only. `keys` says with `old` whether there is any |
+
+Each piece is locked with a key made from the account's secret, the piece's ID and a salt, bound to the account
+and the ID (`core/src/secret.rs`, `Whole::seal_own`). The piece with the account's own ID is the list of the others
+(`OldShelf` in `core/src/old.rs`). The server sees how many there are, how big, and which files belong to them; those
+are encrypted as in a DM and given to nobody else. Starting over takes them away with the keys they were locked with.
+
 **Not built:** searching DMs (the server can't, and apps don't yet), and calls in DMs.
 Messages an app has opened are in its own database as any others, so whoever can read a device's files can read them.
 

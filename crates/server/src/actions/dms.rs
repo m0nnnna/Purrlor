@@ -152,7 +152,7 @@ impl Doing<'_> {
     }
 
     /// Tells the account's devices to look at their keys again.
-    async fn keys_changed(&mut self) -> Done {
+    pub(super) async fn keys_changed(&mut self) -> Done {
         let mine = LogId::Account(self.who.account);
         Ok((mine, self.write.add(mine, &self.who.name, None, |_| Change::KeysChanged {}).await?))
     }

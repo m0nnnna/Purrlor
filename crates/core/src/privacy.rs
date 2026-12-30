@@ -341,12 +341,18 @@ impl Engine {
         Ok(())
     }
 
+    /// The account's secret, if this device has it.
+    pub(crate) fn whole(&self) -> Option<secret::Whole> {
+        self.keys.whole()
+    }
+
     pub fn privacy(&self) -> Privacy {
         let mine = self.mine.as_ref();
         Privacy {
             known: mine.is_some(),
             open: self.keys.is_open(),
             backup: mine.is_some_and(|mine| mine.backup.is_some()),
+            old: mine.is_some_and(|mine| mine.old),
             asking: mine.map(|mine| mine.asking.clone()).unwrap_or_default(),
             code: self.keys.ask().map(|(_, code)| code.clone()),
         }

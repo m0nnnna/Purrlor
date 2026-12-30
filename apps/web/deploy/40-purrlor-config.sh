@@ -8,6 +8,8 @@
 #   PURRLOR_LIVEKIT_URL       } this deployment's voice server, given to Spaces that don't have
 #   PURRLOR_TOKEN_ENDPOINT    } one yet (apps/web/src/matrix/deploymentDefaults.ts)
 #   PURRLOR_PUSH_GATEWAY_URL  this deployment's push gateway, the default for notifications
+#   PURRLOR_MOVING            "on" while people are asked to move to the rebuilt Purrlor: Account Settings
+#                               offers "Move my messages" (docs/importing.md)
 #   PURRLOR_ANDROID_PACKAGE   } the Android app (apps/android) this site vouches for, and the
 #   PURRLOR_ANDROID_CERT_SHA256 } SHA-256 fingerprints of the keys it's signed with (comma-separated:
 #                               your upload key and Google Play's app signing key). Written to
@@ -22,11 +24,12 @@ set -eu
 # server name can contain is fine as-is.
 json() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 
-printf '{"homeserver":"%s","livekitUrl":"%s","tokenEndpoint":"%s","pushGateway":"%s"}\n' \
+printf '{"homeserver":"%s","livekitUrl":"%s","tokenEndpoint":"%s","pushGateway":"%s","moving":"%s"}\n' \
   "$(json "${PURRLOR_HOMESERVER_URL:-}")" \
   "$(json "${PURRLOR_LIVEKIT_URL:-}")" \
   "$(json "${PURRLOR_TOKEN_ENDPOINT:-}")" \
   "$(json "${PURRLOR_PUSH_GATEWAY_URL:-}")" \
+  "$(json "${PURRLOR_MOVING:-}")" \
   > /usr/share/nginx/html/config.json
 
 # Digital Asset Links for the Android app (apps/android/README.md). Fingerprints are hex pairs

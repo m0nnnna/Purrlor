@@ -9,6 +9,9 @@ use crate::{Account, Id};
 pub const MAX_DM: usize = 25;
 /// The largest body of an encrypted message, in bytes. The longest text fits, with what is said of its files.
 pub const MAX_BODY: usize = 128 * 1024;
+/// The largest piece of what someone brought from the old server, and how many one account can keep.
+pub const MAX_OLD: usize = 512 * 1024;
+pub const MOST_OLD: usize = 2000;
 /// The largest welcome to an MLS group.
 pub const MAX_WELCOME: usize = 512 * 1024;
 /// A device's one-time key packages on the server. An app adds some when fewer than [`LOW_PACKAGES`] are left.
@@ -158,4 +161,7 @@ pub struct MyKeys {
     /// The account's secret, sealed to the key this session asked with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub given: Option<ByteBuf>,
+    /// They brought messages from the old server.
+    #[serde(default)]
+    pub old: bool,
 }

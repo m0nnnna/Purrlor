@@ -379,3 +379,47 @@ async fn an_account_keeps_its_keys_until_its_person_starts_over(db: PgPool) {
     let notes: Vec<String> = sqlx::query_scalar("select what from security_notes where account = $1 order by n").bind(mochi.id.0).fetch_all(&db).await.unwrap();
     assert_eq!(notes, ["keys.given", "keys.backup", "keys.new"]);
 }
+
+#[sqlx::test]
+async fn what_someone_brought_is_theirs_alone(db: PgPool) {
+    let server = server(db.clone()).await;
+    let mut mochi = Cat::new(&server, "mochi", 1).await;
+    let mut tom = Cat::new(&server, "tom", 11).await;
+    let picture = upload(&server, &mochi.token, &png(8, 8, 1)).await;
+    let read = async |cat: &mut Cat, id: Id| match cat.live.get(Query::Old { id }).await {
+        Ok(Answer::Old { sealed }) => sealed,
+        other => panic!("{other:?}"),
+    };
+    let keep = |id, with, files| Action::OldKeep { id, sealed: bytes(with, 100), files };
+    let (piece, media) = (Id::new(), picture.media.clone());
+    assert!(!mochi.keys().await.old);
+    mochi.ok(keep(piece, 1, vec![media.clone()])).await;
+    assert!(mochi.keys().await.old);
+    mochi.ok(keep(piece, 2, vec![media.clone()])).await;
+    assert_eq!(read(&mut mochi, piece).await, Some(bytes(2, 100)));
+    assert_eq!(read(&mut mochi, Id::new()).await, None);
+
+    // Nobody else reads it, sees its files, or gets in its way with the same ID.
+    assert_eq!(read(&mut tom, piece).await, None);
+    tom.no(keep(piece, 3, vec![media.clone()]), Code::NotFound).await;
+    tom.ok(keep(piece, 3, vec![])).await;
+    assert_eq!(read(&mut mochi, piece).await, Some(bytes(2, 100)));
+    let sees = async |cat: &mut Cat| match cat.live.get(Query::Media { media: vec![media.clone()] }).await {
+        Ok(Answer::Media { addresses, .. }) => addresses.len(),
+        other => panic!("{other:?}"),
+    };
+    sqlx::query("update uploads set at = now() - interval '2 days'").execute(&db).await.unwrap();
+    server.app.tidy().await.unwrap();
+    assert_eq!((sees(&mut mochi).await, sees(&mut tom).await), (1, 0), "kept for as long as it is shown");
+
+    mochi.no(keep(Id::new(), 0, vec![Id::new().to_string()]), Code::NotFound).await;
+    mochi.no(Action::OldKeep { id: Id::new(), sealed: bytes(1, MAX_OLD + 1), files: vec![] }, Code::TooLarge).await;
+    mochi.no(Action::OldKeep { id: Id::new(), sealed: bytes(1, 0), files: vec![] }, Code::BadRequest).await;
+
+    mochi.ok(Action::OldDrop {}).await;
+    assert_eq!((read(&mut mochi, piece).await, sees(&mut mochi).await, mochi.keys().await.old), (None, 0, false));
+    assert_eq!(read(&mut tom, piece).await, Some(bytes(3, 100)));
+    // Without the keys it was sealed with it is no use, so it goes with them.
+    server.ok("keys/start-over", &tom.token, json!(AccountKeys { identity: bytes(50, 32), ..tom.keys.clone() })).await;
+    assert_eq!(read(&mut tom, piece).await, None);
+}

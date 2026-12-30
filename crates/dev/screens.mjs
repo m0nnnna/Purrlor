@@ -1939,6 +1939,106 @@ const parts = {
     await tab.getByPlaceholder('Message Night watch').waitFor();
   },
 
+  /** Messages from the old Purrlor: the file it makes, brought, stopped halfway, read, and let go. */
+  async old() {
+    const page = await signUp('bramble');
+    await makeSpace(page, 'Hedge');
+    const day = 24 * 60 * 60 * 1000;
+    const at = Date.UTC(2026, 4, 1, 12);
+    const files = [png(320, 160), Buffer.from('not a picture at all'), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3])];
+    const place = (one, name, type) => ({ name, type, from: files.slice(0, one).reduce((all, file) => all + file.length, 0), size: files[one].length });
+    const long = Array.from({ length: 2450 }, (_, n) => ({ at: at + n * 60_000, by: n % 7 > 3 ? 'Bramble' : 'Fern', ...(n % 7 > 3 && { me: true }), text: `Line ${n} of the long talk` }));
+    const talks = [
+      { name: 'Fern', dm: true, people: ['Fern'], messages: [
+        { at, by: 'Fern', text: 'Where is the **acorn**?' },
+        { at: at + 1000, by: 'Bramble', me: true, text: '> Fern: Where is the **acorn**?\nUnder the stone', files: [place(0, 'map.png', 'image/png')] },
+        { at: at + day, by: 'Fern', text: '', files: [place(1, 'notes.txt', 'text/plain')] },
+        { at: at + day + 1000, by: 'Fern', text: 'And these', files: [place(2, 'torn.png', 'image/png')], lost: [] },
+        { at: at + day + 2000, by: 'Fern', text: '', lost: ['gone.mp4'] },
+      ] },
+      { name: 'Den: secrets', dm: false, people: ['Fern', 'Moss'], messages: long },
+    ];
+    const pack = (index, raw = files) => {
+      const words = Buffer.from(JSON.stringify(index));
+      const size = Buffer.alloc(4);
+      size.writeUInt32BE(words.length);
+      return Buffer.concat([Buffer.from('purrlor messages 1\n'), size, words, ...raw]);
+    };
+    const book = pack({ id: randomUUID(), from: 'old.example', at, talks });
+    const settings = async () => {
+      await button(page, 'You and your settings').click();
+      await page.getByRole('tab', { name: 'Messages' }).click();
+    };
+    const give = async (buffer) => {
+      const chooser = page.waitForEvent('filechooser');
+      await button(page, 'Open the file').click();
+      await (await chooser).setFiles([{ name: 'purrlor-messages.purrlor', mimeType: '', buffer }]);
+    };
+    await settings();
+    await give(Buffer.from('PK some zip file that is something else'));
+    await page.getByText("That isn't a file from Move my messages.").waitFor();
+    await give(pack({ id: randomUUID(), talks: [] }));
+    await page.getByText('There are no messages in that file.').waitFor();
+    await give(book);
+    // Stopped on the way, and gone on with after a reload.
+    await page.keyboard.press('Escape');
+    await page.locator('.bringing .where', { hasText: 'Den: secrets' }).waitFor();
+    await shot(page, 'old-bringing');
+    await page.locator('.bringing').getByRole('button', { name: 'Stop' }).click();
+    await page.getByText('Open the same file again to go on.').waitFor();
+    const early = Number(sql("select count(*) from old_messages o join accounts a on a.id = o.account where a.name = 'bramble'"));
+    assert(early < 27, `it stopped, with ${early} pieces`);
+    await page.reload();
+    await page.locator('.shell').waitFor();
+    await settings();
+    await give(book);
+    await page.getByText('All your old messages are here.', { exact: true }).waitFor({ timeout: 30_000 });
+    assert.equal(sql("select count(*) from old_messages o join accounts a on a.id = o.account where a.name = 'bramble'"), '27', 'the list, one piece and 25');
+    assert.equal(sql("select count(*) from old_messages where position('acorn'::bytea in sealed) > 0 or position('Fern'::bytea in sealed) > 0"), '0', 'the server can read none of it');
+    // Bringing it again adds nothing.
+    await page.locator('.bringing').getByRole('button', { name: 'Close', includeHidden: true }).evaluate((close) => close.click());
+    await give(book);
+    await page.getByText('All your old messages are here.', { exact: true }).waitFor();
+    assert.equal(sql("select count(*) from old_messages o join accounts a on a.id = o.account where a.name = 'bramble'"), '27');
+
+    await button(page, 'Read your old messages').click();
+    await page.locator('.bringing').getByRole('button', { name: 'Close' }).click();
+    const talk = (name) => page.locator('.channel.dm button', { hasText: name }).click();
+    await talk('Fern');
+    await page.locator('.piece b', { hasText: 'acorn' }).first().waitFor();
+    await page.waitForFunction(() => document.querySelector('.files img')?.naturalWidth === 320);
+    await page.getByText("gone.mp4 didn't come along.").waitFor();
+    await page.getByText("torn.png didn't come along.").waitFor();
+    const saving = page.waitForEvent('download');
+    await button(page, 'Save notes.txt').click();
+    assert.equal(readFileSync(await (await saving).path(), 'utf8'), 'not a picture at all');
+    assert.equal(await page.locator('.piece .day').count(), 2);
+    await shot(page, 'old-talk');
+    // A long one, from its end back to its start, without a gap.
+    await talk('Den: secrets');
+    await page.getByText('Line 2449 of the long talk').waitFor();
+    assert.equal(await page.getByText('Line 2000 of', { exact: false }).count(), 0, 'only as much as is looked at');
+    assert(await page.evaluate(() => { const list = document.querySelector('.scroller'); return list.scrollHeight - list.clientHeight - list.scrollTop < 3; }), 'it opens at its end');
+    for (let turn = 0; turn < 200 && !(await page.getByText('Line 0 of the long talk').count()); turn += 1) {
+      await page.evaluate(() => document.querySelector('.scroller').scrollBy(0, -3000));
+      await wait(30);
+    }
+    const lines = await page.locator('.piece .text').allTextContents();
+    assert.deepEqual(lines, long.map((line) => line.text), 'every line once, in order');
+    // A link to it, and a phone.
+    await page.setViewportSize({ width: 390, height: 780 });
+    await page.reload();
+    await page.getByText('Line 2449 of the long talk').waitFor();
+    await shot(page, 'old-phone');
+    await button(page, 'Back to the list').click();
+    await button(page, 'Delete them all').click();
+    await button(page, 'Delete them').last().click();
+    await page.getByText('Nothing was brought from the old Purrlor.').waitFor();
+    assert.equal(sql("select count(*) from old_messages o join accounts a on a.id = o.account where a.name = 'bramble'"), '0');
+    await button(page, 'Back to your direct messages').click();
+    assert.equal(await button(page, 'Old messages').count(), 0);
+  },
+
   /** What opens someone's DMs: the recovery key, another device, or starting over without either. */
   async keys() {
     const mochi = await signUp('aster');

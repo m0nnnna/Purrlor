@@ -26,8 +26,8 @@ Everything is written in one go. If it fails halfway, the server is as it was.
   long as people may still come; 90 days is a good while. After that, take `PURRLOR_OLD_SERVER` and `old` in
   `COMPOSE_PROFILES` out of `.env`, and delete the volume. Whoever comes later needs a new password from an admin.
 - Second steps and sessions don't come along. The new app offers a second step again.
-- **Encrypted messages** can't be read by any server. The old app has **Move my messages** in its settings, for which
-  people need the old app and their keys: they should do that before the old server goes.
+- **DMs and encrypted messages** can't be brought over by any server. The old app has **Move my messages** in its
+  settings, for which people need the old app and their keys: they should do that before the old server goes. See below.
 
 ## What comes along
 
@@ -53,6 +53,21 @@ screen here yet, with their files.
 
 Levels below zero (people muted in one channel) and accounts that ran the old server are named in the log or left to the
 admin: nobody becomes an admin of the new server by themselves.
+
+## Move my messages
+
+On the old server, set `PURRLOR_MOVING=on` in its `.env` and restart its web container, or nobody sees the button. Then,
+in the old app: Account Settings → Your data → **Move my messages**. It reads every DM and encrypted channel the
+person can open, others' messages too, and saves them in one file, with the pictures and files if they want. In the
+new app: settings → Messages → **Open the file**. It is encrypted there and kept as that person's own copy, to read
+under Old messages in the list of DMs. Nobody else gets anything from it, and it can't be written in.
+
+The file itself isn't encrypted, which the old app says; it should be deleted afterwards. If bringing it stops
+halfway, opening the same file again goes on from there. Two different files are kept beside each other.
+
+It is written by `apps/web/src/matrix/moveMessages.ts` and read by `bring` in `crates/app/web/page.js`: the line
+`purrlor messages 1`, four bytes with the length of the index (big-endian), the index as JSON, and the files one after
+the other. Whoever changes one has to change the other. `crates/dev/screens.mjs old` and `your-data.spec.ts` test them.
 
 ## By hand
 

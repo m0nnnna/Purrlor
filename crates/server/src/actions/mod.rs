@@ -7,6 +7,7 @@ mod marks;
 mod members;
 mod mentions;
 mod notify;
+mod old;
 mod posts;
 mod reports;
 mod roles;
@@ -184,6 +185,8 @@ impl Doing<'_> {
             Action::KeysAsk { key } => self.keys_ask(key).await,
             Action::KeysGive { session, sealed } => self.keys_give(session, sealed).await,
             Action::KeysGot { recovered } => self.keys_got(recovered).await,
+            Action::OldKeep { id, sealed, files } => self.old_keep(id, sealed, files).await,
+            Action::OldDrop {} => self.old_drop().await,
             Action::PostCreate { post, audience, text, files, repost, video } => self.post_create(post, audience, text, files, repost, video).await,
             Action::PostEdit { post, text, video } => self.post_edit(post, text, video).await,
             Action::PostView { post } => self.post_view(post).await,

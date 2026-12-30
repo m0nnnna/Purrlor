@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { useMatrixClient } from '../matrix/MatrixClientContext';
 import { useOwnProfile } from '../matrix/hooks/useOwnProfile';
 import { buildDataExport, type ExportProgress, type ExportResult } from '../matrix/dataExport';
+import { buildMove, type MoveProgress, type MoveResult } from '../matrix/moveMessages';
 import { deleteAccount, spacesOnlyYouRun, WrongPasswordError, type DeleteProgress } from '../matrix/deleteAccount';
+import { getRuntimeConfig } from './runtimeConfig';
 import { Modal } from '../components/Modal';
 import { clearDeviceCaches } from '../matrix/deviceCache';
 import './YourDataSettings.css';
@@ -116,6 +118,102 @@ function DownloadMyData() {
         </p>
       )}
       {error && <p className="nu-field__error">Couldn't make your download: {error}</p>}
+    </section>
+  );
+}
+
+function moveStatus(progress: MoveProgress | undefined): string {
+  if (!progress) return 'Starting…';
+  return progress.step === 'rooms'
+    ? `Reading your messages: ${progress.done} of ${progress.total} conversations…`
+    : `Downloading the files in them: ${progress.done} of ${progress.total}…`;
+}
+
+function MoveMyMessages() {
+  const mx = useMatrixClient();
+  const [includeFiles, setIncludeFiles] = useState(true);
+  const [running, setRunning] = useState(false);
+  const [progress, setProgress] = useState<MoveProgress>();
+  const [result, setResult] = useState<MoveResult>();
+  const [error, setError] = useState<string>();
+  const abortRef = useRef<AbortController>();
+
+  useEffect(() => () => abortRef.current?.abort(), []);
+
+  const start = async () => {
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setRunning(true);
+    setResult(undefined);
+    setError(undefined);
+    setProgress(undefined);
+    try {
+      const done = await buildMove(mx, { includeFiles, onProgress: setProgress, signal: controller.signal });
+      setResult(done);
+      if (done.counts.messages > 0) saveFile(done.blob, done.fileName);
+    } catch (err) {
+      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : 'Something went wrong');
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  return (
+    <section className="nu-your-data__section" data-nu-role="your-data-move">
+      <h3 className="nu-your-data__heading">Move my messages</h3>
+      <p className="nu-field__hint">
+        For moving to the new Purrlor. Everything else comes over by itself, but your direct messages and encrypted
+        channels can only be read here, with your keys. This puts them in one file, which you open in the new Purrlor
+        under Settings → Messages.
+      </p>
+      <p className="nu-field__hint">
+        <strong>The file isn't encrypted:</strong> whoever has it can read those conversations. Keep it to yourself, and
+        delete it once your messages are in the new Purrlor.
+      </p>
+      <label className="nu-field__checkbox-row">
+        <input
+          type="checkbox"
+          checked={includeFiles}
+          disabled={running}
+          data-nu-role="your-data-move-files"
+          onChange={(evt) => setIncludeFiles(evt.target.checked)}
+        />
+        Include the pictures and files in them
+      </label>
+      <div className="nu-your-data__actions">
+        {running ? (
+          <>
+            <span className="nu-your-data__status" role="status" data-nu-role="your-data-move-status">
+              {moveStatus(progress)}
+            </span>
+            <button type="button" className="nu-button nu-button--secondary" onClick={() => abortRef.current?.abort()}>
+              Stop
+            </button>
+          </>
+        ) : (
+          <button type="button" className="nu-button nu-button--primary" data-nu-role="your-data-move-start" onClick={() => void start()}>
+            Move my messages
+          </button>
+        )}
+      </div>
+      {result && (
+        <p className="nu-field__hint" role="status" data-nu-role="your-data-move-done">
+          {result.counts.messages === 0
+            ? 'There are no direct messages or encrypted channels to move. '
+            : `Done: ${plural(result.counts.messages, 'message', 'messages')} from ${plural(result.counts.talks, 'conversation', 'conversations')}${
+                includeFiles ? `, ${plural(result.counts.files, 'file', 'files')}` : ''
+              }. `}
+          {result.counts.filesFailed > 0 && `${plural(result.counts.filesFailed, 'file', 'files')} couldn't be downloaded. `}
+          {result.counts.undecryptable > 0 &&
+            `${plural(result.counts.undecryptable, 'message', 'messages')} couldn't be decrypted in this session: another one, or your recovery key, may have the keys. `}
+          {result.counts.messages > 0 && (
+            <button type="button" className="nu-your-data__link" onClick={() => saveFile(result.blob, result.fileName)}>
+              Save it again
+            </button>
+          )}
+        </p>
+      )}
+      {error && <p className="nu-field__error">Couldn't make the file: {error}</p>}
     </section>
   );
 }
@@ -275,6 +373,7 @@ export function YourDataSettings() {
   return (
     <div className="nu-your-data" data-nu-role="your-data-settings">
       <DownloadMyData />
+      {getRuntimeConfig().moving && <MoveMyMessages />}
       <section className="nu-your-data__section nu-your-data__section--danger" data-nu-role="your-data-delete">
         <h3 className="nu-your-data__heading">Delete my account</h3>
         <p className="nu-field__hint">

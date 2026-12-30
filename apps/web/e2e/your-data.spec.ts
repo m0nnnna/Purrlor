@@ -72,6 +72,7 @@ test('Download my data: what you sent, decrypted, with your files, and nobody el
   await send(page, 'only alice can read this');
 
   await openYourData(page);
+  await expect(role(page, 'your-data-move')).toHaveCount(0);
   const download = page.waitForEvent('download');
   await role(page, 'your-data-export-start').click();
   const file = await download;
@@ -92,6 +93,54 @@ test('Download my data: what you sent, decrypted, with your files, and nobody el
   const image = names.find((name) => name.startsWith('media/'));
   expect(image).toBe('media/swatch.png');
   expect(zip.get(image!)!.equals(PNG)).toBe(true);
+});
+
+test('Move my messages: both sides of DMs and encrypted rooms, with their files, in one file', async ({ page }) => {
+  test.setTimeout(180_000);
+  const [alice, bob] = await Promise.all([createUser('alice'), createUser('bob')]);
+  const { channelId } = await createSpaceWithChannel(alice, [bob]);
+  await sendText(bob, channelId, 'the server brings this over');
+  const dm = await api<{ room_id: string }>(alice, 'POST', '/createRoom', { preset: 'trusted_private_chat', is_direct: true, invite: [bob.userId] });
+  await api(bob, 'POST', `/join/${encodeURIComponent(dm.room_id)}`, {});
+  await api(alice, 'PUT', `/user/${encodeURIComponent(alice.userId)}/account_data/m.direct`, { [bob.userId]: [dm.room_id] });
+  await sendText(bob, dm.room_id, 'psst from bob');
+  const secretRoom = uniqueName('secret');
+  await api(alice, 'POST', '/createRoom', {
+    name: secretRoom,
+    preset: 'private_chat',
+    initial_state: [{ type: 'm.room.encryption', state_key: '', content: { algorithm: 'm.megolm.v1.aes-sha2' } }],
+  });
+
+  await logIn(page, alice, { moving: 'on' });
+  await role(page, 'server-rail-chat').click();
+  await role(page, 'channel-list-item').filter({ hasText: secretRoom }).getByText(secretRoom, { exact: true }).click();
+  await send(page, 'only alice can read this');
+  await role(page, 'composer-file-input').setInputFiles({ name: 'swatch.png', mimeType: 'image/png', buffer: PNG });
+  await role(page, 'composer-input').press('Enter');
+  await expect(role(page, 'message-image').or(page.locator('img[alt="swatch.png"]')).first()).toBeVisible();
+
+  await openYourData(page);
+  const download = page.waitForEvent('download');
+  await role(page, 'your-data-move-start').click();
+  const file = await download;
+  expect(file.suggestedFilename()).toMatch(new RegExp(`^purrlor-messages-${alice.localpart}-\\d{4}-\\d{2}-\\d{2}\\.purrlor$`));
+  await expect(role(page, 'your-data-move-done')).toContainText('3 messages from 2 conversations, 1 file');
+  const bytes = await readFile((await file.path())!);
+  if (process.env.E2E_KEEP_MOVED) await file.saveAs(process.env.E2E_KEEP_MOVED);
+  const magic = 'purrlor messages 1\n';
+  expect(bytes.subarray(0, magic.length).toString()).toBe(magic);
+  const start = magic.length + 4 + bytes.readUInt32BE(magic.length);
+  const index = JSON.parse(bytes.subarray(magic.length + 4, start).toString('utf8')) as {
+    talks: { name: string; dm: boolean; messages: { by: string; me?: boolean; text: string; files?: { name: string; from: number; size: number }[] }[] }[];
+  };
+  const talk = index.talks.find((one) => one.dm)!;
+  expect(talk.messages.map((message) => [message.text, message.me ?? false])).toEqual([['psst from bob', false]]);
+  const secret = index.talks.find((one) => one.name === secretRoom)!;
+  expect(secret.messages[0]).toMatchObject({ text: 'only alice can read this', me: true });
+  const [picture] = secret.messages[1].files!;
+  expect(picture.name).toBe('swatch.png');
+  expect(bytes.subarray(start + picture.from, start + picture.from + picture.size).equals(PNG)).toBe(true);
+  expect(bytes.toString('latin1')).not.toContain('the server brings this over');
 });
 
 test('Delete my account: the password is checked first, posts and page go, and the account is closed', async ({ page, request }) => {

@@ -102,6 +102,8 @@ pub struct Privacy {
     pub open: bool,
     /// There is a recovery key.
     pub backup: bool,
+    /// They brought messages from the old server.
+    pub old: bool,
     /// The account's other devices that want to be let in.
     pub asking: Vec<Asking>,
     /// This one wants to be, and shows this code.

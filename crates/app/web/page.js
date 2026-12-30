@@ -494,6 +494,81 @@ window.purrlor = (() => {
     }
   }
 
+  // --- Messages from the old Purrlor --------------------------------------------------------------------------
+  // The file is this line, the length of the index (4 bytes), the index as JSON, and then the files. `docs/importing.md`
+  // says more. The page keeps it open and gives Rust one piece at a time.
+  const BOOK = 'purrlor messages 1\n';
+  /** The most messages and bytes of them in one piece. The server takes 512 KB of it encrypted. */
+  const [PIECE, PIECE_BYTES] = [100, 150_000];
+  const books = new Map();
+  const listed = (value) => (Array.isArray(value) ? value : []);
+  const worded = (value, most) => (typeof value === 'string' ? value.slice(0, most) : '');
+  const counted = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : 0);
+
+  async function readBook(file) {
+    const start = BOOK.length + 4;
+    const head = new Uint8Array(await file.slice(0, start).arrayBuffer());
+    if (new TextDecoder().decode(head.subarray(0, BOOK.length)) !== BOOK || head.length < start) throw new Error('kind');
+    const files = start + new DataView(head.buffer).getUint32(BOOK.length);
+    if (files > file.size) throw new Error('short');
+    const index = JSON.parse(await file.slice(start, files).text());
+    const encoder = new TextEncoder();
+    const talks = listed(index.talks).map((talk) => {
+      const lines = listed(talk.messages).map((line) => ({
+        at: counted(line.at), by: worded(line.by, 200), me: line.me === true, text: worded(line.text, 60_000),
+        files: listed(line.files).slice(0, 10).map((one) => ({ name: worded(one.name, 200) || 'file', type: worded(one.type, 100), from: counted(one.from), size: counted(one.size) })),
+        lost: listed(line.lost).slice(0, 10).map((name) => worded(name, 200)),
+      }));
+      const pieces = [];
+      let bytes = 0;
+      for (const line of lines) {
+        const own = encoder.encode(JSON.stringify(line)).length;
+        if (!pieces.length || pieces.at(-1).length === PIECE || bytes + own > PIECE_BYTES) {
+          pieces.push([]);
+          bytes = 0;
+        }
+        pieces.at(-1).push(line);
+        bytes += own;
+      }
+      return { name: worded(talk.name, 200) || 'Conversation', dm: talk.dm === true, people: listed(talk.people).slice(0, 100).map((name) => worded(name, 200)), pieces };
+    }).filter((talk) => talk.pieces.length);
+    if (!talks.length) throw new Error('empty');
+    return { id: index.id, talks, from: files };
+  }
+
+  /** Reads the file that is chosen for `id`. */
+  function bring(id, tell) {
+    const chooser = document.createElement('input');
+    chooser.type = 'file';
+    chooser.onchange = async () => {
+      const [file] = chooser.files;
+      chooser.value = '';
+      if (!file) return;
+      try {
+        const book = await readBook(file);
+        books.set(id, { file, tell, ...book });
+        tell({ book: { id: book.id, talks: book.talks.map(({ pieces, ...talk }) => ({ ...talk, pieces: pieces.map((lines) => [lines[0].at, lines.length]) })) } });
+      } catch (error) {
+        console.info('not read:', error.message);
+        tell({ failed: error.message });
+      }
+    };
+    choosers.set(id, chooser);
+    return () => {
+      choosers.delete(id);
+      books.delete(id);
+    };
+  }
+  function bringPiece(id, talk, piece) {
+    const book = books.get(id);
+    book?.tell({ piece: book.talks[talk]?.pieces[piece] ?? null, gone: true });
+  }
+  /** Has another element take one of its files, as if it had been picked for that. */
+  function bringFile(id, into, from, size, name, type) {
+    const book = books.get(id);
+    if (book) takers.get(into)?.([new File([book.file.slice(book.from + from, book.from + from + size)], name, { type })]);
+  }
+
   let loading = null;
   const secrets = async () => {
     if (!window.purrlorSecret) await (loading ??= script('secret.js').catch((error) => {
@@ -1194,7 +1269,7 @@ window.purrlor = (() => {
   }
 
   // --- How Rust listens ------------------------------------------------------------------------------------
-  const listeners = { keep, feed, player, story, backstep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), play: ongoing('play', lives), onair, talk, press, unlock, tabs };
+  const listeners = { keep, feed, player, story, backstep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), play: ongoing('play', lives), onair, talk, press, unlock, tabs, bring };
   const stops = new Map();
   let next = 0;
   /** Starts one of the above that go on telling. `tell` gets JSON text. The number is for `stop`. */
@@ -1213,5 +1288,5 @@ window.purrlor = (() => {
     stops.delete(number);
   }
 
-  return { listen, stop, unpick, upload, still, source, sound, pauseStory, insert, bottom, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, copy, hold, call, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, whole, download, tellTabs, persist };
+  return { listen, stop, unpick, bringPiece, bringFile, upload, still, source, sound, pauseStory, insert, bottom, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, copy, hold, call, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, whole, download, tellTabs, persist };
 })();

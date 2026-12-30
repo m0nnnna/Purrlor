@@ -470,6 +470,18 @@ pub enum Action {
     /// This session has the secret now, by the recovery key or from another device.
     #[serde(rename = "keys.got")]
     KeysGot { recovered: bool },
+    /// Keeps something for this account alone: a piece of the messages it brought from the old server, sealed with
+    /// its own secret, and which files belong to it. The same ID again replaces it.
+    #[serde(rename = "old.keep")]
+    OldKeep {
+        id: Id,
+        sealed: ByteBuf,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<String>,
+    },
+    /// Deletes all of it.
+    #[serde(rename = "old.drop")]
+    OldDrop {},
 }
 
 impl Action {
@@ -554,6 +566,9 @@ pub enum Query {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<i64>,
     },
+    /// A piece that `old.keep` kept.
+    #[serde(rename = "old")]
+    Old { id: Id },
     /// The words that can't be said in a Space, for who can change them.
     #[serde(rename = "words")]
     Words { space: Id },
@@ -719,6 +734,12 @@ pub enum Answer {
     /// For `pins` and `threads`.
     #[serde(rename = "messages")]
     Messages { messages: Vec<Message>, more: bool },
+    /// `None` if there is none.
+    #[serde(rename = "old")]
+    Old {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sealed: Option<ByteBuf>,
+    },
     #[serde(rename = "words")]
     Words { words: Vec<String> },
     #[serde(rename = "reports")]

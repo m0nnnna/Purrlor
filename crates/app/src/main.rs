@@ -22,6 +22,7 @@ mod me;
 mod members;
 mod mentions;
 mod notify;
+mod old;
 mod page;
 mod profile;
 mod search;

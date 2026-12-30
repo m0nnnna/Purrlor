@@ -9,17 +9,17 @@ import { HOMESERVER, type TestUser } from './matrix';
 export const role = (page: Page | Locator, name: string) => page.locator(`[data-nu-role="${name}"]`);
 
 /** Opens the app locked to the test homeserver, as a deployment's `/config.json` would, at `path`. */
-export async function openApp(page: Page, path = '/'): Promise<void> {
+export async function openApp(page: Page, path = '/', config: Record<string, string> = {}): Promise<void> {
   // Anything the Content-Security-Policy blocks (deploy/security-headers.conf) shows in the output.
   page.on('console', (msg) => {
     if (msg.type() === 'error' && /Content Security Policy/i.test(msg.text())) console.log(`[csp] ${msg.text()}`);
   });
-  await page.route('**/config.json', (route) => route.fulfill({ json: { homeserver: HOMESERVER } }));
+  await page.route('**/config.json', (route) => route.fulfill({ json: { homeserver: HOMESERVER, ...config } }));
   await page.goto(path);
 }
 
-export async function logIn(page: Page, user: TestUser): Promise<void> {
-  await openApp(page);
+export async function logIn(page: Page, user: TestUser, config?: Record<string, string>): Promise<void> {
+  await openApp(page, '/', config);
   await expect(role(page, 'login-locked-homeserver')).toBeVisible();
   await page.getByLabel('Username').fill(user.localpart);
   await page.getByLabel('Password').fill(user.password);

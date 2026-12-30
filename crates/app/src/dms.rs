@@ -66,6 +66,7 @@ pub fn Dms(open: Option<Id>) -> Element {
     // Each with whether it is to be quiet.
     let all = use_memo(move || app.look(|store| store.dms()?.into_iter().map(|(space, badge)| Ok((store.level(space.id)? == Some(Level::Nothing), space, badge))).collect::<Result<Vec<_>, _>>()));
     let me = app.account().map(|account| account.id).unwrap_or(Id(Default::default()));
+    let privacy = use_privacy();
     rsx! {
         nav { class: "channels", "aria-label": "Direct messages",
             header {
@@ -89,6 +90,9 @@ pub fn Dms(open: Option<Id>) -> Element {
                 }
                 if all.read().is_empty() {
                     p { class: "quiet nobody", "You haven't written to anyone yet." }
+                }
+                if privacy.read().open && privacy.read().old {
+                    button { class: "link", onclick: move |_| app.go(At::Old(None)), "Old messages" }
                 }
             }
             CallBar {}

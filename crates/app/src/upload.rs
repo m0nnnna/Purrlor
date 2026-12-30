@@ -24,6 +24,11 @@ pub struct Sending {
 }
 
 impl Sending {
+    /// The server or the page won't have it, however often it is tried.
+    pub fn is_refused(&self) -> bool {
+        [Code::TooLarge, Code::BadRequest, Code::Forbidden].iter().any(|code| self.failed.as_deref() == Some(why(*code)))
+    }
+
     /// One that was sent before, such as the file of a draft.
     pub fn kept(key: u64, file: File) -> Self {
         Self { key, name: file.name.clone(), size: file.size, sent: file.size, claim: (0, 0), kind: file.kind.clone(), duration: 0.0, closed: None, file: Some(file), failed: None }

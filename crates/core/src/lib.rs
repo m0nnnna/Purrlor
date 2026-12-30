@@ -4,6 +4,7 @@ mod client;
 mod engine;
 mod keys;
 mod net;
+mod old;
 mod room;
 mod secret;
 mod store;
@@ -12,6 +13,7 @@ pub mod text;
 pub use client::{Client, Options, Status, ThreadShown};
 pub use engine::{Engine, Privacy, Recovery, Verdict};
 pub use net::{now, sleep, within};
+pub use old::{OldLine, OldPart, OldPiece, OldShelf, OldTalk, old_id};
 pub use room::Room;
 pub use purrlor_protocol as protocol;
 /// The store could not be read or written.

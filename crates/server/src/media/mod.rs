@@ -224,6 +224,7 @@ impl Sight {
             "select exists (select from profile_media where hash = $2) or exists (select from post_media x join posts p on p.id = x.post where x.hash = $2 and ", seen!("p", "$1"), ")
                 or exists (select from stories s where s.hash = $2 and ", live!("s"), ")
                 or exists (select from shown where account = $1 and hash = $2)
+                or exists (select from old_message_files where account = $1 and hash = $2)
                 or exists (select from streams where cover_hash = $2) or exists (select from stream_setups where cover_hash = $2 and account = $1)"
         )).bind(self.account.0).bind(hash).fetch_one(&mut *db).await?;
         if posted {
@@ -514,6 +515,7 @@ macro_rules! unused {
          and not exists (select from emotes where media = m.hash) and not exists (select from post_media where hash = m.hash)
          and not exists (select from profile_media where hash = m.hash)
          and not exists (select from stories where hash = m.hash) and not exists (select from old_files where hash = m.hash and keep)
+         and not exists (select from old_message_files where hash = m.hash)
          and not exists (select from streams where cover_hash = m.hash) and not exists (select from stream_setups where cover_hash = m.hash)"
     };
 }
