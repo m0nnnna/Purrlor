@@ -434,6 +434,23 @@ pub fn is_page_link(url: &str) -> bool {
     url.len() <= 2000 && url.strip_prefix("https://").is_some_and(|rest| rest.starts_with(|c: char| c.is_alphanumeric())) && !url.chars().any(|c| c.is_whitespace() || c.is_control() || "<>\"`\\".contains(c))
 }
 
+/// What someone who isn't signed in gets of public posts: `GET /api/v1/public/feed`. `files` are what opens
+/// their pictures, as for anyone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicPosts {
+    pub posts: Vec<Post>,
+    /// There are older ones.
+    pub more: bool,
+    pub files: crate::Addresses,
+}
+
+/// `GET /api/v1/public/profiles/<name>`, of someone who has switched their page on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicProfile {
+    pub profile: Profile,
+    pub files: crate::Addresses,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -472,21 +489,4 @@ mod tests {
             assert!(!is_page_link(bad), "{bad}");
         }
     }
-}
-
-/// What someone who isn't signed in gets of public posts: `GET /api/v1/public/feed`. `files` are what opens
-/// their pictures, as for anyone.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PublicPosts {
-    pub posts: Vec<Post>,
-    /// There are older ones.
-    pub more: bool,
-    pub files: crate::Addresses,
-}
-
-/// `GET /api/v1/public/profiles/<name>`, of someone who has switched their page on.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PublicProfile {
-    pub profile: Profile,
-    pub files: crate::Addresses,
 }

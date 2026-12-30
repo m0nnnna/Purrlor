@@ -104,10 +104,11 @@ jobs:
       - run: cargo build --locked -p purrlor-server --features test-sites --example test-server && cargo build --locked -p purrlor-server
       - run: npm ci && npx playwright install --with-deps chromium
         working-directory: apps/web
+      # The stories and streams make their own videos with it.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: node dev/passkeys.mjs
       - run: node dev/screens.mjs
       - run: node dev/calls.mjs
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: node dev/streams.mjs
       - run: node dev/live.mjs
       - run: node dev/peers.mjs
