@@ -81,7 +81,7 @@ async function device(name, options = {}) {
   page.on('pageerror', (error) => wrong.push(`${name}: ${error.message}`));
   page.on('console', (line) => {
     if (process.env.TALK) console.log(name, line.type(), line.text());
-    if (line.type() === 'error' && !/Failed to load resource|WebSocket connection|while trying to \(re\)connect|DataChannel error on \w+: User-Initiated Abort|data channel .\w+. closed unexpectedly/.test(line.text()) && !(fallen && /Failed to fetch/.test(line.text()))) wrong.push(`${name}: ${line.text()}`);
+    if (line.type() === 'error' && !/Failed to load resource|WebSocket connection|while trying to \(re\)connect|DataChannel error on \w+: User-Initiated Abort|data channel .\w+. closed unexpectedly/.test(line.text()) && !(fallen && /Failed to fetch|websocket error during connection establishment/.test(line.text()))) wrong.push(`${name}: ${line.text()}`);
   });
   return page;
 }
