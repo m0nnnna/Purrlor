@@ -163,8 +163,16 @@ fn unsent_messages_wait_their_turn_and_survive() {
     assert_eq!(test.shown(), ["one", "!two", "~three"]);
     assert_eq!(dos(test.engine.outgoing())[0].1, "three");
     let refused = test.engine.store.outbox().unwrap()[0].seq;
+    assert_eq!(test.engine.refused_word(refused), None);
     test.engine.retry(refused, 0).unwrap();
     assert_eq!(test.shown(), ["one", "~two", "~three"]);
+    // Refused for a word: the app can say which.
+    let mut blocked = Failure::from(Code::BlockedWord);
+    blocked.word = Some("fleas".into());
+    let id = dos(test.engine.outgoing()).first().map(|sent| sent.0);
+    let id = id.unwrap_or(next[0].0);
+    test.take(FromServer::Error { id: Some(id), failure: blocked });
+    assert_eq!(test.engine.refused_word(refused), Some("fleas"));
 }
 
 /// A new connection would only ask for more, and all of a person's devices share what they may ask.

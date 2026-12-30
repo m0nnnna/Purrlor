@@ -1,7 +1,7 @@
 //! Looking after a Space or the server: words that can't be said, reports, and people one wants nothing to do with.
 use super::*;
 use crate::words;
-use purrlor_protocol::{Account, Audience, MAX_DISPLAY, MAX_REASON, MAX_WORD, MAX_WORDS, Outcome, Reported};
+use purrlor_protocol::{A_DM, Account, Audience, MAX_DISPLAY, MAX_REASON, MAX_WORD, MAX_WORDS, Outcome, Reported};
 
 /// What a report keeps of what something said.
 const SAID: usize = 500;
@@ -114,7 +114,7 @@ impl Doing<'_> {
                 let dm = here.space.dm.is_some();
                 let author = self.author(&row.by).await?;
                 if dm {
-                    return Ok(Case { space: None, author, place: "a DM".into(), text: said.into() });
+                    return Ok(Case { space: None, author, place: A_DM.into(), text: said.into() });
                 }
                 Ok(Case { space: Some(space), author, place: format!("#{} · {}", there.name, here.space.name), text: row.text })
             }

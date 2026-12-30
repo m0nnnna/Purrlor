@@ -142,18 +142,24 @@ impl Client {
     /// Does something and waits until the server has or won't. For what the person watches happen. One that is
     /// refused is not kept.
     pub async fn settle(&self, action: Action) -> Result<(), Code> {
+        self.settle_saying(action).await.map_err(|(code, _)| code)
+    }
+
+    /// The same, and which blocked word it was refused for.
+    pub async fn settle_saying(&self, action: Action) -> Result<(), (Code, Option<String>)> {
         let mut changed = self.changed();
-        let seq = self.act(action).map_err(|_| Code::Unknown)?;
+        let seq = self.act(action).map_err(|_| (Code::Unknown, None))?;
         loop {
-            let pending = self.store(|store| store.outbox()).map_err(|_| Code::Unknown)?.into_iter().find(|pending| pending.seq == seq);
+            let pending = self.store(|store| store.outbox()).map_err(|_| (Code::Unknown, None))?.into_iter().find(|pending| pending.seq == seq);
             match pending {
                 None => return Ok(()),
                 Some(pending) => if let Some(why) = pending.failed {
+                    let word = self.refused_word(seq);
                     let _ = self.drop_unsent(seq);
-                    return Err(why);
+                    return Err((why, word));
                 }
             }
-            changed.changed().await.map_err(|_| Code::HomeOffline)?;
+            changed.changed().await.map_err(|_| (Code::HomeOffline, None))?;
         }
     }
 
@@ -344,6 +350,11 @@ impl Client {
 
     pub fn retry(&self, seq: i64) -> rusqlite::Result<()> {
         self.with(|engine| engine.retry(seq, now()))
+    }
+
+    /// Which word something was refused for.
+    pub fn refused_word(&self, seq: i64) -> Option<String> {
+        self.shared.engine().refused_word(seq).map(str::to_owned)
     }
 
     pub fn drop_unsent(&self, seq: i64) -> rusqlite::Result<()> {

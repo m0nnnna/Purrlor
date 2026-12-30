@@ -31,7 +31,7 @@ node dev/import.mjs
 `cargo test` includes `core/tests/network.rs`, which cuts the network 1,000 times and takes about 40 seconds,
 and `core/tests/roles.rs`, which changes roles and channels at random and takes about 20. Who may do what is
 decided by `protocol/src/can.rs` alone, and `server/tests/roles.rs` tries to get around it.
-The last six need `npm ci` in `apps/web`, for Playwright. `dev/screens.mjs` plays twenty-nine stories with the real
+The last six need `npm ci` in `apps/web`, for Playwright. `dev/screens.mjs` plays thirty-four stories with the real
 screens (one of them needs Playwright's whole Chromium, since the headless shell shows no notifications); give it one's name to run only that, and `SHOTS=folder` for pictures. `dev/speed.mjs` measures the app
 against the plan's targets: run it on the full build, with nothing else going on.
 
@@ -219,6 +219,14 @@ How it hangs together:
   GStreamer (`sound.rs`, which mixes everyone and takes the echo out), and pictures reach the page as JPEGs that it
   asks for (`pictures.rs`), no larger than they are shown. The feature `made-up-camera` puts a drawn picture in
   place of the camera, for tests.
+
+- **What others do to a message:** `app/src/marks.rs` (reactions and pins), `polls.rs` and `threads.rs` draw them, and
+  `chat.rs` asks for them from the row's tools (on a phone most are behind "More"). What a person may do is looked up
+  once per channel (`Rights`), not by every row. A thread is a panel beside the chat, and the whole screen on a phone.
+- **Moderation:** `app/src/reports.rs` is the window that reports, the lists at `/s/{space}/reports` and `/reports`,
+  and a Space's blocked words. `people.rs` is nicknames and blocking: what someone blocked wrote is closed and not in
+  the page until it is asked for, and a DM with them isn't listed. The stories `marks`, `threads`, `polls`,
+  `moderation` and `blocking` of `dev/screens.mjs` cover them.
 
 The proofs that decided for Dioxus (the same screen in Dioxus and Slint, a call through LiveKit's Rust SDK with
 its picture passed to the Linux web view, and the Android build) are in the history: `git show a6b665d`.

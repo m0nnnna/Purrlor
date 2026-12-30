@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, rc::Rc};
 
 use dioxus::prelude::*;
 use futures_channel::oneshot;
-use purrlor_core::{Badge, Client, Place, Status, Store, now, protocol::{Account, Action, Channel, Code, Failure, File, Feed, Id, Kind, Member, Permission, Post}};
+use purrlor_core::{Badge, Client, Place, Status, Store, now, protocol::{Account, Action, Channel, Code, Failure, File, Feed, Id, Kind, Member, Permission, Post, Reported}};
 use serde_json::{Value, json};
 
 use crate::{host, page, words};
@@ -38,6 +38,8 @@ pub enum At {
     Watch(Watching),
     /// One live stream's page, also once it is over.
     Live(Id),
+    /// What was reported in a Space, or for the server's admins all of it.
+    Reports(Option<Id>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -91,6 +93,8 @@ impl At {
         let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
         match parts[..] {
             ["s", space] => space.parse().map_or(Self::Nowhere, |space| Self::Space(space, None)),
+            ["s", space, "reports"] => space.parse().map_or(Self::Nowhere, |space| Self::Reports(Some(space))),
+            ["reports"] => Self::Reports(None),
             ["s", space, "posts"] => space.parse().map_or(Self::Nowhere, |space| Self::Feed(Feed::Space(space))),
             ["s", space, channel] => space.parse().map_or(Self::Nowhere, |space| Self::Space(space, channel.parse().ok())),
             ["invite", invite] => invite_at(invite).map_or(Self::Nowhere, |(invite, server)| Self::Invite(invite, server)),
@@ -133,6 +137,8 @@ impl At {
             Self::Watch(Watching::Following) => "/watch/following".into(),
             Self::Watch(Watching::Live) => "/watch/live".into(),
             Self::Live(stream) => format!("/live/{stream}"),
+            Self::Reports(None) => "/reports".into(),
+            Self::Reports(Some(space)) => format!("/s/{space}/reports"),
             Self::Watch(Watching::Search(ref words)) => format!("/watch/search/{}", encoded(words)),
         }
     }
@@ -175,6 +181,11 @@ pub enum Open {
     NewStory,
     /// Going live, and how that goes.
     GoLive,
+    /// A channel's pinned messages.
+    Pins(Id, Id),
+    /// Telling the moderators about something: what it is called, and for a DM's message what it said, which the
+    /// server can't read.
+    Report(Reported, String, Option<String>),
 }
 
 /// A message someone wants to be taken to.
@@ -183,6 +194,8 @@ pub struct Found {
     pub channel: Id,
     pub message: Id,
     pub n: i64,
+    /// The message whose thread it is in.
+    pub thread: Option<Id>,
     /// The server has been asked for what is around it.
     pub asked: bool,
 }
@@ -214,6 +227,8 @@ pub struct App {
     pub at: Signal<At>,
     pub open: Signal<Option<Open>>,
     pub goto: Signal<Option<Found>>,
+    /// The thread on the screen: its channel and the message it began with.
+    pub thread: Signal<Option<(Id, Id)>>,
     pub notes: Signal<Vec<Note>>,
     /// The page is in front of someone.
     pub looking: Signal<bool>,
@@ -282,6 +297,7 @@ impl App {
             at: use_signal(|| At::read(&host::path())),
             open: use_signal(|| None),
             goto: use_signal(|| None),
+            thread: use_signal(|| None),
             notes: use_signal(Vec::new),
             looking: use_signal(|| true),
             idle: use_signal(|| false),
@@ -303,6 +319,7 @@ impl App {
         self.status.set(Status::Connecting);
         self.open.set(None);
         self.goto.set(None);
+        self.thread.set(None);
         let before = self.now();
         self.client.set(Some(Rc::new(Handle(client.clone()))));
         if let Some(before) = before {
@@ -394,10 +411,10 @@ impl App {
     /// Does something and says why if it can't be done. True if it was.
     pub async fn settle(&self, action: Action) -> bool {
         let Some(client) = self.now() else { return false };
-        match client.settle(action).await {
+        match client.settle_saying(action).await {
             Ok(()) => true,
-            Err(code) => {
-                self.say_bad(words::why(code));
+            Err((code, word)) => {
+                self.say_bad(words::refused(code, word.as_deref()));
                 false
             }
         }

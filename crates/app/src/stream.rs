@@ -2,12 +2,12 @@
 use std::{rc::Rc, time::Duration};
 
 use dioxus::prelude::*;
-use purrlor_core::{Room, Status, now, sleep, protocol::{Action, Answer, Code, File, Id, MAX_TITLE, Query, Replay, Stream, StreamPage}};
+use purrlor_core::{Room, Status, now, sleep, protocol::{Action, Answer, Code, File, Id, MAX_TITLE, Query, Replay, Reported, Stream, StreamPage}};
 use serde_json::json;
 
 use crate::{
     files, golive::use_air, host, live::{self, use_lives}, page::{self, use_page}, social::{Face, Who, called},
-    state::{App, At, Watching, use_app}, stream_chat::Chat, ui::{Dialog, Field, Icon}, video::running, words,
+    state::{App, At, Open, Watching, use_app}, stream_chat::Chat, ui::{Dialog, Field, Icon}, video::running, words,
 };
 
 /// What `get stream` said, and when.
@@ -502,6 +502,9 @@ fn About(id: Id, stream: Stream, title: String, own: bool, moderator: bool) -> E
                         button { class: "wide danger", r#type: "button", onclick: move |_| asking.set(Some(Asking::Delete)), "Delete" }
                     }
                 }
+            }
+            if !own {
+                button { class: "link", r#type: "button", onclick: { let what = format!("a stream of {}", crate::social::called(&stream.by)); move |_| app.show(Open::Report(Reported::Stream { stream: id }, what.clone(), None)) }, "Report" }
             }
             if renaming() && own {
                 Rename { id, title: stream.title.clone(), done: move |()| renaming.set(false) }

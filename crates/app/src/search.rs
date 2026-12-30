@@ -2,11 +2,13 @@
 use dioxus::prelude::*;
 use purrlor_core::{protocol::{Answer, Hit, Id, Kind, Query}, text};
 
-use crate::{files, state::{At, Found, use_app}, ui::{Dialog, Field, Pick, Switch}, words};
+use crate::{files, people::{self, use_blocked}, state::{At, Found, use_app, use_crowd}, ui::{Dialog, Field, Pick, Switch}, words};
 
 #[component]
 pub fn Search(space: Id, channel: Option<Id>) -> Element {
     let app = use_app();
+    let crowd = use_crowd();
+    let blocked = use_blocked();
     let channels = use_memo(move || app.channels(space));
     let wanted = use_signal(String::new);
     let author = use_signal(String::new);
@@ -77,16 +79,16 @@ pub fn Search(space: Id, channel: Option<Id>) -> Element {
                         p { class: "quiet", role: "status", "Nothing found." }
                     }
                     ul { class: "hits", "aria-label": "Results",
-                        for Hit { channel, message } in all {
+                        for Hit { channel, message } in all.into_iter().filter(|hit| !blocked.read().contains(&hit.message.by)) {
                             li { key: "{message.id}",
                                 button { r#type: "button",
                                     onclick: move |_| {
                                         let mut goto = app.goto;
-                                        goto.set(Some(Found { channel, message: message.id, n: message.n, asked: false }));
+                                        goto.set(Some(Found { channel, message: message.id, n: message.n, thread: message.thread, asked: false }));
                                         app.close();
                                         app.go(At::Space(space, Some(channel)));
                                     },
-                                    span { class: "head", b { {words::short(&message.by)} } span { "#{name(channel)}" } time { {words::moment(message.at, purrlor_core::now())} } }
+                                    span { class: "head", b { {people::called(&crowd.read(), &message.by)} } span { "#{name(channel)}" } time { {words::moment(message.at, purrlor_core::now())} } }
                                     span { class: "preview", {text::plain(&message.text).chars().take(200).collect::<String>()} }
                                     if !message.files.is_empty() {
                                         small { {files::list(&message.files)} }

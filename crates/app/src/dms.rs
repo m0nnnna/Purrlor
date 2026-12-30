@@ -3,7 +3,7 @@ use dioxus::prelude::*;
 use purrlor_core::{Privacy, now, protocol::{Account, Action, Asking, Code, Id, Level, Space}};
 use serde_json::json;
 
-use crate::{call::CallBar, host, page, social::{self, To}, state::{App, Ask, At, Open, use_app}, ui::{Avatar, Dialog, Field, Icon, Pick, Switch}, words};
+use crate::{call::CallBar, host, page, people::use_blocked, social::{self, To}, state::{App, Ask, At, Open, use_app}, ui::{Avatar, Dialog, Field, Icon, Pick, Switch}, words};
 
 /// What a DM is called: what its people named it, or else who they are.
 pub fn title(space: &Space, me: Id) -> String {
@@ -13,6 +13,11 @@ pub fn title(space: &Space, me: Id) -> String {
     let mut others: Vec<&str> = space.dm.iter().flat_map(|dm| &dm.people).filter(|person| person.id != me).map(|person| words::short(&person.name)).collect();
     others.sort_unstable();
     if others.is_empty() { "Only you".into() } else { others.join(", ") }
+}
+
+/// Whether it is the DM of two with somebody who is blocked.
+pub fn shut(space: &Space, blocked: &std::collections::BTreeSet<String>) -> bool {
+    space.dm.as_ref().is_some_and(|dm| dm.pair && dm.people.iter().any(|person| blocked.contains(&person.name)))
 }
 
 /// Whether this device can read DMs, and what else there is to do about it.
@@ -64,7 +69,9 @@ pub async fn write_to(app: App, people: Vec<Id>) -> bool {
 pub fn Dms(open: Option<Id>) -> Element {
     let app = use_app();
     // Each with whether it is to be quiet.
-    let all = use_memo(move || app.look(|store| store.dms()?.into_iter().map(|(space, badge)| Ok((store.level(space.id)? == Some(Level::Nothing), space, badge))).collect::<Result<Vec<_>, _>>()));
+    // The one with somebody blocked isn't listed: it can still be got to from where they are unblocked.
+    let blocked = use_blocked();
+    let all = use_memo(move || app.look(|store| store.dms()?.into_iter().filter(|(space, _)| !shut(space, &blocked.read())).map(|(space, badge)| Ok((store.level(space.id)? == Some(Level::Nothing), space, badge))).collect::<Result<Vec<_>, _>>()));
     let me = app.account().map(|account| account.id).unwrap_or(Id(Default::default()));
     let privacy = use_privacy();
     rsx! {

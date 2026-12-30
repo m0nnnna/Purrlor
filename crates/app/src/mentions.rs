@@ -26,12 +26,12 @@ pub fn offers(begun: &str, place: &Place, channel: &Channel, crowd: &Crowd, me: 
     let server = me.split_once(':').map_or("", |(_, server)| server);
     let sees = |member| place.space.standing(&place.roles, member).can(Permission::ChannelSee, Some(&channel.rules), 0);
     let mut found: Vec<Offer> = crowd.0.values()
-        .filter(|member| member.name != me && (fits(&member.name) || fits(words::short(&member.name))) && sees(member))
+        .filter(|member| member.name != me && (fits(&member.name) || fits(words::short(&member.name)) || (!member.nick.is_empty() && fits(&member.nick))) && sees(member))
         .take(OFFERED)
         .map(|member| {
             let local = member.name.split_once(':').is_some_and(|(_, theirs)| theirs == server);
             let write = if local { words::short(&member.name) } else { member.name.trim_start_matches('@') };
-            Offer { write: write.into(), about: String::new() }
+            Offer { write: write.into(), about: member.nick.clone() }
         })
         .collect();
     if may(place, Permission::MentionEveryone, Some(channel)) {

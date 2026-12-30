@@ -238,6 +238,8 @@ all use it, so they can't come to disagree. An event that isn't newer than the m
 - **Reactions:** `message.react { message, what, on }`, with `message.react`. `what` is one emoji, or a custom emote of
   the Space as `:name:`. Someone's own can always be taken back. At most 20 different ones, and 1,000 reactions
   and votes together.
+- **One message:** `get message { space, channel, message }` answers `messages` with that one, also an answer in a
+  thread, for who can see it: what an app goes by when a report or a list points at something it doesn't hold.
 - **Pins:** `message.pin { message, pinned }`, with `message.pin`. 100 in a channel. `get pins { space, channel }` answers
   `messages`, newest first.
 - **Threads:** a message sent with `thread` is an answer to that one, and isn't shown among the channel's. One level

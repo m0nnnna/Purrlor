@@ -545,6 +545,9 @@ pub enum Query {
     /// The audit log, newest first.
     #[serde(rename = "audit")]
     Audit { space: Id, #[serde(default)] before: Option<i64> },
+    /// One message, whether it is in a thread or not, for who can see it: what a report or a list points at.
+    #[serde(rename = "message")]
+    Message { space: Id, channel: Id, message: Id },
     /// A channel's pinned messages, newest first.
     #[serde(rename = "pins")]
     Pins { space: Id, channel: Id },

@@ -266,6 +266,12 @@ impl Social {
         spots.push((which, spot));
     }
 
+    /// All of them, after blocking or unblocking someone: the server leaves different things out now.
+    pub fn forget_feeds(&mut self) {
+        self.feeds.write().clear();
+        self.spots.write().clear();
+    }
+
     /// A feed that is no longer what it was, such as home after following someone.
     pub fn forget(mut self, feed: Feed) {
         self.feeds.write().retain(|((there, _), _)| *there != feed);

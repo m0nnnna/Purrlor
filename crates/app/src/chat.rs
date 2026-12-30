@@ -2,12 +2,13 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use purrlor_core::{Place, Shown, now, protocol::{Action, Channel, Id, Kind, MAX_FILES, MAX_TEXT, Level, Message, Permission}, text::{self, Block, Span}};
+use purrlor_core::{Place, Shown, now, protocol::{Action, Channel, Code, Id, Kind, MAX_FILES, MAX_TEXT, Level, Message, Permission, Reported}, text::{self, Block, Span}};
 use serde_json::json;
 
 use crate::{
     call::{CallBar, Stage, use_calls}, dms, embeds::Embeds, emotes::{self, Drawn, Emotes, Picker, Suggestions}, files::{self, Files},
-    mentions::{self, Marks, Offers}, page::{self, use_page}, shell::icon, state::{Ask, At, Found, Open, color, may, use_app, use_crowd}, ui::{Avatar, Icon}, upload::{Chosen, use_uploads}, words,
+    marks::{self, Picking, Reactions}, mentions::{self, Marks, Offers}, page::{self, use_page}, people::{self, use_blocked}, polls::{NewPoll, PollCard}, shell::icon,
+    state::{Ask, At, Found, Open, color, may, use_app, use_crowd}, threads::{ThreadList, ThreadPanel}, ui::{Avatar, Dialog, Icon}, upload::{Chosen, use_uploads}, words,
 };
 
 /// Drawn before a channel shows. The rest comes once it is on the screen.
@@ -21,37 +22,62 @@ const NONE_YET: i64 = i64::MAX;
 /// Messages of one person within this time are drawn as one.
 const TOGETHER: i64 = 5 * 60 * 1000;
 
-/// What the parts of a channel's screen tell each other.
+/// What this person may do here, looked up once for all the rows: they draw again only when it changes.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Rights {
+    pub me: String,
+    pub react: bool,
+    pub delete: bool,
+}
+
+/// What the parts of a channel's screen tell each other. A thread beside it has one of its own.
 #[derive(Clone, Copy, PartialEq)]
-struct Talk {
-    space: Id,
-    channel: Id,
+pub struct Talk {
+    pub space: Id,
+    pub channel: Id,
+    /// The message whose thread this is.
+    pub thread: Option<Id>,
     /// It is a DM.
-    dm: bool,
-    reply: Signal<Option<Id>>,
-    editing: Signal<Option<Id>>,
+    pub dm: bool,
+    pub reply: Signal<Option<Id>>,
+    pub editing: Signal<Option<Id>>,
     /// The message whose buttons show.
-    chosen: Signal<Option<Id>>,
+    pub chosen: Signal<Option<Id>>,
+    /// What was refused, to be written again: which message it was a change of, and what it said.
+    pub back: Signal<Option<(Option<Id>, String)>>,
     /// Where in the channel the page is: from this number on,
     low: Signal<i64>,
     /// and up to before this one, or up to the newest.
     before: Signal<Option<i64>>,
     /// The first message after this number was new.
-    mark: Signal<Option<i64>>,
+    pub mark: Signal<Option<i64>>,
     /// The first and last number drawn from the middle of the channel, while it is shown from there.
     was: CopyValue<Option<(i64, i64)>>,
 }
 
 impl Talk {
-    fn list(&self) -> String {
-        format!("list-{}", self.channel)
+    /// Of a thread. Its root and the channel's are both on the screen, so they can't be called the same.
+    pub fn beside(mut self, thread: Id) -> Self {
+        (self.thread, self.reply, self.editing, self.chosen, self.back, self.was) = (Some(thread), Signal::new(None), Signal::new(None), Signal::new(None), Signal::new(None), CopyValue::new(None));
+        self
+    }
+
+    pub fn list(&self) -> String {
+        if self.thread.is_some() { "thread-list".into() } else { format!("list-{}", self.channel) }
     }
 
     fn field(&self) -> String {
-        format!("write-{}", self.channel)
+        format!("write-{}", self.thread.unwrap_or(self.channel))
+    }
+
+    pub fn row(&self, message: Id) -> String {
+        format!("{}-{message}", if self.thread.is_some() { "t" } else { "m" })
     }
 
     fn to_newest(mut self) {
+        if self.thread.is_some() {
+            return page::call("bottom", &[json!(self.list())]);
+        }
         let app = use_app_now();
         let low = app.now().and_then(|client| client.store(|store| store.step(self.channel, i64::MAX, FIRST, true)).ok().flatten());
         let away = self.was.write().take().is_some();
@@ -67,6 +93,9 @@ impl Talk {
 
     /// Shows one message. If this device doesn't hold that part of the channel, the server is asked for it.
     fn show(mut self, message: Id) {
+        if self.thread.is_some() {
+            return page::call("show", &[json!(self.list()), json!(self.row(message))]);
+        }
         let app = use_app_now();
         let found = app.now().and_then(|client| {
             client.store(|store| {
@@ -83,7 +112,7 @@ impl Talk {
         let drawn = app.now().is_some_and(|client| client.past(self.channel).ok().flatten().is_some_and(|(all, _, _)| all.iter().any(|shown| shown.message.id == message)));
         if !drawn {
             if !whole {
-                return self.go_to(Found { channel: self.channel, message, n, asked: false });
+                return self.go_to(Found { channel: self.channel, message, n, thread: None, asked: false });
             }
             self.was.set(None);
             if let Some(client) = app.now() {
@@ -94,7 +123,7 @@ impl Talk {
                 self.before.set(before);
             }
         }
-        page::call("show", &[json!(self.list()), json!(format!("m-{message}"))]);
+        page::call("show", &[json!(self.list()), json!(self.row(message))]);
     }
 
     fn go_to(self, found: Found) {
@@ -118,6 +147,8 @@ pub fn Chat(space: Id, channel: Id) -> Element {
         let counts = badge.peek().as_ref().map(|badge| badge.counts).unwrap_or_default();
         Talk {
             space, channel,
+            thread: None,
+            back: Signal::new(None),
             dm: app.look(|store| store.dm(space)).is_some(),
             reply: Signal::new(None),
             editing: Signal::new(None),
@@ -129,8 +160,16 @@ pub fn Chat(space: Id, channel: Id) -> Element {
         }
     });
     use_context_provider(|| talk);
+    let blocked = use_blocked();
     let emotes = use_memo(move || app.look(|store| store.emotes(space)));
     use_context_provider(|| Emotes(emotes));
+    let rights = use_memo(move || {
+        let there = app.channels(space).into_iter().find(|badge| badge.channel.id == channel).map(|badge| badge.channel);
+        let place = app.place(space);
+        let can = |permission| place.as_ref().is_some_and(|place: &Place| may(place, permission, there.as_ref()));
+        Rights { me: app.account().map(|account| account.name).unwrap_or_default(), react: can(Permission::MessageReact), delete: can(Permission::MessageDelete) }
+    });
+    use_context_provider(|| rights);
 
     // The server sends a channel's messages for as long as it is open.
     use_effect(move || {
@@ -139,6 +178,10 @@ pub fn Chat(space: Id, channel: Id) -> Element {
         }
     });
     use_drop(move || {
+        let mut thread = app.thread;
+        if thread.peek().is_some_and(|(there, _)| there == channel) {
+            thread.set(None);
+        }
         // Someone who went elsewhere before they got there isn't taken there later.
         let mut goto = app.goto;
         if goto.peek().is_some_and(|found| found.channel == channel) {
@@ -161,6 +204,12 @@ pub fn Chat(space: Id, channel: Id) -> Element {
     // On a phone there is room for the call or for the messages.
     let written = use_signal(|| !*app.narrow.peek());
     let voice = kind == Kind::Voice;
+    let mut threads = use_signal(|| false);
+    let thread = (app.thread)().filter(|(there, _)| *there == channel).map(|(_, root)| root);
+    // A DM of two with someone who is blocked: nothing can be written there.
+    let shut = dm.as_ref().filter(|dm| dm.pair).and_then(|dm| {
+        dm.people.iter().find(|person| person.id != there.me.account && blocked.read().contains(&person.name)).cloned()
+    });
     rsx! {
         main { class: "chat", "aria-label": "{name}",
             // The lists, where the call is shown otherwise, aren't on the screen.
@@ -177,6 +226,10 @@ pub fn Chat(space: Id, channel: Id) -> Element {
                 if !talk.dm {
                     button { class: "plain", title: "Search this channel", "aria-label": "Search this channel", onclick: move |_| app.show(Open::Search(space, Some(channel))), Icon { name: "search" } }
                 }
+                if !talk.dm && kind != Kind::Voice {
+                    button { class: "plain", title: "Threads", "aria-label": "Threads", onclick: move |_| threads.set(true), Icon { name: "thread" } }
+                }
+                button { class: "plain", title: "Pinned messages", "aria-label": "Pinned messages", onclick: move |_| app.show(Open::Pins(space, channel)), Icon { name: "pin" } }
                 button { class: "plain", title: "Notifications", "aria-label": "Notifications", onclick: move |_| app.show(Open::Notify(space, channel)), Icon { name: bell } }
                 if talk.dm {
                     button { class: "plain", title: "Who is in this", "aria-label": "Who is in this", onclick: move |_| app.show(Open::Dm(space)), Icon { name: "people" } }
@@ -192,7 +245,20 @@ pub fn Chat(space: Id, channel: Id) -> Element {
             }
             if !voice || written() || !calls.is_in(channel) {
                 Timeline { space, channel, name: name.clone() }
-                Composer { space, channel, name: name.clone(), slowmode, allowed: may(&there, Permission::MessageSend, Some(&badge.channel)), attach: may(&there, Permission::MessageFiles, Some(&badge.channel)), timeout: there.me.timeout }
+                if let Some(person) = shut {
+                    p { class: "composer closed", "You blocked {words::short(&person.name)}. " button { class: "link", onclick: move |_| app.act(Action::PersonBlock { account: person.id, blocked: false }), "Unblock" } }
+                } else {
+                    Composer { space, channel, name: name.clone(), slowmode, allowed: may(&there, Permission::MessageSend, Some(&badge.channel)), attach: may(&there, Permission::MessageFiles, Some(&badge.channel)), timeout: there.me.timeout }
+                }
+            }
+        }
+        if threads() {
+            ThreadList { space, channel, mark: (talk.mark)(), onclose: move |()| threads.set(false) }
+        }
+        if let Some(root) = thread {
+            // A list of one, for the key: each thread has its own state.
+            for root in [root] {
+                ThreadPanel { key: "{root}", space, channel, root, name: name.clone(), slowmode, allowed: may(&there, Permission::MessageSend, Some(&badge.channel)), attach: may(&there, Permission::MessageFiles, Some(&badge.channel)), timeout: there.me.timeout }
             }
         }
     }
@@ -200,18 +266,22 @@ pub fn Chat(space: Id, channel: Id) -> Element {
 
 /// A message and how it is drawn next to the ones around it.
 #[derive(Debug, Clone, PartialEq)]
-struct Line {
-    shown: Shown,
+pub struct Line {
+    pub shown: Shown,
     /// Right after another by the same person, so without the name.
     follows: bool,
     /// The first of a day.
     day: Option<String>,
     /// The first new one.
     new: bool,
+    /// Its thread has been answered in since they were last here.
+    answered: bool,
 }
 
-fn lines(all: Vec<Shown>, first: bool, mark: Option<i64>) -> Vec<Line> {
+pub fn lines(all: Vec<Shown>, first: bool, mark: Option<i64>) -> Vec<Line> {
     let today = words::day(now());
+    // Threads aren't read one by one: what was answered after the last message they read is new.
+    let read = mark.and_then(|mark| all.iter().rev().find(|shown| shown.message.n > 0 && shown.message.n <= mark).map(|shown| shown.message.at));
     let mut lines: Vec<Line> = Vec::with_capacity(all.len());
     for shown in all {
         let message = &shown.message;
@@ -222,7 +292,8 @@ fn lines(all: Vec<Shown>, first: bool, mark: Option<i64>) -> Vec<Line> {
         let new = mark.is_some_and(|mark| message.n > mark && before.is_some_and(|before| before.n <= mark && before.n > 0));
         let near = before.is_some_and(|before| before.by == message.by && !before.deleted && (0..TOGETHER).contains(&(message.at - before.at)));
         let follows = near && !new_day && !new && message.reply.is_none();
-        lines.push(Line { follows, day: new_day.then(|| words::day_name(day, today)), new, shown });
+        let answered = message.marks.replies.as_ref().is_some_and(|replies| read.is_some_and(|read| replies.at > read));
+        lines.push(Line { follows, day: new_day.then(|| words::day_name(day, today)), new, answered, shown });
     }
     lines
 }
@@ -272,6 +343,14 @@ fn Timeline(space: Id, channel: Id, name: String) -> Element {
     use_effect(move || {
         app.changed();
         let Some(found) = (app.goto)().filter(|found| found.channel == channel) else { return };
+        // One in a thread is shown there.
+        if let Some(root) = found.thread {
+            let mut thread = app.thread;
+            if *thread.peek() != Some((channel, root)) {
+                thread.set(Some((channel, root)));
+            }
+            return;
+        }
         let Some(client) = app.now() else { return };
         let mut goto = app.goto;
         if !found.asked {
@@ -290,7 +369,7 @@ fn Timeline(space: Id, channel: Id, name: String) -> Element {
                 Some((all, _, _)) if all.is_empty() => {}
                 Some(_) => {
                     goto.set(None);
-                    page::call("show", &[json!(talk.list()), json!(format!("m-{}", found.message))]);
+                    page::call("show", &[json!(talk.list()), json!(talk.row(found.message))]);
                 }
                 None => {
                     goto.set(None);
@@ -433,21 +512,49 @@ fn Timeline(space: Id, channel: Id, name: String) -> Element {
 }
 
 #[component]
-fn Row(line: Line) -> Element {
+pub fn Row(line: Line) -> Element {
     let talk = use_context::<Talk>();
     let app = use_app();
     let crowd = use_crowd();
-    let Line { shown: Shown { message, sending, failed, pending, doubt }, follows, day, new } = line;
+    let blocked = use_blocked();
+    let Line { shown: Shown { message, sending, failed, pending, doubt }, follows, day, new, answered } = line;
     let id = message.id;
     let closed = is_closed(&message);
     let by = use_hook(|| message.by.clone());
-    let color = use_memo(move || crowd.read().0.get(&by).and_then(|member| color(&app.place(talk.space)?, member)));
+    let color = use_memo({
+        let by = by.clone();
+        move || crowd.read().0.get(&by).and_then(|member| color(&app.place(talk.space)?, member))
+    });
+    let hidden = use_memo(move || blocked.read().contains(&by));
+    // Seen all the same, until the row goes.
+    let mut revealed = use_signal(|| false);
     let editing = use_memo(move || *talk.editing.read() == Some(id));
     let on = use_memo(move || *talk.chosen.read() == Some(id));
+    let mut adding = use_signal(|| false);
+    let sheet = use_signal(|| false);
     let mut chosen = talk.chosen;
     let account = crowd.read().0.get(&message.by).map(|member| member.account);
+    let called = people::called(&crowd.read(), &message.by);
     let me = app.account().map(|account| account.name).unwrap_or_default();
     let mine = me == message.by;
+    let row = talk.row(id);
+    let follows = follows && !(hidden() && revealed());
+    if hidden() && !revealed() {
+        // Nothing of it is in the page.
+        return rsx! {
+            div { class: "line",
+                if let Some(day) = day {
+                    div { class: "day", role: "separator", span { "{day}" } }
+                }
+                if new {
+                    div { class: "new", role: "separator", span { "New" } }
+                }
+                div { id: "{row}", class: "row blocked",
+                    p { "Message from someone you blocked " button { class: "link", onclick: move |_| revealed.set(true), "Show" } }
+                }
+            }
+        };
+    }
     // What it mentions, with what that is drawn by.
     let marks = (!message.mentions.is_empty()).then(|| app.place(talk.space)).flatten().map(|place| Rc::new(Marks {
         mentions: message.mentions.clone(),
@@ -458,6 +565,14 @@ fn Row(line: Line) -> Element {
     let mentioned = !mine && !message.deleted && marks.as_ref().is_some_and(|marks| marks.mentions.is_for(&me, &marks.mine));
     let retry = move |_| drop(pending.zip(app.now()).map(|(seq, client)| client.retry(seq)));
     let discard = move |_| drop(pending.zip(app.now()).map(|(seq, client)| client.drop_unsent(seq)));
+    let why = failed.map(|code| words::refused(code, pending.zip(app.now()).and_then(|(seq, client)| client.refused_word(seq)).as_deref()));
+    // What was refused for a word can be had back to be put right.
+    let had = (failed == Some(Code::BlockedWord) && !message.text.is_empty() && message.marks.poll.is_none()).then(|| (message.text.clone(), (message.n > 0).then_some(id)));
+    let poll = message.marks.poll.clone();
+    let root = talk.thread == Some(id);
+    let replies = message.marks.replies.filter(|_| talk.thread.is_none());
+    let reactions = message.marks.reactions.clone();
+    let pinned = message.marks.pinned;
     rsx! {
         div { class: "line",
             if let Some(day) = day {
@@ -467,7 +582,7 @@ fn Row(line: Line) -> Element {
                 div { class: "new", role: "separator", span { "New" } }
             }
             div {
-                id: "m-{id}",
+                id: "{row}",
                 class: if follows { "row follows" } else { "row" },
                 "data-sending": if sending { "true" },
                 "data-failed": if failed.is_some() { "true" },
@@ -481,11 +596,14 @@ fn Row(line: Line) -> Element {
                 if !follows {
                     span { class: "face", Avatar { name: message.by.clone() } }
                     div { class: "head",
-                        button { class: "name", title: "{message.by}", style: color().map(|color| format!("--name:{color}")), disabled: account.is_none(), onclick: move |_| if let Some(account) = account { app.show(if talk.dm { Open::Dm(talk.space) } else { Open::Member(talk.space, account) }) }, {words::short(&message.by)} }
+                        button { class: "name", title: "{message.by}", style: color().map(|color| format!("--name:{color}")), disabled: account.is_none(), onclick: move |_| if let Some(account) = account { app.show(if talk.dm { Open::Dm(talk.space) } else { Open::Member(talk.space, account) }) }, "{called}" }
                         time { {words::clock(message.at)} }
                     }
                 } else {
                     time { class: "side", {words::clock(message.at)} }
+                }
+                if pinned && !message.deleted {
+                    p { class: "pinned", Icon { name: "pin" } "Pinned" }
                 }
                 if message.deleted {
                     p { class: "text gone", "Deleted" }
@@ -494,7 +612,9 @@ fn Row(line: Line) -> Element {
                 } else if editing() {
                     Editor { message: message.clone() }
                 } else {
-                    if !message.text.is_empty() {
+                    if let Some(poll) = poll {
+                        PollCard { space: talk.space, channel: talk.channel, message: id, question: message.text.clone(), poll, mine }
+                    } else if !message.text.is_empty() {
                         Text { text: message.text.clone(), edited: message.edited, marks }
                     }
                     if !message.files.is_empty() {
@@ -504,19 +624,50 @@ fn Row(line: Line) -> Element {
                         Embeds { of: id, embeds: message.embeds.clone(), onremove: mine.then(|| EventHandler::new(move |url| app.act(Action::MessageUnembed { space: talk.space, channel: talk.channel, message: id, url }))) }
                     }
                 }
+                if !reactions.is_empty() && !message.deleted {
+                    Reactions { space: talk.space, channel: talk.channel, message: id, reactions, onadd: move |()| adding.set(true) }
+                }
+                if let Some(replies) = replies {
+                    button { class: "replies", r#type: "button", onclick: move |_| { let mut thread = app.thread; thread.set(Some((talk.channel, id))); },
+                        Icon { name: "thread" }
+                        b { if replies.count == 1 { "1 reply" } else { "{replies.count} replies" } }
+                        span { "Last {words::ago(replies.at, now())}" }
+                        if answered {
+                            small { "New" }
+                        }
+                    }
+                }
                 if doubt {
                     p { class: "failed", Icon { name: "warn" } "The key this was signed with isn't known to be {words::short(&message.by)}'s. It may be from someone else."
                         button { class: "link", onclick: move |_| app.show(Open::Dm(talk.space)), "Check it's them" }
                     }
                 }
-                if let Some(code) = failed {
-                    p { class: "failed", role: "alert", Icon { name: "warn" } "Not sent. {words::why(code)}"
-                        button { class: "link", onclick: retry, "Try again" }
+                if let Some(why) = why {
+                    p { class: "failed", role: "alert", Icon { name: "warn" } "Not sent. {why}"
+                        if let Some((text, of)) = had {
+                            button { class: "link", onclick: move |_| {
+                                let mut back = talk.back;
+                                back.set(Some((of, text.clone())));
+                                drop(pending.zip(app.now()).map(|(seq, client)| client.drop_unsent(seq)));
+                                if of.is_some() {
+                                    let mut editing = talk.editing;
+                                    editing.set(of);
+                                }
+                            }, "Change it" }
+                        } else {
+                            button { class: "link", onclick: retry, "Try again" }
+                        }
                         button { class: "link", onclick: discard, "Drop it" }
                     }
                 }
                 if on() && !message.deleted && message.n > 0 && !editing() {
-                    Tools { message: message.clone() }
+                    Tools { message: message.clone(), root, adding, sheet }
+                }
+                if adding() {
+                    Picking { space: talk.space, channel: talk.channel, message: id, onclose: move |()| adding.set(false) }
+                }
+                if sheet() {
+                    Sheet { message: message.clone(), root, adding, sheet }
                 }
             }
         }
@@ -530,17 +681,22 @@ fn is_closed(message: &Message) -> bool {
 
 /// The message a reply is to, in one line.
 #[component]
-fn Quoted(message: Id) -> Element {
+pub fn Quoted(message: Id) -> Element {
     let app = use_app();
     let talk = use_context::<Talk>();
     let found = use_memo(move || app.look(|store| store.message(message)));
+    let blocked = use_blocked();
+    let crowd = use_crowd();
+    let hidden = found.read().as_ref().is_some_and(|message| blocked.read().contains(&message.by));
     rsx! {
-        button { class: "quoted", onclick: move |_| talk.show(message), Icon { name: "reply" }
-            if let Some(message) = found().filter(is_closed) {
-                b { {words::short(&message.by)} }
+        button { class: "quoted", r#type: "button", onclick: move |_| talk.show(message), Icon { name: "reply" }
+            if hidden {
+                span { "A message from someone you blocked" }
+            } else if let Some(message) = found().filter(is_closed) {
+                b { {people::called(&crowd.read(), &message.by)} }
                 span { "A message this device can't open" }
             } else if let Some(Message { by, text, deleted, files, .. }) = found() {
-                b { {words::short(&by)} }
+                b { {people::called(&crowd.read(), &by)} }
                 span {
                     if deleted {
                         "Deleted"
@@ -557,34 +713,170 @@ fn Quoted(message: Id) -> Element {
     }
 }
 
-/// What can be done with a message.
-#[component]
-fn Tools(message: Message) -> Element {
-    let app = use_app();
-    let talk = use_context::<Talk>();
-    let (mut reply, mut editing) = (talk.reply, talk.editing);
-    let Talk { space, channel, .. } = talk;
-    let id = message.id;
-    let emotes = use_context::<Emotes>().0;
+/// One thing that can be done with a message.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Deed {
+    React,
+    Reply,
+    Thread,
+    Pin,
+    Copy,
+    Edit,
+    Delete,
+    Report,
+}
+
+impl Deed {
+    fn icon(self) -> &'static str {
+        match self {
+            Self::React => "smile",
+            Self::Reply => "reply",
+            Self::Thread => "thread",
+            Self::Pin => "pin",
+            Self::Copy => "copy",
+            Self::Edit => "pencil",
+            Self::Delete => "trash",
+            Self::Report => "flag",
+        }
+    }
+
+    fn name(self, message: &Message) -> &'static str {
+        match self {
+            Self::React => "Add reaction",
+            Self::Reply => "Reply",
+            Self::Thread => "Reply in thread",
+            Self::Pin if message.marks.pinned => "Unpin",
+            Self::Pin => "Pin",
+            Self::Copy => "Copy the text",
+            Self::Edit => "Edit",
+            Self::Delete => "Delete",
+            Self::Report => "Report",
+        }
+    }
+}
+
+/// What this person may do with it.
+fn deeds(app: crate::state::App, talk: Talk, message: &Message, root: bool) -> Vec<Deed> {
     let mine = app.account().is_some_and(|account| account.name == message.by);
-    let place = app.place(space);
-    let there = app.channels(space).into_iter().find(|badge| badge.channel.id == channel).map(|badge| badge.channel);
+    let place = app.place(talk.space);
+    let there = app.channels(talk.space).into_iter().find(|badge| badge.channel.id == talk.channel).map(|badge| badge.channel);
     let can = |permission| place.as_ref().is_some_and(|place: &Place| may(place, permission, there.as_ref()));
-    let closed = is_closed(&message);
-    let ask = Ask { title: "Delete this message?".into(), text: "It is gone for everyone, and can't be brought back.".into(), yes: "Delete it".into(), action: Action::MessageDelete { space, channel, message: id } };
+    let send = can(Permission::MessageSend);
+    let all = [
+        (Deed::React, can(Permission::MessageReact)),
+        (Deed::Reply, send && !root),
+        (Deed::Thread, send && !talk.dm && talk.thread.is_none() && message.marks.poll.is_none()),
+        (Deed::Pin, can(Permission::MessagePin)),
+        (Deed::Copy, !message.text.is_empty()),
+        (Deed::Edit, mine && send && !is_closed(message) && message.marks.poll.is_none()),
+        (Deed::Delete, mine || can(Permission::MessageDelete)),
+        (Deed::Report, !mine),
+    ];
+    all.into_iter().filter_map(|(deed, may)| may.then_some(deed)).collect()
+}
+
+#[derive(Clone, Copy)]
+struct Doing {
+    app: crate::state::App,
+    talk: Talk,
+    emotes: Memo<Vec<purrlor_core::protocol::Emote>>,
+    crowd: Memo<crate::state::Crowd>,
+}
+
+fn use_doing() -> Doing {
+    Doing { app: use_app(), talk: use_context(), emotes: use_context::<Emotes>().0, crowd: use_crowd() }
+}
+
+impl Doing {
+    fn act(self, deed: Deed, message: &Message, mut adding: Signal<bool>) {
+        let Self { app, talk, emotes, crowd } = self;
+        let (mut reply, mut editing) = (talk.reply, talk.editing);
+        let Talk { space, channel, .. } = talk;
+        let id = message.id;
+        match deed {
+            Deed::React => adding.set(true),
+            Deed::Reply => {
+                reply.set(Some(id));
+                page::call("focus", &[json!(talk.field())]);
+            }
+            Deed::Thread => {
+                let mut thread = app.thread;
+                thread.set(Some((channel, id)));
+            }
+            Deed::Pin => app.act(Action::MessagePin { space, channel, message: id, pinned: !message.marks.pinned }),
+            Deed::Copy => {
+                page::call("copy", &[json!(text::without_emotes(&message.text, &emotes.peek()))]);
+                app.say("Copied.");
+            }
+            Deed::Edit => editing.set(Some(id)),
+            Deed::Delete => app.show(Open::Ask(Ask { title: "Delete this message?".into(), text: "It is gone for everyone, and can't be brought back.".into(), yes: "Delete it".into(), action: Action::MessageDelete { space, channel, message: id } })),
+            // The server can't read a DM, so what it said goes with the report.
+            Deed::Report => app.show(Open::Report(
+                Reported::Message { space, channel, message: id },
+                format!("a message from {}", people::called(&crowd.peek(), &message.by)),
+                talk.dm.then(|| [message.text.clone(), files::list(&message.files)].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n")),
+            )),
+        }
+    }
+}
+
+/// What can be done with a message. A phone has room for a few, and the rest is behind one button.
+#[component]
+fn Tools(message: Message, root: bool, adding: Signal<bool>, sheet: Signal<bool>) -> Element {
+    let doing = use_doing();
+    let Doing { app, talk, .. } = doing;
+    let narrow = (app.narrow)();
+    let mut sheet = sheet;
+    let all = deeds(app, talk, &message, root);
+    let react = all.contains(&Deed::React);
+    let shown: Vec<Deed> = all.iter().copied().filter(|deed| !narrow || matches!(deed, Deed::React | Deed::Reply)).collect();
+    let id = message.id;
+    let Talk { space, channel, .. } = talk;
     rsx! {
         div { class: "tools", role: "toolbar", "aria-label": "This message",
-            if can(Permission::MessageSend) {
-                button { title: "Reply", "aria-label": "Reply", onclick: move |_| { reply.set(Some(id)); page::call("focus", &[json!(talk.field())]); }, Icon { name: "reply" } }
+            if react {
+                for what in marks::QUICK.iter().copied().take(3) {
+                    button { key: "{what}", class: "quick", r#type: "button", title: "React with {what}", "aria-label": "React with {what}", onclick: move |_| app.act(Action::MessageReact { space, channel, message: id, what: what.into(), on: true }), "{what}" }
+                }
             }
-            if !message.text.is_empty() {
-                button { title: "Copy the text", "aria-label": "Copy the text", onclick: move |_| { page::call("copy", &[json!(text::without_emotes(&message.text, &emotes.peek()))]); app.say("Copied."); }, Icon { name: "copy" } }
+            for deed in shown {
+                button { key: "{deed:?}", class: if deed == Deed::Delete { "danger" }, r#type: "button", title: deed.name(&message), "aria-label": deed.name(&message),
+                    onclick: {
+                        let message = message.clone();
+                        move |_| doing.act(deed, &message, adding)
+                    },
+                    Icon { name: deed.icon() }
+                }
             }
-            if mine && !closed && can(Permission::MessageSend) {
-                button { title: "Edit", "aria-label": "Edit", onclick: move |_| editing.set(Some(id)), Icon { name: "pencil" } }
+            if narrow {
+                button { r#type: "button", title: "More", "aria-label": "More", onclick: move |_| sheet.set(true), Icon { name: "more" } }
             }
-            if mine || can(Permission::MessageDelete) {
-                button { class: "danger", title: "Delete", "aria-label": "Delete", onclick: move |_| app.show(Open::Ask(ask.clone())), Icon { name: "trash" } }
+        }
+    }
+}
+
+/// All that can be done with a message, by name: a phone's.
+#[component]
+fn Sheet(message: Message, root: bool, adding: Signal<bool>, sheet: Signal<bool>) -> Element {
+    let doing = use_doing();
+    let mut sheet = sheet;
+    let all = deeds(doing.app, doing.talk, &message, root);
+    rsx! {
+        Dialog { title: "This message", onclose: move |()| sheet.set(false),
+            div { class: "body sheet",
+                for deed in all {
+                    button { key: "{deed:?}", class: if deed == Deed::Delete { "wide danger" } else { "wide" }, r#type: "button",
+                        onclick: {
+                            let message = message.clone();
+                            move |_| {
+                                doing.act(deed, &message, adding);
+                                // Last: what a window does ends with it.
+                                sheet.set(false);
+                            }
+                        },
+                        Icon { name: deed.icon() } {deed.name(&message)}
+                    }
+                }
             }
         }
     }
@@ -663,7 +955,14 @@ fn Editor(message: Message) -> Element {
     let talk = use_context::<Talk>();
     let mut editing = talk.editing;
     let emotes = use_context::<Emotes>().0;
-    let first = use_hook(|| text::without_emotes(&message.text, &emotes.peek()));
+    let mut back = talk.back;
+    let first = use_hook(|| {
+        let had = back.peek().clone().filter(|(of, _)| *of == Some(message.id));
+        if had.is_some() {
+            back.set(None);
+        }
+        text::without_emotes(had.as_ref().map_or(&message.text, |(_, text)| text), &emotes.peek())
+    });
     let (id, old, has_files) = (message.id, message.text.clone(), !message.files.is_empty());
     let field = format!("edit-{id}");
     let mut text = use_signal(|| first.clone());
@@ -705,7 +1004,7 @@ fn Editor(message: Message) -> Element {
 
 /// The box to write in, or why there is none.
 #[component]
-fn Composer(space: Id, channel: Id, name: String, slowmode: u32, allowed: bool, attach: bool, timeout: i64) -> Element {
+pub fn Composer(space: Id, channel: Id, name: String, slowmode: u32, allowed: bool, attach: bool, timeout: i64) -> Element {
     let app = use_app();
     let talk = use_context::<Talk>();
     let privacy = dms::use_privacy();
@@ -731,12 +1030,29 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
     let app = use_app();
     let talk = use_context::<Talk>();
     let (mut reply, mut editing, mut mark) = (talk.reply, talk.editing, talk.mark);
-    let draft = format!("draft {channel}");
+    let draft = format!("draft {}", talk.thread.unwrap_or(channel));
     let mut text = use_signal(|| app.note(&draft).unwrap_or_default());
     let field = talk.field();
     let emotes = use_context::<Emotes>().0;
     // Files dropped on or pasted into the box, or picked with the button.
-    let form = format!("compose-{channel}");
+    let form = format!("compose-{}", talk.thread.unwrap_or(channel));
+    let mut polling = use_signal(|| false);
+    // What was refused comes back to the box, behind what has been written since.
+    use_effect({
+        let (field, draft) = (field.clone(), draft.clone());
+        let mut back = talk.back;
+        move || {
+            if let Some((None, had)) = back() {
+                let had = text::without_emotes(&had, &emotes.peek());
+                let now = if text.peek().is_empty() { had } else { format!("{}\n{had}", text.peek()) };
+                page::call("fill", &[json!(field), json!(now)]);
+                page::call("focus", &[json!(field)]);
+                app.set_note(&draft, &now);
+                text.set(now);
+                back.set(None);
+            }
+        }
+    });
     let mut files = use_uploads(form.clone(), MAX_FILES, talk.dm);
     use_effect(move || {
         if !attach && !files.read().is_empty() {
@@ -759,7 +1075,7 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
             if (now.is_empty() && sent.is_empty()) || now.chars().count() > MAX_TEXT {
                 return;
             }
-            app.act(Action::MessageSend { space, channel, message: Id::new(), text: now, reply: reply.take(), thread: None, poll: None, files: sent, secret: None });
+            app.act(Action::MessageSend { space, channel, message: Id::new(), text: now, reply: reply.take(), thread: talk.thread, poll: None, files: sent, secret: None });
             files.write().clear();
             text.set(String::new());
             app.set_note(&draft, "");
@@ -783,7 +1099,7 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
     };
     // Again when the members arrive.
     let offered = { let _ = crowd.read(); offers(&text.read()) };
-    let place = if talk.dm { format!("Message {name}") } else { format!("Message #{name}") };
+    let place = if talk.thread.is_some() { "Reply in the thread".into() } else if talk.dm { format!("Message {name}") } else { format!("Message #{name}") };
     rsx! {
         form { id: "{form}", class: "composer", "data-secret": if talk.dm { "true" }, onsubmit: move |event| { event.prevent_default(); send.call(()); },
             if let Some(message) = reply() {
@@ -830,13 +1146,20 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
                         } else if event.key() == Key::ArrowUp && text.peek().is_empty() {
                             // The last thing one wrote, to put right.
                             let mine = app.account().map(|account| account.name).unwrap_or_default();
-                            let last = app.now().and_then(|client| client.messages(channel, None, 50).ok()).and_then(|all| all.into_iter().rev().find(|shown| shown.message.by == mine && shown.message.n > 0 && !shown.message.deleted && !is_closed(&shown.message)));
+                            let all = app.now().and_then(|client| match talk.thread {
+                                Some(_) => client.thread().ok().flatten().map(|thread| thread.messages),
+                                None => client.messages(channel, None, 50).ok(),
+                            });
+                            let last = all.and_then(|all| all.into_iter().rev().find(|shown| shown.message.by == mine && shown.message.n > 0 && !shown.message.deleted && shown.message.marks.poll.is_none() && !is_closed(&shown.message)));
                             if let Some(last) = last {
                                 event.prevent_default();
                                 editing.set(Some(last.message.id));
                             }
                         }
                     }},
+                }
+                if !talk.dm && talk.thread.is_none() {
+                    button { class: "tool", r#type: "button", title: "Create a poll", "aria-label": "Create a poll", onclick: move |_| polling.set(true), Icon { name: "poll" } }
                 }
                 Picker { field: field.clone() }
                 if left < 500 {
@@ -847,6 +1170,9 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
             if slowmode > 0 {
                 small { class: "slow", "Slowmode: one message every {words::length(i64::from(slowmode) * 1000)}. What you write sooner is sent when it can be." }
             }
+        }
+        if polling() {
+            NewPoll { space, channel, onclose: move |()| polling.set(false) }
         }
     }
 }

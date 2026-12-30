@@ -265,6 +265,30 @@ const toWatch = async (page) => {
   await page.waitForURL(`${origin}/watch`);
 };
 
+/** A phone's screen. */
+const phone = { viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true };
+
+/** A phone shows the list of channels first. */
+async function joinOnPhone(page, link) {
+  await page.goto(link);
+  await button(page, 'Join').click();
+  await page.getByRole('button', { name: /^general/ }).click();
+  await page.locator('.composer').waitFor();
+}
+
+/** A phone's tools come with a tap on the message, and the rest of what can be done behind one of them. */
+async function moreOf(page, text) {
+  const row = message(page, text);
+  const more = row.getByRole('button', { name: 'More' });
+  if (!(await more.isVisible())) await row.locator('.text').click();
+  await more.click();
+}
+/** Where Enter makes a new line. */
+async function sayOnPhone(page, text) {
+  await page.locator('.composer textarea').fill(text);
+  await button(page, 'Send').click();
+}
+
 const parts = {
   /** WATCH: putting a video there with a picture taken from it, finding it, watching it, and an address that runs out. */
   async watch() {
@@ -517,6 +541,12 @@ const parts = {
     await viewer.getByText('Words that stay a day').waitFor();
     await viewer.getByText('1 of 3').waitFor();
     assert.equal(await viewer.getByRole('button', { name: 'Delete this story' }).count(), 0);
+    // Another's can be reported, and waits while they say why.
+    await viewer.getByRole('button', { name: 'Report this story' }).click();
+    const report = pepper.getByRole('dialog', { name: 'Report' });
+    await report.getByText(/a story of/).waitFor();
+    await report.getByRole('button', { name: 'Close' }).click();
+    await viewer.getByRole('button', { name: 'Go on' }).click();
     await shot(pepper, 'stories-words');
     // A picture stays five seconds, and holding it keeps it there.
     await pepper.keyboard.press('ArrowRight');
@@ -916,7 +946,11 @@ const parts = {
     // Their own they can change and delete, and nobody else's. The post's writer may delete any.
     await pepper.reload();
     await row(pepper, 'Mostly reeds').first().waitFor();
-    assert.equal(await row(pepper, 'And sedges').getByRole('button', { name: 'Comment' }).count(), 0);
+    // Another's can only be reported.
+    await row(pepper, 'And sedges').getByRole('button', { name: 'Comment' }).click();
+    await button(pepper, 'Report').waitFor();
+    assert.equal(await button(pepper, 'Edit').count() + await button(pepper, 'Delete').count(), 0);
+    await pepper.locator('.away').click();
     await row(pepper, 'Mostly reeds').first().getByRole('button', { name: 'Comment' }).click();
     await button(pepper, 'Edit').click();
     await rewrite(pepper, 'Mostly rushes');
@@ -1346,7 +1380,7 @@ const parts = {
     await say(mochi, '@everyone look, `@borage`');
     await message(pepper, 'look').locator('.mention.me', { hasText: '@everyone' }).waitFor();
     assert.equal(await message(pepper, 'look').locator('.mention').count(), 1);
-    await say(pepper, '@everyone me too');
+    await sayOnPhone(pepper, '@everyone me too');
     await seen(mochi, 'me too');
     assert.equal(await message(mochi, 'me too').locator('.mention').count(), 0, 'not theirs to use');
 
@@ -1494,7 +1528,7 @@ const parts = {
     await seen(pepper, 'Hello there');
     assert.equal(await message(pepper, 'Hello there').locator('.text b').textContent(), 'there');
     assert.equal(await message(pepper, 'Hello there').locator('.text a').getAttribute('href'), 'https://example.invalid');
-    await say(pepper, '<img src=x onerror=alert(1)> ||secret||');
+    await sayOnPhone(pepper, '<img src=x onerror=alert(1)> ||secret||');
     await seen(mochi, '<img src=x');
     assert.equal(await mochi.locator('.text img').count(), 0);
     assert.equal((await message(mochi, '<img src=x').textContent()).includes('secret'), false, 'a spoiler is not in the page');
@@ -1524,8 +1558,8 @@ const parts = {
     await field(mochi, 'Name').fill('naps');
     await button(mochi, 'Make it').click();
     await mochi.getByPlaceholder('Message #naps').waitFor();
-    await say(pepper, 'Anyone here?');
-    await say(pepper, 'Hello?');
+    await sayOnPhone(pepper, 'Anyone here?');
+    await sayOnPhone(pepper, 'Hello?');
     await mochi.getByLabel('2 unread').waitFor();
     await mochi.locator('.channel button', { hasText: 'general' }).first().click();
     await seen(mochi, 'Anyone here?');
@@ -1937,6 +1971,25 @@ const parts = {
     await tab.locator('.channel.dm button', { hasText: 'Night watch' }).click();
     await seen(tab, 'Two of us now');
     await tab.getByPlaceholder('Message Night watch').waitFor();
+
+    // What is reported from here goes to the server's admins with what it said, which nobody there can check.
+    const letters = mochi.waitForEvent('filechooser');
+    await button(mochi, 'Attach files').click();
+    await (await letters).setFiles([{ name: 'threat.txt', mimeType: 'text/plain', buffer: letter }]);
+    await mochi.waitForFunction(() => !document.querySelector('.chosen progress'));
+    await mochi.getByPlaceholder('Message Night watch').press('Enter');
+    await tab.getByText('threat.txt').first().hover();
+    await tab.getByRole('toolbar', { name: 'This message' }).getByRole('button', { name: 'Report' }).click();
+    const report = tab.getByRole('dialog', { name: 'Report' });
+    await report.getByText("The server can't read your DMs").waitFor();
+    await report.getByRole('button', { name: 'Send report' }).click();
+    await tab.getByText('Reported. Thank you.').waitFor();
+    sql("update accounts set admin = true where name = 'laurel'");
+    await tab.goto(`${origin}/reports`);
+    const reports = tab.getByRole('list', { name: 'Reports' });
+    await reports.getByText('threat.txt').waitFor();
+    await reports.getByText("The server can't read DMs").waitFor();
+    await shot(tab, 'dm-reported');
   },
 
   /** Messages from the old Purrlor: the file it makes, brought, stopped halfway, read, and let go. */
@@ -2409,6 +2462,381 @@ const parts = {
     await page.locator('.channels .title').click();
     await page.getByLabel('Notify me about').waitFor();
     await shot(page, 'phone-space-level');
+  },
+  /** REACTIONS AND PINS: what others do to a message, on a wide screen and a phone. */
+  async marks() {
+    const mochi = await signUp('marigold');
+    await makeSpace(mochi, 'Meadow');
+    const link = await invite(mochi);
+    const pepper = await signUp('clover', phone);
+    await joinOnPhone(pepper, link);
+    await button(mochi, 'general').click().catch(() => {});
+    await say(mochi, 'Fish on Friday');
+    await seen(pepper, 'Fish on Friday');
+
+    const theirs = message(mochi, 'Fish on Friday');
+    await theirs.hover();
+    await theirs.getByRole('button', { name: 'React with 👍' }).click();
+    await message(pepper, 'Fish on Friday').getByRole('button', { name: /marigold reacted with 👍\. React too/ }).click();
+    await theirs.getByRole('button', { name: /You and clover reacted with 👍\. Remove your reaction/ }).waitFor();
+    assert.equal(await theirs.locator('.reaction[aria-pressed="true"]').count(), 1);
+    await theirs.getByRole('button', { name: /reacted with 👍/ }).click();
+    await theirs.getByRole('button', { name: /clover reacted with 👍\. React too/ }).waitFor();
+    // Another one, chosen from all of them.
+    await theirs.getByRole('button', { name: 'Add another reaction' }).click();
+    await mochi.getByRole('dialog', { name: 'Add reaction' }).getByRole('button', { name: '🎉' }).click();
+    await message(pepper, 'Fish on Friday').getByRole('button', { name: /marigold reacted with 🎉/ }).waitFor();
+    await theirs.getByRole('button', { name: 'See who reacted' }).click();
+    const who = mochi.getByRole('dialog', { name: 'Reactions' });
+    await who.locator('li', { hasText: '🎉' }).getByText('You').waitFor();
+    await who.locator('li', { hasText: '👍' }).getByText('clover').waitFor();
+    await shot(mochi, 'marks-who');
+    await mochi.keyboard.press('Escape');
+
+    // Only who may can pin.
+    await moreOf(pepper, 'Fish on Friday');
+    const sheet = pepper.getByRole('dialog', { name: 'This message' });
+    await sheet.getByRole('button', { name: 'Reply', exact: true }).waitFor();
+    assert.equal(await sheet.getByRole('button', { name: /^(Pin|Unpin|Delete|Edit)$/ }).count(), 0, 'no button for what they may not do');
+    await shot(pepper, 'marks-phone-sheet');
+    await pepper.keyboard.press('Escape');
+    await shot(pepper, 'marks-phone');
+
+    await theirs.hover();
+    await theirs.getByRole('button', { name: 'Pin', exact: true }).click();
+    await message(pepper, 'Fish on Friday').locator('.pinned').waitFor();
+    // Far enough down that the pinned one is off the screen.
+    for (let at = 1; at <= 6; at++) await say(mochi, `Filler ${at}${'\nand more'.repeat(9)}`);
+    await seen(pepper, 'Filler 6');
+    await button(pepper, 'Pinned messages').click();
+    const pins = pepper.getByRole('dialog', { name: 'Pinned messages' });
+    await pins.getByText('Fish on Friday').waitFor();
+    assert.equal(await pins.getByRole('button', { name: /^Unpin/ }).count(), 0);
+    await shot(pepper, 'marks-phone-pins');
+    await pins.locator('li > button').first().click();
+    await pins.waitFor({ state: 'detached' });
+    await eventually(async () => message(pepper, 'Fish on Friday').evaluate((row) => row.getBoundingClientRect().top > 0 && row.getBoundingClientRect().bottom < innerHeight).catch(() => false), 'taken to it');
+
+    await button(mochi, 'Pinned messages').click();
+    const mine = mochi.getByRole('dialog', { name: 'Pinned messages' });
+    await mine.getByRole('button', { name: 'Unpin the message of marigold' }).click();
+    await mine.getByText('No pinned messages yet.').waitFor();
+    await mochi.keyboard.press('Escape');
+    await eventually(async () => (await pepper.locator('.pinned').count()) === 0, 'the tag goes');
+    await eventually(() => sql("select count(*) from messages where pinned") === '0', 'and on the server');
+  },
+
+  /** THREADS: starting one, answering on both sides, the list of them, and a phone where it covers the screen. */
+  async threads() {
+    const mochi = await signUp('bistort');
+    await makeSpace(mochi, 'Orchard');
+    const link = await invite(mochi);
+    const pepper = await signUp('orpine', phone);
+    await joinOnPhone(pepper, link);
+    await say(mochi, 'Where does the box go?');
+    await seen(pepper, 'Where does the box go?');
+
+    const root = message(mochi, 'Where does the box go?');
+    await root.hover();
+    await root.getByRole('button', { name: 'Reply in thread' }).click();
+    const panel = mochi.getByRole('complementary', { name: 'Thread' });
+    await panel.locator('.text', { hasText: 'Where does the box go?' }).waitFor();
+    assert.equal(await mochi.getByRole('complementary', { name: 'Members' }).count(), 0, 'the thread takes its place');
+    await panel.getByRole('textbox', { name: 'Reply in the thread' }).fill('By the window');
+    await panel.getByRole('textbox', { name: 'Reply in the thread' }).press('Enter');
+    await panel.locator('.text', { hasText: 'By the window' }).waitFor();
+    await root.first().getByRole('button', { name: /1 reply/ }).waitFor();
+    assert.equal(await mochi.locator('.chat .text', { hasText: 'By the window' }).count(), 0, 'not among the others');
+
+    await message(pepper, 'Where does the box go?').getByRole('button', { name: /1 reply/ }).click();
+    const beside = pepper.getByRole('complementary', { name: 'Thread' });
+    await beside.locator('.text', { hasText: 'By the window' }).waitFor();
+    const width = await beside.evaluate((aside) => aside.getBoundingClientRect().width);
+    assert.equal(width, 390, 'the whole screen');
+    await shot(pepper, 'threads-phone');
+    await beside.getByRole('textbox', { name: 'Reply in the thread' }).fill('No, the sofa');
+    await beside.getByRole('button', { name: 'Send' }).click();
+    await panel.locator('.text', { hasText: 'No, the sofa' }).waitFor();
+    await panel.getByText('2 replies').waitFor();
+    await shot(mochi, 'threads-wide');
+    // The back button closes it.
+    await pepper.goBack();
+    await beside.waitFor({ state: 'detached' });
+    await message(pepper, 'Where does the box go?').getByRole('button', { name: /2 replies/ }).waitFor();
+
+    // What was answered while they were away is new, and reading the channel reads it.
+    await button(mochi, 'Close the thread').click();
+    await pepper.getByRole('button', { name: 'Back to the channels' }).click();
+    await root.first().getByRole('button', { name: /2 replies/ }).click();
+    await panel.getByRole('textbox', { name: 'Reply in the thread' }).fill('Then both');
+    await panel.getByRole('textbox', { name: 'Reply in the thread' }).press('Enter');
+    await pepper.getByRole('button', { name: /^general/ }).getByText('1').waitFor();
+    await pepper.getByRole('button', { name: /^general/ }).click();
+    await message(pepper, 'Where does the box go?').locator('.replies', { hasText: 'New' }).waitFor();
+    await eventually(() => sql("select count(*) from read_markers r join accounts a on a.id = r.account where a.name = 'orpine' and r.n = (select max(n) from messages m where m.channel = r.channel)") === '1', 'read up to the answer');
+
+    await button(pepper, 'Threads').click();
+    const list = pepper.getByRole('dialog', { name: 'Threads' });
+    await list.getByText('3 replies').waitFor();
+    await shot(pepper, 'threads-list');
+    await list.locator('li button').first().click();
+    await pepper.getByRole('complementary', { name: 'Thread' }).locator('.text', { hasText: 'Then both' }).waitFor();
+    // A search finds an answer, and opens it in its thread.
+    await button(mochi, 'Close the thread').click();
+    await button(mochi, 'Search this channel').click();
+    const search = mochi.getByRole('dialog', { name: 'Search' });
+    await search.getByLabel('Words').fill('sofa');
+    await search.getByRole('button', { name: 'Search', exact: true }).click();
+    await search.getByRole('button', { name: /No, the sofa/ }).click();
+    await mochi.getByRole('complementary', { name: 'Thread' }).locator('.row.found .text', { hasText: 'No, the sofa' }).waitFor();
+  },
+
+  /** POLLS: making one, voting, results that show only once it ended. */
+  async polls() {
+    const mochi = await signUp('speedwell');
+    await makeSpace(mochi, 'Pantry');
+    const link = await invite(mochi);
+    const pepper = await signUp('fleabane', phone);
+    await joinOnPhone(pepper, link);
+
+    await button(mochi, 'Create a poll').click();
+    const window = mochi.getByRole('dialog', { name: 'Create poll' });
+    await window.getByRole('button', { name: 'Create poll' }).click();
+    await window.getByText('Add a question').waitFor();
+    await window.getByLabel('Question').fill('Which snack?');
+    await window.getByLabel('Answer 1', { exact: true }).fill('Tuna');
+    await window.getByRole('button', { name: 'Create poll' }).click();
+    await window.getByText('Add at least 2 answers').waitFor();
+    await window.getByLabel('Answer 2', { exact: true }).fill('Chicken');
+    await window.getByRole('button', { name: 'Add answer' }).click();
+    await window.getByLabel('Answer 3', { exact: true }).fill('Cheese');
+    await window.getByRole('button', { name: 'Remove answer 3' }).click();
+    await window.getByRole('button', { name: 'Create poll' }).click();
+    await window.waitFor({ state: 'detached' });
+
+    const card = pepper.getByRole('group', { name: 'Poll: Which snack?' });
+    await card.getByRole('button', { name: /Tuna/ }).click();
+    await card.getByText('1 person voted').waitFor();
+    await mochi.getByRole('group', { name: 'Poll: Which snack?' }).getByRole('button', { name: /Tuna.*1 · 100%/ }).waitFor();
+    await card.getByRole('button', { name: /Chicken/ }).click();
+    await card.getByRole('button', { name: /Chicken.*1 · 100%/ }).waitFor();
+    assert.equal(await card.getByRole('button', { name: /Chicken/ }).getAttribute('aria-pressed'), 'true');
+    assert.equal(await card.getByRole('button', { name: 'End poll' }).count(), 0, "not theirs to end");
+    await card.getByRole('button', { name: 'Who voted' }).click();
+    await pepper.getByRole('dialog', { name: 'Who voted' }).getByText('fleabane').waitFor();
+    await pepper.keyboard.press('Escape');
+    await shot(pepper, 'polls-phone');
+
+    // Several answers, and nobody sees the count until it is over.
+    await button(mochi, 'Create a poll').click();
+    await window.getByLabel('Question').fill('Which beds?');
+    await window.getByLabel('Answer 1', { exact: true }).fill('Box');
+    await window.getByLabel('Answer 2', { exact: true }).fill('Basket');
+    await window.getByRole('switch', { name: 'Hide votes until the poll ends' }).click();
+    await window.getByRole('switch', { name: 'Allow multiple answers' }).click();
+    await window.getByRole('button', { name: 'Create poll' }).click();
+    const secret = pepper.getByRole('group', { name: 'Poll: Which beds?' });
+    await secret.getByRole('button', { name: /Box/ }).click();
+    await secret.getByRole('button', { name: /Basket/ }).click();
+    await secret.getByRole('button', { name: 'Vote', exact: true }).click();
+    await secret.getByText('1 person voted').waitFor();
+    await secret.getByText('Votes hidden until the poll ends').waitFor();
+    const mine = mochi.getByRole('group', { name: 'Poll: Which beds?' });
+    await mine.getByText('1 person voted').waitFor();
+    assert.equal(await mine.locator('.tally, .share').count(), 0, 'nothing of the result is in the page');
+    assert.equal(await mine.getByRole('button', { name: 'Who voted' }).count(), 0);
+    await shot(mochi, 'polls-hidden');
+    await mine.getByRole('button', { name: 'End poll' }).click();
+    await mochi.getByRole('dialog', { name: 'End this poll?' }).getByRole('button', { name: 'End poll' }).click();
+    await secret.getByText('Ended').waitFor();
+    await secret.getByRole('button', { name: /Box.*1 · 100%/ }).waitFor();
+    assert.equal(await secret.getByRole('button', { name: /Box/ }).isDisabled(), true);
+    await shot(mochi, 'polls-ended');
+  },
+
+  /** MODERATION: reports, words that can't be said, and names in a Space. */
+  async moderation() {
+    const mochi = await signUp('toadflax');
+    await makeSpace(mochi, 'Barn');
+    const link = await invite(mochi);
+    const pepper = await signUp('betony', phone);
+    await joinOnPhone(pepper, link);
+
+    // A nickname of one's own, and someone's that the owner gives.
+    await mochi.getByRole('complementary', { name: 'Members' }).getByRole('button', { name: /betony/ }).click();
+    const card = mochi.getByRole('dialog', { name: 'betony' });
+    await card.getByLabel('Nickname in this Space').fill('Whiskers');
+    await card.getByRole('button', { name: 'Save the nickname' }).click();
+    await mochi.getByRole('dialog', { name: 'Whiskers' }).waitFor();
+    await mochi.keyboard.press('Escape');
+    await sayOnPhone(pepper, 'The hay is fine');
+    await message(mochi, 'The hay is fine').getByRole('button', { name: 'Whiskers' }).waitFor();
+    await mochi.getByRole('complementary', { name: 'Members' }).getByText('Whiskers').waitFor();
+    await mochi.locator('.composer textarea').fill('@Whisk');
+    await mochi.getByRole('option', { name: /@betony/ }).waitFor();
+    await mochi.locator('.composer textarea').fill('');
+    // A member can change their own, and not another's.
+    await message(pepper, 'The hay is fine').getByRole('button', { name: 'Whiskers' }).click();
+    await pepper.getByRole('dialog', { name: 'Whiskers' }).getByLabel('Your nickname in this Space').waitFor();
+    await pepper.keyboard.press('Escape');
+
+    // Words that can't be said.
+    await mochi.locator('.channels .title').click();
+    await mochi.getByRole('tab', { name: 'Blocked words' }).click();
+    await mochi.getByLabel('Blocked words', { exact: true }).fill('fleas\nwet dog');
+    await mochi.getByRole('button', { name: 'Save', exact: true }).click();
+    await mochi.getByText('Saved.').waitFor();
+    await mochi.keyboard.press('Escape');
+    await sayOnPhone(pepper, 'I have Fleas today');
+    await pepper.getByText("This Space doesn't allow “fleas”.").waitFor();
+    await shot(pepper, 'moderation-phone-word');
+    await button(pepper, 'Change it').click();
+    await eventually(async () => (await pepper.locator('.composer textarea').inputValue()) === 'I have Fleas today', 'it is back in the box');
+    await sayOnPhone(pepper, 'I have none today');
+    await seen(mochi, 'I have none today');
+    // An edit too.
+    await moreOf(pepper, 'I have none today');
+    await pepper.getByRole('dialog', { name: 'This message' }).getByRole('button', { name: 'Edit' }).click();
+    await pepper.getByRole('textbox', { name: 'Edit the message' }).fill('I smell like a wet dog');
+    await button(pepper, 'Save').click();
+    await button(pepper, 'Change it').click();
+    await eventually(async () => (await pepper.getByRole('textbox', { name: 'Edit the message' }).inputValue()) === 'I smell like a wet dog', 'open again with what was refused');
+    await button(pepper, 'Cancel').click();
+    assert.equal(sql("select count(*) from messages where text ilike '%wet dog%'"), '0');
+    // A poll with it keeps its window.
+    await button(pepper, 'Create a poll').click();
+    const poll = pepper.getByRole('dialog', { name: 'Create poll' });
+    await poll.getByLabel('Question').fill('Which pest?');
+    await poll.getByLabel('Answer 1', { exact: true }).fill('fleas');
+    await poll.getByLabel('Answer 2', { exact: true }).fill('mice');
+    await poll.getByRole('button', { name: 'Create poll' }).click();
+    await poll.getByText("This Space doesn't allow “fleas”.").waitFor();
+    assert.equal(await poll.getByLabel('Answer 2', { exact: true }).inputValue(), 'mice');
+    await pepper.keyboard.press('Escape');
+
+    // Reports: a member tells, and only who reviews sees them.
+    await say(mochi, 'Buy my magic beans');
+    await seen(pepper, 'Buy my magic beans');
+    assert.equal(await button(pepper, 'Reports').count(), 0);
+    await moreOf(pepper, 'Buy my magic beans');
+    await pepper.getByRole('dialog', { name: 'This message' }).getByRole('button', { name: 'Report' }).click();
+    const report = pepper.getByRole('dialog', { name: 'Report' });
+    await report.getByLabel(/Why/).fill('It is an advert');
+    await shot(pepper, 'moderation-phone-report');
+    await report.getByRole('button', { name: 'Send report' }).click();
+    await pepper.getByText('Reported. Thank you.').waitFor();
+    const space = mochi.url().split('/')[4];
+    await pepper.goto(`${origin}/s/${space}/reports`);
+    await pepper.getByText("You aren't allowed to do that.").waitFor();
+    assert.equal(await pepper.getByText('It is an advert').count(), 0);
+
+    await button(mochi, 'Reports').click();
+    const reports = mochi.getByRole('list', { name: 'Reports' });
+    await reports.getByText('It is an advert').waitFor();
+    await reports.getByText('#general · Barn').waitFor();
+    await shot(mochi, 'moderation-reports');
+    await button(mochi, 'Go to message').click();
+    await mochi.locator('.row.found .text', { hasText: 'Buy my magic beans' }).waitFor();
+    await button(mochi, 'Reports').click();
+    await button(mochi, 'Delete message').click();
+    await mochi.getByRole('dialog', { name: 'Delete this message?' }).getByRole('button', { name: 'Delete it' }).click();
+    await mochi.getByText('Nothing to review.').waitFor();
+    await button(mochi, 'Resolved').click();
+    await reports.getByText(/The message was deleted by toadflax/).waitFor();
+    await eventually(() => sql("select outcome from reports") === 'deleted', 'noted');
+
+    // The server's admin sees what is about no Space, at /reports, on a phone too.
+    sql("update accounts set admin = true where name = 'toadflax'");
+    await pepper.goto(`${origin}/s/${space}`);
+    await pepper.getByRole('button', { name: /^general/ }).click();
+    await button(pepper, 'Members').click();
+    await pepper.getByRole('complementary', { name: 'Members' }).getByRole('button', { name: /toadflax/ }).click();
+    await pepper.getByRole('dialog', { name: 'toadflax' }).getByRole('button', { name: 'Report toadflax' }).click();
+    await report.getByRole('button', { name: 'Send report' }).click();
+    await pepper.getByText('Reported. Thank you.').waitFor();
+    await mochi.goto(`${origin}/s/${space}`);
+    await button(mochi, 'You and your settings').click();
+    await mochi.getByRole('link', { name: 'Reports to this server' }).click();
+    await mochi.waitForURL(`${origin}/reports`);
+    await mochi.keyboard.press('Escape');
+    await mochi.getByRole('list', { name: 'Reports' }).getByText('a profile').waitFor();
+    await button(mochi, 'Dismiss').click();
+    await mochi.getByText('Nothing to review.').waitFor();
+  },
+
+  /** BLOCKING a person: what they write is shown closed, their DM goes, and they can be unblocked. */
+  async blocking() {
+    const mochi = await signUp('agrimony');
+    await makeSpace(mochi, 'Attic');
+    const link = await invite(mochi);
+    const pepper = await signUp('samphire', phone);
+    await joinOnPhone(pepper, link);
+    await sayOnPhone(pepper, 'Pssst, over here');
+    await seen(mochi, 'Pssst, over here');
+    await say(mochi, 'Yes?');
+    await seen(pepper, 'Yes?');
+
+    // A DM between them first.
+    await mochi.getByRole('complementary', { name: 'Members' }).getByRole('button', { name: /samphire/ }).click();
+    await mochi.getByRole('dialog', { name: 'samphire' }).getByRole('button', { name: 'Write to samphire' }).click();
+    await mochi.getByPlaceholder('Message samphire').waitFor();
+    await say(mochi, 'A quiet word');
+    // A DM has reactions and pins, and no threads or polls.
+    const word = message(mochi, 'A quiet word');
+    await word.hover();
+    assert.equal(await word.getByRole('button', { name: 'Reply in thread' }).count() + (await button(mochi, 'Threads').count()) + (await button(mochi, 'Create a poll').count()), 0);
+    await word.getByRole('button', { name: 'React with ❤️' }).click();
+    await word.locator('.reaction[aria-pressed="true"]').waitFor();
+    await word.hover();
+    await word.getByRole('button', { name: 'Pin', exact: true }).click();
+    await word.locator('.pinned').waitFor();
+    await button(mochi, 'Pinned messages').click();
+    await mochi.getByRole('dialog', { name: 'Pinned messages' }).getByText('A quiet word').waitFor();
+    await mochi.keyboard.press('Escape');
+    await eventually(() => sql("select count(*) from messages where pinned and marks is not null") === '1', 'kept by the server');
+    await mochi.getByRole('button', { name: /^Attic/ }).click();
+    await button(mochi, 'general').click().catch(() => {});
+
+    await mochi.getByRole('complementary', { name: 'Members' }).getByRole('button', { name: /samphire/ }).click();
+    await mochi.getByRole('dialog', { name: 'samphire' }).getByRole('button', { name: 'Block samphire' }).click();
+    await mochi.getByRole('dialog', { name: 'Block samphire?' }).getByRole('button', { name: 'Block', exact: true }).click();
+    await mochi.getByText('Message from someone you blocked').waitFor();
+    assert.equal(await mochi.getByText('Pssst, over here').count(), 0, 'not in the page');
+    await seen(mochi, 'Yes?');
+    await shot(mochi, 'blocking-wide');
+    await button(mochi, 'Show').click();
+    await seen(mochi, 'Pssst, over here');
+
+    // What they react with isn't counted.
+    await message(pepper, 'Yes?').locator('.text').click();
+    await message(pepper, 'Yes?').getByRole('button', { name: 'React with 👍' }).click();
+    await message(pepper, 'Yes?').locator('.reaction[aria-pressed="true"]').waitFor();
+    await wait(500);
+    assert.equal(await message(mochi, 'Yes?').locator('.reaction').count(), 0);
+
+    // The DM isn't listed, and nothing can be written in it.
+    await button(mochi, 'Direct messages').click();
+    await mochi.getByRole('navigation', { name: 'Direct messages' }).waitFor();
+    assert.equal(await mochi.locator('.channel.dm').count(), 0);
+
+    await button(mochi, 'You and your settings').click();
+    await mochi.getByRole('tab', { name: 'Blocked' }).click();
+    await shot(mochi, 'blocking-list');
+    await button(mochi, 'Unblock samphire').click();
+    await mochi.getByText("You haven't blocked anyone.").waitFor();
+    await mochi.keyboard.press('Escape');
+    await mochi.locator('.channel.dm').waitFor();
+    await mochi.getByRole('button', { name: /^Attic/ }).click();
+    await seen(mochi, 'Pssst, over here');
+
+    // From a profile too, on a phone.
+    await message(pepper, 'Yes?').getByRole('button', { name: 'agrimony' }).click();
+    await pepper.getByRole('dialog', { name: 'agrimony' }).getByRole('link', { name: 'See their profile' }).click();
+    await button(pepper, 'Block agrimony').click();
+    await pepper.getByRole('dialog', { name: 'Block agrimony?' }).getByRole('button', { name: 'Block', exact: true }).click();
+    await button(pepper, 'Unblock agrimony').waitFor();
+    await shot(pepper, 'blocking-profile');
+    assert.equal(sql("select count(*) from blocks"), '1');
   },
 };
 

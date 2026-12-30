@@ -3,11 +3,11 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use purrlor_core::{Status, protocol::{Action, Answer, Code, Feed, File, MAX_BIO, MAX_BLOCKS, MAX_DISPLAY, MAX_PAGE_LINKS, MAX_PAGE_PICTURES, Page, PageBlock, PageLink, Profile as Theirs, Query, Shows, is_page_link}};
+use purrlor_core::{Status, protocol::{Action, Answer, Code, Feed, File, MAX_BIO, MAX_BLOCKS, MAX_DISPLAY, MAX_PAGE_LINKS, MAX_PAGE_PICTURES, Page, PageBlock, PageLink, Profile as Theirs, Query, Reported, Shows, is_page_link}};
 use serde_json::json;
 
 use crate::{
-    dms, feed::FeedList, files::{self, Files}, live::{self, LiveNow, Past}, page, social::{Face, Known, Show, Social, To, Who, called, handle, home, use_social},
+    dms, feed::FeedList, people::BlockButton, files::{self, Files}, live::{self, LiveNow, Past}, page, social::{Face, Known, Show, Social, To, Who, called, handle, home, use_social},
     state::{App, At, Open, use_app}, ui::{Dialog, Field, Icon}, upload::{Chosen, use_uploads}, words,
 };
 
@@ -178,6 +178,8 @@ fn Head(profile: Rc<Theirs>, own: bool) -> Element {
                         if following { "Following" } else { "Follow" }
                     }
                     button { class: "wide", r#type: "button", onclick: move |_| async move { dms::write_to(app, vec![account]).await; }, Icon { name: "chat" } "Message" }
+                    button { class: "link", r#type: "button", onclick: { let who = called(&person); move |_| app.show(Open::Report(Reported::Person { account }, who.clone(), None)) }, "Report" }
+                    BlockButton { account, name: person.name.clone() }
                 }
             }
             if !profile.bio.is_empty() {

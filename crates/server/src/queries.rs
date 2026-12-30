@@ -118,6 +118,11 @@ pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
             }
             Ok(Answer::Media { addresses, seconds: (until - now() / 1000).max(0) as u64 })
         }
+        Query::Message { space, channel, message } => {
+            let (floor, _) = look(app, &mut db, who, space, channel).await?;
+            let row: Option<Stored> = sqlx::query_as("select * from messages where id = $1 and channel = $2 and n > $3 and not deleted").bind(message.0).bind(channel.0).bind(floor).fetch_optional(&mut *db).await?;
+            Ok(Answer::Messages { messages: vec![row.ok_or(Code::NotFound)?.into()], more: false })
+        }
         Query::Pins { space, channel } => {
             let (floor, _) = look(app, &mut db, who, space, channel).await?;
             let rows = sqlx::query_as("select * from messages where channel = $1 and pinned and n > $2 and not deleted order by n desc limit $3").bind(channel.0).bind(floor).bind(MAX_PINS).fetch_all(&mut *db).await?;

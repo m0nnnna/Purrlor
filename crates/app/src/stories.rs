@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use purrlor_core::{Pending, Status, now, protocol::{Action, Answer, Code, Id, MAX_STORY, Person, Query, Shows, StoriesOf, Story}};
+use purrlor_core::{Pending, Status, now, protocol::{Action, Answer, Code, Id, MAX_STORY, Person, Query, Reported, Shows, StoriesOf, Story}};
 use serde_json::json;
 
 use crate::{
@@ -321,7 +321,7 @@ fn Showing() -> Element {
     let count = person.stories.len();
     let key = format!("{}-{}", story.id, state.again);
     let (stage, sid) = (format!("{id}-stage"), story.id);
-    let (pausing, asking, keeping) = (stage.clone(), stage.clone(), stage.clone());
+    let (pausing, asking, keeping, reporting) = (stage.clone(), stage.clone(), stage.clone(), stage.clone());
     let question = format!("{id}-delete");
     let asked = question.clone();
     let pause_icon: &'static str = if paused() { "play" } else { "pause" };
@@ -350,6 +350,14 @@ fn Showing() -> Element {
                             deleting.set(true);
                             page::call("enter", &[json!(asked)]);
                         }, Icon { name: "trash" } }
+                    }
+                    if !mine {
+                        button { class: "plain", r#type: "button", "aria-label": "Report this story", title: "Report", onclick: { let what = format!("a story of {}", called(&by)); move |_| {
+                            if !paused() {
+                                page::call("pauseStory", &[json!(reporting)]);
+                            }
+                            app.show(Open::Report(Reported::Story { story: sid }, what.clone(), None));
+                        } }, Icon { name: "flag" } }
                     }
                     button { class: "plain", r#type: "button", "aria-label": "Close", "data-focus": "true", onclick: move |_| close.call(()), Icon { name: "close" } }
                 }
