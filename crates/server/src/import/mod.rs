@@ -185,7 +185,11 @@ const BROKEN: &str = "empty, too large, or not what was uploaded";
 
 /// Takes a file along, or says why it can't be.
 async fn fetch(app: &App, old: &Old, address: &str, want: &Want) -> Result<std::result::Result<(String, media::Ready), &'static str>> {
-    let Some(mut answer) = old.file(address, &want.me).await.map_err(Error::ours)? else { return Ok(Err("not on the old server any more, or never were")) };
+    let Some(mut answer) = old.file(address, &want.me).await.map_err(Error::ours)? else {
+        // Its copy here can't fetch what it only knew from other servers.
+        let own = want.me.split_once(':').is_some_and(|(_, was)| address.strip_prefix("mxc://").and_then(|rest| rest.strip_prefix(was)).is_some_and(|rest| rest.starts_with('/')));
+        return Ok(Err(if own { "not on the old server any more" } else { "sent from other servers, and not in the backup" }));
+    };
     let path = app.files.scratch();
     let mut out = fs::File::create(&path).await.map_err(Error::ours)?;
     let secret = |name: &str| BASE64URL_NOPAD.decode(text(&want.file, &[name]).trim_end_matches('=').as_bytes()).ok();

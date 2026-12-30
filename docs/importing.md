@@ -50,7 +50,8 @@ The order to do it in on a server that people use, and the way back: [switching.
 **Nothing of other servers comes along**: not their Spaces, nor their people, posts, comments and likes, nor who follows, blocks or
 banned them. Their names are other ones once they have moved, so everyone finds each other anew, by themselves if both use the same relay
 (`docs/server.md`). What they wrote in channels of Spaces here stays, under the name they had, or conversations would have holes.
-**A ban of someone on another server has to be made again.**
+**A ban of someone on another server has to be made again.** Pictures they sent come along if the old server had kept a copy, which it
+only does of what someone here looked at lately; the importer counts the rest.
 
 **What stays behind**, each counted in what the importer prints: encrypted messages and DMs, likes on comments, second
 hearts from one person, reactions that are neither an emoji nor an emote, reposts of what is gone, and
