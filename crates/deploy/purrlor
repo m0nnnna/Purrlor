@@ -1,0 +1,836 @@
+#!/usr/bin/env bash
+# purrlor: looks after a server of the rebuild. It wraps `docker compose` and the commands of `purrlor-server`, with
+# the same words as the `purrlor` of the Purrlor before this one: docs/server.md. setup.sh installs it as `purrlor`,
+# or as `purrlor-next` beside that one.
+#
+# Every removal names its path as "${x:?}", so that an empty variable stops the script rather than widening it.
+set -euo pipefail
+
+# Where this file really is, through the link that installed it.
+DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+NAME="$(basename "$0")"
+ENV_FILE="${PURRLOR_ENV_FILE:-$DIR/.env}"
+BACKUP_DIR="${PURRLOR_BACKUP_DIR:-$DIR/backups}"
+# Where it keeps what it notices between runs. These have their own names, so that nothing of the Purrlor before this
+# one is touched on a machine that has both. The overrides are for dev/deploy.test.sh.
+STATE_DIR="${PURRLOR_STATE_DIR:-/var/lib/purrlor-next}"
+SYSTEMD_DIR="${PURRLOR_SYSTEMD_DIR:-/etc/systemd/system}"
+CRON_D="${PURRLOR_CRON_D:-/etc/cron.d}"
+UNIT=purrlor-next
+BACKUP_FORMAT=1
+
+# Settings that describe this machine rather than the server. A restore keeps this one's own, so that a backup from
+# another machine can't point it at that one's ports, addresses, alerts or backup copies. The database's password is
+# among them: the database here was made with it.
+MACHINE_KEYS=(POSTGRES_PASSWORD COMPOSE_PROJECT_NAME COMPOSE_PROFILES PURRLOR_PORT PURRLOR_HTTP_PORT PURRLOR_HTTPS_PORT
+  PURRLOR_HTTPS_HERE PURRLOR_SITE PURRLOR_CALLS_SITE PURRLOR_LIVEKIT PURRLOR_LIVEKIT_PORT PURRLOR_LIVEKIT_IP
+  PURRLOR_RTC_TCP PURRLOR_RTC_UDP PURRLOR_STREAMS PURRLOR_RTMP_PORT PURRLOR_WEBRTC_PORT PURRLOR_MEDIAMTX_IP
+  PURRLOR_UPLINK_MBPS PURRLOR_BUILD_JOBS PURRLOR_ALERT_URL PURRLOR_BACKUP_COPY_TO PURRLOR_BACKUP_KEEP)
+
+say() { printf '\n==> %s\n' "$*"; }
+warn() { printf '!!  %s\n' "$*" >&2; }
+die() { warn "$*"; exit 1; }
+
+need_root() {
+  [ -n "${PURRLOR_NO_ROOT:-}" ] || [ "$(id -u)" -eq 0 ] || die "This one needs root: sudo $NAME $*"
+}
+
+# env_get KEY -> what .env says, or nothing.
+env_get() { [ -f "$ENV_FILE" ] || return 0; sed -n "s/^$1=//p" "$ENV_FILE" | tail -n1; }
+
+env_set() {
+  local tmp
+  tmp="$(mktemp)"
+  grep -v "^$1=" "$ENV_FILE" > "$tmp" || true
+  printf '%s=%s\n' "$1" "$2" >> "$tmp"
+  cat "$tmp" > "$ENV_FILE"
+  rm -f "${tmp:?}"
+  chmod 600 "$ENV_FILE"
+}
+
+project() { local p; p="${COMPOSE_PROJECT_NAME:-$(env_get COMPOSE_PROJECT_NAME)}"; printf '%s' "${p:-purrlor-next}"; }
+
+compose() {
+  [ -f "$ENV_FILE" ] || die "There's no $ENV_FILE. Set the server up first: sudo bash $DIR/setup.sh"
+  COMPOSE_PROJECT_NAME="$(project)" docker compose --project-directory "$DIR" -f "$DIR/compose.yml" --env-file "$ENV_FILE" "$@"
+}
+
+has_profile() { case ",$(env_get COMPOSE_PROFILES)," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
+
+port() { local p; p="$(env_get PURRLOR_PORT)"; printf '%s' "${p:-8080}"; }
+
+# srv ARGS... -> a command of purrlor-server, in the running server's container, or in one of its own when it's down.
+# Its standard input is passed on: give it </dev/null where there's nothing to pass.
+srv() {
+  if [ -n "$(compose ps -q --status running purrlor 2>/dev/null)" ]; then
+    compose exec -T purrlor purrlor-server "$@"
+  else
+    compose run --rm -T purrlor purrlor-server "$@"
+  fi
+}
+
+# parse_opts ARGS... -> REASON, ASSUME_YES, REPLAYS and the rest in POS.
+REASON=""; ASSUME_YES=0; REPLAYS=0; POS=()
+parse_opts() {
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --reason) [ $# -ge 2 ] || die "--reason needs the reason after it."; REASON="$2"; shift 2 ;;
+      --reason=*) REASON="${1#--reason=}"; shift ;;
+      --yes|-y) ASSUME_YES=1; shift ;;
+      --replays) REPLAYS=1; shift ;;
+      --) shift; POS+=("$@"); break ;;
+      -*) die "Unknown option: $1" ;;
+      *) POS+=("$1"); shift ;;
+    esac
+  done
+}
+
+# need_reason -> REASON, one line: from --reason, or asked for at a terminal.
+need_reason() {
+  if [ -z "$REASON" ]; then
+    [ -t 0 ] || die "This needs a reason: add --reason \"why\" (it goes in the audit log)."
+    read -r -p "Reason (goes in the audit log): " REASON
+  fi
+  REASON="$(printf '%s' "$REASON" | tr -d '\000-\037\177' | sed -E 's/^ +//; s/ +$//')"
+  [ -n "$REASON" ] || die "A reason is needed."
+}
+
+# confirm MESSAGE -> returns only if the admin typed yes (or gave --yes); nothing has changed before it.
+confirm() {
+  [ "$ASSUME_YES" -eq 1 ] && return 0
+  [ -t 0 ] || die "Run this at a terminal so it can ask you to confirm, or add --yes."
+  printf '%s\n' "$1"
+  local answer
+  read -r -p "Type yes to go ahead: " answer
+  [ "$answer" = yes ] || die "Cancelled. Nothing was changed."
+}
+
+# user_arg NAME -> NAME if it can only be a user name, so that it can't be taken for an option.
+user_arg() {
+  printf '%s' "${1:-}" | grep -Eq '^@?[A-Za-z0-9][A-Za-z0-9._-]*(:[A-Za-z0-9.:-]+)?$' \
+    || die "'${1:-}' isn't a user name (try luna, @luna or @luna:server)."
+  printf '%s' "$1"
+}
+
+version_string() {
+  local d
+  d="$(git -c safe.directory='*' -C "$DIR" describe --tags --always --match 'v[0-9]*' 2>/dev/null)" || d=unknown
+  printf '%s' "${d#v}"
+}
+
+cmd_help() {
+  sed "s/^purrlor /$NAME /; s/^  purrlor /  $NAME /" <<'HELP'
+purrlor — look after this Purrlor server
+
+  purrlor info               its address and settings, and how to get started
+  purrlor status             what's running, whether it answers, and how much there is
+  purrlor logs [service]     follow logs (purrlor, postgres, caddy, livekit, mediamtx)
+  purrlor restart [service]  restart everything, or one service
+  purrlor start | stop       start or stop the whole server
+  purrlor update             get the newest code, build it and restart onto it (--check: only look)
+  purrlor version            the version this server runs
+  purrlor doctor             check it from the outside, the way a browser would
+  purrlor alerts [url|test|off]  get a message when something's down, a disk is filling up,
+                             or a nightly backup failed (an ntfy, Discord or Slack webhook URL)
+  purrlor backup [dir]       save everything to one file (--replays: stream replays too)
+  purrlor backup list        the backups here
+  purrlor backup schedule daily [keep] | off    a backup every night, keeping the newest 7
+  purrlor backup copy-to user@host:/path | off  copy each nightly one to another machine
+  purrlor restore <file>     go back to a backup (saves how things are now first)
+  purrlor import <backup> [again]  bring over a backup of the Matrix Purrlor (docs/importing.md)
+  purrlor user list          everyone here
+  purrlor user add <name> [--admin]      make an account
+  purrlor user reset-password <name>     a new password, and signed out everywhere
+  purrlor user remove-second <name>      take away a lost second step
+  purrlor user deactivate <name>         close an account for good
+  purrlor user admin <name> [off]        make someone an admin, or no longer one
+  purrlor open-signups | close-signups   whether anyone can make an account
+  purrlor pages list | hide <name> | unhide <name>   who isn't shown to people who aren't signed in
+  purrlor audit [how many]   what the admins did
+  purrlor peers ...          other Purrlor servers this one knows ('purrlor peers' says who it is)
+
+Add --reason "why" to anything about a person: it goes in the audit log.
+HELP
+}
+
+cmd_info() {
+  need_root info
+  echo "Purrlor $(version_string)"
+  echo "  address    $(env_get PURRLOR_ORIGIN)"
+  echo "  server     $(env_get PURRLOR_DOMAIN) (what comes after people's names; it can't be changed)"
+  echo "  sign-ups   $(env_get PURRLOR_SIGN_UP)"
+  if has_profile https; then echo "  HTTPS      here (Caddy)"; else echo "  HTTPS      by what's in front: it sends to 127.0.0.1:$(port)"; fi
+  if has_profile calls; then echo "  calls      on, through $(env_get PURRLOR_LIVEKIT)"; else echo "  calls      off"; fi
+  if has_profile streams; then echo "  streams    on, OBS sends to $(env_get PURRLOR_STREAMS)"; else echo "  streams    off"; fi
+  echo "  settings   $ENV_FILE (it holds the secrets)"
+  echo
+  echo "  'sudo $NAME status' shows how it is, 'sudo $NAME help' what else there is."
+}
+
+# answers URL SECONDS -> whether it responds, asking again every 2s until then.
+answers() {
+  local deadline=$((SECONDS + ${2:-0}))
+  until curl -fsS -m 5 --noproxy '*' "$1" >/dev/null 2>&1; do
+    [ "$SECONDS" -lt "$deadline" ] || return 1
+    sleep 2
+  done
+}
+
+cmd_status() {
+  need_root status
+  local grace="${1:-0}" lk
+  echo "Purrlor $(version_string)"
+  compose ps
+  echo
+  if answers "http://127.0.0.1:$(port)/healthz" "$grace"; then echo "  ok   purrlor"; else echo "  FAIL purrlor ('$NAME logs purrlor' shows why)"; return 1; fi
+  if has_profile calls; then
+    lk="$(env_get PURRLOR_LIVEKIT_PORT)"
+    if answers "http://127.0.0.1:${lk:-7880}/" "$grace"; then echo "  ok   livekit"; else echo "  FAIL livekit ('$NAME logs livekit' shows why)"; fi
+  fi
+  echo
+  srv status </dev/null
+}
+
+cmd_doctor() {
+  need_root doctor
+  local origin domain host fails=0 cert
+  origin="$(env_get PURRLOR_ORIGIN)"; domain="$(env_get PURRLOR_DOMAIN)"
+  [ -n "$origin" ] || die ".env has no PURRLOR_ORIGIN. Run setup.sh again."
+  host="$(printf '%s' "$origin" | sed -E 's#^[a-z]+://##; s#[:/].*$##')"
+  check() {
+    local label="$1"; shift
+    if "$@" >/dev/null 2>&1; then echo "  ok   $label"; else echo "  FAIL $label"; fails=$((fails + 1)); fi
+  }
+  # shellcheck disable=SC2329 # run by check, above
+  says() { curl -fsS -m 10 --noproxy '*' "$1" | grep -q -- "$2"; }
+  say "DNS"
+  check "$host resolves" getent hosts "$host"
+  say "Here"
+  check "the server answers on 127.0.0.1:$(port)" curl -fsS -m 10 --noproxy '*' "http://127.0.0.1:$(port)/healthz"
+  say "From the outside"
+  check "$origin" says "$origin/healthz" ok
+  check "it says that it is $domain" says "$origin/api/v1/server" "\"$domain\""
+  if has_profile calls; then check "calls ($(env_get PURRLOR_LIVEKIT))" curl -fsS -m 10 --noproxy '*' "$(env_get PURRLOR_LIVEKIT | sed 's/^ws/http/')"; fi
+  case "$origin" in
+    https://*)
+      say "Certificate"
+      cert="$(echo | openssl s_client -connect "$host:443" -servername "$host" 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2)" || cert=""
+      if [ -n "$cert" ]; then echo "  ok   valid until $cert"; else echo "  FAIL couldn't read the certificate"; fails=$((fails + 1)); fi
+      ;;
+  esac
+  echo
+  if [ "$fails" -eq 0 ]; then echo "Everything answers."; return 0; fi
+  echo "$fails check(s) failed. The usual causes: DNS doesn't point here yet, a firewall blocks 80/443, or"
+  echo "what's in front sends somewhere else than 127.0.0.1:$(port). Calls and streams need their ports open too."
+  return 1
+}
+
+git_() { git -c safe.directory='*' -C "$DIR" "$@"; }
+
+cmd_update() {
+  local check=0 upstream
+  case "${1:-}" in
+    "") ;;
+    --check) check=1 ;;
+    *) die "Usage: $NAME update [--check]" ;;
+  esac
+  need_root update
+  git_ fetch --quiet || die "Couldn't reach $(git_ remote get-url origin 2>/dev/null || echo origin) to look for updates."
+  upstream="$(git_ rev-parse --abbrev-ref '@{upstream}' 2>/dev/null)" || die "This checkout follows no branch. Switch to one (git checkout master) first."
+  if git_ merge-base --is-ancestor "$upstream" HEAD; then
+    echo "Up to date: Purrlor $(version_string)"
+    [ "$check" -eq 0 ] || return 0
+  elif [ "$check" -eq 1 ]; then
+    # Exit 10 = an update is waiting, the same as before.
+    echo "An update is waiting: $(git_ rev-list --count "HEAD..$upstream") commit(s) on $upstream"
+    return 10
+  else
+    git_ merge --quiet --ff-only "$upstream" || die "Couldn't fast-forward to $upstream: there are local changes. Check 'git status'."
+  fi
+  # This very script may just have been replaced, so carry on in the fresh copy.
+  exec "$DIR/purrlor" update-apply
+}
+
+cmd_update_apply() {
+  need_root update
+  say "Building and restarting (the first build takes a while)"
+  compose build
+  compose up -d --remove-orphans
+  say "Removing images the update left behind"
+  docker image prune -f >/dev/null
+  cmd_status 120
+}
+
+# ---------------------------------------------------------------------------
+# Backups and restoring
+# ---------------------------------------------------------------------------
+
+# volume_out NAME FILE -> a volume of this server as a tar file. Half-finished uploads are left out.
+volume_out() {
+  docker run --rm -v "$(project)_$1:/v:ro" postgres:18-alpine tar -C /v --exclude=./tmp -cf - . > "$2"
+}
+
+# volume_in NAME FILE -> the volume holds what the file does, and nothing else.
+volume_in() {
+  docker run --rm -i -v "$(project)_$1:/v" postgres:18-alpine sh -c 'find /v -mindepth 1 -delete && tar -C /v -xpf -' < "$2"
+}
+
+database_up() { compose up -d --wait postgres >/dev/null; }
+
+# The folders being worked in, removed however this ends.
+WORK=""
+UNPACKED=""
+# shellcheck disable=SC2329 # run by the trap below
+cleanup() {
+  [ -z "$WORK" ] || rm -rf "${WORK:?}"
+  [ -z "$UNPACKED" ] || rm -rf "${UNPACKED:?}"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+
+# unpack FILE INTO -> the backup's parts, all of them as they were written.
+unpack() {
+  tar -xzf "$1" -C "$2" && [ -f "$2/SHA256SUMS" ] && (cd "$2" && sha256sum -c SHA256SUMS >/dev/null 2>&1)
+}
+
+# backup_make DIR [LABEL] -> BACKUP_FILE: everything a new machine needs that git doesn't have. The server keeps
+# running. The database is copied first and the files after it, so a file the database names is there: the one
+# exception is a file that someone deleted while the copy was being made.
+backup_make() {
+  local dir="$1" label="${2:-}" volumes=(keys media) volume started=0
+  mkdir -p "$dir"
+  BACKUP_FILE="$dir/$UNIT-${label:+$label-}$(date +%Y%m%d-%H%M%S).tar.gz"
+  [ ! -e "$BACKUP_FILE" ] || BACKUP_FILE="${BACKUP_FILE%.tar.gz}-$$.tar.gz"
+  WORK="$(mktemp -d "$dir/.purrlor-backup.XXXXXX")"
+  cp "$ENV_FILE" "$WORK/env"
+  database_up
+  compose exec -T postgres pg_dump -U postgres -Fc postgres > "$WORK/database.dump" </dev/null \
+    || die "Couldn't copy the database (the error is above), so no backup was saved."
+  [ "$REPLAYS" -eq 0 ] || volumes+=(recordings)
+  for volume in "${volumes[@]}"; do
+    volume_out "$volume" "$WORK/$volume.tar" || die "Couldn't copy the $volume volume (the error is above), so no backup was saved."
+  done
+  # The copy of the old server, while people still sign in against it. It has to stand still to be copied.
+  if has_profile old; then
+    if [ -n "$(compose ps -q --status running old 2>/dev/null)" ]; then started=1; compose stop old; fi
+    volume_out old "$WORK/old.tar" || { [ "$started" -eq 0 ] || compose start old; die "Couldn't copy the old server's copy, so no backup was saved."; }
+    [ "$started" -eq 0 ] || compose start old
+  fi
+  {
+    echo "$UNIT-backup $BACKUP_FORMAT"
+    echo "created $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "server $(env_get PURRLOR_DOMAIN)"
+    echo "version $(version_string)"
+  } > "$WORK/MANIFEST"
+  (cd "$WORK" && sha256sum -- * > SHA256SUMS)
+  # Written under another name and renamed once checked, so a half-written file (a full disk) is never taken for a
+  # backup, by a restore or by the nightly clean-up counting what to keep.
+  if ! tar -czf "$BACKUP_FILE.partial" -C "$WORK" .; then
+    rm -f "${BACKUP_FILE:?}.partial"
+    die "Couldn't write $BACKUP_FILE (is the disk full? 'df -h $dir')."
+  fi
+  rm -rf "${WORK:?}"
+  WORK="$(mktemp -d "$dir/.purrlor-backup.XXXXXX")"
+  if ! unpack "$BACKUP_FILE.partial" "$WORK"; then
+    rm -f "${BACKUP_FILE:?}.partial"
+    die "$BACKUP_FILE didn't read back as it was written, so no backup was saved. Check the disk."
+  fi
+  mv "$BACKUP_FILE.partial" "$BACKUP_FILE"
+  rm -rf "${WORK:?}"
+  WORK=""
+}
+
+cmd_backup() {
+  case "${1:-}" in
+    schedule) shift; cmd_backup_schedule "$@" ;;
+    copy-to) shift; cmd_backup_copy_to "$@" ;;
+    list) need_root backup list; backup_list ;;
+    run-scheduled) need_root backup; backup_scheduled ;;
+    *)
+      need_root backup
+      parse_opts "$@"
+      [ "${#POS[@]}" -le 1 ] || die "Usage: $NAME backup [dir] [--replays]"
+      umask 077
+      backup_make "${POS[0]:-$BACKUP_DIR}"
+      say "Saved $BACKUP_FILE ($(du -h "$BACKUP_FILE" | cut -f1))"
+      echo "   It holds your secrets and everything people wrote: keep it somewhere safe, and off this server too."
+      echo "   To go back to it: sudo $NAME restore $BACKUP_FILE"
+      ;;
+  esac
+}
+
+backup_list() {
+  local found file
+  found="$(find "$BACKUP_DIR" -maxdepth 1 -name "$UNIT-*.tar.gz" 2>/dev/null | sort -r || true)"
+  if [ -z "$found" ]; then say "No backups in $BACKUP_DIR yet. Make one: sudo $NAME backup"; return; fi
+  say "Backups in $BACKUP_DIR ('auto' ones are nightly, 'before-restore' ones were made by a restore):"
+  printf '%s\n' "$found" | while IFS= read -r file; do echo "   $(du -h "$file" | cut -f1)  $file"; done
+}
+
+has_systemd() { command -v systemctl >/dev/null 2>&1 && [ -d "$SYSTEMD_DIR" ]; }
+
+# timer_put WHAT CALENDAR CRON ARGS... -> runs `purrlor ARGS` as root on a systemd timer, or by cron without systemd.
+timer_put() {
+  local unit="$UNIT-$1" calendar="$2" cron="$3" env=""
+  shift 3
+  if has_systemd; then
+    [ -z "${PURRLOR_ENV_FILE:-}" ] || env="Environment=PURRLOR_ENV_FILE=$ENV_FILE"
+    printf '# Written by purrlor. Change it with purrlor (purrlor help), not here.\n[Unit]\nDescription=Purrlor: %s\nAfter=docker.service\n\n[Service]\nType=oneshot\n%s\nExecStart="%s" %s\n' \
+      "$*" "$env" "$DIR/purrlor" "$*" > "$SYSTEMD_DIR/$unit.service"
+    printf '# Written by purrlor.\n[Unit]\nDescription=Purrlor: %s\n\n[Timer]\nOnCalendar=%s\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n' \
+      "$*" "$calendar" > "$SYSTEMD_DIR/$unit.timer"
+    systemctl daemon-reload
+    systemctl enable --now "$unit.timer" >/dev/null
+  elif [ -d "$CRON_D" ]; then
+    printf '# Written by purrlor.\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n%s root "%s" %s >> /var/log/%s.log 2>&1\n' \
+      "$cron" "$DIR/purrlor" "$*" "$UNIT" > "$CRON_D/$unit"
+    chmod 644 "$CRON_D/$unit"
+  else
+    die "There's neither systemd nor cron here to run it."
+  fi
+}
+timer_has() { [ -f "$SYSTEMD_DIR/$UNIT-$1.timer" ] || [ -f "$CRON_D/$UNIT-$1" ]; }
+timer_drop() {
+  local unit="$UNIT-$1"
+  if [ -f "$SYSTEMD_DIR/$unit.timer" ]; then
+    systemctl disable --now "$unit.timer" >/dev/null 2>&1 || true
+    rm -f "${SYSTEMD_DIR:?}/${unit:?}.timer" "${SYSTEMD_DIR:?}/${unit:?}.service"
+    systemctl daemon-reload
+  fi
+  rm -f "${CRON_D:?}/${unit:?}"
+}
+
+backup_keep() { local k; k="$(env_get PURRLOR_BACKUP_KEEP)"; echo "${k:-7}"; }
+
+cmd_backup_schedule() {
+  local usage="Usage: $NAME backup schedule [daily [how many to keep, default 7] | off]"
+  need_root backup schedule
+  case "${1:-}" in
+    "")
+      if timer_has backup; then say "Nightly backups are on, keeping the newest $(backup_keep) in $BACKUP_DIR."
+      else say "Nightly backups are off. Turn them on: sudo $NAME backup schedule daily"; fi
+      local to; to="$(env_get PURRLOR_BACKUP_COPY_TO)"
+      if [ -n "$to" ]; then echo "   Each one is also copied to $to."
+      else echo "   They stay on this server only. Copy them elsewhere too: sudo $NAME backup copy-to user@host:/path"; fi
+      ;;
+    daily)
+      [ "$#" -le 2 ] || die "$usage"
+      local keep="${2:-7}"
+      { printf '%s' "$keep" | grep -Eq '^[0-9]{1,3}$' && [ "$keep" -ge 1 ]; } || die "$usage"
+      env_set PURRLOR_BACKUP_KEEP "$keep"
+      # Ten minutes after the Purrlor before this one does its own, on a machine with both.
+      timer_put backup '*-*-* 03:40' '40 3 * * *' backup run-scheduled
+      say "Nightly backups are on: one every night into $BACKUP_DIR, keeping the newest $keep."
+      echo "   'sudo $NAME alerts' can tell you when one fails."
+      ;;
+    off)
+      [ "$#" -eq 1 ] || die "$usage"
+      timer_drop backup
+      rm -f "${STATE_DIR:?}/backup-failed" "${STATE_DIR:?}/backup-copy-failed"
+      say "Nightly backups are off. The ones already saved stay in $BACKUP_DIR."
+      ;;
+    *) die "$usage" ;;
+  esac
+}
+
+# The nightly run. A failure ends it, so the marker that alerts report is written first and only removed once the
+# backup is saved.
+backup_scheduled() {
+  local keep old
+  umask 077
+  keep="$(backup_keep)"
+  mkdir -p "$STATE_DIR"
+  echo "last night's backup failed ($(date '+%F %R')): see 'journalctl -u $UNIT-backup'" > "$STATE_DIR/backup-failed"
+  backup_make "$BACKUP_DIR" auto
+  rm -f "${STATE_DIR:?}/backup-failed"
+  say "Saved $BACKUP_FILE ($(du -h "$BACKUP_FILE" | cut -f1))"
+  # Only the nightly ones are cleared out. A backup made by hand is yours to delete.
+  find "$BACKUP_DIR" -maxdepth 1 -name "$UNIT-auto-*.tar.gz" | sort -r | tail -n +$((keep + 1)) | while IFS= read -r old; do
+    rm -f "${old:?}"
+    echo "   removed $old"
+  done
+  backup_copy_off "$BACKUP_FILE"
+}
+
+# remote_dir DEST -> DEST ending in / (or :, for the home folder), for scp to put a file inside it.
+remote_dir() { case "$1" in *: | */) printf '%s' "$1" ;; *) printf '%s/' "$1" ;; esac; }
+
+backup_copy_off() {
+  local to; to="$(env_get PURRLOR_BACKUP_COPY_TO)"
+  [ -n "$to" ] || return 0
+  say "Copying it to $to"
+  if scp -q -B -o ConnectTimeout=30 "$1" "$(remote_dir "$to")"; then
+    rm -f "${STATE_DIR:?}/backup-copy-failed"
+  else
+    echo "couldn't copy last night's backup to $to ($(date '+%F %R')): see 'journalctl -u $UNIT-backup'" > "$STATE_DIR/backup-copy-failed"
+    warn "Couldn't copy it to $to (the error is above). It's still saved here."
+  fi
+}
+
+cmd_backup_copy_to() {
+  local usage="Usage: $NAME backup copy-to user@host:/path   (or 'off')"
+  need_root backup copy-to
+  [ "$#" -eq 1 ] || die "$usage"
+  if [ "$1" = off ]; then
+    env_set PURRLOR_BACKUP_COPY_TO ""
+    rm -f "${STATE_DIR:?}/backup-copy-failed"
+    say "Nightly backups stay on this server only now."
+    return
+  fi
+  printf '%s' "$1" | grep -Eq '^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[A-Za-z0-9._/~-]*$' || die "$usage"
+  command -v scp >/dev/null 2>&1 || die "scp isn't installed: apt-get install openssh-client (Alpine: apk add openssh-client)."
+  local probe; probe="$(mktemp)"
+  echo "Written by purrlor to check it can copy backups here. Safe to delete." > "$probe"
+  say "Checking that root on this server can copy files to $1"
+  # accept-new: the first connection trusts the other server's key and remembers it, so every later copy is checked
+  # against it. BatchMode: a password prompt can't wait for anyone at night.
+  if ! scp -q -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=30 "$probe" "$(remote_dir "$1")purrlor-copy-test.txt"; then
+    rm -f "${probe:?}"
+    warn "Couldn't copy to $1 (the error is above). Copies run as root with a key, no password:"
+    warn "  sudo ssh-keygen -t ed25519          (if root has no key yet; leave the passphrase empty)"
+    warn "  sudo ssh-copy-id ${1%%:*}           (or add /root/.ssh/id_ed25519.pub to its authorized_keys)"
+    die "Then run this again. Nothing was changed."
+  fi
+  rm -f "${probe:?}"
+  env_set PURRLOR_BACKUP_COPY_TO "$1"
+  say "Each nightly backup will be copied to $1 too (a test file, purrlor-copy-test.txt, is there now)."
+  echo "   Old copies there aren't deleted: clear them out on that side."
+  timer_has backup || echo "   Nightly backups aren't on yet: sudo $NAME backup schedule daily"
+}
+
+# restore_env FROM -> .env from the backup's settings, except this machine's own.
+restore_env() {
+  local pattern tmp
+  pattern="^($(IFS='|'; echo "${MACHINE_KEYS[*]}"))="
+  tmp="$(mktemp)"
+  { grep -vE "$pattern" "$1" || true; grep -E "$pattern" "$ENV_FILE" || true; } > "$tmp"
+  cat "$tmp" > "$ENV_FILE"
+  rm -f "${tmp:?}"
+  chmod 600 "$ENV_FILE"
+}
+
+cmd_restore() {
+  local usage="Usage: $NAME restore <backup file> [--yes]   ('$NAME backup list' shows them)"
+  need_root restore
+  parse_opts "$@"
+  [ "${#POS[@]}" -eq 1 ] || die "$usage"
+  local file="${POS[0]}" format created from undo profiles volume
+  [ -f "$file" ] || die "There's no file at $file. $usage"
+  file="$(cd "$(dirname "$file")" && pwd)/$(basename "$file")"
+  umask 077
+  UNPACKED="$(mktemp -d "$(dirname "$file")/.purrlor-restore.XXXXXX")"
+  say "Reading $file"
+  unpack "$file" "$UNPACKED" || die "$file is damaged or not a backup of this kind of server, so nothing was changed."
+  format="$(awk -v n="$UNIT-backup" '$1 == n { print $2 }' "$UNPACKED/MANIFEST" 2>/dev/null || true)"
+  [ -n "$format" ] || die "$file isn't a backup of this kind of server. One of the Matrix Purrlor goes in with: $NAME import"
+  [ "$format" -le "$BACKUP_FORMAT" ] 2>/dev/null || die "This backup was made by a newer Purrlor. Update this one first: sudo $NAME update"
+  created="$(awk '$1 == "created" { print $2 }' "$UNPACKED/MANIFEST")"
+  from="$(awk '$1 == "server" { print $2 }' "$UNPACKED/MANIFEST")"
+  database_up
+  compose exec -T postgres pg_restore --list < "$UNPACKED/database.dump" >/dev/null || die "The database in $file is damaged, so nothing was changed."
+
+  echo "This backup of $from (made $created) holds the settings (.env, except this machine's own), the accounts,"
+  echo "Spaces, messages, posts and files."
+  [ ! -f "$UNPACKED/recordings.tar" ] || echo "It holds the stream replays too."
+  confirm "Restoring replaces this server's data with the backup's: what came since it was made is lost. Purrlor is
+offline while it runs. How things are now is backed up first, so you can come back to it."
+
+  [ ! -f "$UNPACKED/recordings.tar" ] || REPLAYS=1
+  backup_make "$BACKUP_DIR" before-restore
+  undo="$BACKUP_FILE"
+  say "Saved how things were in $undo"
+  restore_failed() {
+    warn "Couldn't put back $1 (the error is above). Purrlor is stopped."
+    die "Go back to how things were with: sudo $NAME restore $undo"
+  }
+
+  say "Stopping Purrlor"
+  compose stop
+  say "Putting the settings back"
+  restore_env "$UNPACKED/env"
+  if [ -f "$UNPACKED/old.tar" ] && ! has_profile old; then
+    profiles="$(env_get COMPOSE_PROFILES)"
+    env_set COMPOSE_PROFILES "${profiles:+$profiles,}old"
+  fi
+  # Containers made again from the restored settings, and any volume that wasn't there yet. Nothing starts.
+  compose up --no-start || restore_failed "the containers"
+  database_up
+  say "Putting the database back"
+  compose exec -T postgres psql -q -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'set client_min_messages = warning' \
+    -c 'drop schema public cascade; create schema public;' >/dev/null </dev/null \
+    || restore_failed "the database"
+  compose exec -T postgres pg_restore -U postgres -d postgres --exit-on-error --single-transaction < "$UNPACKED/database.dump" \
+    || restore_failed "the database"
+  say "Putting the files back"
+  for volume in keys media recordings old; do
+    [ -f "$UNPACKED/$volume.tar" ] || continue
+    volume_in "$volume" "$UNPACKED/$volume.tar" || restore_failed "the $volume volume"
+  done
+  # Before the server starts: every app then fetches everything afresh, rather than think it is ahead of the server.
+  compose run --rm -T purrlor purrlor-server restored </dev/null || restore_failed "the logs (purrlor-server restored)"
+
+  say "Starting Purrlor"
+  compose up -d
+  cmd_status 120
+  say "Restored from $file."
+  echo "   If something's wrong, go back to how things were: sudo $NAME restore $undo"
+}
+
+cmd_import() {
+  need_root import
+  { [ $# -ge 1 ] && [ $# -le 2 ]; } || die "Usage: $NAME import <backup of the Matrix Purrlor> [again]"
+  [ "$ENV_FILE" = "$DIR/.env" ] || die "import works with the .env beside it only."
+  [ -f "$1" ] || die "There is no $1"
+  local backup
+  backup="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+  shift
+  COMPOSE_PROJECT_NAME="$(project)" "$DIR/import.sh" "$backup" "$@"
+  compose up -d
+}
+
+# ---------------------------------------------------------------------------
+# Alerts: something down, a disk filling up, a backup that didn't happen
+# ---------------------------------------------------------------------------
+
+# json_str TEXT -> TEXT as the inside of a JSON string.
+json_str() { printf '%s' "$1" | tr -d '\000-\011\013-\037' | sed 's/\\/\\\\/g; s/"/\\"/g' | awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }'; }
+
+# alert_send TEXT -> posts it to PURRLOR_ALERT_URL, shaped for Discord and Purrlor webhooks, Slack, or as plain text.
+alert_send() {
+  local url args=(-fsS -m 20 -o /dev/null)
+  url="$(env_get PURRLOR_ALERT_URL)"
+  [ -n "$url" ] || return 0
+  case "$url" in
+    https://hooks.slack.com/*) args+=(-H 'Content-Type: application/json' --data-binary "{\"text\":\"$(json_str "$1")\"}") ;;
+    */api/webhooks/*) args+=(-H 'Content-Type: application/json' --data-binary "{\"content\":\"$(json_str "$1")\",\"username\":\"purrlor\"}") ;;
+    *) args+=(-H 'Content-Type: text/plain; charset=utf-8' --data-binary "$1") ;;
+  esac
+  curl "${args[@]}" "$url"
+}
+
+# One line for each thing wrong right now, nothing when all is well. A service gets a while to answer, so that one
+# that is restarting isn't reported as down.
+alert_problems() {
+  local d use mount seen=" " newest ref host cert https lk wait="${PURRLOR_ALERT_WAIT:-20}"
+  answers "http://127.0.0.1:$(port)/healthz" "$wait" || echo "the server isn't answering (chat is down)"
+  if has_profile calls; then
+    lk="$(env_get PURRLOR_LIVEKIT_PORT)"
+    answers "http://127.0.0.1:${lk:-7880}/" "$wait" || echo "LiveKit isn't answering (voice and video are down)"
+  fi
+  for d in "$(docker info -f '{{.DockerRootDir}}' 2>/dev/null || true)" "$BACKUP_DIR"; do
+    [ -n "$d" ] && [ -e "$d" ] || continue
+    mount="$(df -P "$d" | awk 'NR == 2 { print $6 }')"
+    case "$seen" in *" $mount "*) continue ;; esac
+    seen="$seen$mount "
+    use="$(df -P "$d" | awk 'NR == 2 { sub("%", "", $5); print $5 }')"
+    [ "${use:-0}" -lt "${PURRLOR_ALERT_DISK:-90}" ] || echo "the disk with $d on it is ${use}% full"
+  done
+  if timer_has backup; then
+    [ ! -f "$STATE_DIR/backup-failed" ] || cat "$STATE_DIR/backup-failed"
+    [ ! -f "$STATE_DIR/backup-copy-failed" ] || cat "$STATE_DIR/backup-copy-failed"
+    # Missed altogether: measured from the newest nightly backup, or from when they were turned on.
+    newest="$(find "$BACKUP_DIR" -maxdepth 1 -name "$UNIT-auto-*.tar.gz" 2>/dev/null | sort -r | head -n1 || true)"
+    ref="$newest"
+    [ -n "$ref" ] || { ref="$SYSTEMD_DIR/$UNIT-backup.timer"; [ -f "$ref" ] || ref="$CRON_D/$UNIT-backup"; }
+    [ -z "$(find "$ref" -mmin +2160 2>/dev/null)" ] || echo "no nightly backup for over a day and a half"
+  fi
+  if has_profile https; then
+    host="$(env_get PURRLOR_DOMAIN)"
+    https="$(env_get PURRLOR_HTTPS_PORT)"
+    cert="$(echo | openssl s_client -connect "127.0.0.1:${https:-443}" -servername "$host" 2>/dev/null | openssl x509 2>/dev/null || true)"
+    if [ -n "$cert" ] && ! printf '%s\n' "$cert" | openssl x509 -noout -checkend 1209600 >/dev/null 2>&1; then
+      echo "the HTTPS certificate for $host runs out within 14 days ('$NAME logs caddy' says why)"
+    fi
+  fi
+}
+
+# Says something only when the list of problems changes, so a problem is reported once, not every five minutes.
+# When the message can't be sent, nothing is remembered, so the next run tries again.
+alert_check() {
+  local now before newly fixed site msg=""
+  mkdir -p "$STATE_DIR"
+  now="$(alert_problems | sort -u)"
+  before="$(cat "$STATE_DIR/alert-state" 2>/dev/null || true)"
+  [ "$now" != "$before" ] || return 0
+  newly="$(printf '%s\n' "$now" | grep -vxF -f <(printf '%s\n' "$before") | sed '/^$/d' || true)"
+  fixed="$(printf '%s\n' "$before" | grep -vxF -f <(printf '%s\n' "$now") | sed '/^$/d' || true)"
+  site="$(env_get PURRLOR_DOMAIN)"
+  [ -z "$newly" ] || msg="Purrlor ($site) needs a look:
+$(printf '%s\n' "$newly" | sed 's/^/- /')"
+  [ -z "$fixed" ] || msg="${msg:+$msg
+
+}Fine again on Purrlor ($site):
+$(printf '%s\n' "$fixed" | sed 's/^/- /')"
+  printf '%s\n' "$msg"
+  if alert_send "$msg"; then printf '%s\n' "$now" > "$STATE_DIR/alert-state"; fi
+}
+
+cmd_alerts() {
+  local usage="Usage: $NAME alerts [<webhook or ntfy URL> | test | off]"
+  need_root alerts
+  local url; url="$(env_get PURRLOR_ALERT_URL)"
+  case "${1:-}" in
+    "")
+      if [ -n "$url" ] && timer_has alerts; then
+        say "Alerts are on: checked every few minutes, sent to $url"
+        local now; now="$(cat "$STATE_DIR/alert-state" 2>/dev/null || true)"
+        if [ -n "$now" ]; then echo "   Wrong at the last check:"; printf '%s\n' "$now" | sed 's/^/     - /'
+        else echo "   Nothing was wrong at the last check."; fi
+      else
+        say "Alerts are off. Turn them on with somewhere to send them, e.g.:"
+        echo "   sudo $NAME alerts https://ntfy.sh/<a long random topic name>     (the ntfy app on your phone)"
+        echo "   sudo $NAME alerts https://discord.com/api/webhooks/...           (a Discord or Purrlor channel webhook)"
+      fi
+      ;;
+    off)
+      timer_drop alerts
+      env_set PURRLOR_ALERT_URL ""
+      rm -f "${STATE_DIR:?}/alert-state"
+      say "Alerts are off."
+      ;;
+    test)
+      [ -n "$url" ] || die "Alerts are off: turn them on first. $usage"
+      alert_send "A test from purrlor on $(env_get PURRLOR_DOMAIN): alerts reach you." || die "Couldn't send it (the error is above)."
+      say "Sent a test to $url"
+      ;;
+    check) alert_check ;;
+    http://*|https://*)
+      printf '%s' "$1" | grep -Eq '^https?://[^[:space:][:cntrl:]]+$' || die "$usage"
+      env_set PURRLOR_ALERT_URL "$1"
+      if ! alert_send "Purrlor on $(env_get PURRLOR_DOMAIN) will send alerts here: a service down, a disk filling up, a nightly backup that failed."; then
+        env_set PURRLOR_ALERT_URL "$url"
+        die "Couldn't send to $1 (the error is above), so nothing was changed."
+      fi
+      mkdir -p "$STATE_DIR"
+      rm -f "${STATE_DIR:?}/alert-state"
+      timer_put alerts '*:0/5' '*/5 * * * *' alerts check
+      say "Alerts are on: sent a first message to $1."
+      ;;
+    *) die "$usage" ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
+# People, pages and other servers
+# ---------------------------------------------------------------------------
+
+# new_password -> PASSWORD, typed twice at a terminal, or the first line of standard input.
+new_password() {
+  local again
+  if [ -t 0 ]; then
+    read -r -s -p "Password (at least 8 characters): " PASSWORD; echo
+    read -r -s -p "Type it again: " again; echo
+    [ "$PASSWORD" = "$again" ] || die "They didn't match. Nothing was changed."
+  else
+    IFS= read -r PASSWORD || true
+  fi
+  [ "${#PASSWORD}" -ge 8 ] || die "A password has at least 8 characters. Nothing was changed."
+}
+
+cmd_user() {
+  local usage="Usage: $NAME user list | add <name> [--admin] | reset-password <name> | remove-second <name>
+       | deactivate <name> | admin <name> [off]      (add --reason \"why\"; deactivate --yes skips the question)"
+  need_root user
+  local action="${1:-}" admin=() why=() name answer
+  [ "$#" -eq 0 ] || shift
+  if [ "$action" = add ] && [ "$#" -gt 0 ] && [ "${*: -1}" = --admin ]; then admin=(admin); set -- "${@:1:$#-1}"; fi
+  parse_opts "$@"
+  [ -z "$REASON" ] || why=(--reason "$REASON")
+  case "$action" in
+    list) srv people </dev/null ;;
+    add)
+      [ "${#POS[@]}" -eq 1 ] || die "$usage"
+      name="$(user_arg "${POS[0]}")"
+      new_password
+      printf '%s' "$PASSWORD" | srv account "$name" "${admin[@]}"
+      ;;
+    reset-password|remove-second)
+      [ "${#POS[@]}" -eq 1 ] || die "$usage"
+      name="$(user_arg "${POS[0]}")"
+      if [ "$action" = reset-password ]; then srv password "$name" "${why[@]}" </dev/null
+      else srv second "$name" "${why[@]}" </dev/null; fi
+      ;;
+    deactivate)
+      [ "${#POS[@]}" -eq 1 ] || die "$usage"
+      name="$(user_arg "${POS[0]}")"
+      if [ "$ASSUME_YES" -ne 1 ]; then
+        [ -t 0 ] || die "Run this at a terminal so it can ask you to confirm, or add --yes."
+        echo "Deactivating $name can't be undone: they can't sign in again and nobody else can take the name."
+        read -r -p "Type the name to deactivate it: " answer
+        [ "$answer" = "$name" ] || die "Didn't match — nothing changed."
+      fi
+      srv deactivate "$name" "${why[@]}" </dev/null
+      ;;
+    admin)
+      { [ "${#POS[@]}" -eq 1 ] || { [ "${#POS[@]}" -eq 2 ] && [ "${POS[1]}" = off ]; }; } || die "$usage"
+      name="$(user_arg "${POS[0]}")"
+      srv admin "$name" "${POS[@]:1}" </dev/null
+      ;;
+    *) die "$usage" ;;
+  esac
+}
+
+cmd_pages() {
+  local usage="Usage: $NAME pages list | hide <name> | unhide <name>   (hide takes --reason \"why\"; --yes skips the question)"
+  need_root pages
+  local action="${1:-}" name why=()
+  [ "$#" -eq 0 ] || shift
+  parse_opts "$@"
+  case "$action" in
+    list) srv pages </dev/null ;;
+    hide)
+      [ "${#POS[@]}" -eq 1 ] || die "$usage"
+      name="$(user_arg "${POS[0]}")"
+      need_reason
+      confirm "Hide $name's page AND their public posts from everyone who isn't signed in."
+      srv pages hide "$name" --reason "$REASON" </dev/null
+      ;;
+    unhide)
+      [ "${#POS[@]}" -eq 1 ] || die "$usage"
+      name="$(user_arg "${POS[0]}")"
+      [ -z "$REASON" ] || why=(--reason "$REASON")
+      srv pages unhide "$name" "${why[@]}" </dev/null
+      ;;
+    *) die "$usage" ;;
+  esac
+}
+
+cmd_signups() {
+  need_root "$1-signups"
+  env_set PURRLOR_SIGN_UP "$([ "$1" = open ] && echo on || echo off)"
+  # The server reads it as it starts, so it starts again: apps reconnect by themselves.
+  compose up -d purrlor
+  say "Anyone $([ "$1" = open ] && echo can || echo cannot) make an account now."
+}
+
+main() {
+  local command="${1:-help}"
+  [ "$#" -eq 0 ] || shift
+  case "$command" in
+    help|-h|--help) cmd_help ;;
+    info) cmd_info ;;
+    status) cmd_status ;;
+    logs) need_root logs; compose logs -f --tail 200 "$@" ;;
+    restart) need_root restart; compose restart "$@" ;;
+    start) need_root start; compose up -d ;;
+    stop) need_root stop; compose stop ;;
+    update) cmd_update "$@" ;;
+    update-apply) cmd_update_apply ;;
+    version) version_string; echo ;;
+    doctor) cmd_doctor ;;
+    alerts) cmd_alerts "$@" ;;
+    backup) cmd_backup "$@" ;;
+    restore) cmd_restore "$@" ;;
+    import) cmd_import "$@" ;;
+    user) cmd_user "$@" ;;
+    pages) cmd_pages "$@" ;;
+    audit) need_root audit; srv audit "$@" </dev/null ;;
+    peers) need_root peers; srv peers "$@" </dev/null ;;
+    open-signups) cmd_signups open ;;
+    close-signups) cmd_signups close ;;
+    *) die "Unknown command: $command. '$NAME help' lists them." ;;
+  esac
+}
+
+# Read whole before it runs, since an update replaces the file.
+main "$@"; exit

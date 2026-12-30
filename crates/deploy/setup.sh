@@ -1,0 +1,290 @@
+#!/usr/bin/env bash
+# Guided setup of a server of the rebuild, safe to run again: docs/server.md.
+#
+#   sudo bash crates/deploy/setup.sh
+#
+# It checks the machine, installs Docker if it's missing, asks a few things, writes .env with new secrets, builds and
+# starts the server (with Caddy for HTTPS unless something in front does that), makes the first admin and installs the
+# `purrlor` command. It lives beside the Purrlor before this one without touching it: another compose project
+# (purrlor-next), other ports, and `purrlor-next` for the command.
+#
+# Every question can be answered in the environment instead, which is how dev/deploy.test.sh runs it:
+#   SETUP_DOMAIN  SETUP_HTTPS (here|front)  SETUP_CALLS SETUP_STREAMS (yes|no)  SETUP_CALLS_DOMAIN  SETUP_IP
+#   SETUP_SIGN_UP (on|off)  SETUP_ADMIN  SETUP_ADMIN_PASSWORD  SETUP_BACKUPS SETUP_FIREWALL (yes|no)
+set -euo pipefail
+
+DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+ENV_FILE="${PURRLOR_ENV_FILE:-$DIR/.env}"
+BIN_DIR="${PURRLOR_BIN_DIR:-/usr/local/bin}"
+
+say() { printf '\n==> %s\n' "$*"; }
+warn() { printf '!!  %s\n' "$*" >&2; }
+die() { warn "$*"; exit 1; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# ask VARIABLE "Question" [default] -> the variable: as the environment has it, as typed, or the default.
+ask() {
+  local name="$1" question="$2" default="${3-}" typed=""
+  [ -z "${!name:-}" ] || return 0
+  if [ -t 0 ]; then
+    read -r -p "$question${default:+ [$default]}: " typed || true
+  fi
+  typed="${typed:-$default}"
+  [ -n "$typed" ] || die "$question: needed. Run this at a terminal, or set $name."
+  printf -v "$name" '%s' "$typed"
+}
+
+# yes_to VARIABLE "Question" default(yes|no) -> whether the answer is yes.
+yes_to() {
+  ask "$1" "$2 (yes/no)" "$3"
+  case "${!1}" in y|yes|Y|Yes) return 0 ;; n|no|N|No) return 1 ;; *) die "$1 is yes or no, not '${!1}'." ;; esac
+}
+
+env_get() { [ -f "$ENV_FILE" ] || return 0; sed -n "s/^$1=//p" "$ENV_FILE" | tail -n1; }
+
+env_set() {
+  local tmp
+  tmp="$(mktemp)"
+  grep -v "^$1=" "$ENV_FILE" > "$tmp" || true
+  printf '%s=%s\n' "$1" "$2" >> "$tmp"
+  cat "$tmp" > "$ENV_FILE"
+  rm -f "${tmp:?}"
+}
+
+# secret KEY -> a new one, unless there is one: running this again keeps what there is.
+secret() { [ -n "$(env_get "$1")" ] || env_set "$1" "$(openssl rand -hex 32)"; }
+
+# Whether something listens on a TCP port of this machine.
+taken() {
+  if have ss; then [ -n "$(ss -Hltn "sport = :$1" 2>/dev/null)" ]; else (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; fi
+}
+
+# free KEY FIRST -> .env gets the first free port from FIRST on, unless it has one.
+free() {
+  local port="$2"
+  [ -z "$(env_get "$1")" ] || return 0
+  while taken "$port"; do port=$((port + 1)); done
+  env_set "$1" "$port"
+}
+
+# ---------------------------------------------------------------------------
+say "Checking this machine"
+# ---------------------------------------------------------------------------
+
+[ -n "${PURRLOR_NO_ROOT:-}" ] || [ "$(id -u)" -eq 0 ] || die "Run this as root: sudo bash $DIR/setup.sh"
+if have apk; then OS=alpine; elif have apt-get; then OS=debian; else OS=other; fi
+install_packages() {
+  case "$OS" in
+    alpine) apk add --no-cache "$@" ;;
+    debian) apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@" ;;
+    *) die "Install $* first." ;;
+  esac
+}
+for tool in curl openssl git; do have "$tool" || install_packages "$tool" ca-certificates; done
+
+# The server is small, but building it takes memory: there are no ready-made images of the rebuild yet.
+MEMORY=$(awk '/^MemTotal:|^SwapTotal:/ { sum += $2 } END { print int(sum / 1024) }' /proc/meminfo)
+echo "  memory and swap: $MEMORY MB"
+[ "$MEMORY" -ge 3500 ] || warn "Building Purrlor here needs about 4 GB of memory and swap together. Add swap, or the build may be killed."
+FREE=$(df -Pk "$DIR" | awk 'NR == 2 { print int($4 / 1048576) }')
+echo "  free disk: $FREE GB"
+[ "$FREE" -ge 10 ] || warn "The build and the images need about 10 GB, before anyone uploads anything."
+
+if ! have docker; then
+  say "Installing Docker"
+  if [ "$OS" = alpine ]; then install_packages docker docker-cli-compose; else curl -fsSL https://get.docker.com | sh; fi
+  if have systemctl; then systemctl enable --now docker; elif have rc-update; then rc-update add docker default; rc-service docker start; fi
+fi
+docker compose version >/dev/null 2>&1 || die "Docker is here but 'docker compose' isn't: install the compose plugin, then run this again."
+for _ in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 1; done
+docker info >/dev/null 2>&1 || die "Docker's daemon isn't running."
+echo "  ok   Docker"
+
+# ---------------------------------------------------------------------------
+say "Settings ($ENV_FILE)"
+# ---------------------------------------------------------------------------
+
+umask 077
+[ ! -f "$ENV_FILE" ] || echo "  There are settings here already. Their secrets and ports are kept."
+touch "$ENV_FILE"
+chmod 600 "$ENV_FILE"
+
+# The Purrlor before this one, if it's here, owns the name `purrlor` and its usual ports.
+NAME=purrlor
+if [ -e "$BIN_DIR/purrlor" ] && [ "$(readlink -f "$BIN_DIR/purrlor")" != "$DIR/purrlor" ]; then
+  NAME=purrlor-next
+  echo "  Another purrlor is installed here, so this one's command is purrlor-next. That one isn't touched."
+fi
+
+DOMAIN="$(env_get PURRLOR_DOMAIN)"
+if [ -n "$DOMAIN" ]; then
+  [ -z "${SETUP_DOMAIN:-}" ] || [ "$SETUP_DOMAIN" = "$DOMAIN" ] || die "This server is $DOMAIN, and that can't be changed: people's names end in it."
+  echo "  server name: $DOMAIN (it can't be changed)"
+else
+  echo "  The server's name is what comes after people's names, and its address: purr.example.com, say. It can't be"
+  echo "  changed later. To move in from the Matrix Purrlor, give the name that one has."
+  ask SETUP_DOMAIN "Server name"
+  DOMAIN="$(printf '%s' "$SETUP_DOMAIN" | tr '[:upper:]' '[:lower:]')"
+  printf '%s' "$DOMAIN" | grep -Eq '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$' || die "'$DOMAIN' isn't a domain name."
+  env_set PURRLOR_DOMAIN "$DOMAIN"
+fi
+[ -n "$(env_get PURRLOR_ORIGIN)" ] || env_set PURRLOR_ORIGIN "https://$DOMAIN"
+[ -n "$(env_get COMPOSE_PROJECT_NAME)" ] || env_set COMPOSE_PROJECT_NAME "${COMPOSE_PROJECT_NAME:-purrlor-next}"
+secret POSTGRES_PASSWORD
+
+# Who does HTTPS. Something on 80 or 443 already means something in front.
+if [ -z "$(env_get PURRLOR_HTTPS_HERE)" ]; then
+  if [ "$NAME" = purrlor-next ] || taken 80 || taken 443; then DEFAULT=front; else DEFAULT=here; fi
+  echo "  HTTPS: 'here' means this machine gets certificates itself (Caddy, ports 80 and 443). 'front' means a proxy you"
+  echo "  have already (nginx, Cloudflare Tunnel) does it and sends to a port on 127.0.0.1."
+  ask SETUP_HTTPS "HTTPS here or in front" "$DEFAULT"
+  case "$SETUP_HTTPS" in here) env_set PURRLOR_HTTPS_HERE yes ;; front) env_set PURRLOR_HTTPS_HERE no ;; *) die "'$SETUP_HTTPS' is neither here nor front." ;; esac
+fi
+HERE="$(env_get PURRLOR_HTTPS_HERE)"
+
+# Beside the Purrlor before this one, ports of their own: it has 8080, 7880 to 7882 and 1935.
+if [ "$NAME" = purrlor-next ]; then free PURRLOR_PORT 8180; else free PURRLOR_PORT 8080; fi
+
+if [ -z "$(env_get PURRLOR_SIGN_UP)" ]; then
+  ask SETUP_SIGN_UP "Can anyone make an account (on), or only you, for them (off)?" off
+  case "$SETUP_SIGN_UP" in on|off) env_set PURRLOR_SIGN_UP "$SETUP_SIGN_UP" ;; *) die "on or off, not '$SETUP_SIGN_UP'." ;; esac
+fi
+
+# This machine's address as the world reaches it, for what doesn't go through a proxy: sound and pictures.
+public_ip() {
+  local found=""
+  if [ -z "${SETUP_IP:-}" ]; then
+    ! have ip || found="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' || true)"
+    echo "  Calls and streams need this machine's public address. Behind a router, give the router's."
+    ask SETUP_IP "Public IP address" "$found"
+  fi
+  printf '%s' "$SETUP_IP" | grep -Eq '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' || die "'$SETUP_IP' isn't an IPv4 address."
+}
+
+# Whether an earlier run, or someone by hand, turned a part on.
+on() { case ",$(env_get COMPOSE_PROFILES)," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
+
+profiles=()
+[ "$HERE" = no ] || profiles+=(https)
+
+! on calls || SETUP_CALLS="${SETUP_CALLS:-yes}"
+if yes_to SETUP_CALLS "Turn on voice and video calls?" yes; then
+  profiles+=(calls)
+  secret PURRLOR_LIVEKIT_SECRET
+  if [ -z "$(env_get PURRLOR_LIVEKIT)" ]; then
+    ask SETUP_CALLS_DOMAIN "Name for calls (another DNS record to this machine)" "calls.$DOMAIN"
+    env_set PURRLOR_LIVEKIT "wss://$SETUP_CALLS_DOMAIN"
+    [ "$HERE" = no ] || env_set PURRLOR_CALLS_SITE "$SETUP_CALLS_DOMAIN"
+  fi
+  if [ -z "$(env_get PURRLOR_LIVEKIT_IP)" ]; then public_ip; env_set PURRLOR_LIVEKIT_IP "$SETUP_IP"; fi
+  if [ "$NAME" = purrlor-next ]; then free PURRLOR_LIVEKIT_PORT 7980; free PURRLOR_RTC_TCP 7981; free PURRLOR_RTC_UDP 7982
+  else free PURRLOR_LIVEKIT_PORT 7880; free PURRLOR_RTC_TCP 7881; free PURRLOR_RTC_UDP 7882; fi
+else
+  env_set PURRLOR_LIVEKIT ""
+  env_set PURRLOR_CALLS_SITE ""
+fi
+
+! on streams || SETUP_STREAMS="${SETUP_STREAMS:-yes}"
+if yes_to SETUP_STREAMS "Turn on live streams (OBS and browsers)?" no; then
+  profiles+=(streams)
+  secret PURRLOR_MEDIAMTX_SECRET
+  if [ "$NAME" = purrlor-next ]; then free PURRLOR_RTMP_PORT 1936; free PURRLOR_WEBRTC_PORT 8190
+  else free PURRLOR_RTMP_PORT 1935; free PURRLOR_WEBRTC_PORT 8189; fi
+  if [ -z "$(env_get PURRLOR_STREAMS)" ]; then
+    rtmp="$(env_get PURRLOR_RTMP_PORT)"
+    if [ "$rtmp" = 1935 ]; then env_set PURRLOR_STREAMS "rtmp://$DOMAIN/live"; else env_set PURRLOR_STREAMS "rtmp://$DOMAIN:$rtmp/live"; fi
+  fi
+  if [ -z "$(env_get PURRLOR_MEDIAMTX_IP)" ]; then public_ip; env_set PURRLOR_MEDIAMTX_IP "$SETUP_IP"; fi
+else
+  env_set PURRLOR_STREAMS ""
+fi
+! on old || profiles+=(old)
+env_set COMPOSE_PROFILES "$(IFS=,; echo "${profiles[*]}")"
+
+# ---------------------------------------------------------------------------
+say "Firewall"
+# ---------------------------------------------------------------------------
+
+ports=()
+[ "$HERE" = no ] || ports+=(80/tcp 443/tcp 443/udp)
+! on calls || ports+=("$(env_get PURRLOR_RTC_TCP)/tcp" "$(env_get PURRLOR_RTC_UDP)/udp")
+! on streams || ports+=("$(env_get PURRLOR_RTMP_PORT)/tcp" "$(env_get PURRLOR_WEBRTC_PORT)/udp")
+if [ "${#ports[@]}" -eq 0 ]; then
+  echo "  ok   nothing to open"
+elif have ufw && ufw status 2>/dev/null | grep -q '^Status: active'; then
+  echo "  ufw is active. Purrlor needs: ${ports[*]} (and SSH stays open)."
+  if yes_to SETUP_FIREWALL "Open those ports in ufw?" yes; then
+    ufw allow OpenSSH >/dev/null 2>&1 || ufw allow 22/tcp >/dev/null
+    for port in "${ports[@]}"; do ufw allow "$port" >/dev/null; done
+    echo "  ok   opened"
+  fi
+else
+  echo "  ok   no local firewall to change (ufw isn't active)"
+fi
+[ "${#ports[@]}" -eq 0 ] || echo "  If your provider has a firewall of its own, open these there too: ${ports[*]}"
+
+# ---------------------------------------------------------------------------
+say "Building and starting (the first time takes a while)"
+# ---------------------------------------------------------------------------
+
+compose() {
+  COMPOSE_PROJECT_NAME="$(env_get COMPOSE_PROJECT_NAME)" docker compose --project-directory "$DIR" -f "$DIR/compose.yml" --env-file "$ENV_FILE" "$@"
+}
+compose build
+compose up -d --remove-orphans
+PORT="$(env_get PURRLOR_PORT)"
+echo "  waiting for it to answer"
+for i in $(seq 1 90); do
+  ! curl -fsS -m 3 --noproxy '*' "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1 || break
+  [ "$i" -lt 90 ] || die "It didn't start. 'docker compose -f $DIR/compose.yml logs purrlor' says why."
+  sleep 2
+done
+echo "  ok   the server answers"
+
+# ---------------------------------------------------------------------------
+say "The first admin"
+# ---------------------------------------------------------------------------
+
+if compose exec -T purrlor purrlor-server status </dev/null | grep -Eq '^admins +0$'; then
+  ask SETUP_ADMIN "Name for your account (2 to 32 of a-z, 0-9, dot, dash, underscore)"
+  if [ -z "${SETUP_ADMIN_PASSWORD:-}" ]; then
+    [ -t 0 ] || die "Set SETUP_ADMIN_PASSWORD, or run this at a terminal."
+    while true; do
+      read -r -s -p "Password (at least 8 characters): " SETUP_ADMIN_PASSWORD; echo
+      read -r -s -p "Type it again: " again; echo
+      if [ "${#SETUP_ADMIN_PASSWORD}" -ge 8 ] && [ "$SETUP_ADMIN_PASSWORD" = "$again" ]; then break; fi
+      echo "  (too short, or they didn't match)"
+    done
+  fi
+  # On standard input, never on a command line.
+  printf '%s' "$SETUP_ADMIN_PASSWORD" | compose exec -T purrlor purrlor-server account "$SETUP_ADMIN" admin
+else
+  echo "  ok   there is one already"
+fi
+
+# ---------------------------------------------------------------------------
+say "The $NAME command and backups"
+# ---------------------------------------------------------------------------
+
+mkdir -p "$BIN_DIR"
+chmod +x "$DIR/purrlor"
+ln -sfn "$DIR/purrlor" "$BIN_DIR/$NAME"
+echo "  ok   $BIN_DIR/$NAME"
+if yes_to SETUP_BACKUPS "Back up every night?" yes; then
+  "$BIN_DIR/$NAME" backup schedule daily
+fi
+
+say "Done: Purrlor is at $(env_get PURRLOR_ORIGIN)"
+if [ "$HERE" = no ]; then
+  echo "  What's in front has to send https://$DOMAIN to http://127.0.0.1:$PORT, with:"
+  echo "    - X-Forwarded-For set to the visitor's address (nginx: proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;)"
+  echo "    - websockets passed on, for /api/v1/live (nginx: proxy_http_version 1.1; and the Upgrade and Connection headers)"
+  echo "    - requests of up to 9 MB let through (client_max_body_size 9m;), since files come in parts of 8"
+  echo "    - answers under /api/v1/streams/ neither held back nor cached (proxy_buffering off;)"
+  ! on calls || echo "  and $(env_get PURRLOR_LIVEKIT) to http://127.0.0.1:$(env_get PURRLOR_LIVEKIT_PORT), websockets too."
+else
+  calls=""
+  ! on calls || calls=" and $(env_get PURRLOR_CALLS_SITE)"
+  echo "  Point DNS for $DOMAIN$calls at this machine. Certificates come by themselves."
+fi
+echo "  Then: sudo $NAME doctor"

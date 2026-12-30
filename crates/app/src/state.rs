@@ -99,7 +99,7 @@ impl At {
             ["old", talk] => Self::Old(talk.parse().ok()),
             ["connect"] => Self::Connect,
             ["home"] => Self::Feed(Feed::Home),
-            ["everyone"] => Self::Feed(Feed::Everyone),
+            ["everyone"] | ["feed"] => Self::Feed(Feed::Everyone),
             ["p", post] => post.parse().map_or(Self::Nowhere, Self::Post),
             ["u", name] if name.len() <= 320 && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-:".contains(&byte)) => Self::Person(name.into()),
             ["activity"] => Self::Activity,

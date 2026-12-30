@@ -34,6 +34,7 @@ use tokio::{fs, io::AsyncWriteExt, sync::{RwLock, Semaphore}};
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
+use crate::{auth::sessions::Address, public};
 use crate::{App, auth::sessions::{self, SignedIn}, error::{Error, Result}, log::now, posts::seen, read, stories::live};
 
 /// How many pictures are decoded at once. Each may take a few hundred megabytes for a moment.
@@ -437,9 +438,15 @@ async fn unfinished(files: &Files, account: Id) -> usize {
 
 #[derive(Deserialize)]
 pub struct Get {
-    a: Id,
+    /// Whose address this is, until when, and our word that we made it.
+    a: Option<Id>,
+    #[serde(default)]
     until: i64,
+    #[serde(default)]
     sig: String,
+    /// Instead, for someone who isn't signed in: the public post or page that shows the file.
+    post: Option<Id>,
+    of: Option<String>,
     #[serde(default)]
     size: String,
     #[serde(default)]
@@ -447,39 +454,62 @@ pub struct Get {
 }
 
 /// `GET /media/<server>/<hash>`, with ranges for sound and video.
-pub async fn serve(State(app): State<App>, Parts((_, hash)): Parts<(String, String)>, Query(get): Query<Get>, request: Request) -> Response {
-    give(&app, &hash, get, request).await.unwrap_or_else(IntoResponse::into_response)
+pub async fn serve(State(app): State<App>, Address(address): Address, Parts((_, hash)): Parts<(String, String)>, Query(get): Query<Get>, request: Request) -> Response {
+    let by = get.post.map(public::By::Post).or_else(|| get.of.clone().map(public::By::Of));
+    let answer = match by {
+        Some(by) => give_public(&app, &address, &hash, &by, &get, request).await,
+        None => give(&app, &hash, get, request).await,
+    };
+    answer.unwrap_or_else(IntoResponse::into_response)
+}
+
+/// A file of a public post or page, to anyone. See `crate::public`.
+async fn give_public(app: &App, address: &str, hash: &str, by: &public::By, get: &Get, request: Request) -> Result<Response> {
+    let (kind, thumb) = public::file(app, address, hash, by).await?;
+    let mut answer = send(app, hash, kind, get.size == "thumb" && thumb, &get.name, FILE_AGE_LEFT, request).await?;
+    if let Ok(kept) = HeaderValue::from_str(&public::kept()) {
+        answer.headers_mut().insert(header::CACHE_CONTROL, kept);
+    }
+    Ok(answer)
 }
 
 async fn give(app: &App, hash: &str, get: Get, request: Request) -> Result<Response> {
     let left = get.until - now() / 1000;
-    if !is_hash(hash) || left <= 0 || !signed(app, "media", &["get", &get.a.to_string(), hash, &get.until.to_string()], &get.sig) {
+    let a = get.a.ok_or(Code::NotFound)?;
+    if !is_hash(hash) || left <= 0 || !signed(app, "media", &["get", &a.to_string(), hash, &get.until.to_string()], &get.sig) {
         return Err(Code::NotFound.into());
     }
     // Also with a good address: someone who has lost access since it was made gets nothing.
     let mut db = read::still(&app.db).await?;
-    let file = Sight::new(get.a).find(app, &mut db, hash).await?.ok_or(Code::NotFound)?;
+    let file = Sight::new(a).find(app, &mut db, hash).await?.ok_or(Code::NotFound)?;
     drop(db);
     // One of another server is fetched when someone first looks at it.
     let range = request.headers().get(header::RANGE).cloned();
-    let file = match crate::peers::bring(app, get.a, hash, range.as_ref()).await? {
+    let file = match crate::peers::bring(app, a, hash, range.as_ref()).await? {
         crate::peers::Brought::Here => file,
         crate::peers::Brought::Now(kind) => File { kind, ..file },
         crate::peers::Brought::Passed(answer) => return Ok(dressed(answer, &file.kind, left, &get.name)),
     };
     let thumb: bool = sqlx::query_scalar("select thumb from media where hash = $1").bind(hash).fetch_optional(&app.db).await?.ok_or(Code::NotFound)?;
-    let (path, kind) = if get.size == "thumb" && thumb {
+    send(app, hash, file.kind, get.size == "thumb" && thumb, &get.name, left, request).await
+}
+
+/// What `dressed` is told of a public file, whose caching is said over it.
+const FILE_AGE_LEFT: i64 = 0;
+
+async fn send(app: &App, hash: &str, kind: String, small: bool, name: &str, left: i64, request: Request) -> Result<Response> {
+    let (path, kind) = if small {
         let path = app.files.thumb(hash);
         let mut start = [0; 8];
         tokio::io::AsyncReadExt::read_exact(&mut fs::File::open(&path).await.map_err(Error::ours)?, &mut start).await.map_err(Error::ours)?;
         (path, if start.starts_with(b"\x89PNG") { "image/png" } else { "image/jpeg" }.to_owned())
     } else {
-        (app.files.path(hash), file.kind)
+        (app.files.path(hash), kind)
     };
     let shown = shows(&kind) != Shows::Nothing;
     let mime = if shown { kind.parse().map_err(Error::ours)? } else { mime::APPLICATION_OCTET_STREAM };
     let answer = ServeFile::new_with_mime(path, &mime).oneshot(request).await.map_err(Error::ours)?.map(Body::new);
-    Ok(dressed(answer, &kind, left, &get.name))
+    Ok(dressed(answer, &kind, left, name))
 }
 
 /// A file on its way to a browser, with what keeps it from doing anything there.

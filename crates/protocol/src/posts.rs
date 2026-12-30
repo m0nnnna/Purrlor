@@ -473,3 +473,20 @@ mod tests {
         }
     }
 }
+
+/// What someone who isn't signed in gets of public posts: `GET /api/v1/public/feed`. `files` are what opens
+/// their pictures, as for anyone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicPosts {
+    pub posts: Vec<Post>,
+    /// There are older ones.
+    pub more: bool,
+    pub files: crate::Addresses,
+}
+
+/// `GET /api/v1/public/profiles/<name>`, of someone who has switched their page on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicProfile {
+    pub profile: Profile,
+    pub files: crate::Addresses,
+}

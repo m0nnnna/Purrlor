@@ -1,0 +1,10 @@
+# HTTPS for a server with nothing in front of it (the `https` profile of compose.yml). Caddy gets the certificates
+# and renews them, and says who is asking in X-Forwarded-For, whatever the visitor put there themselves.
+{$PURRLOR_SITE} {
+	reverse_proxy purrlor:8080
+}
+
+# Where apps find LiveKit, with calls.
+{$PURRLOR_CALLS_SITE} {
+	reverse_proxy livekit:7880
+}

@@ -319,6 +319,9 @@ pub fn Compose(#[props(default)] space: Option<Id>, repost: Option<Rc<Post>>, on
                     attached.set(now);
                 }
             },
+            if audience == Audience::Public && repost.is_none() {
+                p { class: "quiet reach", "Anyone on the web can see this, even without signing in." }
+            }
             div { id: "{thumb}", class: "on-watch",
                 if one.is_some() {
                     label { class: "check",

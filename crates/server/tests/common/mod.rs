@@ -43,7 +43,7 @@ pub fn config(media: &tempfile::TempDir) -> Config {
         sign_up: true,
         behind_proxy: true,
         secret: [7; 32],
-        limits: Limits { actions: (1e6, 1e6), messages: (1e6, 1e6), posts: (1e6, 1e6), comments: (1e6, 1e6), stories: (1e6, 1e6), reads: (1e6, 1e6), uploads: (1e9, 1e12), searches: (1e6, 1e6), dms: (1e6, 1e6), claims: (1e6, 1e6), embeds: (1e6, 1e6), ..Limits::default() }, web: None, old: None, voice: None, streams: None,
+        limits: Limits { actions: (1e6, 1e6), messages: (1e6, 1e6), posts: (1e6, 1e6), comments: (1e6, 1e6), stories: (1e6, 1e6), reads: (1e6, 1e6), uploads: (1e9, 1e12), searches: (1e6, 1e6), dms: (1e6, 1e6), claims: (1e6, 1e6), embeds: (1e6, 1e6), public_pages: (1e6, 1e6), public_files: (1e6, 1e6), ..Limits::default() }, web: None, old: None, voice: None, streams: None,
         media: media.path().into(),
     }
 }

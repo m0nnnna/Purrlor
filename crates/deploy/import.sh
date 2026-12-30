@@ -86,6 +86,7 @@ chmod 755 "$work/give"
 chmod 644 "$work/give"/*
 
 say "Bringing over $(wc -l < "$work/give/people") people and what is theirs. Files take the longest."
+# shellcheck disable=SC2086 # empty, or one word
 PURRLOR_OLD_TOKEN=$token compose run --rm -T -e PURRLOR_OLD_TOKEN -e PURRLOR_OLD_SERVER=http://old:8008 -v "$work/give:/import:ro" \
   purrlor purrlor-server import /import/people /import/views.json $again
 

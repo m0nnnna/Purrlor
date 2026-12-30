@@ -56,17 +56,22 @@ pub async fn change_settings(State(app): State<App>, Admin(who): Admin, Json(new
 /// For someone who lost them all. Signs them out everywhere; their password still works.
 pub async fn remove_second_steps(State(app): State<App>, Admin(who): Admin, Path(name): Path<String>) -> Result<StatusCode> {
     let account: Option<Uuid> = sqlx::query_scalar("select id from accounts where name = $1 and server is null").bind(plain_name(&app, &name)).fetch_optional(&app.db).await?;
-    let account = Id(account.ok_or(Code::NotFound)?);
+    drop_second(&app, Id(account.ok_or(Code::NotFound)?), Some(who.account), &who.name, "").await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Also from the command line, where there is no admin's account to name: then `called` is their own name.
+pub(crate) async fn drop_second(app: &App, account: Id, by: Option<Id>, called: &str, reason: &str) -> Result<()> {
     let mut write = Write::begin(&app.db).await?;
     sqlx::query("delete from passkeys where account = $1").bind(account.0).execute(write.db()).await?;
     sqlx::query("delete from authenticators where account = $1").bind(account.0).execute(write.db()).await?;
     sqlx::query("delete from recovery_codes where account = $1").bind(account.0).execute(write.db()).await?;
-    sqlx::query("insert into server_audit (by, action, about) values ($1, 'second steps removed', $2)").bind(who.account.0).bind(account.0).execute(write.db()).await?;
-    super::tell(&mut write, account, &who.name, None, "second.removed").await?;
+    sqlx::query("insert into server_audit (by, action, about, reason) values ($1, 'second steps removed', $2, $3)").bind(by.map(|by| by.0)).bind(account.0).bind(reason).execute(write.db()).await?;
+    super::tell(&mut write, account, called, None, "second.removed").await?;
     sqlx::query("delete from sessions where account = $1").bind(account.0).execute(write.db()).await?;
-    write.commit(&app).await?;
+    write.commit(app).await?;
     app.hub.stop(Stop::SignedOut, |whose, _| whose == account);
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 /// Run from the server's command line: makes someone an admin, or no longer one. False if there is no such account.

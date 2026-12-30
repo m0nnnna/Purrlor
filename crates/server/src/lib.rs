@@ -1,5 +1,6 @@
 //! The Purrlor server. `docs/protocol.md` says what it speaks.
 mod actions;
+pub mod admin;
 mod auth;
 mod config;
 mod embed;
@@ -13,6 +14,7 @@ mod media;
 mod notify;
 mod peers;
 mod posts;
+mod public;
 mod push;
 mod queries;
 mod read;
@@ -38,6 +40,21 @@ pub use import::{Ask, Tally, import};
 pub use log::{drop_old, restored};
 /// Other servers, for the command line.
 pub use peers::{Known, add as add_peer, ask_about, fingerprint_of, known as peers, own as own_peer, remove as remove_peer, share as share_with_peer};
+
+/// Links to a post or a person, which get the app's page with what other sites show of them.
+fn link_pages(folder: std::sync::Arc<std::path::Path>) -> Router<App> {
+    use axum::{extract::{Path as Parts, State}, response::IntoResponse};
+    async fn give(app: App, folder: &std::path::Path, address: String, link: public::Link) -> axum::response::Response {
+        match public::page(&app, folder, &address, link).await {
+            Ok(html) => web::page(html, app.peers.policy()),
+            Err(error) => error.into_response(),
+        }
+    }
+    let other = folder.clone();
+    Router::new()
+        .route("/p/{id}", get(move |State(app): State<App>, auth::sessions::Address(address): auth::sessions::Address, Parts(id): Parts<String>| async move { give(app, &folder, address, public::Link::Post(id)).await }))
+        .route("/u/{name}", get(move |State(app): State<App>, auth::sessions::Address(address): auth::sessions::Address, Parts(name): Parts<String>| async move { give(app, &other, address, public::Link::Person(name)).await }))
+}
 
 /// What a running server calls itself to the database, so that nobody works on it at the same time.
 pub const RUNNING: &str = "purrlor-server";
@@ -84,6 +101,7 @@ impl App {
         voice::start(app.clone(), waiting.1);
         streams::start(app.clone(), waiting.2);
         peers::start(app.clone());
+        admin::start(app.clone());
         Ok(app)
     }
 
@@ -169,8 +187,14 @@ impl App {
     fn router(self) -> Router {
         let peers = self.clone();
         let web = self.config.web.as_deref().map(|folder| web::files(folder, move || peers.peers.policy())).unwrap_or_default();
+        let pages = self.config.web.clone().map(|folder| link_pages(folder.into())).unwrap_or_default();
         Router::new()
             .route("/api/v1/server", get(about))
+            .route("/api/v1/public/feed", get(public::feed))
+            .route("/api/v1/public/posts/{id}", get(public::post))
+            .route("/api/v1/public/profiles/{name}", get(public::profile))
+            .route("/api/v1/auth/public-page", get(public::switch).put(public::set_switch))
+            .merge(pages)
             .route("/api/v1/live", get(live::connect))
             .route("/healthz", get(healthy))
             .nest("/api/v1/auth", auth::routes())

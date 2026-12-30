@@ -2,7 +2,7 @@
 //! next to it (`.br`).
 use std::path::Path;
 
-use axum::{Router, http::{HeaderName, HeaderValue, header}, response::Response};
+use axum::{Router, http::{HeaderName, HeaderValue, header}, response::{IntoResponse, Response}};
 use crate::config::Livekit;
 use tower_http::{services::{ServeDir, ServeFile}, set_header::SetResponseHeaderLayer};
 
@@ -18,6 +18,18 @@ pub fn policy(calls: Option<&Livekit>, others: &[String]) -> HeaderValue {
     let calls: String = own.iter().chain(others).map(|at| format!(" {at} {}", at.replacen("ws", "http", 1))).collect();
     let frames = format!("frame-src {}; ", purrlor_protocol::FRAMES.join(" "));
     HeaderValue::from_str(&POLICY.replace("{frames}", &frames).replace("{calls}", &calls)).expect("the policy is plain text")
+}
+
+/// The app's page as made for one address, with the same headers as the file.
+pub fn page(html: String, policy: HeaderValue) -> Response {
+    let headers = [
+        (header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8")),
+        (header::CACHE_CONTROL, HeaderValue::from_static("no-cache")),
+        (header::CONTENT_SECURITY_POLICY, policy),
+        (header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")),
+        (header::REFERRER_POLICY, HeaderValue::from_static("no-referrer")),
+    ];
+    (headers, html).into_response()
 }
 
 /// Everything that isn't the server's own address. One that isn't a file gets the app, which knows what to show.

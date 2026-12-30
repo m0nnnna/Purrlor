@@ -6,7 +6,7 @@
 | `server` | `purrlor-server`: accounts, Spaces and their logs, files, link embeds, search, posts with their feeds and profiles, videos and stories, mentions and notifications (with Web Push), who may be in which call, DMs it can't read, live streams with their replays and chats, and what it shares with other servers, on PostgreSQL. LiveKit carries the calls and MediaMTX the streams |
 | `core` | `purrlor-core`: the app's own database, catching up, the queue of unsent messages, and the encryption of DMs |
 | `app` | `purrlor-app`: the screens, in Dioxus, for the browser and the desktop. `app/web` is what only a page can do |
-| `deploy` | An image and a compose file for a test server, web app included |
+| `deploy` | What runs a server: the image, `compose.yml`, the installer (`setup.sh`) and `purrlor`. See [docs/server.md](../docs/server.md) |
 | `dev` | The tests' database, the web build, and the tests in a real browser |
 
 ## Checks
@@ -66,6 +66,17 @@ DATABASE_URL=postgres://postgres:purrlor@127.0.0.1:55432/postgres PURRLOR_DOMAIN
   PURRLOR_ORIGIN=http://localhost:8080 PURRLOR_SIGN_UP=on PURRLOR_SECRET_FILE=target/dev.key \
   PURRLOR_WEB=target/web PURRLOR_MEDIA=target/dev-media cargo run -p purrlor-server
 ```
+
+## Signed out and admins
+
+`server/src/public.rs` is all that answers someone who isn't signed in ([docs/protocol.md](../docs/protocol.md),
+"Signed out"): the one rule about which post and whose page are macros at its top. `app/src/visitor.rs` is its
+screens, in the browser only. `server/src/admin.rs` is the admin's command line: what has to happen in the running
+server is left in the `orders` table, which it reads every second. `server/tests/public.rs` tries to get what it
+shouldn't.
+
+`deploy/purrlor` and `deploy/setup.sh` are tested by `bash dev/deploy.test.sh`, with stand-ins for Docker, and by
+`node dev/backup.mjs`, which installs, backs up, wipes and restores for real, in Docker, on ports of its own.
 
 ## Push and its key
 

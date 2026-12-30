@@ -7,8 +7,8 @@ use purrlor_core::{Status, protocol::{Action, Answer, Code, Feed, File, MAX_BIO,
 use serde_json::json;
 
 use crate::{
-    dms, feed::FeedList, files::{self, Files}, live::{self, LiveNow, Past}, page, social::{Face, Known, Show, Social, To, Who, called, handle, home, use_social},
-    state::{App, At, Open, use_app}, ui::{Dialog, Field, Icon}, upload::{Chosen, use_uploads}, words,
+    dms, feed::FeedList, files::{self, Files}, host, live::{self, LiveNow, Past}, page, social::{Face, Known, Show, Social, To, Who, called, handle, home, use_social},
+    state::{App, At, Open, use_app}, ui::{Dialog, Field, Icon, Switch}, upload::{Chosen, use_uploads}, words,
 };
 
 const TABS: [&str; 4] = ["Posts", "Pictures", "Videos", "Page"];
@@ -188,7 +188,7 @@ fn Head(profile: Rc<Theirs>, own: bool) -> Element {
 }
 
 #[component]
-fn Banner(media: String) -> Element {
+pub(crate) fn Banner(media: String) -> Element {
     let src = files::use_src(media);
     rsx! {
         if let Some(src) = src() {
@@ -199,7 +199,7 @@ fn Banner(media: String) -> Element {
 
 /// One part of a page. A kind from a later version shows nothing.
 #[component]
-fn Block(block: PageBlock) -> Element {
+pub(crate) fn Block(block: PageBlock) -> Element {
     match block {
         PageBlock::Text { title, text } => rsx! {
             section { class: "block",
@@ -367,12 +367,45 @@ pub fn EditProfile() -> Element {
                         button { class: "link danger", r#type: "button", onclick: move |_| app.close(), "Throw them away" }
                     }
                 }
+                PublicSwitch {}
                 match had() {
                     None => rsx! { p { class: "quiet", "Loading…" } },
                     Some(Err(code)) => rsx! { p { class: "wrong", "{words::why(code)}" } },
                     Some(Ok(profile)) => rsx! { Editor { profile, changed } },
                 }
             }
+        }
+    }
+}
+
+/// Whether their page is shown to people who aren't signed in. It takes hold as soon as it is turned.
+#[component]
+fn PublicSwitch() -> Element {
+    let app = use_app();
+    let mut on = use_signal(|| None::<bool>);
+    let mut busy = use_signal(|| false);
+    use_future(move || async move {
+        if let Ok(answer) = host::request("GET", "auth/public-page", None).await {
+            on.set(answer["on"].as_bool());
+        }
+    });
+    let Some(now) = on() else { return rsx! {} };
+    let url = app.account().map(|account| format!("{}{}", host::origin(), At::Person(handle(&account.name, &home(app))).path())).unwrap_or_default();
+    // The posts are said first when there's an address, so that it ends the text and is copied without anything after it.
+    let posts = "Your public posts, with your picture and name, are public either way.";
+    let said = if now { format!("{posts} Anyone with the link can see your page, bio and banner: {url}") } else { format!("Off: signed-out visitors see “Sign in to see this page”. People signed in to Purrlor can always open it. {posts}") };
+    rsx! {
+        Switch {
+            label: "Show my page to people who aren’t signed in",
+            hint: said,
+            on: now, disabled: busy(),
+            onchange: move |next: bool| async move {
+                busy.set(true);
+                if app.ask("PUT", "auth/public-page", Some(json!({ "on": next }))).await.is_some() {
+                    on.set(Some(next));
+                }
+                busy.set(false);
+            },
         }
     }
 }
@@ -486,7 +519,7 @@ fn Editor(profile: Rc<Theirs>, changed: Signal<bool>) -> Element {
                 }
             }
             h3 { "Your page" }
-            p { class: "quiet", "Anyone with an account here can see it." }
+            p { class: "quiet", "Anyone with an account here can see it, and anyone at all if your page is shown to people who aren’t signed in." }
             ol { class: "parts",
                 for (at, (key, block)) in parts().into_iter().enumerate() {
                     li { key: "{key}", id: "part-{key}", tabindex: "-1",

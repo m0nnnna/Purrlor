@@ -48,7 +48,7 @@ pub async fn find(app: &App, token: &str) -> Result<Who> {
             exists (select from passkeys where account = a.id) or exists (select from authenticators where account = a.id),
             (select second_step_for from settings), s.used_at < now() - interval '1 hour'
          from sessions s join accounts a on a.id = s.account
-         where s.token = $1 and s.used_at > now() - make_interval(days => $3)",
+         where s.token = $1 and a.gone is null and s.used_at > now() - make_interval(days => $3)",
     ).bind(&sha256(token.as_bytes())[..]).bind(FRESH_MINUTES).bind(DAYS).fetch_optional(&app.db).await?;
     let (account, name, admin, session, confirmed, has_second, second_step_for, stale) = row.ok_or(Code::SignedOut)?;
     if stale {

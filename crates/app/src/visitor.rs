@@ -1,0 +1,219 @@
+//! What someone who isn't signed in sees: public posts, one post, or the page of whoever switched theirs on, with
+//! a way in above it. There is no live connection here, so it is asked for over plain HTTP and drawn once.
+//! `docs/protocol.md`, "Signed out".
+use std::rc::Rc;
+
+use dioxus::prelude::*;
+use purrlor_core::protocol::{Code, Failure, Feed, PageBlock, Post, Profile, PublicPosts, PublicProfile};
+
+use crate::{
+    card::Card, files::{self, Viewer}, host, profile::{Banner, Block, colour}, sign_in::SignIn, social::{self, Face, Visitor, called},
+    state::{At, Open, use_app}, words,
+};
+
+/// Whether there is something here for someone who isn't signed in.
+pub fn shows(at: &At) -> bool {
+    matches!(at, At::Feed(Feed::Everyone) | At::Post(_) | At::Person(_))
+}
+
+async fn get<T: serde::de::DeserializeOwned>(path: String) -> Result<T, Failure> {
+    let answer = host::request("GET", &path, None).await?;
+    serde_json::from_value(answer).map_err(|_| Code::Unknown.into())
+}
+
+#[component]
+pub fn Public(onin: EventHandler<()>) -> Element {
+    use_context_provider(|| Visitor);
+    social::provide();
+    let app = use_app();
+    // Whether they asked to get in, and then whether to make an account.
+    let mut asking = use_signal(|| None::<bool>);
+    let server = use_resource(|| async {
+        let about = host::request("GET", "server", None).await.unwrap_or_default();
+        // Names of this server are written without it.
+        if let Some(domain) = about["domain"].as_str() {
+            words::at_home(&format!("@anyone:{domain}"));
+        }
+        about
+    });
+    if let Some(making) = asking() {
+        return rsx! { SignIn { onin, making, onback: move |()| asking.set(None) } };
+    }
+    let Some(about) = server() else { return rsx! { crate::ui::Spinner {} } };
+    let at = (app.at)();
+    let sign_in = EventHandler::new(move |()| asking.set(Some(false)));
+    rsx! {
+        div { class: "visitor",
+            header {
+                a { class: "mark", href: "/everyone", onclick: move |event| { event.prevent_default(); app.go(At::Feed(Feed::Everyone)); }, "Purrlor" }
+                button { class: "wide", r#type: "button", onclick: move |_| asking.set(Some(false)), "Sign in" }
+                if about["sign_up"] == true {
+                    button { class: "main", r#type: "button", onclick: move |_| asking.set(Some(true)), "Join Purrlor" }
+                }
+            }
+            // A list of one, so that each place starts afresh.
+            for key in [at.path()] {
+                Place { key: "{key}", at: at.clone(), sign_in }
+            }
+        }
+        if let Some(Open::View(file)) = (app.open)() {
+            Viewer { key: "{file.media}", file }
+        }
+    }
+}
+
+#[component]
+fn Place(at: At, sign_in: EventHandler<()>) -> Element {
+    rsx! {
+        div { class: "feed", tabindex: "0",
+            div { class: "column",
+                match at {
+                    At::Post(post) => rsx! { One { id: post.to_string() } },
+                    At::Person(name) => rsx! { Theirs { name, sign_in } },
+                    _ => rsx! {
+                        h1 { "Public posts" }
+                        p { class: "quiet", "Posts anyone on Purrlor chose to share with the whole web. Everything else stays behind sign-in." }
+                        List {}
+                    },
+                }
+            }
+        }
+    }
+}
+
+/// Public posts, newest first: everyone's, or one person's.
+#[component]
+fn List(#[props(default)] author: String) -> Element {
+    let addresses = use_context::<files::Addresses>();
+    let mut posts = use_signal(Vec::<Rc<Post>>::new);
+    // Whether there are older ones, once some have come.
+    let mut more = use_signal(|| None::<bool>);
+    let mut wrong = use_signal(String::new);
+    let mut busy = use_signal(|| false);
+    let load = use_callback(move |()| {
+        let mut path = "public/feed?".to_owned();
+        if !author.is_empty() {
+            path += &format!("author={author}&");
+        }
+        if let Some(last) = posts.peek().last() {
+            path += &format!("before={}", last.n);
+        }
+        busy.set(true);
+        wrong.set(String::new());
+        spawn(async move {
+            match get::<PublicPosts>(path).await {
+                Ok(page) => {
+                    addresses.take(page.files);
+                    posts.write().extend(page.posts.into_iter().map(Rc::new));
+                    more.set(Some(page.more));
+                }
+                Err(failure) => wrong.set(words::failure(&failure)),
+            }
+            busy.set(false);
+        });
+    });
+    use_hook(move || load.call(()));
+    rsx! {
+        for post in posts() {
+            Card { key: "{post.id}", post: post.clone() }
+        }
+        div { class: "end",
+            if !wrong().is_empty() {
+                p { class: "wrong", role: "alert", "{wrong}" }
+                button { class: "wide", r#type: "button", onclick: move |_| load.call(()), "Try again" }
+            } else if busy() {
+                p { class: "quiet", role: "status", "Loading…" }
+            } else if more() == Some(true) {
+                button { class: "wide", r#type: "button", onclick: move |_| load.call(()), "Older posts" }
+            } else if posts.read().is_empty() {
+                p { class: "nothing quiet", "No public posts yet." }
+            }
+        }
+    }
+}
+
+#[component]
+fn One(id: String) -> Element {
+    let addresses = use_context::<files::Addresses>();
+    let found = use_resource(move || {
+        let path = format!("public/posts/{id}");
+        async move {
+            get::<PublicPosts>(path).await.map(|mut page| {
+                addresses.take(page.files);
+                page.posts.pop().map(Rc::new)
+            })
+        }
+    });
+    match found() {
+        None => rsx! { p { class: "quiet", role: "status", "Loading…" } },
+        Some(Ok(Some(post))) => rsx! { Card { key: "{post.id}", post, full: true } },
+        Some(Ok(None)) => rsx! { Closed {} },
+        Some(Err(failure)) if failure.code == Code::NotFound => rsx! { Closed {} },
+        Some(Err(failure)) => rsx! { p { class: "wrong", "{words::failure(&failure)}" } },
+    }
+}
+
+/// The one answer for every reason something isn't shown.
+#[component]
+fn Closed(sign_in: Option<EventHandler<()>>) -> Element {
+    rsx! {
+        div { class: "end",
+            h1 { "Sign in to see this page" }
+            p { class: "quiet", "This page isn’t shown to people who aren’t signed in." }
+            if let Some(sign_in) = sign_in {
+                button { class: "main", r#type: "button", onclick: move |_| sign_in.call(()), "Sign in" }
+            }
+        }
+    }
+}
+
+#[component]
+fn Theirs(name: String, sign_in: EventHandler<()>) -> Element {
+    let addresses = use_context::<files::Addresses>();
+    let whom = use_hook(|| name.clone());
+    let found = use_resource(move || {
+        let path = format!("public/profiles/{name}");
+        async move {
+            get::<PublicProfile>(path).await.map(|shown| {
+                addresses.take(shown.files);
+                Rc::new(shown.profile)
+            })
+        }
+    });
+    match found() {
+        None => rsx! { p { class: "quiet", role: "status", "Loading…" } },
+        Some(Ok(profile)) => rsx! { Page { profile, name: whom } },
+        Some(Err(failure)) if failure.code == Code::NotFound => rsx! { Closed { sign_in } },
+        Some(Err(failure)) => rsx! { p { class: "wrong", "{words::failure(&failure)}" } },
+    }
+}
+
+#[component]
+fn Page(profile: Rc<Profile>, name: String) -> Element {
+    let person = profile.person.clone();
+    let tint = colour(&profile.color).map(|color| format!("--tint:{color}")).unwrap_or_default();
+    rsx! {
+        section { class: "profile", style: "{tint}", "aria-label": "Profile",
+            div { class: "banner",
+                if let Some(banner) = profile.banner.clone() {
+                    Banner { key: "{banner.media}", media: banner.media }
+                }
+            }
+            Face { person: person.clone() }
+            div { class: "names",
+                h3 { {called(&person)} }
+                p { class: "quiet", "@{words::short(&person.name)}" }
+            }
+            if !profile.bio.is_empty() {
+                p { class: "bio", "{profile.bio}" }
+            }
+        }
+        for (at, block) in profile.page.0.iter().enumerate() {
+            if *block != PageBlock::Unknown {
+                Block { key: "{at}", block: block.clone() }
+            }
+        }
+        h2 { "Posts" }
+        List { author: name }
+    }
+}
