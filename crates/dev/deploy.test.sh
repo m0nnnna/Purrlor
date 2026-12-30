@@ -45,7 +45,13 @@ FAKE
 cat > "$STUBS/curl" <<'FAKE'
 #!/usr/bin/env bash
 echo "curl $*" >> "$LOG"
-[ -z "${CURL_FAILS:-}" ]
+[ -z "${CURL_FAILS:-}" ] || exit 1
+case "$*" in
+  *"/api/v1/live") printf '%s' "${LIVE:-101}" ;;
+  *"/api/v1/server") echo '{"domain":"chat.example"}' ;;
+  *"/healthz") echo ok ;;
+  *) echo "${CALLS_SAY:-OK}" ;;
+esac
 FAKE
 cat > "$STUBS/scp" <<'FAKE'
 #!/usr/bin/env bash
@@ -141,6 +147,13 @@ check "the proxy's side of it" '[ $code -eq 0 ] && grep -qx PURRLOR_BIND=192.168
 check "and what nginx needs" '[ "$(grep -c "proxy_pass http://192.168.1.20:8080;" "$REPO/deploy/nginx.conf")" = 2 ] && grep -q "proxy_pass http://192.168.1.20:7880;" "$REPO/deploy/nginx.conf" && grep -q "server_name home.example talk.home.example;" "$REPO/deploy/nginx.conf"'
 cp "$REPO/deploy/nginx.conf" "${KEEP_NGINX:-/dev/null}"
 check "streams" 'grep -qx PURRLOR_STREAMS=rtmp://two.example/live "$WORK/env2" && grep -qx COMPOSE_PROFILES=streams "$WORK/env2"'
+
+# --- doctor --------------------------------------------------------------------------------------
+
+out="$(PURRLOR_ENV_FILE="$WORK/env4" "$REPO/deploy/purrlor" doctor 2>&1 </dev/null)"
+check "the live connection and calls are there" 'grep -q "ok   the live connection" <<<"$out" && grep -q "ok   calls (wss://talk.home.example)" <<<"$out"'
+out="$(PURRLOR_ENV_FILE="$WORK/env4" LIVE=400 CALLS_SAY="<title>401 Unauthorized</title>" "$REPO/deploy/purrlor" doctor 2>&1 </dev/null)"; code=$?
+check "a proxy that passes on only pages, and calls that lead to another site" '[ $code -ne 0 ] && grep -q "FAIL the live connection" <<<"$out" && grep -q "FAIL calls" <<<"$out" && grep -q "deploy/nginx.conf" <<<"$out"'
 
 # --- backups -------------------------------------------------------------------------------------
 

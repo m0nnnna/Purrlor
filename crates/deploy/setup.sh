@@ -195,6 +195,7 @@ if yes_to SETUP_CALLS "Turn on voice and video calls?" yes; then
   profiles+=(calls)
   secret PURRLOR_LIVEKIT_SECRET
   if [ -z "$(env_get PURRLOR_LIVEKIT)" ]; then
+    case "$HERE-$DOMAIN" in no-*.*.*) echo "  The certificate has to cover this name too. One for *.${DOMAIN#*.} covers calls-$DOMAIN, but not calls.$DOMAIN." ;; esac
     ask SETUP_CALLS_DOMAIN "Name for calls (another DNS record to this machine)" "calls.$DOMAIN"
     env_set PURRLOR_LIVEKIT "wss://$SETUP_CALLS_DOMAIN"
     [ "$HERE" = no ] || env_set PURRLOR_CALLS_SITE "$SETUP_CALLS_DOMAIN"
