@@ -110,6 +110,8 @@ pub struct Limits {
     pub uploads: (f64, f64),
     /// Searches a second per person, and how many at once.
     pub searches: (f64, f64),
+    /// Times a second one person may look for people, which is done with each letter they type, and how many at once.
+    pub finds: (f64, f64),
     /// DMs started a second per person, and how many at once.
     pub dms: (f64, f64),
     /// Times a second one person may take a key package of everyone in a DM, and how often at once.
@@ -142,6 +144,7 @@ impl Default for Limits {
             // A gigabyte at once, and then about that much an hour.
             uploads: (300_000.0, 1024.0 * 1024.0 * 1024.0),
             searches: (1.0, 10.0),
+            finds: (4.0, 40.0),
             dms: (0.02, 20.0),
             claims: (0.1, 30.0),
             embeds: (0.5, 30.0),

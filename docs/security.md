@@ -32,6 +32,8 @@ there, including what it says that they reacted to or voted for.
 - **Files** come from the app's own address with `nosniff` and a policy that runs nothing. Only fixed kinds of pictures, videos
   and sound are shown in a page. Where and with what a picture was taken is removed from it.
 - **The page** runs only its own scripts, and loads frames of seven players, when someone presses play.
+- **Names aren't secret:** whoever is signed in can find people by a part of their name, here and on the servers this one knows,
+  and so can those servers. Only names, what people like to be called and nothing else are told, at a limited rate.
 - **Between servers:** each request is signed with method, address, contents, time and a number that works once. An admin compares
   fingerprints before approving one; one that a relay names is asked for its key over the https of its own name, and keeps it from then on.
   Those are only reached at public addresses, and get less room for posts and people. `crates/server/tests/hostile.rs` is a server that lies,

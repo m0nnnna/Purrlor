@@ -202,6 +202,8 @@ pub enum PeerAsk {
     Before { space: Id, channel: Id, before: i64 },
     /// The keys of its own people that the asked server has, for a DM. With `claim` a key package of each device.
     Keys { accounts: Vec<Id>, #[serde(default)] claim: bool },
+    /// The asked server's own people by a part of what they are called. Who looks for them isn't said.
+    Find { text: String },
     /// Something the asked server's people should hear of.
     Tell {
         #[serde(flatten)]

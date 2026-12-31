@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use purrlor_protocol::{Account, AccountKeys, Address, Answer, Asking, Audit, Ban, ByteBuf, Closed, Code, Device, DeviceKeys, Hit, Id, Invite, MAX_PINS, MAX_SEARCH, Message, MyKeys, Outcome, PAGE, Permission, PersonKeys, Query, Report, Reported, Starts, decode, hash_of, is_hash};
 use sqlx::{FromRow, PgConnection, Postgres, QueryBuilder, types::Uuid};
 
-use crate::{App, actions::Stored, auth::sessions::Who, error::Result, log::now, media, posts::{self, Only}, read::{self, FITS, Here}, stories, streams};
+use crate::{App, actions::Stored, auth::sessions::Who, error::Result, log::now, media, peers, posts::{self, Only}, read::{self, FITS, Here}, stories, streams};
 
 const MEMBERS: usize = 500;
 const LINES: usize = 100;
@@ -41,6 +41,12 @@ pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
     if let Query::DmKeys { space, claim: true } = query {
         app.buckets.take(format!("claim {}", who.account), app.config.limits.claims)?;
         return dm_keys(app, who, space, true).await;
+    }
+    if let Query::Find { text, elsewhere } = &query {
+        app.buckets.take(format!("find {}", who.account), app.config.limits.finds)?;
+        if *elsewhere {
+            return Ok(Answer::Found { people: peers::find_elsewhere(app, who, text).await? });
+        }
     }
     let mut db = read::still(&app.db).await?;
     match query {
@@ -120,6 +126,7 @@ pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
         Query::Comments { post, before } => posts::comments(app, &mut db, who, post, before).await,
         Query::Profile { name } => posts::profile(app, &mut db, who, &name).await,
         Query::People { accounts } => posts::people(app, &mut db, who, &accounts).await,
+        Query::Find { text, .. } => Ok(Answer::Found { people: peers::find_here(app, &mut db, who, &text).await? }),
         Query::Follows {} => posts::follows(app, &mut db, who).await,
         Query::Activity { before } => posts::activity(app, &mut db, who, before).await,
         Query::Media { media } => {

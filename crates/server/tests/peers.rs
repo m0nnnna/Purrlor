@@ -1084,3 +1084,54 @@ async fn a_dm_to_a_name_on_another_server(db: PgPool) {
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     assert_eq!(there(&two.purr, &mochi).await, 1);
 }
+
+#[sqlx::test]
+async fn people_are_found_as_their_name_is_typed(db: PgPool) {
+    let mut two = Two::new(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut lunar = Cat::new(&two.purr, "lunar").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let mut tofu = Cat::new(&two.meow, "tofu").await;
+    let find = async |cat: &mut Cat, text: &str, elsewhere: bool| -> Vec<String> {
+        match cat.live.get(Query::Find { text: text.into(), elsewhere }).await {
+            Ok(Answer::Found { people }) => people.into_iter().map(|person| person.name).collect(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let named = |name: &str, server: &str| format!("@{name}:{server}");
+    // Here: a part is enough, the very name comes first, and one never finds oneself.
+    assert_eq!(find(&mut mochi, "LUN", false).await, [named("lunar", PURR)]);
+    assert_eq!(find(&mut mochi, "nar", false).await, [named("lunar", PURR)]);
+    assert!(find(&mut mochi, "mochi", false).await.is_empty() && find(&mut mochi, " ", false).await.is_empty() && find(&mut mochi, "%", false).await.is_empty());
+    // There: nobody of the two has met, and each server finds only its own.
+    assert_eq!(find(&mut mochi, "lu", true).await, [named("luna", MEOW)]);
+    assert_eq!(find(&mut luna, "@moc", true).await, [named("mochi", PURR)]);
+    assert!(find(&mut mochi, "l", true).await.is_empty(), "one letter isn't asked of everyone");
+    assert_eq!(find(&mut mochi, "l:meow", true).await, [named("luna", MEOW)]);
+    assert!(find(&mut mochi, "luna:purr", true).await.is_empty(), "nor another server than the one that was typed");
+    // Looking alone leaves nothing behind.
+    assert_eq!(sqlx::query_scalar::<_, i64>("select count(*) from accounts where server is not null").fetch_one(&two.purr.db).await.unwrap(), 0);
+
+    // By what they like to be called, which their server knows.
+    tofu.ok(Action::ProfileChange { display: Some("Sleepy One".into()), bio: None, color: None, avatar: None, banner: None, page: None }).await;
+    assert_eq!(find(&mut mochi, "sleepy", true).await, [named("tofu", MEOW)]);
+
+    // Someone who is known here is found here at once, after those of this server that fit as well.
+    let Ok(Answer::Profile { profile, .. }) = mochi.live.get(Query::Profile { name: format!("luna:{MEOW}") }).await else { panic!() };
+    assert_eq!(find(&mut mochi, "lun", false).await, [named("lunar", PURR), named("luna", MEOW)]);
+    assert_eq!(find(&mut mochi, "luna", false).await, [named("luna", MEOW), named("lunar", PURR)]);
+    assert_eq!(find(&mut mochi, "lun:meow", false).await, [named("luna", MEOW)]);
+
+    // Not those who were blocked, nor who blocked them.
+    mochi.ok(Action::PersonBlock { account: profile.person.account, blocked: true }).await;
+    assert_eq!(find(&mut mochi, "luna", false).await, [named("lunar", PURR)]);
+    assert!(find(&mut mochi, "luna", true).await.is_empty());
+    mochi.ok(Action::PersonBlock { account: lunar.id, blocked: true }).await;
+    assert!(find(&mut mochi, "luna", false).await.is_empty() && find(&mut lunar, "mochi", false).await.is_empty());
+
+    // A server that is away finds nobody, and says so soon.
+    two.meow.close();
+    let begun = Instant::now();
+    assert!(find(&mut lunar, "luna", true).await.is_empty());
+    assert!(begun.elapsed() < Duration::from_secs(5));
+}

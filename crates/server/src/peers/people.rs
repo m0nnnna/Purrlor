@@ -1,8 +1,8 @@
 //! People of other servers. Each has an account here that nobody can sign in to, so that everything about people
 //! works for them as it is.
-use std::collections::BTreeMap;
+use std::{collections::{BTreeMap, BTreeSet}, time::Duration};
 
-use purrlor_protocol::{Account, AccountKeys, Answer, Code, FromServer, Id, PeerAsk, Person, PersonKeys};
+use purrlor_protocol::{Account, AccountKeys, Answer, Code, FromServer, Id, MAX_DISPLAY, PeerAsk, Person, PersonKeys};
 use sqlx::{PgConnection, types::Uuid};
 
 use super::{Peer, send, sign::is_domain};
@@ -143,7 +143,7 @@ pub async fn keys_of(app: &App, accounts: &[Id], claim: bool) -> Result<Vec<Pers
     let servers = servers(&mut *app.db.acquire().await?, accounts).await?;
     let ask = async |(server, accounts): (String, Vec<Id>)| {
         let peer = app.peers.find(&server)?;
-        let answer = send::ask(app, &peer, &PeerAsk::Keys { accounts: accounts.clone(), claim }, std::time::Duration::from_secs(5)).await.ok()?;
+        let answer = send::ask(app, &peer, &PeerAsk::Keys { accounts: accounts.clone(), claim }, Duration::from_secs(5)).await.ok()?;
         let FromServer::Got { answer: Answer::DmKeys { people, .. }, .. } = answer else { return None };
         Some((peer, people.into_iter().filter(|person| accounts.contains(&person.keys.account)).collect::<Vec<_>>()))
     };
@@ -157,4 +157,135 @@ pub async fn keys_of(app: &App, accounts: &[Id], claim: bool) -> Result<Vec<Pers
         write.commit(app).await?;
     }
     Ok(all)
+}
+
+/// People that are found here, and by each other server, and by all of those.
+const FOUND: usize = 20;
+const EACH: usize = 10;
+const MOST: usize = 50;
+/// How long another server may take to find someone. Whoever looks is still typing.
+const QUICK: Duration = Duration::from_millis(2500);
+/// Times a second a server may look for people here, and how many at once.
+const LOOKS: (f64, f64) = (20.0, 200.0);
+
+/// What someone typed to find people by.
+#[derive(Debug, PartialEq)]
+struct Wanted {
+    /// A part of a name, or of what someone likes to be called.
+    part: String,
+    /// The beginning of their server's name, if it was typed too.
+    server: Option<String>,
+}
+
+impl Wanted {
+    fn read(text: &str) -> Option<Self> {
+        let text: String = text.trim().trim_start_matches('@').to_lowercase().chars().take(320).collect();
+        let (part, server) = match text.split_once(':') {
+            Some((part, server)) => (part.trim(), Some(server.trim().to_owned())),
+            None => (text.as_str(), None),
+        };
+        (!part.is_empty()).then(|| Self { part: part.to_owned(), server })
+    }
+
+    fn may_be_of(&self, domain: &str) -> bool {
+        self.server.as_deref().is_none_or(|server| domain.starts_with(server))
+    }
+}
+
+/// Accounts here that fit, the best first: the very name, then those that begin so, then the rest. `viewer` doesn't find
+/// themself, nor anyone when one of the two has blocked the other.
+async fn matching(app: &App, db: &mut PgConnection, wanted: &Wanted, viewer: Option<Id>, ours: bool, most: usize) -> Result<Vec<Person>> {
+    let found: Vec<Uuid> = sqlx::query_scalar(
+        "select id from (
+            select a.id, a.name, split_part(a.name, ':', 1) as short, lower(coalesce(o.display, '')) as display, coalesce(a.server, $2) as at, a.server is null as ours
+            from accounts a left join profiles o on o.account = a.id
+            where a.gone is null and a.vouched and (a.server is null or not $4) and a.id is distinct from $5
+        ) v
+        where (position($1 in short) > 0 or position($1 in display) > 0) and ($3::text is null or starts_with(at, $3))
+            and not exists (select from blocks b where (b.account = v.id and b.blocked = $5) or (b.account = $5 and b.blocked = v.id))
+        order by short <> $1, not starts_with(short, $1), not starts_with(display, $1), not ours, length(short), name limit $6",
+    ).bind(&wanted.part).bind(&app.config.domain).bind(&wanted.server).bind(ours).bind(viewer.map(|id| id.0)).bind(most as i64).fetch_all(&mut *db).await?;
+    let mut people = crate::posts::persons(app, db, &found).await?;
+    people.sort_by_key(|person| found.iter().position(|id| *id == person.account.0));
+    Ok(people)
+}
+
+/// People of this server and those it knows, for someone who is typing a name.
+pub async fn find_here(app: &App, db: &mut PgConnection, who: &Who, text: &str) -> Result<Vec<Person>> {
+    let Some(wanted) = Wanted::read(text) else { return Ok(Vec::new()) };
+    matching(app, db, &wanted, Some(who.account), false, FOUND).await
+}
+
+/// Our own people, for a server where someone is typing a name.
+pub async fn find_for(app: &App, peer: &Peer, text: &str) -> Result<Answer> {
+    app.buckets.take(format!("look {}", peer.id), LOOKS)?;
+    let people = match Wanted::read(text) {
+        Some(wanted) => matching(app, &mut *app.db.acquire().await?, &wanted, None, true, EACH).await?,
+        None => Vec::new(),
+    };
+    Ok(Answer::Found { people })
+}
+
+/// What a server may say it found: its own people and nobody else's, and nothing of theirs that opens anything.
+fn believed(peer: &str, people: Vec<Person>) -> Vec<Person> {
+    people.into_iter().take(EACH).filter(|person| parts(&person.name).is_some_and(|(_, server)| server == peer))
+        .map(|person| Person { display: person.display.chars().filter(|each| !each.is_control()).take(MAX_DISPLAY).collect(), avatar: None, ..person }).collect()
+}
+
+/// Asks all the servers this one knows, at the same time. One that is away, slow or too old to know the question
+/// finds nobody. What they say isn't kept: whoever is picked is looked up by their name.
+pub async fn find_elsewhere(app: &App, who: &Who, text: &str) -> Result<Vec<Person>> {
+    // A single letter would be asked of everyone, and say nothing.
+    let Some(wanted) = Wanted::read(text).filter(|wanted| wanted.part.chars().count() > 1 || wanted.server.is_some()) else { return Ok(Vec::new()) };
+    let ask = async |peer: std::sync::Arc<Peer>| {
+        let asked = PeerAsk::Find { text: wanted.part.clone() };
+        match send::ask(app, &peer, &asked, QUICK).await.ok()? {
+            FromServer::Got { answer: Answer::Found { people }, .. } => Some(believed(&peer.domain, people)),
+            _ => None,
+        }
+    };
+    let peers = app.peers.list().into_iter().filter(|peer| peer.is_up() && wanted.may_be_of(&peer.domain));
+    let found: Vec<Vec<Person>> = futures_util::future::join_all(peers.map(ask)).await.into_iter().flatten().collect();
+    let blocked: BTreeSet<String> = sqlx::query_scalar("select a.name from blocks b join accounts a on a.id = b.blocked where b.account = $1").bind(who.account.0).fetch_all(&app.db).await?.into_iter().map(|name: String| app.full_name(&name)).collect();
+    // The best of each server first, so that none of them fills the list.
+    let mut turns: Vec<_> = found.into_iter().map(Vec::into_iter).collect();
+    let mut people = Vec::new();
+    while people.len() < MOST && !turns.is_empty() {
+        turns.retain_mut(|turn| match turn.next() {
+            Some(person) => {
+                if !blocked.contains(&person.name) {
+                    people.push(person);
+                }
+                true
+            }
+            None => false,
+        });
+    }
+    people.truncate(MOST);
+    Ok(people)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_was_typed_is_read_as_a_name() {
+        let read = |text: &str| Wanted::read(text).map(|wanted| (wanted.part, wanted.server));
+        assert_eq!(read(" @Lun "), Some(("lun".into(), None)));
+        assert_eq!(read("luna:other.ex"), Some(("luna".into(), Some("other.ex".into()))));
+        assert_eq!(read("luna:"), Some(("luna".into(), Some(String::new()))));
+        assert_eq!((read(""), read(" @ "), read(":other.example")), (None, None, None));
+        assert!(Wanted::read("luna:oth").is_some_and(|wanted| wanted.may_be_of("other.example") && !wanted.may_be_of("purr.example")));
+    }
+
+    #[test]
+    fn a_server_finds_only_its_own_people() {
+        let person = |name: &str, display: &str| Person { account: Id::new(), name: name.into(), display: display.into(), avatar: Some("other.example/x".into()) };
+        let told = vec![person("@luna:other.example", &format!("Lu\u{202e}\n{}", "x".repeat(200))), person("@mochi:purr.example", ""), person("@luna:sub.other.example", ""), person("luna:other.example", ""), person("@LUNA:other.example", ""), person("@a b:other.example", "")];
+        let shown = believed("other.example", told);
+        assert_eq!(shown.iter().map(|person| person.name.as_str()).collect::<Vec<_>>(), ["@luna:other.example"]);
+        assert!(shown[0].avatar.is_none() && shown[0].display.chars().count() == MAX_DISPLAY && !shown[0].display.contains('\n'));
+        assert_eq!(believed("other.example", (0..100).map(|n| person(&format!("@luna{n}:other.example"), "")).collect()).len(), EACH);
+    }
 }

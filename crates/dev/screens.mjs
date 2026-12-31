@@ -2265,11 +2265,21 @@ const parts = {
     // By name, without a Space they share.
     await button(luna, 'Write to someone').click();
     await field(luna, 'Find someone').fill('nobody-here');
-    await button(luna, 'Look for @nobody-here').click();
-    await luna.getByText('There is nobody called @nobody-here.').waitFor();
-    await field(luna, 'Find someone').fill('@Quince');
-    await shot(luna, 'dm-by-name');
+    await luna.getByText('Nobody by that name').waitFor();
+    // Enter asks for the very name all the same.
     await field(luna, 'Find someone').press('Enter');
+    await luna.getByText('There is nobody called @nobody-here.').waitFor();
+    // They show up while the name is being typed, and one doesn't find oneself.
+    await field(luna, 'Find someone').fill('');
+    await field(luna, 'Find someone').pressSequentially('@Qui', { delay: 60 });
+    const found = luna.locator('.found-person');
+    await found.filter({ hasText: '@quince' }).waitFor();
+    await shot(luna, 'dm-by-name');
+    await field(luna, 'Find someone').fill('sedum');
+    await luna.getByText('Nobody by that name').waitFor();
+    assert.equal(await found.count(), 0);
+    await field(luna, 'Find someone').fill('quin');
+    await found.filter({ hasText: '@quince' }).click();
     await luna.getByText('To: quince').waitFor();
     await button(luna, 'Write to them').click();
     await luna.getByPlaceholder('Message quince').waitFor();

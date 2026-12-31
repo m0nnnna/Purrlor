@@ -542,6 +542,12 @@ a.who-wrote:hover b { text-decoration: underline; }
 .to-join .wide { width: auto; flex: none; }
 .callers { display: flex; flex: none; align-items: center; gap: 2px; }
 .find-person { display: grid; gap: 8px; }
+.find-person ~ .people { min-height: 116px; }
+.people > .quiet:empty { display: none; }
+.found-person { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 6px 8px; text-align: start; }
+.found-person:is(:hover, :focus-visible) { background: var(--raised); }
+.found-person > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+.found-person small { display: block; color: var(--faint); }
 
 /* Videos: a grid of them, one in a feed, and its own page */
 .column.watch { width: min(1100px, 100%); }

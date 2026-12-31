@@ -31,7 +31,7 @@ use tokio::{sync::{Mutex as Turn, Notify, watch}, task::AbortHandle};
 
 pub use copy::{held, reach};
 pub use files::{Brought, bring};
-pub use people::{keys_of, person};
+pub use people::{find_elsewhere, find_here, keys_of, person};
 pub use send::{Route, answer, forward, missing_keys, ready, route, route_query, tell};
 
 use crate::{App, config::Config, error::{Error, Result}, guard, hub::Stop, log::now, web};

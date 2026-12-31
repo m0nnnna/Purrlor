@@ -561,8 +561,8 @@ is in `crates/protocol/src/secret.rs`; `crates/core/src/secret.rs` and `keys.rs`
 who runs it. So it is numbered, caught up with, counted and read like everything else. One between two people
 exists once, can't be left and nobody can be added. A group can be named, added to and left by anyone in it. To
 start one, the people must have keys; otherwise the answer is `not_found`. Sharing a Space isn't needed: whoever knows
-someone's name can write to them (`get profile { name }` says who that is, also on another server), but for people
-they blocked. There is no list of everyone, and starting DMs is limited to about one a minute after the first 20.
+someone's name can write to them (`get profile { name }` says who that is, also on another server, and `get find` finds
+people as a name is typed), but for people they blocked. There is no list of everyone, and starting DMs is limited to about one a minute after the first 20.
 
 **What the server sees:** who is in the DM and what the group is called, who writes when, which message is
 edited or deleted, how big messages are (padded to powers of two from 256 bytes) and how big files are. Not
@@ -720,7 +720,12 @@ twenty times as long, and hold up nothing else. An edit tells nobody.
 
 **Profiles.** `get profile { name }` gives anyone's to anyone with an account here: display name, bio, colour,
 avatar, banner and a page of up to 40 blocks (`text`, `links`, `picture`, `gallery`), of which an app skips the
-kinds it doesn't know. `profile.change` sets what it names and leaves the rest. Links are only `https:`. `get people { accounts }` gives the names and avatars of up to 100. Notices use the account's name, because
+kinds it doesn't know. `profile.change` sets what it names and leaves the rest. Links are only `https:`. `get people { accounts }` gives the names and avatars of up to 100. `get find { text, elsewhere? }` finds `people` by a part of
+their name or of what they like to be called, the best first, to be asked with each letter typed: 20 of this server and those it knows, or
+with `elsewhere` those that the servers it knows find among their own (10 of each, 50 in all, within 2.5 seconds, from two letters on).
+`luna:other.ex` looks only on servers that begin so. Nobody finds someone they blocked, nor on their own server
+someone who blocked them. Look up with `get profile` whoever
+is picked from another server: only then are they known here. Notices use the account's name, because
 anyone can call themselves anything.
 
 ## Signed out
@@ -1092,7 +1097,8 @@ What someone does to a thing that lives elsewhere is passed on by their server, 
 `known` has the files in it, which the home server fetches from there. The app hears `done` once the change has
 come back in the copy, so what it did is there when it looks (after ten seconds without the copy it hears `done` all
 the same). The other requests are `get` (a query, for one
-person), `before { space, channel, before }`, `keys { accounts, claim }` and `tell`:
+person), `before { space, channel, before }`, `keys { accounts, claim }`, `find { text }` (its own people whose name
+has this in it, without saying who looks; a server that doesn't know it answers `bad_request`) and `tell`:
 
 - `happened { id, account, what, by, at, post, about?, text }`: someone commented on, answered, liked, reposted or
   mentioned one of yours. The `id` counts once, however often it is told.

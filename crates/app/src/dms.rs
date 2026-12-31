@@ -1,6 +1,8 @@
 //! Direct messages: the list of them, starting one, the people in one, and what opens them on this device.
+use std::time::Duration;
+
 use dioxus::prelude::*;
-use purrlor_core::{Privacy, now, protocol::{Account, Action, Answer, Asking, Code, Id, Level, Query, Space}};
+use purrlor_core::{Privacy, now, protocol::{Account, Action, Answer, Asking, Code, Id, Level, Person, Query, Space}, sleep};
 use serde_json::json;
 
 use crate::{call::CallBar, host, page, people::use_blocked, social::{self, To}, state::{App, Ask, At, Open, use_app}, ui::{Avatar, Dialog, Field, Icon, Pick, Switch}, words};
@@ -171,7 +173,87 @@ async fn look_up(app: App, name: &str) -> Option<Account> {
     }
 }
 
-/// People to pick from: those in this person's Spaces, and anyone else by their name.
+/// How long after a letter people are looked for, so that not every one of a quick typist's asks.
+const TYPING: Duration = Duration::from_millis(150);
+
+/// Who was found for what is typed.
+#[derive(Clone, Default, PartialEq)]
+struct Found {
+    text: String,
+    here: Vec<Person>,
+    /// Those that other servers found, which comes later.
+    away: Vec<Person>,
+    done: bool,
+    failed: Option<Code>,
+}
+
+/// What is typed, as people are looked for by it.
+fn typed(text: &str) -> String {
+    text.trim().trim_start_matches('@').to_lowercase()
+}
+
+/// Only the name, without the server that `words::short` shows for those elsewhere.
+fn bare(name: &str) -> &str {
+    name.trim_start_matches('@').split(':').next().unwrap_or(name)
+}
+
+/// Whether someone who was found before still fits, now that more was typed.
+fn fits(person: &Person, text: &str) -> bool {
+    let name = person.name.trim_start_matches('@');
+    match text.split_once(':') {
+        Some((part, server)) => name.split_once(':').is_some_and(|(short, at)| short.contains(part) && at.starts_with(server)),
+        None => bare(&person.name).contains(text) || person.display.to_lowercase().contains(text),
+    }
+}
+
+async fn find(app: App, search: Signal<String>, mut found: Signal<Found>) {
+    let text = typed(&search.peek());
+    let passed = || typed(&search.peek()) != text;
+    if text.is_empty() {
+        return found.set(Found::default());
+    }
+    sleep(TYPING).await;
+    for elsewhere in [false, true] {
+        let answer = loop {
+            if passed() {
+                return;
+            }
+            let answer = match app.now() {
+                Some(client) => client.get(Query::Find { text: text.clone(), elsewhere }).await,
+                None => Err(Code::HomeOffline),
+            };
+            match answer {
+                Err(Code::SlowDown) => sleep(Duration::from_secs(1)).await,
+                answer => break answer,
+            }
+        };
+        if passed() {
+            return;
+        }
+        match answer {
+            Ok(Answer::Found { people }) if elsewhere => {
+                let mut found = found.write();
+                found.away = people;
+                found.done = true;
+            }
+            Ok(Answer::Found { people }) => {
+                // Those of other servers stay until these have answered again.
+                let away = found.peek().away.iter().filter(|person| fits(person, &text)).cloned().collect();
+                found.set(Found { text: text.clone(), here: people, away, done: false, failed: None });
+            }
+            answer => {
+                let mut found = found.write();
+                found.text.clone_from(&text);
+                found.done = true;
+                found.failed = (!elsewhere).then(|| answer.err().unwrap_or(Code::Unknown));
+                return;
+            }
+        }
+    }
+}
+
+/// People to pick from: those in this person's Spaces, and as soon as something is typed everyone who fits, here and on
+/// the servers this one knows.
 #[component]
 fn People(chosen: Signal<Vec<Account>>, except: Vec<Id>) -> Element {
     let app = use_app();
@@ -183,50 +265,64 @@ fn People(chosen: Signal<Vec<Account>>, except: Vec<Id>) -> Element {
         here().map(|space| app.crowd(space)).unwrap_or_default()
     });
     let mut search = use_signal(String::new);
+    let found = use_signal(Found::default);
     let mut chosen = chosen;
     let mut busy = use_signal(|| false);
-    let wanted = search.read().trim().trim_start_matches('@').to_lowercase();
+    let wanted = typed(&search.read());
     let me = app.account().map(|account| account.id);
-    let listed: Vec<Account> = members.read().0.values()
-        .filter(|member| Some(member.account) != me && !except.contains(&member.account) && words::short(&member.name).contains(&wanted))
-        .take(100).map(|member| Account { id: member.account, name: member.name.clone() }).collect();
+    let home = social::home(app);
+    let listed: Vec<Account> = if wanted.is_empty() {
+        members.read().0.values().filter(|member| Some(member.account) != me && !except.contains(&member.account))
+            .take(100).map(|member| Account { id: member.account, name: member.name.clone() }).collect()
+    } else {
+        vec![]
+    };
     // Whoever was picked from another Space or by name stays in sight.
     let others: Vec<Account> = chosen.read().iter().filter(|person| listed.iter().all(|there| there.id != person.id)).cloned().collect();
-    let exact = listed.iter().chain(&others).any(|person| social::handle(&person.name, &social::home(app)) == wanted);
-    let left_out = except.clone();
-    let find = move |event: FormEvent| {
-        event.prevent_default();
-        let (name, left_out) = (search.peek().trim().trim_start_matches('@').to_lowercase(), left_out.clone());
-        async move {
-            if name.is_empty() || busy() {
+    let mut results: Vec<Person> = Vec::new();
+    if !wanted.is_empty() {
+        let found = found.read();
+        for person in found.here.iter().chain(&found.away) {
+            let known = chosen.read().iter().any(|there| there.name == person.name) || results.iter().any(|there| there.name == person.name);
+            if !known && !except.contains(&person.account) && Some(person.account) != me {
+                results.push(person.clone());
+            }
+        }
+    }
+    // By their name, and with their account if they were found.
+    let pick = use_callback(move |(name, account): (String, Option<Id>)| {
+        spawn(async move {
+            if busy() {
                 return;
             }
             busy.set(true);
-            if let Some(person) = look_up(app, &name).await {
-                if Some(person.id) == me {
-                    app.say("That's you.");
-                } else if left_out.contains(&person.id) {
-                    app.say("They are in it already.");
-                } else {
-                    if chosen.peek().iter().all(|there| there.id != person.id) {
-                        chosen.write().push(person);
-                    }
-                    search.set(String::new());
+            // Someone of another server is made known here first.
+            let away = name.split_once(':').is_some_and(|(_, server)| server != social::home(app));
+            let person = match account.filter(|_| !away) {
+                Some(id) => Some(Account { id, name }),
+                None => look_up(app, name.trim_start_matches('@')).await,
+            };
+            if let Some(person) = person {
+                if chosen.peek().iter().all(|there| there.id != person.id) {
+                    chosen.write().push(person);
                 }
+                search.set(String::new());
             }
             busy.set(false);
-        }
-    };
+        });
+    });
+    // Enter takes the one that was typed in full, or the only one there is. With none it asks for the very name, which
+    // also finds someone on a server too old to be searched.
+    let first = results.iter().find(|person| social::handle(&person.name, &home) == wanted || person.name[1..] == wanted).or(if results.len() == 1 { results.first() } else { None })
+        .map(|person| (person.name.clone(), Some(person.account))).or_else(|| (results.is_empty() && !wanted.is_empty()).then(|| (wanted.clone(), None)));
     let picked = chosen.read().iter().map(|person| words::short(&person.name).to_owned()).collect::<Vec<_>>().join(", ");
+    let state = found.read().clone();
     rsx! {
-        if spaces.read().len() > 1 {
-            Pick { label: "People from", at: here().map(|space| space.to_string()).unwrap_or_default(), options: spaces.read().iter().map(|space| (space.id.to_string(), space.name.clone())).collect::<Vec<_>>(), onpick: move |to: String| at.set(to.parse().ok()) }
+        form { class: "find-person", onsubmit: move |event| { event.prevent_default(); if let Some(first) = first.clone() { pick(first); } },
+            input { r#type: "search", placeholder: "Someone's name", "aria-label": "Find someone", autocapitalize: "none", autocomplete: "off", spellcheck: "false", maxlength: "320", value: "{search}", oninput: move |event| { search.set(event.value()); spawn(find(app, search, found)); } }
         }
-        form { class: "find-person", onsubmit: find,
-            input { r#type: "search", placeholder: "Someone's name", "aria-label": "Find someone", autocapitalize: "none", spellcheck: "false", maxlength: "320", value: "{search}", oninput: move |event| search.set(event.value()) }
-            if !wanted.is_empty() && !exact {
-                button { class: "wide", disabled: busy(), if busy() { "Looking…" } else { "Look for @{wanted}" } }
-            }
+        if wanted.is_empty() && spaces.read().len() > 1 {
+            Pick { label: "People from", at: here().map(|space| space.to_string()).unwrap_or_default(), options: spaces.read().iter().map(|space| (space.id.to_string(), space.name.clone())).collect::<Vec<_>>(), onpick: move |to: String| at.set(to.parse().ok()) }
         }
         div { class: "people",
             for person in others.into_iter().chain(listed.iter().cloned()) {
@@ -238,8 +334,24 @@ fn People(chosen: Signal<Vec<Account>>, except: Vec<Id>) -> Element {
                     }
                 } }
             }
-            if listed.is_empty() && picked.is_empty() {
-                p { class: "quiet", if wanted.is_empty() { "Type someone's name to write to them. You don't have to share a Space." } else { "Nobody in your Spaces by that name. Look for them on the whole server." } }
+            for person in results.iter().cloned() {
+                button { key: "{person.name}", class: "found-person", r#type: "button", disabled: busy(), onclick: { let person = person.clone(); move |_| pick((person.name.clone(), Some(person.account))) },
+                    Avatar { name: person.name.clone(), small: true }
+                    span { b { if person.display.is_empty() { {bare(&person.name)} } else { "{person.display}" } } small { "@{social::handle(&person.name, &home)}" } }
+                }
+            }
+            if !wanted.is_empty() {
+                p { class: "quiet", role: "status",
+                    if let Some(code) = state.failed {
+                        "{words::why(code)}"
+                    } else if state.text != wanted || !state.done {
+                        if results.is_empty() { "Looking…" } else { "Looking on other servers…" }
+                    } else if results.is_empty() {
+                        "Nobody by that name, here or on the servers this one knows."
+                    }
+                }
+            } else if listed.is_empty() && picked.is_empty() {
+                p { class: "quiet", "Type someone's name to find them. You don't have to share a Space." }
             }
         }
         if !picked.is_empty() {

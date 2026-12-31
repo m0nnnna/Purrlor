@@ -133,6 +133,22 @@ try {
   await shot(luna, 'space');
   step('pictures');
 
+  // Someone neither has met, found on the other server while their name is typed.
+  const nova = await signUp(purr, 'novabright');
+  const orin = await signUp(meow, 'orin');
+  await button(orin, 'Write to someone').click();
+  await field(orin, 'Find someone').pressSequentially('nov', { delay: 60 });
+  await orin.locator('.found-person', { hasText: '@novabright:purr.test' }).waitFor();
+  await shot(orin, 'found');
+  await field(orin, 'Find someone').press('Enter');
+  await orin.getByText('To: novabright').waitFor();
+  await button(orin, 'Write to them').click();
+  await orin.getByPlaceholder('Message novabright').waitFor();
+  await say(orin, 'Hello over there');
+  await nova.locator('.home').getByRole('button', { name: /orin/ }).click();
+  await seen(nova, 'Hello over there');
+  step('someone found by name on the other server');
+
   // An encrypted DM across.
   await mochi.locator('.member', { hasText: 'luna:meow.test' }).click();
   await button(mochi, 'Write to luna:meow.test').click();

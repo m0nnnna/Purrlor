@@ -662,6 +662,10 @@ pub enum Query {
     /// How to show these accounts, at most 100. Ones there aren't are left out.
     #[serde(rename = "people")]
     People { accounts: Vec<Id> },
+    /// People by the beginning or a part of what they are called, as it is typed: `lun`, or `luna:other.ex`. Those of
+    /// this server and those it knows, or with `elsewhere` what the servers it knows find among their own people.
+    #[serde(rename = "find")]
+    Find { text: String, #[serde(default)] elsewhere: bool },
     /// Who and which Spaces they follow.
     #[serde(rename = "follows")]
     Follows {},
@@ -788,6 +792,9 @@ pub enum Answer {
     Profile { profile: Box<Profile>, files: Addresses },
     #[serde(rename = "people")]
     People { people: Vec<Person>, files: Addresses },
+    /// Those that fit best first. Nothing here opens their pictures.
+    #[serde(rename = "found")]
+    Found { people: Vec<Person> },
     #[serde(rename = "follows")]
     Follows { people: Vec<Person>, spaces: Vec<Id>, files: Addresses },
     #[serde(rename = "activity")]

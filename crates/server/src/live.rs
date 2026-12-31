@@ -10,7 +10,7 @@ use axum::{
     http::HeaderMap,
     response::Response,
 };
-use purrlor_protocol::{Action, Change, Code, Counts, FromApp, FromServer, Id, Event, Kind, Limits, LogId, MAX_CATCH_UP, MAX_FRAME, MAX_TEXT, Member, Message, PAGE, PROTOCOL, Position, SILENT, decode, encode};
+use purrlor_protocol::{Action, Change, Code, Counts, FromApp, FromServer, Id, Event, Kind, Limits, LogId, MAX_CATCH_UP, MAX_FRAME, MAX_TEXT, Member, Message, PAGE, PROTOCOL, Position, Query, SILENT, decode, encode};
 use tokio::{sync::{Semaphore, mpsc}, time::timeout};
 
 use crate::{App, actions, auth::sessions::{self, Who}, error::{Error, Result}, hub::{Attention, Entry, Stop, Wire}, log::now, peers::{self, Route}, posts, queries, read, streams};
@@ -601,6 +601,22 @@ impl Live<'_> {
                     return Ok(());
                 }
                 (id, self.history(id, space, channel, before, after, around).await)
+            }
+            // Other servers are asked. Nothing else waits for them meanwhile.
+            FromApp::Get { id, query: query @ Query::Find { elsewhere: true, .. } } => {
+                let Ok(place) = self.away.asked.clone().try_acquire_owned() else {
+                    return self.socket.send(&FromServer::Error { id: Some(id), failure: Error::wait(1000).0 }).await;
+                };
+                let (app, who, done) = (self.app.clone(), self.who.clone(), self.away.done.clone());
+                tokio::spawn(async move {
+                    let _place = place;
+                    let frame = match queries::answer(&app, &who, query).await {
+                        Ok(answer) => FromServer::Got { id, answer },
+                        Err(error) => FromServer::Error { id: Some(id), failure: error.0 },
+                    };
+                    let _ = done.send(Done::Told(frame)).await;
+                });
+                return Ok(());
             }
             FromApp::Get { id, query } => match peers::route_query(self.app, &query).await {
                 Ok(Route::There(peer)) => {
