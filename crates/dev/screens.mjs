@@ -1183,8 +1183,14 @@ const parts = {
     await button(mochi, 'Turn').click();
     await mochi.locator('.crop canvas').focus();
     for (let n = 0; n < 40; n += 1) await mochi.keyboard.press('ArrowUp');
+    // Saved at once, over a slow line: that waits for the picture.
+    await mochi.route(/\/api\/v1\/media/, async (route) => {
+      if (route.request().method() === 'POST') await wait(700);
+      await route.continue();
+    });
     await button(mochi, 'Use this part').click();
-    await mochi.locator('.builder-fields .avatar img').waitFor();
+    await mochi.locator('.crop').waitFor({ state: 'detached' });
+    assert(await button(mochi, 'Save').isDisabled(), 'saving waits for it');
     await button(mochi, 'Save').click();
     await mochi.locator('.dialog').waitFor({ state: 'detached' });
     await eventually(async () => (await colour(pepper, '.line .face .avatar img')) === 'red', 'the newer one comes too');

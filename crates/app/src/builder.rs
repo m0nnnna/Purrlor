@@ -1,6 +1,6 @@
 //! Changing one's own profile: who one is, how the page looks and what is on it, with the page as it will be beside
 //! it. Nothing is changed before it is saved.
-use std::rc::Rc;
+use std::{collections::BTreeSet, rc::Rc};
 
 use dioxus::prelude::*;
 use purrlor_core::{Status, protocol::{
@@ -225,6 +225,7 @@ fn Editor(profile: Rc<Theirs>, changed: Signal<bool>, leave: EventHandler<()>) -
     // As it was, in the order it is shown here.
     let first = use_hook(|| Rc::new(saved(&parts.peek())));
     let mut busy = use_signal(|| false);
+    let arriving = use_context_provider(|| Arriving(Signal::new(BTreeSet::new()))).0;
     use_effect({
         let (old, first) = (profile.clone(), first.clone());
         let mut changed = changed;
@@ -332,7 +333,10 @@ fn Editor(profile: Rc<Theirs>, changed: Signal<bool>, leave: EventHandler<()>) -
             Preview { shown: Rc::new(shown) }
             div { class: "row builder-foot",
                 button { class: "link", r#type: "button", onclick: move |_| leave.call(()), "Cancel" }
-                button { class: "main", disabled: busy(), "Save" }
+                if !arriving.read().is_empty() {
+                    small { class: "quiet", role: "status", "Waiting for what you chose to arrive…" }
+                }
+                button { class: "main", disabled: busy() || !arriving.read().is_empty(), "Save" }
             }
         }
     }
@@ -833,6 +837,10 @@ struct Got {
     seconds: u32,
 }
 
+/// Where something that was chosen is still on its way to the server. Saving waits for it, or it would be left out.
+#[derive(Clone, Copy)]
+struct Arriving(Signal<BTreeSet<String>>);
+
 /// A button that picks pictures or songs and hands each on once the server has it. With `crop`, a width by height and
 /// the most it is wide, someone chooses a part of it first.
 #[component]
@@ -840,6 +848,26 @@ fn Choose(id: &'static str, label: &'static str, #[props(default)] many: bool, #
     let app = use_app();
     let id = if element.is_empty() { id.to_owned() } else { element };
     let (mut files, cropping) = use_uploads_cropped(id.clone(), if many { 10 } else { 1 });
+    let mut arriving = use_context::<Arriving>().0;
+    use_effect({
+        let id = id.clone();
+        move || {
+            let coming = files.read().iter().any(|one| one.failed.is_none());
+            if coming == arriving.peek().contains(&id) {
+                return;
+            }
+            if coming { arriving.write().insert(id.clone()) } else { arriving.write().remove(&id) };
+        }
+    });
+    use_drop({
+        let id = id.clone();
+        move || {
+            // The window may be going too.
+            if let Ok(mut arriving) = arriving.try_write() {
+                arriving.remove(&id);
+            }
+        }
+    });
     use_effect(move || {
         let done: Vec<(u64, Got)> = files.read().iter().filter_map(|one| Some((one.key, Got { file: one.file.clone()?, seconds: one.duration.clamp(0.0, 86_400.0).round() as u32 }))).collect();
         if done.is_empty() {

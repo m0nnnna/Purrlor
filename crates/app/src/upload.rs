@@ -137,12 +137,14 @@ pub fn Crop(cropping: Signal<Option<Cropping>>, ratio: f64, width: u32) -> Eleme
     let Some(Cropping { key, moves }) = cropping() else { return rsx! {} };
     let id = format!("crop-{key}");
     use_page("crop", id.clone(), |_| {});
-    let mut done = move |what: &'static str, args: Vec<Value>| {
-        page::call(what, &args);
-        cropping.set(None);
+    // The page takes a moment to cut it out. The window stays until then, or one could go on without the picture.
+    let mut cutting = use_signal(|| false);
+    let mut cut = move |most: u32| {
+        cutting.set(true);
+        page::call("cropped", &[json!(key), json!(most)]);
     };
     rsx! {
-        Dialog { title: "Choose the part to show", onclose: move |()| done("unpick", vec![json!(key)]),
+        Dialog { title: "Choose the part to show", onclose: move |()| { page::call("unpick", &[json!(key)]); cropping.set(None); },
             div { id: "{id}", class: "body crop", "data-key": "{key}", "data-ratio": "{ratio}",
                 canvas { tabindex: "0", role: "img", "aria-label": "Your picture. Drag it, or move it with the arrow keys. Plus and minus make it larger and smaller.", "data-focus": "true" }
                 div { class: "row",
@@ -154,8 +156,8 @@ pub fn Crop(cropping: Signal<Option<Cropping>>, ratio: f64, width: u32) -> Eleme
                     p { class: "quiet", "This picture moves. A part of it will stand still; as it is, it goes on moving." }
                 }
                 div { class: "row",
-                    button { class: "link", r#type: "button", onclick: move |_| done("cropped", vec![json!(key), json!(0)]), "Use it as it is" }
-                    button { class: "main", r#type: "button", onclick: move |_| done("cropped", vec![json!(key), json!(width)]), "Use this part" }
+                    button { class: "link", r#type: "button", disabled: cutting(), onclick: move |_| cut(0), "Use it as it is" }
+                    button { class: "main", r#type: "button", disabled: cutting(), onclick: move |_| cut(width), "Use this part" }
                 }
             }
         }
@@ -187,6 +189,10 @@ fn uploads(element: String, most: usize, secret: bool, videos: bool, refuse: imp
             return;
         }
         if let Some(added) = news["add"].as_array() {
+            // The part they chose is here, so its window can go.
+            if let Some(mut cropping) = cropping.filter(|cropping| cropping.peek().is_some()) {
+                cropping.set(None);
+            }
             for one in added {
                 let Some(key) = one["key"].as_u64() else { continue };
                 if list.peek().len() >= most.min(MAX_FILES) {
