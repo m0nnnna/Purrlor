@@ -174,10 +174,15 @@ try {
   await page.getByRole('button', { name: 'Sign in', exact: true }).first().waitFor({ timeout: 15000 });
   say('a new password signs them out at once');
 
-  assert.match(purrlor(['open-signups']), /Anyone can make an account/);
+  assert.match(purrlor(['open-signups']), /People can make an account/);
   assert.equal(setting('PURRLOR_SIGN_UP'), 'on');
   purrlor(['status']);
-  assert.equal((await (await get('/api/v1/server')).json()).sign_up, true);
+  // The running server looks once a second.
+  const open = async () => (await (await get('/api/v1/server')).json()).sign_up;
+  for (let tries = 0; !(await open()); tries++) {
+    assert(tries < 20, 'the server knows of it');
+    await new Promise((done) => setTimeout(done, 250));
+  }
   say('sign-ups opened');
 
   // HTTPS by Caddy, which makes its own certificate for a name nobody else can have.
