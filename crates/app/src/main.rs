@@ -5,6 +5,7 @@
 mod activity;
 #[cfg(target_os = "android")]
 mod android;
+mod builder;
 mod call;
 mod card;
 #[cfg(all(target_os = "linux", feature = "desktop"))]
@@ -49,6 +50,7 @@ mod stories;
 mod stream;
 mod stream_chat;
 mod system;
+mod themed;
 mod thread;
 mod threads;
 mod ui;
@@ -105,6 +107,7 @@ fn Root() -> Element {
     files::provide_addresses();
     faces::provide_faces();
     embeds::provide_playing();
+    themed::provide_tunes();
     let air = golive::Air::provide();
     call::Calls::provide(app, air);
     #[cfg(target_os = "android")]
@@ -197,6 +200,7 @@ fn Root() -> Element {
         if (app.confirming)().is_some() {
             Confirm {}
         }
+        themed::Player {}
         Notes {}
         {program(EventHandler::new(again))}
     }

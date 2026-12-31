@@ -536,14 +536,14 @@ async fn edits_mention_without_telling(db: PgPool) {
 #[sqlx::test]
 async fn profiles_show_what_was_put_there(db: PgPool) {
     let Den { server, mut mochi, mut luna, .. } = den(db).await;
-    let empty = |display: Option<&str>| Action::ProfileChange { display: display.map(Into::into), bio: None, color: None, avatar: None, banner: None, page: None };
+    let empty = |display: Option<&str>| Action::ProfileChange { display: display.map(Into::into), bio: None, color: None, avatar: None, banner: None, page: None, style: None, plain: false };
     let (face, wide, art) = (upload(&server, &mochi.token, &png(64, 64, 1)).await, upload(&server, &mochi.token, &png(300, 100, 2)).await, upload(&server, &mochi.token, &png(100, 100, 3)).await);
     let page = Page(vec![
-        PageBlock::Text { title: "Hi".into(), text: "I nap".into() },
-        PageBlock::Links { links: vec![PageLink { title: "Home".into(), url: "https://cats.example/".into() }] },
-        PageBlock::Gallery { files: vec![art.clone()] },
+        PageBlock::Text { title: "Hi".into(), side: Side::Left, text: "I nap".into() },
+        PageBlock::Links { title: String::new(), side: Side::Left, links: vec![PageLink { title: "Home".into(), url: "https://cats.example/".into(), color: String::new() }] },
+        PageBlock::Gallery { title: String::new(), side: Side::Right, albums: vec![Album { pieces: vec![Piece { file: art.clone(), ..Piece::default() }], ..Album::default() }] },
     ]);
-    mochi.ok(Action::ProfileChange { display: Some("  Mochi\u{202e} the\nCat ".into()), bio: Some("Naps".into()), color: Some("#ff8800".into()), avatar: Some(face.media.clone()), banner: Some(wide.media.clone()), page: Some(page.clone()) }).await;
+    mochi.ok(Action::ProfileChange { display: Some("  Mochi\u{202e} the\nCat ".into()), bio: Some("Naps".into()), color: Some("#ff8800".into()), avatar: Some(face.media.clone()), banner: Some(wide.media.clone()), page: Some(page.clone()), style: None, plain: false }).await;
     let seen = luna.profile("@mochi:purr.example").await.unwrap();
     assert!(!seen.person.display.contains(['\u{202e}', '\n']), "{:?}", seen.person.display);
     assert_eq!((seen.bio.as_str(), seen.color.as_str(), seen.person.avatar.as_ref(), seen.page.0.len()), ("Naps", "#ff8800", Some(&face.media), 3));
@@ -557,23 +557,120 @@ async fn profiles_show_what_was_put_there(db: PgPool) {
     assert_eq!(luna.one(post).await.unwrap().0.by, seen.person, "posts show it");
     // What isn't said stays, and what an old picture was for is gone.
     mochi.ok(empty(Some(""))).await;
-    mochi.ok(Action::ProfileChange { display: None, bio: None, color: None, avatar: Some(String::new()), banner: None, page: None }).await;
+    mochi.ok(Action::ProfileChange { display: None, bio: None, color: None, avatar: Some(String::new()), banner: None, page: None, style: None, plain: false }).await;
     let seen = luna.profile("mochi").await.unwrap();
     assert!(seen.person.display.is_empty() && seen.person.avatar.is_none() && seen.banner.is_some() && seen.bio == "Naps");
     assert!(luna.live.address(&face.media).await.is_none());
 
-    let change = |page| Action::ProfileChange { display: None, bio: None, color: None, avatar: None, banner: None, page: Some(Page(page)) };
-    let link = |url: &str| change(vec![PageBlock::Links { links: vec![PageLink { title: "x".into(), url: url.into() }] }]);
+    let change = |page| Action::ProfileChange { display: None, bio: None, color: None, avatar: None, banner: None, page: Some(Page(page)), style: None, plain: false };
+    let link = |url: &str| change(vec![PageBlock::Links { title: String::new(), side: Side::Left, links: vec![PageLink { title: "x".into(), url: url.into(), color: String::new() }] }]);
     assert_eq!(mochi.no(link("javascript:alert(1)")).await, Code::BadRequest);
-    assert_eq!(mochi.no(change(vec![PageBlock::Text { title: "x".into(), text: "y".into() }; MAX_BLOCKS + 1])).await, Code::TooLarge);
-    assert_eq!(mochi.no(change(vec![PageBlock::Gallery { files: vec![] }])).await, Code::BadRequest);
+    assert_eq!(mochi.no(change(vec![PageBlock::Text { title: "x".into(), side: Side::Left, text: "y".into() }; MAX_BLOCKS + 1])).await, Code::TooLarge);
+    assert_eq!(mochi.no(change(vec![PageBlock::Gallery { title: String::new(), side: Side::Left, albums: vec![] }])).await, Code::BadRequest);
     let unshown = upload(&server, &mochi.token, &png(100, 100, 4)).await;
-    assert!(luna.live.act(change(vec![PageBlock::Picture { file: unshown, caption: String::new() }])).await.is_err(), "someone else's upload");
+    assert!(luna.live.act(change(vec![PageBlock::Picture { side: Side::Left, file: unshown, caption: String::new(), link: String::new() }])).await.is_err(), "someone else's upload");
     assert_eq!(mochi.no(empty(Some(&"x".repeat(MAX_DISPLAY + 1)))).await, Code::TooLarge);
-    assert_eq!(mochi.no(Action::ProfileChange { display: None, bio: None, color: Some("red; x".into()), avatar: None, banner: None, page: None }).await, Code::BadRequest);
+    assert_eq!(mochi.no(Action::ProfileChange { display: None, bio: None, color: Some("red; x".into()), avatar: None, banner: None, page: None, style: None, plain: false }).await, Code::BadRequest);
     let Answer::People { people, .. } = luna.live.get(Query::People { accounts: vec![mochi.id, luna.id, Id::new()] }).await.unwrap() else { panic!() };
     assert_eq!(people.len(), 2);
     assert_eq!(luna.live.get(Query::People { accounts: vec![mochi.id; 101] }).await, Err(Code::TooLarge));
+}
+
+fn page_of(page: Vec<PageBlock>) -> Action {
+    Action::ProfileChange { display: None, bio: None, color: None, avatar: None, banner: None, page: Some(Page(page)), style: None, plain: false }
+}
+
+fn look(style: Option<PageStyle>) -> Action {
+    let plain = style.is_none();
+    Action::ProfileChange { display: None, bio: None, color: None, avatar: None, banner: None, page: None, style: style.map(Box::new), plain }
+}
+
+#[sqlx::test]
+async fn a_page_has_its_own_look_and_parts(db: PgPool) {
+    let Den { server, space, mut mochi, mut luna, mut tofu } = den(db).await;
+    let (wall, art, spicy) = (upload(&server, &mochi.token, &png(64, 64, 1)).await, upload(&server, &mochi.token, &png(64, 64, 2)).await, upload(&server, &mochi.token, &png(64, 64, 3)).await);
+    let style = PageStyle { back: "#101010".into(), background: Background::Picture { file: wall.clone(), fit: Fit::Tile }, heading: Font::Pixel, effect: Effect::Hearts, ..PageStyle::default() };
+    mochi.ok(look(Some(style.clone()))).await;
+    let someone = |account| Person { account, name: "@somebody:else.example".into(), display: "Not them".into(), avatar: None };
+    let song = |url: &str| PageBlock::Song { title: String::new(), side: Side::Left, url: url.into(), player: Some(Player { provider: "evil".into(), id: "1".into() }) };
+    mochi.ok(page_of(vec![
+        PageBlock::Gallery { title: "Art".into(), side: Side::Right, albums: vec![Album { title: "Paws".into(), pieces: vec![Piece { file: art.clone(), ..Piece::default() }, Piece { file: spicy.clone(), mature: true, ..Piece::default() }], ..Album::default() }] },
+        song("https://youtu.be/dQw4w9WgXcQ"),
+        PageBlock::Friends { title: "Top 8".into(), side: Side::Right, people: vec![someone(luna.id), someone(tofu.id)] },
+        PageBlock::Spaces { title: String::new(), side: Side::Left, spaces: vec![PageSpace { space, name: "Something else".into(), server: Some("else.example".into()) }] },
+        PageBlock::Divider { side: Side::Left, stroke: Stroke::Dots },
+    ])).await;
+    luna.follow(mochi.id).await;
+    let seen = tofu.profile("mochi").await.unwrap();
+    let shown = seen.style.unwrap();
+    assert_eq!((shown.picture().unwrap().hash(), shown.heading, shown.effect), (wall.hash(), Font::Pixel, Effect::Hearts));
+    for file in [&wall, &art, &spicy] {
+        assert!(tofu.live.address(&file.media).await.is_some());
+    }
+    // The server says what it knows better: the player for a link, who a friend is and whether they follow back, and what a Space is.
+    assert!(matches!(&seen.page.0[1], PageBlock::Song { player: Some(player), .. } if player.provider == "youtube" && player.id == "dQw4w9WgXcQ"));
+    assert!(matches!(&seen.page.0[2], PageBlock::Friends { people, .. } if people.len() == 1 && people[0].name == luna.name && people[0].display.is_empty()));
+    assert!(matches!(&seen.page.0[3], PageBlock::Spaces { spaces, .. } if spaces[0].server.is_none() && spaces[0].name != "Something else"));
+    // Nobody shows off with a Space they aren't in, or with somebody else's upload or sound that is a picture.
+    assert_eq!(tofu.no(page_of(vec![PageBlock::Spaces { title: String::new(), side: Side::Left, spaces: vec![PageSpace { space, name: "x".into(), server: None }] }])).await, Code::NotFound);
+    let track = Track { file: art.clone(), title: "Purr".into(), ..Track::default() };
+    assert_eq!(mochi.no(page_of(vec![PageBlock::Music { title: String::new(), side: Side::Left, records: vec![Record { tracks: vec![track], ..Record::default() }] }])).await, Code::BadRequest);
+    assert_eq!(mochi.no(page_of(vec![song("http://plain.example/")])).await, Code::BadRequest);
+    assert_eq!(mochi.no(look(Some(PageStyle { accent: "red;background:url(x)".into(), ..PageStyle::default() }))).await, Code::BadRequest);
+    // Another picture takes the first one's place, and a plain look takes both away.
+    mochi.ok(look(None)).await;
+    assert!(luna.profile("mochi").await.unwrap().style.is_none());
+    assert!(luna.live.address(&wall.media).await.is_none() && luna.live.address(&art.media).await.is_some());
+
+    // What came from the old Purrlor says so to its owner alone, until it is changed.
+    sqlx::query("update profiles set brought = true where account = $1").bind(mochi.id.0).execute(&server.db).await.unwrap();
+    assert!(mochi.profile("mochi").await.unwrap().brought && !luna.profile("mochi").await.unwrap().brought);
+    mochi.ok(Action::ProfileChange { display: None, bio: Some("New".into()), color: None, avatar: None, banner: None, page: None, style: None, plain: false }).await;
+    assert!(mochi.profile("mochi").await.unwrap().brought, "words about oneself aren't the page");
+    mochi.ok(look(Some(style))).await;
+    assert!(!mochi.profile("mochi").await.unwrap().brought);
+}
+
+#[sqlx::test]
+async fn guestbooks_go_by_their_owners_rules(db: PgPool) {
+    let Den { server: _server, mut mochi, mut luna, mut tofu, .. } = den(db).await;
+    let sign = |account, text: &str| Action::GuestbookSign { account, signature: Id::new(), text: text.into() };
+    let book = |followed, wait| page_of(vec![PageBlock::Guestbook { title: String::new(), side: Side::Right, followed, wait, words: vec!["dog".into()] }]);
+    let read = async |cat: &mut Cat, account| match cat.live.get(Query::Guestbook { account, before: None }).await {
+        Ok(Answer::Guestbook { signatures, .. }) => Ok(signatures.into_iter().map(|one| (one.id, one.by.name, one.text)).collect::<Vec<_>>()),
+        Ok(other) => panic!("{other:?}"),
+        Err(code) => Err(code),
+    };
+    assert_eq!(luna.no(sign(mochi.id, "hi")).await, Code::NotFound, "without one");
+    assert_eq!(read(&mut luna, mochi.id).await, Err(Code::NotFound));
+    mochi.ok(book(false, 0)).await;
+    luna.ok(sign(mochi.id, "Nice page")).await;
+    assert_eq!(luna.no(sign(mochi.id, "DOG lover")).await, luna.no(sign(mochi.id, "dog")).await);
+    assert_eq!(luna.no(sign(mochi.id, "  ")).await, Code::BadRequest);
+    assert_eq!(luna.no(sign(mochi.id, &"x".repeat(MAX_SIGNATURE + 1))).await, Code::TooLarge);
+    // Only the owner is told which words those are.
+    let words = |profile: Profile| profile.page.0.iter().find_map(|block| if let PageBlock::Guestbook { words, .. } = block { Some(words.len()) } else { None }).unwrap();
+    assert_eq!((words(mochi.profile("mochi").await.unwrap()), words(luna.profile("mochi").await.unwrap())), (1, 0));
+    // Not twice in a row, and only by people the owner follows.
+    mochi.ok(book(false, 600)).await;
+    assert_eq!(luna.no(sign(mochi.id, "again")).await, Code::SlowDown);
+    mochi.ok(book(true, 0)).await;
+    assert_eq!(tofu.no(sign(mochi.id, "hi")).await, Code::Forbidden);
+    mochi.follow(tofu.id).await;
+    tofu.ok(sign(mochi.id, "Me too")).await;
+    let all = read(&mut luna, mochi.id).await.unwrap();
+    assert_eq!(all.iter().map(|(_, by, text)| (by.as_str(), text.as_str())).collect::<Vec<_>>(), [(tofu.name.as_str(), "Me too"), (luna.name.as_str(), "Nice page")]);
+    // Taken out by who wrote it or whose it is, and by nobody else.
+    let remove = |signature| Action::GuestbookRemove { account: mochi.id, signature };
+    let (first, second) = (all[1].0, all[0].0);
+    tofu.ok(remove(first)).await;
+    assert_eq!(read(&mut luna, mochi.id).await.unwrap().len(), 2);
+    luna.ok(remove(first)).await;
+    mochi.live.act(remove(second)).await.unwrap();
+    assert!(read(&mut luna, mochi.id).await.unwrap().is_empty());
+    // Whom the owner has blocked writes nothing.
+    mochi.ok(Action::PersonBlock { account: tofu.id, blocked: true }).await;
+    assert_eq!(tofu.no(sign(mochi.id, "hello?")).await, Code::Forbidden);
 }
 
 #[sqlx::test]
@@ -744,14 +841,14 @@ async fn a_new_picture_is_heard_of_by_whoever_shows_the_old_one(db: PgPool) {
     let mochi = "@mochi:purr.example".to_owned();
     assert_eq!(faces(&mut den.tofu, &[&mochi, "@nobody:purr.example"]).await, [(mochi.clone(), None)]);
     assert_eq!(faces(&mut den.mochi, &[&mochi]).await, [(mochi.clone(), None)]);
-    let change = |avatar: String| Action::ProfileChange { display: None, bio: None, color: None, avatar: Some(avatar), banner: None, page: None };
+    let change = |avatar: String| Action::ProfileChange { display: None, bio: None, color: None, avatar: Some(avatar), banner: None, page: None, style: None, plain: false };
     den.mochi.ok(change(face.media.clone())).await;
     // Also someone who shares no Space with them, and their own app.
     assert_eq!(faced(&mut den.tofu.live).await, std::slice::from_ref(&mochi));
     assert_eq!(faced(&mut den.mochi.live).await, std::slice::from_ref(&mochi));
     assert_eq!(faces(&mut den.tofu, &[&mochi]).await, [(mochi.clone(), Some(face.media))]);
     // Not whoever doesn't show them, and not for what isn't seen beside a name.
-    den.mochi.ok(Action::ProfileChange { display: None, bio: Some("Naps".into()), color: None, avatar: None, banner: None, page: None }).await;
+    den.mochi.ok(Action::ProfileChange { display: None, bio: Some("Naps".into()), color: None, avatar: None, banner: None, page: None, style: None, plain: false }).await;
     for live in [&mut den.luna.live, &mut den.tofu.live] {
         live.send(FromApp::Ping).await;
         loop {

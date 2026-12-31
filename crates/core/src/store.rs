@@ -658,7 +658,7 @@ pub fn about(action: &Action) -> (Id, Option<Id>, Option<Id>) {
         Action::PostCreate { post, .. } | Action::PostEdit { post, .. } | Action::PostAudience { post, .. } | Action::PostDelete { post } | Action::PostUnembed { post, .. } | Action::PostLike { post, .. } | Action::PostView { post }
         | Action::CommentCreate { post, .. } | Action::CommentEdit { post, .. } | Action::CommentDelete { post, .. } => (post, None, None),
         Action::ReportCreate { report, .. } | Action::ReportClose { report, .. } => (report, None, None),
-        Action::FollowPerson { account, .. } | Action::PersonBlock { account, .. } => (account, None, None),
+        Action::FollowPerson { account, .. } | Action::PersonBlock { account, .. } | Action::GuestbookSign { account, .. } | Action::GuestbookRemove { account, .. } => (account, None, None),
         Action::StoryCreate { story, .. } | Action::StoryDelete { story } | Action::StorySeen { story } => (story, None, None),
         Action::StreamEnd { stream } | Action::StreamDelete { stream } | Action::StreamSay { stream, .. } | Action::StreamUnsay { stream, .. } | Action::StreamMute { stream, .. } => (stream, None, None),
         // How someone streams is about their account too.

@@ -95,13 +95,23 @@ fn a_comment() -> Comment {
     Comment { id: id(23), n: 2, at: 7, by: a_person(), text: "purr".into(), edited: true, reply: Some(Answered { comment: id(24), by: a_person() }), files: vec![a_file()], mentions: vec!["@tom:purr.example".into()] }
 }
 
+fn a_style() -> PageStyle {
+    PageStyle { back: "#112233".into(), background: Background::Picture { file: File { key: None, ..a_file() }, fit: Fit::Tile }, heading: Font::Pixel, corners: 9, border: Border::Glow, effect: Effect::Hearts, ..PageStyle::default() }
+}
+
 fn a_page() -> Page {
     let a_file = || File { key: None, ..a_file() };
     Page(vec![
-        PageBlock::Text { title: "Me".into(), text: "A cat".into() },
-        PageBlock::Links { links: vec![PageLink { title: "Naps".into(), url: "https://a.example".into() }] },
-        PageBlock::Picture { file: a_file(), caption: "Me".into() },
-        PageBlock::Gallery { files: vec![a_file()] },
+        PageBlock::Text { title: "Me".into(), side: Side::Right, text: "A cat".into() },
+        PageBlock::Links { title: "Mine".into(), side: Side::Left, links: vec![PageLink { title: "Naps".into(), url: "https://a.example".into(), color: "#7fb2ff".into() }] },
+        PageBlock::Picture { side: Side::Left, file: a_file(), caption: "Me".into(), link: "https://a.example".into() },
+        PageBlock::Gallery { title: "Art".into(), side: Side::Left, albums: vec![Album { title: "Paws".into(), about: "All mine".into(), pieces: vec![Piece { file: a_file(), title: "One".into(), about: "First".into(), tags: vec!["paw".into()], mature: true }] }] },
+        PageBlock::Song { title: "Now".into(), side: Side::Right, url: "https://youtu.be/dQw4w9WgXcQ".into(), player: Some(Player { provider: "youtube".into(), id: "dQw4w9WgXcQ".into() }) },
+        PageBlock::Music { title: "Songs".into(), side: Side::Right, records: vec![Record { title: "Purrs".into(), year: Some(2026), about: "Loud".into(), cover: Some(a_file()), tracks: vec![Track { file: a_file(), title: "Purr".into(), artist: "Me".into(), seconds: 60 }] }] },
+        PageBlock::Friends { title: "Top 8".into(), side: Side::Right, people: vec![a_person()] },
+        PageBlock::Spaces { title: "Places".into(), side: Side::Left, spaces: vec![PageSpace { space: Id::new(), name: "Cats".into(), server: Some("a.example".into()) }] },
+        PageBlock::Guestbook { title: "Say hi".into(), side: Side::Right, followed: true, wait: 60, words: vec!["dog".into()] },
+        PageBlock::Divider { side: Side::Right, stroke: Stroke::Dots },
     ])
 }
 
@@ -196,7 +206,9 @@ fn every_frame_reads_back() {
         Action::CommentDelete { post: id(21), comment: id(23) },
         Action::FollowPerson { account: id(4), following: true },
         Action::FollowSpace { space, following: false },
-        Action::ProfileChange { display: Some("Mochi".into()), bio: None, color: Some("#7fb2ff".into()), avatar: Some(a_file().media), banner: Some(String::new()), page: Some(a_page()) },
+        Action::ProfileChange { display: Some("Mochi".into()), bio: None, color: Some("#7fb2ff".into()), avatar: Some(a_file().media), banner: Some(String::new()), page: Some(a_page()), style: Some(Box::new(a_style())), plain: true },
+        Action::GuestbookSign { account: id(1), signature: id(2), text: "Hi".into() },
+        Action::GuestbookRemove { account: id(1), signature: id(2) },
         Action::PostsSeen { space, n: 5 },
         Action::ActivitySeen { n: 5 },
         Action::VoiceMove { space, account: id(4), channel: Some(channel) },
@@ -213,7 +225,7 @@ fn every_frame_reads_back() {
         Answer::Feed { posts: vec![a_post()], more: true, at: 9, files: files() },
         Answer::Post { post: Box::new(a_post()), comments: vec![a_comment()], more: false, files: files() },
         Answer::Comments { comments: vec![a_comment()], more: true, files: files() },
-        Answer::Profile { profile: Box::new(Profile { person: a_person(), bio: "A cat".into(), color: "#7fb2ff".into(), banner: Some(a_file()), page: a_page(), following: true }), files: files() },
+        Answer::Profile { profile: Box::new(Profile { person: a_person(), bio: "A cat".into(), color: "#7fb2ff".into(), banner: Some(a_file()), page: a_page(), style: Some(Box::new(a_style())), brought: true, following: true }), files: files() },
         Answer::People { people: vec![a_person()], files: files() },
         Answer::Follows { people: vec![a_person()], spaces: vec![space], files: files() },
         Answer::Activity { activity: vec![Activity { id: id(25), n: 1, at, what: Happened::Reply, by: a_person(), post: id(21), about: Some(id(23)), text: "purr".into(), seen: true }], more: false, files: files() },
@@ -406,8 +418,8 @@ fn a_later_version_can_add_things() {
     let channel = cbor!({ "id" => "00000000-0000-0000-0000-000000000002", "name" => "cinema", "kind" => "cinema", "position" => 1 }).expect("a value");
     assert_eq!(channel.deserialized::<Channel>().expect("still reads").kind, Kind::Unknown);
 
-    let page = cbor!([{ "block" => "guestbook", "data" => { "open" => true } }, { "block" => "text", "data" => { "text" => "hi" } }]).expect("a value");
-    assert_eq!(page.deserialized::<Page>().ok(), Some(Page(vec![PageBlock::Unknown, PageBlock::Text { title: String::new(), text: "hi".into() }])));
+    let page = cbor!([{ "block" => "hologram", "data" => { "open" => true } }, { "block" => "text", "data" => { "text" => "hi" } }]).expect("a value");
+    assert_eq!(page.deserialized::<Page>().ok(), Some(Page(vec![PageBlock::Unknown, PageBlock::Text { title: String::new(), side: Side::Left, text: "hi".into() }])));
 
     let event = Event { n: 1, at: 1, by: String::new(), channel: None, kind: "cat.sat".into(), data: Value::Text("on the mat".into()) };
     assert_eq!(event.change(), None);

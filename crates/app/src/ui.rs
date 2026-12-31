@@ -43,6 +43,7 @@ pub fn Icon(name: &'static str) -> Element {
         "chat" => "M4 4h16v12h-9l-5 4v-4H4z",
         "hang-up" => "M3 14c5-5 13-5 18 0l-2.500 3-4-2v-3a12 12 0 0 0-5 0v3l-4 2z",
         "whole" => "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5",
+        "note" => "M9 18V6l11-2v12M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM20 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z",
         "play" => "M8 5l12 7-12 7z",
         "feed" => "M4 5h16M4 10h16M4 15h10M4 20h10",
         "heart" => "M12 20 4 12a4.500 4.500 0 0 1 8-4 4.500 4.500 0 0 1 8 4z",

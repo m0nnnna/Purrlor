@@ -5,6 +5,8 @@ mod fetch;
 pub mod html;
 mod providers;
 
+pub use providers::player_of;
+
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, PoisonError},

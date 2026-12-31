@@ -71,7 +71,7 @@ fn Card(of: Id, embed: Embed, onremove: Option<EventHandler<String>>) -> Element
 }
 
 #[component]
-fn Media(of: Id, embed: Embed) -> Element {
+pub fn Media(of: Id, embed: Embed) -> Element {
     let app = use_app();
     let mut playing = use_context::<Playing>().0;
     let file = use_src(embed.media.as_ref().map(|file| file.media.clone()).unwrap_or_default());

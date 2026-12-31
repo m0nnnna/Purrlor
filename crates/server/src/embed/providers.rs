@@ -58,6 +58,21 @@ pub fn site(url: &Url) -> Option<Site> {
     }
 }
 
+/// The player for a link, if it leads to one of the sites that have one.
+pub fn player_of(url: &str) -> Option<Player> {
+    let (provider, id) = match site(&Url::parse(url).ok()?)? {
+        Site::YouTube(id) => ("youtube", id),
+        Site::Vimeo(id) => ("vimeo", id),
+        Site::Spotify(id) => ("spotify", id),
+        Site::SoundCloud(id) => ("soundcloud", id),
+        Site::Streamable(id) => ("streamable", id),
+        Site::Twitch(provider, id) => (provider, id),
+        _ => return None,
+    };
+    let player = Player { provider: provider.into(), id };
+    player_address(&player, "a").is_some().then_some(player)
+}
+
 /// Image and GIF hosts whose pages are mostly one picture: the picture itself.
 pub fn is_media_page(host: &str) -> bool {
     let host = ["www.", "i.", "media."].iter().find_map(|start| host.strip_prefix(start)).unwrap_or(host);

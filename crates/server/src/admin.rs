@@ -297,7 +297,7 @@ async fn deactivated(app: &App, by: Option<Id>, account: Id, name: String, reaso
         }
     }
     let empty = || Some(String::new());
-    act(app, &who, Action::ProfileChange { display: empty(), bio: empty(), color: None, avatar: empty(), banner: empty(), page: Some(Page::default()) }).await?;
+    act(app, &who, Action::ProfileChange { display: empty(), bio: empty(), color: None, avatar: empty(), banner: empty(), page: Some(Page::default()), style: None, plain: true }).await?;
     Ok(if kept == 0 { String::new() } else { format!("{kept} Spaces or DMs they own couldn't be left. They are still in them, but can't sign in.") })
 }
 

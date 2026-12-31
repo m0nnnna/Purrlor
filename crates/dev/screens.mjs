@@ -94,7 +94,10 @@ const you = async (page, what) => {
 const button = (page, name, options = {}) => page.getByRole('button', { name, exact: true, ...options });
 const field = (page, name) => page.getByLabel(name, { exact: true });
 
+const signedUp = new Set();
 async function signUp(name, options) {
+  assert(!signedUp.has(name), `two stories sign up as ${name}`);
+  signedUp.add(name);
   const page = await device(name, options);
   await page.goto(origin);
   await button(page, 'Make an account').click();
@@ -1106,10 +1109,10 @@ const parts = {
 
   /** A new picture: choosing the part of it, and that it shows wherever its owner does, at once. Then the menu behind it. */
   async faces() {
-    const mochi = await signUp('sorrel');
+    const mochi = await signUp('woodruff');
     await makeSpace(mochi, 'Meadow');
     const link = await invite(mochi);
-    const pepper = await signUp('clover');
+    const pepper = await signUp('cicely');
     await join_(pepper, link);
     await pepper.getByPlaceholder('Message #general').waitFor();
     await say(mochi, 'Good morning');
@@ -1118,7 +1121,7 @@ const parts = {
     assert.equal(await pepper.locator('.avatar img').count(), 0);
 
     await you(mochi, 'Your profile');
-    await mochi.waitForURL(`${origin}/u/sorrel`);
+    await mochi.waitForURL(`${origin}/u/woodruff`);
     await button(mochi, 'Edit profile').click();
     /** Left half red, right half blue. */
     const halves = async (type = 'image/png') => Buffer.from(await mochi.evaluate(async (type) => {
@@ -1142,7 +1145,7 @@ const parts = {
     // Closed without choosing, nothing is taken.
     await mochi.keyboard.press('Escape');
     await mochi.locator('.crop').waitFor({ state: 'detached' });
-    assert.equal(await mochi.locator('.profile-form .avatar img').count(), 0);
+    assert.equal(await mochi.locator('.builder-fields .avatar img').count(), 0);
     await choose();
     // Dragged far to the left, the frame is over the right half. It can't leave the picture.
     const box = await mochi.locator('.crop canvas').boundingBox();
@@ -1154,10 +1157,10 @@ const parts = {
     await mochi.mouse.up();
     await shot(mochi, 'crop-moved');
     await button(mochi, 'Use this part').click();
-    await mochi.locator('.profile-form .avatar img').waitFor();
+    await mochi.locator('.builder-fields .avatar img').waitFor();
     await button(mochi, 'Save').click();
     await mochi.locator('.dialog').waitFor({ state: 'detached' });
-    const shape = sql("select m.width || ' ' || m.height from profiles p join accounts a on a.id = p.account join media m on m.hash = p.avatar where a.name = 'sorrel'");
+    const shape = sql("select m.width || ' ' || m.height from profiles p join accounts a on a.id = p.account join media m on m.hash = p.avatar where a.name = 'woodruff'");
     assert.equal(shape, '200 200', 'a square, no larger than that part was');
 
     /** The colour in the middle of a picture. */
@@ -1181,7 +1184,7 @@ const parts = {
     await mochi.locator('.crop canvas').focus();
     for (let n = 0; n < 40; n += 1) await mochi.keyboard.press('ArrowUp');
     await button(mochi, 'Use this part').click();
-    await mochi.locator('.dialog .avatar img').waitFor();
+    await mochi.locator('.builder-fields .avatar img').waitFor();
     await button(mochi, 'Save').click();
     await mochi.locator('.dialog').waitFor({ state: 'detached' });
     await eventually(async () => (await colour(pepper, '.line .face .avatar img')) === 'red', 'the newer one comes too');
@@ -1234,21 +1237,22 @@ const parts = {
     await pick('Change picture', 200, 200);
     await dialog.locator('.row .avatar img').waitFor();
     await pick('Change banner');
-    await dialog.locator('.banner img').waitFor();
+    await dialog.locator('.builder-fields .banner img').waitFor();
+    await mochi.getByRole('tab', { name: 'Your page' }).click();
     await button(mochi, 'Add text').click();
-    await dialog.getByLabel('Heading').fill('The hedge');
+    await dialog.getByLabel('Heading').first().fill('The hedge');
     await dialog.getByRole('textbox', { name: 'Text', exact: true }).fill('Hawthorn and sloe.');
     await button(mochi, 'Add links').click();
     await dialog.getByLabel('Name of the link').fill('Cats');
-    await dialog.getByLabel('Address').fill('http://cats.test/');
+    await dialog.getByLabel('Address', { exact: true }).fill('http://cats.test/');
     await button(mochi, 'Save').click();
     await mochi.getByText('A link has to begin with https://').waitFor();
-    await dialog.getByLabel('Address').fill('https://cats.example/hedge');
+    await dialog.getByLabel('Address', { exact: true }).fill('https://cats.example/hedge');
     await pick('Add a picture', 600, 400);
-    await dialog.locator('.parts .files img').waitFor();
+    await dialog.locator('.parts .files img').first().waitFor();
     await button(mochi, 'Add a gallery').click();
     await pick('Add pictures', 300, 300);
-    await dialog.locator('.picked img').waitFor();
+    await dialog.locator('.picked img').first().waitFor();
     // Links go to the top.
     await button(mochi, 'Move part 2 up').click();
     await shot(mochi, 'profile-editor');
@@ -1270,7 +1274,7 @@ const parts = {
     assert.equal(await mochi.locator('.profile').evaluate((profile) => profile.style.getPropertyValue('--tint')), '#2e7d32');
     // With nothing changed it just closes.
     await button(mochi, 'Edit profile').click();
-    await dialog.getByLabel('Heading').waitFor();
+    await field(mochi, 'About you').waitFor();
     await mochi.keyboard.press('Escape');
     await dialog.waitFor({ state: 'detached' });
 
@@ -1280,10 +1284,11 @@ const parts = {
     await pepper.getByRole('link', { name: 'See their profile' }).click();
     await pepper.waitForURL(`${origin}/u/comfrey`);
     await pepper.locator('.profile .names', { hasText: '@comfrey' }).waitFor();
-    await pepper.getByRole('button', { name: 'Page', exact: true }).click();
+    // On a screen this wide the page is on both sides of the posts.
     await pepper.getByRole('heading', { name: 'The hedge' }).waitFor();
     assert.equal(await pepper.getByRole('link', { name: 'Cats' }).getAttribute('href'), 'https://cats.example/hedge');
-    assert.deepEqual(await pepper.locator('.block').evaluateAll((all) => all.map((block) => (block.querySelector('.links') ? 'links' : block.tagName === 'FIGURE' ? 'picture' : block.classList.contains('gallery') ? 'gallery' : 'text'))), ['links', 'text', 'picture', 'gallery']);
+    const kinds = (side) => pepper.locator('.page-side').nth(side).locator('.block').evaluateAll((all) => all.map((block) => (block.querySelector('.links') ? 'links' : block.tagName === 'FIGURE' ? 'picture' : block.querySelector('.pieces, .albums') ? 'gallery' : 'text')));
+    assert.deepEqual([await kinds(0), await kinds(1)], [['links', 'text'], ['picture', 'gallery']]);
     await eventually(() => pepper.evaluate(() => [...document.querySelectorAll('.block img')].length === 2 && [...document.querySelectorAll('.block img')].every((image) => image.naturalWidth > 0)), 'the pictures open for others');
     await shot(pepper, 'profile');
 
@@ -1323,6 +1328,184 @@ const parts = {
     // Nobody of that name.
     await pepper.goto(`${origin}/u/nobody-at-all`);
     await pepper.getByText('There is nobody here called @nobody-at-all.').waitFor();
+  },
+  /** A page with everything on it: made in the editor, and looked at by others, on a phone and by someone signed out. */
+  async pages() {
+    const mochi = await signUp('tarragon');
+    await makeSpace(mochi, 'Orchard');
+    await mochi.locator('.channels .title').click();
+    await mochi.getByRole('switch', { name: 'Anyone may join' }).click();
+    await button(mochi, 'Save').click();
+    await eventually(() => sql("select public from spaces where name = 'Orchard'") === 't', 'public');
+    await mochi.keyboard.press('Escape');
+    const link = await invite(mochi);
+    const pepper = await signUp('savory');
+    await join_(pepper, link);
+    // Whoever is on the page has to follow them back.
+    await pepper.goto(`${origin}/u/tarragon`);
+    await button(pepper, 'Follow').click();
+    await button(pepper, 'Following').waitFor();
+
+    await mochi.goto(`${origin}/u/tarragon`);
+    await button(mochi, 'Edit profile').click();
+    const dialog = mochi.locator('.dialog');
+    await field(mochi, 'About you').fill('Pears, mostly.');
+    await mochi.getByRole('tab', { name: 'Look' }).click();
+    await button(mochi, 'Y2K Chatroom').click();
+    const preview = dialog.locator('.themed');
+    await eventually(async () => (await preview.evaluate((page) => page.style.getPropertyValue('--accent'))) === '#ff2f92', 'the look shows at once');
+    await mochi.getByLabel('Buttons').fill('#66ffaa');
+    await mochi.getByLabel('Headings').selectOption('Pixel');
+    await mochi.getByLabel('Text', { exact: true }).first().fill('#2a1640');
+    await mochi.getByText('hard to read').waitFor();
+    await mochi.getByLabel('Text', { exact: true }).first().fill('#ffffff');
+    await mochi.getByText('hard to read').waitFor({ state: 'detached' });
+    await shot(mochi, 'builder-look');
+
+    const pick = async (name, file, where = dialog) => {
+      const chooser = mochi.waitForEvent('filechooser');
+      await where.getByRole('button', { name, exact: true }).click();
+      await (await chooser).setFiles(file);
+    };
+    const picture = { name: 'p.png', mimeType: 'image/png', buffer: png(900, 600) };
+    await mochi.getByLabel('Behind everything').selectOption('A picture');
+    await pick('Choose the picture', picture);
+    await preview.locator('img.backdrop').waitFor();
+
+    await mochi.getByRole('tab', { name: 'Your page' }).click();
+    await button(mochi, 'Add text').click();
+    const part = (name) => dialog.locator('.parts > li').filter({ has: mochi.locator('header b', { hasText: name }) });
+    await part('Text').getByLabel('Heading').fill('Welcome');
+    await part('Text').getByRole('textbox', { name: 'Text' }).fill('Come in, mind the wasps.');
+    await button(mochi, 'Add a song').click();
+    await part('Song').getByLabel('Link to the song').fill('https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC');
+    assert.equal(await button(mochi, 'Add a song').count(), 0, 'one song');
+    await button(mochi, 'Add friends').click();
+    await part('Top 8').getByRole('searchbox').fill('savory');
+    await part('Top 8').locator('.found-person').first().click();
+    await part('Top 8').getByText('On your page: savory').waitFor();
+    await button(mochi, 'Add Spaces').click();
+    await part('Spaces').getByRole('switch', { name: 'Orchard' }).click();
+    await button(mochi, 'Add your music').click();
+    await pick('Add songs', { name: 'pear_song.wav', mimeType: 'audio/wav', buffer: wav() }, part('Music'));
+    await part('Music').getByLabel('By', { exact: true }).fill('The Pears');
+    assert.equal(await part('Music').getByLabel('Song 1', { exact: true }).inputValue(), 'pear song');
+    await button(mochi, 'Add a gallery').click();
+    await pick('Add pictures', [picture, { ...picture, buffer: png(500, 500) }], part('Gallery'));
+    await part('Gallery').locator('.picked li').nth(1).waitFor();
+    await part('Gallery').getByText('About picture 2').click();
+    await part('Gallery').getByRole('switch', { name: /Mature/ }).click();
+    await button(mochi, 'Add a guestbook').click();
+    await part('Guestbook').getByLabel('Words nobody can write').fill('wasps\n\n plums ');
+    await button(mochi, 'Add a line').click();
+    // To the other side and back.
+    await part('Divider').getByRole('button', { name: /to the other side/ }).click();
+    await dialog.getByRole('heading', { name: 'On the right' }).waitFor();
+    await part('Divider').getByRole('button', { name: /to the other side/ }).click();
+    await shot(mochi, 'builder-page');
+    await button(mochi, 'Wide screen').click();
+    await dialog.locator('.themed .page-side').first().waitFor();
+    await shot(mochi, 'builder-wide');
+    await button(mochi, 'Save').click();
+    await dialog.waitFor({ state: 'detached' });
+    assert.equal(sql("select brought from profiles p join accounts a on a.id = p.account where a.name = 'tarragon'"), 'f');
+    await mochi.locator('.page-side').getByRole('heading', { name: 'Welcome' }).waitFor();
+    // Opened again, nothing of it counts as changed.
+    await button(mochi, 'Edit profile').click();
+    await field(mochi, 'About you').waitFor();
+    await mochi.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+
+    // As someone else sees it.
+    await pepper.reload();
+    const side = pepper.locator('.page-side');
+    await side.getByRole('heading', { name: 'Welcome' }).waitFor();
+    assert.equal(await pepper.locator('.themed').evaluate((page) => getComputedStyle(page).getPropertyValue('--accent')), '#66ffaa');
+    await eventually(() => pepper.locator('img.backdrop').evaluate((image) => image.naturalWidth > 0), 'the picture behind it');
+    await eventually(() => pepper.evaluate(() => document.fonts.check('bold 16px "Pixelify Sans"')), 'its font');
+    await side.locator('.friends li', { hasText: 'savory' }).waitFor();
+    await side.getByRole('button', { name: 'Open Orchard' }).waitFor();
+    // Nothing of another site before someone wants it.
+    assert.equal(await pepper.locator('iframe').count(), 0);
+    await side.locator('.player button').first().waitFor();
+    // Covered until pressed.
+    await side.getByRole('button', { name: 'Mature. Press to show.' }).click();
+    await eventually(() => side.locator('.pieces img').count().then((count) => count === 2), 'both pictures');
+    // The music plays on elsewhere in the app, until it is stopped.
+    await side.getByRole('button', { name: 'Play pear song' }).click();
+    const player = pepper.getByRole('region', { name: 'Music' });
+    await player.getByText('The Pears').waitFor();
+    await eventually(() => player.locator('audio').evaluate((audio) => audio.currentTime > 0 || audio.ended).catch(() => true), 'it plays');
+    // The guestbook, by its rules.
+    await side.getByLabel('Write in the guestbook').fill('Lovely wasps');
+    await side.getByRole('button', { name: 'Sign' }).click();
+    await pepper.locator('.note.bad').first().waitFor();
+    await side.getByLabel('Write in the guestbook').fill('Lovely <b>pears</b>');
+    await side.getByRole('button', { name: 'Sign' }).click();
+    await side.locator('.signatures .words', { hasText: 'Lovely <b>pears</b>' }).waitFor();
+    await button(pepper, 'Hide effects').click();
+    assert.equal(await pepper.locator('.falling').count(), 0);
+    await shot(pepper, 'page');
+    // Remembered, a moment later and with nothing else happening.
+    await wait(2500);
+    await pepper.reload();
+    await button(pepper, 'Show effects').click();
+    await pepper.locator('.falling').waitFor({ state: 'attached' });
+    // A page keeps to itself: what is around it is as it was.
+    assert.notEqual(await pepper.locator('.rail').evaluate((rail) => getComputedStyle(rail).getPropertyValue('--accent')), '#66ffaa');
+
+    // Its owner takes what was written out again.
+    await mochi.reload();
+    await mochi.locator('.signatures li').waitFor();
+    await mochi.getByRole('button', { name: /^Remove what/ }).click();
+    await mochi.getByText('Nobody has signed it yet.').waitFor();
+    assert.equal(sql("select count(*) from guestbook g join accounts a on a.id = g.account where a.name = 'tarragon'"), '0');
+
+    // On a phone the parts are behind a button of their own, and nothing is wider than the screen.
+    const phone = await device('tarragon-phone', { viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true });
+    await phone.goto(`${origin}/u/tarragon`);
+    await phone.getByRole('heading', { name: 'Sign in to see this page' }).waitFor();
+    sql("update accounts set public_page = true where name = 'tarragon'");
+    await phone.reload();
+    await phone.getByText('Pears, mostly.').waitFor();
+    assert.equal(await phone.getByRole('heading', { name: 'Welcome' }).isVisible().catch(() => false), false);
+    await button(phone, 'Page').click();
+    await phone.getByRole('heading', { name: 'Welcome' }).waitFor();
+    await phone.getByText('Sign in to read and sign this guestbook.').waitFor();
+    assert.equal(await phone.locator('.pieces li').count(), 1, 'nothing mature for people who aren\'t signed in');
+    assert.equal(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await shot(phone, 'page-phone');
+
+    // The editor on a phone: the page as it will be is behind a button.
+    const small = await device('tarragon-small', { viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true });
+    await small.goto(origin);
+    await field(small, 'Name').fill('tarragon');
+    await field(small, 'Password').fill(password);
+    await small.locator('button.main', { hasText: 'Sign in' }).click();
+    await small.locator('.shell').waitFor();
+    // As if it had come from the old Purrlor.
+    sql("update profiles set brought = true where account = (select id from accounts where name = 'tarragon')");
+    await small.goto(`${origin}/u/tarragon`);
+    await button(small, 'Look it over').click();
+    await field(small, 'About you').waitFor();
+    await shot(small, 'builder-phone');
+    await button(small, 'Preview').click();
+    await small.locator('.dialog .themed .profile').waitFor();
+    await shot(small, 'builder-phone-preview');
+    await button(small, 'Edit').click();
+    assert.equal(await small.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    // Saving says that it is right as it is, and the card is gone.
+    await button(small, 'Save').click();
+    await small.locator('.dialog').waitFor({ state: 'detached' });
+    await small.locator('.brought').waitFor({ state: 'detached' });
+    // Back to the app's own look.
+    await button(mochi, 'Edit profile').click();
+    await mochi.getByRole('tab', { name: 'Look' }).click();
+    await button(mochi, "The app's own").click();
+    await button(mochi, 'Save').click();
+    await dialog.waitFor({ state: 'detached' });
+    assert.equal(await mochi.locator('.themed[data-look]').count(), 0);
+    assert.equal(sql("select style is null from profiles p join accounts a on a.id = p.account where a.name = 'tarragon'"), 't');
   },
 
   /** Activity: what others did, marked until it is seen, and a notification that leads to the post. */
@@ -3083,7 +3266,7 @@ const parts = {
     await mochi.getByText('Saved.').waitFor();
     await mochi.keyboard.press('Escape');
     await sayOnPhone(pepper, 'I have Fleas today');
-    await pepper.getByText("This Space doesn't allow “fleas”.").waitFor();
+    await pepper.getByText("“fleas” isn't allowed here.").waitFor();
     await shot(pepper, 'moderation-phone-word');
     await button(pepper, 'Change it').click();
     await eventually(async () => (await pepper.locator('.composer textarea').inputValue()) === 'I have Fleas today', 'it is back in the box');
@@ -3105,7 +3288,7 @@ const parts = {
     await poll.getByLabel('Answer 1', { exact: true }).fill('fleas');
     await poll.getByLabel('Answer 2', { exact: true }).fill('mice');
     await poll.getByRole('button', { name: 'Create poll' }).click();
-    await poll.getByText("This Space doesn't allow “fleas”.").waitFor();
+    await poll.getByText("“fleas” isn't allowed here.").waitFor();
     assert.equal(await poll.getByLabel('Answer 2', { exact: true }).inputValue(), 'mice');
     await pepper.keyboard.press('Escape');
 

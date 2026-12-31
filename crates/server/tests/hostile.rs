@@ -145,7 +145,7 @@ async fn a_server_that_lies_changes_nothing_that_isnt_its_own(db: PgPool) {
     let own_role = Id::new();
     mochi.ok(Action::RoleCreate { space, role: own_role, name: "Cats".into(), color: String::new(), can: Permissions::default() }).await;
     tofu.ok(Action::SpaceJoin { space, invite: None, server: None }).await;
-    mochi.ok(Action::ProfileChange { display: Some("Mochi".into()), bio: None, color: None, avatar: None, banner: None, page: None }).await;
+    mochi.ok(Action::ProfileChange { display: Some("Mochi".into()), bio: None, color: None, avatar: None, banner: None, page: None, style: None, plain: false }).await;
     let post = mochi.post(Audience::Public, "mine too").await;
     let story = Id::new();
     mochi.ok(Action::StoryCreate { story, text: "a nap".into(), file: None }).await;

@@ -30,7 +30,7 @@ mod here {
     use std::{cell::{Cell, RefCell}, rc::Rc, time::Duration};
 
     use data_encoding::BASE64;
-    use futures_util::future::Either;
+    use futures_util::future::{Either, select};
     use purrlor_core::{Client, Options, Store, now, protocol::{Code, Failure}, sleep};
     use serde_json::{Value, json};
     use wasm_bindgen::prelude::*;
@@ -196,7 +196,12 @@ mod here {
                 return;
             }
             save_now(&client).await;
-            if changed.changed().await.is_err() {
+            // A draft changes with every letter, so what is only noted waits a little, unless something else comes.
+            let gone = match select(Box::pin(changed.changed()), Box::pin(client.noted())).await {
+                Either::Left((changed, _)) => changed.is_err(),
+                Either::Right(((), waiting)) => matches!(select(waiting, Box::pin(sleep(Duration::from_secs(1)))).await, Either::Left((Err(_), _))),
+            };
+            if gone {
                 return;
             }
         }
@@ -220,7 +225,7 @@ mod here {
                 asked = now();
                 page::call("tellTabs", &[json!({ "want": true })]);
             }
-            let news = futures_util::future::select(Box::pin(tabs.next()), Box::pin(changed.changed())).await;
+            let news = select(Box::pin(tabs.next()), Box::pin(changed.changed())).await;
             match news {
                 Either::Left((Some(news), _)) if news["want"] == true => said.iter().for_each(|shared| say(shared)),
                 Either::Left((Some(news), _)) => {

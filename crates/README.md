@@ -371,7 +371,8 @@ phone, not the camera directly. A notification of something read elsewhere stays
 ## Feeds and profiles
 
 The screens for posts are `app/src/feed.rs` (their frame and a feed), `card.rs` (a post), `thread.rs` (a post with its
-comments), `write.rs` (the boxes), `profile.rs` and `activity.rs`, and `social.rs` is what they share. Their places are
+comments), `write.rs` (the boxes), `profile.rs`, `themed.rs` (the look and the parts
+of someone's page, and the player for its music), `builder.rs` (its editor) and `activity.rs`, and `social.rs` is what they share. Their places are
 `/` (the home page), `/following`, `/everyone`, `/s/<space>/posts`, `/p/<post>`, `/u/<name>` and `/activity`, and for videos `/watch`,
 `/watch/following` and `/watch/search/<words>` (and for streams `/watch/live`).
 

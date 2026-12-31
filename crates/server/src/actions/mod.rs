@@ -82,7 +82,7 @@ pub async fn act(app: &App, who: &Who, action: Action) -> Result<(LogId, i64)> {
     }
     match action {
         Action::PostCreate { .. } => app.buckets.take(format!("post {}", who.account), app.config.limits.posts)?,
-        Action::CommentCreate { .. } => app.buckets.take(format!("comment {}", who.account), app.config.limits.comments)?,
+        Action::CommentCreate { .. } | Action::GuestbookSign { .. } => app.buckets.take(format!("comment {}", who.account), app.config.limits.comments)?,
         Action::StreamSay { stream, .. } => app.buckets.take(format!("say {} {stream}", who.account), app.config.limits.messages)?,
         Action::StoryCreate { .. } => app.buckets.take(format!("story {}", who.account), app.config.limits.stories)?,
         _ => {}
@@ -222,7 +222,9 @@ impl Doing<'_> {
             Action::CommentDelete { post, comment } => self.comment_delete(post, comment).await,
             Action::FollowPerson { account, following } => self.follow_person(account, following).await,
             Action::FollowSpace { space, following } => self.follow_space(space, following).await,
-            Action::ProfileChange { display, bio, color, avatar, banner, page } => self.profile_change(display, bio, color, avatar, banner, page).await,
+            change @ Action::ProfileChange { .. } => self.profile_change(change).await,
+            Action::GuestbookSign { account, signature, text } => self.guestbook_sign(account, signature, &text).await,
+            Action::GuestbookRemove { account, signature } => self.guestbook_remove(account, signature).await,
             Action::PostsSeen { space, n } => self.posts_seen(space, n).await,
             Action::ActivitySeen { n } => self.activity_seen(n).await,
         }

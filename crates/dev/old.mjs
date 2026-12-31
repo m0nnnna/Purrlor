@@ -218,10 +218,11 @@ export async function fill(at) {
   await mochi.state(mine, 'xyz.nekous.video', { ...video, title: 'Many colours', anchor }, 'videovideovideo1');
   await mochi.state(mine, 'xyz.nekous.video', { ...video, title: 'A secret', visibility: 'private', thumbnail: `mxc://${DOMAIN}/nothumbnail` }, 'videovideovideo2');
   await luna.send(mine, 'xyz.nekous.comment', { body: 'Pretty', ...about('m.reference', anchor) });
-  await mochi.state(mine, 'xyz.nekous.profile_page', { version: 1, style: {}, blocks: [
+  await mochi.state(mine, 'xyz.nekous.profile_page', { version: 1, style: { colors: { bg: '#102030' }, background: { kind: 'image', url: blue, fit: 'tile' }, fonts: { heading: 'pixel' }, blockOpacity: 45, border: 'glow', effect: 'hearts' }, blocks: [
     { id: 'a', type: 'text', title: 'Hi', body: 'I am **Mochi**' }, { id: 'b', type: 'links', items: [{ label: 'Site', url: 'https://purr.example/' }, { label: 'Bad', url: 'javascript:alert(1)' }] },
     { id: 'c', type: 'image', url: orange, caption: 'Me' }, { id: 'd', type: 'gallery', ratings: true, albums: [{ id: 'x', title: 'Art', pieces: [{ url: blue, tags: [], rating: 'general' }, { url: pink, tags: [], rating: 'mature' }] }] },
-    { id: 'e', type: 'music', albums: [{ id: 'm', tracks: [{ url: await mochi.upload(Buffer.concat([Buffer.from('ID3'), Buffer.alloc(200)]), 'audio/mpeg'), mimetype: 'audio/mpeg', title: 'Purr' }] }] }, { id: 'f', type: 'guestbook', who: 'everyone', slowmode: 0, blockedWords: [] },
+    { id: 'e', type: 'music', albums: [{ id: 'm', tracks: [{ url: await mochi.upload(Buffer.concat([Buffer.from('ID3'), Buffer.alloc(200)]), 'audio/mpeg'), mimetype: 'audio/mpeg', title: 'Purr' }] }] }, { id: 'f', type: 'guestbook', who: 'everyone', slowmode: 30, blockedWords: ['dog'] },
+    { id: 'g', type: 'song', url: 'https://youtu.be/dQw4w9WgXcQ' }, { id: 'h', type: 'friends', users: [luna.id, '@friend:other.example'] }, { id: 'i', type: 'spaces', spaces: [{ roomId: space, name: 'The café' }] }, { id: 'j', type: 'commissions' },
   ] });
   await luna.send(mine, 'xyz.nekous.guestbook', { body: 'I was here' });
   await luna.keep('xyz.nekous.follows', { users: [mochi.id, `@nobody:${DOMAIN}`, '@friend:other.example'], spaces: [space] });

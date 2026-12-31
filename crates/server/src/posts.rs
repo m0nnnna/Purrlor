@@ -1,10 +1,10 @@
 //! Reading posts: feeds, comments, profiles, and who hears of what. `docs/protocol.md`, "Posts and feeds".
 use std::{collections::{BTreeMap, HashMap}, sync::Arc};
 
-use purrlor_protocol::{Activity, Address, Addresses, Answer, Answered, Audience, COMMENTS, Code, Comment, Embed, Feed, File, Happened, Id, MAX_FOLLOWS, POSTS, Page, Person, Post, PostsAt, Profile, Video, decode, text};
+use purrlor_protocol::{Activity, Address, Addresses, Answer, Answered, Audience, COMMENTS, Code, Comment, Embed, Feed, File, Happened, Id, MAX_FOLLOWS, POSTS, PageBlock, PageStyle, Person, Post, PostsAt, Profile, Video, decode, text};
 use sqlx::{FromRow, PgConnection, types::Uuid};
 
-use crate::{App, actions::list, auth::sessions::Who, error::Result, hub::Wire, log::now, media, read::{self, FITS, Here}};
+use crate::{App, actions::list, auth::sessions::Who, error::Result, hub::Wire, log::now, media, pages, read::{self, FITS, Here}};
 
 /// The one rule about who may see a post, for every query: `seen!("p", "$1")` is whether account `$1` may see
 /// the post `p`. Its comments, files and what happened to it go by the same.
@@ -375,23 +375,37 @@ struct ProfileRow {
     color: Option<String>,
     banner: Option<Vec<u8>>,
     page: Option<Vec<u8>>,
+    style: Option<Vec<u8>>,
+    brought: Option<bool>,
+    server: Option<String>,
     following: bool,
 }
 
 pub async fn profile(app: &App, db: &mut PgConnection, who: &Who, name: &str) -> Result<Answer> {
     let name = app.stored_name(name);
     let row: Option<ProfileRow> = sqlx::query_as(
-        "select a.id as account, a.name, o.display, o.avatar, o.bio, o.color, o.banner, o.page, exists (select from follows where account = $1 and person = a.id) as following
+        "select a.id as account, a.name, o.display, o.avatar, o.bio, o.color, o.banner, o.page, o.style, o.brought, a.server, exists (select from follows where account = $1 and person = a.id) as following
          from accounts a left join profiles o on o.account = a.id where a.name = $2",
-    ).bind(who.account.0).bind(name).fetch_optional(db).await?;
+    ).bind(who.account.0).bind(name).fetch_optional(&mut *db).await?;
     let row = row.ok_or(Code::NotFound)?;
     let banner: Option<File> = row.banner.and_then(|bytes| decode(&bytes).ok());
-    let page: Page = row.page.and_then(|bytes| decode(&bytes).ok()).unwrap_or_default();
-    let profile = Profile { person: row.person.person(app), bio: row.bio.unwrap_or_default(), color: row.color.unwrap_or_default(), banner, page, following: row.following };
+    let (mut page, style) = pages::read(row.page, row.style);
+    let person = row.person.person(app);
+    // Someone else's server has filled theirs in.
+    if row.server.is_none() {
+        pages::fill(app, db, person.account, Some(who.account), &mut page).await?;
+    }
+    let brought = row.brought.unwrap_or(false) && person.account == who.account;
+    let profile = Profile { person, bio: row.bio.unwrap_or_default(), color: row.color.unwrap_or_default(), banner, page, style, brought, following: row.following };
     let mut opens = Opens::new(app, who.account);
     opens.person(&profile.person);
     opens.files(&profile.banner);
-    opens.files(profile.page.0.iter().flat_map(|block| block.files()));
+    opens.files(profile.page.files().chain(profile.style.as_deref().and_then(PageStyle::picture)));
+    for block in &profile.page.0 {
+        if let PageBlock::Friends { people, .. } = block {
+            people.iter().for_each(|person| opens.person(person));
+        }
+    }
     Ok(Answer::Profile { profile: Box::new(profile), files: opens.done() })
 }
 

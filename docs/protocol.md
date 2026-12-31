@@ -735,6 +735,30 @@ someone who blocked them. Look up with `get profile` whoever
 is picked from another server: only then are they known here. Notices use the account's name, because
 anyone can call themselves anything.
 
+### Pages
+
+A profile has a page: parts that someone put beside their posts (`page`), and how all of it looks (`style`, absent for the
+app's own look). `crates/protocol/src/page.rs` has the types and limits, `crates/server/src/pages.rs` the rules.
+
+- **The look is only ever names and numbers**: colours as `#rrggbb`, a background (one colour, two, or a picture), fonts,
+  borders and effects from fixed lists, corners and how solid the parts are. Nobody writes styles or HTML. The server refuses
+  what isn't within that, also from another server, and the app checks it again before drawing.
+- **Parts** are text, links, a picture, a gallery of albums, a song, music, friends, Spaces, a guestbook and a divider,
+  each on the left or the right. A part someone's app doesn't know is `Unknown`: it shows nothing, and can't be saved.
+- `ProfileChange` with `page` replaces all parts, with `style` the look, and with `plain` goes back to the app's own. For
+  files the server takes the `media` and says the rest itself, as in posts.
+- **A song** is an `https` link. The server says which player it has, from the same list as for embeds, and nothing of the
+  other site loads before someone presses play.
+- **Friends** are up to eight. Others see only those who follow the owner back, and someone who isn't signed in only
+  those whose own page they could open. The owner sees all of them, or saving would lose the rest.
+- **Mature** pictures are covered until pressed, and aren't there at all for people who aren't signed in: neither in the page
+  nor by their address.
+- **The guestbook** is asked for by itself (`Query::Guestbook`, newest first, thirty at a time). `GuestbookSign` goes by its rules: only
+  people the owner follows (`followed`), how long someone waits (`wait`), and words nobody can write (`words`, which only the owner is
+  told). Neither can someone the owner blocked. The writer and the owner can take an entry out. For someone of another
+  server it goes to the owner's, which decides.
+- `brought` tells an owner, and only them, that their page came from the old Purrlor and wasn't saved here since.
+
 ## Signed out
 
 Someone who isn't signed in can read public posts, and the page of whoever has switched it on. There is no live

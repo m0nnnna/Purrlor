@@ -44,7 +44,7 @@ impl Cat {
     }
 
     async fn profile(&mut self, bio: &str, avatar: Option<String>) {
-        self.ok(Action::ProfileChange { display: Some("Mochi <3".into()), bio: Some(bio.into()), color: Some("#aa00bb".into()), avatar, banner: None, page: None }).await;
+        self.ok(Action::ProfileChange { display: Some("Mochi <3".into()), bio: Some(bio.into()), color: Some("#aa00bb".into()), avatar, banner: None, page: None, style: None, plain: false }).await;
     }
 }
 
@@ -218,6 +218,36 @@ async fn files_open_only_by_what_shows_them_publicly(db: PgPool) {
 
     mochi.ok(Action::PostAudience { post: public, audience: Audience::Followers }).await;
     assert_eq!(file(&server, &open.media, &query).await, StatusCode::NOT_FOUND, "no longer public");
+}
+
+#[sqlx::test]
+async fn visitors_see_a_page_as_it_looks_but_not_what_is_for_members(db: PgPool) {
+    let server = server(db).await;
+    let (mut mochi, mut luna, mut tofu) = (cat(&server, "mochi").await, cat(&server, "luna").await, cat(&server, "tofu").await);
+    let (wall, art, spicy) = (upload(&server, &mochi.token, &png(8, 8, 1)).await, upload(&server, &mochi.token, &png(8, 8, 2)).await, upload(&server, &mochi.token, &png(8, 8, 3)).await);
+    let friend = |account| Person { account, name: String::new(), display: String::new(), avatar: None };
+    let page = Page(vec![
+        PageBlock::Gallery { title: "Art".into(), side: Side::Right, albums: vec![Album { pieces: vec![Piece { file: art.clone(), ..Piece::default() }, Piece { file: spicy.clone(), mature: true, ..Piece::default() }], ..Album::default() }] },
+        PageBlock::Friends { title: String::new(), side: Side::Right, people: vec![friend(luna.id), friend(tofu.id)] },
+        PageBlock::Guestbook { title: String::new(), side: Side::Right, followed: false, wait: 0, words: vec!["dog".into()] },
+    ]);
+    let style = PageStyle { background: Background::Picture { file: wall.clone(), fit: Fit::Fill }, ..PageStyle::default() };
+    mochi.ok(Action::ProfileChange { display: None, bio: None, color: None, avatar: None, banner: None, page: Some(page), style: Some(Box::new(style)), plain: false }).await;
+    luna.ok(Action::FollowPerson { account: mochi.id, following: true }).await;
+    tofu.ok(Action::FollowPerson { account: mochi.id, following: true }).await;
+    switch(&server, &mochi.token, true).await;
+    switch(&server, &luna.token, true).await;
+    let (_, body) = visit(&server, "/api/v1/public/profiles/mochi").await;
+    let shown: PublicProfile = serde_json::from_str(&body).unwrap();
+    let hashes: Vec<&str> = shown.profile.page.files().map(File::hash).collect();
+    assert_eq!(hashes, [art.hash()], "nothing mature");
+    assert!(!body.contains(spicy.hash()) && !body.contains("dog"), "{body}");
+    // Luna's own page is on, tofu's isn't.
+    assert!(matches!(&shown.profile.page.0[1], PageBlock::Friends { people, .. } if people.len() == 1 && people[0].account == luna.id), "{body}");
+    assert_eq!(shown.profile.style.unwrap().picture().unwrap().hash(), wall.hash());
+    for (file_, status) in [(&wall, StatusCode::OK), (&art, StatusCode::OK), (&spicy, StatusCode::NOT_FOUND)] {
+        assert_eq!(file(&server, &file_.media, "of=mochi").await, status);
+    }
 }
 
 #[sqlx::test]

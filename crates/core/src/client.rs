@@ -58,6 +58,8 @@ struct Shared {
     status: watch::Sender<Status>,
     /// Goes up whenever the store may have changed, for screens to look again.
     changed: watch::Sender<u64>,
+    /// Something was noted that no screen waits for.
+    noted: Notify,
 }
 
 impl Shared {
@@ -100,7 +102,7 @@ impl Drop for Client {
 impl Client {
     pub fn start(store: Store, options: Options) -> Self {
         let engine = Mutex::new(Engine::new(store, &options.app));
-        let shared = Arc::new(Shared { engine, waiting: Mutex::default(), send: Notify::new(), hurry: Notify::new(), status: watch::Sender::new(Status::Connecting), changed: watch::Sender::new(0) });
+        let shared = Arc::new(Shared { engine, waiting: Mutex::default(), send: Notify::new(), hurry: Notify::new(), status: watch::Sender::new(Status::Connecting), changed: watch::Sender::new(0), noted: Notify::new() });
         let (work, running) = abortable(run(shared.clone(), options));
         spawn(async move { let _ = work.await; });
         Self { shared, running }
@@ -137,6 +139,18 @@ impl Client {
     /// Anything else to do with the store. It must not change what the engine relies on.
     pub fn store<T>(&self, work: impl FnOnce(&mut Store) -> T) -> T {
         work(&mut self.shared.engine().store)
+    }
+
+    /// Keeps a small choice or a draft. [`Client::noted`] says so, since [`Client::changed`] would have every screen
+    /// look again at each letter someone types.
+    pub fn set_note(&self, name: &str, text: &str) {
+        let _ = self.store(|store| store.set_note(name, text));
+        self.shared.noted.notify_one();
+    }
+
+    /// Waits until something was noted: for a browser, where the store has to be put away.
+    pub async fn noted(&self) {
+        self.shared.noted.notified().await;
     }
 
     /// Does something and waits until the server has or won't. For what the person watches happen. One that is

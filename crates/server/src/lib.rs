@@ -15,6 +15,7 @@ mod log;
 mod manage;
 mod media;
 mod notify;
+mod pages;
 mod peers;
 mod posts;
 mod public;

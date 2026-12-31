@@ -4,11 +4,11 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use purrlor_core::protocol::{Code, Failure, Feed, PageBlock, Post, Profile, PublicPosts, PublicProfile};
+use purrlor_core::protocol::{Code, Failure, Feed, Post, Profile, PublicPosts, PublicProfile};
 
 use crate::{
-    card::Card, files::{self, Viewer}, host, profile::{Banner, Block, colour}, sign_in::SignIn, social::{self, Face, Visitor, called},
-    state::{At, Open, use_app}, words,
+    card::Card, files::{self, Viewer}, host, profile::{Banner, colour}, sign_in::SignIn, social::{self, Face, Visitor, called},
+    state::{At, Open, use_app}, themed::{On, Parts, Themed, is_empty}, words,
 };
 
 /// Whether there is something here for someone who isn't signed in.
@@ -64,12 +64,15 @@ pub fn Public(onin: EventHandler<()>) -> Element {
 
 #[component]
 fn Place(at: At, sign_in: EventHandler<()>) -> Element {
+    // A profile has a look of its own, around all of it.
+    if let At::Person(name) = at {
+        return rsx! { Theirs { name, sign_in } };
+    }
     rsx! {
         div { class: "feed", tabindex: "0",
             div { class: "column",
                 match at {
                     At::Post(post) => rsx! { One { id: post.to_string() } },
-                    At::Person(name) => rsx! { Theirs { name, sign_in } },
                     _ => rsx! {
                         h1 { "Public posts" }
                         p { class: "quiet", "Posts anyone on Purrlor chose to share with the whole web. Everything else stays behind sign-in." }
@@ -180,40 +183,55 @@ fn Theirs(name: String, sign_in: EventHandler<()>) -> Element {
             })
         }
     });
-    match found() {
+    let said = match found() {
         None => rsx! { p { class: "quiet", role: "status", "Loading…" } },
-        Some(Ok(profile)) => rsx! { Page { profile, name: whom } },
+        Some(Ok(profile)) => return rsx! { Page { profile, name: whom } },
         Some(Err(failure)) if failure.code == Code::NotFound => rsx! { Closed { sign_in } },
         Some(Err(failure)) => rsx! { p { class: "wrong", "{words::failure(&failure)}" } },
-    }
+    };
+    rsx! { div { class: "feed", tabindex: "0", div { class: "column", {said} } } }
 }
 
 #[component]
 fn Page(profile: Rc<Profile>, name: String) -> Element {
+    let app = use_app();
     let person = profile.person.clone();
     let tint = colour(&profile.color).map(|color| format!("--tint:{color}")).unwrap_or_default();
+    // Where there is no room beside the posts, the page is behind a button.
+    let mut parts = use_signal(|| false);
     rsx! {
-        section { class: "profile", style: "{tint}", "aria-label": "Profile",
-            div { class: "banner",
-                if let Some(banner) = profile.banner.clone() {
-                    Banner { key: "{banner.media}", media: banner.media }
+        Themed { style: profile.style.clone(), page: profile.page.clone(), about: On::of(app, &person, true), parts_shown: parts(),
+            div { class: "feed", tabindex: "0",
+                div { class: "column",
+                    section { class: "profile", style: "{tint}", "aria-label": "Profile",
+                        div { class: "banner",
+                            if let Some(banner) = profile.banner.clone() {
+                                Banner { key: "{banner.media}", media: banner.media }
+                            }
+                        }
+                        Face { person: person.clone() }
+                        div { class: "names",
+                            h3 { {called(&person)} }
+                            p { class: "quiet", "@{words::short(&person.name)}" }
+                        }
+                        if !profile.bio.is_empty() {
+                            p { class: "bio", "{profile.bio}" }
+                        }
+                    }
+                    if !is_empty(&profile.page) {
+                        div { class: "places page-tab", role: "group", "aria-label": "What to show",
+                            button { r#type: "button", "aria-pressed": if parts() { "false" } else { "true" }, onclick: move |_| parts.set(false), "Posts" }
+                            button { r#type: "button", "aria-pressed": if parts() { "true" } else { "false" }, onclick: move |_| parts.set(true), "Page" }
+                        }
+                    }
+                    if parts() {
+                        Parts { page: profile.page.clone() }
+                    } else {
+                        h2 { "Posts" }
+                        List { author: name }
+                    }
                 }
             }
-            Face { person: person.clone() }
-            div { class: "names",
-                h3 { {called(&person)} }
-                p { class: "quiet", "@{words::short(&person.name)}" }
-            }
-            if !profile.bio.is_empty() {
-                p { class: "bio", "{profile.bio}" }
-            }
         }
-        for (at, block) in profile.page.0.iter().enumerate() {
-            if *block != PageBlock::Unknown {
-                Block { key: "{at}", block: block.clone() }
-            }
-        }
-        h2 { "Posts" }
-        List { author: name }
     }
 }

@@ -1,0 +1,938 @@
+//! Changing one's own profile: who one is, how the page looks and what is on it, with the page as it will be beside
+//! it. Nothing is changed before it is saved.
+use std::rc::Rc;
+
+use dioxus::prelude::*;
+use purrlor_core::{Status, protocol::{
+    Account, Action, Album, Background, Border, Effect, File, Fit, Font, MAX_ALBUMS, MAX_BIO, MAX_BLOCKS, MAX_CAPTION, MAX_COMMENT, MAX_DISPLAY, MAX_FRIENDS, MAX_LINE_LENGTH, MAX_PAGE_LINKS, MAX_PAGE_PICTURES,
+    MAX_PAGE_SPACES, MAX_PIECES, MAX_RECORDS, MAX_TAGS, MAX_TRACKS, MAX_WORD, MAX_WORDS, Page, PageBlock, PageLink, PageSpace, PageStyle, Person, Piece, Profile as Theirs, Record, Shows, Side, Stroke, Track, is_page_link,
+}};
+use serde_json::json;
+
+use crate::{
+    dms::People, files::{self, Picture}, host, page, profile::{Banner, Head, ask, colour}, social::{Portrait, handle, home, use_social},
+    state::{At, use_app}, themed::{On, Parts as Shown, Themed, contrast, font_name, name_of}, ui::{Dialog, Field, Icon, Pick, Switch, Tabs}, upload::{Chosen, Crop, use_uploads_cropped}, words,
+};
+
+const PICTURES: &str = "image/png,image/jpeg,image/gif,image/webp";
+const SONGS: &str = "audio/*,.mp3,.ogg,.opus,.flac,.wav,.m4a";
+const ABOUT: &str = "You";
+const LOOK: &str = "Look";
+const PAGE: &str = "Your page";
+
+/// The page being made: each part with a number of its own, so that moving one moves its fields with it. Those on the
+/// left come first.
+type Parts = Signal<Vec<(u32, PageBlock)>>;
+
+fn change(mut parts: Parts, key: u32, work: impl FnOnce(&mut PageBlock)) {
+    if let Some((_, block)) = parts.write().iter_mut().find(|(there, _)| *there == key) {
+        work(block);
+    }
+}
+
+/// Puts a part after the others of its side.
+fn put(parts: &mut Vec<(u32, PageBlock)>, key: u32, block: PageBlock) {
+    let at = if block.side() == Side::Left { parts.iter().take_while(|(_, block)| block.side() == Side::Left).count() } else { parts.len() };
+    parts.insert(at, (key, block));
+}
+
+/// What the server won't take, said before it is sent.
+fn wrong_with(page: &[PageBlock]) -> Option<String> {
+    let (mut pictures, mut albums, mut pieces, mut records, mut tracks) = (0, 0, 0, 0, 0);
+    let mut links: Vec<&str> = vec![];
+    let mut buttons = 0;
+    for block in page {
+        match block {
+            PageBlock::Links { links: some, .. } => {
+                buttons += some.len();
+                links.extend(some.iter().map(|link| &*link.url));
+            }
+            PageBlock::Picture { link, .. } => {
+                pictures += 1;
+                links.extend((!link.is_empty()).then_some(&**link));
+            }
+            PageBlock::Song { url, .. } => links.push(url),
+            PageBlock::Gallery { albums: some, .. } => {
+                albums += some.len();
+                pieces += some.iter().map(|album| album.pieces.len()).sum::<usize>();
+            }
+            PageBlock::Music { records: some, .. } => {
+                records += some.len();
+                tracks += some.iter().map(|record| record.tracks.len()).sum::<usize>();
+                pictures += some.iter().filter(|record| record.cover.is_some()).count();
+            }
+            PageBlock::Friends { people, .. } if people.len() > MAX_FRIENDS => return Some(format!("{MAX_FRIENDS} friends fit at most.")),
+            PageBlock::Spaces { spaces, .. } if spaces.len() > MAX_PAGE_SPACES => return Some(format!("{MAX_PAGE_SPACES} Spaces fit at most.")),
+            PageBlock::Unknown => return Some("One part was made with a newer version. Remove it to save the page here.".into()),
+            _ => {}
+        }
+    }
+    let most = [
+        (page.len(), MAX_BLOCKS, "parts"), (pictures, MAX_PAGE_PICTURES, "single pictures"), (buttons, MAX_PAGE_LINKS, "links"), (albums, MAX_ALBUMS, "albums"),
+        (pieces, MAX_PIECES, "pictures in galleries"), (records, MAX_RECORDS, "music albums"), (tracks, MAX_TRACKS, "songs"),
+    ];
+    if let Some((_, most, what)) = most.into_iter().find(|(count, most, _)| count > most) {
+        return Some(format!("A page can have {most} {what} at most."));
+    }
+    links.into_iter().find(|link| !is_page_link(link)).map(|link| format!("A link has to begin with https:// and have no spaces: {}", if link.is_empty() { "one is empty." } else { link }))
+}
+
+/// The page as it is saved: without parts that have nothing in them.
+fn saved(parts: &[(u32, PageBlock)]) -> Vec<PageBlock> {
+    parts.iter().map(|(_, block)| block.clone()).filter_map(|mut block| {
+        if let Some(title) = block.title_mut() {
+            *title = title.trim().to_owned();
+        }
+        let empty = match &mut block {
+            PageBlock::Text { title, text, .. } => title.is_empty() && text.trim().is_empty(),
+            PageBlock::Links { links, .. } => {
+                for link in links.iter_mut() {
+                    (link.title, link.url) = (link.title.trim().into(), link.url.trim().into());
+                }
+                links.retain(|link| !link.url.is_empty() || !link.title.is_empty());
+                links.is_empty()
+            }
+            PageBlock::Picture { caption, link, .. } => {
+                (*caption, *link) = (caption.trim().into(), link.trim().into());
+                false
+            }
+            PageBlock::Gallery { albums, .. } => {
+                albums.retain(|album| !album.pieces.is_empty());
+                albums.is_empty()
+            }
+            PageBlock::Music { records, .. } => {
+                records.retain(|record| !record.tracks.is_empty());
+                records.is_empty()
+            }
+            PageBlock::Song { url, .. } => {
+                *url = url.trim().into();
+                url.is_empty()
+            }
+            PageBlock::Friends { people, .. } => people.is_empty(),
+            PageBlock::Spaces { spaces, .. } => spaces.is_empty(),
+            PageBlock::Guestbook { .. } | PageBlock::Divider { .. } | PageBlock::Unknown => false,
+        };
+        (!empty).then_some(block)
+    }).collect()
+}
+
+/// Looks to begin with. The first three are what the old Purrlor began with.
+fn looks() -> Vec<(&'static str, PageStyle)> {
+    let color = str::to_owned;
+    let of = |[back, text, accent, link, block, line]: [&str; 6]| PageStyle { back: color(back), text: color(text), accent: color(accent), link: color(link), block: color(block), line: color(line), ..PageStyle::default() };
+    let blend = |from: &str, to: &str, turn| Background::Blend { from: color(from), to: color(to), turn };
+    vec![
+        ("Nightfur", PageStyle { heading: Font::Display, body: Font::Figtree, corners: 12, ..of(["#0d0a13", "#f4effa", "#ffb547", "#ffcb7a", "#1a1524", "#2b2439"]) }),
+        ("Y2K Chatroom", PageStyle { background: blend("#3a0f5c", "#062a46", 160), heading: Font::Rounded, body: Font::Rounded, corners: 16, border: Border::Glow, solid: 85, effect: Effect::Sparkles, ..of(["#170a22", "#fdf5ff", "#ff2f92", "#4be0ff", "#2a1640", "#00e0ff"]) }),
+        ("Lola", PageStyle { background: blend("#2a0618", "#0a0508", 180), heading: Font::Handwriting, body: Font::Figtree, corners: 20, effect: Effect::Hearts, ..of(["#0a0508", "#fff3f8", "#ff1f8f", "#ff7ab8", "#180e15", "#3a1f2c"]) }),
+        ("Orbital", PageStyle { background: blend("#1b1236", "#07060f", 200), effect: Effect::Stars, ..PageStyle::default() }),
+        ("Arcade", PageStyle { heading: Font::Pixel, body: Font::Mono, border: Border::Double, solid: 100, ..of(["#050a08", "#d8ffe9", "#39ff88", "#7dffd0", "#0b1712", "#39ff88"]) }),
+        ("Paper", PageStyle { heading: Font::Typewriter, body: Font::Serif, corners: 2, border: Border::Dashed, solid: 100, ..of(["#efe6d3", "#2b2118", "#8a2f1b", "#8a2f1b", "#fbf6ea", "#b9a47f"]) }),
+        ("Daylight", PageStyle { background: blend("#dff1ff", "#fde8f4", 150), heading: Font::Rounded, body: Font::Figtree, corners: 18, solid: 95, ..of(["#eef6fd", "#1b2430", "#1f5fbf", "#1f5fbf", "#ffffff", "#c9d9ea"]) }),
+    ]
+}
+
+#[component]
+pub fn EditProfile() -> Element {
+    let app = use_app();
+    let social = use_social();
+    let addresses = use_context::<files::Addresses>();
+    let mine = app.account().map(|account| handle(&account.name, &home(app))).unwrap_or_default();
+    // Asked for afresh: what is saved goes on top of what the server has.
+    let had = use_resource(move || ask(app, social, addresses, mine.clone()));
+    let changed = use_signal(|| false);
+    // They want to leave with changes that aren't saved.
+    let mut leaving = use_signal(|| false);
+    let leave = move |()| {
+        if !changed() {
+            return app.close();
+        }
+        leaving.set(true);
+        page::call("enter", &[json!("profile-leaving")]);
+    };
+    rsx! {
+        Dialog { title: "Your profile", wide: true, onclose: leave,
+            if leaving() {
+                div { id: "profile-leaving", class: "row leaving", role: "alertdialog", "aria-label": "Your changes aren't saved",
+                    span { "Your changes aren't saved." }
+                    button { class: "wide", r#type: "button", onclick: move |_| leaving.set(false), "Keep editing" }
+                    button { class: "link danger", r#type: "button", onclick: move |_| app.close(), "Throw them away" }
+                }
+            }
+            match had() {
+                None => rsx! { p { class: "body quiet", "Loading…" } },
+                Some(Err(code)) => rsx! { p { class: "body wrong", "{words::why(code)}" } },
+                Some(Ok(profile)) => rsx! { Editor { profile, changed, leave } },
+            }
+        }
+    }
+}
+
+/// Whether their page is shown to people who aren't signed in. It takes hold as soon as it is turned.
+#[component]
+fn PublicSwitch() -> Element {
+    let app = use_app();
+    let mut on = use_signal(|| None::<bool>);
+    let mut busy = use_signal(|| false);
+    use_future(move || async move {
+        if let Ok(answer) = host::request("GET", "auth/public-page", None).await {
+            on.set(answer["on"].as_bool());
+        }
+    });
+    let Some(now) = on() else { return rsx! {} };
+    let url = app.account().map(|account| format!("{}{}", host::origin(), At::Person(handle(&account.name, &home(app))).path())).unwrap_or_default();
+    // The posts are said first when there's an address, so that it ends the text and is copied without anything after it.
+    let posts = "Your public posts, with your picture and name, are public either way.";
+    let said = if now { format!("{posts} Anyone with the link can see your page, bio and banner: {url}") } else { format!("Off: signed-out visitors see “Sign in to see this page”. People signed in to Purrlor can always open it. {posts}") };
+    rsx! {
+        Switch {
+            label: "Show my page to people who aren’t signed in",
+            hint: said,
+            on: now, disabled: busy(),
+            onchange: move |next: bool| async move {
+                busy.set(true);
+                if app.ask("PUT", "auth/public-page", Some(json!({ "on": next }))).await.is_some() {
+                    on.set(Some(next));
+                }
+                busy.set(false);
+            },
+        }
+    }
+}
+
+#[component]
+fn Editor(profile: Rc<Theirs>, changed: Signal<bool>, leave: EventHandler<()>) -> Element {
+    let app = use_app();
+    let social = use_social();
+    let addresses = use_context::<files::Addresses>();
+    let at = use_signal(|| ABOUT);
+    let mut previewing = use_signal(|| false);
+    let display = use_signal(|| profile.person.display.clone());
+    let mut bio = use_signal(|| profile.bio.clone());
+    let mut color = use_signal(|| profile.color.clone());
+    // The new one, `None` for as it was, and empty for none.
+    let mut avatar = use_signal(|| None::<String>);
+    let mut banner = use_signal(|| None::<File>);
+    let mut bannerless = use_signal(|| false);
+    let style = use_signal(|| profile.style.as_deref().cloned());
+    let parts: Parts = use_signal(|| {
+        let mut parts = vec![];
+        for (block, key) in profile.page.0.iter().cloned().zip(0..) {
+            put(&mut parts, key, block);
+        }
+        parts
+    });
+    // As it was, in the order it is shown here.
+    let first = use_hook(|| Rc::new(saved(&parts.peek())));
+    let mut busy = use_signal(|| false);
+    use_effect({
+        let (old, first) = (profile.clone(), first.clone());
+        let mut changed = changed;
+        move || {
+            let now = display() != old.person.display || bio() != old.bio || color() != old.color || avatar().is_some() || banner().is_some() || bannerless()
+                || style.read().as_ref() != old.style.as_deref() || saved(&parts.read()) != *first;
+            if *changed.peek() != now {
+                changed.set(now);
+            }
+        }
+    });
+    let old = profile.clone();
+    let save = move |event: FormEvent| {
+        event.prevent_default();
+        let now = saved(&parts.peek());
+        let turned = now != *first;
+        if let Some(why) = wrong_with(&now).filter(|_| turned) {
+            return app.say_bad(why);
+        }
+        let name = display.peek().trim().to_owned();
+        if name.chars().count() > MAX_DISPLAY || bio.peek().chars().count() > MAX_BIO {
+            return app.say_bad("The name or the text about you is too long.");
+        }
+        let changed = |new: String, old: &str| (new != old).then_some(new);
+        let display = changed(name, &old.person.display);
+        let bio = changed(bio.peek().trim().to_owned(), &old.bio);
+        let color = changed(color.peek().clone(), &old.color);
+        let avatar = avatar.peek().clone();
+        let banner = banner.peek().as_ref().map(|file| file.media.clone()).or(bannerless.peek().then(String::new));
+        let page = turned.then_some(Page(now));
+        let look = style.peek().clone();
+        // Saving a page that was brought over says that it is right as it is, and saying its look again tells the server.
+        let restyled = look.as_ref() != old.style.as_deref() || old.brought;
+        let plain = restyled && look.is_none();
+        let style = look.filter(|_| restyled).map(Box::new);
+        let mine = handle(&old.person.name, &home(app));
+        busy.set(true);
+        // Outlives the window.
+        dioxus::core::spawn_forever(async move {
+            if !plain && display.is_none() && bio.is_none() && color.is_none() && avatar.is_none() && banner.is_none() && page.is_none() && style.is_none() {
+                return app.close();
+            }
+            if app.settle(Action::ProfileChange { display, bio, color, avatar, banner, page, style, plain }).await {
+                let _ = ask(app, social, addresses, mine).await;
+                app.close();
+            } else {
+                busy.set(false);
+            }
+        });
+    };
+    let shown_banner = banner().or_else(|| profile.banner.clone()).filter(|_| !bannerless());
+    let shown_avatar = avatar().unwrap_or_else(|| profile.person.avatar.clone().unwrap_or_default());
+    let face = profile.person.name.clone();
+    let mut shown = (*profile).clone();
+    (shown.bio, shown.color, shown.banner) = (bio(), color(), shown_banner.clone());
+    (shown.person.display, shown.person.avatar) = (display().trim().to_owned(), Some(shown_avatar.clone()).filter(|media| !media.is_empty()));
+    (shown.style, shown.page) = (style().map(Box::new), Page(saved(&parts.read())));
+    rsx! {
+        form { class: "builder", "data-previewing": if previewing() { "true" }, onsubmit: save,
+            div { class: "builder-top",
+                Tabs { names: vec![ABOUT, LOOK, PAGE], at }
+                button { class: "wide to-preview", r#type: "button", onclick: move |_| previewing.toggle(), if previewing() { "Edit" } else { "Preview" } }
+            }
+            div { class: "builder-fields", role: "tabpanel", "aria-label": at(),
+                if at() == ABOUT {
+                    Field { label: "Name", value: display, most: MAX_DISPLAY as i64, hint: "What you like to be called. Your account name shows beside it.", focus: true }
+                    Line { id: "profile-bio", label: "About you", long: true, most: MAX_BIO, value: bio.peek().clone(), oninput: move |new| bio.set(new) }
+                    div { class: "row",
+                        Color { id: "profile-color", label: "Colour", value: colour(&color()).unwrap_or("#5ab0ff").to_owned(), oninput: move |new| color.set(new) }
+                        if color.read().is_empty() {
+                            small { class: "quiet", "None" }
+                        } else {
+                            button { class: "link", r#type: "button", onclick: move |_| color.set(String::new()), "No colour" }
+                        }
+                    }
+                    div { class: "row",
+                        if shown_avatar.is_empty() {
+                            span { class: "avatar", style: "--hue:{words::hue(&face)}", "aria-hidden": "true", {words::initials(&face)} }
+                        } else {
+                            Portrait { key: "{shown_avatar}", media: shown_avatar.clone(), name: face, small: false }
+                        }
+                        Choose { id: "profile-avatar", label: "Change picture", crop: (1.0, 512), onpicked: move |got: Got| avatar.set(Some(got.file.media)) }
+                        if !shown_avatar.is_empty() {
+                            button { class: "link", r#type: "button", onclick: move |_| avatar.set(Some(String::new())), "Remove picture" }
+                        }
+                    }
+                    div { class: "row",
+                        div { class: "banner small",
+                            if let Some(banner) = shown_banner.clone() {
+                                Banner { key: "{banner.media}", media: banner.media }
+                            }
+                        }
+                        Choose { id: "profile-banner", label: "Change banner", crop: (3.0, 1500), onpicked: move |got: Got| { banner.set(Some(got.file)); bannerless.set(false); } }
+                        if shown_banner.is_some() {
+                            button { class: "link", r#type: "button", onclick: move |_| { banner.set(None); bannerless.set(true); }, "Remove banner" }
+                        }
+                    }
+                    PublicSwitch {}
+                } else if at() == LOOK {
+                    Look { style }
+                } else {
+                    PageParts { parts }
+                }
+            }
+            Preview { shown: Rc::new(shown) }
+            div { class: "row builder-foot",
+                button { class: "link", r#type: "button", onclick: move |_| leave.call(()), "Cancel" }
+                button { class: "main", disabled: busy(), "Save" }
+            }
+        }
+    }
+}
+
+/// The page as it will be, on a wide screen or a phone.
+#[component]
+fn Preview(shown: Rc<Theirs>) -> Element {
+    let app = use_app();
+    let mut wide = use_signal(|| false);
+    let about = On { trying: true, ..On::of(app, &shown.person, false) };
+    rsx! {
+        section { class: "builder-preview", "aria-label": "How it will look",
+            div { class: "places", role: "group", "aria-label": "Screen",
+                button { r#type: "button", "aria-pressed": if wide() { "false" } else { "true" }, onclick: move |_| wide.set(false), "Phone" }
+                button { r#type: "button", "aria-pressed": if wide() { "true" } else { "false" }, onclick: move |_| wide.set(true), "Wide screen" }
+            }
+            div { class: if wide() { "trying wide-screen" } else { "trying" },
+                Themed { style: shown.style.clone(), page: shown.page.clone(), about, parts_shown: !wide(),
+                    div { class: "feed",
+                        div { class: "column",
+                            Head { profile: shown.clone(), own: true, trying: true }
+                            article { class: "post sample",
+                                p { "A post of yours looks like this, with " span { class: "looks-link", "a link" } " in it." }
+                            }
+                            if !wide() {
+                                Shown { page: shown.page.clone() }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// --- Look ---------------------------------------------------------------------------------------------------
+
+#[component]
+fn Look(style: Signal<Option<PageStyle>>) -> Element {
+    let mut style = style;
+    let mut set = move |work: &dyn Fn(&mut PageStyle)| {
+        if let Some(style) = style.write().as_mut() {
+            work(style);
+        }
+    };
+    let now = style();
+    let looks = use_hook(looks);
+    let chosen = looks.iter().find(|(_, look)| Some(look) == now.as_ref()).map(|(name, _)| *name);
+    rsx! {
+        div { class: "looks", role: "group", "aria-label": "Looks to begin with",
+            button { r#type: "button", "aria-pressed": if now.is_none() { "true" } else { "false" }, onclick: move |_| style.set(None), "The app's own" }
+            for (name, look) in looks {
+                button { key: "{name}", r#type: "button", "aria-pressed": if chosen == Some(name) { "true" } else { "false" },
+                    style: "background:{look.block};color:{look.text};border-color:{look.accent}",
+                    onclick: { let look = look.clone(); move |_| style.set(Some(look.clone())) },
+                    span { style: "color:{look.accent}", "aria-hidden": "true", "●" }
+                    "{name}"
+                }
+            }
+        }
+        if let Some(now) = now.clone() {
+            if contrast(&now.text, &now.block) < 4.5 || contrast(&now.link, &now.block) < 3.0 {
+                p { class: "wrong", role: "status", "Your text or links are hard to read on the parts. Pick colours that are further apart." }
+            }
+            div { class: "colors",
+                Color { id: "look-back", label: "Background", value: now.back.clone(), oninput: move |new: String| set(&|style| style.back.clone_from(&new)) }
+                Color { id: "look-text", label: "Text", value: now.text.clone(), oninput: move |new: String| set(&|style| style.text.clone_from(&new)) }
+                Color { id: "look-accent", label: "Buttons", value: now.accent.clone(), oninput: move |new: String| set(&|style| style.accent.clone_from(&new)) }
+                Color { id: "look-link", label: "Links", value: now.link.clone(), oninput: move |new: String| set(&|style| style.link.clone_from(&new)) }
+                Color { id: "look-block", label: "Parts", value: now.block.clone(), oninput: move |new: String| set(&|style| style.block.clone_from(&new)) }
+                Color { id: "look-line", label: "Borders", value: now.line.clone(), oninput: move |new: String| set(&|style| style.line.clone_from(&new)) }
+            }
+            Behind { style }
+            div { class: "row",
+                Pick { label: "Headings", at: font_name(now.heading).to_owned(), options: fonts(), onpick: move |new: String| set(&|style| style.heading = font_of(&new)) }
+                Pick { label: "Text", at: font_name(now.body).to_owned(), options: fonts(), onpick: move |new: String| set(&|style| style.body = font_of(&new)) }
+            }
+            div { class: "row",
+                Pick { label: "Border", at: format!("{:?}", now.border), options: vec![("Solid".into(), "Line".into()), ("None".into(), "None".into()), ("Dashed".into(), "Dashed".into()), ("Double".into(), "Double".into()), ("Glow".into(), "Glowing".into())],
+                    onpick: move |new: String| set(&|style| style.border = Border::ALL.iter().copied().find(|border| format!("{border:?}") == new).unwrap_or_default()) }
+                Pick { label: "Falling behind it", at: format!("{:?}", now.effect), options: vec![("None".into(), "Nothing".into()), ("Sparkles".into(), "Sparkles".into()), ("Snow".into(), "Snow".into()), ("Hearts".into(), "Hearts".into()), ("Stars".into(), "Stars".into())],
+                    onpick: move |new: String| set(&|style| style.effect = Effect::ALL.iter().copied().find(|effect| format!("{effect:?}") == new).unwrap_or_default()) }
+            }
+            Slide { id: "look-corners", label: "Round corners", least: 0, most: 32, value: now.corners.into(), oninput: move |new: u16| set(&|style| style.corners = u8::try_from(new).unwrap_or(0).min(32)) }
+            Slide { id: "look-solid", label: "How solid the parts are", least: 30, most: 100, value: now.solid.into(), oninput: move |new: u16| set(&|style| style.solid = u8::try_from(new).unwrap_or(100).clamp(30, 100)) }
+        } else {
+            p { class: "quiet", "Your page looks like the rest of the app. Pick a look to begin with, then change what you like about it." }
+        }
+    }
+}
+
+fn fonts() -> Vec<(String, String)> {
+    Font::ALL.iter().map(|font| (font_name(*font).to_owned(), font_name(*font).to_owned())).collect()
+}
+
+fn font_of(name: &str) -> Font {
+    Font::ALL.iter().copied().find(|font| font_name(*font) == name).unwrap_or_default()
+}
+
+/// What is behind the parts.
+#[component]
+fn Behind(style: Signal<Option<PageStyle>>) -> Element {
+    let mut style = style;
+    let mut set = move |new: Background| {
+        if let Some(style) = style.write().as_mut() {
+            style.background = new;
+        }
+    };
+    // It stays on "A picture" until there is one.
+    let mut wants = use_signal(|| false);
+    let Some(now) = style() else { return rsx! {} };
+    let at = match &now.background {
+        _ if wants() => "picture",
+        Background::Blend { .. } => "blend",
+        Background::Picture { .. } => "picture",
+        Background::Plain => "plain",
+    };
+    let (back, accent) = (now.back.clone(), now.accent.clone());
+    rsx! {
+        Pick { label: "Behind everything", at, options: vec![("plain".into(), "One colour".into()), ("blend".into(), "Two colours".into()), ("picture".into(), "A picture".into())],
+            onpick: move |new: String| {
+                wants.set(new == "picture");
+                match &*new {
+                    "blend" => set(Background::Blend { from: accent.clone(), to: back.clone(), turn: 160 }),
+                    "plain" => set(Background::Plain),
+                    _ => {}
+                }
+            }
+        }
+        if at == "picture" {
+            div { class: "row",
+                Choose { id: "look-picture", label: "Choose the picture",
+                    onpicked: move |got: Got| {
+                        wants.set(false);
+                        set(Background::Picture { file: got.file, fit: Fit::Fill });
+                    }
+                }
+                if let Background::Picture { file, fit } = now.background.clone() {
+                    Picture { key: "{file.media}", file: file.clone(), wide: 90, high: 60 }
+                    Pick { label: "It", inline: true, at: if fit == Fit::Tile { "tile" } else { "fill" }, options: vec![("fill".into(), "fills the page".into()), ("tile".into(), "is repeated".into())],
+                        onpick: move |new: String| set(Background::Picture { file: file.clone(), fit: if new == "tile" { Fit::Tile } else { Fit::Fill } }) }
+                }
+            }
+        } else if let Background::Blend { from, to, turn } = now.background.clone() {
+            div { class: "colors",
+                Color { id: "blend-from", label: "From", value: from.clone(), oninput: { let to = to.clone(); move |new: String| set(Background::Blend { from: new, to: to.clone(), turn }) } }
+                Color { id: "blend-to", label: "To", value: to.clone(), oninput: { let from = from.clone(); move |new: String| set(Background::Blend { from: from.clone(), to: new, turn }) } }
+            }
+            Slide { id: "blend-turn", label: "Direction", least: 0, most: 359, value: turn, oninput: move |new: u16| set(Background::Blend { from: from.clone(), to: to.clone(), turn: new.min(359) }) }
+        }
+    }
+}
+
+#[component]
+fn Color(id: &'static str, label: &'static str, value: String, oninput: EventHandler<String>) -> Element {
+    rsx! {
+        label { class: "color", r#for: id,
+            input { id, r#type: "color", value: "{value}", oninput: move |event| oninput.call(event.value().to_lowercase()) }
+            "{label}"
+        }
+    }
+}
+
+#[component]
+fn Slide(id: &'static str, label: &'static str, least: u16, most: u16, value: u16, oninput: EventHandler<u16>) -> Element {
+    rsx! {
+        label { class: "slide", r#for: id,
+            span { "{label}" }
+            input { id, r#type: "range", min: "{least}", max: "{most}", value: "{value}", oninput: move |event| if let Ok(new) = event.value().parse() { oninput.call(new) } }
+        }
+    }
+}
+
+// --- Parts --------------------------------------------------------------------------------------------------
+
+#[component]
+fn PageParts(parts: Parts) -> Element {
+    let mut parts = parts;
+    let mut add = move |block: PageBlock| {
+        let key = parts.peek().iter().map(|(key, _)| key + 1).max().unwrap_or(0);
+        put(&mut parts.write(), key, block);
+        page::call("enter", &[json!(format!("part-{key}"))]);
+    };
+    let all = parts();
+    let count = all.len();
+    let has = |wanted: fn(&PageBlock) -> bool| all.iter().any(|(_, block)| wanted(block));
+    let (song, book) = (has(|block| matches!(block, PageBlock::Song { .. })), has(|block| matches!(block, PageBlock::Guestbook { .. })));
+    let (title, left, right) = (String::new, Side::Left, Side::Right);
+    rsx! {
+        p { class: "quiet", "Your parts stand beside your posts on a wide screen, and under “Page” on a phone. Anyone with an account here can see them, and anyone at all if your page is shown to people who aren’t signed in." }
+        for side in [Side::Left, Side::Right] {
+            if all.iter().any(|(_, block)| block.side() == side) {
+                h3 { key: "{side:?}", if side == Side::Left { "On the left" } else { "On the right" } }
+            }
+            ol { class: "parts",
+                for (at, (key, block)) in all.iter().cloned().enumerate().filter(|(_, (_, block))| block.side() == side) {
+                    li { key: "{key}", id: "part-{key}", tabindex: "-1",
+                        header {
+                            b { {name_of(&block)} }
+                            if block != PageBlock::Unknown {
+                                button { class: "link", r#type: "button", "aria-label": "Move part {at + 1} to the other side",
+                                    onclick: move |_| {
+                                        let mut parts = parts.write();
+                                        let (key, mut block) = parts.remove(at);
+                                        if let Some(side) = block.side_mut() {
+                                            *side = if *side == Side::Left { Side::Right } else { Side::Left };
+                                        }
+                                        put(&mut parts, key, block);
+                                    },
+                                    if side == Side::Left { "To the right" } else { "To the left" }
+                                }
+                            }
+                            button { class: "plain", r#type: "button", title: "Move up", "aria-label": "Move part {at + 1} up", disabled: at == 0 || all[at - 1].1.side() != side, onclick: move |_| parts.write().swap(at, at - 1), Icon { name: "up" } }
+                            button { class: "plain", r#type: "button", title: "Move down", "aria-label": "Move part {at + 1} down", disabled: all.get(at + 1).is_none_or(|(_, next)| next.side() != side), onclick: move |_| parts.write().swap(at, at + 1), Icon { name: "down" } }
+                            button { class: "plain danger", r#type: "button", title: "Remove", "aria-label": "Remove part {at + 1}", onclick: move |_| drop(parts.write().remove(at)), Icon { name: "trash" } }
+                        }
+                        Part { id: key, parts, block }
+                    }
+                }
+            }
+        }
+        if count < MAX_BLOCKS {
+            div { class: "row add",
+                button { class: "wide", r#type: "button", onclick: move |_| add(PageBlock::Text { title: title(), side: left, text: String::new() }), "Add text" }
+                button { class: "wide", r#type: "button", onclick: move |_| add(PageBlock::Links { title: title(), side: left, links: vec![no_link()] }), "Add links" }
+                Choose { id: "add-picture", label: "Add a picture", onpicked: move |got: Got| add(PageBlock::Picture { side: right, file: got.file, caption: String::new(), link: String::new() }) }
+                button { class: "wide", r#type: "button", onclick: move |_| add(PageBlock::Gallery { title: title(), side: right, albums: vec![no_album()] }), "Add a gallery" }
+                if !song {
+                    button { class: "wide", r#type: "button", onclick: move |_| add(PageBlock::Song { title: title(), side: left, url: String::new(), player: None }), "Add a song" }
+                }
+                button { class: "wide", r#type: "button", onclick: move |_| add(PageBlock::Music { title: title(), side: right, records: vec![no_record()] }), "Add your music" }
+                button { class: "wide", r#type: "button", onclick: move |_| add(PageBlock::Friends { title: title(), side: left, people: vec![] }), "Add friends" }
+                button { class: "wide", r#type: "button", onclick: move |_| add(PageBlock::Spaces { title: title(), side: left, spaces: vec![] }), "Add Spaces" }
+                if !book {
+                    button { class: "wide", r#type: "button", onclick: move |_| add(PageBlock::Guestbook { title: title(), side: right, followed: false, wait: 0, words: vec![] }), "Add a guestbook" }
+                }
+                button { class: "wide", r#type: "button", onclick: move |_| add(PageBlock::Divider { side: left, stroke: Stroke::Line }), "Add a line" }
+            }
+        }
+    }
+}
+
+const fn no_link() -> PageLink {
+    PageLink { title: String::new(), url: String::new(), color: String::new() }
+}
+
+const fn no_album() -> Album {
+    Album { title: String::new(), about: String::new(), pieces: vec![] }
+}
+
+const fn no_record() -> Record {
+    Record { title: String::new(), year: None, about: String::new(), cover: None, tracks: vec![] }
+}
+
+/// The fields of one part. They are filled once, and then only listened to.
+#[component]
+fn Part(id: u32, parts: Parts, block: PageBlock) -> Element {
+    let field = |name: &str| format!("part-{id}-{name}");
+    let heading = block.title().to_owned();
+    let titled = !matches!(block, PageBlock::Picture { .. } | PageBlock::Divider { .. } | PageBlock::Unknown);
+    let rest = match block {
+        PageBlock::Text { text, .. } => rsx! {
+            Line { id: field("text"), label: "Text", value: text, long: true, most: MAX_COMMENT, oninput: move |new| change(parts, id, |block| if let PageBlock::Text { text, .. } = block { *text = new }) }
+        },
+        PageBlock::Links { links, .. } => rsx! { Links { id, parts, links } },
+        PageBlock::Picture { file, caption, link, .. } => rsx! {
+            div { class: "files", Picture { file, wide: 160, high: 110 } }
+            Line { id: field("caption"), label: "Caption", value: caption, most: MAX_CAPTION, oninput: move |new| change(parts, id, |block| if let PageBlock::Picture { caption, .. } = block { *caption = new }) }
+            Line { id: field("link"), label: "Where a press on it leads, if anywhere", value: link, oninput: move |new| change(parts, id, |block| if let PageBlock::Picture { link, .. } = block { *link = new }) }
+        },
+        PageBlock::Gallery { albums, .. } => rsx! { Albums { id, parts, albums } },
+        PageBlock::Song { url, .. } => rsx! {
+            Line { id: field("url"), label: "Link to the song", value: url, oninput: move |new| change(parts, id, |block| if let PageBlock::Song { url, player, .. } = block { (*url, *player) = (new, None) }) }
+            p { class: "quiet", "From Spotify, YouTube, SoundCloud or another site. It plays when someone presses play." }
+        },
+        PageBlock::Music { records, .. } => rsx! { Records { id, parts, records } },
+        PageBlock::Friends { people, .. } => rsx! { Friends { id, parts, people } },
+        PageBlock::Spaces { spaces, .. } => rsx! { Spaces { id, parts, spaces } },
+        PageBlock::Guestbook { followed, wait, words, .. } => rsx! {
+            Switch { label: "Only people you follow can sign", on: followed, onchange: move |on| change(parts, id, |block| if let PageBlock::Guestbook { followed, .. } = block { *followed = on }) }
+            Pick { label: "Before signing again, someone waits", at: wait.to_string(),
+                options: [(0, "Not at all"), (30, "30 seconds"), (60, "A minute"), (300, "5 minutes"), (900, "15 minutes"), (3600, "An hour")].into_iter().map(|(seconds, name)| (seconds.to_string(), name.to_owned()))
+                    .chain((![0, 30, 60, 300, 900, 3600].contains(&wait)).then(|| (wait.to_string(), format!("{wait} seconds")))).collect::<Vec<_>>(),
+                onpick: move |new: String| change(parts, id, |block| if let PageBlock::Guestbook { wait, .. } = block { *wait = new.parse().unwrap_or(0) })
+            }
+            Line { id: field("words"), label: "Words nobody can write, one on each line", value: words.join("\n"), long: true,
+                oninput: move |new: String| change(parts, id, |block| if let PageBlock::Guestbook { words, .. } = block { *words = new.lines().map(|word| word.trim().chars().take(MAX_WORD).collect::<String>()).filter(|word| !word.is_empty()).take(MAX_WORDS).collect() })
+            }
+        },
+        PageBlock::Divider { stroke, .. } => rsx! {
+            Pick { label: "Looks like", inline: true, at: if stroke == Stroke::Dots { "dots" } else { "line" }, options: vec![("line".into(), "a line".into()), ("dots".into(), "dots".into())],
+                onpick: move |new: String| change(parts, id, |block| if let PageBlock::Divider { stroke, .. } = block { *stroke = if new == "dots" { Stroke::Dots } else { Stroke::Line } }) }
+        },
+        PageBlock::Unknown => rsx! { p { class: "quiet", "This app can't change it, and a page with it can't be saved here." } },
+    };
+    rsx! {
+        if titled {
+            Line { id: field("title"), label: "Heading", value: heading, oninput: move |new| change(parts, id, |block| if let Some(title) = block.title_mut() { *title = new }) }
+        }
+        {rest}
+    }
+}
+
+fn links_of(parts: Parts, id: u32, work: impl FnOnce(&mut Vec<PageLink>)) {
+    change(parts, id, |block| if let PageBlock::Links { links, .. } = block { work(links) });
+}
+
+#[component]
+fn Links(id: u32, parts: Parts, links: Vec<PageLink>) -> Element {
+    let count = links.len();
+    rsx! {
+        // Keyed by how many there are, so that the fields are filled again after one is removed.
+        for (at, link) in links.into_iter().enumerate() {
+            div { key: "{count}-{at}", class: "link-row",
+                Line { id: "part-{id}-name-{at}", label: "Name of the link", value: link.title, oninput: move |new| links_of(parts, id, |links| links[at].title = new) }
+                Line { id: "part-{id}-url-{at}", label: "Address", value: link.url, oninput: move |new| links_of(parts, id, |links| links[at].url = new) }
+                Paint { value: link.color, onpick: move |new| links_of(parts, id, |links| links[at].color = new) }
+                button { class: "plain", r#type: "button", "aria-label": "Remove this link", title: "Remove this link", onclick: move |_| links_of(parts, id, |links| drop(links.remove(at))), Icon { name: "close" } }
+            }
+        }
+        if count < MAX_PAGE_LINKS {
+            button { class: "link", r#type: "button", onclick: move |_| links_of(parts, id, |links| links.push(no_link())), "Add a link" }
+        }
+    }
+}
+
+/// A button's own colour, or none.
+#[component]
+fn Paint(value: String, onpick: EventHandler<String>) -> Element {
+    let shown = colour(&value).unwrap_or("#5ab0ff").to_owned();
+    rsx! {
+        input { r#type: "color", "aria-label": "Colour of the button", title: "Colour of the button", value: "{shown}", "data-none": if value.is_empty() { "true" }, oninput: move |event| onpick.call(event.value().to_lowercase()) }
+        if !value.is_empty() {
+            button { class: "link", r#type: "button", onclick: move |_| onpick.call(String::new()), "No colour" }
+        }
+    }
+}
+
+fn albums_of(parts: Parts, id: u32, work: impl FnOnce(&mut Vec<Album>)) {
+    change(parts, id, |block| if let PageBlock::Gallery { albums, .. } = block { work(albums) });
+}
+
+/// The tags as someone writes them.
+fn tags(text: &str) -> Vec<String> {
+    text.split(',').map(|tag| tag.trim().trim_start_matches('#').chars().take(24).collect::<String>()).filter(|tag| !tag.is_empty()).take(MAX_TAGS).collect()
+}
+
+#[component]
+fn Albums(id: u32, parts: Parts, albums: Vec<Album>) -> Element {
+    let count = albums.len();
+    rsx! {
+        for (at, album) in albums.into_iter().enumerate() {
+            section { key: "{count}-{at}", class: "album",
+                div { class: "link-row",
+                    Line { id: "part-{id}-album-{at}", label: "Name of the album", value: album.title, oninput: move |new| albums_of(parts, id, |albums| albums[at].title = new) }
+                    if count > 1 {
+                        button { class: "plain", r#type: "button", "aria-label": "Remove this album", title: "Remove this album", onclick: move |_| albums_of(parts, id, |albums| drop(albums.remove(at))), Icon { name: "close" } }
+                    }
+                }
+                Line { id: "part-{id}-album-about-{at}", label: "About it", value: album.about, most: MAX_CAPTION, oninput: move |new| albums_of(parts, id, |albums| albums[at].about = new) }
+                ul { class: "picked",
+                    for (place, piece) in album.pieces.iter().cloned().enumerate() {
+                        li { key: "{album.pieces.len()}-{place}-{piece.file.media}", OnePiece { id, parts, at, place, piece } }
+                    }
+                }
+                Choose { id: "gallery", element: "part-{id}-pictures-{at}", label: "Add pictures", many: true, onpicked: move |got: Got| albums_of(parts, id, |albums| if let Some(album) = albums.get_mut(at) { album.pieces.push(Piece { file: got.file, title: String::new(), about: String::new(), tags: vec![], mature: false }) }) }
+            }
+        }
+        if count < MAX_ALBUMS {
+            button { class: "link", r#type: "button", onclick: move |_| albums_of(parts, id, |albums| albums.push(no_album())), "Add an album" }
+        }
+    }
+}
+
+#[component]
+fn OnePiece(id: u32, parts: Parts, at: usize, place: usize, piece: Piece) -> Element {
+    let with = move |work: &dyn Fn(&mut Piece)| albums_of(parts, id, |albums| if let Some(piece) = albums.get_mut(at).and_then(|album| album.pieces.get_mut(place)) { work(piece) });
+    let field = |name: &str| format!("part-{id}-{at}-{place}-{name}");
+    rsx! {
+        Picture { file: piece.file, wide: 140, high: 140 }
+        details {
+            summary { "About picture {place + 1}" }
+            Line { id: field("title"), label: "Name", value: piece.title, oninput: move |new: String| with(&|piece| piece.title.clone_from(&new)) }
+            Line { id: field("about"), label: "About it", value: piece.about, most: MAX_CAPTION, oninput: move |new: String| with(&|piece| piece.about.clone_from(&new)) }
+            Line { id: field("tags"), label: "Tags, with commas between", value: piece.tags.join(", "), oninput: move |new: String| with(&|piece| piece.tags = tags(&new)) }
+            Switch { label: "Mature", hint: "Covered until someone presses it, and hidden from people who aren't signed in.", on: piece.mature, onchange: move |on| with(&|piece| piece.mature = on) }
+        }
+        button { class: "link", r#type: "button", "aria-label": "Remove picture {place + 1}", onclick: move |_| albums_of(parts, id, |albums| drop(albums[at].pieces.remove(place))), "Remove" }
+    }
+}
+
+fn records_of(parts: Parts, id: u32, work: impl FnOnce(&mut Vec<Record>)) {
+    change(parts, id, |block| if let PageBlock::Music { records, .. } = block { work(records) });
+}
+
+/// What a song is called by its file: without the ending and what players put for spaces.
+fn song_name(file: &str) -> String {
+    let name = file.rsplit_once('.').map_or(file, |(name, _)| name).replace('_', " ");
+    let name: String = name.trim().chars().take(MAX_LINE_LENGTH).collect();
+    if name.is_empty() { "A song".into() } else { name }
+}
+
+#[component]
+fn Records(id: u32, parts: Parts, records: Vec<Record>) -> Element {
+    let count = records.len();
+    rsx! {
+        p { class: "quiet", "Songs of your own, or ones you may share." }
+        for (at, record) in records.into_iter().enumerate() {
+            section { key: "{count}-{at}", class: "album",
+                div { class: "link-row",
+                    Line { id: "part-{id}-record-{at}", label: "Name of the album", value: record.title, oninput: move |new| records_of(parts, id, |records| records[at].title = new) }
+                    Line { id: "part-{id}-year-{at}", label: "Year", value: record.year.map(|year| year.to_string()).unwrap_or_default(), oninput: move |new: String| records_of(parts, id, |records| records[at].year = new.trim().parse().ok().filter(|year| (1000..=2200).contains(year))) }
+                    if count > 1 {
+                        button { class: "plain", r#type: "button", "aria-label": "Remove this album", title: "Remove this album", onclick: move |_| records_of(parts, id, |records| drop(records.remove(at))), Icon { name: "close" } }
+                    }
+                }
+                Line { id: "part-{id}-record-about-{at}", label: "About it", value: record.about, most: MAX_CAPTION, oninput: move |new| records_of(parts, id, |records| records[at].about = new) }
+                div { class: "row",
+                    if let Some(cover) = record.cover.clone() {
+                        Picture { key: "{cover.media}", file: cover, wide: 56, high: 56 }
+                    }
+                    Choose { id: "cover", element: "part-{id}-cover-{at}", label: "Choose a cover", crop: (1.0, 600), onpicked: move |got: Got| records_of(parts, id, |records| if let Some(record) = records.get_mut(at) { record.cover = Some(got.file) }) }
+                    if record.cover.is_some() {
+                        button { class: "link", r#type: "button", onclick: move |_| records_of(parts, id, |records| records[at].cover = None), "No cover" }
+                    }
+                }
+                ol { class: "songs",
+                    for (place, track) in record.tracks.iter().cloned().enumerate() {
+                        li { key: "{record.tracks.len()}-{place}-{track.file.media}", class: "link-row",
+                            Line { id: "part-{id}-{at}-song-{place}", label: "Song {place + 1}", value: track.title, oninput: move |new| records_of(parts, id, |records| records[at].tracks[place].title = new) }
+                            Line { id: "part-{id}-{at}-by-{place}", label: "By", value: track.artist, oninput: move |new| records_of(parts, id, |records| records[at].tracks[place].artist = new) }
+                            button { class: "plain", r#type: "button", "aria-label": "Remove song {place + 1}", title: "Remove this song", onclick: move |_| records_of(parts, id, |records| drop(records[at].tracks.remove(place))), Icon { name: "close" } }
+                        }
+                    }
+                }
+                Choose { id: "songs", element: "part-{id}-songs-{at}", label: "Add songs", many: true, songs: true,
+                    onpicked: move |got: Got| records_of(parts, id, |records| if let Some(record) = records.get_mut(at) { record.tracks.push(Track { title: song_name(&got.file.name), file: got.file, artist: String::new(), seconds: got.seconds }) }) }
+            }
+        }
+        if count < MAX_RECORDS {
+            button { class: "link", r#type: "button", onclick: move |_| records_of(parts, id, |records| records.push(no_record())), "Add an album" }
+        }
+    }
+}
+
+#[component]
+fn Friends(id: u32, parts: Parts, people: Vec<Person>) -> Element {
+    let known = use_hook(|| Rc::new(people.clone()));
+    let chosen = use_signal(|| people.iter().map(|person| Account { id: person.account, name: person.name.clone() }).collect::<Vec<_>>());
+    use_effect(move || {
+        let now = chosen.read().iter().map(|account| {
+            known.iter().find(|person| person.account == account.id).cloned().unwrap_or_else(|| Person { account: account.id, name: account.name.clone(), display: String::new(), avatar: None })
+        }).collect();
+        change(parts, id, |block| if let PageBlock::Friends { people, .. } = block && *people != now { *people = now });
+    });
+    rsx! {
+        p { class: "quiet", "Up to {MAX_FRIENDS}. Others see those who follow you back." }
+        People { chosen, except: vec![], word: "On your page" }
+    }
+}
+
+#[component]
+fn Spaces(id: u32, parts: Parts, spaces: Vec<PageSpace>) -> Element {
+    let app = use_app();
+    let home = home(app);
+    // Those that are on it stay to be taken off, also after someone left them.
+    let mut all = spaces.clone();
+    for space in app.look(|store| store.spaces()).into_iter().filter(|space| space.public) {
+        if all.iter().all(|there| there.space != space.id) {
+            all.push(PageSpace { space: space.id, name: space.name, server: space.server.filter(|server| *server != home) });
+        }
+    }
+    rsx! {
+        p { class: "quiet", "Up to {MAX_PAGE_SPACES}, of those anyone may join." }
+        if all.is_empty() {
+            p { class: "quiet", "You're in no public Space." }
+        }
+        for space in all {
+            Switch { key: "{space.space}", label: space.name.clone(), on: spaces.iter().any(|there| there.space == space.space),
+                onchange: move |on| change(parts, id, |block| if let PageBlock::Spaces { spaces, .. } = block {
+                    spaces.retain(|there| there.space != space.space);
+                    if on {
+                        spaces.push(space.clone());
+                    }
+                })
+            }
+        }
+    }
+}
+
+// --- What the fields are made of ----------------------------------------------------------------------------
+
+/// A file that the server has, and how long it plays.
+#[derive(Debug, Clone, PartialEq)]
+struct Got {
+    file: File,
+    seconds: u32,
+}
+
+/// A button that picks pictures or songs and hands each on once the server has it. With `crop`, a width by height and
+/// the most it is wide, someone chooses a part of it first.
+#[component]
+fn Choose(id: &'static str, label: &'static str, #[props(default)] many: bool, #[props(default)] songs: bool, onpicked: EventHandler<Got>, #[props(default)] element: String, #[props(default)] crop: Option<(f64, u32)>) -> Element {
+    let app = use_app();
+    let id = if element.is_empty() { id.to_owned() } else { element };
+    let (mut files, cropping) = use_uploads_cropped(id.clone(), if many { 10 } else { 1 });
+    use_effect(move || {
+        let done: Vec<(u64, Got)> = files.read().iter().filter_map(|one| Some((one.key, Got { file: one.file.clone()?, seconds: one.duration.clamp(0.0, 86_400.0).round() as u32 }))).collect();
+        if done.is_empty() {
+            return;
+        }
+        files.write().retain(|one| !done.iter().any(|(key, _)| *key == one.key));
+        for (_, got) in done {
+            if got.file.shown_as() == if songs { Shows::Audio } else { Shows::Picture } {
+                onpicked.call(got);
+            } else {
+                app.say_bad(if songs { "That isn't a song that can be played here." } else { "That isn't a picture." });
+            }
+        }
+    });
+    rsx! {
+        div { id: "{id}", class: "choose", "data-crop": if crop.is_some() { "true" },
+            button { class: "wide", r#type: "button", "data-pick": "{id}", "data-accept": if songs { SONGS } else { PICTURES }, "data-one": if !many { "true" }, disabled: (app.status)() != Status::Online, "{label}" }
+            Chosen { files }
+        }
+        if let (Some((ratio, width)), Some(one)) = (crop, cropping()) {
+            Crop { key: "{one.key}", cropping, ratio, width }
+        }
+    }
+}
+
+/// A field that is filled once. What is typed in it is the truth from then on.
+#[component]
+fn Line(id: String, label: String, value: String, #[props(default)] long: bool, #[props(default = MAX_LINE_LENGTH)] most: usize, oninput: EventHandler<String>) -> Element {
+    let first = use_hook(|| value.clone());
+    // An address can be longer than a name.
+    let most = (long && most > MAX_LINE_LENGTH || !long && label != "Address" && !label.contains("Link") && !label.contains("leads")).then_some(most as i64);
+    rsx! {
+        // Not inside the label: what is typed would be a part of its name.
+        div { class: "field",
+            label { r#for: "{id}", "{label}" }
+            if long {
+                textarea { id: "{id}", rows: 3, maxlength: most, initial_value: "{first}", oninput: move |event| oninput.call(event.value()) }
+            } else {
+                input { id: "{id}", maxlength: most, initial_value: "{first}", oninput: move |event| oninput.call(event.value()) }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn link(title: &str, url: &str) -> PageLink {
+        PageLink { title: title.into(), url: url.into(), color: String::new() }
+    }
+
+    fn links(links: Vec<PageLink>) -> PageBlock {
+        PageBlock::Links { title: String::new(), side: Side::Left, links }
+    }
+
+    #[test]
+    fn empty_parts_are_not_saved_and_bad_links_are_said() {
+        let parts = [
+            (0, PageBlock::Text { title: " ".into(), side: Side::Left, text: String::new() }), (1, links(vec![link("", ""), link("A", " https://a.example ")])),
+            (2, PageBlock::Gallery { title: "Art".into(), side: Side::Right, albums: vec![no_album()] }), (3, PageBlock::Music { title: String::new(), side: Side::Right, records: vec![no_record()] }),
+            (4, PageBlock::Song { title: String::new(), side: Side::Left, url: " ".into(), player: None }),
+        ];
+        let page = saved(&parts);
+        assert_eq!(page, [links(vec![link("A", "https://a.example")])]);
+        assert_eq!(wrong_with(&page), None);
+        assert!(wrong_with(&[links(vec![link("x", "javascript:alert(1)")])]).is_some());
+        assert!(wrong_with(&[PageBlock::Song { title: String::new(), side: Side::Left, url: "http://a.example".into(), player: None }]).is_some());
+        assert!(wrong_with(&[links(vec![link("x", "https://a.example"); MAX_PAGE_LINKS + 1])]).is_some());
+        assert!(wrong_with(&[PageBlock::Unknown]).is_some());
+    }
+
+    #[test]
+    fn parts_keep_to_their_side() {
+        let line = |side| PageBlock::Divider { side, stroke: Stroke::Line };
+        let mut parts = vec![];
+        for (key, side) in [(0, Side::Right), (1, Side::Left), (2, Side::Right), (3, Side::Left)] {
+            put(&mut parts, key, line(side));
+        }
+        assert_eq!(parts.iter().map(|(key, _)| *key).collect::<Vec<_>>(), [1, 3, 0, 2]);
+    }
+
+    #[test]
+    fn every_look_is_sane_and_reads_well() {
+        for (name, look) in looks() {
+            assert!(look.is_sane() && contrast(&look.text, &look.block) >= 4.5 && contrast(&look.link, &look.block) >= 3.0, "{name}");
+        }
+    }
+
+    #[test]
+    fn words_are_tidied() {
+        assert_eq!(tags(" fox, #art,, "), ["fox", "art"]);
+        assert_eq!(song_name("my_song.mp3"), "my song");
+        assert_eq!(song_name(".mp3"), "A song");
+    }
+}

@@ -2,12 +2,12 @@
 //! tell. Posts of other servers are stored as they come, so that reading a feed waits for nobody.
 use std::{collections::BTreeSet, time::Duration};
 
-use purrlor_protocol::{Account, Answer, Audience, Code, Embed, File, Id, MAX_BIO, MAX_DISPLAY, MAX_POST_FILES, MAX_STORY, MAX_TEXT, MAX_TITLE, News, Page, PageBlock, Person, Post, Profile, STORY_LIFE, Shows, encode, hash_of, is_hash, is_page_link};
+use purrlor_protocol::{Account, Answer, Audience, Code, Embed, File, Id, MAX_BIO, MAX_BLOCKS, MAX_DISPLAY, MAX_POST_FILES, MAX_STORY, MAX_TEXT, MAX_TITLE, News, Page, PageBlock, PageStyle, Person, Post, Profile, STORY_LIFE, Shows, encode, hash_of, is_hash};
 use sqlx::{PgConnection, types::Uuid};
 use tokio::time::timeout;
 
 use super::{Peer, files, malformed, people};
-use crate::{App, error::Result, log::now, notify::Job, posts, stories::live};
+use crate::{App, error::Result, log::now, notify::Job, pages, posts, stories::live};
 
 /// Changes in one frame.
 pub const PART: usize = 25;
@@ -254,34 +254,42 @@ pub async fn store_person(app: &App, db: &mut PgConnection, peer: &Peer, person:
 
 /// Stores a whole profile, for when its server is away.
 pub async fn store_profile(app: &App, db: &mut PgConnection, peer: &Peer, profile: &Profile) -> Result<()> {
-    if !peer.owns(&profile.person.name) || profile.bio.chars().count() > MAX_BIO || profile.color.len() > 20 || encode(&profile.page).len() > 256 * 1024 || !store_person(app, db, peer, &profile.person).await? {
+    if !peer.owns(&profile.person.name) || profile.bio.chars().count() > MAX_BIO || profile.color.len() > 20 || encode(&profile.page).len() > 2 * pages::PAGE || !store_person(app, db, peer, &profile.person).await? {
         return Err(malformed(peer, "a profile"));
     }
     let mut page = Page::default();
     for block in &profile.page.0 {
-        // Links lead only to sites, as here.
-        let fine = match block {
-            PageBlock::Links { links } => links.iter().all(|link| is_page_link(&link.url)),
-            PageBlock::Unknown => false,
-            _ => true,
-        };
-        if fine {
-            page.0.push(block.clone());
+        // Each by itself, so that one this server wouldn't take doesn't keep the rest from showing.
+        let mut one = Page(vec![block.clone()]);
+        if pages::check(&mut one).is_ok() {
+            page.0.append(&mut one.0);
         }
     }
-    let mut shown: Vec<String> = Vec::new();
-    for file in page.0.iter().flat_map(|block| block.files()).chain(&profile.banner) {
+    page.0.truncate(MAX_BLOCKS);
+    for block in &mut page.0 {
+        match block {
+            // Players come only from the link itself, as here.
+            PageBlock::Song { url, player, .. } => *player = crate::embed::player_of(url),
+            PageBlock::Spaces { spaces, .. } => spaces.iter_mut().for_each(|space| space.server = Some(space.server.take().unwrap_or_else(|| peer.domain.clone()))),
+            PageBlock::Friends { people, .. } => people.retain(|person| person.display.chars().count() <= MAX_DISPLAY && person.name.len() <= 400),
+            _ => {}
+        }
+    }
+    let style = profile.style.clone().filter(|style| style.is_sane());
+    let mut noted: BTreeSet<String> = BTreeSet::new();
+    for file in page.files().chain(&profile.banner).chain(style.as_deref().and_then(PageStyle::picture)) {
         if files::note(app, db, &peer.domain, file).await? {
-            shown.push(file.hash().into());
+            noted.insert(file.hash().into());
         }
     }
-    shown.extend(profile.person.avatar.as_deref().map(hash_of).filter(|hash| is_hash(hash)).map(str::to_owned));
-    shown.sort();
-    shown.dedup();
+    let avatar = profile.person.avatar.as_deref().filter(|avatar| is_hash(hash_of(avatar)));
+    noted.extend(avatar.map(|avatar| hash_of(avatar).to_owned()));
+    let (hashes, members) = pages::files_of(avatar, profile.banner.as_ref(), &page, style.as_deref());
+    let shown = hashes.into_iter().zip(members).filter(|(hash, _)| noted.contains(hash)).unzip();
     let account = profile.person.account.0;
-    sqlx::query("update profiles set bio = $2, color = $3, banner = $4, page = $5 where account = $1").bind(account).bind(&profile.bio).bind(&profile.color).bind(profile.banner.as_ref().map(encode)).bind((!page.0.is_empty()).then(|| encode(&page))).execute(&mut *db).await?;
-    sqlx::query("delete from profile_media where account = $1 and hash <> all($2)").bind(account).bind(&shown).execute(&mut *db).await?;
-    sqlx::query("insert into profile_media (account, hash) select $1, unnest($2::text[]) on conflict do nothing").bind(account).bind(&shown).execute(db).await?;
+    sqlx::query("insert into profiles (account) values ($1) on conflict do nothing").bind(account).execute(&mut *db).await?;
+    sqlx::query("update profiles set bio = $2, color = $3, banner = $4, page = $5, style = $6 where account = $1").bind(account).bind(&profile.bio).bind(&profile.color).bind(profile.banner.as_ref().map(encode)).bind((!page.0.is_empty()).then(|| encode(&page))).bind(style.as_ref().map(encode)).execute(&mut *db).await?;
+    pages::keep_files(db, account, &shown).await?;
     Ok(())
 }
 

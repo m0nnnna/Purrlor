@@ -375,12 +375,53 @@ async fn files_go_with_what_they_are_in(db: PgPool) {
 }
 
 #[sqlx::test]
+async fn pages_and_guestbooks_work_between_servers(db: PgPool) {
+    let two = Two::new(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let mut tofu = Cat::new(&two.purr, "tofu").await;
+    let (wall, art) = (upload(&two.purr, &mochi.token, &png(20, 20, 1)).await, upload(&two.purr, &mochi.token, &png(20, 20, 2)).await);
+    let style = PageStyle { background: Background::Picture { file: wall.clone(), fit: Fit::Tile }, heading: Font::Comic, ..PageStyle::default() };
+    let friend = |account| Person { account, name: String::new(), display: String::new(), avatar: None };
+    let page = Page(vec![
+        PageBlock::Gallery { title: "Art".into(), side: Side::Left, albums: vec![Album { pieces: vec![Piece { file: art.clone(), mature: true, ..Piece::default() }], ..Album::default() }] },
+        PageBlock::Friends { title: String::new(), side: Side::Right, people: vec![friend(tofu.id)] },
+        PageBlock::Guestbook { title: "Say hi".into(), side: Side::Right, followed: false, wait: 0, words: vec!["dog".into()] },
+    ]);
+    mochi.ok(Action::ProfileChange { display: None, bio: None, color: None, avatar: None, banner: None, page: Some(page), style: Some(Box::new(style)), plain: false }).await;
+    tofu.ok(Action::FollowPerson { account: mochi.id, following: true }).await;
+
+    let Ok(Answer::Profile { profile, .. }) = luna.live.get(Query::Profile { name: "@mochi:purr.example".into() }).await else { panic!() };
+    let look = profile.style.unwrap();
+    assert_eq!((look.heading, look.picture().unwrap().hash()), (Font::Comic, wall.hash()));
+    assert!(matches!(&profile.page.0[1], PageBlock::Friends { people, .. } if people.len() == 1 && people[0].name == tofu.name), "{:?}", profile.page);
+    assert!(matches!(&profile.page.0[2], PageBlock::Guestbook { words, .. } if words.is_empty()));
+    for file in [&wall, &art] {
+        let query = luna.live.address(&format!("{PURR}/{}", file.hash())).await.expect("an address");
+        assert_eq!(two.meow.fetch(&format!("{PURR}/{}", file.hash()), &query).await.status().as_u16(), 200);
+    }
+    // Written there by someone of here, read by both, and taken out again.
+    let signature = Id::new();
+    luna.ok(Action::GuestbookSign { account: mochi.id, signature, text: "From afar".into() }).await;
+    assert!(luna.live.act(Action::GuestbookSign { account: mochi.id, signature: Id::new(), text: "a dog".into() }).await.is_err());
+    for cat in [&mut mochi, &mut luna] {
+        let Ok(Answer::Guestbook { signatures, .. }) = cat.live.get(Query::Guestbook { account: profile.person.account, before: None }).await else { panic!() };
+        assert_eq!(signatures.iter().map(|one| (one.id, one.by.name.as_str(), one.text.as_str())).collect::<Vec<_>>(), [(signature, "@luna:meow.example", "From afar")]);
+    }
+    tofu.ok(Action::GuestbookRemove { account: mochi.id, signature }).await;
+    let left = async |db: &PgPool| sqlx::query_scalar::<_, i64>("select count(*) from guestbook").fetch_one(db).await.unwrap();
+    assert_eq!(left(&two.purr.db).await, 1, "not by anybody");
+    luna.ok(Action::GuestbookRemove { account: mochi.id, signature }).await;
+    assert_eq!((left(&two.purr.db).await, left(&two.meow.db).await), (0, 0));
+}
+
+#[sqlx::test]
 async fn posts_of_followed_people_come_by_themselves(db: PgPool) {
     let two = Two::new(db).await;
     let mut mochi = Cat::new(&two.purr, "mochi").await;
     let mut luna = Cat::new(&two.meow, "luna").await;
     let old = mochi.post(Audience::Public, "from before").await;
-    mochi.ok(Action::ProfileChange { display: Some("Mochi the Cat".into()), bio: Some("I nap".into()), color: None, avatar: None, banner: None, page: None }).await;
+    mochi.ok(Action::ProfileChange { display: Some("Mochi the Cat".into()), bio: Some("I nap".into()), color: None, avatar: None, banner: None, page: None, style: None, plain: false }).await;
 
     let Ok(Answer::Profile { profile, .. }) = luna.live.get(Query::Profile { name: "@mochi:purr.example".into() }).await else { panic!() };
     assert_eq!((profile.person.display.as_str(), profile.bio.as_str(), profile.person.account), ("Mochi the Cat", "I nap", mochi.id));
@@ -915,7 +956,7 @@ async fn all_the_news_again_changes_nothing(db: PgPool) {
     two.share().await;
     let mut mochi = Cat::new(&two.purr, "mochi").await;
     let mut luna = Cat::new(&two.meow, "luna").await;
-    mochi.ok(Action::ProfileChange { display: Some("Mochi".into()), bio: None, color: None, avatar: None, banner: None, page: None }).await;
+    mochi.ok(Action::ProfileChange { display: Some("Mochi".into()), bio: None, color: None, avatar: None, banner: None, page: None, style: None, plain: false }).await;
     let (space, _) = mochi.live.space().await;
     luna.join(space, PURR).await;
     keys(&mut mochi, 10).await;
@@ -1113,7 +1154,7 @@ async fn people_are_found_as_their_name_is_typed(db: PgPool) {
     assert_eq!(sqlx::query_scalar::<_, i64>("select count(*) from accounts where server is not null").fetch_one(&two.purr.db).await.unwrap(), 0);
 
     // By what they like to be called, which their server knows.
-    tofu.ok(Action::ProfileChange { display: Some("Sleepy One".into()), bio: None, color: None, avatar: None, banner: None, page: None }).await;
+    tofu.ok(Action::ProfileChange { display: Some("Sleepy One".into()), bio: None, color: None, avatar: None, banner: None, page: None, style: None, plain: false }).await;
     assert_eq!(find(&mut mochi, "sleepy", true).await, [named("tofu", MEOW)]);
 
     // Someone who is known here is found here at once, after those of this server that fit as well.
@@ -1148,7 +1189,7 @@ async fn a_picture_of_someone_elsewhere_comes_and_changes(db: PgPool) {
     mochi.ok(Action::InviteCreate { space, invite, uses: None, hours: None }).await;
     luna.ok(Action::SpaceJoin { space, invite: Some(invite), server: Some(PURR.into()) }).await;
     let face = upload(&two.meow, &luna.token, &png(64, 64, 9)).await;
-    luna.ok(Action::ProfileChange { display: None, bio: None, color: None, avatar: Some(face.media.clone()), banner: None, page: None }).await;
+    luna.ok(Action::ProfileChange { display: None, bio: None, color: None, avatar: Some(face.media.clone()), banner: None, page: None, style: None, plain: false }).await;
     let mut there = None;
     for _ in 0..100 {
         let Ok(Answer::People { people, .. }) = mochi.live.get(Query::Faces { names: vec![name.clone()] }).await else { panic!() };

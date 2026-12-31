@@ -11,7 +11,7 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
-use purrlor_protocol::{Address as Opens, Addresses, Code, Embed, File, Id, POSTS, Page, Post, Profile, PublicPosts, PublicProfile, Shows, decode, is_hash, shows};
+use purrlor_protocol::{Address as Opens, Addresses, Code, Embed, File, Id, POSTS, PageBlock, PageStyle, Post, Profile, PublicPosts, PublicProfile, Shows, decode, is_hash, shows};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgConnection, types::Uuid};
 
@@ -19,7 +19,7 @@ use crate::{
     App,
     auth::sessions::{Address, SignedIn},
     error::Result,
-    posts::{self, Someone, shared, stays},
+    pages, posts::{self, Someone, shared, stays},
     read,
 };
 
@@ -158,13 +158,14 @@ struct Found {
     color: Option<String>,
     banner: Option<Vec<u8>>,
     page: Option<Vec<u8>>,
+    style: Option<Vec<u8>>,
 }
 
 /// The one question whether there is a page to show, so that nobody of a name and someone who hasn't switched
 /// theirs on take the same work to answer.
 async fn found(app: &App, db: &mut PgConnection, name: &str) -> Result<Found> {
     let found: Option<Found> = sqlx::query_as(concat!(
-        "select a.id as account, a.name, o.display, o.avatar, o.bio, o.color, o.banner, o.page
+        "select a.id as account, a.name, o.display, o.avatar, o.bio, o.color, o.banner, o.page, o.style
          from accounts a left join profiles o on o.account = a.id where a.name = $1 and ", opted_in!(),
     )).bind(app.stored_name(name)).fetch_optional(db).await?;
     Ok(found.ok_or(Code::NotFound)?)
@@ -173,13 +174,22 @@ async fn found(app: &App, db: &mut PgConnection, name: &str) -> Result<Found> {
 async fn shown(app: &App, db: &mut PgConnection, name: &str) -> Result<PublicProfile> {
     let row = found(app, db, name).await?;
     let banner: Option<File> = row.banner.and_then(|bytes| decode(&bytes).ok());
-    let page: Page = row.page.and_then(|bytes| decode(&bytes).ok()).unwrap_or_default();
     let person = row.person.person(app);
+    let (page, style) = pages::read(row.page, row.style);
+    let mut page = page.for_visitors();
+    pages::fill(app, db, person.account, None, &mut page).await?;
     let (mut files, query) = (Files::default(), format!("of={}", person.name.trim_start_matches('@').split(':').next().unwrap_or_default()));
     files.add(&person.avatar, &query);
     files.files(&banner, &query);
-    files.files(page.0.iter().flat_map(|block| block.files()), &query);
-    let profile = Profile { person, bio: row.bio.unwrap_or_default(), color: row.color.unwrap_or_default(), banner, page, following: false };
+    files.files(page.files().chain(style.as_deref().and_then(PageStyle::picture)), &query);
+    for block in &page.0 {
+        if let PageBlock::Friends { people, .. } = block {
+            for friend in people {
+                files.add(&friend.avatar, &format!("of={}", friend.name.trim_start_matches('@').split(':').next().unwrap_or_default()));
+            }
+        }
+    }
+    let profile = Profile { person, bio: row.bio.unwrap_or_default(), color: row.color.unwrap_or_default(), banner, page, style, brought: false, following: false };
     Ok(PublicProfile { profile, files: files.done() })
 }
 
@@ -211,7 +221,7 @@ pub(crate) async fn file(app: &App, address: &str, hash: &str, by: &By) -> Resul
         )).bind(post.0).bind(hash).fetch_optional(&app.db).await?,
         By::Of(name) => sqlx::query_as(concat!(
             "select m.type, m.thumb from media m where m.hash = $2 and m.here and exists (
-                 select from accounts a join profile_media pm on pm.account = a.id where a.name = $1 and pm.hash = m.hash and ", opted_in!(), ")",
+                 select from accounts a join profile_media pm on pm.account = a.id where a.name = $1 and pm.hash = m.hash and not pm.members and ", opted_in!(), ")",
         )).bind(app.stored_name(name)).bind(hash).fetch_optional(&app.db).await?,
     };
     let found = found.filter(|(kind, _)| shows(kind) != Shows::Nothing).ok_or(Code::NotFound)?;

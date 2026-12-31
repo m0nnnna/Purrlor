@@ -2,15 +2,15 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use purrlor_protocol::{
-    Audience, File, Id, LogId, MAX_BIO, MAX_BLOCKS, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_EMOTES, MAX_FOLLOWS, MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_PAGE_LINKS, MAX_PAGE_PICTURES, MAX_PEOPLE, MAX_PINS, MAX_REACTIONS, MAX_TEXT, MAX_TITLE, MAX_WORD, MAX_WORDS,
-    Marks, Mentions, Page, PageBlock, PageLink, Permission, Poll, Reaction, Replies, Shows, encode, is_page_link, is_reaction, shows,
+    Audience, File, Id, LogId, MAX_BIO, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_EMOTES, MAX_FOLLOWS, MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_CAPTION, MAX_FRIENDS, MAX_LINE_LENGTH, MAX_PAGE_SPACES, MAX_PEOPLE, MAX_PINS, MAX_REACTIONS, MAX_SIGNATURE, MAX_TAGS, MAX_TEXT, MAX_TITLE, MAX_WAIT, MAX_WORD, MAX_WORDS,
+    Album, Background, Border, Effect, Fit, Font, Marks, Mentions, Page, PageBlock, PageLink, PageSpace, PageStyle, Permission, Person, Piece, Poll, Reaction, Record, Replies, Shows, Side, Stroke, Track, encode, is_color, is_page_link, is_reaction, shows,
     text::{self as written, Mention},
 };
 use serde_json::Value;
 use sqlx::{PgConnection, types::Uuid};
 
 use super::{Kept, Tally, id, old::{Event, Room, World, text}, say::{self, Words}, uuid};
-use crate::{App, error::{Error, Result}, media};
+use crate::{App, error::{Error, Result}, media, pages};
 
 pub const EMOTES: &str = "im.ponies.room_emotes";
 const POST: &str = "xyz.nekous.post";
@@ -198,7 +198,7 @@ impl<'a> Writer<'a> {
     async fn clear(&mut self) -> Result<()> {
         sqlx::query("delete from spaces using old_spaces where old_spaces.space = spaces.id").execute(&mut *self.db).await?;
         let people: Vec<Uuid> = self.people.values().map(|(id, _)| id.0).collect();
-        for table in ["posts", "follows", "blocks", "profile_media", "profiles", "old_data"] {
+        for table in ["posts", "follows", "blocks", "profile_media", "profiles", "guestbook", "old_data"] {
             sqlx::query(sqlx::AssertSqlSafe(format!("delete from {table} where account = any($1)"))).bind(&people).execute(&mut *self.db).await?;
         }
         Ok(())
@@ -710,28 +710,34 @@ impl<'a> Writer<'a> {
             let profile = &person.profile;
             let (avatar, banner) = (self.picture(&profile["avatar_url"]), self.picture(&profile["xyz.nekous.banner_url"]));
             let color = Some(text_of(profile, "xyz.nekous.name_color").to_lowercase()).filter(|color| is_color(color)).unwrap_or_default();
-            let mut page = Page::default();
+            let (mut page, mut style) = (Page::default(), None);
             // The newest room of theirs with a page, if there is more than one.
             let own = world.rooms.values().filter(|room| room.feed() == Some(name) && text(room.set("xyz.nekous.feed"), &["spaceId"]).is_empty());
             for room in own {
                 let old = room.set("xyz.nekous.profile_page");
-                if old["blocks"].as_array().is_some_and(|blocks| !blocks.is_empty()) {
-                    page = self.page(old);
+                if old["version"].is_number() {
+                    (page, style) = (self.page(old), self.style(&old["style"]));
                 }
                 for event in room.settings().filter(|event| event.kind.starts_with("xyz.nekous.") && !matches!(event.kind.as_str(), "xyz.nekous.feed" | "xyz.nekous.public_web" | "xyz.nekous.video" | "xyz.nekous.channel_type") && event.content.as_object().is_some_and(|content| !content.is_empty())) {
                     self.later(me, &format!("{} {}", event.kind, event.key.as_deref().unwrap_or_default()), &event.content).await?;
                 }
                 let notes = room.history.iter().filter(|event| event.key.is_none() && !event.gone && matches!(event.kind.as_str(), "xyz.nekous.guestbook" | "xyz.nekous.commission_consent"));
                 for event in notes {
+                    let said = say::cut(text_of(&event.content, "body"), MAX_SIGNATURE);
+                    if let Some(by) = self.local(&event.by).filter(|_| event.kind == "xyz.nekous.guestbook" && !said.is_empty()) {
+                        sqlx::query("insert into guestbook (id, account, by, text, at) values ($1, $2, $3, $4, $5)").bind(uuid(&event.id)).bind(me).bind(by).bind(said).bind(event.at).execute(&mut *self.db).await?;
+                        continue;
+                    }
                     let about = event.content.clone();
                     self.later(me, &event.kind, &serde_json::json!({ "id": event.id, "by": self.full(&event.by), "at": event.at, "content": about })).await?;
                 }
             }
-            sqlx::query("insert into profiles (account, display, bio, color, avatar, banner, page) values ($1, $2, $3, $4, $5, $6, $7)")
+            let brought = !page.0.is_empty() || style.is_some();
+            sqlx::query("insert into profiles (account, display, bio, color, avatar, banner, page, style, brought) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)")
                 .bind(me).bind(crate::embed::html::line(text_of(profile, "displayname"), MAX_DISPLAY)).bind(say::cut(text_of(profile, "xyz.nekous.bio"), MAX_BIO)).bind(color)
-                .bind(avatar.as_ref().map(File::hash)).bind(banner.as_ref().map(encode)).bind((!page.0.is_empty()).then(|| encode(&page))).execute(&mut *self.db).await?;
-            let shown: BTreeSet<&str> = page.0.iter().flat_map(|block| block.files()).chain(&avatar).chain(&banner).map(File::hash).collect();
-            sqlx::query("insert into profile_media (account, hash) select $1, unnest($2::text[])").bind(me).bind(shown.into_iter().collect::<Vec<_>>()).execute(&mut *self.db).await?;
+                .bind(avatar.as_ref().map(File::hash)).bind(banner.as_ref().map(encode)).bind((!page.0.is_empty()).then(|| encode(&page))).bind(style.as_ref().map(encode)).bind(brought).execute(&mut *self.db).await?;
+            let shown = pages::files_of(avatar.as_ref().map(File::hash), banner.as_ref(), &page, style.as_ref());
+            pages::keep_files(&mut *self.db, me, &shown).await?;
         }
         Ok(())
     }
@@ -752,45 +758,116 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    /// How a page looked, or `None` if that was how the old app looked itself.
+    fn style(&self, old: &Value) -> Option<PageStyle> {
+        // What a page had that said nothing else.
+        let was = PageStyle {
+            back: "#0d0a13".into(), text: "#f4effa".into(), accent: "#ffb547".into(), link: "#ffcb7a".into(), block: "#1a1524".into(), line: "#2b2439".into(),
+            background: Background::Plain, heading: Font::Display, body: Font::Figtree, corners: 12, border: Border::Solid, solid: 90, effect: Effect::None,
+        };
+        let color = |value: &Value, fallback: &str| value.as_str().map(str::to_lowercase).filter(|color| is_color(color)).unwrap_or_else(|| fallback.into());
+        let whole = |value: &Value, fallback: u8, from: u8, to: u8| value.as_f64().map_or(fallback, |number| number.round().clamp(from.into(), to.into()) as u8);
+        let (colors, back) = (&old["colors"], &old["background"]);
+        let background = match text_of(back, "kind") {
+            "gradient" if [&back["from"], &back["to"]].into_iter().all(|end| end.as_str().is_some_and(is_color)) => Background::Blend {
+                from: color(&back["from"], ""), to: color(&back["to"], ""), turn: back["angle"].as_f64().map_or(180, |turn| turn.round().clamp(0., 359.) as u16),
+            },
+            "image" => self.picture(&back["url"]).map_or(Background::Plain, |file| Background::Picture { file, fit: if back["fit"] == "tile" { Fit::Tile } else { Fit::Fill } }),
+            _ => Background::Plain,
+        };
+        // It was a part of one before it was in hundredths.
+        let solid = old["blockOpacity"].as_f64().map_or(was.solid, |part| (if part > 1. { part } else { part * 100. }).round().clamp(30., 100.) as u8);
+        let style = PageStyle {
+            back: color(&colors["bg"], &was.back), text: color(&colors["text"], &was.text), accent: color(&colors["accent"], &was.accent), link: color(&colors["link"], &was.link),
+            block: color(&colors["block"], &was.block), line: color(&old["borderColor"], &was.line), background,
+            heading: choice(&old["fonts"]["heading"], was.heading), body: choice(&old["fonts"]["body"], was.body),
+            corners: whole(&old["corners"], was.corners, 0, 32), border: choice(&old["border"], was.border), solid, effect: choice(&old["effect"], was.effect),
+        };
+        (style != was).then_some(style)
+    }
+
     /// The parts of a page that there are here. The others wait in `old_data`.
     fn page(&self, old: &Value) -> Page {
-        let (mut page, mut pictures) = (Page::default(), 0);
+        let mut page = Page::default();
         for block in old["blocks"].as_array().into_iter().flatten() {
-            let title = say::cut(text_of(block, "title"), 100);
-            match text_of(block, "type") {
-                "text" => {
-                    let text = say::cut(&self.said(&serde_json::json!({ "body": block["body"], "formatted_body": block["formatted"] })), MAX_COMMENT);
-                    if !title.is_empty() || !text.is_empty() {
-                        page.0.push(PageBlock::Text { title, text });
-                    }
-                }
-                "links" => {
-                    let links: Vec<PageLink> = block["items"].as_array().into_iter().flatten().map(|link| PageLink { title: say::cut(text_of(link, "label"), 100), url: text_of(link, "url").into() }).filter(|link| is_page_link(&link.url)).take(MAX_PAGE_LINKS).collect();
-                    if !links.is_empty() {
-                        page.0.push(PageBlock::Links { links });
-                    }
-                }
-                "image" => if let Some(file) = self.picture(&block["url"]).filter(|_| pictures < MAX_PAGE_PICTURES) {
-                    pictures += 1;
-                    page.0.push(PageBlock::Picture { file, caption: say::cut(text_of(block, "caption"), 200) });
-                },
-                "gallery" | "art" => {
-                    let albums = block["albums"].as_array().cloned().unwrap_or_else(|| vec![serde_json::json!({ "pieces": block["images"] })]);
-                    for album in albums {
-                        // Mature ones wait until pictures can be hidden here.
-                        let pieces = album["pieces"].as_array().into_iter().flatten().filter(|piece| piece["rating"] != "mature");
-                        let files: Vec<File> = pieces.filter_map(|piece| self.picture(&piece["url"])).take(MAX_PAGE_PICTURES - pictures).collect();
-                        pictures += files.len();
-                        if !files.is_empty() {
-                            page.0.push(PageBlock::Gallery { files });
-                        }
-                    }
-                }
-                _ => {}
+            let Some(block) = self.block(block) else { continue };
+            // One that would be too much is left out, and what fits after it still comes.
+            page.0.push(block);
+            if pages::check(&mut page).is_err() {
+                page.0.pop();
             }
         }
-        page.0.truncate(MAX_BLOCKS);
         page
+    }
+
+    fn block(&self, block: &Value) -> Option<PageBlock> {
+        let line = |value: &Value, key: &str, most: usize| crate::embed::html::line(&say::cut(text_of(value, key), most), most);
+        let (kind, title) = (text_of(block, "type"), line(block, "title", MAX_LINE_LENGTH));
+        let side = match (text_of(block, "side"), kind) {
+            ("left", _) => Side::Left,
+            ("right", _) | (_, "gallery" | "art" | "music" | "friends" | "guestbook") => Side::Right,
+            _ => Side::Left,
+        };
+        Some(match kind {
+            "text" => PageBlock::Text { title, side, text: say::cut(&self.said(&serde_json::json!({ "body": block["body"], "formatted_body": block["formatted"] })), MAX_COMMENT) },
+            "links" => {
+                let links = all(block, "items").iter().map(|link| PageLink {
+                    title: line(link, "label", MAX_LINE_LENGTH), url: text_of(link, "url").into(), color: Some(text_of(link, "color").to_lowercase()).filter(|color| is_color(color)).unwrap_or_default(),
+                }).filter(|link| is_page_link(&link.url)).collect();
+                PageBlock::Links { title, side, links }
+            }
+            "image" => PageBlock::Picture { side, file: self.picture(&block["url"])?, caption: line(block, "caption", MAX_CAPTION), link: Some(text_of(block, "link")).filter(|link| is_page_link(link)).unwrap_or_default().into() },
+            "gallery" | "art" => {
+                let piece = |piece: &Value, about: &str, mature: bool| Some(Piece {
+                    file: self.picture(&piece["url"])?, title: line(piece, "title", MAX_LINE_LENGTH), about: line(piece, about, MAX_CAPTION),
+                    tags: all(piece, "tags").iter().filter_map(Value::as_str).map(|tag| say::cut(tag.trim_start_matches('#'), 24)).take(MAX_TAGS).collect(), mature,
+                });
+                let rated = kind == "art" || block["ratings"] == true;
+                let mut albums: Vec<Album> = all(block, "albums").iter().map(|album| Album {
+                    title: line(album, "title", MAX_LINE_LENGTH), about: line(album, "description", MAX_CAPTION),
+                    pieces: all(album, "pieces").iter().filter_map(|one| piece(one, "description", rated && one["rating"] == "mature")).collect(),
+                }).collect();
+                // Before there were albums.
+                albums.push(Album { pieces: all(block, "images").iter().filter_map(|one| piece(one, "caption", false)).collect(), ..Album::default() });
+                albums.retain(|album| !album.pieces.is_empty());
+                PageBlock::Gallery { title, side, albums }
+            }
+            "song" => PageBlock::Song { title, side, url: text_of(block, "url").into(), player: crate::embed::player_of(text_of(block, "url")) },
+            "music" => {
+                let tracks = |album: &Value| all(album, "tracks").iter().filter_map(|track| Some(Track {
+                    file: track["url"].as_str().and_then(|address| self.file(address)).filter(|file| shows(&file.kind) == Shows::Audio)?,
+                    title: line(track, "title", MAX_LINE_LENGTH), artist: line(track, "artist", MAX_LINE_LENGTH), seconds: track["duration"].as_f64().map_or(0, |seconds| seconds.clamp(0., 86_400.) as u32),
+                })).collect::<Vec<_>>();
+                let mut records: Vec<Record> = all(block, "albums").iter().map(|album| Record {
+                    title: line(album, "title", MAX_LINE_LENGTH), year: album["year"].as_u64().filter(|year| (1000..=2200).contains(year)).map(|year| year as u16),
+                    about: line(album, "description", MAX_CAPTION), cover: self.picture(&album["cover"]), tracks: tracks(album),
+                }).collect();
+                records.push(Record { tracks: tracks(block), ..Record::default() });
+                records.retain(|record| !record.tracks.is_empty());
+                PageBlock::Music { title, side, records }
+            }
+            "friends" => {
+                let people: Vec<Person> = all(block, "users").iter().filter_map(|who| self.local(who.as_str()?)).take(MAX_FRIENDS)
+                    .map(|account| Person { account: Id(account), name: String::new(), display: String::new(), avatar: None }).collect();
+                if people.is_empty() {
+                    return None;
+                }
+                PageBlock::Friends { title, side, people }
+            }
+            "spaces" => {
+                let spaces: Vec<PageSpace> = all(block, "spaces").iter().filter_map(|space| Some(PageSpace { space: *self.spaces.get(text_of(space, "roomId"))?, name: line(space, "name", MAX_LINE_LENGTH), server: None })).take(MAX_PAGE_SPACES).collect();
+                if spaces.is_empty() {
+                    return None;
+                }
+                PageBlock::Spaces { title, side, spaces }
+            }
+            "guestbook" => PageBlock::Guestbook {
+                title, side, followed: block["who"] == "following", wait: block["slowmode"].as_f64().map_or(0, |wait| wait.clamp(0., MAX_WAIT.into()) as u32),
+                words: all(block, "blockedWords").iter().filter_map(Value::as_str).map(|word| say::cut(word, MAX_WORD)).filter(|word| !word.is_empty()).take(MAX_WORDS).collect(),
+            },
+            "divider" => PageBlock::Divider { side, stroke: if block["style"] == "dots" { Stroke::Dots } else { Stroke::Line } },
+            _ => return None,
+        })
     }
 
     // ---- Posts ----
@@ -1083,8 +1160,17 @@ fn text_of<'a>(value: &'a Value, key: &str) -> &'a str {
     text(value, &[key])
 }
 
-fn is_color(color: &str) -> bool {
-    color.strip_prefix('#').is_some_and(|rest| rest.len() == 6 && rest.bytes().all(|byte| byte.is_ascii_hexdigit()))
+fn all<'v>(value: &'v Value, key: &str) -> &'v [Value] {
+    value[key].as_array().map(Vec::as_slice).unwrap_or_default()
+}
+
+/// One of a fixed set by what the old app called it, which is what it is called here.
+fn choice<T: serde::de::DeserializeOwned>(value: &Value, fallback: T) -> T {
+    // The old app knew no more than there are here, but a page can say anything.
+    match value.as_str() {
+        Some(name) if !name.is_empty() => serde_json::from_value(value.clone()).unwrap_or(fallback),
+        _ => fallback,
+    }
 }
 
 /// What everyone in a Space may do.

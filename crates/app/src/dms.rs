@@ -254,8 +254,9 @@ async fn find(app: App, search: Signal<String>, mut found: Signal<Found>) {
 
 /// People to pick from: those in this person's Spaces, and as soon as something is typed everyone who fits, here and on
 /// the servers this one knows.
+/// `word` stands before who was picked.
 #[component]
-fn People(chosen: Signal<Vec<Account>>, except: Vec<Id>) -> Element {
+pub fn People(chosen: Signal<Vec<Account>>, except: Vec<Id>, #[props(default = "To")] word: &'static str) -> Element {
     let app = use_app();
     let spaces = use_memo(move || app.look(|store| store.spaces()));
     let mut at = use_signal(|| app.note("last").and_then(|last| last.parse::<Id>().ok()));
@@ -355,7 +356,7 @@ fn People(chosen: Signal<Vec<Account>>, except: Vec<Id>) -> Element {
             }
         }
         if !picked.is_empty() {
-            p { class: "quiet", role: "status", "To: {picked}" }
+            p { class: "quiet", role: "status", "{word}: {picked}" }
         }
     }
 }

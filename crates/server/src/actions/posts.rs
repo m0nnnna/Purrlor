@@ -1,10 +1,10 @@
 //! Posts, comments, likes, follows and profiles.
 use std::collections::{BTreeMap, BTreeSet};
 
-use purrlor_protocol::{Audience, Happened, MAX_BIO, MAX_BLOCKS, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_FOLLOWS, MAX_PAGE_LINKS, MAX_PAGE_PICTURES, MAX_PEOPLE, MAX_POST_FILES, MAX_TITLE, MAX_VIDEOS, Page, PageBlock, Shows, Told, Video, VideoChange, is_page_link, text::Mention};
+use purrlor_protocol::{Audience, Background, Happened, MAX_BIO, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_FOLLOWS, MAX_PEOPLE, MAX_POST_FILES, MAX_SIGNATURE, MAX_TITLE, MAX_VIDEOS, Page, PageBlock, PageStyle, Person, Shows, Told, Video, VideoChange, text::Mention};
 
 use super::*;
-use crate::posts::{audience, heeds, seen, sees};
+use crate::{pages, posts::{audience, heeds, seen, sees}};
 
 /// A post as those who change it need it.
 #[derive(FromRow)]
@@ -618,7 +618,8 @@ impl Doing<'_> {
         file.filter(|file| file.shown_as() == Shows::Picture).map(Some).ok_or_else(|| Code::BadRequest.into())
     }
 
-    pub(super) async fn profile_change(&mut self, display: Option<String>, bio: Option<String>, color: Option<String>, avatar: Option<String>, banner: Option<String>, page: Option<Page>) -> Done {
+    pub(super) async fn profile_change(&mut self, change: Action) -> Done {
+        let Action::ProfileChange { display, bio, color, avatar, banner, page, style, plain } = change else { return Err(Code::BadRequest.into()) };
         let me = self.who.account;
         self.write.lock(LogId::Account(me)).await?;
         sqlx::query("insert into profiles (account) values ($1) on conflict do nothing").bind(me.0).execute(self.write.db()).await?;
@@ -643,60 +644,129 @@ impl Doing<'_> {
             let file = self.picture(banner).await?.map(|file| encode(&file));
             sqlx::query("update profiles set banner = $2 where account = $1").bind(me.0).bind(file).execute(self.write.db()).await?;
         }
+        if page.is_some() || style.is_some() || plain {
+            sqlx::query("update profiles set brought = false where account = $1").bind(me.0).execute(self.write.db()).await?;
+        }
         if let Some(page) = page {
             let page = self.page(page).await?;
             sqlx::query("update profiles set page = $2 where account = $1").bind(me.0).bind((!page.0.is_empty()).then(|| encode(&page))).execute(self.write.db()).await?;
         }
+        if style.is_some() || plain {
+            let style = match style {
+                Some(style) => Some(self.style(style).await?),
+                None => None,
+            };
+            sqlx::query("update profiles set style = $2 where account = $1").bind(me.0).bind(style.map(|style| encode(&style))).execute(self.write.db()).await?;
+        }
         // What it shows now, in place of what it did.
-        type Row = (Option<String>, Option<Vec<u8>>, Option<Vec<u8>>);
-        let (avatar, banner, page): Row = sqlx::query_as("select avatar, banner, page from profiles where account = $1").bind(me.0).fetch_one(self.write.db()).await?;
+        type Row = (Option<String>, Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>);
+        let (avatar, banner, page, style): Row = sqlx::query_as("select avatar, banner, page, style from profiles where account = $1").bind(me.0).fetch_one(self.write.db()).await?;
         let banner: Option<File> = banner.and_then(|bytes| decode(&bytes).ok());
-        let page: Page = page.and_then(|bytes| decode(&bytes).ok()).unwrap_or_default();
-        let shown = page.0.iter().flat_map(|block| block.files()).chain(&banner).map(|file| file.hash().to_owned()).chain(avatar);
-        let shown: Vec<String> = shown.collect::<BTreeSet<_>>().into_iter().collect();
-        let gone: Vec<String> = sqlx::query_scalar("delete from profile_media where account = $1 and hash <> all($2) returning hash").bind(me.0).bind(&shown).fetch_all(self.write.db()).await?;
-        sqlx::query("insert into profile_media (account, hash) select $1, unnest($2::text[]) on conflict do nothing").bind(me.0).bind(&shown).execute(self.write.db()).await?;
+        let (page, style) = pages::read(page, style);
+        let shown = pages::files_of(avatar.as_deref(), banner.as_ref(), &page, style.as_deref());
+        let gone = pages::keep_files(self.write.db(), me.0, &shown).await?;
         self.freed.extend(gone);
         self.done().await
     }
 
-    /// A profile's page, checked, with what the server knows of its pictures.
-    async fn page(&mut self, mut page: Page) -> Result<Page> {
-        let pictures: usize = page.0.iter().map(|block| block.files().len()).sum();
-        if page.0.len() > MAX_BLOCKS || pictures > MAX_PAGE_PICTURES {
-            return Err(Code::TooLarge.into());
+    async fn style(&mut self, mut style: Box<PageStyle>) -> Result<Box<PageStyle>> {
+        if !style.is_sane() {
+            return Err(Code::BadRequest.into());
         }
+        if let Background::Picture { file, .. } = &mut style.background {
+            *file = self.picture(std::mem::take(&mut file.media)).await?.ok_or(Code::BadRequest)?;
+        }
+        Ok(style)
+    }
+
+    /// A profile's page, checked, with what the server knows of its files, people and Spaces.
+    async fn page(&mut self, mut page: Page) -> Result<Page> {
+        pages::check(&mut page)?;
         for block in &mut page.0 {
             match block {
-                PageBlock::Text { title, text } => {
-                    if title.chars().count() > 100 || text.chars().count() > MAX_COMMENT {
-                        return Err(Code::TooLarge.into());
-                    }
-                    if title.trim().is_empty() && text.trim().is_empty() {
-                        return Err(Code::BadRequest.into());
+                PageBlock::Picture { file, .. } => self.known(file, Shows::Picture).await?,
+                PageBlock::Gallery { albums, .. } => {
+                    for piece in albums.iter_mut().flat_map(|album| &mut album.pieces) {
+                        self.known(&mut piece.file, Shows::Picture).await?;
                     }
                 }
-                PageBlock::Links { links } => {
-                    if links.len() > MAX_PAGE_LINKS || links.iter().any(|link| link.title.chars().count() > 100) {
-                        return Err(Code::TooLarge.into());
-                    }
-                    if links.is_empty() || links.iter().any(|link| !is_page_link(&link.url)) {
-                        return Err(Code::BadRequest.into());
+                PageBlock::Music { records, .. } => {
+                    for record in records {
+                        if let Some(cover) = &mut record.cover {
+                            self.known(cover, Shows::Picture).await?;
+                        }
+                        for track in &mut record.tracks {
+                            self.known(&mut track.file, Shows::Audio).await?;
+                            if track.title.is_empty() {
+                                track.title.clone_from(&track.file.name);
+                            }
+                        }
                     }
                 }
-                PageBlock::Picture { caption, .. } => {
-                    if caption.chars().count() > 200 {
-                        return Err(Code::TooLarge.into());
+                PageBlock::Song { url, player, .. } => *player = embed::player_of(url),
+                PageBlock::Friends { people, .. } => {
+                    // Who they are is looked up each time.
+                    for person in people.iter_mut() {
+                        *person = Person { account: person.account, name: String::new(), display: String::new(), avatar: None };
                     }
                 }
-                PageBlock::Gallery { files } if !files.is_empty() => {}
-                PageBlock::Gallery { .. } | PageBlock::Unknown => return Err(Code::BadRequest.into()),
-            }
-            for file in block.files_mut() {
-                *file = self.picture(std::mem::take(&mut file.media)).await?.ok_or(Code::BadRequest)?;
+                PageBlock::Spaces { spaces, .. } => {
+                    for space in spaces.iter_mut() {
+                        // One that the owner is in, so that nobody puts names of others' Spaces here by guessing.
+                        let there: Option<(String, Option<String>)> = sqlx::query_as("select s.name, s.home from spaces s join members m on m.space = s.id and m.account = $2 where s.id = $1 and s.dm is null").bind(space.space.0).bind(self.who.account.0).fetch_optional(self.write.db()).await?;
+                        (space.name, space.server) = there.ok_or(Code::NotFound)?;
+                    }
+                }
+                _ => {}
             }
         }
-        if encode(&page).len() > 128 * 1024 { Err(Code::TooLarge.into()) } else { Ok(page) }
+        if encode(&page).len() > pages::PAGE { Err(Code::TooLarge.into()) } else { Ok(page) }
+    }
+
+    /// One of the page's files, as the server knows it.
+    async fn known(&mut self, file: &mut File, shows: Shows) -> Result<()> {
+        let found = self.files(vec![std::mem::take(file)]).await?.pop().filter(|file| file.shown_as() == shows);
+        *file = found.ok_or(Code::BadRequest)?;
+        Ok(())
+    }
+
+    /// Writes in the guestbook on someone's page, by the rules on it.
+    pub(super) async fn guestbook_sign(&mut self, account: Id, id: Id, text: &str) -> Done {
+        let (me, text) = (self.who.account.0, note(text, MAX_SIGNATURE)?);
+        if text.is_empty() {
+            return Err(Code::BadRequest.into());
+        }
+        // One after another, so that nobody is quicker than they may be.
+        self.write.lock(LogId::Account(account)).await?;
+        let (followed, wait, words) = pages::guestbook_of(self.write.db(), account).await?.ok_or(Code::NotFound)?;
+        self.not_blocked(account.0).await?;
+        if me != account.0 {
+            crate::words::check(&words, [text])?;
+            let (follows, last): (bool, Option<i64>) = sqlx::query_as("select exists (select from follows where account = $1 and person = $2), (select max(at) from guestbook where account = $1 and by = $2)").bind(account.0).bind(me).fetch_one(self.write.db()).await?;
+            if followed && !follows {
+                return Err(Code::Forbidden.into());
+            }
+            if last.is_some_and(|last| last + i64::from(wait) * 1000 > self.write.at) {
+                return Err(Code::SlowDown.into());
+            }
+        }
+        let at = self.write.at;
+        let new = sqlx::query("insert into guestbook (id, account, by, text, at) values ($1, $2, $3, $4, $5) on conflict (id) do nothing").bind(id.0).bind(account.0).bind(me).bind(text).bind(at).execute(self.write.db()).await?;
+        if new.rows_affected() == 0 {
+            // Sent twice, or somebody else's number.
+            let mine: bool = sqlx::query_scalar("select exists (select from guestbook where id = $1 and account = $2 and by = $3)").bind(id.0).bind(account.0).bind(me).fetch_one(self.write.db()).await?;
+            if !mine {
+                return Err(Code::Conflict.into());
+            }
+        }
+        self.done().await
+    }
+
+    /// By whoever wrote it, or whose page it is on.
+    pub(super) async fn guestbook_remove(&mut self, account: Id, id: Id) -> Done {
+        let me = self.who.account.0;
+        sqlx::query("delete from guestbook where id = $1 and account = $2 and (by = $3 or account = $3 or $4)").bind(id.0).bind(account.0).bind(me).bind(self.who.admin).execute(self.write.db()).await?;
+        self.done().await
     }
 
     pub(super) async fn posts_seen(&mut self, space: Id, n: i64) -> Done {

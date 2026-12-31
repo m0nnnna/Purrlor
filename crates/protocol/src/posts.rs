@@ -1,9 +1,9 @@
 //! Posts, comments, feeds, profiles and what is told of them. `docs/protocol.md`, "Posts and feeds".
 use std::{convert::Infallible, fmt, str::FromStr};
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
-use crate::{Address, Embed, File, Id, id::as_text};
+use crate::{Address, Embed, File, Id, Page, PageStyle, id::as_text};
 
 /// Pictures and videos in one post or comment.
 pub const MAX_POST_FILES: usize = 4;
@@ -15,10 +15,6 @@ pub const COMMENTS: usize = 50;
 /// Of a profile, in characters.
 pub const MAX_DISPLAY: usize = 50;
 pub const MAX_BIO: usize = 500;
-/// Of a profile's page.
-pub const MAX_BLOCKS: usize = 40;
-pub const MAX_PAGE_PICTURES: usize = 20;
-pub const MAX_PAGE_LINKS: usize = 20;
 /// People one account can follow.
 pub const MAX_FOLLOWS: i64 = 2000;
 /// A video's title, in characters, and how many videos one person can have.
@@ -300,66 +296,15 @@ pub struct Profile {
     pub banner: Option<File>,
     #[serde(default)]
     pub page: Page,
+    /// How the page looks, if it doesn't look like the rest of the app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<Box<PageStyle>>,
+    /// It came from the old Purrlor and wasn't changed since. Only its owner is told.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub brought: bool,
     /// Whoever asked follows them. Nobody else is told, and neither are they.
     #[serde(default)]
     pub following: bool,
-}
-
-/// A part of a profile's page. For files the server takes `media` from these and says the rest itself.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "block", content = "data", rename_all = "snake_case")]
-pub enum PageBlock {
-    Text {
-        #[serde(default)]
-        title: String,
-        text: String,
-    },
-    Links { links: Vec<PageLink> },
-    Picture {
-        file: File,
-        #[serde(default)]
-        caption: String,
-    },
-    Gallery { files: Vec<File> },
-    /// From a later version.
-    Unknown,
-}
-
-/// A page's parts, in order. One this version doesn't know is `Unknown`, and the others still read.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
-#[serde(transparent)]
-pub struct Page(pub Vec<PageBlock>);
-
-impl<'de> Deserialize<'de> for Page {
-    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
-        let blocks = Vec::<ciborium::Value>::deserialize(from)?;
-        Ok(Self(blocks.into_iter().map(|block| block.deserialized().unwrap_or(PageBlock::Unknown)).collect()))
-    }
-}
-
-impl PageBlock {
-    pub fn files(&self) -> &[File] {
-        match self {
-            Self::Picture { file, .. } => std::slice::from_ref(file),
-            Self::Gallery { files } => files,
-            _ => &[],
-        }
-    }
-
-    pub fn files_mut(&mut self) -> &mut [File] {
-        match self {
-            Self::Picture { file, .. } => std::slice::from_mut(file),
-            Self::Gallery { files } => files,
-            _ => &mut [],
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PageLink {
-    pub title: String,
-    /// Always `https://`.
-    pub url: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -429,11 +374,6 @@ pub struct PostsAt {
     pub seen: i64,
 }
 
-/// Whether a page may link to this.
-pub fn is_page_link(url: &str) -> bool {
-    url.len() <= 2000 && url.strip_prefix("https://").is_some_and(|rest| rest.starts_with(|c: char| c.is_alphanumeric())) && !url.chars().any(|c| c.is_whitespace() || c.is_control() || "<>\"`\\".contains(c))
-}
-
 /// What someone who isn't signed in gets of public posts: `GET /api/v1/public/feed`. `files` are what opens
 /// their pictures, as for anyone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -454,6 +394,7 @@ pub struct PublicProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::is_page_link;
 
     #[test]
     fn a_post_never_reaches_more_through_a_repost_or_after_a_comment() {

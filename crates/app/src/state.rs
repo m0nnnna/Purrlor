@@ -498,7 +498,7 @@ impl App {
 
     pub fn set_note(&self, name: &str, text: &str) {
         if let Some(client) = self.now() {
-            let _ = client.store(|store| store.set_note(name, text));
+            client.set_note(name, text);
         }
     }
 

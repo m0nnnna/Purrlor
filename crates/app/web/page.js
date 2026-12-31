@@ -393,7 +393,7 @@ window.purrlor = (() => {
   /** A video's size and length are for the page to find out: the server takes them as a claim and no more. One
    *  that says neither here can't be played here. */
   const measure = (file) => new Promise((yes) => {
-    if (!file.type.startsWith('video/')) return yes({});
+    if (!/^(video|audio)\//.test(file.type)) return yes({});
     const video = document.createElement('video');
     const url = URL.createObjectURL(file);
     let over = false;

@@ -81,7 +81,7 @@ pub async fn route(app: &App, who: &Who, action: &Action) -> Result<Route> {
             let first = people[0].min(who.account);
             of_person(app, first).await
         }
-        Action::FollowPerson { account, .. } => of_person(app, *account).await,
+        Action::FollowPerson { account, .. } | Action::GuestbookSign { account, .. } | Action::GuestbookRemove { account, .. } => of_person(app, *account).await,
         // These are about something here, which may be a copy that is still coming.
         Action::FollowSpace { space, .. } | Action::PostsSeen { space, .. } | Action::Read { space, .. } | Action::NotifyLevel { space, .. } => Ok(match of_space(app, *space).await? {
             Route::Unknown => Route::Unknown,
@@ -93,7 +93,7 @@ pub async fn route(app: &App, who: &Who, action: &Action) -> Result<Route> {
 
 /// What someone of another server may do here at all: things with what lives here, and nothing as if they lived here.
 pub fn may_come(action: &Action) -> bool {
-    let theirs = matches!(action, Action::SpaceJoin { .. } | Action::FollowPerson { .. } | Action::ReportCreate { about: Reported::Message { .. } | Reported::Post { .. } | Reported::Comment { .. }, .. });
+    let theirs = matches!(action, Action::SpaceJoin { .. } | Action::FollowPerson { .. } | Action::GuestbookSign { .. } | Action::GuestbookRemove { .. } | Action::ReportCreate { about: Reported::Message { .. } | Reported::Post { .. } | Reported::Comment { .. }, .. });
     theirs || action.space().is_some() || action.post().is_some() || matches!(action, Action::DmStart { people, .. } if people.len() == 1)
 }
 
@@ -106,7 +106,7 @@ pub async fn route_query(app: &App, query: &Query) -> Result<Route> {
         Query::Reports { space: Some(space), .. } | Query::Words { space } | Query::Message { space, .. } | Query::Pins { space, .. } | Query::Thread { space, .. } | Query::Threads { space, .. } => of_space(app, *space).await,
         Query::Invites { space } | Query::Bans { space } | Query::Audit { space, .. } | Query::DmKeys { space, .. } | Query::Voice { space, .. } | Query::Feed { feed: Feed::Space(space), .. } => of_space(app, *space).await,
         Query::Invite { server, .. } => Ok(to(app, server.as_deref())),
-        Query::Feed { feed: Feed::Person(person), .. } => of_person(app, *person).await,
+        Query::Feed { feed: Feed::Person(person), .. } | Query::Guestbook { account: person, .. } => of_person(app, *person).await,
         Query::Post { post } | Query::Comments { post, .. } => of_post(app, *post).await,
         Query::Profile { name } => Ok(match app.stored_name(name).split_once(':') {
             Some((_, server)) => to(app, Some(server)),
@@ -117,7 +117,7 @@ pub async fn route_query(app: &App, query: &Query) -> Result<Route> {
 }
 
 pub fn may_ask(query: &Query) -> bool {
-    matches!(query, Query::Reports { space: Some(_), .. } | Query::Words { .. } | Query::Message { .. } | Query::Pins { .. } | Query::Thread { .. } | Query::Threads { .. } | Query::Invites { .. } | Query::Bans { .. } | Query::Audit { .. } | Query::DmKeys { .. } | Query::Voice { .. } | Query::Invite { .. } | Query::Post { .. } | Query::Comments { .. } | Query::Profile { .. }
+    matches!(query, Query::Reports { space: Some(_), .. } | Query::Words { .. } | Query::Message { .. } | Query::Pins { .. } | Query::Thread { .. } | Query::Threads { .. } | Query::Invites { .. } | Query::Bans { .. } | Query::Audit { .. } | Query::DmKeys { .. } | Query::Voice { .. } | Query::Invite { .. } | Query::Post { .. } | Query::Comments { .. } | Query::Profile { .. } | Query::Guestbook { .. }
         | Query::Feed { feed: Feed::Space(_) | Feed::Person(_), .. })
 }
 
@@ -365,6 +365,15 @@ async fn localised(app: &App, peer: &Peer, who: &Who, about: Option<Id>, answer:
             tx.commit().await?;
             let mut db = read::still(&app.db).await?;
             return posts::profile(app, &mut db, who, &name).await;
+        }
+        Answer::Guestbook { mut signatures, more, .. } => {
+            signatures.truncate(purrlor_protocol::SIGNATURES);
+            signatures.retain(|one| one.text.chars().count() <= purrlor_protocol::MAX_SIGNATURE);
+            for one in &signatures {
+                news::store_person(app, &mut tx, peer, &one.by).await?;
+                opens.person(&one.by);
+            }
+            Answer::Guestbook { signatures, more, files: opens.done() }
         }
         Answer::Invite { space, members } => return Ok(Answer::Invite { space: Space { server: Some(peer.domain.clone()), ..space }, members }),
         answer @ (Answer::Messages { .. } | Answer::Thread { .. }) => {

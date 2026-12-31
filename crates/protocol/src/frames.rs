@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AccountKeys, Activity, Addresses, Audience, Audit, Ban, ByteBuf, Comment, Counts, Device, Event, Feed, File, Id, Invite, Kind, Level, Line, LogId, Member, Message, Muted, MyKeys, Notice, Outcome, Page, Permissions, Person, PersonKeys, Poll, Position, Post, Profile, Report, Reported, Rule, Secret, Snapshot, Space, Starts, StoriesOf, Stream, StreamNow, StreamPage, StreamSetup, Video, VideoChange};
+use crate::{AccountKeys, Activity, Addresses, Audience, Audit, Ban, ByteBuf, Comment, Counts, Device, Event, Feed, File, Id, Invite, Kind, Level, Line, LogId, Member, Message, Muted, MyKeys, Notice, Outcome, Page, PageStyle, Permissions, Person, PersonKeys, Poll, Position, Post, Profile, Report, Reported, Rule, Secret, Signature, Snapshot, Space, Starts, StoriesOf, Stream, StreamNow, StreamPage, StreamSetup, Video, VideoChange};
 
 /// What an app sends.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -435,7 +435,18 @@ pub enum Action as ReadAction {
         banner: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         page: Option<Page>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        style: Option<Box<PageStyle>>,
+        /// The page looks like the rest of the app from now on. Goes before `style`.
+        #[serde(default)]
+        plain: bool,
     },
+    /// Writes in the guestbook on someone's page.
+    #[serde(rename = "guestbook.sign")]
+    GuestbookSign { account: Id, signature: Id, text: String },
+    /// Takes something out of it: one's own, or anything from one's own guestbook.
+    #[serde(rename = "guestbook.remove")]
+    GuestbookRemove { account: Id, signature: Id },
     /// A Space's posts have been seen up to this number.
     #[serde(rename = "posts.seen")]
     PostsSeen { space: Id, n: i64 },
@@ -659,6 +670,13 @@ pub enum Query {
     /// By name, with or without the server.
     #[serde(rename = "profile")]
     Profile { name: String },
+    /// What was written in the guestbook on someone's page before this moment, the newest first.
+    #[serde(rename = "guestbook")]
+    Guestbook {
+        account: Id,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<i64>,
+    },
     /// How to show these accounts, at most 100. Ones there aren't are left out.
     #[serde(rename = "people")]
     People { accounts: Vec<Id> },
@@ -793,6 +811,8 @@ pub enum Answer {
     Comments { comments: Vec<Comment>, more: bool, files: Addresses },
     #[serde(rename = "profile")]
     Profile { profile: Box<Profile>, files: Addresses },
+    #[serde(rename = "guestbook")]
+    Guestbook { signatures: Vec<Signature>, more: bool, files: Addresses },
     #[serde(rename = "people")]
     People { people: Vec<Person>, files: Addresses },
     /// Those that fit best first. Nothing here opens their pictures.

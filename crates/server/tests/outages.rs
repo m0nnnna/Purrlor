@@ -506,7 +506,7 @@ impl Actor {
             }
             1 => {
                 let display = format!("{} the {}", NAMES[self.me], self.random.random_range(0..1000));
-                self.tell(Action::ProfileChange { display: Some(display), bio: None, color: None, avatar: None, banner: None, page: None }).await;
+                self.tell(Action::ProfileChange { display: Some(display), bio: None, color: None, avatar: None, banner: None, page: None, style: None, plain: false }).await;
             }
             2 => {
                 let story = Id::new();
