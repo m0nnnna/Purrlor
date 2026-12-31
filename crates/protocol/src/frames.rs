@@ -665,6 +665,10 @@ pub enum Query {
     /// Who and which Spaces they follow.
     #[serde(rename = "follows")]
     Follows {},
+    /// Spaces that anyone may join and this person isn't in, those with the most people first. With words, those
+    /// that have them in their name or description.
+    #[serde(rename = "spaces")]
+    Spaces { #[serde(default)] text: String },
     /// What others did with their posts and comments, newest first.
     #[serde(rename = "activity")]
     Activity {
@@ -715,6 +719,9 @@ pub enum Answer {
     Invites { invites: Vec<Invite> },
     #[serde(rename = "invite")]
     Invite { space: Space, members: i64 },
+    /// Each with how many people are in it. `more` says that there are others, which words would find.
+    #[serde(rename = "spaces")]
+    Spaces { spaces: Vec<(Space, i64)>, more: bool },
     #[serde(rename = "bans")]
     Bans { bans: Vec<Ban> },
     #[serde(rename = "audit")]

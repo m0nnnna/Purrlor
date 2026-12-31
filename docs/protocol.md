@@ -487,7 +487,8 @@ two groups is written to the Space's audit log. Details:
 - A channel under a category doesn't follow its rules: the app copies them when it makes the channel.
 - A timeout is up to 28 days, and leaving and coming back doesn't end it. Coming back does cost the roles.
 - An invite can have a number of uses and an end. Those of someone who is kicked or banned go with them.
-  Without an invite only a public Space can be joined.
+  Without an invite only a public Space can be joined. `get spaces { text? }` finds those that one isn't in, with
+  the most people first: 30 `spaces`, each with its number of members, and whether there are `more`.
 - The owner can't leave, and can hand the Space to another member or delete it.
 
 The same function is in the shared core, so apps can hide buttons. That is only for looks, and the
@@ -559,7 +560,9 @@ is in `crates/protocol/src/secret.rs`; `crates/core/src/secret.rs` and `keys.rs`
 **A DM is a Space without a home for others:** it has `dm: { pair, people }`, one text channel, no roles and nobody
 who runs it. So it is numbered, caught up with, counted and read like everything else. One between two people
 exists once, can't be left and nobody can be added. A group can be named, added to and left by anyone in it. To
-start one, the people must share a Space with you and have keys; otherwise the answer is `not_found`.
+start one, the people must have keys; otherwise the answer is `not_found`. Sharing a Space isn't needed: whoever knows
+someone's name can write to them (`get profile { name }` says who that is, also on another server), but for people
+they blocked. There is no list of everyone, and starting DMs is limited to about one a minute after the first 20.
 
 **What the server sees:** who is in the DM and what the group is called, who writes when, which message is
 edited or deleted, how big messages are (padded to powers of two from 256 bytes) and how big files are. Not
@@ -1073,7 +1076,8 @@ A copy has the messages of the last days at first. Older ones are fetched when s
 and kept.
 
 A Space's server can't put people of another one into it: they only count as members there if they asked to be
-(or, in a DM, if they share a Space with someone in it, as for people of one server).
+(or if it is a DM without anybody they blocked, as for people of one server; a server that came through a relay can
+start only so many).
 
 ### Acting
 

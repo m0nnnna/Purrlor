@@ -14,8 +14,9 @@ const BURST: i64 = 50;
 /// Where someone is, which is also the page's address.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum At {
+    /// The home page, which is also where someone ends up when what they were at is gone.
     #[default]
-    Nowhere,
+    Home,
     /// Without a channel it is the list of them, on a phone.
     Space(Id, Option<Id>),
     /// The list of DMs, with none open. One that is open is a Space.
@@ -26,7 +27,7 @@ pub enum At {
     Invite(Id, Option<String>),
     /// Letting the desktop app in.
     Connect,
-    /// Home, everyone, or a Space's posts.
+    /// Those one follows, everyone, or a Space's posts.
     Feed(Feed),
     /// One post with its comments.
     Post(Id),
@@ -92,33 +93,33 @@ impl At {
     pub fn read(path: &str) -> Self {
         let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
         match parts[..] {
-            ["s", space] => space.parse().map_or(Self::Nowhere, |space| Self::Space(space, None)),
-            ["s", space, "reports"] => space.parse().map_or(Self::Nowhere, |space| Self::Reports(Some(space))),
+            ["s", space] => space.parse().map_or(Self::Home, |space| Self::Space(space, None)),
+            ["s", space, "reports"] => space.parse().map_or(Self::Home, |space| Self::Reports(Some(space))),
             ["reports"] => Self::Reports(None),
-            ["s", space, "posts"] => space.parse().map_or(Self::Nowhere, |space| Self::Feed(Feed::Space(space))),
-            ["s", space, channel] => space.parse().map_or(Self::Nowhere, |space| Self::Space(space, channel.parse().ok())),
-            ["invite", invite] => invite_at(invite).map_or(Self::Nowhere, |(invite, server)| Self::Invite(invite, server)),
+            ["s", space, "posts"] => space.parse().map_or(Self::Home, |space| Self::Feed(Feed::Space(space))),
+            ["s", space, channel] => space.parse().map_or(Self::Home, |space| Self::Space(space, channel.parse().ok())),
+            ["invite", invite] => invite_at(invite).map_or(Self::Home, |(invite, server)| Self::Invite(invite, server)),
             ["dms"] => Self::Dms,
             ["old"] => Self::Old(None),
             ["old", talk] => Self::Old(talk.parse().ok()),
             ["connect"] => Self::Connect,
-            ["home"] => Self::Feed(Feed::Home),
+            ["following"] | ["home"] => Self::Feed(Feed::Home),
             ["everyone"] | ["feed"] => Self::Feed(Feed::Everyone),
-            ["p", post] => post.parse().map_or(Self::Nowhere, Self::Post),
+            ["p", post] => post.parse().map_or(Self::Home, Self::Post),
             ["u", name] if name.len() <= 320 && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-:".contains(&byte)) => Self::Person(name.into()),
             ["activity"] => Self::Activity,
             ["watch"] => Self::Watch(Watching::Latest),
             ["watch", "following"] => Self::Watch(Watching::Following),
             ["watch", "live"] => Self::Watch(Watching::Live),
-            ["live", stream] => stream.parse().map_or(Self::Nowhere, Self::Live),
+            ["live", stream] => stream.parse().map_or(Self::Home, Self::Live),
             ["watch", "search", words] => Self::Watch(Watching::Search(decoded(words))),
-            _ => Self::Nowhere,
+            _ => Self::Home,
         }
     }
 
     pub fn path(&self) -> String {
         match *self {
-            Self::Nowhere => "/".into(),
+            Self::Home => "/".into(),
             Self::Dms => "/dms".into(),
             Self::Old(None) => "/old".into(),
             Self::Old(Some(talk)) => format!("/old/{talk}"),
@@ -129,7 +130,7 @@ impl At {
             Self::Connect => "/connect".into(),
             Self::Feed(Feed::Space(space)) => format!("/s/{space}/posts"),
             Self::Feed(Feed::Everyone) => "/everyone".into(),
-            Self::Feed(_) => "/home".into(),
+            Self::Feed(_) => "/following".into(),
             Self::Post(post) => format!("/p/{post}"),
             Self::Person(ref name) => format!("/u/{name}"),
             Self::Activity => "/activity".into(),
@@ -241,6 +242,18 @@ pub struct App {
     pub members: Signal<bool>,
     /// Someone is asked to confirm it's them.
     pub confirming: Signal<Option<Confirming>>,
+    pub fresh: Signal<Fresh>,
+}
+
+/// Secrets that were just made, are shown once, and have to be kept somewhere else. They are here and not in the
+/// window that shows them: someone goes to another app to write them down, and finds them when they come back.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Fresh {
+    /// The words of a recovery key that isn't turned on yet, and what the server is to keep for it.
+    pub recovery: Option<(Vec<String>, Value)>,
+    pub codes: Vec<String>,
+    /// An authenticator app being added: its ticket, key and address.
+    pub authenticator: Option<(String, String, String)>,
 }
 
 /// A Space's members by name.
@@ -305,6 +318,7 @@ impl App {
             narrow: use_signal(|| false),
             members: use_signal(|| true),
             confirming: use_signal(|| None),
+            fresh: use_signal(Fresh::default),
         };
         use_context_provider(|| app)
     }

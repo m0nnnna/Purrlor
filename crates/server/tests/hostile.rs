@@ -393,7 +393,7 @@ async fn a_server_learns_only_what_its_people_may_see(db: PgPool) {
     keys(&mut tofu, 6).await;
     let answer = rogue.key.ask(&purr, &PeerAsk::Keys { accounts: vec![mochi.id, tofu.id], claim: true }).await;
     let Some(FromServer::Got { answer: Answer::DmKeys { people, .. }, .. }) = answer else { panic!("{answer:?}") };
-    assert_eq!(people.iter().map(|person| person.keys.account).collect::<Vec<_>>(), [mochi.id], "tofu shares nothing with eve");
+    assert_eq!(people.iter().map(|person| person.keys.account).collect::<Vec<_>>(), [mochi.id, tofu.id].into_iter().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>(), "public keys, for who knows them");
     // Someone it makes up is a stranger everywhere.
     for query in [Query::Feed { feed: Feed::Person(mochi.id), before: None, files: false, videos: false }, Query::Feed { feed: Feed::Space(space), before: None, files: false, videos: false }] {
         let by = Account { id: Id::new(), name: format!("@ghost:{ROGUE}") };

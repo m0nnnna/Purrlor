@@ -18,6 +18,7 @@ mod emotes;
 mod feed;
 mod files;
 mod golive;
+mod home;
 mod host;
 #[cfg(all(feature = "desktop", not(target_family = "wasm")))]
 mod installed;
@@ -157,6 +158,9 @@ fn Root() -> Element {
     use_effect(move || {
         if (app.status)() == Status::Stopped(Code::SignedOut) {
             system::forget(true);
+            // The next one to sign in here may be someone else.
+            let mut fresh = app.fresh;
+            fresh.set(Default::default());
         }
     });
 

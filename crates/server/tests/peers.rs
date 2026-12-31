@@ -1045,3 +1045,42 @@ async fn nothing_is_written_into_a_copy_that_came_while_it_was_being_done(db: Pg
     });
     assert_eq!(count(&two.meow, "messages").await, 0);
 }
+
+/// Nobody shares a Space here: a name is enough.
+#[sqlx::test]
+async fn a_dm_to_a_name_on_another_server(db: PgPool) {
+    let two = Two::new(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    keys(&mut mochi, 10).await;
+    keys(&mut luna, 20).await;
+    let there = async |server: &Server, cat: &Cat| {
+        let mut live = server.live().await;
+        live.hello(&cat.token, &[]).await;
+        let (_, first) = (live.next().await, live.next().await);
+        let FromServer::Snapshot { state: Snapshot::Account { spaces, .. }, .. } = first else { panic!() };
+        spaces.len()
+    };
+    // Each looks the other up and starts it: there is one.
+    for (from, name) in [(&mut luna, format!("mochi:{PURR}")), (&mut mochi, format!("luna:{MEOW}"))] {
+        let Ok(Answer::Profile { profile, .. }) = from.live.get(Query::Profile { name }).await else { panic!() };
+        from.ok(Action::DmStart { space: Id::new(), channel: Id::new(), people: vec![profile.person.account] }).await;
+    }
+    for (server, cat) in [(&two.purr, &mochi), (&two.meow, &luna)] {
+        let mut tries = 0;
+        while there(server, cat).await != 1 {
+            tries += 1;
+            assert!(tries < 100, "it is on both sides");
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
+    // Not from someone who is blocked.
+    let mut tofu = Cat::new(&two.meow, "tofu").await;
+    keys(&mut tofu, 30).await;
+    let Ok(Answer::Profile { profile, .. }) = mochi.live.get(Query::Profile { name: format!("tofu:{MEOW}") }).await else { panic!() };
+    mochi.ok(Action::PersonBlock { account: profile.person.account, blocked: true }).await;
+    let Ok(Answer::Profile { profile, .. }) = tofu.live.get(Query::Profile { name: format!("mochi:{PURR}") }).await else { panic!() };
+    let _ = tofu.live.act(Action::DmStart { space: Id::new(), channel: Id::new(), people: vec![profile.person.account] }).await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(there(&two.purr, &mochi).await, 1);
+}

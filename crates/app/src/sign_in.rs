@@ -262,7 +262,7 @@ pub fn Connect() -> Element {
         return rsx! { Gate { title: "Back to the app", a { class: "main", href: "{back}", "Open Purrlor" } p { class: "quiet", "If nothing happens, start again from the app." } } };
     }
     if challenge.is_empty() || (port.is_none() && !phone) {
-        return rsx! { Gate { title: "Nothing to connect", p { "Start from the app." } button { class: "wide", onclick: move |_| app.move_to(At::Nowhere), "Open Purrlor" } } };
+        return rsx! { Gate { title: "Nothing to connect", p { "Start from the app." } button { class: "wide", onclick: move |_| app.move_to(At::Home), "Open Purrlor" } } };
     }
     let allow = move |_| {
         let challenge = challenge.clone();
@@ -287,7 +287,7 @@ pub fn Connect() -> Element {
             p { "The Purrlor app on this " {if phone { "phone" } else { "computer" }} " will be signed in as " b { "{name}" } "." }
             p { class: "quiet", "Only go on if you just started this from the app yourself." }
             button { class: "main", onclick: allow, "Let it in" }
-            button { class: "link", onclick: move |_| app.move_to(At::Nowhere), "Cancel" }
+            button { class: "link", onclick: move |_| app.move_to(At::Home), "Cancel" }
         }
     }
 }

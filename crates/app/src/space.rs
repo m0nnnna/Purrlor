@@ -68,7 +68,7 @@ fn Overview(space: Id) -> Element {
             form { onsubmit: save,
                 Field { label: "Name", value: name, most: 100 }
                 Field { label: "Description", value: description, most: 1000 }
-                Switch { label: "Anyone may join", hint: "Without this, people need an invite.", on: public(), onchange: move |on| public.set(on) }
+                Switch { label: "Anyone may join", hint: "Everyone here finds it on their home page. Without this, people need an invite.", on: public(), onchange: move |on| public.set(on) }
                 button { class: "main", disabled: same || name().trim().is_empty(), "Save" }
             }
         } else {

@@ -109,6 +109,10 @@ impl Lives {
         });
     }
 
+    pub fn latest(&self) -> Option<Rc<Lists>> {
+        self.latest.read().clone()
+    }
+
     /// One that was deleted.
     pub fn forget(mut self, id: Id) {
         for list in [&mut self.latest, &mut self.shown] {
@@ -118,7 +122,7 @@ impl Lives {
     }
 }
 
-/// Keeps the list new while WATCH is on the screen.
+/// Keeps the list new while WATCH or the home page is on the screen.
 #[component]
 pub fn Refresh() -> Element {
     let app = use_app();

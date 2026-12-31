@@ -300,7 +300,7 @@ pub fn Desktop() -> Element {
                     let origin = host::origin();
                     let path = link.strip_prefix(&origin).filter(|_| !origin.is_empty()).unwrap_or(&link);
                     let at = At::read(path);
-                    if path.starts_with('/') && at != At::Nowhere {
+                    if path.starts_with('/') && at != At::Home {
                         app.close();
                         app.go(at);
                     }

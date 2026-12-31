@@ -1,6 +1,6 @@
 //! Direct messages: the list of them, starting one, the people in one, and what opens them on this device.
 use dioxus::prelude::*;
-use purrlor_core::{Privacy, now, protocol::{Account, Action, Asking, Code, Id, Level, Space}};
+use purrlor_core::{Privacy, now, protocol::{Account, Action, Answer, Asking, Code, Id, Level, Query, Space}};
 use serde_json::json;
 
 use crate::{call::CallBar, host, page, people::use_blocked, social::{self, To}, state::{App, Ask, At, Open, use_app}, ui::{Avatar, Dialog, Field, Icon, Pick, Switch}, words};
@@ -20,12 +20,21 @@ pub fn shut(space: &Space, blocked: &std::collections::BTreeSet<String>) -> bool
     space.dm.as_ref().is_some_and(|dm| dm.pair && dm.people.iter().any(|person| blocked.contains(&person.name)))
 }
 
-/// Whether this device can read DMs, and what else there is to do about it.
+/// Whether this device can read DMs, and what else there is to do about it. With each new connection the server is
+/// asked again. What was known stays until it has answered: a phone connects anew every time someone comes back
+/// from another app, and what is open must not go away then.
 pub fn use_privacy() -> Memo<Privacy> {
     let app = use_app();
+    let mut last = use_hook(|| CopyValue::new(Privacy::default()));
     use_memo(move || {
         app.changed();
-        app.client.read().as_ref().map(|handle| handle.0.privacy()).unwrap_or_default()
+        let now = app.client.read().as_ref().map(|handle| handle.0.privacy()).unwrap_or_default();
+        if now.known {
+            last.set(now.clone());
+        } else if last.peek().known {
+            return Privacy { open: now.open, code: now.code, ..last.peek().clone() };
+        }
+        now
     })
 }
 
@@ -125,7 +134,7 @@ fn ToDo(some: bool) -> Element {
     let (text, button) = match privacy() {
         privacy if is_locked(&privacy) => ("This device can't open your messages yet.", "Unlock them"),
         privacy if privacy.open && !privacy.asking.is_empty() => ("Another device of yours wants to open your messages.", "Look at it"),
-        privacy if privacy.open && !privacy.backup && some => ("Without a recovery key, losing your devices means losing your messages.", "Make a recovery key"),
+        privacy if privacy.known && privacy.open && !privacy.backup && some => ("Without a recovery key, losing your devices means losing your messages.", "Make a recovery key"),
         _ => return rsx! {},
     };
     rsx! {
@@ -146,7 +155,23 @@ pub fn NoDm() -> Element {
     }
 }
 
-/// People from this person's Spaces to pick from: everyone they can write to.
+/// Someone by their exact name, here or on another server. Says so if there is nobody.
+async fn look_up(app: App, name: &str) -> Option<Account> {
+    let client = app.now()?;
+    match client.get(Query::Profile { name: name.into() }).await {
+        Ok(Answer::Profile { profile, .. }) => Some(Account { id: profile.person.account, name: profile.person.name }),
+        Ok(_) | Err(Code::NotFound) => {
+            app.say_bad(format!("There is nobody called @{name}. Someone on another server is @name:server."));
+            None
+        }
+        Err(code) => {
+            app.say_bad(words::why(code));
+            None
+        }
+    }
+}
+
+/// People to pick from: those in this person's Spaces, and anyone else by their name.
 #[component]
 fn People(chosen: Signal<Vec<Account>>, except: Vec<Id>) -> Element {
     let app = use_app();
@@ -159,22 +184,52 @@ fn People(chosen: Signal<Vec<Account>>, except: Vec<Id>) -> Element {
     });
     let mut search = use_signal(String::new);
     let mut chosen = chosen;
-    if spaces.read().is_empty() {
-        return rsx! { p { class: "quiet", "You can write to people you share a Space with. Join one first, or make one and invite them." } };
-    }
+    let mut busy = use_signal(|| false);
     let wanted = search.read().trim().trim_start_matches('@').to_lowercase();
     let me = app.account().map(|account| account.id);
     let listed: Vec<Account> = members.read().0.values()
         .filter(|member| Some(member.account) != me && !except.contains(&member.account) && words::short(&member.name).contains(&wanted))
         .take(100).map(|member| Account { id: member.account, name: member.name.clone() }).collect();
+    // Whoever was picked from another Space or by name stays in sight.
+    let others: Vec<Account> = chosen.read().iter().filter(|person| listed.iter().all(|there| there.id != person.id)).cloned().collect();
+    let exact = listed.iter().chain(&others).any(|person| social::handle(&person.name, &social::home(app)) == wanted);
+    let left_out = except.clone();
+    let find = move |event: FormEvent| {
+        event.prevent_default();
+        let (name, left_out) = (search.peek().trim().trim_start_matches('@').to_lowercase(), left_out.clone());
+        async move {
+            if name.is_empty() || busy() {
+                return;
+            }
+            busy.set(true);
+            if let Some(person) = look_up(app, &name).await {
+                if Some(person.id) == me {
+                    app.say("That's you.");
+                } else if left_out.contains(&person.id) {
+                    app.say("They are in it already.");
+                } else {
+                    if chosen.peek().iter().all(|there| there.id != person.id) {
+                        chosen.write().push(person);
+                    }
+                    search.set(String::new());
+                }
+            }
+            busy.set(false);
+        }
+    };
     let picked = chosen.read().iter().map(|person| words::short(&person.name).to_owned()).collect::<Vec<_>>().join(", ");
     rsx! {
         if spaces.read().len() > 1 {
             Pick { label: "People from", at: here().map(|space| space.to_string()).unwrap_or_default(), options: spaces.read().iter().map(|space| (space.id.to_string(), space.name.clone())).collect::<Vec<_>>(), onpick: move |to: String| at.set(to.parse().ok()) }
         }
-        input { r#type: "search", placeholder: "Find someone", "aria-label": "Find someone", oninput: move |event| search.set(event.value()) }
+        form { class: "find-person", onsubmit: find,
+            input { r#type: "search", placeholder: "Someone's name", "aria-label": "Find someone", autocapitalize: "none", spellcheck: "false", maxlength: "320", value: "{search}", oninput: move |event| search.set(event.value()) }
+            if !wanted.is_empty() && !exact {
+                button { class: "wide", disabled: busy(), if busy() { "Looking…" } else { "Look for @{wanted}" } }
+            }
+        }
         div { class: "people",
-            for person in listed.clone() {
+            for person in others.into_iter().chain(listed.iter().cloned()) {
                 Switch { key: "{person.id}", label: words::short(&person.name).to_owned(), on: chosen.read().iter().any(|there| there.id == person.id), onchange: move |on| {
                     let mut chosen = chosen.write();
                     chosen.retain(|there| there.id != person.id);
@@ -183,8 +238,8 @@ fn People(chosen: Signal<Vec<Account>>, except: Vec<Id>) -> Element {
                     }
                 } }
             }
-            if listed.is_empty() {
-                p { class: "quiet", if members.read().0.is_empty() { "They show once there is a connection." } else { "Nobody here by that name." } }
+            if listed.is_empty() && picked.is_empty() {
+                p { class: "quiet", if wanted.is_empty() { "Type someone's name to write to them. You don't have to share a Space." } else { "Nobody in your Spaces by that name. Look for them on the whole server." } }
             }
         }
         if !picked.is_empty() {
@@ -394,6 +449,9 @@ fn Unlock(backup: bool, code: Option<String>) -> Element {
         let Ok(Some(keys)) = client.start_over() else { return app.say_bad(words::why(Code::Unknown)) };
         // Kept here before the server knows of them.
         host::save_now(&client).await;
+        // Words that were made for the old ones.
+        let mut fresh = app.fresh;
+        fresh.write().recovery = None;
         if app.ask("POST", "auth/keys/start-over", Some(json!(keys))).await.is_some() {
             app.say("You have new keys. Make a recovery key for them now.");
         }
@@ -433,14 +491,15 @@ fn Unlock(backup: bool, code: Option<String>) -> Element {
 #[component]
 fn Recover(backup: bool) -> Element {
     let app = use_app();
-    let mut made = use_signal(|| None::<(Vec<String>, serde_json::Value)>);
+    let mut fresh = app.fresh;
+    let made = use_memo(move || fresh.read().recovery.clone());
     let mut asked = use_signal(|| None::<usize>);
     let mut answer = use_signal(String::new);
     let make = move |_| {
         // The browser may otherwise clear what this device keeps when it runs out of room.
         page::call("persist", &[]);
         let Some(new) = app.now().and_then(|client| client.new_recovery()) else { return app.say_bad(words::why(Code::Unknown)) };
-        made.set(Some((new.words.split(' ').map(str::to_owned).collect(), json!({ "sealed": new.sealed, "identity": new.identity }))));
+        fresh.write().recovery = Some((new.words.split(' ').map(str::to_owned).collect(), json!({ "sealed": new.sealed, "identity": new.identity })));
         asked.set(None);
         answer.set(String::new());
     };
@@ -451,7 +510,7 @@ fn Recover(backup: bool) -> Element {
             return app.say_bad("That isn't the word. Check what you wrote down.");
         }
         if app.ask("POST", "auth/keys/backup", Some(body)).await.is_some() {
-            made.set(None);
+            fresh.write().recovery = None;
             app.say("Your recovery key works from now on.");
         }
     };
@@ -474,6 +533,7 @@ fn Recover(backup: bool) -> Element {
                         button { class: "wide", onclick: move |_| { page::call("copy", &[json!(words.join(" "))]); app.say("Copied."); }, Icon { name: "copy" } "Copy them" }
                         button { class: "main", onclick: move |_| asked.set(Some((now() % 12) as usize)), "I have written them down" }
                     }
+                    button { class: "link", onclick: move |_| fresh.write().recovery = None, "Don't use these" }
                 }
             }
         } else if backup {

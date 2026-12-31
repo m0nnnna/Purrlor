@@ -100,7 +100,7 @@ try {
     return page;
   };
   let page = await signIn();
-  await page.goto(`${origin}/home`);
+  await page.goto(`${origin}/following`);
   const chooser = page.waitForEvent('filechooser');
   await page.getByRole('button', { name: 'Add pictures or videos', exact: true }).click();
   await (await chooser).setFiles({ name: 'moon.png', mimeType: 'image/png', buffer: png() });
@@ -163,7 +163,7 @@ try {
   assert.match(purrlor(['audit']), /asked to/);
   assert.match(purrlor(['user', 'list']), /luna[\s\S]*pepper|pepper[\s\S]*luna/);
   page = await signIn();
-  await page.goto(`${origin}/home`);
+  await page.goto(`${origin}/following`);
   await page.locator('article.post .files img').waitFor();
   await page.waitForFunction(() => [...document.querySelectorAll('.files img')].every((image) => image.naturalWidth > 0));
   say('restored: the post, its picture, the people, what the admin did, and signing in');

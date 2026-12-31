@@ -421,3 +421,34 @@ async fn a_space_changes_hands_and_goes(db: PgPool) {
     let (_live, frames) = den.server.hello(&den.luna.token, &[(LogId::Space(space), Position { epoch: 1, n: 5 })], 1).await;
     assert!(matches!(&frames[1], FromServer::Gone { .. }));
 }
+
+#[sqlx::test]
+async fn spaces_to_join_are_found(db: PgPool) {
+    let server = server(db).await;
+    let (mut mochi, mut luna) = (Cat::new(&server, "mochi", 0).await, Cat::new(&server, "luna", 0).await);
+    let make = |name: &str| Action::SpaceCreate { space: Id::new(), name: name.into() };
+    let mut made = Vec::new();
+    for (name, about, public) in [("Closed", "", false), ("Café Cats", "Naps & sun", true), ("50% Dogs", "", true)] {
+        let Action::SpaceCreate { space, name } = make(name) else { panic!() };
+        mochi.ok(Action::SpaceCreate { space, name }).await;
+        mochi.ok(Action::SpaceChange { space, name: None, description: Some(about.into()), public: Some(public) }).await;
+        made.push(space);
+    }
+    let [_, cats, dogs] = made[..] else { panic!() };
+    async fn find(cat: &mut Cat, text: &str) -> Vec<(Id, i64)> {
+        match cat.live.get(Query::Spaces { text: text.into() }).await {
+            Ok(Answer::Spaces { spaces, more: false }) => spaces.into_iter().map(|(space, people)| (space.id, people)).collect(),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(find(&mut mochi, "").await.is_empty(), "not those one is in");
+    assert_eq!(find(&mut luna, "").await, [(dogs, 1), (cats, 1)], "and never one that is closed");
+    for (text, found) in [("CAFÉ", vec![(cats, 1)]), (" naps ", vec![(cats, 1)]), ("50%", vec![(dogs, 1)]), ("_", vec![]), ("closed", vec![])] {
+        assert_eq!(find(&mut luna, text).await, found, "{text}");
+    }
+    let mut tofu = Cat::new(&server, "tofu", 0).await;
+    tofu.ok(Action::SpaceJoin { space: cats, invite: None, server: None }).await;
+    assert_eq!(find(&mut luna, "").await, [(cats, 2), (dogs, 1)], "the most people first");
+    mochi.ok(Action::MemberBan { space: dogs, account: luna.id, reason: String::new() }).await;
+    assert_eq!(find(&mut luna, "").await, [(cats, 2)]);
+}

@@ -3,7 +3,7 @@ use dioxus::prelude::*;
 use purrlor_core::{Badge, Status, now, protocol::{Action, Answer, Channel, Feed, Id, Kind, Level, Permission, Query, Rule}};
 
 use crate::{
-    call::{CallBar, ChooseSource, Inside, TalkKey, use_voice}, card::{AudienceWindow, RepostWindow}, chat::Chat, dms::{DmPeople, Dms, KeysWindow, NewDm, NoDm}, feed::SocialScreen, files::Viewer, host, golive::{self, AirBar, EndAsk, GoLive}, live, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify}, old::{self, Bringing, OldList, OldTalkView},
+    call::{CallBar, ChooseSource, Inside, TalkKey, use_voice}, card::{AudienceWindow, RepostWindow}, chat::Chat, dms::{DmPeople, Dms, KeysWindow, NewDm, NoDm}, feed::SocialScreen, files::Viewer, host, golive::{self, AirBar, EndAsk, GoLive}, home::Home, live, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify}, old::{self, Bringing, OldList, OldTalkView},
     marks::Pins, people, profile::{EditProfile, Following}, reports::{ReportWindow, Reports}, search::Search, social, space::{ChannelSettings, SpaceSettings},
     state::{Ask, At, Open, Watching, invite_in, may, provide_crowd, use_app}, stories::{NewStory, StoryViewer}, ui::{Avatar, Dialog, Field, Icon, Pick, Spinner, Switch}, video::{Edit as EditVideo, Upload}, words,
 };
@@ -22,11 +22,10 @@ pub fn Shell() -> Element {
     let spaces = use_memo(move || app.look(|store| store.spaces()));
     let at = (app.at)();
 
-    // Somewhere to be: where they were last, or the first Space.
+    // Out of a Space that is gone: to where they were last, or the first one.
     use_effect(move || {
         let spaces = spaces.read();
         let gone = match (app.at)() {
-            At::Nowhere => true,
             // On a new device the first moment has no Spaces yet, and a link must not end up somewhere else.
             At::Space(space, _) | At::Feed(Feed::Space(space)) | At::Reports(Some(space)) => !app.look(|store| Ok(store.space(space)?.is_some() || store.coming(space)?)) && app.sure(None),
             _ => false,
@@ -40,8 +39,7 @@ pub fn Shell() -> Element {
             let last = app.note("last").and_then(|id| id.parse::<Id>().ok()).filter(|last| spaces.iter().any(|space| space.id == *last));
             match last.or(spaces.first().map(|space| space.id)) {
                 Some(space) => app.move_to(At::Space(space, if (app.narrow)() { None } else { app.last_in(space) })),
-                None if *app.at.peek() != At::Nowhere => app.move_to(At::Nowhere),
-                None => {}
+                None => app.move_to(At::Home),
             }
         }
     });
@@ -125,7 +123,7 @@ pub fn Shell() -> Element {
                     main { class: "empty", h1 { "No channel to show" } p { "There is none here that you can see." } }
                 }
             } else {
-                Welcome {}
+                Home {}
             }
         }
         if let At::Invite(invite, ref server) = at {
@@ -232,6 +230,7 @@ fn Rail() -> Element {
     rsx! {
         nav { class: "rail", "aria-label": "Spaces",
             div { class: "spaces",
+                button { class: "space dms", title: "Home", "aria-label": "Home", "aria-current": if (app.at)() == At::Home { "true" }, onclick: move |_| app.go(At::Home), Icon { name: "home" } }
                 button { class: "space dms", title: "Feed", "aria-label": if unseen() > 0 { "Feed, {unseen} new in activity" } else { "Feed" }, "aria-current": if in_feed { "true" }, "data-unread": if unseen() > 0 { "true" },
                     onclick: move |_| app.go(if unseen() > 0 { At::Activity } else { At::Feed(Feed::Home) }),
                     Icon { name: "feed" }
@@ -373,18 +372,6 @@ pub fn icon(kind: &Kind, rules: &[Rule], everyone: Id) -> &'static str {
 }
 
 #[component]
-fn Welcome() -> Element {
-    let app = use_app();
-    rsx! {
-        main { class: "empty",
-            h1 { "Your Spaces will be here" }
-            p { "Make one for your friends, or open an invite link that someone sent you." }
-            button { class: "main", onclick: move |_| app.show(Open::NewSpace), "Make or join a Space" }
-        }
-    }
-}
-
-#[component]
 fn NewSpace() -> Element {
     let app = use_app();
     let (name, link) = (use_signal(String::new), use_signal(String::new));
@@ -438,7 +425,7 @@ fn Invited(invite: Id, server: Option<String>) -> Element {
         }
         Some(app.now()?.get(Query::Invite { invite, server: to.cloned() }).await)
     });
-    let leave = move |()| app.move_to(At::Nowhere);
+    let leave = move |()| app.move_to(At::Home);
     let (title, body) = match found().flatten() {
         None => ("An invite".to_owned(), rsx! { p { "Looking it up…" } }),
         Some(Ok(Answer::Invite { space, members })) => {

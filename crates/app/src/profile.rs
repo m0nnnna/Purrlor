@@ -252,7 +252,7 @@ pub fn Following() -> Element {
     rsx! {
         Dialog { title: "Who you follow", onclose: move |()| app.close(),
             div { class: "body social-window",
-                p { class: "quiet", "What they post shows in your home feed. Nobody is told that you follow them." }
+                p { class: "quiet", "What they post shows in your feed. Nobody is told that you follow them." }
                 if let Some(follows) = follows {
                     h3 { "People" }
                     if follows.people.is_empty() {

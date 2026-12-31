@@ -118,7 +118,7 @@ pub async fn store_keys(app: &App, db: &mut PgConnection, peer: &Peer, theirs: &
     Ok(())
 }
 
-/// The keys of people here, for a server that has someone in a Space with them.
+/// The keys of people here, for a server where someone writes to them.
 pub async fn own_keys(app: &App, peer: &Peer, accounts: &[Id], claim: bool) -> Result<Answer> {
     if accounts.len() > 100 {
         return Err(Code::TooLarge.into());
@@ -130,10 +130,9 @@ pub async fn own_keys(app: &App, peer: &Peer, accounts: &[Id], claim: bool) -> R
         }
     }
     let mut tx = app.db.begin().await?;
-    let near: Vec<Uuid> = sqlx::query_scalar("select a.id from accounts a where a.id = any($1) and a.server is null and exists (select from members m join members t on t.space = m.space join accounts o on o.id = t.account where m.account = a.id and o.server = $2)")
-        .bind(accounts.iter().map(|id| id.0).collect::<Vec<_>>()).bind(&peer.domain).fetch_all(&mut *tx).await?;
+    let ours: Vec<Uuid> = sqlx::query_scalar("select id from accounts where id = any($1) and server is null").bind(accounts.iter().map(|id| id.0).collect::<Vec<_>>()).fetch_all(&mut *tx).await?;
     // No device here is the one that asks.
-    let people = crate::queries::keys(app, &mut tx, &near, claim.then_some(peer.id)).await?;
+    let people = crate::queries::keys(app, &mut tx, &ours, claim.then_some(peer.id)).await?;
     tx.commit().await?;
     Ok(Answer::DmKeys { people, group: 0, starts: None })
 }

@@ -24,7 +24,7 @@ fn to_list(app: App) {
     let last = app.note("last").and_then(|id| id.parse::<Id>().ok()).filter(|last| app.now().is_some_and(|client| client.place(*last).ok().flatten().is_some()));
     match last {
         Some(space) => app.go_to(space),
-        None => app.go(At::Nowhere),
+        None => app.go(At::Home),
     }
 }
 
@@ -45,7 +45,7 @@ pub fn SocialScreen(at: At) -> Element {
     let title = match &at {
         At::Feed(Feed::Everyone) => "Everyone".to_owned(),
         At::Feed(Feed::Space(space)) => format!("Posts in {}", app.place(*space).map(|place| place.space.name).unwrap_or_default()),
-        At::Feed(_) => "Home".into(),
+        At::Feed(_) => "Following".into(),
         At::Post(id) if social.thread.read().as_ref().is_some_and(|thread| thread.post.id == *id && thread.post.video.is_some()) => "Video".into(),
         At::Post(_) => "Post".into(),
         At::Person(name) if *name == mine => "You".into(),
@@ -113,7 +113,7 @@ pub fn SocialScreen(at: At) -> Element {
             }
             if places {
                 nav { class: "places", "aria-label": "Feed",
-                    {tab(At::Feed(Feed::Home), "Home")}
+                    {tab(At::Feed(Feed::Home), "Following")}
                     {tab(At::Feed(Feed::Everyone), "Everyone")}
                     To { at: At::Activity, current: at == At::Activity, "Activity"
                         if unseen() > 0 {
@@ -188,7 +188,7 @@ fn FindVideos(words: String) -> Element {
     }
 }
 
-/// Whether a Space's posts show in one's home feed.
+/// Whether a Space's posts show in one's feed.
 #[component]
 fn FollowSpace(space: Id) -> Element {
     let app = use_app();
@@ -202,13 +202,13 @@ fn FollowSpace(space: Id) -> Element {
     });
     let Some(following) = social.follows.read().as_ref().map(|follows| follows.spaces.contains(&space)) else { return rsx! {} };
     rsx! {
-        button { class: "link follow", r#type: "button", disabled: busy(), title: if following { "Its posts show in your home feed. Press to stop." } else { "Show its posts in your home feed" }, "aria-pressed": if following { "true" } else { "false" },
+        button { class: "link follow", r#type: "button", disabled: busy(), title: if following { "Its posts show in your feed. Press to stop." } else { "Show its posts in your feed" }, "aria-pressed": if following { "true" } else { "false" },
             onclick: move |_| async move {
                 busy.set(true);
                 social.follow_space(app, space, !following).await;
                 busy.set(false);
             },
-            if following { "In your home feed" } else { "Add to home feed" }
+            if following { "In your feed" } else { "Add to your feed" }
         }
     }
 }
@@ -232,7 +232,7 @@ fn will_be_in((feed, show): Which, action: &Action, me: Id) -> bool {
 
 /// The newest page of a feed put on top of what was there. If none of it was there, too much has come since, and
 /// the old ones go: there would be a hole between them.
-fn topped(old: Option<Kept>, posts: Vec<Rc<Post>>, more: bool, at: i64) -> Kept {
+pub fn topped(old: Option<Kept>, posts: Vec<Rc<Post>>, more: bool, at: i64) -> Kept {
     let Some(old) = old else { return Kept { posts, more, at } };
     let known = |post: &Rc<Post>| old.posts.iter().any(|there| there.id == post.id);
     if !posts.iter().any(known) {

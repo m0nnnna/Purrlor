@@ -108,12 +108,13 @@ fn Security(#[props(default)] onsecond: Option<EventHandler<bool>>) -> Element {
         Some(me)
     });
     // Shown once: the server only keeps a hash of them.
-    let mut codes = use_signal(Vec::<String>::new);
-    let mut adding = use_signal(|| None::<(String, String, String)>);
+    let mut fresh = app.fresh;
+    let codes = use_memo(move || fresh.read().codes.clone());
+    let adding = use_memo(move || fresh.read().authenticator.clone());
     let (mut password, mut code) = (use_signal(String::new), use_signal(String::new));
     let mut changed = move |answer: &Value| {
         if let Some(new) = answer["recovery_codes"].as_array() {
-            codes.set(new.iter().filter_map(|code| code.as_str().map(str::to_owned)).collect());
+            fresh.write().codes = new.iter().filter_map(|code| code.as_str().map(str::to_owned)).collect();
         }
         again += 1;
     };
@@ -139,7 +140,7 @@ fn Security(#[props(default)] onsecond: Option<EventHandler<bool>>) -> Element {
         let Some(start) = app.ask("POST", "auth/authenticator/start", None).await else { return };
         let part = |name: &str| start[name].as_str().unwrap_or_default().to_owned();
         code.set(String::new());
-        adding.set(Some((part("ticket"), part("secret"), part("address"))));
+        fresh.write().authenticator = Some((part("ticket"), part("secret"), part("address")));
     };
     let finish_authenticator = move |event: FormEvent| async move {
         event.prevent_default();
@@ -147,7 +148,7 @@ fn Security(#[props(default)] onsecond: Option<EventHandler<bool>>) -> Element {
         let digits: String = code().chars().filter(char::is_ascii_digit).collect();
         match host::request("POST", "auth/authenticator/finish", Some(json!({ "ticket": ticket, "code": digits }))).await {
             Ok(answer) => {
-                adding.set(None);
+                fresh.write().authenticator = None;
                 changed(&answer);
             }
             Err(failure) if failure.code == purrlor_core::protocol::Code::SignedOut => app.say_bad("That code isn't right. Check that your phone's clock is."),
@@ -180,7 +181,7 @@ fn Security(#[props(default)] onsecond: Option<EventHandler<bool>>) -> Element {
                 ol { for code in codes() { li { key: "{code}", code { "{code}" } } } }
                 div { class: "row",
                     button { class: "wide", onclick: move |_| { page::call("copy", &[json!(codes().join("\n"))]); app.say("Copied."); }, Icon { name: "copy" } "Copy them" }
-                    button { class: "main", onclick: move |_| codes.set(vec![]), "I have kept them" }
+                    button { class: "main", onclick: move |_| fresh.write().codes = vec![], "I have kept them" }
                 }
             }
         }
@@ -208,7 +209,10 @@ fn Security(#[props(default)] onsecond: Option<EventHandler<bool>>) -> Element {
                 Code { text: address }
                 p { class: "quiet", "Or enter this key: " code { "{secret}" } }
                 Field { label: "Code", value: code, autocomplete: "one-time-code", numeric: true }
-                button { class: "main", disabled: code.read().trim().is_empty(), "Turn it on" }
+                div { class: "row",
+                    button { class: "wide", r#type: "button", onclick: move |_| fresh.write().authenticator = None, "Not now" }
+                    button { class: "main", disabled: code.read().trim().is_empty(), "Turn it on" }
+                }
             }
         } else {
             button { class: "wide", onclick: add_authenticator, "Add an authenticator app" }

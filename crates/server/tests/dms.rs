@@ -165,12 +165,17 @@ async fn two_people_have_one_dm_whoever_starts_it(db: PgPool) {
     den.tofu.no(say(space, channel, "", den.tofu.secret(TOFU, &[&den.mochi, &den.luna], None)), Code::NotFound).await;
     assert_eq!(den.tofu.live.get(Query::DmKeys { space, claim: true }).await, Err(Code::NotFound));
 
-    // Only people they share a Space with, and a DM isn't one.
+    // Anyone, whether they share a Space or not, but for people without keys and people who blocked them.
     let mut stranger = Cat::new(&den.server, "stranger", 40).await;
-    stranger.no(Action::DmStart { space: Id::new(), channel: Id::new(), people: vec![den.luna.id] }, Code::NotFound).await;
-    den.luna.no(Action::DmStart { space: Id::new(), channel: Id::new(), people: vec![den.mochi.id, stranger.id] }, Code::NotFound).await;
-    den.tofu.ok(Action::SpaceLeave { space: den.space }).await;
-    den.mochi.no(Action::DmStart { space: Id::new(), channel: Id::new(), people: vec![den.tofu.id] }, Code::NotFound).await;
+    let to = |people: Vec<Id>| Action::DmStart { space: Id::new(), channel: Id::new(), people };
+    stranger.ok(to(vec![den.luna.id])).await;
+    assert_eq!(den.luna.dms(&den.server).await.len(), 2);
+    den.luna.ok(to(vec![den.mochi.id, stranger.id])).await;
+    let keyless = Cat::on(&den.server, den.server.sign_up("keyless").await, 50).await;
+    den.mochi.no(to(vec![keyless.id]), Code::NotFound).await;
+    den.mochi.no(to(vec![Id::new()]), Code::NotFound).await;
+    den.tofu.ok(Action::PersonBlock { account: stranger.id, blocked: true }).await;
+    stranger.no(to(vec![den.tofu.id]), Code::Forbidden).await;
     for people in [vec![], vec![den.mochi.id], vec![den.luna.id, den.luna.id]] {
         den.mochi.no(Action::DmStart { space: Id::new(), channel: Id::new(), people }, Code::BadRequest).await;
     }

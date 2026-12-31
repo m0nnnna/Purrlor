@@ -11,6 +11,9 @@ const LINES: usize = 100;
 /// Addresses in one question.
 const ADDRESSES: usize = 100;
 const HITS: usize = 25;
+/// Spaces to join, shown at once, and how long the words are that they are looked for by.
+const FOUND: usize = 30;
+const MAX_LOOK: usize = 100;
 /// Words of a search.
 const WORDS: usize = 8;
 
@@ -63,6 +66,22 @@ pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
             let space = read::space(app, &mut db, Id(space.ok_or(Code::NotFound)?)).await?.ok_or(Code::NotFound)?;
             let members = sqlx::query_scalar("select count(*) from members where space = $1").bind(space.id.0).fetch_one(&mut *db).await?;
             Ok(Answer::Invite { space, members })
+        }
+        Query::Spaces { text } => {
+            app.buckets.take(format!("search {}", who.account), app.config.limits.searches)?;
+            let text: String = text.trim().to_lowercase().chars().take(MAX_LOOK).collect();
+            let rows: Vec<(Uuid, i64)> = sqlx::query_as(
+                "select s.id, (select count(*) from members m where m.space = s.id) as people from spaces s
+                 where s.public and s.dm is null and ($2 = '' or position($2 in lower(s.name)) > 0 or position($2 in lower(s.description)) > 0)
+                    and not exists (select from members m where m.space = s.id and m.account = $1) and not exists (select from bans b where b.space = s.id and b.account = $1)
+                 order by people desc, s.id desc limit $3",
+            ).bind(who.account.0).bind(text).bind(FOUND as i64 + 1).fetch_all(&mut *db).await?;
+            let (rows, more) = page(rows, FOUND);
+            let mut spaces = Vec::new();
+            for (id, people) in rows {
+                spaces.extend(read::space(app, &mut db, Id(id)).await?.map(|space| (space, people)));
+            }
+            Ok(Answer::Spaces { spaces, more })
         }
         Query::Bans { space } => {
             Here::find(app, &mut db, who, space, now()).await?.need(Permission::MemberBan, None)?;

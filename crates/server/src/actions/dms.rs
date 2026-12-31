@@ -81,7 +81,8 @@ impl Doing<'_> {
         Ok((LogId::Space(id), self.let_in(id, new).await?))
     }
 
-    /// Those of these that this person may write to: people with keys, with whom they share a Space. All or none.
+    /// Those of these that this person may write to: everyone with keys. All or none. Whose ID someone has, they
+    /// have by their name: there is no list of people. How often is limited, and blocking is `on_terms`.
     async fn reachable(&mut self, people: Vec<Id>) -> Result<Vec<Id>> {
         let (count, wanted) = (people.len(), people.iter().map(|person| person.0).collect::<BTreeSet<_>>());
         if count == 0 || wanted.len() != count || wanted.contains(&self.who.account.0) {
@@ -90,10 +91,7 @@ impl Doing<'_> {
         if count >= MAX_DM {
             return Err(Code::TooLarge.into());
         }
-        let found: Vec<Uuid> = sqlx::query_scalar(
-            "select k.account from account_keys k where k.account = any($1)
-                and exists (select from members me join members them on them.space = me.space join spaces s on s.id = me.space where me.account = $2 and them.account = k.account and s.dm is null)",
-        ).bind(wanted.into_iter().collect::<Vec<_>>()).bind(self.who.account.0).fetch_all(self.write.db()).await?;
+        let found: Vec<Uuid> = sqlx::query_scalar("select account from account_keys where account = any($1)").bind(wanted.into_iter().collect::<Vec<_>>()).fetch_all(self.write.db()).await?;
         if found.len() == count { Ok(people) } else { Err(Code::NotFound.into()) }
     }
 

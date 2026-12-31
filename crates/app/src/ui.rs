@@ -10,6 +10,7 @@ pub fn Icon(name: &'static str) -> Element {
     let lines = match name {
         "bell" => "M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4",
         "bell-off" => "M6 16V11a6 6 0 0 1 9-5.200M18 12v4l2 2H8M10 21h4M4 4l16 16",
+        "home" => "M4 11 12 4l8 7v9h-5v-6H9v6H4z",
         "hash" => "M4 9h16M4 15h16M10 3 8 21M16 3l-2 18",
         "volume" => "M11 5 6 9H2v6h4l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14",
         "lock" => "M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4",

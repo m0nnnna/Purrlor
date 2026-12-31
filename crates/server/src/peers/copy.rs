@@ -139,21 +139,21 @@ async fn known(db: &mut PgConnection, peer: &Peer, space: Id) -> Result<bool> {
     }
 }
 
+/// New DMs a second for people here from a server that came through a relay, and how many at once.
+const COME: (f64, f64) = (0.1, 200.0);
+
 /// Who of ours in this Space really asked to be there: its home can't put them in.
-async fn willing(app: &App, db: &mut PgConnection, space: Id, dm: bool, members: &[&Member]) -> Result<BTreeSet<Id>> {
+async fn willing(app: &App, db: &mut PgConnection, peer: &Peer, space: Id, dm: bool, members: &[&Member]) -> Result<BTreeSet<Id>> {
     let accounts: Vec<Uuid> = members.iter().map(|member| member.account.0).collect();
     // Or is in the copy already, which was settled when they came.
     let asked: Vec<Uuid> = sqlx::query_scalar("select account from joins where space = $1 and account = any($2) union select account from members where space = $1 and account = any($2)").bind(space.0).bind(&accounts).fetch_all(&mut *db).await?;
     let mut all: BTreeSet<Id> = asked.into_iter().map(Id).collect();
     if dm {
-        // Someone they share a Space with may write to them, as here.
-        let near: Vec<Uuid> = sqlx::query_scalar(
-            "select distinct me.account from members me join members them on them.space = me.space and them.account <> me.account join spaces s on s.id = me.space
-             where me.account = any($1) and them.account = any($1) and s.dm is null and s.id <> $2
-                and (exists (select from members old where old.space = $2 and old.account = me.account)
-                    or not exists (select from blocks b where b.account = me.account and b.blocked = any($1)))",
-        ).bind(&accounts).bind(space.0).fetch_all(&mut *db).await?;
-        all.extend(near.into_iter().map(Id));
+        // Anyone may write to them, as here, apart from those they blocked. A server nobody chose can't do that
+        // without end.
+        let new: Vec<Uuid> = sqlx::query_scalar("select a.id from accounts a where a.id = any($1) and a.server is null and not a.id = any($2) and not exists (select from blocks b where b.account = a.id and b.blocked = any($1))")
+            .bind(&accounts).bind(all.iter().map(|id| id.0).collect::<Vec<_>>()).fetch_all(&mut *db).await?;
+        all.extend(new.into_iter().take_while(|_| peer.room(app, "dms", COME)).map(Id));
     }
     let servers = people::servers(db, &members.iter().map(|member| member.account).collect::<Vec<_>>()).await?;
     let away: BTreeSet<Id> = servers.into_values().flatten().collect();
@@ -320,7 +320,7 @@ async fn whole(app: &App, peer: &Peer, space: Id, at: Position, state: State, me
     let named: Vec<Account> = members.iter().map(|placed| Account { id: placed.member.account, name: placed.member.name.clone() }).collect();
     let real: BTreeSet<Id> = people::note(app, write.db(), &peer.domain, &named).await?.into_iter().collect();
     let all: Vec<&Member> = members.iter().map(|placed| &placed.member).filter(|member| real.contains(&member.account)).collect();
-    let willing = willing(app, write.db(), space, state.space.dm.is_some(), &all).await?;
+    let willing = willing(app, write.db(), peer, space, state.space.dm.is_some(), &all).await?;
     let ours: BTreeSet<Id> = sqlx::query_scalar("select id from accounts where id = any($1) and server is null").bind(all.iter().map(|member| member.account.0).collect::<Vec<_>>()).fetch_all(write.db()).await?.into_iter().map(Id).collect();
     let before: BTreeSet<Id> = sqlx::query_scalar("select account from members where space = $1").bind(space.0).fetch_all(write.db()).await?.into_iter().map(Id).collect();
     let mut now_there = BTreeSet::new();
@@ -521,7 +521,7 @@ async fn batch(app: &App, peer: &Peer, space: Id, epoch: i32, (from, to): (i64, 
             Change::MemberJoined(member) | Change::MemberChanged(member) if !sane_member(member) => continue,
             Change::MemberJoined(member) => {
                 let all = everyone(&mut *db, app, space, member).await?;
-                if !real.contains(&member.account) || !willing(app, &mut *db, space, dm, &all.iter().collect::<Vec<_>>()).await?.contains(&member.account) {
+                if !real.contains(&member.account) || !willing(app, &mut *db, peer, space, dm, &all.iter().collect::<Vec<_>>()).await?.contains(&member.account) {
                     continue;
                 }
                 sqlx::query("insert into members (space, account, since, changed) values ($1, $2, $3, $3) on conflict (space, account) do update set since = $3, changed = $3").bind(space.0).bind(member.account.0).bind(event.n).execute(&mut *db).await?;

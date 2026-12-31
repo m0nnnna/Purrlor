@@ -158,7 +158,13 @@ try {
   await enter(bo, 'Lounge');
   await insideIs(cy, 'Lounge', ['ada', 'bo']);
   await Promise.all([speaks(ada, 'bo'), speaks(bo, 'ada')]);
-  step('two people hear each other, and a third sees who is there');
+  await button(cy, 'Home').click();
+  await cy.getByRole('region', { name: 'Live now' }).getByRole('button', { name: /^Lounge in .*, 2 people in the call$/ }).click();
+  await insideIs(cy, 'Lounge', ['ada', 'bo']);
+  await button(cy, 'Home').click();
+  await shot(cy, 'home-call');
+  await cy.goBack();
+  step('two people hear each other, and a third sees who is there, also on the home page');
 
   await control(ada, 'Mute').click();
   await tile(bo, 'ada').getByLabel('Muted').waitFor();
@@ -279,7 +285,7 @@ try {
   await field(phone, 'Name').fill('ada');
   await field(phone, 'Password').fill('correct horse battery');
   await button(phone, 'Sign in').click();
-  await phone.locator('.shell').waitFor();
+  await phone.locator('.rail .space:not(.dms, .add)').first().click();
   await enter(phone, 'Lounge');
   assert.equal(await phone.locator('.composer').count(), 0, 'the call has the screen to itself');
   await control(phone, 'Turn the camera on').click();

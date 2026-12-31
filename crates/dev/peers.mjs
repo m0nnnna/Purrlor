@@ -149,7 +149,7 @@ try {
   step('a DM');
 
   // A profile, a post and what is under it.
-  await mochi.goto(`${purr.origin}/home`);
+  await mochi.goto(`${purr.origin}/following`);
   const form = mochi.locator('.column > .writer');
   await form.getByLabel('Who sees it').selectOption({ label: 'Everyone' });
   await form.locator('textarea').fill('A nap in the sun');
@@ -161,7 +161,7 @@ try {
   await button(luna, 'Following').waitFor();
   await post(luna, 'A nap in the sun').getByRole('button', { name: /^Like/ }).click();
   await eventually(() => purr.sql('select likes from posts') === '1', 'the like got there');
-  await luna.goto(`${meow.origin}/home`);
+  await luna.goto(`${meow.origin}/following`);
   await post(luna, 'A nap in the sun').waitFor();
   await shot(luna, 'home');
   await mochi.goto(`${purr.origin}/activity`);
