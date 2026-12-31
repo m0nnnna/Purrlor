@@ -1840,6 +1840,13 @@ const parts = {
     await basil.getByRole('switch', { name: 'Cooks' }).click();
     await clove.getByPlaceholder('Message #general').waitFor();
     assert.equal(await clove.getByText('The secret sauce').count(), 0);
+    // Kicked, one can come back. Banned, one can't.
+    await button(basil, 'Kick').click();
+    await clove.getByText('Welcome to Purrlor').waitFor();
+    await basil.locator('.member', { hasText: 'clove' }).waitFor({ state: 'detached' });
+    await join_(clove, link);
+    await clove.getByPlaceholder('Message #general').waitFor();
+    await basil.locator('.member', { hasText: 'clove' }).click();
     await field(basil, 'Reason, for the audit log').fill('burnt the soup');
     await button(basil, 'Ban').click();
     await clove.getByText('Welcome to Purrlor').waitFor();
@@ -1920,11 +1927,24 @@ const parts = {
     await button(page, 'Continue').click();
     await page.locator('.shell').waitFor();
     await seenIt();
+    // It worked once. The next one works too.
+    await settings();
+    await leave();
+    await enter();
+    await button(page, 'Use a recovery code').click();
+    await field(page, 'Recovery code').fill(codes[0]);
+    await button(page, 'Continue').click();
+    await page.getByText("That code isn't right.").waitFor();
+    assert.equal(await page.locator('.shell').count(), 0);
+    await field(page, 'Recovery code').fill(codes[1]);
+    await button(page, 'Continue').click();
+    await page.locator('.shell').waitFor();
+    await seenIt();
 
     await settings();
     await button(page, 'Add a passkey').click();
     await page.locator('.things li').waitFor();
-    await page.getByText('9 left').waitFor();
+    await page.getByText('8 left').waitFor();
     await shot(page, 'security');
     await page.getByRole('tab', { name: 'Devices' }).click();
     await page.getByText('This device').waitFor();
@@ -2098,6 +2118,27 @@ const parts = {
     await seen(tofu, 'All three of us');
     await say(tofu, 'So it is');
     await seen(mochi, 'So it is');
+    // A fourth one, who shares nothing with them but the server, reads what is written from now on.
+    const fennel = await signUp('fennel');
+    await button(mochi, 'Who is in this').click();
+    await button(mochi, 'Add people').click();
+    await field(mochi, 'Find someone').fill('fenn');
+    await mochi.locator('.found-person', { hasText: '@fennel' }).click();
+    await mochi.getByText('To: fennel').waitFor();
+    await button(mochi, 'Add them').click();
+    await mochi.getByPlaceholder(/fennel/).waitFor();
+    await say(mochi, 'Now we are four');
+    await button(fennel, 'Direct messages, 1 unread').click();
+    await fennel.locator('.channel.dm button').first().click();
+    await seen(fennel, 'Now we are four');
+    await say(fennel, 'Hello, I am new');
+    await Promise.all([mochi, tofu].map((page) => seen(page, 'Hello, I am new')));
+    await tab.locator('.channel.dm button', { hasText: 'fennel' }).click();
+    await seen(tab, 'Hello, I am new');
+    await seen(tab, 'All three of us');
+    await fennel.reload();
+    await seen(fennel, 'Hello, I am new');
+    assert.equal(await fennel.getByText(/All three of us|So it is/).count(), 0, 'nothing from before they came');
     await button(mochi, 'Who is in this').click();
     await field(mochi, 'What the group is called').fill('Night watch');
     await button(mochi, 'Rename it').click();

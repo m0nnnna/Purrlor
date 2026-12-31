@@ -4,7 +4,7 @@
 //   cargo build -p purrlor-server && node dev/web.mjs     (in crates/)
 //   node crates/dev/calls.mjs                             (needs apps/web's npm ci, for Playwright)
 //
-// One story at a time, since LiveKit tells one server. SHOTS=folder keeps pictures.
+// One story at a time, since LiveKit tells one server. SHOTS=folder keeps pictures. LONG=12 adds a call of 12 minutes.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -83,7 +83,7 @@ async function device(name, options = {}) {
   page.on('pageerror', (error) => wrong.push(`${name}: ${error.message}`));
   page.on('console', (line) => {
     if (process.env.TALK) console.log(name, line.type(), line.text());
-    if (line.type() === 'error' && !/Failed to load resource|WebSocket connection|while trying to \(re\)connect|DataChannel error on \w+: User-Initiated Abort|data channel .\w+. closed unexpectedly/.test(line.text()) && !(moved && /Content Security Policy|already in CLOSING or CLOSED/.test(line.text())) && !(fallen && /Failed to fetch|websocket error during connection establishment/.test(line.text()))) wrong.push(`${name}: ${line.text()}`);
+    if (line.type() === 'error' && !/Failed to load resource|WebSocket (connection|is already in)|while trying to \(re\)connect|DataChannel error on \w+: User-Initiated Abort|data channel .\w+. closed unexpectedly/.test(line.text()) && !(moved && /Content Security Policy|already in CLOSING or CLOSED/.test(line.text())) && !(fallen && /Failed to fetch|websocket error during connection establishment/.test(line.text()))) wrong.push(`${name}: ${line.text()}`);
   });
   return page;
 }
@@ -256,6 +256,12 @@ try {
   await insideIs(cy, 'Lounge', ['ada']);
   step('on one device at a time, and gone when it closes');
 
+  // What cuts one of them off later. It only counts for calls that begin after it was first set.
+  const line = await cy.context().newCDPSession(cy);
+  await line.send('Network.enable');
+  const wifi = (on) => line.send('Network.emulateNetworkConditions', { offline: !on, latency: 1, downloadThroughput: 1e8, uploadThroughput: 1e8, packetLoss: on ? 0 : 100, packetQueueLength: 1000 });
+  await wifi(true);
+
   // LiveKit falls over.
   fallen = true;
   execFileSync('docker', ['compose', '-f', join(import.meta.dirname, 'compose.yml'), 'restart', '-t', '1', 'livekit'], { stdio: 'ignore' });
@@ -265,6 +271,69 @@ try {
   await insideIs(ada, 'Lounge', ['ada', 'cy']);
   fallen = false;
   step('back by itself after LiveKit was restarted');
+
+  // One of them loses their connection, for a moment and for longer, as when a phone leaves the Wi-Fi.
+  /** How much sound someone gets. It only grows while the other is really heard. */
+  const heard = (page) => page.evaluate(async () => {
+    const sound = window.sounds.filter(({ srcObject }) => srcObject?.active && srcObject.getAudioTracks().some(({ readyState }) => readyState === 'live')).at(-1);
+    if (!sound) return 0;
+    const context = new AudioContext();
+    const meter = context.createAnalyser();
+    context.createMediaStreamSource(sound.srcObject).connect(meter);
+    let loudest = 0;
+    for (const until = Date.now() + 2000; Date.now() < until; await new Promise((done) => setTimeout(done, 50))) {
+      const wave = new Float32Array(meter.fftSize);
+      meter.getFloatTimeDomainData(wave);
+      loudest = Math.max(loudest, ...wave.map(Math.abs));
+    }
+    await context.close();
+    return loudest;
+  });
+  const hears = (page, who) => eventually(async () => (await heard(page)) > 0.01, `${who} is heard`, 60);
+  const talking = () => Promise.all([hears(ada, 'cy'), hears(cy, 'ada')]);
+  await eventually(async () => (await cy.locator('.tile').count()) === 2, 'both are there');
+  await talking();
+  fallen = true;
+  for (const [seconds, muted] of [[4, false], [45, true]]) {
+    await wifi(false);
+    await eventually(async () => (await heard(ada)) < 0.001, `nothing comes from who is away for ${seconds} s`, 20);
+    // Muted while they are away: nobody may hear them when they are back.
+    if (muted) await control(cy, 'Mute').click();
+    await wait(seconds * 1000);
+    await wifi(true);
+    const back = Date.now();
+    if (muted) {
+      await hears(cy, 'ada');
+      await tile(ada, 'cy').waitFor();
+      for (let times = 0; times < 3; times++) assert((await heard(ada)) < 0.001, 'still muted');
+      await control(cy, 'Unmute').click();
+    }
+    await talking();
+    await eventually(async () => String((await inside(ada, 'Lounge')).sort()) === 'ada,cy', 'both are in it', 30);
+    assert.equal(sql('select count(*) from calls'), '2');
+    step(`back by itself after ${seconds} s without a connection, ${((Date.now() - back) / 1000).toFixed(0)} s later`);
+  }
+  // LONG=minutes: a call that lasts, with one page out of sight, that then loses its connection. By then what let
+  // them in has run out.
+  if (process.env.LONG) {
+    await cy.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+      Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    let times = 0;
+    for (const until = Date.now() + process.env.LONG * 60_000; Date.now() < until; await wait(20_000), times++) {
+      for (const page of [ada, cy]) assert((await heard(page)) > 0.01, `heard after ${times * 20} s`);
+      assert.deepEqual((await inside(ada, 'Lounge')).sort(), ['ada', 'cy']);
+    }
+    step(`${process.env.LONG} minutes, heard each of ${times} times`);
+    await wifi(false);
+    await wait(45_000);
+    await wifi(true);
+    await talking();
+    step('and back after a lost connection even then');
+  }
+  fallen = false;
 
   // The channel becomes private while someone is in it.
   await channel(ada, 'Lounge').hover();
