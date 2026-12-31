@@ -126,6 +126,7 @@ pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
         Query::Comments { post, before } => posts::comments(app, &mut db, who, post, before).await,
         Query::Profile { name } => posts::profile(app, &mut db, who, &name).await,
         Query::People { accounts } => posts::people(app, &mut db, who, &accounts).await,
+        Query::Faces { names } => posts::faces(app, &mut db, who, &names).await,
         Query::Find { text, .. } => Ok(Answer::Found { people: peers::find_here(app, &mut db, who, &text).await? }),
         Query::Follows {} => posts::follows(app, &mut db, who).await,
         Query::Activity { before } => posts::activity(app, &mut db, who, before).await,

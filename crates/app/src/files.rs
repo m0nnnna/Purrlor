@@ -94,7 +94,8 @@ impl Addresses {
 pub fn use_src(media: String) -> Memo<Option<String>> {
     let app = use_app();
     let addresses = use_context::<Addresses>();
-    let mut wanted = use_hook(|| CopyValue::new(media.clone()));
+    let mut wanted = use_signal(|| media.clone());
+    // The same place on the screen can come to show another file, whose address may be known already.
     if *wanted.peek() != media {
         wanted.set(media);
     }

@@ -118,6 +118,12 @@ input[type="color"] { width: 48px; height: 34px; padding: 2px; background: var(-
 .space[data-unread]::before { height: 10px; }
 .space[aria-current]::before { height: 32px; background: var(--accent); }
 .self { padding: 10px; }
+.self-menu { position: fixed; inset: auto auto calc(66px + env(safe-area-inset-bottom)) 8px; width: min(250px, calc(100vw - 16px)); margin: 0; padding: 6px; background: var(--raised); color: var(--text); border: 1px solid var(--line); }
+.self-menu .who { display: flex; align-items: center; gap: 10px; padding: 8px 10px 12px; font-weight: 600; }
+.self-menu .who > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+.self-menu button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 42px; padding: 0 10px; text-align: start; }
+.self-menu button:hover { background: var(--high); }
+:root[data-theme="light"] .to-light, :root:not([data-theme="light"]) .to-dark { display: none; }
 .channels { grid-row: 2; display: flex; flex-direction: column; min-height: 0; background: var(--panel); border-inline-end: 1px solid var(--line); }
 .channels > header, .chat > header, .members > header { display: flex; align-items: center; gap: 8px; min-height: 52px; padding: 0 12px; border-bottom: 1px solid var(--line); flex: none; }
 .channels .title { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 40px; }
@@ -497,6 +503,11 @@ a.who-wrote:hover b { text-decoration: underline; }
 .social-window .things .who-wrote { flex: 1; }
 .social-window .things .link { margin-inline-start: auto; }
 .profile-form .banner { width: 150px; margin: 0; }
+.dialog .dialog { background: var(--bg); }
+.crop { display: grid; gap: 12px; }
+.crop canvas { display: block; width: 100%; height: min(320px, 50dvh); background: #111; touch-action: none; cursor: grab; }
+.crop canvas:active { cursor: grabbing; }
+.crop input { flex: 1; min-width: 0; accent-color: var(--accent); }
 .parts { display: grid; gap: 12px; }
 .parts > li { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: stretch; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); }
 .parts header { display: flex; align-items: center; gap: 2px; }

@@ -1135,3 +1135,30 @@ async fn people_are_found_as_their_name_is_typed(db: PgPool) {
     assert!(find(&mut lunar, "luna", true).await.is_empty());
     assert!(begun.elapsed() < Duration::from_secs(5));
 }
+
+#[sqlx::test]
+async fn a_picture_of_someone_elsewhere_comes_and_changes(db: PgPool) {
+    let two = Two::new(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let name = format!("@luna:{MEOW}");
+    // They know each other from a Space. Nobody posted anything.
+    let (space, _) = mochi.live.space().await;
+    let invite = Id::new();
+    mochi.ok(Action::InviteCreate { space, invite, uses: None, hours: None }).await;
+    luna.ok(Action::SpaceJoin { space, invite: Some(invite), server: Some(PURR.into()) }).await;
+    let face = upload(&two.meow, &luna.token, &png(64, 64, 9)).await;
+    luna.ok(Action::ProfileChange { display: None, bio: None, color: None, avatar: Some(face.media.clone()), banner: None, page: None }).await;
+    let mut there = None;
+    for _ in 0..100 {
+        let Ok(Answer::People { people, .. }) = mochi.live.get(Query::Faces { names: vec![name.clone()] }).await else { panic!() };
+        there = people.into_iter().next().and_then(|person| person.avatar);
+        if there.is_some() {
+            break;
+        }
+        // The app is told, and asks again. Here it asks anyway.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // It is fetched from here, like all files.
+    assert_eq!(there, Some(format!("{PURR}/{}", face.hash())));
+}

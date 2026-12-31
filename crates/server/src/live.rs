@@ -350,7 +350,11 @@ impl Live<'_> {
             self.socket.send(&FromServer::Move { space, channel }).await?;
         }
         if let Some(feed) = self.wire.freshness() {
-            self.socket.send(&FromServer::Now { feed: Some(feed), activity: None }).await?;
+            self.socket.send(&FromServer::Now { feed: Some(feed), activity: None, faces: Vec::new() }).await?;
+        }
+        let faces: Vec<String> = self.wire.faced().iter().map(|name| self.app.full_name(name)).collect();
+        if !faces.is_empty() {
+            self.socket.send(&FromServer::Now { feed: None, activity: None, faces }).await?;
         }
         for channel in self.wire.stale() {
             let Some((space, at, epoch)) = self.spaces.iter().find(|(_, following)| following.counts.contains_key(&channel)).map(|(space, following)| (*space, following.at, following.epoch)) else { continue };
@@ -361,7 +365,7 @@ impl Live<'_> {
             let mut db = self.app.db.acquire().await.map_err(Error::from)?;
             let activity = posts::unseen(&mut db, self.who.account).await?;
             drop(db);
-            self.socket.send(&FromServer::Now { feed: None, activity: Some(activity) }).await?;
+            self.socket.send(&FromServer::Now { feed: None, activity: Some(activity), faces: Vec::new() }).await?;
         }
         if let Some((stream, after, now)) = self.wire.chat_news() {
             let (at, frame) = streams::news(self.app, self.who.account, stream, after, now).await?;
@@ -618,6 +622,11 @@ impl Live<'_> {
                     let _ = done.send(Done::Told(frame)).await;
                 });
                 return Ok(());
+            }
+            FromApp::Get { id, query: Query::Faces { names } } => {
+                // First, so that nothing changes in between unheard.
+                self.wire.look_at(names.iter().take(100).map(|name| self.app.stored_name(name)));
+                (id, queries::answer(self.app, &self.who, Query::Faces { names }).await.map(|answer| FromServer::Got { id, answer }))
             }
             FromApp::Get { id, query } => match peers::route_query(self.app, &query).await {
                 Ok(Route::There(peer)) => {

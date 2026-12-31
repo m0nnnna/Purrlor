@@ -6,7 +6,7 @@ use std::rc::Rc;
 use dioxus::prelude::*;
 use purrlor_core::{Pending, now, protocol::{Action, Activity, Answer, Audience, Code, Comment, Feed, Id, Permission, Person, Post, Profile, Query}};
 
-use crate::{files, host, state::{App, At, may, use_app}, stories, ui::Avatar, words};
+use crate::{faces, files, host, state::{App, At, may, use_app}, stories, ui::Avatar, words};
 
 /// Said over the screens of someone who isn't signed in: nothing there offers to do anything.
 #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
@@ -565,19 +565,23 @@ pub fn To(at: At, #[props(default)] class: &'static str, #[props(default)] label
 /// Someone's picture, or their initials.
 #[component]
 pub fn Face(person: Person, #[props(default)] small: bool) -> Element {
-    match person.avatar.clone() {
+    // What came with a post is as old as the post on the screen.
+    let now = faces::use_face(&person.name);
+    match now.unwrap_or_else(|| person.avatar.clone()) {
         Some(media) => rsx! { Portrait { key: "{media}", media, name: person.name, small } },
         None => rsx! { Avatar { name: person.name, small } },
     }
 }
 
 #[component]
-fn Portrait(media: String, name: String, small: bool) -> Element {
+pub fn Portrait(media: String, name: String, small: bool) -> Element {
     let src = files::use_src(media);
     rsx! {
         span { class: if small { "avatar small" } else { "avatar" }, style: "--hue:{words::hue(&name)}", "aria-hidden": "true",
             if let Some(src) = src() {
                 img { src: "{src}&size=thumb", alt: "" }
+            } else {
+                "{words::initials(&name)}"
             }
         }
     }

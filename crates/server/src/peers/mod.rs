@@ -27,11 +27,11 @@ use purrlor_protocol::{AboutServer, Code, Id, MAX_PEER_FRAME, PEER_PROTOCOL};
 use reqwest::{Client, Url};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, types::Uuid};
-use tokio::{sync::{Mutex as Turn, Notify, watch}, task::AbortHandle};
+use tokio::{sync::{Mutex as Turn, Notify, watch}, task::AbortHandle, time::Instant};
 
 pub use copy::{held, reach};
 pub use files::{Brought, bring};
-pub use people::{find_elsewhere, find_here, keys_of, person};
+pub use people::{find_elsewhere, find_here, keys_of, look_again, person};
 pub use send::{Route, answer, forward, missing_keys, ready, route, route_query, tell};
 
 use crate::{App, config::Config, error::{Error, Result}, guard, hub::Stop, log::now, web};
@@ -160,6 +160,8 @@ pub struct Peers {
     /// Not again while the table is being looked at.
     looking: Turn<()>,
     pub relays: relay::Relays,
+    /// When the server of someone was last asked how they look, by their name.
+    looked: Mutex<HashMap<String, Instant>>,
     /// What pages of the web app may do, which depends on where calls of other servers are.
     policy: RwLock<HeaderValue>,
 }
@@ -199,7 +201,7 @@ impl Peers {
     pub fn new(config: &Config) -> std::result::Result<Self, String> {
         Ok(Self {
             key: key(&config.secret), http: client(config.secure())?, guarded: guarded(config)?, all: Default::default(), seen: Default::default(), since: now() / 1000,
-            moved: watch::Sender::new(0), numbered: watch::Sender::new(0), touched: Notify::new(), looking: Default::default(), relays: Default::default(), tasks: Default::default(),
+            moved: watch::Sender::new(0), numbered: watch::Sender::new(0), touched: Notify::new(), looking: Default::default(), relays: Default::default(), looked: Default::default(), tasks: Default::default(),
             policy: RwLock::new(web::policy(config.voice.as_ref(), &[])),
         })
     }

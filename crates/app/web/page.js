@@ -456,6 +456,19 @@ window.purrlor = (() => {
     if (!box) return () => {};
     const own = new Set();
     const take = async (files) => {
+      // For a picture of one shape someone chooses first which part of it is taken. What can't be shown here goes as
+      // it is, and the server says what it thinks of it.
+      if (box.dataset.crop && files.length) {
+        const image = await createImageBitmap(files[0]).catch(() => null);
+        if (!image) return send(files.slice(0, 1));
+        const key = ++keys;
+        own.add(key);
+        crops.set(key, { file: files[0], image, send });
+        return tell({ crop: key, moves: await isMoving(files[0]) });
+      }
+      return send(files);
+    };
+    const send = async (files) => {
       const add = [];
       for (const file of files) {
         const key = ++keys;
@@ -644,7 +657,155 @@ window.purrlor = (() => {
     link.remove();
   }
 
+  // --- Choosing a part of a picture ------------------------------------------------------------------------
+  /** Pictures someone is choosing a part of, by key. */
+  const crops = new Map();
+  /** Whether it is an animation, of which a part would be one still picture. */
+  async function isMoving(file) {
+    if (file.type === 'image/gif') return true;
+    const start = new TextDecoder('latin1').decode(await file.slice(0, 4096).arrayBuffer());
+    return /ANIM|acTL|avis/.test(start);
+  }
+  /** Shows the picture in the canvas of this element, to be moved and made larger until the frame holds the right part. */
+  function crop(id, tell) {
+    const box = by(id);
+    const item = crops.get(Number(box?.dataset.key));
+    if (!item) return () => {};
+    const [canvas, zoom] = [box.querySelector('canvas'), box.querySelector('input')];
+    const ratio = Number(box.dataset.ratio);
+    /** How often it was turned, how far in it is, and where the middle of the frame is, as a part of the picture. */
+    const at = Object.assign(item, { ratio, turns: 0, zoom: 1, x: 0.5, y: 0.5 });
+    const EDGE = 16;
+    const draw = () => {
+      const [wide, high] = [canvas.clientWidth, canvas.clientHeight];
+      if (!wide) return;
+      const sharp = devicePixelRatio || 1;
+      canvas.width = Math.round(wide * sharp);
+      canvas.height = Math.round(high * sharp);
+      const width = Math.min(wide - 2 * EDGE, (high - 2 * EDGE) * ratio);
+      const height = width / ratio;
+      at.frame = width;
+      const pen = canvas.getContext('2d');
+      pen.scale(sharp, sharp);
+      pen.translate(wide / 2, high / 2);
+      paint(pen, at, width);
+      // What is outside the frame is left out.
+      pen.fillStyle = 'rgb(0 0 0 / 0.6)';
+      pen.beginPath();
+      pen.rect(-wide / 2, -high / 2, wide, high);
+      pen.rect(-width / 2, -height / 2, width, height);
+      pen.fill('evenodd');
+      pen.strokeStyle = '#fff';
+      pen.lineWidth = 2;
+      pen.strokeRect(-width / 2, -height / 2, width, height);
+    };
+    const move = (x, y) => {
+      const { width, height, scale } = shape(at, at.frame);
+      at.x -= x / (width * scale);
+      at.y -= y / (height * scale);
+      settle(at);
+      draw();
+    };
+    const closer = (value) => {
+      at.zoom = Math.min(8, Math.max(1, value));
+      zoom.value = at.zoom;
+      settle(at);
+      draw();
+    };
+    const fingers = new Map();
+    const spread = () => {
+      const [a, b] = [...fingers.values()];
+      return Math.hypot(a.x - b.x, a.y - b.y);
+    };
+    const down = (event) => {
+      canvas.setPointerCapture(event.pointerId);
+      fingers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    };
+    const drag = (event) => {
+      const last = fingers.get(event.pointerId);
+      if (!last) return;
+      const before = fingers.size === 2 && spread();
+      const now = { x: event.clientX, y: event.clientY };
+      fingers.set(event.pointerId, now);
+      if (before) closer(at.zoom * (spread() / before));
+      move((now.x - last.x) / fingers.size, (now.y - last.y) / fingers.size);
+    };
+    const up = (event) => fingers.delete(event.pointerId);
+    const wheel = (event) => {
+      event.preventDefault();
+      closer(at.zoom * Math.exp(-event.deltaY / 400));
+    };
+    const keys = { ArrowLeft: [10, 0], ArrowRight: [-10, 0], ArrowUp: [0, 10], ArrowDown: [0, -10] };
+    const key = (event) => {
+      if (keys[event.key]) move(...keys[event.key]);
+      else if (event.key === '+' || event.key === '=') closer(at.zoom * 1.1);
+      else if (event.key === '-') closer(at.zoom / 1.1);
+      else return;
+      event.preventDefault();
+    };
+    const slide = () => closer(Number(zoom.value));
+    // The window can be inside a form, which this isn't a part of.
+    const enter = (event) => event.key === 'Enter' && event.preventDefault();
+    const turn = (event) => {
+      if (!event.target.closest('[data-turn]')) return;
+      at.turns = (at.turns + 1) % 4;
+      [at.x, at.y] = [1 - at.y, at.x];
+      settle(at);
+      draw();
+    };
+    const on = [[canvas, 'pointerdown', down], [canvas, 'pointermove', drag], [canvas, 'pointerup', up], [canvas, 'pointercancel', up], [canvas, 'wheel', wheel], [canvas, 'keydown', key], [zoom, 'input', slide], [zoom, 'keydown', enter], [box, 'click', turn]];
+    for (const [where, what, then] of on) where.addEventListener(what, then, what === 'wheel' ? { passive: false } : undefined);
+    const sized = new ResizeObserver(draw);
+    sized.observe(canvas);
+    settle(at);
+    tell({ ready: true });
+    return () => sized.disconnect();
+  }
+  /** The picture's sides as it is turned, and how large it is drawn for a frame this wide. */
+  function shape({ image, turns, ratio, zoom }, frame) {
+    const [width, height] = turns % 2 ? [image.height, image.width] : [image.width, image.height];
+    return { width, height, scale: Math.max(frame / width, frame / ratio / height) * zoom };
+  }
+  /** Keeps the frame inside the picture. */
+  function settle(at) {
+    const { width, height, scale } = shape(at, 1);
+    const [x, y] = [1 / (2 * width * scale), 1 / at.ratio / (2 * height * scale)];
+    at.x = Math.min(1 - x, Math.max(x, at.x));
+    at.y = Math.min(1 - y, Math.max(y, at.y));
+  }
+  /** Draws it around the middle of the frame. */
+  function paint(pen, at, frame) {
+    const { width, height, scale } = shape(at, frame);
+    pen.save();
+    pen.translate((0.5 - at.x) * width * scale, (0.5 - at.y) * height * scale);
+    pen.rotate((at.turns * Math.PI) / 2);
+    pen.scale(scale, scale);
+    pen.imageSmoothingQuality = 'high';
+    pen.drawImage(at.image, -at.image.width / 2, -at.image.height / 2);
+    pen.restore();
+  }
+  /** Goes on with the part that was chosen, at most this wide, or with the file as it was. */
+  async function cropped(key, most) {
+    const item = crops.get(key);
+    if (!item) return;
+    let file = item.file;
+    if (most) {
+      // No larger than that part really is.
+      const width = Math.max(1, Math.round(Math.min(most, 1 / shape(item, 1).scale)));
+      const canvas = Object.assign(document.createElement('canvas'), { width, height: Math.max(1, Math.round(width / item.ratio)) });
+      const pen = canvas.getContext('2d');
+      pen.translate(canvas.width / 2, canvas.height / 2);
+      paint(pen, item, width);
+      const blob = await new Promise((yes) => canvas.toBlob(yes, 'image/webp', 0.92));
+      if (blob) file = new File([blob], `${file.name.replace(/\.[^.]*$/, '')}.${blob.type.split('/')[1]}`, { type: blob.type });
+    }
+    unpick(key);
+    item.send([file]);
+  }
+
   const unpick = (key) => {
+    crops.get(key)?.image.close();
+    crops.delete(key);
     picked.get(key)?.sending?.abort();
     picked.delete(key);
     videos.delete(key);
@@ -1319,7 +1480,7 @@ window.purrlor = (() => {
   }
 
   // --- How Rust listens ------------------------------------------------------------------------------------
-  const listeners = { keep, feed, player, story, backstep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), play: ongoing('play', lives), onair, talk, press, unlock, tabs, bring };
+  const listeners = { keep, feed, player, story, backstep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), play: ongoing('play', lives), onair, talk, press, unlock, tabs, bring, crop };
   const stops = new Map();
   let next = 0;
   /** Starts one of the above that go on telling. `tell` gets JSON text. The number is for `stop`. */
@@ -1338,5 +1499,5 @@ window.purrlor = (() => {
     stops.delete(number);
   }
 
-  return { listen, stop, unpick, bringPiece, bringFile, upload, still, source, sound, pauseStory, insert, bottom, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, copy, hold, call, early, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, whole, download, tellTabs, persist };
+  return { listen, stop, unpick, cropped, bringPiece, bringFile, upload, still, source, sound, pauseStory, insert, bottom, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, copy, hold, call, early, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, whole, download, tellTabs, persist };
 })();

@@ -236,8 +236,16 @@ pub async fn store_person(app: &App, db: &mut PgConnection, peer: &Peer, person:
         _ => None,
     };
     sqlx::query("with old as (select avatar from profiles where account = $1) delete from profile_media x using old where x.account = $1 and x.hash = old.avatar and old.avatar is distinct from $2").bind(person.account.0).bind(avatar).execute(&mut *db).await?;
-    sqlx::query("insert into profiles (account, display, avatar) values ($1, $2, $3) on conflict (account) do update set display = $2, avatar = $3 where (profiles.display, profiles.avatar) is distinct from ($2, $3)")
-        .bind(person.account.0).bind(display).bind(avatar).execute(&mut *db).await?;
+    let changed = sqlx::query("insert into profiles (account, display, avatar) values ($1, $2, $3) on conflict (account) do update set display = $2, avatar = $3 where (profiles.display, profiles.avatar) is distinct from ($2, $3)")
+        .bind(person.account.0).bind(display).bind(avatar).execute(&mut *db).await?.rows_affected() > 0;
+    if changed {
+        // This isn't in the database yet for others. Whoever asks too early keeps the old one until they ask again.
+        let (app, name) = (app.clone(), app.stored_name(&person.name));
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            app.hub.faced(&name);
+        });
+    }
     if let Some(avatar) = avatar {
         sqlx::query("insert into profile_media (account, hash) values ($1, $2) on conflict do nothing").bind(person.account.0).bind(avatar).execute(db).await?;
     }

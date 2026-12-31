@@ -333,6 +333,11 @@ impl Client {
         Ok(())
     }
 
+    /// See [`Engine::faces`].
+    pub fn faces(&self) -> Vec<String> {
+        self.shared.engine().faces()
+    }
+
     /// See [`Engine::moved`].
     pub fn moved(&self) -> Option<(Id, Id)> {
         self.shared.engine().moved()

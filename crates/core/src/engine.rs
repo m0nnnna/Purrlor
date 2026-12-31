@@ -155,6 +155,8 @@ pub struct Engine {
     streams: bool,
     /// Where a moderator wants this person to be: a Space and its voice channel.
     moved: Option<(Id, Id)>,
+    /// People who look different now.
+    faces: Vec<String>,
     /// The feed on the screen, the newest number there, and how many posts came since.
     watching: Option<(Feed, i64, i64)>,
     /// The stream on the screen.
@@ -233,6 +235,7 @@ impl Engine {
             voice: false,
             streams: false,
             moved: None,
+            faces: Vec::new(),
             watching: None,
             room: None,
             unseen: 0,
@@ -368,6 +371,11 @@ impl Engine {
     /// Where to go on with the call, if a moderator asked for that since last looked.
     pub fn moved(&mut self) -> Option<(Id, Id)> {
         self.moved.take()
+    }
+
+    /// Those of the people asked for with `faces` who changed how they look since last asked.
+    pub fn faces(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.faces)
     }
 
     /// Notices the server sent, for the app to show.
@@ -842,7 +850,8 @@ impl Engine {
                     self.notices.push(notice);
                 }
             }
-            FromServer::Now { feed, activity } => {
+            FromServer::Now { feed, activity, faces } => {
+                self.faces.extend(faces);
                 if let (Some((feed, count)), Some(watching)) = (feed, &mut self.watching)
                     && watching.0 == feed
                 {

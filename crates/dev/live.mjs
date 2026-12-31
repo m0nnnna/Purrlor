@@ -66,6 +66,11 @@ function notes() {
   };
 }
 
+/** Chooses something in the menu that opens from one's own picture. */
+const you = async (page, what) => {
+  await page.getByRole('button', { name: 'You and your settings' }).click();
+  await page.locator('#self-menu').getByRole('button', { name: what }).click();
+};
 const button = (page, name, options = {}) => page.getByRole('button', { name, exact: true, ...options });
 const field = (page, name) => page.getByLabel(name, { exact: true });
 const dialog = (page, name) => page.getByRole('dialog', { name, exact: true });
@@ -789,7 +794,7 @@ const parts = {
     await bar.getByText("You're live").waitFor({ timeout: 30_000 });
     await kim.keyboard.press('Escape');
     await kim.locator('.rail').getByRole('button', { name: /^Feed/ }).click();
-    await button(kim, 'You and your settings').click();
+    await you(kim, 'Settings');
     await button(kim, 'Sign out').click();
     await button(kim, 'Sign out').click({ timeout: 1000 }).catch(() => {});
     await eventually(async () => { const now = await tracks(kim); return now.on === 0 && now.open === 0; }, 'signing out stops everything');
@@ -890,7 +895,7 @@ const parts = {
     await oz.getByRole('button', { name: 'Put a video on WATCH' }).first().waitFor();
     assert.equal(await button(oz, 'Go live').count(), 0);
 
-    await button(boss, 'You and your settings').click();
+    await you(boss, 'Settings');
     await boss.getByRole('link', { name: 'Server admin' }).click();
     await boss.waitForURL(`${on.origin}/admin`);
     const things = boss.locator('.things li');

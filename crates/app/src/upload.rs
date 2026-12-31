@@ -4,7 +4,7 @@ use dioxus::prelude::*;
 use purrlor_core::protocol::{Answer, ByteBuf, Code, File, Id, MAX_FILES, Query};
 use serde_json::{Value, json};
 
-use crate::{host, page::{self, use_page}, state::{App, use_app}, ui::Icon, video::is_playable, words};
+use crate::{host, page::{self, use_page}, state::{App, use_app}, ui::{Dialog, Icon}, video::is_playable, words};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sending {
@@ -116,6 +116,52 @@ pub fn use_uploads(element: String, most: usize, secret: bool) -> Signal<Vec<Sen
     use_uploads_checked(element, most, secret, false, |_, _, _| None)
 }
 
+/// A picture that someone is choosing a part of, as the page calls it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Cropping {
+    pub key: u64,
+    /// An animation: a part of it is a still picture.
+    pub moves: bool,
+}
+
+/// For one picture of a certain shape. If the element has `data-crop`, it waits here until a part is chosen.
+pub fn use_uploads_cropped(element: String, most: usize) -> (Signal<Vec<Sending>>, Signal<Option<Cropping>>) {
+    let cropping = use_signal(|| None);
+    (uploads(element, most, false, false, |_, _, _| None, Some(cropping)), cropping)
+}
+
+/// The window to choose that part in: `ratio` is its width by its height, and it is sent at most `width` wide.
+#[component]
+pub fn Crop(cropping: Signal<Option<Cropping>>, ratio: f64, width: u32) -> Element {
+    let mut cropping = cropping;
+    let Some(Cropping { key, moves }) = cropping() else { return rsx! {} };
+    let id = format!("crop-{key}");
+    use_page("crop", id.clone(), |_| {});
+    let mut done = move |what: &'static str, args: Vec<Value>| {
+        page::call(what, &args);
+        cropping.set(None);
+    };
+    rsx! {
+        Dialog { title: "Choose the part to show", onclose: move |()| done("unpick", vec![json!(key)]),
+            div { id: "{id}", class: "body crop", "data-key": "{key}", "data-ratio": "{ratio}",
+                canvas { tabindex: "0", role: "img", "aria-label": "Your picture. Drag it, or move it with the arrow keys. Plus and minus make it larger and smaller.", "data-focus": "true" }
+                div { class: "row",
+                    label { r#for: "{id}-zoom", "Size" }
+                    input { id: "{id}-zoom", r#type: "range", min: "1", max: "8", step: "0.01", initial_value: "1" }
+                    button { class: "wide", r#type: "button", "data-turn": "true", "Turn" }
+                }
+                if moves {
+                    p { class: "quiet", "This picture moves. A part of it will stand still; as it is, it goes on moving." }
+                }
+                div { class: "row",
+                    button { class: "link", r#type: "button", onclick: move |_| done("cropped", vec![json!(key), json!(0)]), "Use it as it is" }
+                    button { class: "main", r#type: "button", onclick: move |_| done("cropped", vec![json!(key), json!(width)]), "Use this part" }
+                }
+            }
+        }
+    }
+}
+
 /// The most bytes a file may have here, or the file of a video. Nothing was said by a server that wasn't reached yet.
 pub fn limit(app: App, video: bool) -> u64 {
     app.note(if video { "video limit" } else { "upload limit" }).and_then(|note| note.parse().ok()).filter(|most| *most > 0).unwrap_or(u64::MAX)
@@ -124,9 +170,22 @@ pub fn limit(app: App, video: bool) -> u64 {
 /// The same, but `refuse` says why a file isn't taken at all, from its size and what the page found out about it.
 /// With `videos` an MP4 or WebM may be as large as a video of WATCH.
 pub fn use_uploads_checked(element: String, most: usize, secret: bool, videos: bool, refuse: impl Fn(App, u64, &Value) -> Option<&'static str> + 'static) -> Signal<Vec<Sending>> {
+    uploads(element, most, secret, videos, refuse, None)
+}
+
+fn uploads(element: String, most: usize, secret: bool, videos: bool, refuse: impl Fn(App, u64, &Value) -> Option<&'static str> + 'static, cropping: Option<Signal<Option<Cropping>>>) -> Signal<Vec<Sending>> {
     let app = use_app();
     let mut list: Signal<Vec<Sending>> = use_signal(Vec::new);
     use_page("attach", element, move |news| {
+        if let Some(key) = news["crop"].as_u64() {
+            if let Some(mut cropping) = cropping {
+                // Another one was dropped meanwhile.
+                if let Some(before) = cropping.replace(Some(Cropping { key, moves: news["moves"].as_bool().unwrap_or(false) })) {
+                    page::call("unpick", &[json!(before.key)]);
+                }
+            }
+            return;
+        }
         if let Some(added) = news["add"].as_array() {
             for one in added {
                 let Some(key) = one["key"].as_u64() else { continue };

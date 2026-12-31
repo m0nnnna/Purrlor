@@ -48,6 +48,11 @@ let fallen = false;
 let moved = false;
 const wrong = [];
 const shot = async (page, name) => process.env.SHOTS && page.screenshot({ path: join(process.env.SHOTS, `${name}.png`) });
+/** Chooses something in the menu that opens from one's own picture. */
+const you = async (page, what) => {
+  await page.getByRole('button', { name: 'You and your settings' }).click();
+  await page.locator('#self-menu').getByRole('button', { name: what }).click();
+};
 const button = (page, name) => page.getByRole('button', { name, exact: true });
 const field = (page, name) => page.getByLabel(name, { exact: true });
 const eventually = async (look, what, seconds = 15) => {
@@ -223,7 +228,7 @@ try {
   step('moved, and taken out');
 
   // A key to talk.
-  await button(bo, 'You and your settings').click();
+  await you(bo, 'Settings');
   await bo.getByRole('tab', { name: 'Calls' }).click();
   await field(bo, 'Microphone').waitFor();
   await bo.getByRole('switch', { name: 'Hold a key to talk' }).click();

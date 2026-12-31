@@ -1,10 +1,11 @@
 //! The frame: Spaces on the rail, a Space's channels, and what is in the open one.
 use dioxus::prelude::*;
 use purrlor_core::{Badge, Status, now, protocol::{Action, Answer, Channel, Feed, Id, Kind, Level, Permission, Query, Rule}};
+use serde_json::json;
 
 use crate::{
-    call::{CallBar, ChooseSource, Inside, TalkKey, use_voice}, card::{AudienceWindow, RepostWindow}, chat::Chat, dms::{DmPeople, Dms, KeysWindow, NewDm, NoDm}, feed::SocialScreen, files::Viewer, host, golive::{self, AirBar, EndAsk, GoLive}, home::Home, live, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify}, old::{self, Bringing, OldList, OldTalkView},
-    manage::Manage, marks::Pins, people, profile::{EditProfile, Following}, reports::{ReportWindow, Reports}, search::Search, social, space::{ChannelSettings, SpaceSettings},
+    call::{CallBar, ChooseSource, Inside, TalkKey, use_voice}, card::{AudienceWindow, RepostWindow}, chat::Chat, dms::{DmPeople, Dms, KeysWindow, NewDm, NoDm}, feed::SocialScreen, files::Viewer, host, golive::{self, AirBar, EndAsk, GoLive}, home::Home, live, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify}, old::{self, Bringing, OldList, OldTalkView}, page,
+    manage::{Manage, Part}, marks::Pins, people, profile::{EditProfile, Following}, reports::{ReportWindow, Reports}, search::Search, social, space::{ChannelSettings, SpaceSettings},
     state::{Ask, At, Open, Watching, invite_in, may, provide_crowd, use_app}, stories::{NewStory, StoryViewer}, ui::{Avatar, Dialog, Field, Icon, Pick, Spinner, Switch}, video::{Edit as EditVideo, Upload}, words,
 };
 
@@ -267,7 +268,7 @@ fn Rail() -> Element {
                 }
                 button { class: "space add", title: "Make or join a Space", "aria-label": "Make or join a Space", onclick: move |_| app.show(Open::NewSpace), Icon { name: "plus" } }
             }
-            button { class: "self", title: "You and your settings", "aria-label": "You and your settings", onclick: move |_| app.show(Open::Me), Avatar { name: me() } }
+            SelfMenu { name: me() }
         }
     }
 }
@@ -582,4 +583,36 @@ fn Asked(ask: Ask) -> Element {
 /// When something happened, for lists.
 pub fn when(at: i64) -> String {
     words::moment(at, now())
+}
+
+/// Their own picture in the corner, and the menu it opens. The browser shows and closes it: a press anywhere else or Escape do.
+#[component]
+fn SelfMenu(name: String) -> Element {
+    let app = use_app();
+    let look = move |theme: &'static str| {
+        app.set_note("theme", theme);
+        page::call("look", &[json!(theme), json!(app.note("accent").unwrap_or_default())]);
+    };
+    // Asked each time it is opened: who runs the server can change.
+    let mut admin = use_signal(|| false);
+    let opened = move |_| async move {
+        if let Ok(me) = host::request("GET", "auth/me", None).await {
+            admin.set(me["admin"] == true);
+        }
+    };
+    let profile = At::Person(social::handle(&name, &social::home(app)));
+    rsx! {
+        button { class: "self", title: "You and your settings", "aria-label": "You and your settings", "popovertarget": "self-menu", onclick: opened, Avatar { name: name.clone() } }
+        div { id: "self-menu", class: "self-menu", popover: "auto", role: "group", "aria-label": "You",
+            div { class: "who", Avatar { name: name.clone() } span { "{social::handle(&name, &social::home(app))}" } }
+            button { "popovertarget": "self-menu", "popovertargetaction": "hide", onclick: move |_| app.go(profile.clone()), Icon { name: "people" } "Your profile" }
+            // One of the two shows, by how it is now (`app.css`).
+            button { class: "to-light", "popovertarget": "self-menu", "popovertargetaction": "hide", onclick: move |_| look("light"), Icon { name: "sun" } "Light look" }
+            button { class: "to-dark", "popovertarget": "self-menu", "popovertargetaction": "hide", onclick: move |_| look("dark"), Icon { name: "moon" } "Dark look" }
+            button { "popovertarget": "self-menu", "popovertargetaction": "hide", onclick: move |_| app.show(Open::Me), Icon { name: "gear" } "Settings" }
+            if admin() {
+                button { "popovertarget": "self-menu", "popovertargetaction": "hide", onclick: move |_| app.go(At::Manage(Part::Overview)), Icon { name: "key" } "Server admin" }
+            }
+        }
+    }
 }

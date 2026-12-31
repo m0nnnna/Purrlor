@@ -54,6 +54,8 @@ const NOTICES: usize = 20;
 const SHOWN: usize = 50;
 /// New posts are counted up to this.
 const FRESH: usize = 100;
+/// Of how many people a connection hears when they change how they look.
+const FACES: usize = 5000;
 
 /// A feed on someone's screen.
 struct Watching {
@@ -91,6 +93,9 @@ struct Told {
     /// Channels of which there is more now than when they were counted.
     stale: BTreeSet<Id>,
     chatting: Option<Chatting>,
+    /// Whose pictures it shows, by name as it is stored, and those that changed since.
+    faces: BTreeSet<String>,
+    faced: BTreeSet<String>,
 }
 
 /// One connection, as the rest of the server sees it.
@@ -229,6 +234,21 @@ impl Wire {
         std::mem::take(&mut lock(&self.told).unseen)
     }
 
+    /// It shows these people from now on. Call it before reading how they look.
+    pub fn look_at(&self, names: impl IntoIterator<Item = String>) {
+        let mut told = lock(&self.told);
+        for name in names {
+            if told.faces.len() < FACES {
+                told.faces.insert(name);
+            }
+        }
+    }
+
+    /// Those that changed how they look.
+    pub fn faced(&self) -> BTreeSet<String> {
+        std::mem::take(&mut lock(&self.told).faced)
+    }
+
     pub fn stale(&self) -> BTreeSet<Id> {
         std::mem::take(&mut lock(&self.told).stale)
     }
@@ -268,7 +288,7 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Hub {
     pub fn connect(&self, account: Id, session: Id) -> Arc<Wire> {
         let number = self.next.fetch_add(1, Ordering::Relaxed);
-        let wire = Arc::new(Wire { number, account, session, news: Notify::new(), stop: OnceLock::new(), told: Mutex::new(Told { attention: Attention::default(), heard: Instant::now(), ask: false, outbox: VecDeque::new(), shown: VecDeque::new(), go: None, watching: None, unseen: false, stale: BTreeSet::new(), chatting: None }) });
+        let wire = Arc::new(Wire { number, account, session, news: Notify::new(), stop: OnceLock::new(), told: Mutex::new(Told { attention: Attention::default(), heard: Instant::now(), ask: false, outbox: VecDeque::new(), shown: VecDeque::new(), go: None, watching: None, unseen: false, stale: BTreeSet::new(), chatting: None, faces: BTreeSet::new(), faced: BTreeSet::new() }) });
         lock(&self.wires).insert(number, wire.clone());
         wire
     }
@@ -341,6 +361,17 @@ impl Hub {
     pub fn keep_shape(&self, shape: &Arc<Shape>) {
         if let Some(log) = lock(&self.logs).get_mut(&LogId::Space(shape.space.id)) && log.shape.as_ref().is_none_or(|old| old.version < shape.version) {
             log.shape = Some(shape.clone());
+        }
+    }
+
+    /// Someone, by their stored name, has another name or picture.
+    pub fn faced(&self, name: &str) {
+        for wire in lock(&self.wires).values() {
+            let mut told = lock(&wire.told);
+            if told.faces.contains(name) {
+                told.faced.insert(name.to_owned());
+                wire.news.notify_one();
+            }
         }
     }
 

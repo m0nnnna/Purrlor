@@ -850,10 +850,10 @@ fn a_feed_is_watched_again_on_each_connection() {
     let said = FromApp::Watch { feed: Some(Feed::Home), after: 7 };
     test.engine.watch(Some(Feed::Home), 7);
     assert_eq!(test.engine.outgoing(), std::slice::from_ref(&said));
-    test.take(FromServer::Now { feed: Some((Feed::Home, 3)), activity: None });
-    test.take(FromServer::Now { feed: None, activity: Some(2) });
+    test.take(FromServer::Now { feed: Some((Feed::Home, 3)), activity: None, faces: vec![] });
+    test.take(FromServer::Now { feed: None, activity: Some(2), faces: vec![] });
     // About one that was on the screen before.
-    test.take(FromServer::Now { feed: Some((Feed::Everyone, 9)), activity: None });
+    test.take(FromServer::Now { feed: Some((Feed::Everyone, 9)), activity: None, faces: vec![] });
     assert_eq!((test.engine.new_posts(), test.engine.unseen()), (3, 2));
     test.greet();
     assert!(test.engine.outgoing().contains(&said));

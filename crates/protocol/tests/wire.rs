@@ -256,8 +256,9 @@ fn every_frame_reads_back() {
     same(FromServer::Stream { stream: id(40), at: 5, hole: false, lines: vec![], now: None, title: None, gone: true, files: Addresses::default() });
     same(FromApp::WatchStream { stream: Some(id(40)), after: 5 });
     same(FromApp::WatchStream { stream: None, after: 0 });
-    same(FromServer::Now { feed: Some((Feed::Home, 3)), activity: None });
-    same(FromServer::Now { feed: None, activity: Some(3) });
+    same(FromServer::Now { feed: Some((Feed::Home, 3)), activity: None, faces: vec![] });
+    same(FromServer::Now { feed: None, activity: Some(3), faces: vec![] });
+    same(FromServer::Now { feed: None, activity: None, faces: vec!["@luna:purr.example".into()] });
     same(FromApp::Watch { feed: Some(Feed::Space(space)), after: 5 });
     same(FromApp::Watch { feed: None, after: 0 });
     same(FromApp::Use { active: true, notices: true, channel: Some(channel) });

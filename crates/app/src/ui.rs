@@ -2,7 +2,7 @@
 use dioxus::prelude::*;
 use serde_json::json;
 
-use crate::{page::{self, use_page}, state::use_app, words};
+use crate::{faces, page::{self, use_page}, social, state::use_app, words};
 
 /// Line icons on a 24 by 24 grid, in the colour of the text around them.
 #[component]
@@ -57,6 +57,8 @@ pub fn Icon(name: &'static str) -> Element {
         "pin" => "M9 3h6l-1 6 4 4H6l4-4-1-6zM12 13v8",
         "thread" => "M4 4h12v9H9l-4 3v-3H4zM9 13v3h6l4 3v-3h1V8h-4",
         "poll" => "M5 20V10M12 20V4M19 20v-7",
+        "sun" => "M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2",
+        "moon" => "M20 14.500A8.500 8.500 0 0 1 9.500 4a8.500 8.500 0 1 0 10.500 10.500z",
         "flag" => "M5 21V4M5 4h12l-2 4 2 4H5",
         _ => "",
     };
@@ -67,6 +69,10 @@ pub fn Icon(name: &'static str) -> Element {
 
 #[component]
 pub fn Avatar(name: String, #[props(default)] small: bool) -> Element {
+    let face = faces::use_face(&name);
+    if let Some(Some(media)) = face {
+        return rsx! { social::Portrait { key: "{media}", media, name, small } };
+    }
     let hue = words::hue(&name);
     rsx! {
         span { class: if small { "avatar small" } else { "avatar" }, style: "--hue:{hue}", "aria-hidden": "true", {words::initials(&name)} }

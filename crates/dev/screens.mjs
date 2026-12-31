@@ -86,6 +86,11 @@ function listen(name, page) {
   });
 }
 const shot = async (page, name) => process.env.SHOTS && page.screenshot({ path: join(process.env.SHOTS, `${name}.png`) });
+/** Chooses something in the menu that opens from one's own picture. */
+const you = async (page, what) => {
+  await page.getByRole('button', { name: 'You and your settings' }).click();
+  await page.locator('#self-menu').getByRole('button', { name: what }).click();
+};
 const button = (page, name, options = {}) => page.getByRole('button', { name, exact: true, ...options });
 const field = (page, name) => page.getByLabel(name, { exact: true });
 
@@ -240,7 +245,7 @@ async function walkFeed(way) {
 const wholeBrowser = () => (whole ??= chromium.launch({ channel: 'chromium' }));
 
 async function turnOnNotifications(page) {
-  await button(page, 'You and your settings').click();
+  await you(page, 'Settings');
   await page.getByRole('tab', { name: 'Notifications' }).click();
   await page.getByRole('switch', { name: 'Notify me on this device' }).click();
   // The switch is over at once. It is on when the browser has allowed it and that is kept.
@@ -1099,6 +1104,109 @@ const parts = {
     await pepper.getByText("This post isn't there any more, or isn't for you.").waitFor();
   },
 
+  /** A new picture: choosing the part of it, and that it shows wherever its owner does, at once. Then the menu behind it. */
+  async faces() {
+    const mochi = await signUp('sorrel');
+    await makeSpace(mochi, 'Meadow');
+    const link = await invite(mochi);
+    const pepper = await signUp('clover');
+    await join_(pepper, link);
+    await pepper.getByPlaceholder('Message #general').waitFor();
+    await say(mochi, 'Good morning');
+    await pepper.getByText('Good morning').waitFor();
+    // Before that there are only letters.
+    assert.equal(await pepper.locator('.avatar img').count(), 0);
+
+    await you(mochi, 'Your profile');
+    await mochi.waitForURL(`${origin}/u/sorrel`);
+    await button(mochi, 'Edit profile').click();
+    /** Left half red, right half blue. */
+    const halves = async (type = 'image/png') => Buffer.from(await mochi.evaluate(async (type) => {
+      const canvas = Object.assign(document.createElement('canvas'), { width: 400, height: 200 });
+      const pen = canvas.getContext('2d');
+      pen.fillStyle = '#f00';
+      pen.fillRect(0, 0, 200, 200);
+      pen.fillStyle = '#00f';
+      pen.fillRect(200, 0, 200, 200);
+      const blob = await new Promise((yes) => canvas.toBlob(yes, type));
+      return [...new Uint8Array(await blob.arrayBuffer())];
+    }, type));
+    const choose = async () => {
+      const chooser = mochi.waitForEvent('filechooser');
+      await button(mochi, 'Change picture').click();
+      await (await chooser).setFiles({ name: 'halves.png', mimeType: 'image/png', buffer: await halves() });
+      await mochi.locator('.crop canvas').waitFor();
+    };
+    await choose();
+    await shot(mochi, 'crop');
+    // Closed without choosing, nothing is taken.
+    await mochi.keyboard.press('Escape');
+    await mochi.locator('.crop').waitFor({ state: 'detached' });
+    assert.equal(await mochi.locator('.profile-form .avatar img').count(), 0);
+    await choose();
+    // Dragged far to the left, the frame is over the right half. It can't leave the picture.
+    const box = await mochi.locator('.crop canvas').boundingBox();
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+    await mochi.mouse.move(x, y);
+    await mochi.mouse.down();
+    await mochi.mouse.move(x - 150, y, { steps: 3 });
+    await mochi.mouse.move(x - 2000, y, { steps: 3 });
+    await mochi.mouse.up();
+    await shot(mochi, 'crop-moved');
+    await button(mochi, 'Use this part').click();
+    await mochi.locator('.profile-form .avatar img').waitFor();
+    await button(mochi, 'Save').click();
+    await mochi.locator('.dialog').waitFor({ state: 'detached' });
+    const shape = sql("select m.width || ' ' || m.height from profiles p join accounts a on a.id = p.account join media m on m.hash = p.avatar where a.name = 'sorrel'");
+    assert.equal(shape, '200 200', 'a square, no larger than that part was');
+
+    /** The colour in the middle of a picture. */
+    const colour = (page, where) => page.locator(where).first().evaluate(async (image) => {
+      await image.decode();
+      const canvas = Object.assign(document.createElement('canvas'), { width: 1, height: 1 });
+      const pen = canvas.getContext('2d');
+      pen.drawImage(image, 0, 0, 1, 1);
+      const [red, , blue] = pen.getImageData(0, 0, 1, 1).data;
+      return blue > 200 && red < 60 ? 'blue' : red > 200 && blue < 60 ? 'red' : 'both';
+    });
+    // In the corner, and for someone else who has done nothing since: beside the message and in the list of members.
+    for (const [page, where] of [[mochi, '.self .avatar img'], [mochi, '.profile > .avatar img'], [pepper, '.line .face .avatar img'], [pepper, '.members .avatar img']]) {
+      await page.locator(where).first().waitFor();
+      assert.equal(await colour(page, where), 'blue', where);
+    }
+    // And another: turned once, moved by keys, the red is above.
+    await button(mochi, 'Edit profile').click();
+    await choose();
+    await button(mochi, 'Turn').click();
+    await mochi.locator('.crop canvas').focus();
+    for (let n = 0; n < 40; n += 1) await mochi.keyboard.press('ArrowUp');
+    await button(mochi, 'Use this part').click();
+    await mochi.locator('.dialog .avatar img').waitFor();
+    await button(mochi, 'Save').click();
+    await mochi.locator('.dialog').waitFor({ state: 'detached' });
+    await eventually(async () => (await colour(pepper, '.line .face .avatar img')) === 'red', 'the newer one comes too');
+    await eventually(async () => (await colour(mochi, '.self .avatar img')) === 'red', 'also in the corner');
+    await shot(pepper, 'faces');
+
+    // The menu: light and dark, and gone after a choice or a press elsewhere.
+    const theme = () => mochi.evaluate(() => document.documentElement.dataset.theme);
+    const was = await theme();
+    const [other, back] = was === 'dark' ? ['Light look', 'Dark look'] : ['Dark look', 'Light look'];
+    await mochi.getByRole('button', { name: 'You and your settings' }).click();
+    await mochi.locator('#self-menu').waitFor();
+    await shot(mochi, 'self-menu');
+    assert.equal(await button(mochi, back).isVisible(), false);
+    assert.equal(await mochi.locator('#self-menu').getByRole('button', { name: 'Server admin' }).count(), 0, 'not theirs');
+    await button(mochi, other).click();
+    await eventually(async () => (await theme()) !== was, 'it changed');
+    await mochi.locator('#self-menu').waitFor({ state: 'hidden' });
+    await you(mochi, back);
+    await eventually(async () => (await theme()) === was, 'and back');
+    await mochi.getByRole('button', { name: 'You and your settings' }).click();
+    await mochi.keyboard.press('Escape');
+    await mochi.locator('#self-menu').waitFor({ state: 'hidden' });
+  },
+
   /** Profiles: what one says of oneself, the page, following people and Spaces. */
   async profiles() {
     const mochi = await signUp('comfrey');
@@ -1109,7 +1217,7 @@ const parts = {
     await pepper.getByPlaceholder('Message #general').waitFor();
 
     // One's own, from the window behind the account button.
-    await button(mochi, 'You and your settings').click();
+    await you(mochi, 'Settings');
     await mochi.getByRole('link', { name: 'Your profile' }).click();
     await mochi.waitForURL(`${origin}/u/comfrey`);
     await button(mochi, 'Edit profile').click();
@@ -1121,6 +1229,7 @@ const parts = {
       const chooser = mochi.waitForEvent('filechooser');
       await dialog.getByRole('button', { name, exact: true }).click();
       await (await chooser).setFiles({ name: 'p.png', mimeType: 'image/png', buffer: png(width, height) });
+      if (name.startsWith('Change ')) await button(mochi, 'Use this part').click();
     };
     await pick('Change picture', 200, 200);
     await dialog.locator('.row .avatar img').waitFor();
@@ -1528,7 +1637,7 @@ const parts = {
     await eventually(async () => (await second.getByLabel('Notify me about').inputValue()) === 'all', 'the Space is at all messages');
     await second.keyboard.press('Escape');
     // A change to how one signs in can't be missed on the other devices.
-    await button(second, 'You and your settings').click();
+    await you(second, 'Settings');
     await button(second, 'Add a passkey').click();
     const alert = pepper.getByRole('dialog', { name: "Your account's security changed" });
     await alert.getByText('A passkey was added to your account.').waitFor();
@@ -1629,7 +1738,7 @@ const parts = {
     await file.close();
 
     // Signing out ends the subscription.
-    await button(pepper, 'You and your settings').click();
+    await you(pepper, 'Settings');
     await button(pepper, 'Sign out').click();
     await button(pepper, 'Sign in').waitFor();
     assert.equal(sql("select count(*) from push_subscriptions where endpoint = 'http://cats.test/push/hyssop'"), '0');
@@ -1776,7 +1885,7 @@ const parts = {
     await seen(second, 'Now I save');
     assert.equal(sql("select count(*) from messages where text = 'Now I save'"), '1');
     // Signing out leaves nothing behind.
-    await second.getByRole('button', { name: 'You and your settings' }).click();
+    await you(second, 'Settings');
     await button(second, 'Sign out').click();
     await field(second, 'Password').waitFor({ timeout: 15000 });
     const left = await second.evaluate(() => new Promise((done) => {
@@ -1878,7 +1987,7 @@ const parts = {
   async second() {
     const page = await signUp('sorrel');
     const settings = async () => {
-      await page.getByRole('button', { name: 'You and your settings' }).click();
+      await you(page, 'Settings');
       await page.getByRole('heading', { name: 'Passkeys' }).waitFor();
     };
     const leave = async () => {
@@ -2200,7 +2309,7 @@ const parts = {
     };
     const book = pack({ id: randomUUID(), from: 'old.example', at, talks });
     const settings = async () => {
-      await button(page, 'You and your settings').click();
+      await you(page, 'Settings');
       await page.getByRole('tab', { name: 'Messages' }).click();
     };
     const give = async (buffer) => {
@@ -3041,7 +3150,7 @@ const parts = {
     await report.getByRole('button', { name: 'Send report' }).click();
     await pepper.getByText('Reported. Thank you.').waitFor();
     await mochi.goto(`${origin}/s/${space}`);
-    await button(mochi, 'You and your settings').click();
+    await you(mochi, 'Settings');
     await mochi.getByRole('link', { name: 'Server admin' }).click();
     await mochi.waitForURL(`${origin}/admin`);
     await button(mochi, 'Reports').click();
@@ -3107,7 +3216,7 @@ const parts = {
     await mochi.getByRole('navigation', { name: 'Direct messages' }).waitFor();
     assert.equal(await mochi.locator('.channel.dm').count(), 0);
 
-    await button(mochi, 'You and your settings').click();
+    await you(mochi, 'Settings');
     await mochi.getByRole('tab', { name: 'Blocked' }).click();
     await shot(mochi, 'blocking-list');
     await button(mochi, 'Unblock samphire').click();

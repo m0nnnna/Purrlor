@@ -662,6 +662,9 @@ pub enum Query {
     /// How to show these accounts, at most 100. Ones there aren't are left out.
     #[serde(rename = "people")]
     People { accounts: Vec<Id> },
+    /// The same by full name, at most 100. From then on this connection hears in `now` when one of them changes.
+    #[serde(rename = "faces")]
+    Faces { names: Vec<String> },
     /// People by the beginning or a part of what they are called, as it is typed: `lun`, or `luna:other.ex`. Those of
     /// this server and those it knows, or with `elsewhere` what the servers it knows find among their own people.
     #[serde(rename = "find")]
@@ -889,6 +892,9 @@ pub enum FromServer {
         /// Things others did with their posts and comments that they haven't seen.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         activity: Option<i64>,
+        /// Those of the `faces` it asked for that have another name or picture now, by full name.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        faces: Vec<String>,
     },
     /// A moderator wants this person in another voice channel. An app that isn't in a call ignores it.
     Move { space: Id, channel: Id },

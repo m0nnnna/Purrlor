@@ -7,8 +7,8 @@ use purrlor_core::{Status, protocol::{Action, Answer, Code, Feed, File, MAX_BIO,
 use serde_json::json;
 
 use crate::{
-    dms, feed::FeedList, people::BlockButton, files::{self, Files}, host, live::{self, LiveNow, Past}, page, social::{Face, Known, Show, Social, To, Who, called, handle, home, use_social},
-    state::{App, At, Open, use_app}, ui::{Dialog, Field, Icon, Switch}, upload::{Chosen, use_uploads}, words,
+    dms, feed::FeedList, people::BlockButton, files::{self, Files}, host, live::{self, LiveNow, Past}, page, social::{Face, Portrait, Known, Show, Social, To, Who, called, handle, home, use_social},
+    state::{App, At, Open, use_app}, ui::{Dialog, Field, Icon, Switch}, upload::{Chosen, Crop, use_uploads_cropped}, words,
 };
 
 const TABS: [&str; 4] = ["Posts", "Pictures", "Videos", "Page"];
@@ -477,8 +477,8 @@ fn Editor(profile: Rc<Theirs>, changed: Signal<bool>) -> Element {
     };
     let shown_banner = banner().unwrap_or_else(|| profile.banner.as_ref().map(|file| file.media.clone()).unwrap_or_default());
     let shown_avatar = avatar().unwrap_or_else(|| profile.person.avatar.clone().unwrap_or_default());
-    let mut face = profile.person.clone();
-    face.avatar = (!shown_avatar.is_empty()).then(|| shown_avatar.clone());
+    // The one that will be, not the one that is.
+    let face = profile.person.name.clone();
     let count = parts.read().len();
     rsx! {
         form { class: "profile-form", onsubmit: save,
@@ -497,8 +497,12 @@ fn Editor(profile: Rc<Theirs>, changed: Signal<bool>) -> Element {
                 }
             }
             div { class: "row",
-                Face { person: face }
-                Choose { id: "profile-avatar", label: "Change picture", onpicked: move |file: File| avatar.set(Some(file.media)) }
+                if shown_avatar.is_empty() {
+                    span { class: "avatar", style: "--hue:{words::hue(&face)}", "aria-hidden": "true", {words::initials(&face)} }
+                } else {
+                    Portrait { key: "{shown_avatar}", media: shown_avatar.clone(), name: face, small: false }
+                }
+                Choose { id: "profile-avatar", label: "Change picture", crop: (1.0, 512), onpicked: move |file: File| avatar.set(Some(file.media)) }
                 if !shown_avatar.is_empty() {
                     button { class: "link", r#type: "button", onclick: move |_| avatar.set(Some(String::new())), "Remove picture" }
                 }
@@ -509,7 +513,7 @@ fn Editor(profile: Rc<Theirs>, changed: Signal<bool>) -> Element {
                         Banner { key: "{shown_banner}", media: shown_banner.clone() }
                     }
                 }
-                Choose { id: "profile-banner", label: "Change banner", onpicked: move |file: File| banner.set(Some(file.media)) }
+                Choose { id: "profile-banner", label: "Change banner", crop: (3.0, 1500), onpicked: move |file: File| banner.set(Some(file.media)) }
                 if !shown_banner.is_empty() {
                     button { class: "link", r#type: "button", onclick: move |_| banner.set(Some(String::new())), "Remove banner" }
                 }
@@ -545,12 +549,13 @@ fn Editor(profile: Rc<Theirs>, changed: Signal<bool>) -> Element {
     }
 }
 
-/// A button that picks pictures and hands each on once the server has it.
+/// A button that picks pictures and hands each on once the server has it. With `crop`, a width by height and the most
+/// it is wide, someone chooses a part of it first.
 #[component]
-fn Choose(id: &'static str, label: &'static str, #[props(default)] many: bool, onpicked: EventHandler<File>, #[props(default)] element: String) -> Element {
+fn Choose(id: &'static str, label: &'static str, #[props(default)] many: bool, onpicked: EventHandler<File>, #[props(default)] element: String, #[props(default)] crop: Option<(f64, u32)>) -> Element {
     let app = use_app();
     let id = if element.is_empty() { id.to_owned() } else { element };
-    let mut files = use_uploads(id.clone(), if many { 10 } else { 1 }, false);
+    let (mut files, cropping) = use_uploads_cropped(id.clone(), if many { 10 } else { 1 });
     use_effect(move || {
         let done: Vec<(u64, File)> = files.read().iter().filter_map(|one| Some((one.key, one.file.clone()?))).collect();
         if done.is_empty() {
@@ -566,9 +571,12 @@ fn Choose(id: &'static str, label: &'static str, #[props(default)] many: bool, o
         }
     });
     rsx! {
-        div { id: "{id}", class: "choose",
+        div { id: "{id}", class: "choose", "data-crop": if crop.is_some() { "true" },
             button { class: "wide", r#type: "button", "data-pick": "{id}", "data-accept": PICTURES, "data-one": if !many { "true" }, "{label}" }
             Chosen { files }
+        }
+        if let (Some((ratio, width)), Some(one)) = (crop, cropping()) {
+            Crop { key: "{one.key}", cropping, ratio, width }
         }
     }
 }

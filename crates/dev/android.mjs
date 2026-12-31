@@ -381,6 +381,7 @@ try {
   assert.equal(await app.has('.composer'), false, 'back from a channel shows the list');
   shot('04-channels');
   await app.click('You and your settings');
+  await app.click('Settings', '#self-menu');
   await app.wait('dialog[open]', 'Signing in');
   back();
   await eventually(async () => !(await app.has('dialog[open]')), 'back closes a dialog');
@@ -397,6 +398,7 @@ try {
 
   // --- Notifications, and a push while the app is closed ----------------------------------------------------------------
   await app.click('You and your settings');
+  await app.click('Settings', '#self-menu');
   await app.click('Notifications', 'dialog[open]');
   await eventually(() => app.run(() => {
     const label = [...document.querySelectorAll('label, button')].find((one) => one.textContent.includes('Notify me on this device'));
@@ -601,6 +603,7 @@ try {
 
   await app.click('Back to the channels');
   await app.click('You and your settings');
+  await app.click('Settings', '#self-menu');
   await app.click('Look', 'dialog[open]');
   await app.click('Light');
   await wait(800);

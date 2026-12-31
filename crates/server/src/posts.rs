@@ -412,6 +412,20 @@ pub async fn people(app: &App, db: &mut PgConnection, who: &Who, accounts: &[Id]
     Ok(Answer::People { people, files })
 }
 
+/// The same by name. What is known here of someone from another server may be old, so that one is asked too, and the
+/// app is told if there is something newer.
+pub async fn faces(app: &App, db: &mut PgConnection, who: &Who, names: &[String]) -> Result<Answer> {
+    if names.len() > PEOPLE {
+        return Err(Code::TooLarge.into());
+    }
+    let names: Vec<String> = names.iter().map(|name| app.stored_name(name)).collect();
+    let rows: Vec<Someone> = sqlx::query_as("select a.id as account, a.name, o.display, o.avatar from accounts a left join profiles o on o.account = a.id where a.name = any($1) and a.vouched")
+        .bind(&names).fetch_all(db).await?;
+    crate::peers::look_again(app, rows.iter().map(|row| row.name.as_str()));
+    let (people, files) = shown(app, who.account, rows);
+    Ok(Answer::People { people, files })
+}
+
 pub async fn follows(app: &App, db: &mut PgConnection, who: &Who) -> Result<Answer> {
     let rows = sqlx::query_as("select a.id as account, a.name, o.display, o.avatar from follows f join accounts a on a.id = f.person left join profiles o on o.account = a.id where f.account = $1 order by a.name limit $2")
         .bind(who.account.0).bind(MAX_FOLLOWS).fetch_all(&mut *db).await?;

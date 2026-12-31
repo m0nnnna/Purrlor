@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, seed, start } from './server.mjs';
 
-const server = await start('speed', { PURRLOR_WEB: join(import.meta.dirname, '../target/web') }, 'release');
+const server = await start('speed', { PURRLOR_WEB: process.env.PURRLOR_WEB ?? join(import.meta.dirname, '../target/web') }, 'release');
 const { origin, sql } = server;
 const browser = await chromium.launch();
 const median = (all) => all.toSorted((a, b) => a - b)[all.length >> 1];

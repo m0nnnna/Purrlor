@@ -119,7 +119,7 @@ async fn den(db: PgPool) -> Den {
 /// The next counts of what is new.
 async fn now(live: &mut Live) -> (Option<(Feed, i64)>, Option<i64>) {
     loop {
-        if let FromServer::Now { feed, activity } = live.next().await {
+        if let FromServer::Now { feed, activity, .. } = live.next().await {
             return (feed, activity);
         }
     }
@@ -716,4 +716,52 @@ async fn a_repost_is_changed_while_something_holds_what_it_reposts(db: PgPool) {
         sqlx::query("select from posts where id = $1 for update nowait").bind(repost.0).execute(&mut *held).await.unwrap();
         held.commit().await.unwrap();
     });
+}
+
+/// Who changed how they look, of those this one asked for.
+async fn faced(live: &mut Live) -> Vec<String> {
+    loop {
+        if let FromServer::Now { faces, .. } = live.next().await && !faces.is_empty() {
+            return faces;
+        }
+    }
+}
+
+async fn faces(cat: &mut Cat, names: &[&str]) -> Vec<(String, Option<String>)> {
+    match cat.live.get(Query::Faces { names: names.iter().map(|name| (*name).into()).collect() }).await.unwrap() {
+        Answer::People { people, files } => {
+            assert!(people.iter().filter_map(|person| person.avatar.as_ref()).all(|media| files.addresses.iter().any(|address| address.media == *media)), "each can be opened");
+            people.into_iter().map(|person| (person.name, person.avatar)).collect()
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[sqlx::test]
+async fn a_new_picture_is_heard_of_by_whoever_shows_the_old_one(db: PgPool) {
+    let mut den = den(db).await;
+    let face = upload(&den.server, &den.mochi.token, &png(64, 64, 9)).await;
+    let mochi = "@mochi:purr.example".to_owned();
+    assert_eq!(faces(&mut den.tofu, &[&mochi, "@nobody:purr.example"]).await, [(mochi.clone(), None)]);
+    assert_eq!(faces(&mut den.mochi, &[&mochi]).await, [(mochi.clone(), None)]);
+    let change = |avatar: String| Action::ProfileChange { display: None, bio: None, color: None, avatar: Some(avatar), banner: None, page: None };
+    den.mochi.ok(change(face.media.clone())).await;
+    // Also someone who shares no Space with them, and their own app.
+    assert_eq!(faced(&mut den.tofu.live).await, std::slice::from_ref(&mochi));
+    assert_eq!(faced(&mut den.mochi.live).await, std::slice::from_ref(&mochi));
+    assert_eq!(faces(&mut den.tofu, &[&mochi]).await, [(mochi.clone(), Some(face.media))]);
+    // Not whoever doesn't show them, and not for what isn't seen beside a name.
+    den.mochi.ok(Action::ProfileChange { display: None, bio: Some("Naps".into()), color: None, avatar: None, banner: None, page: None }).await;
+    for live in [&mut den.luna.live, &mut den.tofu.live] {
+        live.send(FromApp::Ping).await;
+        loop {
+            match live.next().await {
+                FromServer::Pong => break,
+                FromServer::Now { faces, .. } => assert!(faces.is_empty()),
+                _ => {}
+            }
+        }
+    }
+    let many: Vec<String> = (0..101).map(|n| format!("@{n}:purr.example")).collect();
+    assert_eq!(den.tofu.live.get(Query::Faces { names: many }).await.unwrap_err(), Code::TooLarge);
 }

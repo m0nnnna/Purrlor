@@ -724,7 +724,10 @@ twenty times as long, and hold up nothing else. An edit tells nobody.
 
 **Profiles.** `get profile { name }` gives anyone's to anyone with an account here: display name, bio, colour,
 avatar, banner and a page of up to 40 blocks (`text`, `links`, `picture`, `gallery`), of which an app skips the
-kinds it doesn't know. `profile.change` sets what it names and leaves the rest. Links are only `https:`. `get people { accounts }` gives the names and avatars of up to 100. `get find { text, elsewhere? }` finds `people` by a part of
+kinds it doesn't know. `profile.change` sets what it names and leaves the rest. Links are only `https:`. `get people { accounts }` gives the names and avatars of up to 100.
+`get faces { names }` gives the same by full name, and from then on the connection hears in `now { faces }` which of
+them have another name or picture (up to 5000 people; asked again after each connection). Of people of other servers
+it gives what is known here, and asks their server behind it if that was last done over an hour ago. `get find { text, elsewhere? }` finds `people` by a part of
 their name or of what they like to be called, the best first, to be asked with each letter typed: 20 of this server and those it knows, or
 with `elsewhere` those that the servers it knows find among their own (10 of each, 50 in all, within 2.5 seconds, from two letters on).
 `luna:other.ex` looks only on servers that begin so. Nobody finds someone they blocked, nor on their own server
@@ -1102,7 +1105,8 @@ What someone does to a thing that lives elsewhere is passed on by their server, 
 come back in the copy, so what it did is there when it looks (after ten seconds without the copy it hears `done` all
 the same). The other requests are `get` (a query, for one
 person), `before { space, channel, before }`, `keys { accounts, claim }`, `find { text }` (its own people whose name
-has this in it, without saying who looks; a server that doesn't know it answers `bad_request`) and `tell`:
+has this in it, without saying who looks; a server that doesn't know it answers `bad_request`),
+`faces { names }` (how to show up to 100 of its own people, answered like `find`) and `tell`:
 
 - `happened { id, account, what, by, at, post, about?, text }`: someone commented on, answered, liked, reposted or
   mentioned one of yours. The `id` counts once, however often it is told.

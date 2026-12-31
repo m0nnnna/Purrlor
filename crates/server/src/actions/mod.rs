@@ -87,6 +87,7 @@ pub async fn act(app: &App, who: &Who, action: Action) -> Result<(LogId, i64)> {
         Action::StoryCreate { .. } => app.buckets.take(format!("story {}", who.account), app.config.limits.stories)?,
         _ => {}
     }
+    let faced = matches!(&action, Action::ProfileChange { display, avatar, .. } if display.is_some() || avatar.is_some());
     let mut tries = 1;
     let (done, links, freed) = loop {
         match attempt(app, who, action.clone()).await {
@@ -96,6 +97,9 @@ pub async fn act(app: &App, who: &Who, action: Action) -> Result<(LogId, i64)> {
     };
     if let Some(on) = links {
         embed::later(app, who.account, on);
+    }
+    if faced {
+        app.hub.faced(&app.stored_name(&who.name));
     }
     if let Err(error) = media::sweep(app, &freed).await {
         // Done is done. The hourly tidying gets them.

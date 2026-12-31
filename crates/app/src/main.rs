@@ -15,6 +15,7 @@ mod desktop;
 mod dms;
 mod embeds;
 mod emotes;
+mod faces;
 mod feed;
 mod files;
 mod golive;
@@ -102,6 +103,7 @@ fn main() {
 fn Root() -> Element {
     let app = App::provide();
     files::provide_addresses();
+    faces::provide_faces();
     embeds::provide_playing();
     let air = golive::Air::provide();
     call::Calls::provide(app, air);

@@ -1,9 +1,10 @@
 //! People of other servers. Each has an account here that nobody can sign in to, so that everything about people
 //! works for them as it is.
-use std::{collections::{BTreeMap, BTreeSet}, time::Duration};
+use std::{collections::{BTreeMap, BTreeSet, HashMap}, sync::PoisonError, time::Duration};
 
 use purrlor_protocol::{Account, AccountKeys, Answer, Code, FromServer, Id, MAX_DISPLAY, PeerAsk, Person, PersonKeys};
 use sqlx::{PgConnection, types::Uuid};
+use tokio::time::Instant;
 
 use super::{Peer, send, sign::is_domain};
 use crate::{App, auth::sessions::Who, error::Result, log::Write};
@@ -224,6 +225,75 @@ pub async fn find_for(app: &App, peer: &Peer, text: &str) -> Result<Answer> {
         None => Vec::new(),
     };
     Ok(Answer::Found { people })
+}
+
+/// How to show our own people, for a server whose people see them.
+pub async fn faces_for(app: &App, peer: &Peer, names: &[String]) -> Result<Answer> {
+    if names.len() > 100 {
+        return Err(Code::TooLarge.into());
+    }
+    app.buckets.take(format!("look {}", peer.id), LOOKS)?;
+    let names: Vec<String> = names.iter().map(|name| app.stored_name(name)).collect();
+    let mut db = app.db.acquire().await?;
+    let found: Vec<Uuid> = sqlx::query_scalar("select id from accounts where name = any($1) and server is null and gone is null").bind(names).fetch_all(&mut *db).await?;
+    Ok(Answer::Found { people: crate::posts::persons(app, &mut db, &found).await? })
+}
+
+/// How long what is known here of how someone elsewhere looks isn't asked for again.
+const LOOKED: Duration = Duration::from_secs(60 * 60);
+
+/// Asks the servers of these people how they look now, if that is a while ago. Nobody waits for it: apps that show them
+/// are told when something is new.
+pub fn look_again<'a>(app: &App, names: impl Iterator<Item = &'a str>) {
+    let mut wanted: HashMap<String, Vec<String>> = HashMap::new();
+    {
+        let mut looked = app.peers.looked.lock().unwrap_or_else(PoisonError::into_inner);
+        if looked.len() > 20_000 {
+            looked.retain(|_, at| at.elapsed() < LOOKED);
+        }
+        for name in names {
+            let Some((_, server)) = name.split_once(':') else { continue };
+            if looked.get(name).is_none_or(|at| at.elapsed() >= LOOKED) {
+                looked.insert(name.to_owned(), Instant::now());
+                wanted.entry(server.to_owned()).or_default().push(app.full_name(name));
+            }
+        }
+    }
+    for (server, names) in wanted {
+        let Some(peer) = app.peers.find(&server).filter(|peer| peer.is_up()) else {
+            forget(app, &names);
+            continue;
+        };
+        let app = app.clone();
+        tokio::spawn(async move {
+            match send::ask(&app, &peer, &PeerAsk::Faces { names: names.clone() }, QUICK).await {
+                Ok(FromServer::Got { answer: Answer::Found { people }, .. }) => {
+                    for person in people.into_iter().filter(|person| names.contains(&person.name)) {
+                        if let Err(error) = keep_face(&app, &peer, &person).await {
+                            tracing::debug!("how someone of {} looks: {error:?}", peer.domain);
+                        }
+                    }
+                }
+                // Too old to know the question, or away. Asked again in an hour, or sooner if it wasn't there.
+                Ok(_) => {}
+                Err(_) => forget(&app, &names),
+            }
+        });
+    }
+}
+
+fn forget(app: &App, names: &[String]) {
+    let mut looked = app.peers.looked.lock().unwrap_or_else(PoisonError::into_inner);
+    for name in names {
+        looked.remove(&app.stored_name(name));
+    }
+}
+
+async fn keep_face(app: &App, peer: &Peer, person: &Person) -> Result<()> {
+    let mut tx = app.db.begin().await?;
+    super::news::store_person(app, &mut tx, peer, person).await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 /// What a server may say it found: its own people and nobody else's, and nothing of theirs that opens anything.
