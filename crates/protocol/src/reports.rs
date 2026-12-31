@@ -30,6 +30,9 @@ pub enum Outcome {
     /// Whoever wrote it was put out.
     Removed,
     Banned,
+    /// What was reported is marked as not safe for work.
+    Nsfw,
+    Hidden,
     /// Nothing was wrong with it.
     Dismissed,
     #[serde(other)]
@@ -42,13 +45,15 @@ impl Outcome {
             Self::Deleted => "deleted",
             Self::Removed => "removed",
             Self::Banned => "banned",
+            Self::Nsfw => "nsfw",
+            Self::Hidden => "hidden",
             Self::Dismissed => "dismissed",
             Self::Unknown => "unknown",
         }
     }
 
     pub fn from_name(name: &str) -> Self {
-        [Self::Deleted, Self::Removed, Self::Banned, Self::Dismissed].into_iter().find(|outcome| outcome.name() == name).unwrap_or(Self::Unknown)
+        [Self::Deleted, Self::Removed, Self::Banned, Self::Nsfw, Self::Hidden, Self::Dismissed].into_iter().find(|outcome| outcome.name() == name).unwrap_or(Self::Unknown)
     }
 }
 

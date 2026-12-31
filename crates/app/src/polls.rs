@@ -150,7 +150,7 @@ pub fn NewPoll(space: Id, channel: Id, onclose: EventHandler<()>) -> Element {
         let Some(client) = app.now() else { return };
         busy.set(true);
         // Waited for, so that nothing written here is lost if it is refused.
-        match client.settle_saying(Action::MessageSend { space, channel, message: Id::new(), text, reply: None, thread: None, poll: Some(Box::new(poll)), files: vec![], secret: None }).await {
+        match client.settle_saying(Action::MessageSend { space, channel, message: Id::new(), text, reply: None, thread: None, poll: Some(Box::new(poll)), files: vec![], secret: None, nsfw: false }).await {
             Ok(()) => onclose.call(()),
             Err((code, word)) => {
                 busy.set(false);

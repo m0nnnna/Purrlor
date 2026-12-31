@@ -5,7 +5,7 @@ use dioxus::prelude::*;
 use purrlor_core::{protocol::{Action, Answer, Id, Message, Permission, Query, Reaction, hash_of}, text};
 
 use crate::{
-    chat::Rights, emotes::{Drawn, Emotes, emote_image}, files, people::{self, use_blocked}, shell::when, state::{App, At, Found, may, use_app, use_crowd}, ui::{Avatar, Dialog, Icon}, words,
+    chat::Rights, emotes::{Drawn, Emotes, emote_image}, files, nsfw::{Covers, use_covers}, people::{self, use_blocked}, shell::when, state::{App, At, Found, may, use_app, use_crowd}, ui::{Avatar, Dialog, Icon}, words,
 };
 
 /// The first three are in a message's tools, and all of them where one is added.
@@ -135,8 +135,10 @@ pub fn go_to(app: App, space: Id, channel: Id, message: &Message) {
 }
 
 /// One line of what a message says, for a list of them.
-pub fn line(message: &Message) -> String {
-    if message.secret.as_ref().is_some_and(|secret| !secret.is_open()) {
+pub fn line(message: &Message, covers: Covers) -> String {
+    if covers.over(message.id, message.marks.nsfw, false) {
+        "NSFW".into()
+    } else if message.secret.as_ref().is_some_and(|secret| !secret.is_open()) {
         "A message this device can't open".into()
     } else if message.text.is_empty() {
         files::list(&message.files)
@@ -148,6 +150,7 @@ pub fn line(message: &Message) -> String {
 /// A channel's pinned messages.
 #[component]
 pub fn Pins(space: Id, channel: Id) -> Element {
+    let covers = use_covers();
     let app = use_app();
     let crowd = use_crowd();
     let blocked = use_blocked();
@@ -177,7 +180,7 @@ pub fn Pins(space: Id, channel: Id) -> Element {
                                 button { r#type: "button",
                                     onclick: { let message = message.clone(); move |_| go_to(app, space, channel, &message) },
                                     span { class: "head", Avatar { name: message.by.clone(), small: true } b { {people::called(&crowd.read(), &message.by)} } time { {when(message.at)} } }
-                                    span { class: "preview", {line(&message)} }
+                                    span { class: "preview", {line(&message, covers)} }
                                 }
                             }
                             if may_pin {

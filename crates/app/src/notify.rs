@@ -78,7 +78,7 @@ pub fn use_notify() {
             At::Feed(_) => Some("Feed · ".into()),
             At::Post(_) => Some("Post · ".into()),
             At::Person(name) => Some(format!("@{name} · ")),
-            At::Activity => Some("Activity · ".into()),
+            At::Activity => Some("Notifications · ".into()),
             At::Watch(_) => Some("WATCH · ".into()),
             _ => None,
         };

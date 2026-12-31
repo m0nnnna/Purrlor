@@ -73,7 +73,7 @@ impl Person {
                 let (message, text) = (Id::new(), format!("{} {}", self.name, self.sent));
                 self.sent += 1;
                 self.wrote.push((message, channel, text.clone()));
-                self.client().act(Action::MessageSend { space, channel, message, text, reply: None, thread: None, poll: None, files: vec![], secret: None }).unwrap();
+                self.client().act(Action::MessageSend { space, channel, message, text, reply: None, thread: None, poll: None, files: vec![], secret: None, nsfw: false }).unwrap();
             }
         }
     }

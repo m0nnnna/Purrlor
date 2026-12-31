@@ -35,7 +35,7 @@ macro_rules! followed {
 macro_rules! gives {
     () => {
         concat!(
-            "(p.home is null and ((p.audience = 'public' and ($2 or ", followed!("p.account"), " or exists (select from posts_lent pl where pl.post = p.id and pl.server = $1)))
+            "(p.home is null and not p.shut and ((p.audience = 'public' and ($2 or ", followed!("p.account"), " or exists (select from posts_lent pl where pl.post = p.id and pl.server = $1)))
               or (p.audience = 'followers' and ", followed!("p.account"), ")
               or (p.audience = 'space' and exists (select from members gm join accounts ga on ga.id = gm.account where gm.space = p.space and ga.server = $1))))"
         )
@@ -343,9 +343,9 @@ pub async fn store_post(app: &App, db: &mut PgConnection, peer: &Peer, post: &Po
         sqlx::query("insert into posts (id, account, n, at, audience, space, text, repost, bare, home) values ($1, $2, $3, $4, $5, $6, '', $7, $8, $9)")
             .bind(post.id.0).bind(post.by.account.0).bind(n).bind(post.at.min(now())).bind(name).bind(space).bind(post.repost).bind(post.repost && post.text.trim().is_empty() && post.files.is_empty()).bind(&peer.domain).execute(&mut *db).await?;
     }
-    sqlx::query("update posts set audience = $2, space = $3, text = $4, edited = $5, files = $6, embeds = $7, mentions = $8, original = coalesce($9, original), likes = $10, comments = $11, reposts = $12, title = $13, duration = $14, thumbnail = $15, views = $16 where id = $1 and account = $17")
+    sqlx::query("update posts set audience = $2, space = $3, text = $4, edited = $5, files = $6, embeds = $7, mentions = $8, original = coalesce($9, original), likes = $10, comments = $11, reposts = $12, title = $13, duration = $14, thumbnail = $15, views = $16, nsfw = $18, hidden_there = $19 where id = $1 and account = $17")
         .bind(post.id.0).bind(name).bind(space).bind(&post.text).bind(post.edited).bind(kept).bind(embeds).bind(mentions).bind(original.filter(|_| post.repost)).bind(likes).bind(comments).bind(reposts)
-        .bind(title).bind(duration).bind(thumbnail).bind(views).bind(post.by.account.0).execute(&mut *db).await?;
+        .bind(title).bind(duration).bind(thumbnail).bind(views).bind(post.by.account.0).bind(post.nsfw).bind(post.hidden).execute(&mut *db).await?;
     let shown: Vec<&File> = post.files.iter().chain(post.video.iter().map(|video| &video.thumbnail)).chain(post.embeds.iter().flat_map(Embed::files)).collect();
     files::show(app, db, &peer.domain, post.id.0, &shown, false).await?;
     Ok(there.is_none())
@@ -374,6 +374,7 @@ pub async fn forget_post(app: &App, peer: &Peer, id: Id) -> Result<()> {
 pub async fn tidy(app: &App) -> Result<()> {
     sqlx::query(
         "delete from posts p where p.home is not null and p.shown_at < now() - interval '14 days' and p.audience <> 'space'
+            and not p.hidden and not p.nsfw_forced
             and not exists (select from follows f join accounts a on a.id = f.account where f.person = p.account and a.server is null)
             and not exists (select from peers where domain = p.home and everyone and theirs)
             and not exists (select from posts r where r.original = p.id)

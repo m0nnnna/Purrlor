@@ -2,13 +2,13 @@
 //! it gets us, so stopping at any moment leaves a copy that is behind and never one that is wrong.
 use std::{collections::HashMap, fs, path::Path};
 
-use purrlor_protocol::{Account, Action, Change as What, Channel, Code, Counts, Dm, Emote, Event, Id, InCall, Level, LevelSet, LogId, Marks, Member, Message, Permission, Position, PostsAt, Role, Secret, SecurityNote, Space, Standing, decode, encode};
+use purrlor_protocol::{Account, Action, Change as What, Channel, Code, Counts, Dm, Emote, Event, Id, InCall, Level, LevelSet, LogId, Marks, Member, Message, Permission, Position, PostsAt, Reported, Role, Secret, SecurityNote, Space, Standing, decode, encode};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, params};
 use uuid::Uuid;
 
 type Result<T> = rusqlite::Result<T>;
 
-const VERSION: i32 = 7;
+const VERSION: i32 = 8;
 /// What a copy from version 1 lacks. It has no message with files: there were none to be had.
 const TO_2: &str = "
 alter table messages add files blob;
@@ -104,6 +104,11 @@ alter table messages add thread blob;
 alter table messages add marks blob;
 create index messages_thread on messages (thread, n) where thread is not null;
 create table blocked (account blob primary key, name text not null) without rowid;
+";
+
+/// What a copy from version 7 lacks: what this person has covered for themselves.
+const TO_8: &str = "
+create table nsfw_mine (id blob primary key) without rowid;
 ";
 
 /// Something waiting to be sent.
@@ -336,7 +341,12 @@ impl Store {
             if version < 6 {
                 tx.execute_batch(TO_6)?;
             }
-            tx.execute_batch(TO_7)?;
+            if version < 7 {
+                tx.execute_batch(TO_7)?;
+            }
+            if version < 8 {
+                tx.execute_batch(TO_8)?;
+            }
             tx.pragma_update(None, "user_version", VERSION)?;
             tx.commit()?;
         }
@@ -524,6 +534,11 @@ impl Store {
         self.db.prepare_cached("select * from messages where thread = ?1 and not deleted order by n")?.query_map([root.0], message)?.collect()
     }
 
+    /// The posts, comments and messages this person has covered for themselves.
+    pub fn nsfw_mine(&self) -> Result<Vec<Id>> {
+        self.db.prepare_cached("select id from nsfw_mine")?.query_map([], |row| Ok(Id(row.get(0)?)))?.collect()
+    }
+
     /// The people this person has blocked, by name.
     pub fn blocked(&self) -> Result<Vec<Account>> {
         self.db.prepare_cached("select account, name from blocked order by name")?.query_map([], |row| Ok(Account { id: Id(row.get(0)?), name: row.get(1)? }))?.collect()
@@ -545,8 +560,8 @@ impl Store {
             let mark = |shown: &mut Shown| (shown.sending, shown.failed, shown.pending) = (failed.is_none(), failed, Some(seq));
             match action {
                 // It may be here already, with "done" still to come.
-                Action::MessageSend { message: id, text, reply, thread, poll, files, .. } if end == Some(thread) && !all.iter().any(|old| old.message.id == id) => {
-                    let marks = Marks { poll: poll.map(|poll| *poll), ..Marks::default() };
+                Action::MessageSend { message: id, text, reply, thread, poll, files, nsfw, .. } if end == Some(thread) && !all.iter().any(|old| old.message.id == id) => {
+                    let marks = Marks { poll: poll.map(|poll| *poll), nsfw, ..Marks::default() };
                     let mut new = shown(Message { id, n: 0, changed: 0, at, by: me.clone(), text, reply, thread, marks, edited: false, deleted: false, files, embeds: Vec::new(), mentions: Default::default(), secret: None });
                     mark(&mut new);
                     all.push(new);
@@ -570,6 +585,10 @@ impl Store {
                 }
                 Action::MessageReact { message, what, on, .. } if failed.is_none() => soon(&mut all, &me, &What::MessageReacted { id: message, what, on }),
                 Action::MessagePin { message, pinned, .. } if failed.is_none() => soon(&mut all, &me, &What::MessagePinned { id: message, pinned }),
+                Action::NsfwMark { about: Reported::Message { message, .. }, nsfw } if failed.is_none() => {
+                    let forced = all.iter().any(|old| old.message.id == message && (old.message.marks.nsfw_forced || old.message.by != me));
+                    soon(&mut all, &me, &What::MessageNsfw { id: message, nsfw, forced });
+                }
                 Action::PollVote { message, options, .. } if failed.is_none() => soon(&mut all, &me, &What::PollVoted { id: message, options }),
                 Action::PollEnd { message, .. } if failed.is_none() => soon(&mut all, &me, &What::PollEnded { id: message }),
                 Action::MessageUnembed { message: id, url, .. } if failed.is_none() => {
@@ -599,6 +618,7 @@ impl Store {
                 Action::SecuritySeen { n } => change.security_seen(n)?,
                 // Hiding someone takes their name, which the server gives. Showing them again needs nothing.
                 Action::PersonBlock { account, blocked: false } => change.set_blocked(&Account { id: account, name: String::new() }, false)?,
+                Action::NsfwMine { id, nsfw } => change.set_nsfw_mine(id, nsfw)?,
                 Action::PostsSeen { space, n } => change.set_posts_at(space, PostsAt { last: 0, seen: n })?,
                 _ => {}
             }
@@ -649,14 +669,18 @@ pub fn about(action: &Action) -> (Id, Option<Id>, Option<Id>) {
     match *action {
         Action::MessageSend { space, channel, message, .. } | Action::MessageEdit { space, channel, message, .. } | Action::MessageDelete { space, channel, message }
         | Action::MessageReact { space, channel, message, .. } | Action::MessagePin { space, channel, message, .. } | Action::PollVote { space, channel, message, .. } | Action::PollEnd { space, channel, message }
-        | Action::MessageUnembed { space, channel, message, .. } => (space, Some(channel), Some(message)),
+        | Action::MessageUnembed { space, channel, message, .. } | Action::NsfwMark { about: Reported::Message { space, channel, message }, .. } => (space, Some(channel), Some(message)),
         Action::Read { space, channel, .. } => (space, Some(channel), None),
         // It is about the account, and waits for nothing else.
         Action::SecuritySeen { .. } | Action::KeysCreate { .. } | Action::KeysDevice { .. } | Action::KeysAsk { .. } | Action::KeysGive { .. } | Action::KeysGot { .. } | Action::OldKeep { .. } | Action::OldDrop {}
         | Action::ProfileChange { .. } | Action::ActivitySeen { .. } => (Id(Uuid::nil()), None, None),
         // What is done to one post, or about one person, goes in order and holds up nothing else.
         Action::PostCreate { post, .. } | Action::PostEdit { post, .. } | Action::PostAudience { post, .. } | Action::PostDelete { post } | Action::PostUnembed { post, .. } | Action::PostLike { post, .. } | Action::PostView { post }
-        | Action::CommentCreate { post, .. } | Action::CommentEdit { post, .. } | Action::CommentDelete { post, .. } => (post, None, None),
+        | Action::CommentCreate { post, .. } | Action::CommentEdit { post, .. } | Action::CommentDelete { post, .. }
+        | Action::PostHide { post, .. } | Action::NsfwMark { about: Reported::Post { post } | Reported::Comment { post, .. }, .. } => (post, None, None),
+        Action::NsfwMine { id, .. } => (id, None, None),
+        // Nothing else can be marked.
+        Action::NsfwMark { .. } => (Id(Uuid::nil()), None, None),
         Action::ReportCreate { report, .. } | Action::ReportClose { report, .. } => (report, None, None),
         Action::FollowPerson { account, .. } | Action::PersonBlock { account, .. } | Action::GuestbookSign { account, .. } | Action::GuestbookRemove { account, .. } => (account, None, None),
         Action::StoryCreate { story, .. } | Action::StoryDelete { story } | Action::StorySeen { story } => (story, None, None),
@@ -754,7 +778,7 @@ impl Change<'_> {
     }
 
     fn erase(&self) -> Result<()> {
-        for table in ["logs", "spaces", "roles", "channels", "messages", "emotes", "unknown_events", "outbox", "notes", "levels", "security", "calls", "kept", "pins", "posts_at", "blocked"] {
+        for table in ["logs", "spaces", "roles", "channels", "messages", "emotes", "unknown_events", "outbox", "notes", "levels", "security", "calls", "kept", "pins", "posts_at", "blocked", "nsfw_mine"] {
             self.0.execute(&format!("delete from {table}"), [])?;
         }
         Ok(())
@@ -1022,6 +1046,16 @@ impl Change<'_> {
         } else {
             self.0.execute("delete from blocked where account = ?1", [person.id.0]).map(|_| ())
         }
+    }
+
+    pub fn set_nsfw_mine(&self, id: Id, nsfw: bool) -> Result<()> {
+        let query = if nsfw { "insert into nsfw_mine (id) values (?1) on conflict do nothing" } else { "delete from nsfw_mine where id = ?1" };
+        self.0.execute(query, [id.0]).map(|_| ())
+    }
+
+    pub fn set_all_nsfw_mine(&self, all: &[Id]) -> Result<()> {
+        self.0.execute("delete from nsfw_mine", [])?;
+        all.iter().try_for_each(|id| self.set_nsfw_mine(*id, true))
     }
 
     pub fn set_all_blocked(&self, people: &[Account]) -> Result<()> {

@@ -30,12 +30,12 @@ async fn den(db: PgPool) -> Den {
 }
 
 fn send(space: Id, channel: Id, message: Id, text: &str) -> Action {
-    Action::MessageSend { space, channel, message, text: text.into(), reply: None, thread: None, poll: None, files: vec![], secret: None }
+    Action::MessageSend { space, channel, message, text: text.into(), reply: None, thread: None, poll: None, files: vec![], secret: None, nsfw: false }
 }
 
 fn answer(space: Id, channel: Id, root: Id, text: &str) -> (Id, Action) {
     let id = Id::new();
-    (id, Action::MessageSend { space, channel, message: id, text: text.into(), reply: None, thread: Some(root), poll: None, files: vec![], secret: None })
+    (id, Action::MessageSend { space, channel, message: id, text: text.into(), reply: None, thread: Some(root), poll: None, files: vec![], secret: None, nsfw: false })
 }
 
 fn react(space: Id, channel: Id, message: Id, what: &str, on: bool) -> Action {
@@ -209,7 +209,7 @@ async fn a_long_thread_comes_in_pages(db: PgPool) {
 #[sqlx::test]
 async fn polls(db: PgPool) {
     let Den { server: _server, space, channel, mut mochi, mut luna, mut tofu, .. } = den(db).await;
-    let start = |id, poll| Action::MessageSend { space, channel, message: id, text: "Where?".into(), reply: None, thread: None, poll: Some(poll), files: vec![], secret: None };
+    let start = |id, poll| Action::MessageSend { space, channel, message: id, text: "Where?".into(), reply: None, thread: None, poll: Some(poll), files: vec![], secret: None, nsfw: false };
     let vote = |message, options: &[u32]| Action::PollVote { space, channel, message, options: options.into() };
     let mut voted = poll(&["bed", "sofa"], 1);
     voted.votes = vec![vec![luna.name.clone()], vec![]];
@@ -247,7 +247,7 @@ async fn blocked_words(db: PgPool) {
     let (id, _) = luna.live.say(space, channel, "hissing isn't it").await;
     luna.no(Action::MessageEdit { space, channel, message: id, text: "a bad   dog".into(), secret: None }, Code::BlockedWord).await;
     let mut asks = poll(&["purr", "hiss"], 1);
-    let start = |poll| Action::MessageSend { space, channel, message: Id::new(), text: "?".into(), reply: None, thread: None, poll: Some(poll), files: vec![], secret: None };
+    let start = |poll| Action::MessageSend { space, channel, message: Id::new(), text: "?".into(), reply: None, thread: None, poll: Some(poll), files: vec![], secret: None, nsfw: false };
     luna.no(start(asks.clone()), Code::BlockedWord).await;
     asks.options[1] = "meow".into();
     luna.ok(start(asks)).await;
@@ -394,7 +394,7 @@ async fn all_of_it_between_two_servers(db: PgPool) {
     let (_, act) = answer(space, channel, id, "yes");
     luna.ok(act).await;
     let asks = Id::new();
-    luna.ok(Action::MessageSend { space, channel, message: asks, text: "Where?".into(), reply: None, thread: None, poll: Some(poll(&["bed", "box"], 1)), files: vec![], secret: None }).await;
+    luna.ok(Action::MessageSend { space, channel, message: asks, text: "Where?".into(), reply: None, thread: None, poll: Some(poll(&["bed", "box"], 1)), files: vec![], secret: None, nsfw: false }).await;
     mochi.ok(Action::PollVote { space, channel, message: asks, options: vec![1] }).await;
     luna.ok(Action::PollVote { space, channel, message: asks, options: vec![0] }).await;
     luna.ok(Action::PollEnd { space, channel, message: asks }).await;

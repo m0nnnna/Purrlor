@@ -7,7 +7,7 @@ use serde_json::json;
 
 use crate::{
     chat::Text, embeds::Embeds, files::Files, host, mentions::Marks, page, social::{Face, To, Who, allowed, audience_name, audiences, home, is_bare, profile_of, use_social, visiting, with_waiting},
-    state::{App, Ask, At, Open, use_app}, ui::{Dialog, Icon, Spinner}, video::{InPost, Player, views}, words, write::{Compose, Edit},
+    state::{App, Ask, At, Open, use_app}, ui::{Dialog, Icon, Spinner}, video::{InPost, Player, views}, words, write::{Compose, Edit}, nsfw::{self, Plate, Tag, use_covers},
 };
 
 /// What a text mentions, to draw its words by. There are no roles outside a channel.
@@ -77,7 +77,7 @@ pub fn Card(post: Rc<Post>, #[props(default)] full: bool) -> Element {
     let waiting = (social.queue)();
     let refused: Vec<Pending> = waiting.waiting.iter().filter(|pending| {
         pending.failed.is_some() && crate::social::about(&pending.action) == Some(post.id)
-            && matches!(pending.action, Action::PostEdit { .. } | Action::PostAudience { .. } | Action::PostDelete { .. } | Action::PostUnembed { .. })
+            && matches!(pending.action, Action::PostEdit { .. } | Action::PostAudience { .. } | Action::PostDelete { .. } | Action::PostUnembed { .. } | Action::PostHide { .. } | Action::NsfwMark { about: Reported::Post { .. }, .. })
     }).cloned().collect();
     let visiting = visiting();
     let Some(post) = with_waiting(&post, &waiting.waiting) else { return rsx! {} };
@@ -123,6 +123,7 @@ pub fn Card(post: Rc<Post>, #[props(default)] full: bool) -> Element {
 #[component]
 fn Head(post: Rc<Post>, #[props(default)] follow: bool) -> Element {
     let app = use_app();
+    let own = app.account().is_some_and(|account| account.id == post.by.account);
     let at = At::Post(post.id);
     rsx! {
         header { class: if follow { "with-follow" },
@@ -135,6 +136,7 @@ fn Head(post: Rc<Post>, #[props(default)] follow: bool) -> Element {
                     if post.edited {
                         span { "edited" }
                     }
+                    Tag { id: post.id, marked: post.nsfw, own }
                 }
             }
             if follow {
@@ -197,7 +199,16 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
     let mine = app.account().is_some_and(|account| account.id == post.by.account);
     let space = matches!(post.audience, Audience::Space(_));
     let may_edit = mine && allowed(app, post.audience, Permission::PostCreate);
-    let may_delete = mine || (space && allowed(app, post.audience, Permission::MessageDelete));
+    let covers = use_covers();
+    let moderates = !visiting && nsfw::keeps_order(app, covers, &post);
+    // What another server has is deleted there. Here its admin can only hide it.
+    let ours = nsfw::is_ours(app, &post);
+    let may_delete = mine || (moderates && (space || ours));
+    let covered = covers.over(id, post.nsfw, mine);
+    let (marked, for_me) = (post.nsfw, covers.is_mine(id));
+    let may_mark = if marked { (moderates && (mine || space || ours || post.nsfw_forced)) || (mine && !post.nsfw_forced) } else { mine || moderates };
+    let mut mark = use_signal(|| false);
+    let hidden = post.hidden;
     let may_like = post.liked || allowed(app, post.audience, Permission::MessageReact);
     // Only what is public anyway, or within the same Space.
     let may_repost = post.audience == Audience::Public || (space && allowed(app, post.audience, Permission::PostCreate));
@@ -208,38 +219,49 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
     let (again, edited) = (post.clone(), post.clone());
     rsx! {
         if let (Some(video), Some(file), true) = (post.video.as_deref(), post.files.first(), full) {
-            Player { key: "{file.media}", post: id, video: video.clone(), file: file.clone() }
+            if covered {
+                Plate { id }
+            } else {
+                Player { key: "{file.media}", post: id, video: video.clone(), file: file.clone() }
+            }
             h1 { class: "video-title", "{video.title}" }
             p { class: "quiet", "{views(video.views)} · {words::ago(post.at, now())}" }
         }
         Head { post: post.clone(), follow: full && post.video.is_some() && !mine && !visiting }
+        if hidden {
+            p { class: "hidden-post", Icon { name: "eye-off" } if mine { "Hidden by a moderator. Only you and they can see it." } else { "Hidden. Only whoever wrote it and the moderators can see it." } }
+        }
         if editing() {
             Edit {
-                id: "edit-{id}", text: post.text.clone(), most: MAX_TEXT, empty: !post.files.is_empty(),
+                id: "edit-{id}", text: post.text.clone(), most: MAX_TEXT, empty: !post.files.is_empty(), mark: may_mark.then_some(mark),
                 onsave: {
                     let old = post.text.clone();
                     move |text: String| {
                         if text != old {
                             social.act(app, Action::PostEdit { post: id, text, video: None });
                         }
+                        if may_mark && *mark.peek() != marked {
+                            social.act(app, Action::NsfwMark { about: Reported::Post { post: id }, nsfw: !marked });
+                        }
                         editing.set(false);
                     }
                 },
                 oncancel: move |()| editing.set(false),
             }
-        } else if !post.text.is_empty() {
+        } else if !covered && !post.text.is_empty() {
             Text { text: post.text.clone(), edited: false, marks: marks(app, &post.mentions) }
         }
         match post.video.as_deref() {
-            Some(video) if !full => rsx! { InPost { id, video: video.clone() } },
+            Some(video) if !full => rsx! { InPost { id, video: video.clone(), covered } },
             Some(_) => rsx! {},
+            None if covered => rsx! { Plate { id } },
             None if !post.files.is_empty() => rsx! { Files { files: post.files.clone() } },
             None => rsx! {},
         }
-        if !post.embeds.is_empty() {
+        if !covered && !post.embeds.is_empty() {
             Embeds { of: id, embeds: post.embeds.clone(), onremove: mine.then(|| EventHandler::new(move |url| social.act(app, Action::PostUnembed { post: id, url }))) }
         }
-        if post.repost {
+        if post.repost && !covered {
             if let Some(original) = original {
                 Quote { post: Rc::<Post>::from(original) }
             } else {
@@ -278,7 +300,7 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
                         if let Some(repost) = reposted {
                             button { r#type: "button", onclick: move |_| social.act(app, Action::PostDelete { post: repost }), "Take back your repost" }
                         } else {
-                            button { r#type: "button", onclick: move |_| social.act(app, Action::PostCreate { post: Id::new(), audience, text: String::new(), files: vec![], repost: Some(id), video: None }), "Repost now" }
+                            button { r#type: "button", onclick: move |_| social.act(app, Action::PostCreate { post: Id::new(), audience, text: String::new(), files: vec![], repost: Some(id), video: None, nsfw: false }), "Repost now" }
                         }
                         button { r#type: "button", onclick: move |_| app.show(Open::Repost(shared.clone())), "Repost with your words" }
                     }
@@ -290,12 +312,21 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
                     if may_edit {
                         button {
                             r#type: "button",
-                            onclick: move |_| if edited.video.is_some() { app.show(Open::EditVideo(edited.clone())) } else { editing.set(true) },
+                            onclick: move |_| if edited.video.is_some() { app.show(Open::EditVideo(edited.clone())) } else { mark.set(marked); editing.set(true) },
                             "Edit"
                         }
                     }
                     if mine {
                         button { r#type: "button", onclick: move |_| app.show(Open::Audience(again.clone())), "Change who sees it" }
+                    }
+                    if may_mark {
+                        button { r#type: "button", onclick: move |_| { covers.close(id); social.act(app, Action::NsfwMark { about: Reported::Post { post: id }, nsfw: !marked }); }, if marked { "Not NSFW" } else { "Mark as NSFW" } }
+                    }
+                    if for_me || !(mine || moderates || marked) {
+                        button { r#type: "button", onclick: move |_| { covers.close(id); app.act(Action::NsfwMine { id, nsfw: !for_me }); }, if for_me { "Not NSFW for me" } else { "Mark as NSFW for me" } }
+                    }
+                    if moderates && !mine {
+                        button { r#type: "button", onclick: move |_| social.act(app, Action::PostHide { post: id, hidden: !hidden }), if hidden { "Show it to everyone again" } else { "Hide from everyone" } }
                     }
                     if !mine {
                         button { r#type: "button", onclick: { let who = format!("a post by {}", crate::social::called(&post.by)); move |_| app.show(Open::Report(Reported::Post { post: id }, who.clone(), None)) }, "Report" }
@@ -313,18 +344,21 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
 #[component]
 fn Quote(post: Rc<Post>) -> Element {
     let app = use_app();
+    let own = app.account().is_some_and(|account| account.id == post.by.account);
+    let covered = use_covers().over(post.id, post.nsfw, own);
     rsx! {
         div { class: "quoted-post",
             Head { post: post.clone() }
-            if !post.text.is_empty() {
+            if !covered && !post.text.is_empty() {
                 Text { text: post.text.clone(), edited: false, marks: marks(app, &post.mentions) }
             }
             match post.video.as_deref() {
-                Some(video) => rsx! { InPost { id: post.id, video: video.clone() } },
+                Some(video) => rsx! { InPost { id: post.id, video: video.clone(), covered } },
+                None if covered => rsx! { Plate { id: post.id } },
                 None if !post.files.is_empty() => rsx! { Files { files: post.files.clone() } },
                 None => rsx! {},
             }
-            if !post.embeds.is_empty() {
+            if !covered && !post.embeds.is_empty() {
                 Embeds { of: post.id, embeds: post.embeds.clone() }
             }
             if post.repost {

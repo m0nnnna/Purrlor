@@ -4,7 +4,7 @@ use purrlor_core::{Pending, Status, now, protocol::{Action, Answer, Audience, Co
 use serde_json::json;
 
 use crate::{
-    card::{Card, Menu, Refused, marks}, chat::Text, files::{self, Files}, page, social::{Face, To, Who, about, allowed, profile_of, timed_out, use_social, with_waiting}, system,
+    card::{Card, Menu, Refused, marks}, chat::Text, nsfw::{self, Plate, Tag}, files::{self, Files}, page, social::{Face, To, Who, about, allowed, profile_of, timed_out, use_social, with_waiting}, system,
     state::{Ask, Open, use_app}, ui::Icon, video::MoreFrom, words, write::{Edit, Writer},
 };
 
@@ -106,16 +106,18 @@ pub fn PostPage(id: Id) -> Element {
         match &pending.action {
             Action::CommentDelete { comment, .. } => comments.retain(|there| there.id != *comment),
             Action::CommentEdit { comment, text, .. } => comments.iter_mut().filter(|there| there.id == *comment).for_each(|there| (there.text, there.edited) = (text.clone(), true)),
+            Action::NsfwMark { about: Reported::Comment { comment, .. }, nsfw } => comments.iter_mut().filter(|there| there.id == *comment).for_each(|there| there.nsfw = *nsfw),
             _ => {}
         }
     }
     let new: Vec<Pending> = waiting.iter().copied().chain(queue.going.iter().filter(|pending| about(&pending.action) == Some(id)))
         .filter(|pending| matches!(&pending.action, Action::CommentCreate { comment, .. } if !comments.iter().any(|there| there.id == *comment))).cloned().collect();
-    let refused = |comment: Id| waiting.iter().find(|pending| pending.failed.is_some() && matches!(pending.action, Action::CommentEdit { comment: of, .. } | Action::CommentDelete { comment: of, .. } if of == comment)).map(|pending| (*pending).clone());
+    let refused = |comment: Id| waiting.iter().find(|pending| pending.failed.is_some() && matches!(pending.action, Action::CommentEdit { comment: of, .. } | Action::CommentDelete { comment: of, .. } | Action::NsfwMark { about: Reported::Comment { comment: of, .. }, .. } if of == comment)).map(|pending| (*pending).clone());
+    let covers = nsfw::use_covers();
     let may = allowed(app, audience, Permission::MessageSend);
     let me = app.account().map(|account| account.id);
     // The post's writer may delete any comment, and so may whoever keeps order in its Space.
-    let moderates = me == Some(post.by.account) || (matches!(audience, Audience::Space(_)) && allowed(app, audience, Permission::MessageDelete));
+    let moderates = me == Some(post.by.account) || (nsfw::keeps_order(app, covers, &post) && (matches!(audience, Audience::Space(_)) || nsfw::is_ours(app, &post)));
     let target = replying().map(|(comment, _)| comment);
     let video = post.video.is_some().then(|| post.by.clone());
     let watching = video.is_some();
@@ -133,7 +135,7 @@ pub fn PostPage(id: Id) -> Element {
                     ul {
                         for comment in comments {
                             CommentRow {
-                                key: "{comment.id}", post: id, refused: refused(comment.id), mine: me == Some(comment.by.account), may, delete: moderates || me == Some(comment.by.account),
+                                key: "{comment.id}", post: id, refused: refused(comment.id), mine: me == Some(comment.by.account), may, moderates, delete: moderates || me == Some(comment.by.account),
                                 comment,
                                 onreply: move |to| {
                                     replying.set(Some(to));
@@ -177,11 +179,17 @@ pub fn PostPage(id: Id) -> Element {
 }
 
 #[component]
-fn CommentRow(post: Id, comment: Comment, refused: Option<Pending>, mine: bool, may: bool, delete: bool, onreply: EventHandler<(Id, String)>) -> Element {
+fn CommentRow(post: Id, comment: Comment, refused: Option<Pending>, mine: bool, may: bool, moderates: bool, delete: bool, onreply: EventHandler<(Id, String)>) -> Element {
     let app = use_app();
     let social = use_social();
     let mut editing = use_signal(|| false);
+    let mut mark = use_signal(|| false);
+    let covers = nsfw::use_covers();
     let id = comment.id;
+    let covered = covers.over(id, comment.nsfw, mine);
+    let (marked, for_me) = (comment.nsfw, covers.is_mine(id));
+    let may_mark = moderates || (mine && !comment.nsfw_forced);
+    let about = Reported::Comment { post, comment: id };
     let by = comment.by.clone();
     let name = crate::social::called(&by);
     let ask = Ask { title: "Delete this comment?".into(), text: "It is gone for everyone and can't be brought back.".into(), yes: "Delete it".into(), action: Action::CommentDelete { post, comment: id } };
@@ -199,25 +207,31 @@ fn CommentRow(post: Id, comment: Comment, refused: Option<Pending>, mine: bool, 
                     if comment.edited {
                         span { "edited" }
                     }
+                    Tag { id, marked, own: mine }
                 }
                 if editing() {
                     Edit {
-                        id: "edit-{id}", text: comment.text.clone(), most: MAX_COMMENT, empty: !comment.files.is_empty(),
+                        id: "edit-{id}", text: comment.text.clone(), most: MAX_COMMENT, empty: !comment.files.is_empty(), mark: may_mark.then_some(mark),
                         onsave: {
                             let old = comment.text.clone();
                             move |text: String| {
                                 if text != old {
                                     social.act(app, Action::CommentEdit { post, comment: id, text });
                                 }
+                                if may_mark && *mark.peek() != marked {
+                                    social.act(app, Action::NsfwMark { about, nsfw: !marked });
+                                }
                                 editing.set(false);
                             }
                         },
                         oncancel: move |()| editing.set(false),
                     }
+                } else if covered {
+                    Plate { id }
                 } else if !comment.text.is_empty() {
                     Text { text: comment.text.clone(), edited: false, marks: marks(app, &comment.mentions) }
                 }
-                if !comment.files.is_empty() {
+                if !covered && !comment.files.is_empty() {
                     Files { files: comment.files.clone() }
                 }
                 if let Some(pending) = refused {
@@ -230,7 +244,13 @@ fn CommentRow(post: Id, comment: Comment, refused: Option<Pending>, mine: bool, 
                 }
                 Menu { label: "Comment", icon: "more",
                     if mine && may {
-                        button { r#type: "button", onclick: move |_| editing.set(true), "Edit" }
+                        button { r#type: "button", onclick: move |_| { mark.set(marked); editing.set(true); }, "Edit" }
+                    }
+                    if may_mark {
+                        button { r#type: "button", onclick: move |_| { covers.close(id); social.act(app, Action::NsfwMark { about, nsfw: !marked }); }, if marked { "Not NSFW" } else { "Mark as NSFW" } }
+                    }
+                    if for_me || !(may_mark || mine || marked) {
+                        button { r#type: "button", onclick: move |_| { covers.close(id); app.act(Action::NsfwMine { id, nsfw: !for_me }); }, if for_me { "Not NSFW for me" } else { "Mark as NSFW for me" } }
                     }
                     if delete {
                         button { class: "danger", r#type: "button", onclick: move |_| app.show(Open::Ask(ask.clone())), "Delete" }

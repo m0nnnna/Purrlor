@@ -15,7 +15,7 @@ pub fn marks(message: &Message) -> Option<Vec<u8>> {
 
 impl Doing<'_> {
     /// A message they can see, and its channel.
-    async fn there(&mut self, space: Id, channel: Id, id: Id) -> Result<(Here, Channel, Message)> {
+    pub(super) async fn there(&mut self, space: Id, channel: Id, id: Id) -> Result<(Here, Channel, Message)> {
         let (here, _) = self.enter(space).await?;
         let there = here.channel(self.write.db(), channel).await?;
         let row = in_there(self.write, channel, id).await?;
@@ -26,7 +26,7 @@ impl Doing<'_> {
         Ok((here, there, row.into()))
     }
 
-    async fn mark(&mut self, space: Id, channel: Id, mut message: Message, change: Change) -> Done {
+    pub(super) async fn mark(&mut self, space: Id, channel: Id, mut message: Message, change: Change) -> Done {
         let (log, at) = (LogId::Space(space), self.write.at);
         let n = self.write.add(log, &self.who.name, Some(channel), |_| change.clone()).await?;
         message.follow(n, at, &self.who.name, &change);

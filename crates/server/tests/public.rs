@@ -33,13 +33,13 @@ impl Cat {
 
     async fn post(&mut self, audience: Audience, text: &str, files: Vec<File>) -> Id {
         let post = Id::new();
-        self.ok(Action::PostCreate { post, audience, text: text.into(), files, repost: None, video: None }).await;
+        self.ok(Action::PostCreate { post, audience, text: text.into(), files, repost: None, video: None, nsfw: false }).await;
         post
     }
 
     async fn repost(&mut self, text: &str, of: Id) -> Id {
         let post = Id::new();
-        self.ok(Action::PostCreate { post, audience: Audience::Public, text: text.into(), files: vec![], repost: Some(of), video: None }).await;
+        self.ok(Action::PostCreate { post, audience: Audience::Public, text: text.into(), files: vec![], repost: Some(of), video: None, nsfw: false }).await;
         post
     }
 

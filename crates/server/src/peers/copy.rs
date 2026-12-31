@@ -467,7 +467,7 @@ fn about(change: &Change, space: Id, channels: &BTreeMap<Id, i64>, roles: &BTree
         Change::RoleChanged(role) => roles.contains(&role.id),
         Change::RoleDeleted { role } => !roles.contains(role),
         Change::ChannelChanged(channel) => channels.contains_key(&channel.id),
-        Change::SpaceJoined { .. } | Change::SpaceGone { .. } | Change::Read { .. } | Change::PostsSeen { .. } | Change::Security { .. } | Change::SecuritySeen { .. } | Change::KeysChanged {} | Change::Level { .. } | Change::PersonBlocked { .. } => false,
+        Change::SpaceJoined { .. } | Change::SpaceGone { .. } | Change::Read { .. } | Change::PostsSeen { .. } | Change::Security { .. } | Change::SecuritySeen { .. } | Change::KeysChanged {} | Change::Level { .. } | Change::PersonBlocked { .. } | Change::NsfwMine { .. } => false,
         _ => true,
     }
 }
@@ -572,7 +572,7 @@ async fn batch(app: &App, peer: &Peer, space: Id, epoch: i32, (from, to): (i64, 
                 }
                 show(app, db, peer, *id, &embeds.iter().flat_map(|embed| embed.files()).cloned().collect::<Vec<_>>(), true).await?;
             }
-            Change::MessageReacted { .. } | Change::MessagePinned { .. } | Change::PollVoted { .. } | Change::PollEnded { .. } => {
+            Change::MessageReacted { .. } | Change::MessagePinned { .. } | Change::MessageNsfw { .. } | Change::PollVoted { .. } | Change::PollEnded { .. } => {
                 let Some(channel) = event.channel else { continue };
                 if !touch(db, channel, &event, &change).await? {
                     continue;

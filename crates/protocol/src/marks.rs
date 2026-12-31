@@ -27,6 +27,12 @@ pub struct Marks {
     /// The message's text is what it asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poll: Option<Poll>,
+    /// Not safe for work: apps cover what it shows until someone wants to see it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nsfw: bool,
+    /// A moderator says so, and the author can't take that back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nsfw_forced: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,7 +130,7 @@ impl Change {
             Self::MessageNew(message) => (None, message.thread),
             Self::MessageEdited(message) => (Some(message.id), None),
             Self::MessageDeleted { id, thread } => (Some(*id), *thread),
-            Self::MessageEmbeds { id, .. } | Self::MessageReacted { id, .. } | Self::MessagePinned { id, .. } | Self::PollVoted { id, .. } | Self::PollEnded { id } => (Some(*id), None),
+            Self::MessageEmbeds { id, .. } | Self::MessageReacted { id, .. } | Self::MessagePinned { id, .. } | Self::MessageNsfw { id, .. } | Self::PollVoted { id, .. } | Self::PollEnded { id } => (Some(*id), None),
             _ => (None, None),
         };
         about.into_iter().chain(thread)
@@ -157,6 +163,7 @@ impl Message {
             Change::MessageEmbeds { embeds, .. } => self.embeds.clone_from(embeds),
             Change::MessageReacted { what, on, .. } => self.marks.react(what, by, *on),
             Change::MessagePinned { pinned, .. } => self.marks.pinned = *pinned,
+            Change::MessageNsfw { nsfw, forced, .. } => (self.marks.nsfw, self.marks.nsfw_forced) = (*nsfw, *nsfw && *forced),
             Change::PollVoted { options, .. } => if let Some(poll) = &mut self.marks.poll {
                 poll.vote(by, options);
             },

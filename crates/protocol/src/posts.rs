@@ -25,6 +25,8 @@ pub const MAX_DURATION: u32 = 7 * 24 * 60 * 60;
 /// A story's words, in characters, and how many one person can have at a time.
 pub const MAX_STORY: usize = 200;
 pub const MAX_STORIES: i64 = 30;
+/// Posts, comments and messages one person can have covered for themselves.
+pub const MAX_NSFW: i64 = 5000;
 /// How long a story lives, in milliseconds from when the server got it.
 pub const STORY_LIFE: i64 = 24 * 60 * 60 * 1000;
 
@@ -97,6 +99,8 @@ pub enum Feed {
     Space(Id),
     /// One person's posts, by account.
     Person(Id),
+    /// What moderators have hidden, for those who may show it again.
+    Hidden,
     /// Every public video.
     Watch,
     /// The videos of the people and Spaces they follow, and their own.
@@ -112,6 +116,7 @@ impl fmt::Display for Feed {
             Self::Everyone => f.write_str("everyone"),
             Self::Space(id) => write!(f, "space:{id}"),
             Self::Person(id) => write!(f, "person:{id}"),
+            Self::Hidden => f.write_str("hidden"),
             Self::Watch => f.write_str("watch"),
             Self::WatchFollowing => f.write_str("watch.following"),
             Self::Unknown => f.write_str("unknown"),
@@ -125,6 +130,7 @@ impl FromStr for Feed {
         Ok(match text.split_once(':').map(|(what, id)| (what, id.parse())) {
             None if text == "home" => Self::Home,
             None if text == "everyone" => Self::Everyone,
+            None if text == "hidden" => Self::Hidden,
             None if text == "watch" => Self::Watch,
             None if text == "watch.following" => Self::WatchFollowing,
             Some(("space", Ok(id))) => Self::Space(id),
@@ -189,6 +195,15 @@ pub struct Post {
     /// It is a video: its one file is what plays, and its text describes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video: Option<Box<Video>>,
+    /// Not safe for work: apps cover what it shows until someone wants to see it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nsfw: bool,
+    /// A moderator says so, and the author can't take that back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nsfw_forced: bool,
+    /// A moderator has hidden it. Only the author and moderators still get it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 /// What makes a post a video.
@@ -272,6 +287,11 @@ pub struct Comment {
     pub files: Vec<File>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mentions: Vec<String>,
+    /// As of a post.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nsfw: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nsfw_forced: bool,
 }
 
 /// What opens the files of an answer, so that nobody has to ask again.

@@ -112,6 +112,7 @@ type Listed = Option<Result<(Vec<Message>, bool), &'static str>>;
 #[component]
 pub fn ThreadList(space: Id, channel: Id, mark: Option<i64>, onclose: EventHandler<()>) -> Element {
     let app = use_app();
+    let covers = crate::nsfw::use_covers();
     let crowd = use_crowd();
     let blocked = use_blocked();
     let mut all: Signal<Listed> = use_signal(|| None);
@@ -155,7 +156,7 @@ pub fn ThreadList(space: Id, channel: Id, mark: Option<i64>, onclose: EventHandl
                                             span { class: "preview", "Message from someone you blocked" }
                                         } else {
                                             span { class: "head", Avatar { name: message.by.clone(), small: true } b { {people::called(&crowd.read(), &message.by)} } }
-                                            span { class: "preview", {if message.deleted { "Deleted".into() } else { marks::line(&message) }} }
+                                            span { class: "preview", {if message.deleted { "Deleted".into() } else { marks::line(&message, covers) }} }
                                         }
                                         if let Some(replies) = &message.marks.replies {
                                             small {

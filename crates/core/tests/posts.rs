@@ -40,7 +40,7 @@ async fn a_bad_network_posts_everything_once(db: PgPool) {
     for at in 0..POSTS {
         let (post, comment) = (Id::new(), Id::new());
         let audience = if at % 3 == 0 { Audience::Space(space) } else { Audience::Public };
-        mochi.act(Action::PostCreate { post, audience, text: at.to_string(), files: vec![], repost: None, video: None }).unwrap();
+        mochi.act(Action::PostCreate { post, audience, text: at.to_string(), files: vec![], repost: None, video: None, nsfw: false }).unwrap();
         mochi.act(Action::CommentCreate { post, comment, text: "first".into(), reply: None, files: vec![] }).unwrap();
         mochi.act(Action::CommentCreate { post, comment: Id::new(), text: "second".into(), reply: Some(comment), files: vec![] }).unwrap();
         mochi.act(Action::PostLike { post, liked: true }).unwrap();
@@ -93,7 +93,7 @@ async fn a_bad_network_publishes_videos_and_stories_once(db: PgPool) {
     for at in 0..EACH {
         let post = Id::new();
         let part = Video { title: at.to_string(), duration: 1, thumbnail: thumbnail.clone(), views: 0 };
-        mochi.act(Action::PostCreate { post, audience: Audience::Public, text: String::new(), files: vec![video.clone()], repost: None, video: Some(Box::new(part)) }).unwrap();
+        mochi.act(Action::PostCreate { post, audience: Audience::Public, text: String::new(), files: vec![video.clone()], repost: None, video: Some(Box::new(part)), nsfw: false }).unwrap();
         mochi.act(Action::PostView { post }).unwrap();
         mochi.act(Action::PostView { post }).unwrap();
         let story = Id::new();

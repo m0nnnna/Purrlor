@@ -42,7 +42,7 @@ impl Cat {
 
     async fn repost(&mut self, audience: Audience, text: &str, repost: Id) -> Result<Id, Code> {
         let post = Id::new();
-        self.live.act(Action::PostCreate { post, audience, text: text.into(), files: vec![], repost: Some(repost), video: None }).await.map(|_| post)
+        self.live.act(Action::PostCreate { post, audience, text: text.into(), files: vec![], repost: Some(repost), video: None, nsfw: false }).await.map(|_| post)
     }
 
     async fn comment(&mut self, post: Id, text: &str, reply: Option<Id>) -> Id {
@@ -96,7 +96,7 @@ impl Cat {
 }
 
 fn make(post: Id, audience: Audience, text: &str) -> Action {
-    Action::PostCreate { post, audience, text: text.into(), files: vec![], repost: None, video: None }
+    Action::PostCreate { post, audience, text: text.into(), files: vec![], repost: None, video: None, nsfw: false }
 }
 
 struct Den {
@@ -146,7 +146,7 @@ async fn each_audience_sees_what_it_should(db: PgPool) {
         let (post, comment, text) = (Id::new(), Id::new(), format!("{audience}"));
         let shown = upload(&server, &token, &png(40, 30, 10 + at as u8)).await;
         let said = upload(&server, &token, &png(40, 30, 20 + at as u8)).await;
-        mochi.ok(Action::PostCreate { post, audience, text: text.clone(), files: vec![shown.clone()], repost: None, video: None }).await;
+        mochi.ok(Action::PostCreate { post, audience, text: text.clone(), files: vec![shown.clone()], repost: None, video: None, nsfw: false }).await;
         mochi.ok(Action::CommentCreate { post, comment, text: "mine".into(), reply: None, files: vec![said.clone()] }).await;
         for (cat, sees) in [&mut mochi, &mut luna, &mut tofu].into_iter().zip(sees) {
             let who = format!("{} and {audience}", cat.name);
@@ -187,7 +187,7 @@ async fn a_post_is_checked_and_made_once(db: PgPool) {
     assert_eq!(mochi.no(make(Id::new(), Audience::Public, &"x".repeat(MAX_TEXT + 1))).await, Code::TooLarge);
     let picture = upload(&server, &mochi.token, &png(40, 30, 1)).await;
     let words = upload(&server, &mochi.token, b"just some words").await;
-    let with = |files| Action::PostCreate { post: Id::new(), audience: Audience::Public, text: String::new(), files, repost: None, video: None };
+    let with = |files| Action::PostCreate { post: Id::new(), audience: Audience::Public, text: String::new(), files, repost: None, video: None, nsfw: false };
     assert_eq!(mochi.no(with(vec![words])).await, Code::BadRequest, "only pictures and videos");
     assert_eq!(mochi.no(with(vec![picture.clone(); MAX_POST_FILES + 1])).await, Code::TooLarge);
     assert!(luna.live.act(with(vec![picture.clone()])).await.is_err(), "it isn't hers to show");
@@ -215,10 +215,10 @@ async fn a_post_is_checked_and_made_once(db: PgPool) {
     let (add, remove) = ([Permission::PostCreate].into_iter().collect(), [Permission::MessageFiles].into_iter().collect());
     mochi.ok(Action::RoleChange { space, role: space, name: None, color: None, add, remove }).await;
     let files = vec![upload(&server, &luna.token, &png(40, 30, 9)).await];
-    assert_eq!(luna.no(Action::PostCreate { post: Id::new(), audience: Audience::Space(space), text: "look".into(), files: files.clone(), repost: None, video: None }).await, Code::Forbidden);
+    assert_eq!(luna.no(Action::PostCreate { post: Id::new(), audience: Audience::Space(space), text: "look".into(), files: files.clone(), repost: None, video: None, nsfw: false }).await, Code::Forbidden);
     assert_eq!(luna.no(Action::CommentCreate { post: theirs, comment: Id::new(), text: "look".into(), reply: None, files: files.clone() }).await, Code::Forbidden);
     let out = Id::new();
-    luna.ok(Action::PostCreate { post: out, audience: Audience::Public, text: "look".into(), files, repost: None, video: None }).await;
+    luna.ok(Action::PostCreate { post: out, audience: Audience::Public, text: "look".into(), files, repost: None, video: None, nsfw: false }).await;
     assert_eq!(luna.no(Action::PostAudience { post: out, audience: Audience::Space(space) }).await, Code::Forbidden, "nor by moving it there");
     luna.post(Audience::Space(space), "words are fine").await;
 }
@@ -290,7 +290,7 @@ async fn deleting_leaves_nothing(db: PgPool) {
     let Den { server, space, mut mochi, mut luna, mut tofu } = den(db).await;
     let (shown, said) = (upload(&server, &mochi.token, &png(400, 300, 1)).await, upload(&server, &luna.token, &png(400, 300, 2)).await);
     let (post, comment) = (Id::new(), Id::new());
-    mochi.ok(Action::PostCreate { post, audience: Audience::Public, text: String::new(), files: vec![shown], repost: None, video: None }).await;
+    mochi.ok(Action::PostCreate { post, audience: Audience::Public, text: String::new(), files: vec![shown], repost: None, video: None, nsfw: false }).await;
     luna.ok(Action::CommentCreate { post, comment, text: String::new(), reply: None, files: vec![said] }).await;
     luna.ok(Action::PostLike { post, liked: true }).await;
     assert_eq!(mochi.activity().await.len(), 2);
@@ -388,7 +388,7 @@ async fn the_home_feed_is_who_one_follows(db: PgPool) {
     assert_eq!(tofu.no(Action::FollowSpace { space, following: true }).await, Code::NotFound);
     // Only those with something to look at.
     let picture = upload(&server, &tofu.token, &png(40, 30, 1)).await;
-    tofu.ok(Action::PostCreate { post: Id::new(), audience: Audience::Public, text: "a picture".into(), files: vec![picture.clone()], repost: None, video: None }).await;
+    tofu.ok(Action::PostCreate { post: Id::new(), audience: Audience::Public, text: "a picture".into(), files: vec![picture.clone()], repost: None, video: None, nsfw: false }).await;
     let Answer::Feed { posts, files, .. } = luna.live.get(Query::Feed { feed: Feed::Person(tofu.id), before: None, files: true, videos: false }).await.unwrap() else { panic!() };
     assert_eq!(posts.len(), 1);
     assert_eq!(server.fetch(&picture.media, &files.addresses[0].query).await.status(), StatusCode::OK, "it comes with what opens it");
@@ -765,8 +765,8 @@ async fn counts_hold_when_everyone_acts_at_once(db: PgPool) {
                 let audience = [Audience::Public, Audience::Followers, Audience::Space(space), Audience::OnlyMe][rand::random_range(0..4)];
                 let action = match rand::random_range(0..12) {
                     0 | 1 => make(new(&posts), Audience::Public, "hi @mochi @ada"),
-                    2 => Action::PostCreate { post: new(&posts), audience: Audience::Public, text: "look".into(), files: vec![], repost: Some(of(&posts)), video: None },
-                    3 => Action::PostCreate { post: Id::new(), audience, text: String::new(), files: vec![], repost: Some(post), video: None },
+                    2 => Action::PostCreate { post: new(&posts), audience: Audience::Public, text: "look".into(), files: vec![], repost: Some(of(&posts)), video: None, nsfw: false },
+                    3 => Action::PostCreate { post: Id::new(), audience, text: String::new(), files: vec![], repost: Some(post), video: None, nsfw: false },
                     4 | 5 => Action::PostLike { post, liked: rand::random() },
                     6 | 7 => Action::CommentCreate { post, comment: new(&comments), text: "@bo hm".into(), reply: rand::random::<bool>().then(|| of(&comments)), files: vec![] },
                     8 => Action::CommentDelete { post, comment },
@@ -801,7 +801,7 @@ async fn a_repost_is_changed_while_something_holds_what_it_reposts(db: PgPool) {
     let Den { server, mut mochi, .. } = den(db).await;
     let (original, repost) = (Id::new(), Id::new());
     mochi.ok(make(original, Audience::Public, "a nap")).await;
-    mochi.ok(Action::PostCreate { post: repost, audience: Audience::Public, text: "look".into(), files: vec![], repost: Some(original), video: None }).await;
+    mochi.ok(Action::PostCreate { post: repost, audience: Audience::Public, text: "look".into(), files: vec![], repost: Some(original), video: None, nsfw: false }).await;
     let mut held = server.db.begin().await.unwrap();
     sqlx::query("select from posts where id = $1 for update").bind(original.0).execute(&mut *held).await.unwrap();
     tokio::join!(mochi.ok(Action::PostEdit { post: repost, text: "look at that".into(), video: None }), async {

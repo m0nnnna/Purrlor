@@ -518,9 +518,6 @@ impl<'a> Writer<'a> {
                     let name = if name.is_empty() { body } else { name };
                     text = format!("[{} was lost]\n{text}", say::cut(name, 200)).trim_end().to_owned();
                 }
-                if content[SPOILER] == true {
-                    text = format!("Spoiler!\n{text}").trim_end().to_owned();
-                }
             }
             if content["msgtype"] == "m.emote" {
                 text = format!("*{}*", text.trim());
@@ -529,7 +526,8 @@ impl<'a> Writer<'a> {
             if !sender.is_empty() {
                 text = format!("**{}**: {text}", say::cut(sender, 80).replace('*', ""));
             }
-            let mut marks = Marks::default();
+            // A picture that was covered there stays covered here.
+            let mut marks = Marks { nsfw: poll.is_none() && file.is_some() && content[SPOILER] == true, ..Marks::default() };
             if let Some((asked, poll, _)) = poll {
                 text = asked;
                 marks.poll = Some(poll);
@@ -984,7 +982,9 @@ impl<'a> Writer<'a> {
         let mut post = Post::new(post, by, at, to);
         post.text = self.said(content);
         let warning = say::cut(text_of(content, "xyz.nekous.content_warning"), 200);
-        let warned = if !warning.is_empty() { format!("Content warning: {warning}") } else if content["xyz.nekous.sensitive"] == true { "Content warning: sensitive pictures".into() } else { String::new() };
+        let warned = if !warning.is_empty() { format!("Content warning: {warning}") } else { String::new() };
+        // It was covered there, so it stays covered here.
+        post.nsfw = !warned.is_empty() || content["xyz.nekous.sensitive"] == true;
         if !warned.is_empty() {
             post.text = format!("{warned}\n\n{}", post.text).trim_end().to_owned();
         }
@@ -1012,9 +1012,9 @@ impl<'a> Writer<'a> {
         };
         let mut files = post.files.clone();
         let video = post.video.as_ref().map(|(title, duration, thumbnail, views)| (title, duration, thumbnail.clone().unwrap_or(blank.clone()), views));
-        sqlx::query("insert into posts (id, account, n, at, audience, space, text, edited, files, mentions, repost, title, duration, thumbnail, views) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)")
+        sqlx::query("insert into posts (id, account, n, at, audience, space, text, edited, files, mentions, repost, title, duration, thumbnail, views, nsfw) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)")
             .bind(post.id.0).bind(post.by).bind(n).bind(post.at).bind(name).bind(space).bind(say::cut(&post.text, MAX_TEXT)).bind(post.edited).bind((!files.is_empty()).then(|| encode(&files))).bind(self.named(&post.text)).bind(post.of.is_some())
-            .bind(video.as_ref().map(|video| video.0)).bind(video.as_ref().map(|video| video.1)).bind(video.as_ref().map(|video| encode(&video.2))).bind(video.as_ref().map_or(0, |video| *video.3)).execute(&mut *self.db).await?;
+            .bind(video.as_ref().map(|video| video.0)).bind(video.as_ref().map(|video| video.1)).bind(video.as_ref().map(|video| encode(&video.2))).bind(video.as_ref().map_or(0, |video| *video.3)).bind(post.nsfw).execute(&mut *self.db).await?;
         files.extend(video.map(|video| video.2));
         let shown: BTreeSet<&str> = files.iter().map(File::hash).chain(post.emotes.iter().map(String::as_str)).collect();
         sqlx::query("insert into post_media (post, hash, embed) select $1, unnest($2::text[]), false").bind(post.id.0).bind(shown.into_iter().collect::<Vec<_>>()).execute(&mut *self.db).await?;
@@ -1143,11 +1143,12 @@ struct Post {
     original: Option<Id>,
     /// Title, seconds, picture and views.
     video: Option<(String, i32, Option<File>, i64)>,
+    nsfw: bool,
 }
 
 impl Post {
     fn new(id: Id, by: Uuid, at: i64, to: Audience) -> Self {
-        Self { id, by, at, to, text: String::new(), files: vec![], emotes: vec![], edited: false, of: None, original: None, video: None }
+        Self { id, by, at, to, text: String::new(), files: vec![], emotes: vec![], edited: false, of: None, original: None, video: None, nsfw: false }
     }
 
     /// A repost without a word.

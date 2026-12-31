@@ -36,15 +36,12 @@ pub fn SocialScreen(at: At) -> Element {
     let emotes = use_memo(move || emotes_of(app, None));
     use_context_provider(|| crate::emotes::Emotes(emotes));
     let mine = app.account().map(|account| social::handle(&account.name, &social::home(app))).unwrap_or_default();
-    let unseen = use_memo(move || {
-        app.changed();
-        app.now().map_or(0, |client| client.unseen())
-    });
     let narrow = (app.narrow)();
     let streams = use_memo(move || live::on(app));
     let title = match &at {
         At::Feed(Feed::Everyone) => "Everyone".to_owned(),
         At::Feed(Feed::Space(space)) => format!("Posts in {}", app.place(*space).map(|place| place.space.name).unwrap_or_default()),
+        At::Feed(Feed::Hidden) => "Hidden posts".into(),
         At::Feed(_) => "Following".into(),
         At::Post(id) if social.thread.read().as_ref().is_some_and(|thread| thread.post.id == *id && thread.post.video.is_some()) => "Video".into(),
         At::Post(_) => "Post".into(),
@@ -52,11 +49,11 @@ pub fn SocialScreen(at: At) -> Element {
         At::Person(name) => format!("@{name}"),
         At::Watch(_) => "WATCH".into(),
         At::Live(_) => "Live".into(),
-        _ => "Activity".into(),
+        _ => "Notifications".into(),
     };
     // The places one can go from here, apart from a Space's posts, which its own list leads to.
     let own = matches!(&at, At::Person(name) if *name == mine);
-    let places = own || matches!(at, At::Feed(Feed::Home | Feed::Everyone) | At::Activity);
+    let places = own || matches!(at, At::Feed(Feed::Home | Feed::Everyone));
     let channels = matches!(at, At::Feed(Feed::Space(_)));
     let back: Option<Rc<dyn Fn()>> = match &at {
         At::Post(_) => Some(Rc::new(move || app.back(At::Feed(Feed::Home)))),
@@ -115,11 +112,6 @@ pub fn SocialScreen(at: At) -> Element {
                 nav { class: "places", "aria-label": "Feed",
                     {tab(At::Feed(Feed::Home), "Following")}
                     {tab(At::Feed(Feed::Everyone), "Everyone")}
-                    To { at: At::Activity, current: at == At::Activity, "Activity"
-                        if unseen() > 0 {
-                            b { class: "badge", "aria-label": "{unseen} new", if unseen() > 99 { "99+" } else { "{unseen}" } }
-                        }
-                    }
                     {tab(At::Person(mine.clone()), "You")}
                 }
             }
@@ -134,6 +126,11 @@ pub fn SocialScreen(at: At) -> Element {
                     At::Feed(Feed::Everyone) => rsx! {
                         FeedList { key: "{key}", feed: Feed::Everyone, label: "Everyone's posts", empty: "Nobody has posted for everyone yet.",
                             Compose {}
+                        }
+                    },
+                    At::Feed(Feed::Hidden) => rsx! {
+                        FeedList { key: "{key}", feed: Feed::Hidden, label: "Hidden posts", empty: "Nothing is hidden.",
+                            p { class: "quiet", "Posts that were hidden, and that you may show again." }
                         }
                     },
                     At::Feed(_) => rsx! {
@@ -226,7 +223,7 @@ fn will_be_in((feed, show): Which, action: &Action, me: Id) -> bool {
         Feed::Person(person) => person == me,
         Feed::Watch => video.is_some() && *audience == Audience::Public,
         Feed::WatchFollowing => video.is_some(),
-        Feed::Unknown => false,
+        Feed::Hidden | Feed::Unknown => false,
     }
 }
 
@@ -492,7 +489,7 @@ mod tests {
 
     fn kept(numbers: &[i64], ids: &[Id]) -> Kept {
         let by = Person { account: Id::new(), name: "@a:x".into(), display: String::new(), avatar: None };
-        let posts = numbers.iter().map(|&n| Rc::new(Post { id: ids[n as usize], n, at: 0, by: by.clone(), audience: Audience::Public, video: None, text: String::new(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 0, comments: 0, reposts: 0, liked: false, reposted: None, repost: false, original: None })).collect();
+        let posts = numbers.iter().map(|&n| Rc::new(Post { id: ids[n as usize], n, at: 0, by: by.clone(), audience: Audience::Public, video: None, text: String::new(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 0, comments: 0, reposts: 0, liked: false, reposted: None, repost: false, original: None, nsfw: false, nsfw_forced: false, hidden: false })).collect();
         Kept { posts, more: true, at: numbers.first().copied().unwrap_or(0) }
     }
 

@@ -11,9 +11,9 @@ use crate::{App, actions::list, auth::sessions::Who, error::Result, hub::Wire, l
 macro_rules! seen {
     ($post:literal, $who:literal) => {
         concat!(
-            "(", $post, ".audience = 'public' or (", $post, ".account = ", $who, " and ", $post, ".audience <> 'space')
+            "((not ", $post, ".shut or sees_hidden(", $who, ", ", $post, ".account, ", $post, ".space)) and (", $post, ".audience = 'public' or (", $post, ".account = ", $who, " and ", $post, ".audience <> 'space')
               or (", $post, ".audience = 'followers' and exists (select from follows sf where sf.account = ", $who, " and sf.person = ", $post, ".account))
-              or (", $post, ".audience = 'space' and exists (select from members sm where sm.space = ", $post, ".space and sm.account = ", $who, ")))"
+              or (", $post, ".audience = 'space' and exists (select from members sm where sm.space = ", $post, ".space and sm.account = ", $who, "))))"
         )
     };
 }
@@ -101,6 +101,7 @@ struct Row {
     embeds: Option<Vec<u8>>,
     mentions: Option<Vec<u8>>,
     repost: bool,
+    bare: bool,
     original: Option<Uuid>,
     likes: i64,
     comments: i64,
@@ -111,6 +112,9 @@ struct Row {
     duration: Option<i32>,
     thumbnail: Option<Vec<u8>>,
     views: i64,
+    nsfw: bool,
+    nsfw_forced: bool,
+    shut: bool,
 }
 
 async fn rows(db: &mut PgConnection, viewer: Option<Id>, ids: &[Uuid]) -> Result<Vec<Row>> {
@@ -122,7 +126,7 @@ async fn rows(db: &mut PgConnection, viewer: Option<Id>, ids: &[Uuid]) -> Result
             exists (select from post_likes l where l.post = p.id and l.account = $1) as liked,
             (select b.id from posts b where b.original = p.id and b.account = $1 and b.bare) as reposted
          from posts p join accounts a on a.id = p.account left join profiles o on o.account = p.account
-         where p.id = any($2) and ($1 is null or ", seen!("p", "$1"), ")"
+         where p.id = any($2) and (($1 is null and not p.shut) or ", seen!("p", "$1"), ")"
     )).bind(viewer.map(|viewer| viewer.0)).bind(ids).fetch_all(db).await?)
 }
 
@@ -149,6 +153,8 @@ async fn whole(app: &App, db: &mut PgConnection, viewer: Option<Id>, ids: &[Uuid
     wanted.sort_unstable();
     wanted.dedup();
     let originals: HashMap<Uuid, Post> = rows(db, viewer, &wanted).await?.into_iter().map(|row| (row.id, post(app, row).0)).collect();
+    // Someone's bare repost of what isn't there for this person shows them nothing.
+    found.retain(|row| !row.bare || viewer.is_none_or(|viewer| viewer.0 == row.by.account) || row.original.is_some_and(|id| originals.contains_key(&id)));
     Ok(found.into_iter().map(|row| {
         let (mut post, original) = post(app, row);
         post.original = original.and_then(|id| originals.get(&id)).cloned().map(Box::new);
@@ -163,6 +169,7 @@ fn post(app: &App, row: Row) -> (Post, Option<Uuid>) {
         id: Id(row.id), n: row.n, at: row.at, by: row.by.person(app), audience: audience(&row.audience, row.space), text: row.text, edited: row.edited,
         files: list(row.files), embeds: list(row.embeds), mentions: list(row.mentions), likes: row.likes, comments: row.comments, reposts: row.reposts,
         liked: row.liked, reposted: row.reposted.map(Id), repost: row.repost, original: None, video,
+        nsfw: row.nsfw || row.nsfw_forced, nsfw_forced: row.nsfw_forced, hidden: row.shut,
     };
     (post, row.original)
 }
@@ -244,7 +251,7 @@ macro_rules! followed {
                     cross join lateral (select p.n, p.id, p.account from posts p where p.account = who.account and p.n < $2 and p.n >= coalesce((select n from low), 0)", $only, " and ", seen!("p", "$1"), " order by p.n desc limit $3) x
                 union
                 select x.* from space_follows s
-                    cross join lateral (select p.n, p.id, p.account from posts p where p.space = s.space and p.n < $2", $only, " and ", heeds!("$1", "p.account"), " order by p.n desc limit $3) x where s.account = $1
+                    cross join lateral (select p.n, p.id, p.account from posts p where p.space = s.space and p.n < $2", $only, " and ", seen!("p", "$1"), " and ", heeds!("$1", "p.account"), " order by p.n desc limit $3) x where s.account = $1
              ) found order by n desc limit $3"
         )
     };
@@ -255,13 +262,14 @@ macro_rules! followed {
 async fn newest(db: &mut PgConnection, viewer: Id, feed: Feed, before: i64, only: Only, most: i64) -> Result<Vec<Place>> {
     let (query, whose) = match feed {
         Feed::Home => (followed!(""), None),
-        Feed::Everyone => (concat!("select n, id, account from posts where audience = 'public' and ", shared!("home"), " and ", stays!("posts.account"), " and n < $2 and ", heeds!("$1", "posts.account"), " order by n desc limit $3"), None),
-        Feed::Space(space) => (concat!("select n, id, account from posts where space = $4 and n < $2 and ", heeds!("$1", "posts.account"), " order by n desc limit $3"), Some(space)),
-        Feed::Watch => (concat!("select p.n, p.id, p.account from posts p where p.title is not null and p.audience = 'public' and ", shared!("p.home"), " and ", stays!("p.account"), " and p.n < $2 and ", heeds!("$1", "p.account"), " and ", seen!("p", "$1"), " order by p.n desc limit $3"), None),
+        Feed::Everyone => (concat!("select n, id, account from posts where audience = 'public' and not shut and ", shared!("home"), " and ", stays!("posts.account"), " and n < $2 and ", heeds!("$1", "posts.account"), " order by n desc limit $3"), None),
+        Feed::Space(space) => (concat!("select n, id, account from posts where space = $4 and n < $2 and (not shut or sees_hidden($1, account, space)) and ", heeds!("$1", "posts.account"), " order by n desc limit $3"), Some(space)),
+        Feed::Watch => (concat!("select p.n, p.id, p.account from posts p where p.title is not null and p.audience = 'public' and not p.shut and ", shared!("p.home"), " and ", stays!("p.account"), " and p.n < $2 and ", heeds!("$1", "p.account"), " and ", seen!("p", "$1"), " order by p.n desc limit $3"), None),
         Feed::WatchFollowing => (followed!(" and p.title is not null"), None),
         Feed::Person(person) if only == Only::Videos => (concat!("select p.n, p.id, p.account from posts p where p.account = $4 and p.title is not null and p.n < $2 and ", seen!("p", "$1"), " order by p.n desc limit $3"), Some(person)),
         Feed::Person(person) if only == Only::Files => (concat!("select p.n, p.id, p.account from posts p where p.account = $4 and p.files is not null and p.n < $2 and ", seen!("p", "$1"), " order by p.n desc limit $3"), Some(person)),
         Feed::Person(person) => (concat!("select p.n, p.id, p.account from posts p where p.account = $4 and p.n < $2 and ", seen!("p", "$1"), " order by p.n desc limit $3"), Some(person)),
+        Feed::Hidden => (concat!("select p.n, p.id, p.account from posts p where p.shut and p.account <> $1 and p.n < $2 and ", seen!("p", "$1"), " order by p.n desc limit $3"), None),
         Feed::Unknown => return Err(Code::BadRequest.into()),
     };
     let mut query = sqlx::query_as(query).bind(viewer.0).bind(before).bind(most);
@@ -321,6 +329,8 @@ struct CommentRow {
     to_name: Option<String>,
     to_display: Option<String>,
     to_avatar: Option<String>,
+    nsfw: bool,
+    nsfw_forced: bool,
 }
 
 /// A page of a post's comments, oldest first, and whether there are some before them. Those of people they have
@@ -338,7 +348,7 @@ async fn some_comments(app: &App, db: &mut PgConnection, viewer: Id, post: Id, b
     let comment = |row: CommentRow| {
         let to = row.to_account.zip(row.to_name).map(|(account, name)| Someone { account, name, display: row.to_display, avatar: row.to_avatar });
         let reply = row.reply.zip(to).map(|(comment, to)| Answered { comment: Id(comment), by: to.person(app) });
-        Comment { id: Id(row.id), n: row.n, at: row.at, by: row.by.person(app), text: row.text, edited: row.edited, reply, files: list(row.files), mentions: list(row.mentions) }
+        Comment { id: Id(row.id), n: row.n, at: row.at, by: row.by.person(app), text: row.text, edited: row.edited, reply, files: list(row.files), mentions: list(row.mentions), nsfw: row.nsfw || row.nsfw_forced, nsfw_forced: row.nsfw_forced }
     };
     Ok((rows.into_iter().rev().map(comment).collect(), more))
 }
@@ -468,7 +478,9 @@ macro_rules! happened {
     ($more:literal) => {
         concat!(
             "select x.n, x.id, x.at, x.what, x.by as account, a.name, o.display, o.avatar, x.post, coalesce(x.comment, x.repost, x.about) as about,
-                case when x.said is not null then x.said when c.id is not null then c.text when r.text <> '' then r.text else coalesce(nullif(p.text, ''), p.title, '') end as text, x.seen
+                case when x.said is not null then x.said
+                    when (c.id is not null and c.account <> x.account and (c.nsfw or c.nsfw_forced)) or (c.id is null and p.account <> x.account and (p.nsfw or p.nsfw_forced)) then 'Marked NSFW'
+                    when c.id is not null then c.text when r.text <> '' then r.text else coalesce(nullif(p.text, ''), p.title, '') end as text, x.seen
              from activity x join posts p on p.id = x.post join accounts a on a.id = x.by left join profiles o on o.account = x.by
              left join comments c on c.id = x.comment left join posts r on r.id = x.repost
              where x.account = $1 and ", heeds!("$1", "x.by"), " and ", seen!("p", "$1"), " and (x.repost is null or ", seen!("r", "$1"), ") ", $more
@@ -508,7 +520,7 @@ pub async fn unseen(db: &mut PgConnection, account: Id) -> Result<i64> {
 /// How far a Space's posts are for one member.
 pub async fn posts_at(db: &mut PgConnection, account: Id, space: Id) -> Result<PostsAt> {
     let (last, seen) = sqlx::query_as(
-        concat!("select coalesce((select n from posts where space = $1 and account <> $2 and ", heeds!("$2", "posts.account"), " order by n desc limit 1), 0), coalesce((select n from posts_seen where space = $1 and account = $2), 0)"),
+        concat!("select coalesce((select n from posts where space = $1 and account <> $2 and not shut and ", heeds!("$2", "posts.account"), " order by n desc limit 1), 0), coalesce((select n from posts_seen where space = $1 and account = $2), 0)"),
     ).bind(space.0).bind(account.0).fetch_one(db).await?;
     Ok(PostsAt { last, seen })
 }
@@ -554,7 +566,7 @@ pub async fn announce(app: &App, post: Id) -> Result<()> {
             Feed::Person(id) => *by == id.0,
             Feed::Watch => *video && *public,
             Feed::WatchFollowing => *video && *followed,
-            Feed::Unknown => false,
+            Feed::Hidden | Feed::Unknown => false,
         };
         if there {
             wire.fresh(feed, post);

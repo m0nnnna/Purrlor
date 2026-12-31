@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use purrlor_core::{Pending, now, protocol::{Action, Activity, Answer, Audience, Code, Comment, Feed, Id, Permission, Person, Post, Profile, Query}};
+use purrlor_core::{Pending, now, protocol::{Action, Activity, Answer, Audience, Code, Comment, Feed, Id, Permission, Person, Post, Profile, Query, Reported}};
 
 use crate::{faces, files, host, state::{App, At, may, use_app}, stories, ui::Avatar, words};
 
@@ -16,6 +16,11 @@ pub struct Visitor;
 /// Whether this is one of those screens. A hook, so ask for it at the top of a component.
 pub fn visiting() -> bool {
     try_use_context::<Visitor>().is_some()
+}
+
+/// The same, anywhere.
+pub fn is_visiting() -> bool {
+    try_consume_context::<Visitor>().is_some()
 }
 
 /// Feeds and profiles that are kept for going back to.
@@ -124,6 +129,7 @@ fn belongs((feed, show): Which, post: &Post) -> bool {
         Feed::Watch => post.video.is_some() && post.audience == Audience::Public,
         // Only one's own are added here, and those are followed.
         Feed::WatchFollowing => post.video.is_some(),
+        Feed::Hidden => post.hidden,
         Feed::Unknown => false,
     }
 }
@@ -136,7 +142,8 @@ pub fn use_social() -> Social {
 pub fn about(action: &Action) -> Option<Id> {
     match *action {
         Action::PostCreate { post, .. } | Action::PostEdit { post, .. } | Action::PostAudience { post, .. } | Action::PostDelete { post } | Action::PostUnembed { post, .. } | Action::PostLike { post, .. } | Action::PostView { post }
-        | Action::CommentCreate { post, .. } | Action::CommentEdit { post, .. } | Action::CommentDelete { post, .. } => Some(post),
+        | Action::CommentCreate { post, .. } | Action::CommentEdit { post, .. } | Action::CommentDelete { post, .. }
+        | Action::PostHide { post, .. } | Action::NsfwMark { about: Reported::Post { post } | Reported::Comment { post, .. }, .. } => Some(post),
         _ => None,
     }
 }
@@ -168,6 +175,9 @@ pub fn apply(post: &mut Post, action: &Action) {
                 }
             }
         }
+        // What a moderator marked is unmarked only by one.
+        Action::NsfwMark { about: Reported::Post { post: of }, nsfw } if *of == id => (post.nsfw, post.nsfw_forced) = (*nsfw, *nsfw && post.nsfw_forced),
+        Action::PostHide { post: of, hidden } if *of == id => post.hidden = *hidden,
         Action::PostAudience { post: of, audience } if *of == id => post.audience = *audience,
         Action::PostUnembed { post: of, url } if *of == id => post.embeds.retain(|embed| embed.url != *url),
         Action::PostCreate { repost: Some(of), post: new, text, files, .. } if *of == id && post.reposted != Some(*new) => {
@@ -367,6 +377,11 @@ impl Social {
                 Action::CommentEdit { comment, text, .. } => {
                     for there in thread.comments.iter_mut().filter(|there| there.id == *comment) {
                         (there.text, there.edited) = (text.clone(), true);
+                    }
+                }
+                Action::NsfwMark { about: Reported::Comment { comment, .. }, nsfw } => {
+                    for there in thread.comments.iter_mut().filter(|there| there.id == *comment) {
+                        there.nsfw = *nsfw;
                     }
                 }
                 _ => {}
@@ -644,7 +659,7 @@ mod tests {
 
     fn post() -> Post {
         let by = Person { account: Id::new(), name: "@mochi:x".into(), display: String::new(), avatar: None };
-        Post { id: Id::new(), n: 5, at: 0, by, audience: Audience::Public, video: None, text: "hi".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 2, comments: 1, reposts: 0, liked: false, reposted: None, repost: false, original: None }
+        Post { id: Id::new(), n: 5, at: 0, by, audience: Audience::Public, video: None, text: "hi".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 2, comments: 1, reposts: 0, liked: false, reposted: None, repost: false, original: None, nsfw: false, nsfw_forced: false, hidden: false }
     }
 
     fn waits(action: Action, failed: Option<Code>) -> Pending {
@@ -668,7 +683,7 @@ mod tests {
 
         // A repost counts on what it shows, and taking it back too.
         let repost = Id::new();
-        let bare = waits(Action::PostCreate { post: repost, audience: Audience::Public, text: String::new(), files: vec![], repost: Some(id), video: None }, None);
+        let bare = waits(Action::PostCreate { post: repost, audience: Audience::Public, text: String::new(), files: vec![], repost: Some(id), video: None, nsfw: false }, None);
         let reposted = with_waiting(&original, &[bare]).expect("it stays");
         assert_eq!((reposted.reposts, reposted.reposted), (1, Some(repost)));
         let back = with_waiting(&reposted, &[waits(Action::PostDelete { post: repost }, None)]).expect("it stays");
@@ -682,7 +697,7 @@ mod tests {
 
     #[test]
     fn earlier_comments_stay_under_a_newer_page() {
-        let comment = |n| Comment { id: Id::new(), n, at: 0, by: post().by, text: String::new(), edited: false, reply: None, files: vec![], mentions: vec![] };
+        let comment = |n| Comment { id: Id::new(), n, at: 0, by: post().by, text: String::new(), edited: false, reply: None, files: vec![], mentions: vec![], nsfw: false, nsfw_forced: false };
         let numbers = |all: Vec<Comment>| all.iter().map(|comment| comment.n).collect::<Vec<_>>();
         let had: Vec<_> = (1..=4).map(comment).collect();
         // The third was deleted, and one is new.

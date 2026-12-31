@@ -236,6 +236,9 @@ pub enum Action as ReadAction {
         /// In a DM. `text` is empty then, and of the files only `media` is told.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         secret: Option<Box<Secret>>,
+        /// Not safe for work. Not in a DM, where the server is told nothing of what is said.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        nsfw: bool,
     },
     #[serde(rename = "message.edit")]
     MessageEdit {
@@ -290,6 +293,16 @@ pub enum Action as ReadAction {
         report: Id,
         outcome: Outcome,
     },
+    /// Marks a post, comment or message of a Space as not safe for work, or takes that back. The author can, and
+    /// whoever may delete it. What a moderator has marked the author can't take back.
+    #[serde(rename = "nsfw.mark")]
+    NsfwMark { about: Reported, nsfw: bool },
+    /// The same for this person only. Nobody else is told, and not the author either.
+    #[serde(rename = "nsfw.mine")]
+    NsfwMine { id: Id, nsfw: bool },
+    /// Whoever may delete someone else's post can hide it instead, and show it again.
+    #[serde(rename = "post.hide")]
+    PostHide { post: Id, hidden: bool },
     /// Whoever is blocked can't start a DM with this person or write in the one they have, and nobody hears of
     /// what they do. Apps don't show what they write.
     #[serde(rename = "person.block")]
@@ -322,6 +335,8 @@ pub enum Action as ReadAction {
         /// Makes it a video. Then there is exactly one file, an MP4 or WebM, and no `repost`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         video: Option<Box<Video>>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        nsfw: bool,
     },
     #[serde(rename = "post.edit")]
     PostEdit {
@@ -509,7 +524,7 @@ impl Action {
             | Self::SpaceWords { space, .. } | Self::MemberNick { space, .. } | Self::MessageReact { space, .. } | Self::MessagePin { space, .. } | Self::PollVote { space, .. } | Self::PollEnd { space, .. } | Self::ReportClose { space: Some(space), .. }
             | Self::MessageSend { space, .. } | Self::MessageEdit { space, .. } | Self::MessageDelete { space, .. } | Self::MessageUnembed { space, .. }
             | Self::EmoteAdd { space, .. } | Self::EmoteRename { space, .. } | Self::EmoteDelete { space, .. } | Self::DmAdd { space, .. }
-            | Self::PostCreate { audience: Audience::Space(space), .. } => Some(space),
+            | Self::NsfwMark { about: Reported::Message { space, .. }, .. } | Self::PostCreate { audience: Audience::Space(space), .. } => Some(space),
             _ => None,
         }
     }
@@ -518,7 +533,8 @@ impl Action {
     pub fn post(&self) -> Option<Id> {
         match *self {
             Self::PostEdit { post, .. } | Self::PostAudience { post, .. } | Self::PostDelete { post } | Self::PostUnembed { post, .. } | Self::PostLike { post, .. } | Self::PostView { post }
-            | Self::CommentCreate { post, .. } | Self::CommentEdit { post, .. } | Self::CommentDelete { post, .. } => Some(post),
+            | Self::CommentCreate { post, .. } | Self::CommentEdit { post, .. } | Self::CommentDelete { post, .. }
+            | Self::PostHide { post, .. } | Self::NsfwMark { about: Reported::Post { post } | Reported::Comment { post, .. }, .. } => Some(post),
             _ => None,
         }
     }

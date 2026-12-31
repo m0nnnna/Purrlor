@@ -51,7 +51,7 @@ impl Cat {
 
     fn send(&self, dm: (Id, Id), text: &str) -> Id {
         let message = Id::new();
-        self.client.act(Action::MessageSend { space: dm.0, channel: dm.1, message, text: text.into(), reply: None, thread: None, poll: None, files: vec![], secret: None }).unwrap();
+        self.client.act(Action::MessageSend { space: dm.0, channel: dm.1, message, text: text.into(), reply: None, thread: None, poll: None, files: vec![], secret: None, nsfw: false }).unwrap();
         message
     }
 
@@ -120,7 +120,7 @@ async fn two_people_write_and_the_server_reads_nothing(db: PgPool) {
     let first = mochi.send(dm, "tunasandwich");
     luna.reads(dm, &["tunasandwich"]).await;
     let reply = Id::new();
-    luna.client.act(Action::MessageSend { space: dm.0, channel: dm.1, message: reply, thread: None, poll: None, text: "windowsill".into(), reply: Some(first), files: vec![], secret: None }).unwrap();
+    luna.client.act(Action::MessageSend { space: dm.0, channel: dm.1, message: reply, thread: None, poll: None, text: "windowsill".into(), reply: Some(first), files: vec![], secret: None, nsfw: false }).unwrap();
     mochi.reads(dm, &["tunasandwich", "windowsill"]).await;
     assert_eq!(mochi.shown(dm)[1].message.reply, Some(first));
     luna.client.act(Action::MessageEdit { space: dm.0, channel: dm.1, message: reply, text: "cardboardbox".into(), secret: None }).unwrap();

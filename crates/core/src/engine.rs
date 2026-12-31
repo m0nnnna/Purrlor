@@ -970,13 +970,14 @@ impl Engine {
 
     fn snapshot(&mut self, log: LogId, at: Position, state: Snapshot) -> Stored<()> {
         match state {
-            Snapshot::Account { account, spaces, levels, security, blocked } => {
+            Snapshot::Account { account, spaces, levels, security, blocked, nsfw } => {
                 self.store.write(|change| {
                     change.set_account(&account)?;
                     change.set_spaces(&spaces)?;
                     change.set_levels(&levels)?;
                     change.set_security(&security)?;
                     change.set_all_blocked(&blocked)?;
+                    change.set_all_nsfw_mine(&nsfw)?;
                     change.move_to(log, at)
                 })?;
                 self.listed = true;
@@ -1088,11 +1089,11 @@ impl Engine {
         };
         let thread = &mut self.thread;
         self.store.write(|change| {
-            if let Action::MessageSend { channel, message: id, text, reply, thread: root, poll, files, .. } = &pending.action
+            if let Action::MessageSend { channel, message: id, text, reply, thread: root, poll, files, nsfw, .. } = &pending.action
                 && let Some(account) = change.account()?
                 && change.held(*channel)?.is_some_and(|held| held.start || n >= held.low)
             {
-                let message = Message { id: *id, n, changed: n, at: pending.at, by: account.name, text: text.clone(), reply: *reply, thread: *root, marks: Marks { poll: poll.as_deref().cloned(), ..Marks::default() }, edited: false, deleted: false, files: files.clone(), embeds: Vec::new(), mentions: Default::default(), secret: secret.clone() };
+                let message = Message { id: *id, n, changed: n, at: pending.at, by: account.name, text: text.clone(), reply: *reply, thread: *root, marks: Marks { poll: poll.as_deref().cloned(), nsfw: *nsfw, ..Marks::default() }, edited: false, deleted: false, files: files.clone(), embeds: Vec::new(), mentions: Default::default(), secret: secret.clone() };
                 if let Some(thread) = thread {
                     thread.add(&message);
                 }
@@ -1115,6 +1116,7 @@ fn apply(change: &Change, log: LogId, event: &Event, what: Option<What>) -> Stor
             What::Level { space, channel, level } => change.set_level(space, channel, level),
             What::Security { what, session } => change.add_security(&SecurityNote { n: event.n, at: event.at, what, session }),
             What::PersonBlocked { person, blocked } => change.set_blocked(&person, blocked),
+            What::NsfwMine { id, nsfw } => change.set_nsfw_mine(id, nsfw),
             What::SecuritySeen { n } => change.security_seen(n),
             What::PostsSeen { space, n } => change.set_posts_at(space, PostsAt { last: 0, seen: n }),
             What::SpaceJoined { space } => change.set_coming(space, true),

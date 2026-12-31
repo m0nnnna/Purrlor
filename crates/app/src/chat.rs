@@ -7,7 +7,7 @@ use serde_json::json;
 
 use crate::{
     call::{CallBar, Stage, use_calls}, dms, embeds::Embeds, emotes::{self, Drawn, Emotes, Picker, Suggestions}, files::{self, Files},
-    marks::{self, Picking, Reactions}, mentions::{self, Marks, Offers}, page::{self, use_page}, people::{self, use_blocked}, polls::{NewPoll, PollCard}, shell::icon,
+    marks::{self, Picking, Reactions}, mentions::{self, Marks, Offers}, nsfw::{Covers, Plate, Tag, Toggle, use_covers}, page::{self, use_page}, people::{self, use_blocked}, polls::{NewPoll, PollCard}, shell::icon,
     state::{Ask, At, Found, Open, color, may, use_app, use_crowd}, threads::{ThreadList, ThreadPanel}, ui::{Avatar, Dialog, Icon}, upload::{Chosen, use_uploads}, words,
 };
 
@@ -230,7 +230,7 @@ pub fn Chat(space: Id, channel: Id) -> Element {
                     button { class: "plain", title: "Threads", "aria-label": "Threads", onclick: move |_| threads.set(true), Icon { name: "thread" } }
                 }
                 button { class: "plain", title: "Pinned messages", "aria-label": "Pinned messages", onclick: move |_| app.show(Open::Pins(space, channel)), Icon { name: "pin" } }
-                button { class: "plain", title: "Notifications", "aria-label": "Notifications", onclick: move |_| app.show(Open::Notify(space, channel)), Icon { name: bell } }
+                button { class: "plain", title: "Notifications here", "aria-label": "Notifications here", onclick: move |_| app.show(Open::Notify(space, channel)), Icon { name: bell } }
                 if talk.dm {
                     button { class: "plain", title: "Who is in this", "aria-label": "Who is in this", onclick: move |_| app.show(Open::Dm(space)), Icon { name: "people" } }
                 } else {
@@ -517,6 +517,7 @@ pub fn Row(line: Line) -> Element {
     let app = use_app();
     let crowd = use_crowd();
     let blocked = use_blocked();
+    let covers = use_covers();
     let Line { shown: Shown { message, sending, failed, pending, doubt }, follows, day, new, answered } = line;
     let id = message.id;
     let closed = is_closed(&message);
@@ -573,6 +574,8 @@ pub fn Row(line: Line) -> Element {
     let replies = message.marks.replies.filter(|_| talk.thread.is_none());
     let reactions = message.marks.reactions.clone();
     let pinned = message.marks.pinned;
+    let marked = message.marks.nsfw;
+    let covered = covers.over(id, marked, mine);
     rsx! {
         div { class: "line",
             if let Some(day) = day {
@@ -611,7 +614,12 @@ pub fn Row(line: Line) -> Element {
                     p { class: "text gone", "This device can't open this message." }
                 } else if editing() {
                     Editor { message: message.clone() }
+                } else if covered {
+                    Plate { id }
                 } else {
+                    if marked || covers.is_mine(id) {
+                        p { class: "tagged", Tag { id, marked, own: mine } }
+                    }
                     if let Some(poll) = poll {
                         PollCard { space: talk.space, channel: talk.channel, message: id, question: message.text.clone(), poll, mine }
                     } else if !message.text.is_empty() {
@@ -688,6 +696,8 @@ pub fn Quoted(message: Id) -> Element {
     let blocked = use_blocked();
     let crowd = use_crowd();
     let hidden = found.read().as_ref().is_some_and(|message| blocked.read().contains(&message.by));
+    let covers = use_covers();
+    let covered = found.read().as_ref().is_some_and(|message| covers.over(message.id, message.marks.nsfw, false));
     rsx! {
         button { class: "quoted", r#type: "button", onclick: move |_| talk.show(message), Icon { name: "reply" }
             if hidden {
@@ -700,6 +710,8 @@ pub fn Quoted(message: Id) -> Element {
                 span {
                     if deleted {
                         "Deleted"
+                    } else if covered {
+                        "NSFW"
                     } else if text.is_empty() {
                         {files::list(&files)}
                     } else {
@@ -722,6 +734,9 @@ enum Deed {
     Pin,
     Copy,
     Edit,
+    Nsfw,
+    /// Covered for this person only.
+    NsfwMine,
     Delete,
     Report,
 }
@@ -735,13 +750,18 @@ impl Deed {
             Self::Pin => "pin",
             Self::Copy => "copy",
             Self::Edit => "pencil",
+            Self::Nsfw | Self::NsfwMine => "eye-off",
             Self::Delete => "trash",
             Self::Report => "flag",
         }
     }
 
-    fn name(self, message: &Message) -> &'static str {
+    fn name(self, message: &Message, covers: Covers) -> &'static str {
         match self {
+            Self::Nsfw if message.marks.nsfw => "Not NSFW",
+            Self::Nsfw => "Mark as NSFW",
+            Self::NsfwMine if covers.is_mine(message.id) => "Not NSFW for me",
+            Self::NsfwMine => "Mark as NSFW for me",
             Self::React => "Add reaction",
             Self::Reply => "Reply",
             Self::Thread => "Reply in thread",
@@ -756,12 +776,14 @@ impl Deed {
 }
 
 /// What this person may do with it.
-fn deeds(app: crate::state::App, talk: Talk, message: &Message, root: bool) -> Vec<Deed> {
+fn deeds(app: crate::state::App, covers: Covers, talk: Talk, message: &Message, root: bool) -> Vec<Deed> {
     let mine = app.account().is_some_and(|account| account.name == message.by);
     let place = app.place(talk.space);
     let there = app.channels(talk.space).into_iter().find(|badge| badge.channel.id == talk.channel).map(|badge| badge.channel);
     let can = |permission| place.as_ref().is_some_and(|place: &Place| may(place, permission, there.as_ref()));
     let send = can(Permission::MessageSend);
+    let moderates = !talk.dm && can(Permission::MessageDelete);
+    let marks = !talk.dm && (moderates || (mine && !message.marks.nsfw_forced));
     let all = [
         (Deed::React, can(Permission::MessageReact)),
         (Deed::Reply, send && !root),
@@ -769,6 +791,8 @@ fn deeds(app: crate::state::App, talk: Talk, message: &Message, root: bool) -> V
         (Deed::Pin, can(Permission::MessagePin)),
         (Deed::Copy, !message.text.is_empty()),
         (Deed::Edit, mine && send && !is_closed(message) && message.marks.poll.is_none()),
+        (Deed::Nsfw, marks),
+        (Deed::NsfwMine, covers.is_mine(message.id) || !(marks || mine || message.marks.nsfw)),
         (Deed::Delete, mine || can(Permission::MessageDelete)),
         (Deed::Report, !mine),
     ];
@@ -781,15 +805,16 @@ struct Doing {
     talk: Talk,
     emotes: Memo<Vec<purrlor_core::protocol::Emote>>,
     crowd: Memo<crate::state::Crowd>,
+    covers: Covers,
 }
 
 fn use_doing() -> Doing {
-    Doing { app: use_app(), talk: use_context(), emotes: use_context::<Emotes>().0, crowd: use_crowd() }
+    Doing { app: use_app(), talk: use_context(), emotes: use_context::<Emotes>().0, crowd: use_crowd(), covers: use_covers() }
 }
 
 impl Doing {
     fn act(self, deed: Deed, message: &Message, mut adding: Signal<bool>) {
-        let Self { app, talk, emotes, crowd } = self;
+        let Self { app, talk, emotes, crowd, covers } = self;
         let (mut reply, mut editing) = (talk.reply, talk.editing);
         let Talk { space, channel, .. } = talk;
         let id = message.id;
@@ -809,6 +834,14 @@ impl Doing {
                 app.say("Copied.");
             }
             Deed::Edit => editing.set(Some(id)),
+            Deed::Nsfw => {
+                covers.close(id);
+                app.act(Action::NsfwMark { about: Reported::Message { space, channel, message: id }, nsfw: !message.marks.nsfw });
+            }
+            Deed::NsfwMine => {
+                covers.close(id);
+                app.act(Action::NsfwMine { id, nsfw: !covers.is_mine(id) });
+            }
             Deed::Delete => app.show(Open::Ask(Ask { title: "Delete this message?".into(), text: "It is gone for everyone, and can't be brought back.".into(), yes: "Delete it".into(), action: Action::MessageDelete { space, channel, message: id } })),
             // The server can't read a DM, so what it said goes with the report.
             Deed::Report => app.show(Open::Report(
@@ -824,10 +857,10 @@ impl Doing {
 #[component]
 fn Tools(message: Message, root: bool, adding: Signal<bool>, sheet: Signal<bool>) -> Element {
     let doing = use_doing();
-    let Doing { app, talk, .. } = doing;
+    let Doing { app, talk, covers, .. } = doing;
     let narrow = (app.narrow)();
     let mut sheet = sheet;
-    let all = deeds(app, talk, &message, root);
+    let all = deeds(app, covers, talk, &message, root);
     let react = all.contains(&Deed::React);
     let shown: Vec<Deed> = all.iter().copied().filter(|deed| !narrow || matches!(deed, Deed::React | Deed::Reply)).collect();
     let id = message.id;
@@ -840,7 +873,7 @@ fn Tools(message: Message, root: bool, adding: Signal<bool>, sheet: Signal<bool>
                 }
             }
             for deed in shown {
-                button { key: "{deed:?}", class: if deed == Deed::Delete { "danger" }, r#type: "button", title: deed.name(&message), "aria-label": deed.name(&message),
+                button { key: "{deed:?}", class: if deed == Deed::Delete { "danger" }, r#type: "button", title: deed.name(&message, covers), "aria-label": deed.name(&message, covers),
                     onclick: {
                         let message = message.clone();
                         move |_| doing.act(deed, &message, adding)
@@ -860,7 +893,7 @@ fn Tools(message: Message, root: bool, adding: Signal<bool>, sheet: Signal<bool>
 fn Sheet(message: Message, root: bool, adding: Signal<bool>, sheet: Signal<bool>) -> Element {
     let doing = use_doing();
     let mut sheet = sheet;
-    let all = deeds(doing.app, doing.talk, &message, root);
+    let all = deeds(doing.app, doing.covers, doing.talk, &message, root);
     rsx! {
         Dialog { title: "This message", onclose: move |()| sheet.set(false),
             div { class: "body sheet",
@@ -874,7 +907,7 @@ fn Sheet(message: Message, root: bool, adding: Signal<bool>, sheet: Signal<bool>
                                 sheet.set(false);
                             }
                         },
-                        Icon { name: deed.icon() } {deed.name(&message)}
+                        Icon { name: deed.icon() } {deed.name(&message, doing.covers)}
                     }
                 }
             }
@@ -1038,6 +1071,7 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
     // Files dropped on or pasted into the box, or picked with the button.
     let form = format!("compose-{}", talk.thread.unwrap_or(channel));
     let mut polling = use_signal(|| false);
+    let mut nsfw = use_signal(|| false);
     // What was refused comes back to the box, behind what has been written since.
     use_effect({
         let (field, draft) = (field.clone(), draft.clone());
@@ -1076,7 +1110,7 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
             if (now.is_empty() && sent.is_empty()) || now.chars().count() > MAX_TEXT {
                 return;
             }
-            app.act(Action::MessageSend { space, channel, message: Id::new(), text: now, reply: reply.take(), thread: talk.thread, poll: None, files: sent, secret: None });
+            app.act(Action::MessageSend { space, channel, message: Id::new(), text: now, reply: reply.take(), thread: talk.thread, poll: None, files: sent, secret: None, nsfw: nsfw.replace(false) });
             files.write().clear();
             text.set(String::new());
             app.set_note(&draft, "");
@@ -1158,6 +1192,9 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
                             }
                         }
                     }},
+                }
+                if !talk.dm && (nsfw() || !files.read().is_empty()) {
+                    Toggle { on: nsfw }
                 }
                 if !talk.dm && talk.thread.is_none() {
                     button { class: "tool", r#type: "button", title: "Create a poll", "aria-label": "Create a poll", onclick: move |_| polling.set(true), Icon { name: "poll" } }

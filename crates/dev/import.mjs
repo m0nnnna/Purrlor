@@ -89,7 +89,7 @@ try {
     '@luna:cats.test: (deleted)',
     '@felix_cat:cats.test: What was it? (thread)',
     '@mochi:cats.test:  (file)',
-    '@mochi:cats.test: Spoiler! / Look, a sunset (file)',
+    '@mochi:cats.test: Look, a sunset (file)',
     '@mochi:cats.test:  (file)',
     '@mochi:cats.test: [old.png was lost]',
     '@luna:cats.test:  (file)',
@@ -107,6 +107,7 @@ try {
     'My very first post|public|f|f|f|2|2|2||0', 'Content warning: spiders / / Be careful|public|f|f|f|0|0|0||0'.replace(' / / ', '\n\n'),
     '|public|t|t|t|0|0|0||0', 'Look at this|public|t|t|f|0|0|0||0', 'Only for the café|space|f|f|f|0|0|0||0',
   ].join('\n').split('\n'), 'posts and videos');
+  same(`select split_part(text, E'\\n', 1) from posts where nsfw union all select text from messages where position('\\x646e736677f5'::bytea in marks) > 0`, ['Content warning: spiders', 'Look, a sunset'], 'what was covered there is covered here');
   same(`select c.text, a.name, r.text from comments c join accounts a on a.id = c.account left join comments r on r.id = c.reply order by c.at`, ['So cute|luna|', 'Thanks @luna|mochi|So cute', 'Pretty|luna|'], 'comments');
   same(`select a.name, p.name from follows f join accounts a on a.id = f.account join accounts p on p.id = f.person order by 2, 1`, ['ghost|mochi', 'luna|mochi'], 'follows');
   same(`select display, bio, color, avatar is not null, banner is not null, page is not null from profiles p join accounts a on a.id = p.account where a.name = 'mochi'`, ['Mochi the Cat|Naps a lot.|#ffb547|t|t|t'], 'the profile');

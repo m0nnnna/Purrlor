@@ -256,6 +256,34 @@ all use it, so they can't come to disagree. An event that isn't newer than the m
 - In a **DM** there are reactions and pins, which the server can read and could make up: they aren't encrypted. There are no
   threads and polls.
 
+### Not safe for work
+
+A post (a video too), a comment and a message in a Space can be marked NSFW. Apps show a plate in its place, with
+nothing of it in the page, until someone presses to see it. A video's title stays readable. A quote, a pin, a thread
+or a search hit says "NSFW" instead of the text. Whoever wrote it sees it as it is, with the mark.
+
+- **By its author:** `nsfw` in `message.send` and `post.create`, or `nsfw.mark { about, nsfw }` at any time, where `about` is
+  as in a [report](#reports): `message`, `post` or `comment`.
+- **By a moderator,** with the same action: who has `message.delete` in the Space, the server's admins for what is in no
+  Space, and a post's author for the comments on it. It is noted in the audit log, `nsfw_forced` says so, and the
+  author can't take it back. A moderator takes back both.
+- In a channel it is the event `message.nsfw { id, nsfw, forced }`, kept in the message's `marks`. Posts and comments
+  have the fields `nsfw` and `nsfw_forced`.
+- **For oneself:** `nsfw.mine { id, nsfw }` covers any of these for one person, on all their devices, and nobody else is
+  told. It is an event of the account's log, and the snapshot has them all as `nsfw`. At most 5,000. This is the only one
+  there is in a DM, where the server is told nothing about a message.
+- A notification of something marked says so instead of what it says, and so does the card that other sites show for
+  a link to it.
+
+`post.hide { post, hidden }` is the step before deleting: a moderator, as above, takes someone else's post out of
+everyone's sight. Only its author and those who could show it again still get it, with `hidden: true`. For all others it
+is as if it weren't there: not in a feed, not by its link, not to people who aren't signed in, nor its files, and
+not on other servers. The feed `hidden` lists what someone could show again. A message can't be hidden, since it is
+already in the stores of people's devices: it can be marked or deleted.
+
+An admin can also mark and hide a post of **another server** that is in no Space. That goes for their own server
+only, stays when news of the post comes, and the other server isn't told.
+
 ### Words that can't be said
 
 `space.words { words }`, with `space.manage`: up to 500 words or phrases. A message, a poll's options, a nickname, and
@@ -274,7 +302,7 @@ one who reports it says it was.
   only ones to see those about DMs, public posts, stories, streams and people.
 - They get a notice (its `url` is `/s/<space>/reports` or `/reports`), with who and where but not what.
 - `get reports { space?, done, before? }`, newest first. `report.close { space?, report, outcome }` with `deleted`,
-  `removed`, `banned` or `dismissed` notes what was done about it. Doing it is an action of its own.
+  `removed`, `banned`, `nsfw`, `hidden` or `dismissed` notes what was done about it. Doing it is an action of its own.
 - One person has one open report about the same thing.
 - What is in a Space on another server is reported to that server. Anything else goes to one's own admins, because the
   other server may be what is complained about. Moderators on a third server find a report when they look, but get no notice.
@@ -705,6 +733,7 @@ In a Space, posting takes `post.create`, commenting `message.send`, liking `mess
 |---|---|
 | `home` | One's own, those of people one follows, and those of Spaces one follows |
 | `everyone` | Public ones |
+| `hidden` | Those that were hidden and that this person could [show again](#not-safe-for-work) |
 | `space:<id>` | That Space's |
 | `person:<id>` | One person's. `files` leaves only those with pictures or videos |
 
@@ -1223,6 +1252,7 @@ and deletes what was copied from it.
 | Comments | 10 per person, then 30 a minute |
 | Files in a post or comment, characters in a comment | 4, 2,000 |
 | People one person follows | 2,000 |
+| Things one person covers for themselves | 5,000 |
 | A profile's page | 40 blocks, 20 pictures, 128 KB |
 | Links read for embeds | 30 at once per person, then 1 in 2 seconds; 8 at once on the server, 2 per person |
 | People in a group DM | 25 |

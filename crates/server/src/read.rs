@@ -52,10 +52,12 @@ pub async fn account(app: &App, db: &mut PgConnection, who: &Who, spaces: &[Id])
     ).bind(who.account.0).fetch_all(&mut *db).await?;
     let levels = levels.into_iter().filter_map(|(space, channel, level)| Some(LevelSet { space: Id(space), channel: channel.map(Id), level: Level::from_name(&level)? })).collect();
     let notes: Vec<(i64, i64, String, Option<Uuid>)> = sqlx::query_as("select n, at, what, session from security_notes where account = $1 order by n").bind(who.account.0).fetch_all(&mut *db).await?;
-    let blocked: Vec<(Uuid, String)> = sqlx::query_as("select a.id, a.name from blocks b join accounts a on a.id = b.blocked where b.account = $1 order by a.name").bind(who.account.0).fetch_all(db).await?;
+    let blocked: Vec<(Uuid, String)> = sqlx::query_as("select a.id, a.name from blocks b join accounts a on a.id = b.blocked where b.account = $1 order by a.name").bind(who.account.0).fetch_all(&mut *db).await?;
+    let nsfw: Vec<Uuid> = sqlx::query_scalar("select id from nsfw_mine where account = $1 order by at").bind(who.account.0).fetch_all(db).await?;
+    let nsfw = nsfw.into_iter().map(Id).collect();
     let blocked = blocked.into_iter().map(|(id, name)| Account { id: Id(id), name: app.full_name(&name) }).collect();
     let security = notes.into_iter().map(|(n, at, what, session)| SecurityNote { n, at, what, session: session.map(Id) }).collect();
-    Ok(Snapshot::Account { account: Account { id: who.account, name: who.name.clone() }, spaces: spaces.to_vec(), levels, security, blocked })
+    Ok(Snapshot::Account { account: Account { id: who.account, name: who.name.clone() }, spaces: spaces.to_vec(), levels, security, blocked, nsfw })
 }
 
 /// A Space's roles and channels.

@@ -1044,6 +1044,7 @@ video.preview { display: block; width: 100%; max-height: 32vh; aspect-ratio: 16 
 .space:is(.dms, .add)::before { inset-inline-start: -5px; }
 .space:is(.dms, .add)::after { content: attr(title); font: 11px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; }
 .space[title="Direct messages"]::after { content: "DMs"; }
+.space[title="Notifications"]::after { content: "Notify"; }
 .space.add::after { content: "Add"; }
 .space.dms .icon { width: 23px; height: 23px; }
 .space.dms .count { inset: 0 0 auto auto; }
@@ -1235,3 +1236,19 @@ video.preview { display: block; width: 100%; max-height: 32vh; aspect-ratio: 16 
   26% { opacity: 1; }
   to { opacity: 0; transform: translateY(-17px) rotate(24deg) scale(1.15); }
 }
+
+/* Not safe for work: the word on what is marked, the plate over it, and the button that marks something. */
+.nsfw { padding: 0 7px; border: 1px solid var(--danger); border-radius: 999px; background: none; color: var(--danger); font: 600 11px/1.7 var(--mono); letter-spacing: 0.04em; }
+button.nsfw { cursor: pointer; }
+button.nsfw[aria-pressed] { flex: none; align-self: center; min-height: 28px; padding-inline: 10px; border-color: var(--line); color: var(--soft); }
+button.nsfw:is(:hover, [aria-pressed="true"]) { border-color: var(--danger); background: rgb(from var(--danger) r g b / 0.16); color: var(--text); }
+.nsfw-plate { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; min-height: 84px; padding: 12px; border: 1px dashed var(--line); border-radius: 12px; cursor: pointer; }
+.nsfw-plate:hover { border-color: var(--accent); color: var(--text); }
+.nsfw-plate .icon { flex: none; width: 20px; height: 20px; }
+.nsfw-plate b { color: var(--danger); font: 600 13px/1 var(--mono); }
+.row .nsfw-plate { max-width: 420px; min-height: 64px; }
+.thumb .no-cover:has(b) { align-content: center; gap: 4px; }
+.thumb .no-cover b { color: var(--danger); font: 600 13px/1 var(--mono); }
+.tagged { margin: 2px 0; }
+.hidden-post { display: flex; align-items: center; gap: 8px; color: var(--soft); font-size: 13px; }
+.hidden-post .icon { flex: none; width: 16px; height: 16px; }

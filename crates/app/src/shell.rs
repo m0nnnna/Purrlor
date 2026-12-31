@@ -5,7 +5,7 @@ use serde_json::json;
 
 use crate::{
     builder::EditProfile, call::{CallBar, ChooseSource, Inside, TalkKey, use_voice}, card::{AudienceWindow, RepostWindow}, chat::Chat, dms::{DmPeople, Dms, KeysWindow, NewDm, NoDm}, feed::SocialScreen, files::Viewer, host, golive::{self, AirBar, EndAsk, GoLive}, home::Home, live, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify}, old::{self, Bringing, OLD_APP, OldList, OldTalkView, use_beside}, page,
-    manage::{Manage, Part}, marks::Pins, people, profile::Following, reports::{ReportWindow, Reports}, search::Search, social, space::{ChannelSettings, SpaceSettings},
+    manage::{Manage, Part}, marks::Pins, nsfw, people, profile::Following, reports::{ReportWindow, Reports}, search::Search, social, space::{ChannelSettings, SpaceSettings},
     state::{Ask, At, Open, Watching, invite_in, may, provide_crowd, use_app}, stories::{NewStory, StoryViewer}, ui::{Avatar, Dialog, Field, Icon, Pick, Spinner, Switch}, video::{Edit as EditVideo, Upload}, words,
 };
 
@@ -15,6 +15,7 @@ pub fn Shell() -> Element {
     provide_crowd();
     social::provide();
     people::provide_blocked();
+    nsfw::provide();
     live::provide();
     old::provide();
     use_notify();
@@ -218,7 +219,7 @@ fn Rail() -> Element {
     // A video's page is WATCH's, wherever they came from.
     let video = use_memo(move || matches!((app.at)(), At::Post(id) if social.thread.read().as_ref().is_some_and(|thread| thread.post.id == id && thread.post.video.is_some())));
     let in_watch = video() || matches!((app.at)(), At::Watch(_) | At::Live(_));
-    let in_feed = !video() && matches!((app.at)(), At::Feed(Feed::Home | Feed::Everyone) | At::Post(_) | At::Person(_) | At::Activity);
+    let in_feed = !video() && matches!((app.at)(), At::Feed(Feed::Home | Feed::Everyone) | At::Post(_) | At::Person(_));
     let unseen = use_memo(move || {
         app.changed();
         app.now().map_or(0, |client| client.unseen())
@@ -234,12 +235,8 @@ fn Rail() -> Element {
         nav { class: "rail", "aria-label": "Spaces",
             div { class: "spaces",
                 button { class: "space dms", title: "Home", "aria-label": "Home", "aria-current": if (app.at)() == At::Home { "true" }, onclick: move |_| app.go(At::Home), Icon { name: "home" } }
-                button { class: "space dms", title: "Feed", "aria-label": if unseen() > 0 { "Feed, {unseen} new in activity" } else { "Feed" }, "aria-current": if in_feed { "true" }, "data-unread": if unseen() > 0 { "true" },
-                    onclick: move |_| app.go(if unseen() > 0 { At::Activity } else { At::Feed(Feed::Home) }),
+                button { class: "space dms", title: "Feed", "aria-label": "Feed", "aria-current": if in_feed { "true" }, onclick: move |_| app.go(At::Feed(Feed::Home)),
                     Icon { name: "feed" }
-                    if unseen() > 0 {
-                        b { class: "count", "aria-hidden": "true", if unseen() > 99 { "99+" } else { "{unseen}" } }
-                    }
                 }
                 button { class: "space dms", title: "WATCH", "aria-label": "WATCH", "aria-current": if in_watch { "true" }, onclick: move |_| app.go(At::Watch(Watching::Latest)),
                     Icon { name: "watch" }
@@ -248,6 +245,13 @@ fn Rail() -> Element {
                     Icon { name: "chat" }
                     if written > 0 {
                         b { class: "count", "aria-hidden": "true", if written > 99 { "99+" } else { "{written}" } }
+                    }
+                }
+                button { class: "space dms", title: "Notifications", "aria-label": if unseen() > 0 { "Notifications, {unseen} new" } else { "Notifications" }, "aria-current": if (app.at)() == At::Activity { "true" }, "data-unread": if unseen() > 0 { "true" },
+                    onclick: move |_| app.go(At::Activity),
+                    Icon { name: "bell" }
+                    if unseen() > 0 {
+                        b { class: "count", "aria-hidden": "true", if unseen() > 99 { "99+" } else { "{unseen}" } }
                     }
                 }
                 for (space, unread, mentions) in spaces().into_iter().map(|space| { let (unread, mentions) = unread.read().get(&space.id).copied().unwrap_or_default(); (space, unread, mentions) }) {
@@ -594,12 +598,9 @@ fn SelfMenu(name: String) -> Element {
         page::call("look", &[json!(theme), json!(app.note("accent").unwrap_or_default())]);
     };
     // Asked each time it is opened: who runs the server can change.
-    let mut admin = use_signal(|| false);
-    let opened = move |_| async move {
-        if let Ok(me) = host::request("GET", "auth/me", None).await {
-            admin.set(me["admin"] == true);
-        }
-    };
+    let covers = nsfw::use_covers();
+    let admin = covers.admin;
+    let opened = move |_| covers.ask_admin();
     let beside = use_beside();
     let profile = At::Person(social::handle(&name, &social::home(app)));
     rsx! {

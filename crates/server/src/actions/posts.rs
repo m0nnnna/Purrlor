@@ -440,6 +440,72 @@ impl Doing<'_> {
         self.done().await
     }
 
+    /// Whether they look after this post: in a Space who may delete others' messages, elsewhere an admin.
+    fn moderates(&self, there: &There, here: Option<&Here>) -> bool {
+        here.map_or(there.space.is_none() && self.who.admin, |here| here.can(Permission::MessageDelete, None))
+    }
+
+    pub(super) async fn post_nsfw(&mut self, id: Id, nsfw: bool) -> Done {
+        let (there, here) = self.visible(id).await?;
+        let (marked, forced, away): (bool, bool, bool) = sqlx::query_as("select nsfw, nsfw_forced, home is not null from posts where id = $1").bind(id.0).fetch_one(self.write.db()).await?;
+        let mine = there.account == self.who.account.0;
+        // The author's word and a moderator's are kept apart. Only a moderator takes back a moderator's.
+        let new = match (mine, nsfw) {
+            (true, true) => (true, forced),
+            (true, false) if forced && !self.moderates(&there, here.as_ref()) => return Err(Code::Forbidden.into()),
+            (false, true) => (marked, true),
+            // What another server says of its post isn't changed here.
+            (_, false) => (marked && away, false),
+        };
+        if new != (marked, forced) || !(mine || self.moderates(&there, here.as_ref())) {
+            if !mine {
+                self.moderate(id, &there, here.as_ref(), if nsfw { "post.nsfw" } else { "post.nsfw_off" }, there.account).await?;
+            }
+            sqlx::query("update posts set nsfw = $2, nsfw_forced = $3 where id = $1").bind(id.0).bind(new.0).bind(new.1).execute(self.write.db()).await?;
+        }
+        self.done().await
+    }
+
+    /// As of a post. The post's author counts as a moderator of what is under it, as in deleting it.
+    pub(super) async fn comment_nsfw(&mut self, post: Id, id: Id, nsfw: bool) -> Done {
+        let (there, here) = self.visible(post).await?;
+        let row: Option<(Uuid, bool, bool)> = sqlx::query_as("select account, nsfw, nsfw_forced from comments where id = $1 and post = $2").bind(id.0).bind(post.0).fetch_optional(self.write.db()).await?;
+        let (by, marked, forced) = row.ok_or(Code::NotFound)?;
+        let (mine, own) = (by == self.who.account.0, there.account == self.who.account.0);
+        let new = match (mine, nsfw) {
+            (true, true) => (true, forced),
+            (true, false) if forced && !own && !self.moderates(&there, here.as_ref()) => return Err(Code::Forbidden.into()),
+            (false, true) => (marked, true),
+            (_, false) => (false, false),
+        };
+        if new != (marked, forced) || !(mine || own || self.moderates(&there, here.as_ref())) {
+            if !mine && !own {
+                self.moderate(post, &there, here.as_ref(), if nsfw { "comment.nsfw" } else { "comment.nsfw_off" }, by).await?;
+            }
+            sqlx::query("update comments set nsfw = $2, nsfw_forced = $3 where id = $1").bind(id.0).bind(new.0).bind(new.1).execute(self.write.db()).await?;
+        }
+        self.done().await
+    }
+
+    /// Takes someone else's post out of everyone's sight but its author's and the moderators', or puts it back.
+    pub(super) async fn post_hide(&mut self, id: Id, hidden: bool) -> Done {
+        let (there, here) = self.visible(id).await?;
+        if there.account == self.who.account.0 {
+            return Err(Code::Forbidden.into());
+        }
+        let already: bool = sqlx::query_scalar("select hidden from posts where id = $1").bind(id.0).fetch_one(self.write.db()).await?;
+        if already == hidden && self.moderates(&there, here.as_ref()) {
+            return self.done().await;
+        }
+        self.moderate(id, &there, here.as_ref(), if hidden { "post.hide" } else { "post.show" }, there.account).await?;
+        sqlx::query("update posts set hidden = $2 where id = $1").bind(id.0).bind(hidden).execute(self.write.db()).await?;
+        if hidden {
+            // Whoever it was new for doesn't see it any more.
+            self.write.jobs.push(Job::PostGone(id));
+        }
+        self.done().await
+    }
+
     pub(super) async fn post_unembed(&mut self, id: Id, url: String) -> Done {
         let (there, _) = self.visible_with(id, true).await?;
         if there.account != self.who.account.0 {

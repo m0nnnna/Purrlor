@@ -38,7 +38,7 @@ impl Test {
         test.take(FromServer::Snapshot {
             log: LogId::Account(test.account),
             at: Position { epoch: 1, n: 1 },
-            state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![test.space], levels: vec![], security: vec![], blocked: vec![] },
+            state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![test.space], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![] },
         });
         test.snapshot(1, 10);
         test
@@ -85,7 +85,7 @@ impl Test {
 
     fn send(&mut self, text: &str) -> (Id, i64) {
         let message = Id::new();
-        let seq = self.engine.act(Action::MessageSend { space: self.space, channel: self.channel, message, text: text.into(), reply: None, thread: None, poll: None, files: vec![], secret: None }, 5).unwrap();
+        let seq = self.engine.act(Action::MessageSend { space: self.space, channel: self.channel, message, text: text.into(), reply: None, thread: None, poll: None, files: vec![], secret: None, nsfw: false }, 5).unwrap();
         (message, seq)
     }
 
@@ -275,7 +275,7 @@ fn nothing_overtakes_making_its_space() {
     let (space, channel) = (Id::new(), Id::new());
     test.engine.act(Action::SpaceCreate { space, name: "New".into() }, 0).unwrap();
     test.engine.act(Action::ChannelCreate { space, channel, name: "general".into(), kind: Kind::Text, parent: None, rules: vec![] }, 0).unwrap();
-    test.engine.act(Action::MessageSend { space, channel, message: Id::new(), text: "first!".into(), reply: None, thread: None, poll: None, files: vec![], secret: None }, 0).unwrap();
+    test.engine.act(Action::MessageSend { space, channel, message: Id::new(), text: "first!".into(), reply: None, thread: None, poll: None, files: vec![], secret: None, nsfw: false }, 0).unwrap();
     test.send("elsewhere");
     let mut seen = Vec::new();
     for _ in 0..4 {
@@ -312,7 +312,7 @@ fn someone_else_signing_in_finds_nothing() {
     let mut test = Test::new();
     test.open(10, true, vec![message(10, "private")]);
     let account = Account { id: Id::new(), name: "@luna:purr.example".into() };
-    test.take(FromServer::Snapshot { log: LogId::Account(account.id), at: Position { epoch: 1, n: 1 }, state: Snapshot::Account { account, spaces: vec![], levels: vec![], security: vec![], blocked: vec![] } });
+    test.take(FromServer::Snapshot { log: LogId::Account(account.id), at: Position { epoch: 1, n: 1 }, state: Snapshot::Account { account, spaces: vec![], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![] } });
     assert!(test.engine.store.spaces().unwrap().is_empty() && test.shown().is_empty());
     assert_eq!(test.engine.store.logs().unwrap().len(), 1);
 }
@@ -524,14 +524,14 @@ fn a_space_on_its_way_is_known() {
     let account = |n, spaces| FromServer::Snapshot {
         log: LogId::Account(test.account),
         at: Position { epoch: 1, n },
-        state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces, levels: vec![], security: vec![], blocked: vec![] },
+        state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces, levels: vec![], security: vec![], blocked: vec![], nsfw: vec![] },
     };
     let (two, one) = (account(2, vec![space, other]), account(3, vec![space]));
     test.take(two);
     assert_eq!(known(&test), (false, true));
     test.take(one);
     assert_eq!(known(&test), (false, false));
-    let both = FromServer::Snapshot { log: LogId::Account(test.account), at: Position { epoch: 1, n: 4 }, state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![other], levels: vec![], security: vec![], blocked: vec![] } };
+    let both = FromServer::Snapshot { log: LogId::Account(test.account), at: Position { epoch: 1, n: 4 }, state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![other], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![] } };
     test.take(both);
     assert_eq!(known(&test), (false, true));
     test.take(FromServer::Gone { log: LogId::Space(other) });
@@ -655,7 +655,7 @@ fn a_saved_copy_from_before_files_is_brought_up_to_date() {
     drop(Store::open(&path).unwrap());
     // As version 1 left it.
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop index messages_thread; drop table blocked; alter table messages drop column thread; alter table messages drop column marks; alter table messages drop column secret; drop table kept; drop table pins; drop table posts_at; alter table messages drop column files; alter table messages drop column embeds; drop table emotes; alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; drop table calls; pragma user_version = 1; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; alter table messages drop column thread; alter table messages drop column marks; alter table messages drop column secret; drop table kept; drop table pins; drop table posts_at; alter table messages drop column files; alter table messages drop column embeds; drop table emotes; alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; drop table calls; pragma user_version = 1; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     let store = Store::open(&path).unwrap();
     assert_eq!(store.note("at").unwrap().as_deref(), Some("here"));
@@ -669,7 +669,7 @@ fn a_saved_copy_from_before_calls_is_brought_up_to_date() {
     let path = folder.path().join("store.db");
     drop(Store::open(&path).unwrap());
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop index messages_thread; drop table blocked; alter table messages drop column thread; alter table messages drop column marks; alter table messages drop column secret; drop table kept; drop table pins; drop table posts_at; drop table calls; pragma user_version = 3; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; alter table messages drop column thread; alter table messages drop column marks; alter table messages drop column secret; drop table kept; drop table pins; drop table posts_at; drop table calls; pragma user_version = 3; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     let mut store = Store::open(&path).unwrap();
     assert_eq!(store.note("at").unwrap().as_deref(), Some("here"));
@@ -719,7 +719,7 @@ fn a_saved_copy_from_before_notifications_is_brought_up_to_date() {
     drop(Store::open(&path).unwrap());
     // As version 2 left it.
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop index messages_thread; drop table blocked; alter table messages drop column thread; alter table messages drop column marks; alter table messages drop column secret; drop table kept; drop table pins; drop table posts_at; alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; drop table calls; pragma user_version = 2; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; alter table messages drop column thread; alter table messages drop column marks; alter table messages drop column secret; drop table kept; drop table pins; drop table posts_at; alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; drop table calls; pragma user_version = 2; insert into notes values ('at', 'here')").unwrap();
     db.execute("insert into messages (id, channel, n, changed, at, author, text, edited, deleted) values (?1, ?2, 1, 1, 1, '@luna:x', 'old', 0, 0)", [vec![1u8; 16], vec![2u8; 16]]).unwrap();
     drop(db);
     let mut store = Store::open(&path).unwrap();
@@ -766,7 +766,7 @@ fn levels_and_mentions_are_kept() {
     test.take(FromServer::Batch { log, epoch: 1, from: 2, to: 2, events, counts: BTreeMap::new() });
     assert_eq!(badge(&test).chosen, None);
     // A snapshot says them all.
-    let state = Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![space], levels: vec![LevelSet { space, channel: Some(channel), level: Level::Mentions }], security: vec![], blocked: vec![] };
+    let state = Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![space], levels: vec![LevelSet { space, channel: Some(channel), level: Level::Mentions }], security: vec![], blocked: vec![], nsfw: vec![] };
     test.take(FromServer::Snapshot { log, at: Position { epoch: 1, n: 3 }, state });
     assert_eq!((badge(&test).level, test.engine.store.level(space).unwrap()), (Level::Mentions, None));
 }
@@ -811,7 +811,7 @@ fn a_saved_copy_from_before_posts_is_brought_up_to_date() {
     let space = Id::new();
     drop(Store::open(&path).unwrap());
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop index messages_thread; drop table blocked; alter table messages drop column thread; alter table messages drop column marks; drop table posts_at; pragma user_version = 5; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; alter table messages drop column thread; alter table messages drop column marks; drop table posts_at; pragma user_version = 5; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     let store = Store::open(&path).unwrap();
     assert_eq!(store.note("at").unwrap().as_deref(), Some("here"), "nothing was thrown away");
@@ -867,7 +867,7 @@ fn what_is_done_to_a_post_goes_in_order_and_holds_up_nothing_else() {
     let mut test = Test::new();
     dos(test.engine.outgoing());
     let (post, other) = (Id::new(), Id::new());
-    let make = |post| Action::PostCreate { post, audience: Audience::Public, text: "hi".into(), files: vec![], repost: None, video: None };
+    let make = |post| Action::PostCreate { post, audience: Audience::Public, text: "hi".into(), files: vec![], repost: None, video: None, nsfw: false };
     test.engine.act(make(post), 1).unwrap();
     test.engine.act(Action::PostLike { post, liked: true }, 1).unwrap();
     test.engine.act(make(other), 1).unwrap();
@@ -886,7 +886,7 @@ fn a_story_that_waited_a_day_is_not_sent_as_new() {
     test.engine.hello(None).unwrap();
     test.engine.act(story("yesterday's"), 1_000).unwrap();
     test.engine.act(story("just now"), STORY_LIFE).unwrap();
-    test.engine.act(Action::PostCreate { post: Id::new(), audience: Audience::Public, text: "posts keep".into(), files: vec![], repost: None, video: None }, 1_000).unwrap();
+    test.engine.act(Action::PostCreate { post: Id::new(), audience: Audience::Public, text: "posts keep".into(), files: vec![], repost: None, video: None, nsfw: false }, 1_000).unwrap();
     assert!(dos(test.engine.outgoing()).is_empty(), "not greeted yet");
     let welcome = FromServer::Welcome { protocol: 1, session: Id::new(), features: vec![], time: 0, limits: Limits { message: MAX_TEXT, upload: 1, video: 1 } };
     test.engine.receive(welcome, STORY_LIFE + 1_000).unwrap();
@@ -908,11 +908,26 @@ fn a_saved_copy_from_before_threads_is_brought_up_to_date() {
     let path = dir.path().join("purrlor.db");
     drop(Store::open(&path).unwrap());
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop index messages_thread; drop table blocked; alter table messages drop column thread; alter table messages drop column marks; pragma user_version = 6; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; alter table messages drop column thread; alter table messages drop column marks; pragma user_version = 6; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     let store = Store::open(&path).unwrap();
     assert_eq!(store.note("at").unwrap().as_deref(), Some("here"), "nothing was thrown away");
     assert!(store.blocked().unwrap().is_empty() && store.thread(Id::new()).unwrap().is_empty());
+}
+
+#[test]
+fn a_saved_copy_from_before_covers_is_brought_up_to_date() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("purrlor.db");
+    drop(Store::open(&path).unwrap());
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("drop table nsfw_mine; pragma user_version = 7; insert into notes values ('at', 'here')").unwrap();
+    drop(db);
+    for _ in 0..2 {
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.note("at").unwrap().as_deref(), Some("here"), "nothing was thrown away");
+        assert!(store.nsfw_mine().unwrap().is_empty());
+    }
 }
 
 const LUNA: &str = "@luna:purr.example";
@@ -953,7 +968,7 @@ fn a_vote_and_a_poll_show_at_once() {
     test.open(10, true, vec![]);
     let id = Id::new();
     let poll = Poll { options: vec!["bed".into(), "box".into()], most: 1, hidden: false, ended: false, votes: vec![] };
-    test.engine.act(Action::MessageSend { space, channel, message: id, text: "Where?".into(), reply: None, thread: None, poll: Some(Box::new(poll.clone())), files: vec![], secret: None }, 1).unwrap();
+    test.engine.act(Action::MessageSend { space, channel, message: id, text: "Where?".into(), reply: None, thread: None, poll: Some(Box::new(poll.clone())), files: vec![], secret: None, nsfw: false }, 1).unwrap();
     let shown = |test: &Test| test.engine.store.messages(channel, None, 9).unwrap()[0].clone();
     assert!(shown(&test).sending && shown(&test).message.marks.poll == Some(poll));
     let sent = dos(test.engine.outgoing())[0].0;
@@ -990,7 +1005,7 @@ fn a_thread_is_apart_and_goes_on_by_itself() {
 
     // One's own shows there at once, and stays when the server has it.
     let mine = Id::new();
-    test.engine.act(Action::MessageSend { space, channel, message: mine, text: "me".into(), reply: None, thread: Some(root.id), poll: None, files: vec![], secret: None }, 1).unwrap();
+    test.engine.act(Action::MessageSend { space, channel, message: mine, text: "me".into(), reply: None, thread: Some(root.id), poll: None, files: vec![], secret: None, nsfw: false }, 1).unwrap();
     assert_eq!(test.shown(), ["where?", "hi"]);
     let sent = dos(test.engine.outgoing())[0].0;
     test.take(FromServer::Done { id: sent, log: LogId::Space(space), n: 17 });
@@ -1007,6 +1022,31 @@ fn a_thread_is_apart_and_goes_on_by_itself() {
 }
 
 #[test]
+fn what_someone_covers_for_themselves_is_known() {
+    let mut test = Test::new();
+    let (mine, post) = (LogId::Account(test.account), Id::new());
+    test.engine.act(Action::NsfwMine { id: post, nsfw: true }, 1).unwrap();
+    assert_eq!(test.engine.store.nsfw_mine().unwrap(), [post], "at once");
+    // On another device it was uncovered since.
+    let event = event(2, None, Change::NsfwMine { id: post, nsfw: false });
+    test.take(FromServer::Batch { log: mine, epoch: 1, from: 2, to: 2, events: vec![event], counts: BTreeMap::new() });
+    assert!(test.engine.store.nsfw_mine().unwrap().is_empty());
+    test.take(FromServer::Snapshot { log: mine, at: Position { epoch: 1, n: 9 }, state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![test.space], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![post] } });
+    assert_eq!(test.engine.store.nsfw_mine().unwrap(), [post]);
+}
+
+/// A mark shows before the server has it, and a moderator's takes away nothing else.
+#[test]
+fn a_mark_shows_at_once() {
+    let mut test = Test::new();
+    let (space, channel, message) = (test.space, test.channel, Id::new());
+    let send = Action::MessageSend { space, channel, message, text: "claws".into(), reply: None, thread: None, poll: None, files: vec![], secret: None, nsfw: true };
+    test.engine.act(send, 1).unwrap();
+    let marks = |test: &Test| test.engine.store.messages(channel, None, 10).unwrap()[0].message.marks.clone();
+    assert!(marks(&test).nsfw && !marks(&test).nsfw_forced);
+}
+
+#[test]
 fn who_is_blocked_is_known() {
     let mut test = Test::new();
     let (mine, luna) = (LogId::Account(test.account), Account { id: Id::new(), name: LUNA.into() });
@@ -1016,6 +1056,6 @@ fn who_is_blocked_is_known() {
     test.engine.act(Action::PersonBlock { account: luna.id, blocked: false }, 1).unwrap();
     assert!(test.engine.store.blocked().unwrap().is_empty(), "at once");
     test.take(told(3, true));
-    test.take(FromServer::Snapshot { log: mine, at: Position { epoch: 1, n: 9 }, state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![test.space], levels: vec![], security: vec![], blocked: vec![] } });
+    test.take(FromServer::Snapshot { log: mine, at: Position { epoch: 1, n: 9 }, state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![test.space], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![] } });
     assert!(test.engine.store.blocked().unwrap().is_empty());
 }

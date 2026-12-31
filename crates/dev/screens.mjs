@@ -1533,7 +1533,7 @@ const parts = {
     const box = pepper.getByRole('textbox', { name: 'Write a comment' });
     await box.fill('Prickly, @sowthistle');
     await box.press('Enter');
-    await mochi.getByRole('button', { name: /^Feed, \d+ new in activity/ }).waitFor();
+    await mochi.getByRole('button', { name: /^Notifications, \d+ new/ }).waitFor();
     // The like and the comment have one of their own each.
     await eventually(async () => (await notifications(mochi)).some((one) => one.tag === `post-${id}` && one.url === `/p/${id}`), 'a notification');
 
@@ -1547,13 +1547,15 @@ const parts = {
     await mochi.locator('.comment', { hasText: 'Prickly' }).waitFor();
     await eventually(async () => !(await notifications(mochi)).some((one) => one.tag === `post-${id}` || one.tag === `likes-${id}`), 'put away');
 
-    await mochi.getByRole('button', { name: /^Feed/ }).click();
+    await mochi.locator('.rail').getByRole('button', { name: /^Notifications/ }).click();
     await mochi.waitForURL(`${origin}/activity`);
+    await mochi.getByRole('heading', { name: 'Notifications' }).waitFor();
     await mochi.locator('.activity li', { hasText: 'liked your post' }).waitFor();
     await mochi.locator('.activity li', { hasText: /commented on your post|mentioned you/ }).waitFor();
     await mochi.locator('.activity li[data-new]').first().waitFor();
     await shot(mochi, 'activity');
-    await mochi.getByRole('button', { name: 'Feed', exact: true }).waitFor();
+    await mochi.locator('.rail').getByRole('button', { name: 'Notifications', exact: true }).waitFor();
+    assert.equal(await mochi.locator('.rail [aria-current="true"]').getAttribute('title'), 'Notifications');
     await mochi.reload();
     await mochi.locator('.activity li').first().waitFor();
     assert.equal(await mochi.locator('.activity li[data-new]').count(), 0, 'seen is remembered');
@@ -1615,9 +1617,9 @@ const parts = {
     // A draft is still there after leaving.
     const box = page.getByRole('textbox', { name: 'Write a post' });
     await box.fill('Half a thought');
-    await page.getByRole('link', { name: 'Activity' }).click();
+    await page.locator('.rail').getByRole('button', { name: /^Notifications/ }).click();
     await page.waitForURL(`${origin}/activity`);
-    await page.getByRole('link', { name: 'Following', exact: true }).click();
+    await page.locator('.rail').getByRole('button', { name: 'Feed', exact: true }).click();
     await eventually(async () => (await box.inputValue()) === 'Half a thought', 'the draft is back');
     await box.fill('');
 
@@ -1798,7 +1800,7 @@ const parts = {
     // Nothing from pond: it goes quiet, and counts nothing.
     await pepper.locator('.channel button', { hasText: 'pond' }).first().click();
     await pepper.getByPlaceholder('Message #pond').waitFor();
-    await button(pepper, 'Notifications').click();
+    await button(pepper, 'Notifications here').click();
     await pepper.getByLabel('Notify me about').selectOption({ label: 'Nothing' });
     await shot(pepper, 'channel-level');
     await pepper.keyboard.press('Escape');
@@ -3034,7 +3036,7 @@ const parts = {
     await page.getByRole('option', { name: /@everyone/ }).click();
     await button(page, 'Send').click();
     await page.locator('.mention', { hasText: '@everyone' }).waitFor();
-    await button(page, 'Notifications').click();
+    await button(page, 'Notifications here').click();
     await page.getByLabel('Notify me about').waitFor();
     await shot(page, 'phone-level');
     await button(page, 'Your settings').click();
@@ -3348,6 +3350,107 @@ const parts = {
     const about = reports.getByRole('listitem').filter({ hasText: 'a profile' });
     await about.getByRole('button', { name: 'Dismiss', exact: true }).click();
     await about.waitFor({ state: 'detached' });
+  },
+
+  /** What is NOT SAFE FOR WORK: marked by whoever wrote it, by a moderator, or by someone for themselves, and posts that are hidden. */
+  async nsfw() {
+    const mochi = await signUp('figwort');
+    await makeSpace(mochi, 'Shed');
+    const link = await invite(mochi);
+    const pepper = await signUp('gromwell');
+    const luna = await signUp('melilot');
+    await join_(pepper, link);
+    await join_(luna, link);
+    const more = async (page, what) => {
+      await page.locator('article.post').first().getByRole('button', { name: 'More', exact: true }).click();
+      await page.getByRole('group', { name: 'More' }).getByRole('button', { name: what, exact: true }).click();
+    };
+    const plate = (page) => page.locator('.nsfw-plate');
+    const words = 'Hunting pictures';
+
+    // Marked by the author, who sees it as it is. Others press to see it.
+    await pepper.goto(`${origin}/following`);
+    await pepper.locator('.column > .writer').getByRole('button', { name: 'NSFW' }).click();
+    await write(pepper, words, 'Everyone');
+    await eventually(() => sql(`select nsfw from posts where text = '${words}'`) === 't', 'posted as marked');
+    assert.equal(await pepper.locator('.column > .writer').getByRole('button', { name: 'NSFW' }).getAttribute('aria-pressed'), 'false', 'the next one starts unmarked');
+    const id = sql(`select id from posts where text = '${words}'`);
+    await post(pepper, words).locator('span.nsfw').waitFor();
+    for (const page of [pepper, luna]) await page.goto(`${origin}/p/${id}`);
+    await plate(luna).waitFor();
+    assert.equal(await luna.getByText(words).count(), 0, 'nothing of it is in the page');
+    await shot(luna, 'nsfw-covered');
+    await plate(luna).click();
+    await post(luna, words).waitFor();
+    await luna.getByRole('button', { name: 'NSFW. Cover it again' }).click();
+    await plate(luna).waitFor();
+
+    // The author unmarks it while changing it.
+    await more(pepper, 'Edit');
+    await pepper.locator('.editor').getByRole('button', { name: 'NSFW' }).click();
+    await shot(pepper, 'nsfw-edit');
+    await button(pepper, 'Save').click();
+    await eventually(() => sql(`select nsfw from posts where id = '${id}'`) === 'f', 'unmarked');
+    await luna.reload();
+    await post(luna, words).waitFor();
+
+    // For herself only, which stays.
+    await more(luna, 'Mark as NSFW for me');
+    await plate(luna).waitFor();
+    await eventually(() => sql(`select count(*) from nsfw_mine where id = '${id}'`) === '1', 'kept');
+    await luna.reload();
+    await plate(luna).waitFor();
+    assert.equal(sql(`select nsfw from posts where id = '${id}'`), 'f');
+    await more(luna, 'Not NSFW for me');
+    await post(luna, words).waitFor();
+
+    // The server's admin marks it for everyone, and the author can't take that back. Then it is hidden.
+    sql("update accounts set admin = true where name = 'figwort'");
+    await mochi.goto(`${origin}/p/${id}`);
+    await more(mochi, 'Mark as NSFW');
+    await eventually(() => sql(`select nsfw_forced from posts where id = '${id}'`) === 't', 'marked by the admin');
+    await pepper.reload();
+    await pepper.locator('article.post span.nsfw').waitFor();
+    await pepper.locator('article.post').getByRole('button', { name: 'More', exact: true }).click();
+    assert.equal(await button(pepper, 'Not NSFW').count(), 0);
+    await pepper.keyboard.press('Escape');
+    await more(mochi, 'Hide from everyone');
+    await eventually(() => sql(`select hidden from posts where id = '${id}'`) === 't', 'hidden');
+    await mochi.getByText('Only whoever wrote it and the moderators can see it.').waitFor();
+    await shot(mochi, 'nsfw-hidden');
+    await pepper.reload();
+    await pepper.getByText('Hidden by a moderator.').waitFor();
+    await luna.reload();
+    await luna.locator('main.social').waitFor();
+    await wait(500);
+    assert.equal(await luna.locator('article.post').count(), 0);
+    await mochi.goto(`${origin}/reports`);
+    await mochi.getByRole('link', { name: 'Hidden posts' }).click();
+    await mochi.waitForURL(`${origin}/hidden`);
+    await mochi.locator('article.post').filter({ hasText: 'gromwell' }).waitFor();
+    await more(mochi, 'Show it to everyone again');
+    await eventually(() => sql(`select hidden from posts where id = '${id}'`) === 'f', 'shown again');
+
+    // In a channel it shows at once. What one marks for oneself stays with one.
+    const room = link && sql("select '/s/' || space || '/' || id from channels where name = 'general' and space = (select id from spaces where name = 'Shed')");
+    for (const page of [mochi, pepper, luna]) await page.goto(origin + room);
+    await say(pepper, 'A mouse, sort of');
+    await seen(luna, 'A mouse, sort of');
+    await message(luna, 'A mouse, sort of').hover();
+    assert.equal(await button(luna, 'Mark as NSFW').count(), 0);
+    await button(luna, 'Mark as NSFW for me').click();
+    await plate(luna).waitFor();
+    assert.equal(await plate(mochi).count(), 0);
+    await luna.locator('.row', { has: plate(luna) }).hover();
+    await button(luna, 'Not NSFW for me').click();
+    await seen(luna, 'A mouse, sort of');
+    await message(mochi, 'A mouse, sort of').hover();
+    await button(mochi, 'Mark as NSFW').click();
+    await plate(luna).waitFor();
+    await message(pepper, 'A mouse, sort of').locator('span.nsfw').waitFor();
+    await shot(luna, 'nsfw-message');
+    await plate(luna).click();
+    await seen(luna, 'A mouse, sort of');
   },
 
   /** BLOCKING a person: what they write is shown closed, their DM goes, and they can be unblocked. */

@@ -101,7 +101,7 @@ pub fn ActivityList() -> Element {
     let online = (app.status)() == Status::Online;
     let all = list();
     rsx! {
-        div { id: "{id}", class: "feed", tabindex: "0", role: "region", "aria-label": "Activity",
+        div { id: "{id}", class: "feed", tabindex: "0", role: "region", "aria-label": "Notifications",
             div { class: "column",
                 if let Some((all, more)) = all {
                     if all.is_empty() {

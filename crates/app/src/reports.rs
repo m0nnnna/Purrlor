@@ -62,6 +62,8 @@ fn outcome(outcome: Outcome, about: &Reported) -> String {
         Outcome::Deleted => format!("The {} was deleted", thing(about)),
         Outcome::Removed => "The author was removed from the Space".into(),
         Outcome::Banned => "The author was banned from the Space".into(),
+        Outcome::Nsfw => format!("The {} was marked as NSFW", thing(about)),
+        Outcome::Hidden => format!("The {} was hidden", thing(about)),
         Outcome::Dismissed | Outcome::Unknown => "Dismissed".into(),
     }
 }
@@ -91,6 +93,18 @@ fn delete(app: App, about: &Reported) -> Option<Action> {
         Reported::Stream { stream } => Some(Action::StreamDelete { stream }),
         Reported::Person { .. } | Reported::Unknown => None,
     }
+}
+
+/// What else can be done with it, short of deleting it.
+fn milder(about: &Reported) -> Vec<(&'static str, Action, Outcome)> {
+    let mut all = Vec::new();
+    if matches!(about, Reported::Message { .. } | Reported::Post { .. } | Reported::Comment { .. }) {
+        all.push(("Mark as NSFW", Action::NsfwMark { about: *about, nsfw: true }, Outcome::Nsfw));
+    }
+    if let Reported::Post { post } = *about {
+        all.push(("Hide post", Action::PostHide { post, hidden: true }, Outcome::Hidden));
+    }
+    all
 }
 
 /// A list from the server, and whether there is more of it, or why there is none.
@@ -191,6 +205,7 @@ pub fn Reports(space: Option<Id>) -> Element {
                         button { key: "{name}", class: "wide", r#type: "button", "aria-pressed": if done() == which { "true" } else { "false" }, onclick: move |_| if *done.peek() != which { all.set(None); done.set(which); }, "{name}" }
                     }
                 }
+                To { at: At::Feed(Feed::Hidden), class: "link", "Hidden posts" }
                 match all() {
                     None => rsx! { p { class: "quiet", role: "status", "Loading…" } },
                     Some(Err(why)) => rsx! { p { class: "wrong", "{why}" } },
@@ -221,6 +236,12 @@ pub fn Reports(space: Option<Id>) -> Element {
                                         }
                                         To { at: At::Person(social::handle(&report.author.name, &social::home(app))), class: "link", "Their profile" }
                                         if report.done.is_none() {
+                                            for (name, action, how) in milder(&report.about).into_iter().filter(|_| !report.is_hearsay()) {
+                                                button { key: "{name}", class: "link", r#type: "button",
+                                                    onclick: { let id = report.id; move |_| { let action = action.clone(); async move { if app.settle(action).await { close.call((id, how)); } } } },
+                                                    "{name}"
+                                                }
+                                            }
                                             if let Some(action) = delete(app, &report.about) {
                                                 button { class: "link danger", r#type: "button",
                                                     onclick: { let (what, id, action) = (thing(&report.about), report.id, action.clone()); move |_| sure.set(Some(Sure { title: format!("Delete this {what}?"), yes: "Delete it", report: id, action: action.clone(), outcome: Outcome::Deleted })) },

@@ -7,6 +7,7 @@ mod marks;
 mod members;
 mod mentions;
 mod notify;
+mod nsfw;
 mod old;
 mod posts;
 mod reports;
@@ -111,10 +112,12 @@ pub async fn act(app: &App, who: &Who, action: Action) -> Result<(LogId, i64)> {
 /// All of it, or nothing.
 async fn attempt(app: &App, who: &Who, action: Action) -> Result<((LogId, i64), Option<embed::On>, Vec<String>)> {
     let mut write = Write::begin(&app.db).await?;
+    // What an admin decides about another server's post for this server is written into the copy.
+    let here = crate::peers::for_here(write.db(), who, &action).await?;
     let (mut links, mut freed) = (None, Vec::new());
     // What it is done to, which `route` found to be here, or nowhere.
     let at = action.space().map(|space| ("select exists (select from spaces where id = $1 and home is not null)", space))
-        .or_else(|| action.post().map(|post| ("select exists (select from posts where id = $1 and home is not null)", post)));
+        .or_else(|| action.post().filter(|_| !here).map(|post| ("select exists (select from posts where id = $1 and home is not null)", post)));
     let done = Doing { app, who, write: &mut write, links: &mut links, freed: &mut freed }.perform(action).await?;
     // A copy of it may have come since. Nothing is ever written into one from here: asked again, it goes to its home.
     if let Some((elsewhere, id)) = at && sqlx::query_scalar(elsewhere).bind(id.0).fetch_one(write.db()).await? {
@@ -172,9 +175,12 @@ impl Doing<'_> {
             Action::PollEnd { space, channel, message } => self.poll_end(space, channel, message).await,
             Action::ReportCreate { report, about, reason, text } => self.report_create(report, about, &reason, &text).await,
             Action::ReportClose { space, report, outcome } => self.report_close(space, report, outcome).await,
+            Action::NsfwMark { about, nsfw } => self.nsfw_mark(about, nsfw).await,
+            Action::NsfwMine { id, nsfw } => self.nsfw_mine(id, nsfw).await,
+            Action::PostHide { post, hidden } => self.post_hide(post, hidden).await,
             Action::PersonBlock { account, blocked } => self.person_block(account, blocked).await,
-            Action::MessageSend { space, channel, message, text, reply, thread, poll, files, secret } => {
-                let marks = Marks { poll: poll.map(|poll| *poll), ..Marks::default() };
+            Action::MessageSend { space, channel, message, text, reply, thread, poll, files, secret, nsfw } => {
+                let marks = Marks { poll: poll.map(|poll| *poll), nsfw, ..Marks::default() };
                 let new = Message { id: message, n: 0, changed: 0, at: 0, by: self.who.name.clone(), text, reply, thread, marks, edited: false, deleted: false, files, mentions: Default::default(), embeds: Vec::new(), secret };
                 self.message_send(space, channel, new).await
             }
@@ -198,7 +204,13 @@ impl Doing<'_> {
             Action::KeysGot { recovered } => self.keys_got(recovered).await,
             Action::OldKeep { id, sealed, files } => self.old_keep(id, sealed, files).await,
             Action::OldDrop {} => self.old_drop().await,
-            Action::PostCreate { post, audience, text, files, repost, video } => self.post_create(post, audience, text, files, repost, video).await,
+            Action::PostCreate { post, audience, text, files, repost, video, nsfw } => {
+                let done = self.post_create(post, audience, text, files, repost, video).await?;
+                if nsfw {
+                    sqlx::query("update posts set nsfw = true where id = $1 and account = $2").bind(post.0).bind(self.who.account.0).execute(self.write.db()).await?;
+                }
+                Ok(done)
+            }
             Action::PostEdit { post, text, video } => self.post_edit(post, text, video).await,
             Action::PostView { post } => self.post_view(post).await,
             Action::StoryCreate { story, text, file } => self.story_create(story, text, file).await,
@@ -273,7 +285,7 @@ impl Doing<'_> {
         }
         here.need(Permission::MessageSend, Some(&there))?;
         if let Some(dm) = &here.space.dm {
-            if new.thread.is_some() || new.marks.poll.is_some() {
+            if new.thread.is_some() || new.marks.poll.is_some() || new.marks.nsfw {
                 return Err(Code::BadRequest.into());
             }
             if dm.pair {

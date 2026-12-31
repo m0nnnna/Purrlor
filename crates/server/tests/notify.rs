@@ -788,7 +788,7 @@ async fn a_dm_is_told_of_without_a_word_of_it(db: PgPool) {
     den.mochi.ok(Action::DmStart { space, channel, people: vec![den.luna.id] }).await;
     den.luna.live.send(FromApp::Use { active: true, notices: true, channel: None }).await;
     let secret = Some(Box::new(Secret { body: bytes(3, 256), seals, mls: None, from, signed: bytes(0, 64) }));
-    let send = |message| Action::MessageSend { space, channel, message, text: String::new(), reply: None, thread: None, poll: None, files: vec![], secret: secret.clone() };
+    let send = |message| Action::MessageSend { space, channel, message, text: String::new(), reply: None, thread: None, poll: None, files: vec![], secret: secret.clone(), nsfw: false };
     let message = Id::new();
     den.mochi.ok(send(message)).await;
     let notice = loop {
@@ -805,7 +805,7 @@ async fn a_dm_is_told_of_without_a_word_of_it(db: PgPool) {
 }
 
 fn posted(post: Id, text: &str) -> Action {
-    Action::PostCreate { post, audience: Audience::Public, text: text.into(), files: vec![], repost: None, video: None }
+    Action::PostCreate { post, audience: Audience::Public, text: text.into(), files: vec![], repost: None, video: None, nsfw: false }
 }
 
 fn commented(post: Id, text: &str) -> Action {

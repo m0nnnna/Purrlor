@@ -242,6 +242,7 @@ struct Said {
     by: String,
     text: String,
     files: Option<Vec<u8>>,
+    marks: Option<Vec<u8>>,
 }
 
 /// What goes for someone who has chosen nothing: a DM is always worth telling.
@@ -251,6 +252,9 @@ fn default_level(space: &Space) -> Level {
 
 /// What a notice says of a message.
 fn preview(said: &Said) -> String {
+    if said.marks.as_deref().and_then(|marks| purrlor_protocol::decode::<purrlor_protocol::Marks>(marks).ok()).is_some_and(|marks| marks.nsfw) {
+        return "sent something marked NSFW".into();
+    }
     let line = posts::preview(&said.text);
     if line.is_empty() && said.files.is_some() { "sent a file".into() } else { line }
 }
@@ -284,7 +288,7 @@ fn notice(app: &App, space: &Space, channel: (Id, &str), said: &Said, message: I
 type Candidate = (Uuid, Vec<Uuid>);
 
 /// A message's sender, text, files and who it mentions.
-type Row = (String, String, Option<Vec<u8>>, Option<Vec<Uuid>>);
+type Row = (String, String, Option<Vec<u8>>, Option<Vec<Uuid>>, Option<Vec<u8>>);
 
 /// Decides about one new message.
 async fn message_sent(app: &App, space_id: Id, channel_id: Id, message: Id) -> Result<()> {
@@ -302,10 +306,10 @@ async fn message_sent(app: &App, space_id: Id, channel_id: Id, message: Id) -> R
     if !wanted {
         return Ok(());
     }
-    let row: Option<Row> = sqlx::query_as("select by, text, files, mentioned from messages where id = $1 and channel = $2 and not deleted")
+    let row: Option<Row> = sqlx::query_as("select by, text, files, mentioned, marks from messages where id = $1 and channel = $2 and not deleted")
         .bind(message.0).bind(channel_id.0).fetch_optional(&mut *db).await?;
-    let Some((by, said, files, mentioned)) = row else { return Ok(()) };
-    let said = Said { by, text: said, files };
+    let Some((by, said, files, mentioned, marks)) = row else { return Ok(()) };
+    let said = Said { by, text: said, files, marks };
     let mentioned = mentioned.unwrap_or_default();
     let (Some(space), Some(channel)) = (read::space(app, &mut db, space_id).await?, read::channels(&mut db, space_id, Some(channel_id)).await?.pop()) else { return Ok(()) };
     let roles = read::roles(&mut db, space_id).await?;
@@ -536,8 +540,8 @@ async fn sending(app: App) {
     }
 }
 
-/// A message's ID, sender, text, files and whether it mentions them.
-type Newest = (Uuid, String, String, Option<Vec<u8>>, bool);
+/// A message's ID, sender, text, files, whether it mentions them, and its marks.
+type Newest = (Uuid, String, String, Option<Vec<u8>>, bool, Option<Vec<u8>>);
 
 /// What a push about these messages says now, or nothing if there is no longer anything to say.
 async fn still_worth_it(app: &App, key: Key, channel_id: Id, space_id: Id, ids: &[Id]) -> Result<Option<Notice>> {
@@ -561,15 +565,15 @@ async fn still_worth_it(app: &App, key: Key, channel_id: Id, space_id: Id, ids: 
     let blocked: Vec<String> = sqlx::query_scalar("select a.name from blocks b join accounts a on a.id = b.blocked where b.account = $1").bind(key.account.0).fetch_all(&mut *db).await?;
     let blocked: Vec<String> = blocked.iter().map(|name| app.full_name(name)).collect();
     let row: Option<Newest> = sqlx::query_as(
-        "select id, by, text, files, coalesce(mentioned && $4, false) from messages
+        "select id, by, text, files, coalesce(mentioned && $4, false), marks from messages
          where id = any($1) and channel = $2 and n > $3 and not deleted
  and by <> all($6) and ($5 or coalesce(mentioned && $4, false)) order by n desc limit 1",
     ).bind(ids.iter().map(|id| id.0).collect::<Vec<_>>()).bind(channel_id.0).bind(counts.read).bind(&mine).bind(level == Level::All).bind(&blocked).fetch_optional(&mut *db).await?;
-    let Some((id, by, said, files, mentioned)) = row else { return Ok(None) };
+    let Some((id, by, said, files, mentioned, marks)) = row else { return Ok(None) };
     if !level.wants(mentioned) {
         return Ok(None);
     }
-    Ok(Some(notice(app, &space, (channel_id, &channel.name), &Said { by, text: said, files }, Id(id), count.max(1))))
+    Ok(Some(notice(app, &space, (channel_id, &channel.name), &Said { by, text: said, files, marks }, Id(id), count.max(1))))
 }
 
 async fn deliver(app: &App, key: Key, waiting: Waiting) -> Result<()> {

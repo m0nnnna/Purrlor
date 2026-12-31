@@ -243,7 +243,7 @@ impl Actor {
         // Their words, so that a copy can be told from what it is a copy of.
         let text = format!("{} says {}", NAMES[self.me], self.random.random_range(0..1_000_000));
         let text = if self.random.random_range(0..5) == 0 { format!("{text} @{}:{}", NAMES[(self.me + 2) % 6], DOMAINS[home_of((self.me + 2) % 6)]) } else { text };
-        let created = self.tell(Action::MessageSend { space: place.id, channel, message, text: text.clone(), reply: None, thread: None, poll: None, files: vec![], secret: None }).await;
+        let created = self.tell(Action::MessageSend { space: place.id, channel, message, text: text.clone(), reply: None, thread: None, poll: None, files: vec![], secret: None, nsfw: false }).await;
         self.run.world.lock().unwrap().messages.insert(message, Said { channel, by: self.me, text, created, unsure: false, deleted: false });
     }
 
@@ -305,7 +305,7 @@ impl Actor {
             _ => (None, Some(Box::new(Poll { options: vec!["Tuna".into(), "Salmon".into(), "Both".into()], most: 1, hidden: false, ended: false, votes: vec![] })), "asks"),
         };
         let (message, text) = (Id::new(), format!("{} {about} {n}", NAMES[self.me]));
-        let created = self.tell(Action::MessageSend { space, channel, message, text: text.clone(), reply: None, thread, poll, files: vec![], secret: None }).await;
+        let created = self.tell(Action::MessageSend { space, channel, message, text: text.clone(), reply: None, thread, poll, files: vec![], secret: None, nsfw: false }).await;
         self.run.world.lock().unwrap().messages.insert(message, Said { channel, by: self.me, text, created, unsure: false, deleted: false });
     }
 
@@ -490,7 +490,7 @@ impl Actor {
         let text = format!("{} whispers {}", NAMES[self.me], self.random.random_range(0..1_000_000));
         let secret = Secret { body: ByteBuf::from(text.clone().into_bytes()), seals, mls: None, from: device, signed: bytes(0, 64) };
         let message = Id::new();
-        let created = self.tell(Action::MessageSend { space, channel, message, text: String::new(), reply: None, thread: None, poll: None, files: vec![], secret: Some(Box::new(secret)) }).await;
+        let created = self.tell(Action::MessageSend { space, channel, message, text: String::new(), reply: None, thread: None, poll: None, files: vec![], secret: Some(Box::new(secret)), nsfw: false }).await;
         self.run.world.lock().unwrap().messages.insert(message, Said { channel, by: self.me, text: String::new(), created, unsure: false, deleted: false });
     }
 

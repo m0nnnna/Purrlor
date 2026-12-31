@@ -2,10 +2,11 @@
 use dioxus::prelude::*;
 use purrlor_core::{protocol::{Answer, Hit, Id, Kind, Query}, text};
 
-use crate::{files, people::{self, use_blocked}, state::{At, Found, use_app, use_crowd}, ui::{Dialog, Field, Pick, Switch}, words};
+use crate::{files, nsfw::use_covers, people::{self, use_blocked}, state::{At, Found, use_app, use_crowd}, ui::{Dialog, Field, Pick, Switch}, words};
 
 #[component]
 pub fn Search(space: Id, channel: Option<Id>) -> Element {
+    let covers = use_covers();
     let app = use_app();
     let crowd = use_crowd();
     let blocked = use_blocked();
@@ -89,7 +90,7 @@ pub fn Search(space: Id, channel: Option<Id>) -> Element {
                                         app.go(At::Space(space, Some(channel)));
                                     },
                                     span { class: "head", b { {people::called(&crowd.read(), &message.by)} } span { "#{name(channel)}" } time { {words::moment(message.at, purrlor_core::now())} } }
-                                    span { class: "preview", {text::plain(&message.text).chars().take(200).collect::<String>()} }
+                                    span { class: "preview", if covers.over(message.id, message.marks.nsfw, false) { "NSFW" } else { {text::plain(&message.text).chars().take(200).collect::<String>()} } }
                                     if !message.files.is_empty() {
                                         small { {files::list(&message.files)} }
                                     }

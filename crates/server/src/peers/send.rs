@@ -46,6 +46,16 @@ async fn of_person(app: &App, account: Id) -> Result<Route> {
     Ok(server.map_or(Route::Unknown, |server| to(app, server.as_deref())))
 }
 
+/// Whether an admin does this to a post of another server for this server only: what is in no Space, and not
+/// their own.
+pub async fn for_here(db: &mut PgConnection, who: &Who, action: &Action) -> Result<bool> {
+    let post = match action {
+        Action::NsfwMark { about: Reported::Post { post }, .. } | Action::PostHide { post, .. } if who.admin => post,
+        _ => return Ok(false),
+    };
+    Ok(sqlx::query_scalar("select exists (select from posts where id = $1 and home is not null and space is null and account <> $2)").bind(post.0).bind(who.account.0).fetch_one(db).await?)
+}
+
 /// Where something is done.
 pub async fn route(app: &App, who: &Who, action: &Action) -> Result<Route> {
     if app.peers.none() && !matches!(action, Action::SpaceJoin { server: Some(_), .. }) {
@@ -55,6 +65,9 @@ pub async fn route(app: &App, who: &Who, action: &Action) -> Result<Route> {
         return of_space(app, space).await;
     }
     if let Some(post) = action.post() {
+        if for_here(&mut *app.db.acquire().await?, who, action).await? {
+            return Ok(Route::Here);
+        }
         return of_post(app, post).await;
     }
     match action {

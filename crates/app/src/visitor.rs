@@ -25,6 +25,7 @@ async fn get<T: serde::de::DeserializeOwned>(path: String) -> Result<T, Failure>
 pub fn Public(onin: EventHandler<()>) -> Element {
     use_context_provider(|| Visitor);
     social::provide();
+    crate::nsfw::provide();
     let app = use_app();
     // Whether they asked to get in, and then whether to make an account.
     let mut asking = use_signal(|| None::<bool>);

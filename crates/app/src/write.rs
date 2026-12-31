@@ -6,7 +6,7 @@ use purrlor_core::{protocol::{Action, Audience, File, Id, MAX_POST_FILES, MAX_TE
 use serde_json::{Value, json};
 
 use crate::{
-    chat::done, emotes::{self, Emotes, Picker, Suggestions}, mentions::{self, Offer, Offers}, page, social::{allowed, audience_name, audiences, handle, home, timed_out, use_social},
+    chat::done, emotes::{self, Emotes, Picker, Suggestions}, mentions::{self, Offer, Offers}, nsfw::Toggle, page, social::{allowed, audience_name, audiences, handle, home, timed_out, use_social},
     state::{App, use_app}, ui::{Field, Icon, Pick}, upload::{Chosen, Sending, limit, use_uploads_checked},
     video::{ThumbChoice, is_playable, part, use_thumbnail},
 };
@@ -230,6 +230,7 @@ pub fn Compose(#[props(default)] space: Option<Id>, repost: Option<Rc<Post>>, on
     // One video alone can go on WATCH too, which asks for a title and nothing else.
     let mut attached = use_signal(Vec::<Sending>::new);
     let mut watched = use_signal(|| false);
+    let mut nsfw = use_signal(|| false);
     let mut title = use_signal(String::new);
     let thumb = use_hook(|| format!("watch-thumb-{}", Id::new()));
     let mut thumbnail = use_thumbnail(thumb.clone());
@@ -278,7 +279,7 @@ pub fn Compose(#[props(default)] space: Option<Id>, repost: Option<Rc<Post>>, on
             }
             None => None,
         };
-        social.act(app, Action::PostCreate { post: Id::new(), audience, text, files, repost: original.map(|(post, _)| post), video });
+        social.act(app, Action::PostCreate { post: Id::new(), audience, text, files, repost: original.map(|(post, _)| post), video, nsfw: nsfw.replace(false) });
         watched.set(false);
         title.set(String::new());
         if let Some(onsent) = onsent {
@@ -317,6 +318,7 @@ pub fn Compose(#[props(default)] space: Option<Id>, repost: Option<Rc<Post>>, on
                     attached.set(now);
                 }
             },
+            Toggle { on: nsfw }
             if audience == Audience::Public && repost.is_none() {
                 p { class: "quiet reach", "Anyone on the web can see this, even without signing in." }
             }
@@ -349,9 +351,9 @@ pub fn Compose(#[props(default)] space: Option<Id>, repost: Option<Rc<Post>>, on
     }
 }
 
-/// A post or a comment being changed.
+/// A post or a comment being changed, and whether it is marked if that can be changed too.
 #[component]
-pub fn Edit(id: String, text: String, most: usize, empty: bool, onsave: EventHandler<String>, oncancel: EventHandler<()>) -> Element {
+pub fn Edit(id: String, text: String, most: usize, empty: bool, mark: Option<Signal<bool>>, onsave: EventHandler<String>, oncancel: EventHandler<()>) -> Element {
     let app = use_app();
     let emotes = use_memo(move || emotes_of(app, None));
     let first = use_hook(|| text::without_emotes(&text, &emotes.peek()));
@@ -384,6 +386,9 @@ pub fn Edit(id: String, text: String, most: usize, empty: bool, onsave: EventHan
                 },
             }
             div { class: "row",
+                if let Some(mark) = mark {
+                    Toggle { on: mark }
+                }
                 button { class: "link", r#type: "button", onclick: move |_| oncancel.call(()), "Cancel" }
                 button { class: "link", r#type: "button", onclick: move |_| save.call(()), "Save" }
             }

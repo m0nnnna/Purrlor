@@ -98,6 +98,14 @@ pub enum Change {
     MessageReacted { id: Id, what: String, on: bool },
     #[serde(rename = "message.pinned")]
     MessagePinned { id: Id, pinned: bool },
+    /// It was marked not safe for work, or that was taken back. `forced`: by a moderator.
+    #[serde(rename = "message.nsfw")]
+    MessageNsfw {
+        id: Id,
+        nsfw: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        forced: bool,
+    },
     /// What whoever did it chooses now, in place of what they chose before.
     #[serde(rename = "poll.voted")]
     PollVoted { id: Id, options: Vec<u32> },
@@ -138,6 +146,9 @@ pub enum Change {
     /// They want nothing more to do with someone, or again.
     #[serde(rename = "person.blocked")]
     PersonBlocked { person: Account, blocked: bool },
+    /// They want a post, comment or message covered as not safe for work, for themselves only, or no more.
+    #[serde(rename = "nsfw.mine")]
+    NsfwMine { id: Id, nsfw: bool },
     /// How much they want to hear from a Space or a channel. Without one it goes back to the default.
     #[serde(rename = "notify.level")]
     Level {
@@ -397,6 +408,9 @@ pub enum Snapshot {
         /// Those they have blocked.
         #[serde(default)]
         blocked: Vec<Account>,
+        /// What they have covered for themselves.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        nsfw: Vec<Id>,
     },
     /// Only the channels this person can see. `me` is their own membership.
     Space {

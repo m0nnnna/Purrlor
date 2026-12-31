@@ -87,12 +87,12 @@ fn a_story() -> Story {
 }
 
 fn a_post() -> Post {
-    let original = Post { id: id(20), n: 4, at: 7, by: a_person(), audience: Audience::Public, text: "meow".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 0, comments: 0, reposts: 1, liked: false, reposted: None, repost: false, original: None, video: None };
-    Post { id: id(21), n: 5, audience: Audience::Space(id(1)), edited: true, files: vec![a_file()], embeds: vec![an_embed()], mentions: vec!["@tom:purr.example".into()], likes: 3, comments: 2, liked: true, reposted: Some(id(22)), repost: true, original: Some(Box::new(original.clone())), video: Some(Box::new(a_video())), ..original }
+    let original = Post { id: id(20), n: 4, at: 7, by: a_person(), audience: Audience::Public, text: "meow".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 0, comments: 0, reposts: 1, liked: false, reposted: None, repost: false, original: None, video: None, nsfw: false, nsfw_forced: false, hidden: false };
+    Post { id: id(21), n: 5, audience: Audience::Space(id(1)), edited: true, files: vec![a_file()], embeds: vec![an_embed()], mentions: vec!["@tom:purr.example".into()], likes: 3, comments: 2, liked: true, reposted: Some(id(22)), repost: true, original: Some(Box::new(original.clone())), video: Some(Box::new(a_video())), nsfw: true, nsfw_forced: true, hidden: true, ..original }
 }
 
 fn a_comment() -> Comment {
-    Comment { id: id(23), n: 2, at: 7, by: a_person(), text: "purr".into(), edited: true, reply: Some(Answered { comment: id(24), by: a_person() }), files: vec![a_file()], mentions: vec!["@tom:purr.example".into()] }
+    Comment { id: id(23), n: 2, at: 7, by: a_person(), text: "purr".into(), edited: true, reply: Some(Answered { comment: id(24), by: a_person() }), files: vec![a_file()], mentions: vec!["@tom:purr.example".into()], nsfw: true, nsfw_forced: true }
 }
 
 fn a_style() -> PageStyle {
@@ -157,7 +157,7 @@ fn every_frame_reads_back() {
         Action::MemberUnban { space, account: id(4) },
         Action::InviteCreate { space, invite: id(5), uses: Some(1), hours: None },
         Action::InviteDelete { space, invite: id(5) },
-        Action::MessageSend { space, channel, message: message_id, text: "hi".into(), reply: None, thread: None, poll: None, files: vec![a_file()], secret: Some(secret()) },
+        Action::MessageSend { space, channel, message: message_id, text: "hi".into(), reply: None, thread: None, poll: None, files: vec![a_file()], secret: Some(secret()), nsfw: true },
         Action::MessageUnembed { space, channel, message: message_id, url: "https://a.example".into() },
         Action::EmoteAdd { space, emote: id(8), name: "blep".into(), media: a_file().media },
         Action::EmoteRename { space, emote: id(8), name: "blop".into() },
@@ -177,9 +177,13 @@ fn every_frame_reads_back() {
         Action::OldKeep { id: id(3), sealed: bytes(), files: vec!["purr.example/abc".into()] },
         Action::OldDrop {},
         Action::VoiceMute { space, account: id(4), muted: true },
-        Action::PostCreate { post: id(21), audience: Audience::Space(space), text: "meow".into(), files: vec![a_file()], repost: Some(id(20)), video: None },
-        Action::PostCreate { post: id(21), audience: Audience::Public, text: String::new(), files: vec![a_file()], repost: None, video: Some(Box::new(a_video())) },
+        Action::PostCreate { post: id(21), audience: Audience::Space(space), text: "meow".into(), files: vec![a_file()], repost: Some(id(20)), video: None, nsfw: false },
+        Action::PostCreate { post: id(21), audience: Audience::Public, text: String::new(), files: vec![a_file()], repost: None, video: Some(Box::new(a_video())), nsfw: false },
         Action::PostEdit { post: id(21), text: "mew".into(), video: None },
+        Action::NsfwMark { about: Reported::Post { post: id(21) }, nsfw: true },
+        Action::NsfwMark { about: Reported::Message { space, channel, message: message_id }, nsfw: false },
+        Action::NsfwMine { id: id(21), nsfw: true },
+        Action::PostHide { post: id(21), hidden: true },
         Action::PostEdit { post: id(21), text: "mew".into(), video: Some(Box::new(VideoChange { title: Some("Naps".into()), thumbnail: Some(a_file()) })) },
         Action::PostView { post: id(21) },
         Action::StoryCreate { story: id(30), text: "purr".into(), file: Some(Box::new(a_file())) },
@@ -216,7 +220,7 @@ fn every_frame_reads_back() {
         same(FromApp::Do { id: 3, action });
     }
 
-    for query in [Query::Feed { feed: Feed::Person(id(4)), before: Some(5), files: true, videos: false }, Query::Feed { feed: Feed::WatchFollowing, before: None, files: false, videos: false }, Query::Feed { feed: Feed::Person(id(4)), before: None, files: false, videos: true }, Query::Videos { text: "nap".into(), before: Some(5) }, Query::Stories { home: true }, Query::Streams { by: Some(id(4)), before: Some(5) }, Query::Stream { stream: id(40) }, Query::StreamLines { stream: id(40), before: 5 }, Query::StreamSetup {}, Query::StreamMuted {}, Query::Post { post: id(21) }, Query::Comments { post: id(21), before: 5 }, Query::Profile { name: "@mochi:purr.example".into() }, Query::People { accounts: vec![id(4)] }, Query::Follows {}, Query::Activity { before: Some(5) }, Query::Keys {}, Query::DmKeys { space, claim: true }, Query::Voice { space, channel }, Query::Members { space, after: Some(id(4)) }, Query::Invites { space }, Query::Invite { invite: id(5), server: None }, Query::Bans { space }, Query::Audit { space, before: Some(9) }, Query::Media { media: vec!["ab".into()] }, Query::Upload { upload: id(3), size: 5 }, Query::Search { space, channel: Some(channel), text: "cat".into(), author: Some("@mochi:x".into()), files: true, links: false, before: Some((3, id(4))) }] {
+    for query in [Query::Feed { feed: Feed::Person(id(4)), before: Some(5), files: true, videos: false }, Query::Feed { feed: Feed::WatchFollowing, before: None, files: false, videos: false }, Query::Feed { feed: Feed::Hidden, before: None, files: false, videos: false }, Query::Feed { feed: Feed::Person(id(4)), before: None, files: false, videos: true }, Query::Videos { text: "nap".into(), before: Some(5) }, Query::Stories { home: true }, Query::Streams { by: Some(id(4)), before: Some(5) }, Query::Stream { stream: id(40) }, Query::StreamLines { stream: id(40), before: 5 }, Query::StreamSetup {}, Query::StreamMuted {}, Query::Post { post: id(21) }, Query::Comments { post: id(21), before: 5 }, Query::Profile { name: "@mochi:purr.example".into() }, Query::People { accounts: vec![id(4)] }, Query::Follows {}, Query::Activity { before: Some(5) }, Query::Keys {}, Query::DmKeys { space, claim: true }, Query::Voice { space, channel }, Query::Members { space, after: Some(id(4)) }, Query::Invites { space }, Query::Invite { invite: id(5), server: None }, Query::Bans { space }, Query::Audit { space, before: Some(9) }, Query::Media { media: vec!["ab".into()] }, Query::Upload { upload: id(3), size: 5 }, Query::Search { space, channel: Some(channel), text: "cat".into(), author: Some("@mochi:x".into()), files: true, links: false, before: Some((3, id(4))) }] {
         same(FromApp::Get { id: 4, query });
     }
     let (by, at) = ("@mochi:purr.example".to_owned(), 7);
@@ -276,7 +280,7 @@ fn every_frame_reads_back() {
     same(FromApp::Use { active: true, notices: true, channel: Some(channel) });
     same(FromApp::Shown { message: message_id });
     same(FromServer::Notice(Notice { title: "t".into(), body: "b".into(), url: "/s".into(), tag: "c".into(), message: Some(message_id), quiet: true }));
-    let state = Snapshot::Account { account: Account { id: id(4), name: "@mochi:purr.example".into() }, spaces: vec![space], levels: vec![LevelSet { space, channel: None, level: Level::Nothing }], security: vec![SecurityNote { n: 1, at: 2, what: "password".into(), session: None }], blocked: vec![] };
+    let state = Snapshot::Account { account: Account { id: id(4), name: "@mochi:purr.example".into() }, spaces: vec![space], levels: vec![LevelSet { space, channel: None, level: Level::Nothing }], security: vec![SecurityNote { n: 1, at: 2, what: "password".into(), session: None }], blocked: vec![], nsfw: vec![id(21)] };
     same(FromServer::Snapshot { log: LogId::Account(id(4)), at: Position { epoch: 1, n: 1 }, state });
 }
 
@@ -295,6 +299,8 @@ fn every_change_reads_back() {
         Change::MessageNew(message()),
         Change::MessageEdited(message()),
         Change::MessageDeleted { id: id(9), thread: None },
+        Change::MessageNsfw { id: id(9), nsfw: true, forced: true },
+        Change::NsfwMine { id: id(9), nsfw: true },
         Change::VoiceJoined(in_call()),
         Change::VoiceLeft { channel: id(2), account: id(4) },
         Change::SpaceJoined { space: id(1) },
@@ -334,7 +340,7 @@ fn everything_between_servers() -> (Vec<FromPeer>, Vec<ToPeer>, Vec<PeerAsk>) {
             ToPeer::Batch { space: id(1), epoch: 2, from: 5, to: 9, events: vec![event], state: Some(a_state()) }, ToPeer::Gone { space: id(1) }, ToPeer::News { at, news },
         ],
         vec![
-            PeerAsk::Do { by: by.clone(), session: id(6), action: Action::MessageSend { space: id(1), channel: id(2), message: id(3), text: "hi".into(), reply: None, thread: None, poll: None, files: vec![a_file()], secret: None }, known: vec![a_file()] },
+            PeerAsk::Do { by: by.clone(), session: id(6), action: Action::MessageSend { space: id(1), channel: id(2), message: id(3), text: "hi".into(), reply: None, thread: None, poll: None, files: vec![a_file()], secret: None, nsfw: false }, known: vec![a_file()] },
             PeerAsk::Get { by, session: id(6), query: Query::Post { post: id(8) } }, PeerAsk::Before { space: id(1), channel: id(2), before: 40 }, PeerAsk::Keys { accounts: vec![id(4)], claim: true },
             PeerAsk::Tell { told }, PeerAsk::Tell { told: Told::Move { account: id(5), space: id(1), channel: id(2) } },
         ],
@@ -363,7 +369,7 @@ fn version_1_between_servers_still_reads() {
         "ask" => "do", "as" => { "id" => luna, "name" => "@luna:other.example" }, "session" => luna,
         "action" => "message.send", "data" => { "space" => space, "channel" => channel, "message" => luna, "text" => "hi" }
     }).expect("a value");
-    let action = Action::MessageSend { space: id(1), channel: id(2), message: id(5), text: "hi".into(), reply: None, thread: None, poll: None, files: vec![], secret: None };
+    let action = Action::MessageSend { space: id(1), channel: id(2), message: id(5), text: "hi".into(), reply: None, thread: None, poll: None, files: vec![], secret: None, nsfw: false };
     assert_eq!(decode::<PeerAsk>(&encode(&asked)), Ok(PeerAsk::Do { by: Account { id: id(5), name: "@luna:other.example".into() }, session: id(5), action, known: vec![] }));
     let asked = cbor!({ "ask" => "before", "space" => space, "channel" => channel, "before" => 40 }).expect("a value");
     assert_eq!(decode::<PeerAsk>(&encode(&asked)), Ok(PeerAsk::Before { space: id(1), channel: id(2), before: 40 }));
@@ -384,13 +390,13 @@ fn version_1_still_reads() {
         "data" => { "space" => "00000000-0000-0000-0000-000000000001", "channel" => "00000000-0000-0000-0000-000000000002",
                     "message" => "00000000-0000-0000-0000-000000000003", "text" => "morning **all**" }
     }).expect("a value");
-    let action = Action::MessageSend { space: id(1), channel: id(2), message: id(3), text: "morning **all**".into(), reply: None, thread: None, poll: None, files: vec![], secret: None };
+    let action = Action::MessageSend { space: id(1), channel: id(2), message: id(3), text: "morning **all**".into(), reply: None, thread: None, poll: None, files: vec![], secret: None, nsfw: false };
     assert_eq!(decode::<FromApp>(&encode(&sent)), Ok(FromApp::Do { id: 31, action }));
 
     // Posts from before there were videos.
     let post = "00000000-0000-0000-0000-000000000003";
     let sent = cbor!({ "t" => "do", "id" => 32, "action" => "post.create", "data" => { "post" => post, "audience" => "public", "text" => "hi" } }).expect("a value");
-    let action = Action::PostCreate { post: id(3), audience: Audience::Public, text: "hi".into(), files: vec![], repost: None, video: None };
+    let action = Action::PostCreate { post: id(3), audience: Audience::Public, text: "hi".into(), files: vec![], repost: None, video: None, nsfw: false };
     assert_eq!(decode::<FromApp>(&encode(&sent)), Ok(FromApp::Do { id: 32, action }));
     let sent = cbor!({ "t" => "do", "id" => 33, "action" => "post.edit", "data" => { "post" => post, "text" => "ho" } }).expect("a value");
     assert_eq!(decode::<FromApp>(&encode(&sent)), Ok(FromApp::Do { id: 33, action: Action::PostEdit { post: id(3), text: "ho".into(), video: None } }));
