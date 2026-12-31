@@ -327,8 +327,9 @@ cp "$WORK/whole" "$DRIVE/images/$FILE"
 shared "$SLOW"; code=$?
 check "a whole one is, and the server starts it" '[ $code -eq 0 ] && cmp -s "$WORK/whole" "$SLOW/images/$FILE" && [ "$(head_of "$SLOW")" = "$(head_of "$FAST")" ] && grep -q "docker load" "$LOG" && grep -q "up -d" "$LOG" && ! grep -q " build" "$LOG"'
 shared "$SLOW"; code=$?; check "again: nothing new to load" '[ $code -eq 0 ] && ! grep -q "docker load" "$LOG"'
-for word in five six; do commit "$word"; publish; push_it; shared "$SLOW"; done
-check "two images are kept" '[ "$(find "$SLOW/images" -name "purrlor-server-*" | wc -l)" -eq 2 ] && [ -f "$SLOW/images/purrlor-server-$(head_of "$FAST" | cut -c1-12).tar.gz" ]'
+# Even where the older ones look newer, or as old: some systems tell files apart by the second only.
+for word in five six; do touch -t 203001010000 "$DRIVE"/images/purrlor-server-* "$SLOW"/images/purrlor-server-*; commit "$word"; publish; push_it; shared "$SLOW"; done
+check "two images are kept, and the new one always" '[ "$(find "$SLOW/images" -name "purrlor-server-*" | wc -l)" -eq 2 ] && [ -f "$SLOW/images/purrlor-server-$(head_of "$FAST" | cut -c1-12).tar.gz" ]'
 
 # --- people --------------------------------------------------------------------------------------
 
