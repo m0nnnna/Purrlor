@@ -369,7 +369,7 @@ phone, not the camera directly. A notification of something read elsewhere stays
 
 The screens for posts are `app/src/feed.rs` (their frame and a feed), `card.rs` (a post), `thread.rs` (a post with its
 comments), `write.rs` (the boxes), `profile.rs` and `activity.rs`, and `social.rs` is what they share. Their places are
-`/home`, `/everyone`, `/s/<space>/posts`, `/p/<post>`, `/u/<name>` and `/activity`, and for videos `/watch`,
+`/` (the home page), `/following`, `/everyone`, `/s/<space>/posts`, `/p/<post>`, `/u/<name>` and `/activity`, and for videos `/watch`,
 `/watch/following` and `/watch/search/<words>` (and for streams `/watch/live`).
 
 - **Posts aren't in the store.** A screen asks for a page, and `Social` keeps the last eight feeds, one post with its
