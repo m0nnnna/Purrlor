@@ -228,8 +228,8 @@ impl<'a> Writer<'a> {
         self.spaces.insert(room.id.clone(), space);
         let named = |text: &str, unnamed: &str| Some(say::cut(text, 100)).filter(|name| !name.is_empty()).unwrap_or(unnamed.into());
         let words: Vec<String> = room.set("xyz.nekous.moderation")["blocked_words"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|word| say::cut(word, MAX_WORD)).filter(|word| !word.is_empty()).take(MAX_WORDS).collect();
-        sqlx::query("insert into spaces (id, name, owner, description, public, words) values ($1, $2, $3, $4, $5, $6)")
-            .bind(space.0).bind(named(text(room.set("m.room.name"), &["name"]), "Space")).bind(owner).bind(say::cut(text(room.set("m.room.topic"), &["topic"]), 1000)).bind(room.public).bind(words).execute(&mut *self.db).await?;
+        sqlx::query("insert into spaces (id, name, owner, description, public, words, icon) values ($1, $2, $3, $4, $5, $6, $7)")
+            .bind(space.0).bind(named(text(room.set("m.room.name"), &["name"]), "Space")).bind(owner).bind(say::cut(text(room.set("m.room.topic"), &["topic"]), 1000)).bind(room.public).bind(words).bind(self.picture(&room.set("m.room.avatar")["url"]).as_ref().map(File::hash)).execute(&mut *self.db).await?;
         self.log(LogId::Space(space), 0).await?;
 
         let roles = self.roles(space, room).await?;

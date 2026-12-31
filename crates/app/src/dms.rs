@@ -406,7 +406,7 @@ pub fn DmPeople(space: Id) -> Element {
     let me = there.me.account;
     let rename = move |event: FormEvent| async move {
         event.prevent_default();
-        if app.settle(Action::SpaceChange { space, name: Some(name().trim().into()), description: None, public: None }).await {
+        if app.settle(Action::SpaceChange { space, name: Some(name().trim().into()), description: None, public: None, icon: None }).await {
             app.say("Renamed for everyone in it.");
         }
     };

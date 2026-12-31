@@ -220,12 +220,13 @@ impl Sight {
         if emote {
             return Ok(Some(file));
         }
-        // Profiles, stories and streams are for everyone with an account.
+        // Profiles, stories, streams and what a Space looks like are for everyone with an account.
         let posted: bool = sqlx::query_scalar(concat!(
             "select exists (select from profile_media where hash = $2) or exists (select from post_media x join posts p on p.id = x.post where x.hash = $2 and ", seen!("p", "$1"), ")
                 or exists (select from stories s where s.hash = $2 and ", live!("s"), ")
                 or exists (select from shown where account = $1 and hash = $2)
                 or exists (select from old_message_files where account = $1 and hash = $2)
+                or exists (select from spaces where icon = $2)
                 or exists (select from streams where cover_hash = $2) or exists (select from stream_setups where cover_hash = $2 and account = $1)"
         )).bind(self.account.0).bind(hash).fetch_one(&mut *db).await?;
         if posted {
@@ -543,7 +544,7 @@ macro_rules! unused {
     () => {
         "not exists (select from uploads where hash = m.hash) and not exists (select from lent where hash = m.hash) and not exists (select from shown where hash = m.hash) and not exists (select from message_media where hash = m.hash)
          and not exists (select from emotes where media = m.hash) and not exists (select from post_media where hash = m.hash)
-         and not exists (select from profile_media where hash = m.hash)
+         and not exists (select from profile_media where hash = m.hash) and not exists (select from spaces where icon = m.hash)
          and not exists (select from stories where hash = m.hash) and not exists (select from old_files where hash = m.hash and keep)
          and not exists (select from old_message_files where hash = m.hash)
          and not exists (select from streams where cover_hash = m.hash) and not exists (select from stream_setups where cover_hash = m.hash)"

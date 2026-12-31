@@ -88,6 +88,11 @@ pub async fn act(app: &App, who: &Who, action: Action) -> Result<(LogId, i64)> {
         Action::StoryCreate { .. } => app.buckets.take(format!("story {}", who.account), app.config.limits.stories)?,
         _ => {}
     }
+    unhurried(app, who, action).await
+}
+
+/// The same however often: for what the server does in someone's name.
+pub(crate) async fn unhurried(app: &App, who: &Who, action: Action) -> Result<(LogId, i64)> {
     let faced = matches!(&action, Action::ProfileChange { display, avatar, .. } if display.is_some() || avatar.is_some());
     let mut tries = 1;
     let (done, links, freed) = loop {
@@ -144,7 +149,7 @@ impl Doing<'_> {
     async fn perform(&mut self, action: Action) -> Done {
         match action {
             Action::SpaceCreate { space, name } => self.space_create(space, &name).await,
-            Action::SpaceChange { space, name, description, public } => self.space_change(space, name, description, public).await,
+            change @ Action::SpaceChange { .. } => self.space_change(change).await,
             Action::SpaceGive { space, account } => self.space_give(space, account).await,
             Action::SpaceDelete { space } => self.space_delete(space).await,
             Action::SpaceJoin { space, invite, .. } => self.space_join(space, invite).await,

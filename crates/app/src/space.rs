@@ -1,9 +1,11 @@
 //! A Space's settings and a channel's.
+use std::collections::BTreeSet;
+
 use dioxus::prelude::*;
 use purrlor_core::{Place, now, protocol::{Action, Answer, Audit, Ban, Channel, Code, Id, Invite, Kind, Permission, Permissions, Query, Role}};
 use serde_json::json;
 
-use crate::{emotes::EmoteSettings, host, notify::LevelPick, reports::Words, page, shell::{Under, when}, state::{Ask, Open, may, use_app}, ui::{Dialog, Field, Icon, Pick, Switch, Tabs, named}, words};
+use crate::{builder::{Arriving, Choose, Got}, emotes::EmoteSettings, social::Emblem, host, notify::LevelPick, reports::Words, page, shell::{Under, when}, state::{Ask, Open, may, use_app}, ui::{Dialog, Field, Icon, Pick, Switch, Tabs, named}, words};
 
 #[component]
 pub fn SpaceSettings(space: Id) -> Element {
@@ -50,12 +52,18 @@ fn Overview(space: Id) -> Element {
     let name = use_signal(|| first.as_ref().map(|there| there.space.name.clone()).unwrap_or_default());
     let description = use_signal(|| first.as_ref().map(|there| there.space.description.clone()).unwrap_or_default());
     let mut public = use_signal(|| first.as_ref().is_some_and(|there| there.space.public));
+    use_context_provider(|| Arriving(Signal::new(BTreeSet::new())));
+    let picture = move |icon: String| async move {
+        if app.settle(Action::SpaceChange { space, name: None, description: None, public: None, icon: Some(icon) }).await {
+            app.say("Saved.");
+        }
+    };
     let Some(there) = place() else { return rsx! {} };
     let owner = there.space.owner == there.me.account;
     let same = name.read().trim() == there.space.name && description.read().trim() == there.space.description && public() == there.space.public;
     let save = move |event: FormEvent| async move {
         event.prevent_default();
-        let action = Action::SpaceChange { space, name: Some(name().trim().into()), description: Some(description().trim().into()), public: Some(public()) };
+        let action = Action::SpaceChange { space, name: Some(name().trim().into()), description: Some(description().trim().into()), public: Some(public()), icon: None };
         if app.settle(action).await {
             app.say("Saved.");
         }
@@ -65,6 +73,13 @@ fn Overview(space: Id) -> Element {
     let delete = Ask { title: format!("Delete {called}?"), text: "Its channels and every message in them are gone for everyone, and can't be brought back.".into(), yes: "Delete the Space".into(), action: Action::SpaceDelete { space } };
     rsx! {
         if may(&there, Permission::SpaceManage, None) {
+            div { class: "row emblem",
+                Emblem { space: there.space.clone() }
+                Choose { id: "space-picture", label: "Choose a picture", crop: (1.0, 512), onpicked: move |got: Got| picture(got.file.media) }
+                if there.space.icon.is_some() {
+                    button { class: "link", r#type: "button", onclick: move |_| picture(String::new()), "Remove it" }
+                }
+            }
             form { onsubmit: save,
                 Field { label: "Name", value: name, most: 100 }
                 Field { label: "Description", value: description, most: 1000 }

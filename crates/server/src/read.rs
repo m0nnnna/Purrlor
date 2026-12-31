@@ -95,9 +95,9 @@ pub async fn shape(app: &App, db: &mut PgConnection, id: Id, place: &Place) -> R
 }
 
 pub async fn space(app: &App, db: &mut PgConnection, id: Id) -> Result<Option<Space>> {
-    type Row = (String, String, Uuid, bool, Option<String>, Option<String>);
-    let row: Option<Row> = sqlx::query_as("select name, description, owner, public, dm, home from spaces where id = $1").bind(id.0).fetch_optional(&mut *db).await?;
-    let Some((name, description, owner, public, dm, server)) = row else { return Ok(None) };
+    type Row = (String, String, Uuid, bool, Option<String>, Option<String>, Option<String>);
+    let row: Option<Row> = sqlx::query_as("select name, description, owner, public, dm, home, icon from spaces where id = $1").bind(id.0).fetch_optional(&mut *db).await?;
+    let Some((name, description, owner, public, dm, server, icon)) = row else { return Ok(None) };
     let dm = match dm {
         Some(dm) => {
             let people: Vec<(Uuid, String)> = sqlx::query_as("select a.id, a.name from members m join accounts a on a.id = m.account where m.space = $1 order by m.since, a.id").bind(id.0).fetch_all(db).await?;
@@ -105,7 +105,7 @@ pub async fn space(app: &App, db: &mut PgConnection, id: Id) -> Result<Option<Sp
         }
         None => None,
     };
-    Ok(Some(Space { id, name, description, owner: Id(owner), public, dm, server }))
+    Ok(Some(Space { id, name, description, owner: Id(owner), public, dm, server, icon: icon.map(|hash| app.media_name(&hash)) }))
 }
 
 /// The number a member can read from: in a DM only what was written since they came.

@@ -91,7 +91,7 @@ async fn members_cannot_run_things(db: PgPool) {
     let none = Permissions::default;
     let (message, _) = den.mochi.live.say(space, channel, "mine").await;
     for action in [
-        Action::SpaceChange { space, name: Some("Dogs".into()), description: None, public: None },
+        Action::SpaceChange { space, name: Some("Dogs".into()), description: None, public: None, icon: None },
         Action::SpaceGive { space, account: den.tofu.id },
         Action::SpaceDelete { space },
         channel_create(space, Id::new(), "dogs"),
@@ -309,7 +309,7 @@ async fn timeouts_slowmode_and_announcements_hold(db: PgPool) {
 async fn invites_kicks_and_bans(db: PgPool) {
     let mut den = Den::new(db).await;
     let space = den.space;
-    den.mochi.ok(Action::SpaceChange { space, name: None, description: None, public: Some(false) }).await;
+    den.mochi.ok(Action::SpaceChange { space, name: None, description: None, public: Some(false), icon: None }).await;
     let mut miso = Cat::new(&den.server, "miso", 0).await;
     let join = |invite| Action::SpaceJoin { space, invite, server: None };
     miso.no(join(None), Code::NotFound).await;
@@ -431,7 +431,7 @@ async fn spaces_to_join_are_found(db: PgPool) {
     for (name, about, public) in [("Closed", "", false), ("Café Cats", "Naps & sun", true), ("50% Dogs", "", true)] {
         let Action::SpaceCreate { space, name } = make(name) else { panic!() };
         mochi.ok(Action::SpaceCreate { space, name }).await;
-        mochi.ok(Action::SpaceChange { space, name: None, description: Some(about.into()), public: Some(public) }).await;
+        mochi.ok(Action::SpaceChange { space, name: None, description: Some(about.into()), public: Some(public), icon: None }).await;
         made.push(space);
     }
     let [_, cats, dogs] = made[..] else { panic!() };

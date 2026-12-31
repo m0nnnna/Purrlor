@@ -188,8 +188,8 @@ async fn nobody_runs_a_dm(db: PgPool) {
         let (space, channel) = den.dm(both).await;
         let (role, account) = (Id::new(), den.luna.id);
         for action in [
-            Action::SpaceChange { space, name: None, description: Some("ours".into()), public: None },
-            Action::SpaceChange { space, name: Some("ours".into()), description: None, public: Some(true) },
+            Action::SpaceChange { space, name: None, description: Some("ours".into()), public: None, icon: None },
+            Action::SpaceChange { space, name: Some("ours".into()), description: None, public: Some(true), icon: None },
             Action::SpaceGive { space, account },
             Action::SpaceDelete { space },
             channel_create(space, Id::new(), "more"),
@@ -211,7 +211,7 @@ async fn nobody_runs_a_dm(db: PgPool) {
     let pair = den.mochi.dms(&den.server).await.into_iter().map(|dm| dm.0).find(|space| space.dm.as_ref().unwrap().pair).map_or(pair, |space| space.id);
     den.luna.no(Action::SpaceLeave { space: pair }, Code::Conflict).await;
     den.mochi.no(Action::DmAdd { space: pair, people: vec![den.tofu.id] }, Code::Forbidden).await;
-    den.mochi.no(Action::SpaceChange { space: pair, name: Some("us".into()), description: None, public: None }, Code::Forbidden).await;
+    den.mochi.no(Action::SpaceChange { space: pair, name: Some("us".into()), description: None, public: None, icon: None }, Code::Forbidden).await;
 }
 
 #[sqlx::test]
@@ -282,7 +282,7 @@ async fn a_group_dm_starts_for_someone_when_they_come(db: PgPool) {
     }
     assert_eq!(den.luna.live.open(space, channel, 0).await.2.len(), 2);
 
-    den.luna.ok(Action::SpaceChange { space, name: Some("Nap club".into()), description: None, public: None }).await;
+    den.luna.ok(Action::SpaceChange { space, name: Some("Nap club".into()), description: None, public: None, icon: None }).await;
     den.luna.ok(Action::SpaceLeave { space }).await;
     let there = den.mochi.dms(&den.server).await.remove(0).0;
     assert_eq!((there.name.as_str(), there.dm.unwrap().people.len()), ("Nap club", 3));

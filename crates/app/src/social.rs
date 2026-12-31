@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use purrlor_core::{Pending, now, protocol::{Action, Activity, Answer, Audience, Code, Comment, Feed, Id, Permission, Person, Post, Profile, Query, Reported}};
+use purrlor_core::{Pending, now, protocol::{Action, Activity, Answer, Audience, Code, Comment, Feed, Id, Permission, Person, Post, Profile, Query, Reported, Space}};
 
 use crate::{faces, files, host, state::{App, At, may, use_app}, stories, ui::Avatar, words};
 
@@ -599,6 +599,25 @@ pub fn Portrait(media: String, name: String, small: bool) -> Element {
                 "{words::initials(&name)}"
             }
         }
+    }
+}
+
+/// A Space's picture, or what stands for its name.
+#[component]
+pub fn Emblem(space: Space, #[props(default = true)] own: bool) -> Element {
+    let src = files::use_src(space.icon.clone().unwrap_or_default());
+    let inside = rsx! {
+        if let (Some(src), true) = (src(), space.icon.is_some()) {
+            img { src: "{src}&size=thumb", alt: "" }
+        } else {
+            {words::initials(&space.name)}
+        }
+    };
+    if !own {
+        return inside;
+    }
+    rsx! {
+        b { class: "avatar", style: "--hue:{words::hue(&space.id.to_string())}", "aria-hidden": "true", {inside} }
     }
 }
 

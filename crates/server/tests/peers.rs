@@ -244,7 +244,7 @@ async fn an_outage_loses_nothing(db: PgPool) {
     let other = Id::new();
     mochi.ok(channel_create(space, other, "second")).await;
     mochi.live.say(space, other, "in the second").await;
-    mochi.ok(Action::SpaceChange { space, name: Some("Dogs".into()), description: None, public: None }).await;
+    mochi.ok(Action::SpaceChange { space, name: Some("Dogs".into()), description: None, public: None, icon: None }).await;
     meow = meow.again().await;
     let two = Two { purr, meow };
     two.connected().await;
@@ -332,7 +332,7 @@ async fn nobody_is_put_into_a_space_by_its_server(db: PgPool) {
     let meow = Forger::new(2, MEOW);
     let joined = PeerAsk::Do { by: Account { id: tofu.id, name: tofu.name.clone() }, session: tofu.session, action: Action::SpaceJoin { space, invite: None, server: None }, known: vec![] };
     assert!(matches!(meow.ask(&two.purr, &joined).await, Some(FromServer::Done { .. })));
-    mochi.ok(Action::SpaceChange { space, name: Some("After".into()), description: None, public: None }).await;
+    mochi.ok(Action::SpaceChange { space, name: Some("After".into()), description: None, public: None, icon: None }).await;
     soon("the change", || async { (luna.sees(&two.meow, space).await?.0.name == "After").then_some(()) }).await;
     assert!(tofu.sees(&two.meow, space).await.is_none(), "tofu never asked to be there");
 }
@@ -361,6 +361,13 @@ async fn files_go_with_what_they_are_in(db: PgPool) {
     soon("it is fetched without anyone looking", || async { sqlx::query_scalar::<_, bool>("select here from media where hash = $1").bind(other.hash()).fetch_optional(&two.purr.db).await.unwrap().filter(|here| *here) }).await;
     let query = mochi.live.address(&other.media).await.expect("an address");
     assert_eq!(two.purr.fetch(&other.media, &query).await.bytes().await.unwrap(), theirs);
+
+    // The Space's own picture, for its people there and for who only has an invite.
+    let face = upload(&two.purr, &mochi.token, &png(40, 40, 9)).await;
+    mochi.ok(Action::SpaceChange { space, name: None, description: None, public: None, icon: Some(face.media.clone()) }).await;
+    soon("the picture", || async { sqlx::query_scalar::<_, Option<String>>("select icon from spaces where id = $1").bind(space.0).fetch_one(&two.meow.db).await.unwrap().filter(|icon| icon == face.hash()).map(drop) }).await;
+    let query = tofu.live.address(&face.media).await.expect("an address");
+    assert_eq!(two.meow.fetch(&face.media, &query).await.bytes().await.unwrap(), png(40, 40, 9));
 
     // Not one they don't have.
     let secret = upload(&two.meow, &tofu.token, &png(20, 20, 3)).await;

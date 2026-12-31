@@ -16,7 +16,7 @@ pub use admin::make_admin;
 pub(crate) use admin::drop_second;
 pub(crate) use sign_in::hash;
 pub use sign_in::nobody;
-pub use tickets::Tickets;
+pub use tickets::{Ticket, Tickets};
 
 use crate::{App, error::Result, log::Write, notify::Job, push::Subscription};
 
@@ -35,6 +35,9 @@ pub fn routes() -> Router<App> {
         .route("/logout", post(sign_in::logout))
         .route("/me", get(sign_in::me))
         .route("/password", post(sign_in::password))
+        .route("/data", post(crate::mine::ask))
+        .route("/data/{ticket}", get(crate::mine::give))
+        .route("/close", post(crate::mine::close))
         .route("/sessions", get(sign_in::sessions))
         .route("/sessions/{id}", delete(sign_in::end_session))
         .route("/passkeys/start", post(passkeys::add_start))

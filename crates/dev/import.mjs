@@ -71,6 +71,7 @@ try {
   // ---- What is there ----
   same('select name from accounts where server is null order by name', ['felix_cat', 'ghost', 'luna', 'mochi', 'nova'], 'everyone has an account, and nobody else gets the name of who is gone');
   same(`select s.name, s.description, s.public, s.words, a.name from spaces s join accounts a on a.id = s.owner`, ['Cat Café|For cats and their people|t|{catnip}|mochi'], 'the Space');
+  same('select m.width from spaces s join media m on m.hash = s.icon', ['323'], 'and its picture');
   same(`select c.name, c.kind, p.name, c.slowmode from channels c left join channels p on p.id = c.parent order by c.position`,
     ['announcements|text||0', 'Talk|category||0', 'Lounge|voice|Talk|0', 'general|text|Talk|5', 'Behind the scenes|category||0', 'staff|text|Behind the scenes|30', 'secret|text|Behind the scenes|0', 'hidden|text|Behind the scenes|0'], 'the channels, in order');
   same(`select a.name, m.nick, string_agg(r.name, ', ' order by r.name) from members m join accounts a on a.id = m.account left join member_roles h on h.account = a.id and h.space = m.space left join roles r on r.id = h.role group by 1, 2 order by 1`,

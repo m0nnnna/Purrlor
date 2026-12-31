@@ -112,6 +112,7 @@ export async function fill(at) {
   // A Space with roles, categories and channels of every kind.
   const space = await mochi.room({ name: 'Cat Café', topic: 'For cats and their people', creation_content: { type: 'm.space' } });
   await mochi.list(space);
+  await mochi.state(space, 'm.room.avatar', { url: pink });
   const via = { via: [DOMAIN] };
   const channel = async (name, options = {}, order = undefined) => {
     const room = await mochi.room({ name, ...options });

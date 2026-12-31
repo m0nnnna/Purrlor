@@ -287,6 +287,11 @@ async fn deactivated(app: &App, by: Option<Id>, account: Id, name: String, reaso
     app.hub.stop(Stop::SignedOut, |whose, _| whose == account);
     streams::tell(app, streams::Job::Cut(account));
 
+    // What only they could see.
+    for kind in ["old_messages", "old_data", "nsfw_mine", "follows"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!("delete from {kind} where account = $1"))).bind(account.0).execute(&app.db).await?;
+    }
+
     // The rest is what they could have done themselves, done in their name.
     let who = Who { account, name, admin: false, session: Id::new(), confirmed: true, has_second: false, needs_second: false };
     let spaces: Vec<Uuid> = sqlx::query_scalar("select space from members where account = $1").bind(account.0).fetch_all(&app.db).await?;

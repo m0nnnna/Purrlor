@@ -42,7 +42,7 @@ The order to do it in on a server that people use, and the way back: [switching.
 | | |
 |---|---|
 | Accounts | name, display name, bio, colour, picture, banner and page, with its look, song, music, galleries, friends, Spaces and guestbook. The owner is asked to look it over in the new editor. A name with characters that names can't have here gets others, which the importer lists; both work for signing in. Closed accounts keep their name, and nobody can sign in to them |
-| Spaces | name, topic, members with nicknames, bans, blocked words, emotes. Its owner is who made it, or else the highest there |
+| Spaces | name, topic, picture, members with nicknames, bans, blocked words, emotes. Its owner is who made it, or else the highest there |
 | Roles | the levels become Moderator and Admin and the Space's own roles, each allowed what its level was |
 | Channels | order, categories, topics, slowmode, who can see and write. Someone let into a private channel gets a role for it |
 | Messages | with their date, author, edits, replies, threads, reactions, pins, polls with votes, mentions and files |
@@ -58,7 +58,7 @@ only does of what someone here looked at lately; the importer counts the rest.
 
 **What stays behind**, each counted in what the importer prints: encrypted messages and DMs, likes on comments, second
 hearts from one person, reactions that are neither an emoji nor an emote, reposts of what is gone, and
-stories, streams and replays, which last days at most, and files an admin took down. A Space's own picture has no place here yet.
+stories, streams and replays, which last days at most, and files an admin took down.
 
 **Kept for later** in the table `old_data`: commissions and lists of videos on a page, which have no part here, what people without an
 account here wrote in guestbooks, and every page as it was, with their files.

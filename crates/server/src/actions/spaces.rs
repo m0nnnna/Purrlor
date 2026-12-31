@@ -14,7 +14,7 @@ impl Doing<'_> {
             let same = there.is_some_and(|there| there.owner == owner && there.name == name);
             return if same { Ok((log, 1)) } else { Err(Code::Conflict.into()) };
         }
-        let space = Space { id, name: name.into(), description: String::new(), owner, public: false, dm: None, server: None };
+        let space = Space { id, name: name.into(), description: String::new(), owner, public: false, dm: None, server: None, icon: None };
         let role = Role { id, name: "Member".into(), color: String::new(), position: 0, can: Permission::EVERYONE.iter().copied().collect() };
         sqlx::query("insert into spaces (id, name, owner) values ($1, $2, $3)").bind(id.0).bind(name).bind(owner.0).execute(self.write.db()).await?;
         self.store_role(id, &role).await?;
@@ -24,11 +24,12 @@ impl Doing<'_> {
         Ok(done)
     }
 
-    pub(super) async fn space_change(&mut self, id: Id, new: Option<String>, description: Option<String>, public: Option<bool>) -> Done {
+    pub(super) async fn space_change(&mut self, change: Action) -> Done {
+        let Action::SpaceChange { space: id, name: new, description, public, icon } = change else { return Err(Code::BadRequest.into()) };
         let (here, last) = self.enter(id).await?;
         if let Some(dm) = &here.space.dm {
             // A group DM can be called something, by anyone in it.
-            let new = new.filter(|_| !dm.pair && description.is_none() && public.is_none()).ok_or(Code::Forbidden)?;
+            let new = new.filter(|_| !dm.pair && description.is_none() && public.is_none() && icon.is_none()).ok_or(Code::Forbidden)?;
             let new = note(&new, 100)?;
             if new == here.space.name {
                 return Ok((LogId::Space(id), last));
@@ -51,10 +52,18 @@ impl Doing<'_> {
             space.public = public;
             what.push(if public { "public" } else { "not public" });
         }
+        let before = here.space.icon.as_deref().map(|icon| purrlor_protocol::hash_of(icon).to_owned());
+        if let Some(icon) = icon {
+            space.icon = self.picture(icon).await?.map(|file| self.app.media_name(file.hash()));
+            what.push(if space.icon.is_some() { "picture" } else { "no picture" });
+        }
         if space == here.space {
             return Ok((LogId::Space(id), last));
         }
-        sqlx::query("update spaces set name = $2, description = $3, public = $4 where id = $1").bind(id.0).bind(&space.name).bind(&space.description).bind(space.public).execute(self.write.db()).await?;
+        sqlx::query("update spaces set name = $2, description = $3, public = $4, icon = $5 where id = $1").bind(id.0).bind(&space.name).bind(&space.description).bind(space.public).bind(space.icon.as_deref().map(purrlor_protocol::hash_of)).execute(self.write.db()).await?;
+        if space.icon != here.space.icon {
+            self.freed.extend(before);
+        }
         self.note(id, "space.change", &space.name, &what.join(", ")).await?;
         self.tell(id, Change::SpaceChanged(space)).await
     }

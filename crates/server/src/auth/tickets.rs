@@ -26,6 +26,8 @@ pub enum Ticket {
     NewAuthenticator(Id, [u8; 20]),
     /// An app signing in through the browser: who, and the hash of what only that app knows.
     App(Id, Confirmed, [u8; 32]),
+    /// Downloading everything of one's own, with the files if asked.
+    Data(Id, bool),
 }
 
 #[derive(Default)]

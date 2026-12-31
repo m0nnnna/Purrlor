@@ -334,6 +334,9 @@ fn wanted(world: &World) -> BTreeMap<String, Want> {
         if ours && (room.is_space() || !room.history.is_empty()) {
             room.all(write::EMOTES).into_iter().for_each(|event| wants(&event.content, &room.reader, false, &mut all));
         }
+        if ours && room.is_space() {
+            wants(room.set("m.room.avatar"), &room.reader, false, &mut all);
+        }
         if ours && room.feed().is_some() {
             for event in room.settings().filter(|event| event.kind.starts_with("xyz.nekous.")) {
                 wants(&event.content, &room.reader, !matches!(event.kind.as_str(), "xyz.nekous.video"), &mut all);

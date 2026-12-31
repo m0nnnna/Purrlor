@@ -539,6 +539,7 @@ listed in Settings with a button to end each. They last 90 days from last use.
 | Confirm it's you again | `POST step-up`, or `POST step-up/passkey` first for a passkey |
 | Desktop and Android | system browser, back to the app with a one-time code (OAuth 2.1's code flow with PKCE): `POST app/code` in the browser, `POST app/token` in the app |
 | Your account | `GET me`, `POST password`, `GET sessions`, `DELETE sessions/{id}`, `POST logout` |
+| One's own data | `POST data` for an address to download it from, `POST close` to end the account |
 | Second steps | `POST passkeys/start` and `/finish`, `DELETE passkeys/{id}`, `POST authenticator/start` and `/finish`, `DELETE authenticator`, `POST recovery-codes` |
 | Admin | `GET` and `PUT admin/settings`, `POST admin/accounts/{name}/remove-second-steps` |
 
@@ -591,6 +592,20 @@ is why the page says to go on only if they just started it themselves.
 - From the app or the server's command line an admin can give a new password, remove second steps, and deactivate an account:
   the name is never free again, nobody can sign in to it, and its posts are no longer public or in the feeds of
   everyone. A running server does these within seconds. See [server.md](server.md).
+
+### One's own data
+
+Both of these need the step-up above.
+
+`POST /api/v1/auth/data` `{ "files": true }` answers `{ "path": … }`: an address that gives a ZIP file once, within five
+minutes, without a session, so that any browser can fetch it. In it are JSON files with the account and its profile, devices, follows and
+blocks, its posts and stories, its comments, one file for each channel it wrote in, what an import kept of it, and with
+`files` everything it showed anywhere. **Only what the person wrote**, never what others did, and no DMs: the server can't read
+them. The app puts those together itself from what its device can open.
+
+`POST /api/v1/auth/close` `{ "posts": true }` closes the account as an admin does: nobody can sign in to it, nobody can have its name
+again, its profile is emptied, and it leaves every Space and DM. With `posts`, its posts and stories are deleted first, also those on
+other servers. Messages and comments stay. `conflict` for the server's only admin.
 
 ## DMs
 
@@ -1033,6 +1048,11 @@ and the desktop app's page is another site.
 
 **Keeping.** A file is deleted when nothing refers to it: no message, embed, emote, post, comment, story or profile, and no upload from
 the last day. Deleting a message deletes its files at once, if nothing else uses them.
+
+### A Space's picture
+
+`space.change` with `icon` gives a Space a picture that was uploaded, and an empty one takes it away. It is in `Space` as `icon`. Whoever has
+an account may see it, as with a profile's: lists of Spaces to join and invites show it.
 
 ## Emotes
 

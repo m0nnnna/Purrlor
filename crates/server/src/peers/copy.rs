@@ -170,6 +170,15 @@ fn sane_channel(channel: &Channel) -> bool {
     channel.name.chars().count() <= 200 && channel.topic.len() <= 20_000
 }
 
+/// A Space of another server as it is called here, with its picture noted.
+pub async fn as_here(app: &App, db: &mut PgConnection, peer: &Peer, space: &Space) -> Result<Space> {
+    let mut icon = None;
+    if let Some(media) = &space.icon && files::note(app, db, &peer.domain, &File { media: media.clone(), kind: "image/png".into(), ..Default::default() }).await? {
+        icon = Some(app.media_name(hash_of(media)));
+    }
+    Ok(Space { server: Some(peer.domain.clone()), icon, ..space.clone() })
+}
+
 /// Makes the tables say what this state says. `held` is the number from which on a new channel's messages come by
 /// themselves. True if someone may see something else than before.
 async fn store_state(app: &App, db: &mut PgConnection, peer: &Peer, state: &State, held: i64) -> Result<bool> {
@@ -181,10 +190,11 @@ async fn store_state(app: &App, db: &mut PgConnection, peer: &Peer, state: &Stat
         people::note(app, db, &peer.domain, &dm.people).await?;
     }
     let old = read::space(app, db, space.id).await?;
-    let there = Space { server: Some(peer.domain.clone()), ..space.clone() };
+    let there = as_here(app, db, peer, space).await?;
+    let icon = there.icon.as_deref().map(hash_of).map(str::to_owned);
     let mut changed = old != Some(there);
-    sqlx::query("update spaces set name = $2, description = $3, owner = $4, public = $5, dm = $6 where id = $1").bind(space.id.0).bind(&space.name).bind(&space.description).bind(space.owner.0).bind(space.public)
-        .bind(space.dm.as_ref().map(|dm| if dm.pair { "pair" } else { "group" })).execute(&mut *db).await?;
+    sqlx::query("update spaces set name = $2, description = $3, owner = $4, public = $5, dm = $6, icon = $7 where id = $1").bind(space.id.0).bind(&space.name).bind(&space.description).bind(space.owner.0).bind(space.public)
+        .bind(space.dm.as_ref().map(|dm| if dm.pair { "pair" } else { "group" })).bind(icon).execute(&mut *db).await?;
 
     let roles = read::roles(db, space.id).await?;
     if roles != state.roles {
@@ -517,7 +527,7 @@ async fn batch(app: &App, peer: &Peer, space: Id, epoch: i32, (from, to): (i64, 
         }
         let db = write.db();
         match &change {
-            Change::SpaceChanged(there) => event.data = Change::SpaceChanged(Space { server: Some(peer.domain.clone()), ..there.clone() }).parts().1,
+            Change::SpaceChanged(there) => event.data = Change::SpaceChanged(as_here(app, db, peer, there).await?).parts().1,
             Change::MemberJoined(member) | Change::MemberChanged(member) if !sane_member(member) => continue,
             Change::MemberJoined(member) => {
                 let all = everyone(&mut *db, app, space, member).await?;

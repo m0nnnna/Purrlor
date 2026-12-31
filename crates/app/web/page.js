@@ -718,6 +718,11 @@ window.purrlor = (() => {
     link.click();
     link.remove();
   }
+  function saveText(name, text) {
+    const src = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+    download(src, name);
+    setTimeout(() => URL.revokeObjectURL(src), 60_000);
+  }
 
   // --- Choosing a part of a picture ------------------------------------------------------------------------
   /** Pictures someone is choosing a part of, by key. */
@@ -1561,5 +1566,5 @@ window.purrlor = (() => {
     stops.delete(number);
   }
 
-  return { listen, stop, unpick, cropped, bringPiece, bringFile, bringMoved, dropMoved, oldSession, oldTaken, isOld, upload, still, source, sound, pauseStory, insert, bottom, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, copy, hold, call, early, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, whole, download, tellTabs, persist };
+  return { listen, stop, unpick, cropped, bringPiece, bringFile, bringMoved, dropMoved, oldSession, oldTaken, isOld, upload, still, source, sound, pauseStory, insert, bottom, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, copy, hold, call, early, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, whole, download, saveText, tellTabs, persist };
 })();

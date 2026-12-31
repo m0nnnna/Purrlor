@@ -832,19 +832,19 @@ fn Spaces(id: u32, parts: Parts, spaces: Vec<PageSpace>) -> Element {
 
 /// A file that the server has, and how long it plays.
 #[derive(Debug, Clone, PartialEq)]
-struct Got {
-    file: File,
+pub struct Got {
+    pub file: File,
     seconds: u32,
 }
 
 /// Where something that was chosen is still on its way to the server. Saving waits for it, or it would be left out.
 #[derive(Clone, Copy)]
-struct Arriving(Signal<BTreeSet<String>>);
+pub struct Arriving(pub Signal<BTreeSet<String>>);
 
 /// A button that picks pictures or songs and hands each on once the server has it. With `crop`, a width by height and
 /// the most it is wide, someone chooses a part of it first.
 #[component]
-fn Choose(id: &'static str, label: &'static str, #[props(default)] many: bool, #[props(default)] songs: bool, onpicked: EventHandler<Got>, #[props(default)] element: String, #[props(default)] crop: Option<(f64, u32)>) -> Element {
+pub fn Choose(id: &'static str, label: &'static str, #[props(default)] many: bool, #[props(default)] songs: bool, onpicked: EventHandler<Got>, #[props(default)] element: String, #[props(default)] crop: Option<(f64, u32)>) -> Element {
     let app = use_app();
     let id = if element.is_empty() { id.to_owned() } else { element };
     let (mut files, cropping) = use_uploads_cropped(id.clone(), if many { 10 } else { 1 });

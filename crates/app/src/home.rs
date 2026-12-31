@@ -5,7 +5,7 @@ use dioxus::prelude::*;
 use purrlor_core::{Status, protocol::{Action, Answer, Code, Feed, Id, InCall, Level, Post, Query, Space}};
 
 use crate::{
-    call::CallBar, card::Card, dms, emotes::Emotes, feed::topped, files, live::{self, Refresh, StreamCard, use_lives}, old::OldThere, people::use_blocked, social::{Show, To, Which, use_social},
+    call::CallBar, card::Card, dms, emotes::Emotes, feed::topped, files, live::{self, Refresh, StreamCard, use_lives}, old::OldThere, people::use_blocked, social::{Emblem, Show, To, Which, use_social},
     state::{App, At, Open, use_app}, stories::Stories, ui::{Avatar, Icon}, words, write::emotes_of,
 };
 
@@ -262,7 +262,7 @@ fn Explore(online: Memo<bool>) -> Element {
                         ul { class: "home-tiles",
                             for (space, people) in spaces.iter().cloned() {
                                 li { key: "{space.id}", class: "to-join",
-                                    b { class: "avatar", style: "--hue:{words::hue(&space.id.to_string())}", "aria-hidden": "true", {words::initials(&space.name)} }
+                                    Emblem { space: space.clone() }
                                     span {
                                         b { "{space.name}" }
                                         small { if people == 1 { "1 member" } else { "{people} members" } if let Some(server) = &space.server { ", on {server}" } }

@@ -3,7 +3,7 @@ use dioxus::prelude::*;
 use purrlor_core::now;
 use serde_json::{Value, json};
 
-use crate::{people::BlockedList, call::VoiceSettings, dms::{Keys, use_privacy}, host, manage::Part, notify::NotifySettings, old::Bring, page, sign_in::Gate, social::{self, To}, state::{App, At, use_app}, ui::{Dialog, Field, Icon, Tabs}, words};
+use crate::{people::BlockedList, call::VoiceSettings, dms::{Keys, use_privacy}, host, manage::Part, notify::NotifySettings, old::Bring, page, sign_in::Gate, social::{self, To}, state::{App, At, use_app}, ui::{Dialog, Field, Icon, Tabs}, words, yours::YourData};
 
 #[component]
 pub fn Me() -> Element {
@@ -47,6 +47,7 @@ pub fn Me() -> Element {
                         "Notifications" => rsx! { NotifySettings {} },
                         "Calls" => rsx! { VoiceSettings {} },
                         "Blocked" => rsx! { BlockedList {} },
+                        "Your data" => rsx! { YourData {} },
                         "Desktop" => desktop_settings(),
                         _ => rsx! { Security {} },
                     }
@@ -67,7 +68,7 @@ pub fn Me() -> Element {
 }
 
 fn tabs() -> Vec<&'static str> {
-    let mut names = vec!["Signing in", "Devices", "Messages", "Notifications", "Calls", "Look", "Blocked"];
+    let mut names = vec!["Signing in", "Devices", "Messages", "Notifications", "Calls", "Look", "Blocked", "Your data"];
     if cfg!(feature = "desktop") {
         names.push("Desktop");
     }

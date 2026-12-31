@@ -245,6 +245,37 @@ async fn a_file_goes_when_nothing_shows_it(db: PgPool) {
 }
 
 #[sqlx::test]
+async fn a_spaces_picture(db: PgPool) {
+    let mut den = den(db).await;
+    let path = |file: &File| den.server.media.path().join(&file.hash()[..2]).join(file.hash());
+    let (first, second) = (upload(&den.server, &den.mochi.0, &png(64, 64, 1)).await, upload(&den.server, &den.mochi.0, &png(64, 64, 2)).await);
+    let space = den.space;
+    let set = |icon: &str| Action::SpaceChange { space, name: None, description: None, public: None, icon: Some(icon.into()) };
+    assert_eq!(den.tofu.1.act(set(&first.media)).await, Err(Code::Forbidden));
+    let text = upload(&den.server, &den.mochi.0, b"not a picture").await;
+    assert_eq!(den.mochi.1.act(set(&text.media)).await, Err(Code::BadRequest));
+    let n = den.mochi.1.act(set(&first.media)).await.unwrap();
+    assert_eq!(den.mochi.1.act(set(&first.media)).await, Ok(n), "twice does nothing");
+
+    // It stays when the upload is forgotten, and whoever has an account can see it: the home page and invites show it.
+    sqlx::query("update uploads set at = now() - interval '25 hours' where hash = $1").bind(first.hash()).execute(&den.server.db).await.unwrap();
+    den.server.app.tidy().await.unwrap();
+    let outsider = den.server.sign_up("luna").await;
+    let (mut luna, _) = den.server.hello(&outsider, &[], 0).await;
+    let Answer::Spaces { spaces, .. } = luna.get(Query::Spaces { text: String::new() }).await.unwrap() else { panic!() };
+    assert_eq!(spaces[0].0.icon.as_ref(), Some(&first.media));
+    assert!(luna.address(&first.media).await.is_some());
+
+    // The one before goes, and so does the last.
+    den.mochi.1.act(set(&second.media)).await.unwrap();
+    assert!(!path(&first).exists() && path(&second).exists());
+    den.mochi.1.act(set("")).await.unwrap();
+    let (_live, mut frames) = den.server.hello(&den.tofu.0, &[], 1).await;
+    let Some(FromServer::Snapshot { state: Snapshot::Space { space, .. }, .. }) = frames.pop() else { panic!() };
+    assert_eq!(space.icon, None);
+}
+
+#[sqlx::test]
 async fn emotes(db: PgPool) {
     let mut den = den(db).await;
     let file = upload(&den.server, &den.mochi.0, &png(64, 64, 1)).await;

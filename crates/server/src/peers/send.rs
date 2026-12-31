@@ -1,7 +1,7 @@
 //! Passing on what people here do and ask to the servers where those things live.
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
-use purrlor_protocol::{Account, Action, Answer, Code, Feed, File, FromServer, Happened, Id, LogId, PeerAsk, Post, Query, Reported, Space, Told, decode, encode};
+use purrlor_protocol::{Account, Action, Answer, Code, Feed, File, FromServer, Happened, Id, LogId, PeerAsk, Post, Query, Reported, Told, decode, encode};
 use reqwest::Url;
 use sqlx::{PgConnection, types::Uuid};
 use tokio::time::{Instant, sleep, timeout, timeout_at};
@@ -388,7 +388,11 @@ async fn localised(app: &App, peer: &Peer, who: &Who, about: Option<Id>, answer:
             }
             Answer::Guestbook { signatures, more, files: opens.done() }
         }
-        Answer::Invite { space, members } => return Ok(Answer::Invite { space: Space { server: Some(peer.domain.clone()), ..space }, members }),
+        Answer::Invite { space, members } => {
+            let space = super::copy::as_here(app, &mut tx, peer, &space).await?;
+            tx.commit().await?;
+            return Ok(Answer::Invite { space, members });
+        }
         answer @ (Answer::Messages { .. } | Answer::Thread { .. }) => {
             let (root, mut messages, more) = match answer {
                 Answer::Thread { root, messages, more } => (Some(root), messages, more),

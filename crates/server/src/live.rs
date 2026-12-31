@@ -140,7 +140,7 @@ struct Away {
 
 /// What came of it.
 enum Done {
-    Told(FromServer),
+    Told(Box<FromServer>),
     /// Older messages are here now, or can't be had: this can be answered.
     Ready(FromApp, Option<Error>),
 }
@@ -170,7 +170,7 @@ impl Away {
                     Err(error) => FromServer::Error { id: Some(id), failure: error.0 },
                 };
                 left.fetch_sub(1, Ordering::Relaxed);
-                if told.send(Done::Told(frame)).await.is_err() {
+                if told.send(Done::Told(Box::new(frame))).await.is_err() {
                     return;
                 }
             }
@@ -179,7 +179,7 @@ impl Away {
     }
 }
 
-async fn elsewhere(app: &App, who: &Who, action: Action) -> Result<(LogId, i64)> {
+pub(crate) async fn elsewhere(app: &App, who: &Who, action: Action) -> Result<(LogId, i64)> {
     match peers::route(app, who, &action).await? {
         Route::Here | Route::Unknown => {
             peers::ready(app, who, &action).await?;
@@ -619,7 +619,7 @@ impl Live<'_> {
                         Ok(answer) => FromServer::Got { id, answer },
                         Err(error) => FromServer::Error { id: Some(id), failure: error.0 },
                     };
-                    let _ = done.send(Done::Told(frame)).await;
+                    let _ = done.send(Done::Told(Box::new(frame))).await;
                 });
                 return Ok(());
             }
@@ -640,7 +640,7 @@ impl Live<'_> {
                             Ok(answer) => FromServer::Got { id, answer },
                             Err(error) => FromServer::Error { id: Some(id), failure: error.0 },
                         };
-                        let _ = done.send(Done::Told(frame)).await;
+                        let _ = done.send(Done::Told(Box::new(frame))).await;
                     });
                     return Ok(());
                 }

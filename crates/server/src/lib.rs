@@ -14,6 +14,7 @@ mod live;
 mod log;
 mod manage;
 mod media;
+mod mine;
 mod notify;
 mod pages;
 mod peers;

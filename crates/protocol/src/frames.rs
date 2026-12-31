@@ -91,6 +91,9 @@ pub enum Action as ReadAction {
         description: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         public: Option<bool>,
+        /// A picture that was uploaded, or nothing in it for none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        icon: Option<String>,
     },
     /// All the words and phrases that can't be said in this Space, except by who may delete messages.
     #[serde(rename = "space.words")]
@@ -545,7 +548,7 @@ impl Action {
             Self::MessageSend { files, .. } | Self::CommentCreate { files, .. } => files.iter().map(|file| file.media.as_str()).collect(),
             Self::PostCreate { files, video, .. } => files.iter().chain(video.iter().map(|video| &video.thumbnail)).map(|file| file.media.as_str()).collect(),
             Self::PostEdit { video: Some(video), .. } => video.thumbnail.iter().map(|file| file.media.as_str()).collect(),
-            Self::EmoteAdd { media, .. } => vec![media],
+            Self::EmoteAdd { media, .. } | Self::SpaceChange { icon: Some(media), .. } => vec![media],
             _ => Vec::new(),
         }
     }

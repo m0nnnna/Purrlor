@@ -1214,6 +1214,21 @@ const parts = {
     await mochi.getByRole('button', { name: 'You and your settings' }).click();
     await mochi.keyboard.press('Escape');
     await mochi.locator('#self-menu').waitFor({ state: 'hidden' });
+
+    // A Space has a picture too, which its people see at once.
+    await mochi.locator('.rail').getByRole('button', { name: 'Meadow' }).click();
+    await mochi.locator('.channels .title').click();
+    const chooser = mochi.waitForEvent('filechooser');
+    await button(mochi, 'Choose a picture').click();
+    await (await chooser).setFiles({ name: 'halves.png', mimeType: 'image/png', buffer: await halves() });
+    await mochi.locator('.crop canvas').waitFor();
+    await button(mochi, 'Use this part').click();
+    await mochi.locator('.emblem img').waitFor();
+    await shot(mochi, 'space-picture');
+    assert.equal(await colour(pepper, '.rail .space > img'), 'both');
+    await shot(pepper, 'space-picture-rail');
+    await button(mochi, 'Remove it').click();
+    await pepper.locator('.rail .space > img').waitFor({ state: 'detached' });
   },
 
   /** Profiles: what one says of oneself, the page, following people and Spaces. */
@@ -2502,6 +2517,59 @@ const parts = {
     await reports.getByText('threat.txt').waitFor();
     await reports.getByText("The server can't read DMs").waitFor();
     await shot(tab, 'dm-reported');
+  },
+
+  /** Taking along what is one's own, and closing the account. */
+  async yours() {
+    const mochi = await signUp('clover');
+    await makeSpace(mochi, 'Meadow');
+    const luna = await signUp('sorbet');
+    await join_(luna, await invite(mochi));
+    await say(luna, 'Only four leaves count');
+    await seen(mochi, 'Only four leaves count');
+    await luna.locator('.member', { hasText: 'clover' }).click();
+    await button(luna, 'Write to clover').click();
+    await luna.getByPlaceholder('Message clover').waitFor();
+    await say(luna, 'I found one');
+    await mochi.getByRole('button', { name: 'Direct messages, 1 unread' }).click();
+    await mochi.locator('.channel.dm button', { hasText: 'sorbet' }).click();
+    await seen(mochi, 'I found one');
+    await say(mochi, 'Where?');
+    await seen(luna, 'Where?');
+
+    await you(luna, 'Settings');
+    await luna.getByRole('tab', { name: 'Your data' }).click();
+    let coming = luna.waitForEvent('download');
+    await button(luna, 'Download my data').click();
+    const zip = await coming;
+    assert.equal(zip.suggestedFilename(), 'purrlor-data.zip');
+    const tested = await promisify(execFile)('python3', ['-c', 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); print(z.testzip(), *z.namelist(), sep="\\n"); print(z.read([n for n in z.namelist() if n.startswith("messages/")][0]).decode())', await zip.path()]);
+    assert(/^None\nREADME.txt\naccount.json\n/.test(tested.stdout) && tested.stdout.includes('Only four leaves count'), tested.stdout);
+    coming = luna.waitForEvent('download');
+    await button(luna, 'Download my direct messages').click();
+    const direct = JSON.parse(readFileSync(await (await coming).path(), 'utf8'));
+    assert.deepEqual(direct.conversations.map((talk) => [talk.name, talk.messages.map((said) => said.text)]), [['clover', ['I found one']]]);
+    await shot(luna, 'your-data');
+    // The DM behind the window still goes on.
+    await luna.keyboard.press('Escape');
+    await say(mochi, 'Tell me');
+    await seen(luna, 'Tell me');
+
+    await you(luna, 'Settings');
+    await luna.getByRole('tab', { name: 'Your data' }).click();
+    await button(luna, 'Delete my account…').click();
+    await luna.getByText("This can't be undone").waitFor();
+    await shot(luna, 'close-account');
+    await button(luna, 'Delete it for good').click();
+    await button(luna, 'Make an account').waitFor();
+    await field(luna, 'Name').fill('sorbet');
+    await field(luna, 'Password').fill(password);
+    await button(luna, 'Sign in').click();
+    await luna.locator('[role=alert]').first().waitFor();
+    assert.equal(sql("select gone is not null from accounts where name = 'sorbet'"), 't');
+    await mochi.locator('.rail').getByRole('button', { name: 'Meadow' }).click();
+    await seen(mochi, 'Only four leaves count');
+    assert.equal(await mochi.locator('.member', { hasText: 'sorbet' }).count(), 0);
   },
 
   /** Messages from the old Purrlor: the file it makes, brought, stopped halfway, read, and let go. */

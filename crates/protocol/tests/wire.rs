@@ -50,7 +50,7 @@ fn a_channel() -> Channel {
 }
 
 fn a_space() -> Space {
-    Space { id: id(1), name: "Cats".into(), description: "Meow".into(), owner: id(4), public: true, dm: Some(Dm { pair: true, people: vec![Account { id: id(4), name: "@mochi:purr.example".into() }] }), server: Some("other.example".into()) }
+    Space { id: id(1), name: "Cats".into(), description: "Meow".into(), owner: id(4), public: true, dm: Some(Dm { pair: true, people: vec![Account { id: id(4), name: "@mochi:purr.example".into() }] }), server: Some("other.example".into()), icon: Some("other.example/picture".into()) }
 }
 
 fn a_role() -> Role {
@@ -136,7 +136,7 @@ fn every_frame_reads_back() {
     same(FromApp::History { id: 2, space, channel, before: 0, after: Some(3), around: Some(4) });
     for action in [
         Action::SpaceCreate { space, name: "Cats".into() },
-        Action::SpaceChange { space, name: None, description: Some("Meow".into()), public: Some(true) },
+        Action::SpaceChange { space, name: None, description: Some("Meow".into()), public: Some(true), icon: None },
         Action::SpaceGive { space, account: id(4) },
         Action::SpaceDelete { space },
         Action::SpaceJoin { space, invite: Some(id(5)), server: None },

@@ -206,6 +206,9 @@ pub struct Space {
     /// The server it lives on, if that isn't the one the app is connected to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
+    /// Its picture, as [`File::media`](crate::File) names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

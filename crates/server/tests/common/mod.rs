@@ -243,7 +243,7 @@ impl Live {
     pub async fn space(&mut self) -> (Id, Id) {
         let (space, channel) = (Id::new(), Id::new());
         self.act(Action::SpaceCreate { space, name: "Cats".into() }).await.unwrap();
-        self.act(Action::SpaceChange { space, name: None, description: None, public: Some(true) }).await.unwrap();
+        self.act(Action::SpaceChange { space, name: None, description: None, public: Some(true), icon: None }).await.unwrap();
         self.act(channel_create(space, channel, "general")).await.unwrap();
         (space, channel)
     }

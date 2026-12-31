@@ -171,7 +171,7 @@ async fn a_server_that_lies_changes_nothing_that_isnt_its_own(db: PgPool) {
     let (den, lair) = (Id::new(), Id::new());
     sqlx::query("insert into joins (space, account) values ($1, $2)").bind(den.0).bind(mochi.id.0).execute(&purr.db).await.unwrap();
     let state = State {
-        space: Space { id: den, name: "Den".into(), description: String::new(), owner: rogue.eve.account, public: false, dm: None, server: None }, owner: rogue.eve(), roles: vec![role(den)], channels: vec![channel(lair)], emotes: vec![], calls: vec![],
+        space: Space { id: den, name: "Den".into(), description: String::new(), owner: rogue.eve.account, public: false, dm: None, server: None, icon: None }, owner: rogue.eve(), roles: vec![role(den)], channels: vec![channel(lair)], emotes: vec![], calls: vec![],
     };
     let member = |id: Id, name: &str| Placed { member: Member { account: id, name: name.into(), roles: vec![], timeout: 0, muted: false, nick: String::new() }, since: 1, changed: 1 };
     let begin = async |rogue: &mut Rogue, space: Id, state: &State| {
@@ -409,7 +409,7 @@ async fn what_a_server_says_twice_or_out_of_date_counts_once(db: PgPool) {
     let mut rogue = Rogue::new(&purr).await;
     let (den, lair) = (Id::new(), Id::new());
     sqlx::query("insert into joins (space, account) values ($1, $2)").bind(den.0).bind(mochi.id.0).execute(&purr.db).await.unwrap();
-    let state = State { space: Space { id: den, name: "Den".into(), description: String::new(), owner: rogue.eve.account, public: false, dm: None, server: None }, owner: rogue.eve(), roles: vec![role(den)], channels: vec![channel(lair)], emotes: vec![], calls: vec![] };
+    let state = State { space: Space { id: den, name: "Den".into(), description: String::new(), owner: rogue.eve.account, public: false, dm: None, server: None, icon: None }, owner: rogue.eve(), roles: vec![role(den)], channels: vec![channel(lair)], emotes: vec![], calls: vec![] };
     let member = |id: Id, name: &str| Placed { member: Member { nick: String::new(), account: id, name: name.into(), roles: vec![], timeout: 0, muted: false }, since: 1, changed: 1 };
     let begin = async |rogue: &mut Rogue| {
         rogue.put(&ToPeer::Whole { space: den, at: Position { epoch: 1, n: 10 }, state: state.clone() });

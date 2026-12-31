@@ -264,7 +264,7 @@ fn Rail() -> Element {
                         "data-unread": if unread > 0 { "true" },
                         style: "--hue:{words::hue(&space.id.to_string())}",
                         onclick: move |_| app.go_to(space.id),
-                        {words::initials(&space.name)}
+                        social::Emblem { space: space.clone(), own: false }
                         if mentions > 0 {
                             b { class: "count", "aria-hidden": "true", if mentions > 99 { "99+" } else { "{mentions}" } }
                         }
@@ -446,6 +446,9 @@ fn Invited(invite: Id, server: Option<String>) -> Element {
                 busy.set(false);
             };
             (format!("Join {}?", space.name), rsx! {
+                if space.icon.is_some() {
+                    social::Emblem { space: space.clone() }
+                }
                 if !space.description.is_empty() {
                     p { "{space.description}" }
                 }

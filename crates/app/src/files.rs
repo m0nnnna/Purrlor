@@ -104,7 +104,7 @@ pub fn use_src(media: String) -> Memo<Option<String>> {
         // Also when a connection comes back.
         let online = (app.status)() == Status::Online;
         let fresh = addresses.got.peek().get(&media).is_some_and(|(_, until)| *until > now() + FRESH);
-        if online && !fresh {
+        if online && !fresh && !media.is_empty() {
             addresses.want(app, media);
         }
     });

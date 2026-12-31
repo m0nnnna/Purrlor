@@ -309,6 +309,17 @@ mod here {
         }
     }
 
+    /// Has the browser download something of the server's.
+    pub fn fetch_file(path: &str, name: &str) {
+        crate::page::call("download", &[path.into(), name.into()]);
+    }
+
+    /// Has the browser save a text as a file. It says itself where.
+    pub fn save_text(name: &str, text: &str) -> Option<String> {
+        crate::page::call("saveText", &[name.into(), text.into()]);
+        None
+    }
+
     /// Leaves nothing of the person on this device. Only the server can take the cookie away, so not without it.
     pub async fn sign_out(_: Option<Rc<Client>>) -> bool {
         if matches!(request("POST", "auth/logout", None).await, Err(failure) if failure.code == Code::HomeOffline) {
@@ -508,6 +519,20 @@ mod here {
 
     pub async fn keep_saved(_: Rc<Client>) {}
     pub async fn save_now(_: &Client) {}
+
+    /// Has the system's browser download something of the server's.
+    pub fn fetch_file(path: &str, _: &str) {
+        leave_for(&format!("{}{path}", origin()));
+    }
+
+    /// Puts a text with this person's downloads. The answer is where.
+    pub fn save_text(name: &str, text: &str) -> Option<String> {
+        #[cfg(target_os = "android")]
+        let path = crate::android::save(name, text.as_bytes());
+        #[cfg(not(target_os = "android"))]
+        let path = into_downloads(name, text.as_bytes());
+        path.map(|path| path.display().to_string())
+    }
 
     /// Leaves nothing of the person on this device.
     pub async fn sign_out(client: Option<Rc<Client>>) -> bool {

@@ -61,6 +61,7 @@ mod video;
 mod visitor;
 mod words;
 mod write;
+mod yours;
 
 use dioxus::prelude::*;
 use purrlor_core::{Status, Store, protocol::Code};
