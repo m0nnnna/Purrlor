@@ -192,6 +192,8 @@ pub enum Open {
     GoLive,
     /// A channel's pinned messages.
     Pins(Id, Id),
+    /// The server's Terms of Service.
+    Terms,
     /// Telling the moderators about something: what it is called, and for a DM's message what it said, which the
     /// server can't read.
     Report(Reported, String, Option<String>),

@@ -8,7 +8,7 @@ use purrlor_core::protocol::{Code, Failure, Feed, Post, Profile, PublicPosts, Pu
 
 use crate::{
     card::Card, files::{self, Viewer}, host, profile::{Banner, colour}, sign_in::SignIn, social::{self, Face, Visitor, called},
-    state::{At, Open, use_app}, themed::{On, Parts, Themed, is_empty}, words,
+    state::{At, Open, use_app}, terms::Terms, themed::{On, Parts, Themed, is_empty}, words,
 };
 
 /// Whether there is something here for someone who isn't signed in.
@@ -29,6 +29,7 @@ pub fn Public(onin: EventHandler<()>) -> Element {
     let app = use_app();
     // Whether they asked to get in, and then whether to make an account.
     let mut asking = use_signal(|| None::<bool>);
+    let mut terms = use_signal(|| false);
     let server = use_resource(|| async {
         let about = host::request("GET", "server", None).await.unwrap_or_default();
         // Names of this server are written without it.
@@ -47,6 +48,7 @@ pub fn Public(onin: EventHandler<()>) -> Element {
         div { class: "visitor",
             header {
                 a { class: "mark", href: "/everyone", onclick: move |event| { event.prevent_default(); app.go(At::Feed(Feed::Everyone)); }, "Purrlor" }
+                button { class: "link", r#type: "button", onclick: move |_| terms.set(true), "Terms" }
                 button { class: "wide", r#type: "button", onclick: move |_| asking.set(Some(false)), "Sign in" }
                 if about["sign_up"] == true {
                     button { class: "main", r#type: "button", onclick: move |_| asking.set(Some(true)), "Join Purrlor" }
@@ -56,6 +58,9 @@ pub fn Public(onin: EventHandler<()>) -> Element {
             for key in [at.path()] {
                 Place { key: "{key}", at: at.clone(), sign_in }
             }
+        }
+        if terms() {
+            Terms { onclose: move |()| terms.set(false) }
         }
         if let Some(Open::View(file)) = (app.open)() {
             Viewer { key: "{file.media}", file }

@@ -6,7 +6,7 @@ use serde_json::json;
 use crate::{
     builder::EditProfile, call::{CallBar, ChooseSource, Inside, TalkKey, use_voice}, card::{AudienceWindow, RepostWindow}, chat::Chat, dms::{DmPeople, Dms, KeysWindow, NewDm, NoDm}, feed::SocialScreen, files::Viewer, host, golive::{self, AirBar, EndAsk, GoLive}, home::Home, live, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify}, old::{self, Bringing, OLD_APP, OldList, OldTalkView, use_beside}, page,
     manage::{Manage, Part}, marks::Pins, nsfw, people, profile::Following, reports::{ReportWindow, Reports}, search::Search, social, space::{ChannelSettings, SpaceSettings},
-    state::{Ask, At, Open, Watching, invite_in, may, provide_crowd, use_app}, stories::{NewStory, StoryViewer}, ui::{Avatar, Dialog, Field, Icon, Pick, Spinner, Switch}, video::{Edit as EditVideo, Upload}, words,
+    state::{Ask, At, Open, Watching, invite_in, may, provide_crowd, use_app}, stories::{NewStory, StoryViewer}, terms::Terms, ui::{Avatar, Dialog, Field, Icon, Pick, Spinner, Switch}, video::{Edit as EditVideo, Upload}, words,
 };
 
 #[component]
@@ -156,6 +156,7 @@ pub fn Shell() -> Element {
             Some(Open::NewStory) => rsx! { NewStory {} },
             Some(Open::GoLive) => rsx! { GoLive {} },
             Some(Open::Pins(space, channel)) => rsx! { Pins { key: "{channel}", space, channel } },
+            Some(Open::Terms) => rsx! { Terms { onclose: move |()| app.close() } },
             Some(Open::Report(about, what, text)) => rsx! { ReportWindow { about, what, text } },
             None => rsx! {},
         }
@@ -618,6 +619,7 @@ fn SelfMenu(name: String) -> Element {
             if admin() {
                 button { "popovertarget": "self-menu", "popovertargetaction": "hide", onclick: move |_| app.go(At::Manage(Part::Overview)), Icon { name: "key" } "Server admin" }
             }
+            button { "popovertarget": "self-menu", "popovertargetaction": "hide", onclick: move |_| app.show(Open::Terms), Icon { name: "file" } "Terms of Service" }
         }
     }
 }

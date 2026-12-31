@@ -51,6 +51,7 @@ mod stories;
 mod stream;
 mod stream_chat;
 mod system;
+mod terms;
 mod themed;
 mod thread;
 mod threads;

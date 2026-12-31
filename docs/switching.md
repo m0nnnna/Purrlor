@@ -41,7 +41,11 @@ and use the same relay, they find each other by themselves.
 2. **Compare.** The importer counts everything on both sides and fails if something isn't accounted for. Read the
    lines that start with a minus: each says why something stayed behind. Then look yourself: a channel far back, a
    private one, a post with pictures, a profile, a video, and sign in as someone with their old password.
-3. Do both again some days later, with a new backup (`./import.sh <backup> again`, since people signed in). The first
+3. **Read your Terms of Service.** `custom/terms.html` comes along with the backup, into `crates/deploy/custom/terms.html`. It was written about
+   the old Purrlor, and some of it isn't so any more: private channels aren't end-to-end encrypted here, only DMs are, and nobody can
+   download their data or delete their account by themselves. `crates/deploy/terms.html`, the sample, says what this one does. Once you
+   have changed the terms here, no import touches them again; until then, each brings the old server's newest.
+4. Do both again some days later, with a new backup (`./import.sh <backup> again`, since people signed in). The first
    numbers have to be at least as large as last time, and it shows how long the real one will take.
 
 Only go on when two of these were right. Note down how long the backup and the import took.
@@ -60,7 +64,8 @@ Only go on when two of these were right. Note down how long the backup and the i
    today's Purrlor below it (`/api/livekit/`, `/api/push/`, `/api/public/`, `/@…`), and include `crates/deploy/old/beside.conf` in their
    place, which says how. The Matrix server's own address stays as it is.
 5. Make yourself an admin: `docker compose exec purrlor purrlor-server admin <name>`.
-6. Look: sign in, write something, call someone, open a link to someone's page that was shared before, open `/old/`.
+6. Look: sign in, write something, call someone, open a link to someone's page that was shared before, open `/old/`, and read
+   `/terms.html`: it has to be your own.
 7. `purrlor-next relay` says which relay is used and, within minutes, that it answered. `purr.meowops.net` is one itself
    (`relay on`, which the installer does there), and has to switch first for the others to find each other.
 

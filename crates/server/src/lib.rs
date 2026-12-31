@@ -25,6 +25,7 @@ mod read;
 mod settings;
 mod stories;
 mod streams;
+mod terms;
 mod tries;
 mod voice;
 mod web;
@@ -212,6 +213,8 @@ impl App {
             .route("/api/v1/live", get(live::connect))
             .route("/healthz", get(healthy))
             .route("/config.json", get(before::config))
+            .route("/terms.html", get(terms::page))
+            .route("/api/v1/terms", get(terms::told))
             .nest("/api/v1/auth", auth::routes())
             .nest("/api/v1/admin", manage::routes())
             .route("/api/v1/voice/news", post(voice::news))

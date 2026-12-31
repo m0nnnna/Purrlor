@@ -144,6 +144,9 @@ JSON.
 ```
 
 Before anyone signs in, `GET /api/v1/server` says whose server it is: `{ "domain", "protocol", "sign_up" }`.
+`GET /api/v1/terms` gives its Terms of Service, `{ "html", "sample" }`: the page at `/terms.html` as it is in the file, and
+whether nobody has written the server's own yet. An app shows what is inside `<main>` and must not trust any of it: ours
+makes it anew from the elements it knows, with their words and links to `http`, `https` and `mailto`.
 
 The session token goes in the first frame's `token` field, **not** in the address, where proxies log
 it. Browsers use an `HttpOnly`, `Secure`, `SameSite=Strict` cookie instead, and the server checks the

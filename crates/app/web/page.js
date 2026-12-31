@@ -351,6 +351,46 @@ window.purrlor = (() => {
     };
   }
 
+  // --- The server's terms ----------------------------------------------------------------------------------
+  // Their words in elements of our own, so that nothing in them runs here, looks like the app or loads anything. What
+  // isn't named is left out, but for the words in it.
+  const TOLD = new Set('h1 h2 h3 h4 h5 h6 p div ul ol li dl dt dd a strong b em i u s small sub sup br hr blockquote pre code table caption thead tbody tfoot tr th td'.split(' '));
+  const UNTOLD = new Set('head title script style template noscript iframe frame object embed form button input select textarea svg math canvas audio video'.split(' '));
+  const NUMBERED = { ol: ['start', 'type'], li: ['value'], th: ['colspan', 'rowspan'], td: ['colspan', 'rowspan'] };
+  /** What is in `<main>` of a page, in an element of the app. */
+  function terms(id, html, origin) {
+    const into = by(id);
+    if (!into) return;
+    const page = new DOMParser().parseFromString(html, 'text/html');
+    /** Where a link leads, if that is a site or an email address. One to a place in the page itself has nowhere to go here. */
+    const address = (link) => {
+      try {
+        const url = new URL(link, `${origin}/terms.html`);
+        return link && !link.startsWith('#') && ['http:', 'https:', 'mailto:'].includes(url.protocol) ? url.href : null;
+      } catch {
+        return null;
+      }
+    };
+    const copy = (from, to) => {
+      for (const node of from.childNodes) {
+        if (node.nodeType === Node.TEXT_NODE) to.append(node.data);
+        if (node.nodeType !== Node.ELEMENT_NODE || UNTOLD.has(node.localName)) continue;
+        if (!TOLD.has(node.localName)) {
+          copy(node, to);
+          continue;
+        }
+        const made = document.createElement(node.localName);
+        for (const name of NUMBERED[node.localName] ?? []) if (node.hasAttribute(name)) made.setAttribute(name, node.getAttribute(name));
+        const leads = node.localName === 'a' && address(node.getAttribute('href'));
+        if (leads) Object.assign(made, { href: leads, target: '_blank', rel: 'noopener noreferrer nofollow' });
+        copy(node, made);
+        to.append(made);
+      }
+    };
+    into.replaceChildren();
+    copy(page.querySelector('main') ?? page.body, into);
+  }
+
   const focus = (id) => requestAnimationFrame(() => {
     const field = by(id);
     // Someone who is in it already keeps their place, and what they have selected.
@@ -1561,5 +1601,5 @@ window.purrlor = (() => {
     stops.delete(number);
   }
 
-  return { listen, stop, unpick, cropped, bringPiece, bringFile, bringMoved, dropMoved, oldSession, oldTaken, isOld, upload, still, source, sound, pauseStory, insert, bottom, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, copy, hold, call, early, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, whole, download, tellTabs, persist };
+  return { listen, stop, unpick, cropped, bringPiece, bringFile, bringMoved, dropMoved, oldSession, oldTaken, isOld, upload, still, source, sound, pauseStory, insert, bottom, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, copy, hold, call, early, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, whole, download, tellTabs, persist, terms };
 })();
