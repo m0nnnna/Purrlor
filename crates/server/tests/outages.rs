@@ -330,7 +330,7 @@ impl Actor {
         let (account, space, role) = (self.run.who[other].id, place.id, place.role);
         let n = self.random.random_range(0..10_000);
         match self.random.random_range(0..10) {
-            0 => drop(self.tell(Action::SpaceChange { space, name: Some(format!("Space {n}")), description: Some(format!("about {n}")), public: None }).await),
+            0 => drop(self.tell(Action::SpaceChange { space, name: Some(format!("Space {n}")), description: Some(format!("about {n}")), public: None, icon: None }).await),
             1 => {
                 let Some(channel) = pick(&mut self.random, &place.channels) else { return };
                 self.tell(Action::ChannelChange { space, channel, name: Some(format!("c{n}")), topic: Some(format!("topic {n}")), slowmode: None }).await;

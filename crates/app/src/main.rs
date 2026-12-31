@@ -3,6 +3,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod activity;
+mod around;
 #[cfg(target_os = "android")]
 mod android;
 mod builder;
@@ -108,6 +109,7 @@ fn Root() -> Element {
     let app = App::provide();
     files::provide_addresses();
     faces::provide_faces();
+    around::provide_around();
     embeds::provide_playing();
     themed::provide_tunes();
     let air = golive::Air::provide();

@@ -198,6 +198,7 @@ pub(crate) fn Head(profile: Rc<Theirs>, own: bool, #[props(default)] trying: boo
                     }
                 }
             }
+            crate::around::Standing { name: profile.person.name.clone() }
             if !profile.bio.is_empty() {
                 p { class: "bio", "{profile.bio}" }
             }

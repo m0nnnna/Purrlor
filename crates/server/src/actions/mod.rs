@@ -19,7 +19,7 @@ mod voice;
 
 pub use dms::store_keys;
 pub use marks::{keep_marks, marks};
-use purrlor_protocol::{Action, Change, Channel, Code, Embed, File, Id, Kind, LogId, MAX_FILES, MAX_TEXT, Marks, Message, Permission, Poll, Secret, decode, encode, is_hash, text};
+use purrlor_protocol::{Action, Change, Channel, Code, Embed, File, Id, Kind, LogId, MAX_FILES, MAX_STATUS, MAX_TEXT, MAX_TYPING, Marks, Message, Permission, Poll, Secret, Status, decode, encode, is_hash, text};
 use sqlx::{FromRow, types::Uuid};
 
 use crate::{App, auth::sessions::Who, embed, error::{Error, Result}, log::Write, media, notify::Job, read::{self, FITS, Here}};
@@ -94,6 +94,7 @@ pub async fn act(app: &App, who: &Who, action: Action) -> Result<(LogId, i64)> {
 /// The same however often: for what the server does in someone's name.
 pub(crate) async fn unhurried(app: &App, who: &Who, action: Action) -> Result<(LogId, i64)> {
     let faced = matches!(&action, Action::ProfileChange { display, avatar, .. } if display.is_some() || avatar.is_some());
+    let chose = matches!(action, Action::StatusSet { .. });
     let mut tries = 1;
     let (done, links, freed) = loop {
         match attempt(app, who, action.clone()).await {
@@ -103,6 +104,11 @@ pub(crate) async fn unhurried(app: &App, who: &Who, action: Action) -> Result<(L
     };
     if let Some(on) = links {
         embed::later(app, who.account, on);
+    }
+    if chose {
+        let status = crate::here::chosen(&mut *app.db.acquire().await?, who.account).await?;
+        app.here.chose(who.account, status);
+        app.hub.wires().iter().filter(|wire| wire.account == who.account).for_each(|wire| wire.look_again());
     }
     if faced {
         app.hub.faced(&app.stored_name(&who.name));
@@ -184,6 +190,7 @@ impl Doing<'_> {
             Action::NsfwMine { id, nsfw } => self.nsfw_mine(id, nsfw).await,
             Action::PostHide { post, hidden } => self.post_hide(post, hidden).await,
             Action::PersonBlock { account, blocked } => self.person_block(account, blocked).await,
+            Action::StatusSet { status } => self.status_set(status).await,
             Action::MessageSend { space, channel, message, text, reply, thread, poll, files, secret, nsfw } => {
                 let marks = Marks { poll: poll.map(|poll| *poll), nsfw, ..Marks::default() };
                 let new = Message { id: message, n: 0, changed: 0, at: 0, by: self.who.name.clone(), text, reply, thread, marks, edited: false, deleted: false, files, mentions: Default::default(), embeds: Vec::new(), secret };
@@ -487,6 +494,21 @@ impl Doing<'_> {
             self.in_thread(root, n, &change).await?;
         }
         Ok((log, n))
+    }
+
+    /// It is in no log: whoever is connected is told how it is.
+    async fn status_set(&mut self, status: Status) -> Done {
+        let mut status = status;
+        for (text, most) in [(&mut status.text, MAX_STATUS), (&mut status.typing, MAX_TYPING)] {
+            *text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if text.chars().count() > most || text.chars().any(char::is_control) {
+                return Err(Code::BadRequest.into());
+            }
+        }
+        let last = self.write.lock(LogId::Account(self.who.account)).await?;
+        sqlx::query("insert into statuses (account, state, text, typing, receipts) values ($1, $2, $3, $4, $5) on conflict (account) do update set state = $2, text = $3, typing = $4, receipts = $5")
+            .bind(self.who.account.0).bind(crate::here::state_name(status.state)).bind(&status.text).bind(&status.typing).bind(status.receipts).execute(self.write.db()).await?;
+        Ok((LogId::Account(self.who.account), last))
     }
 
     async fn read(&mut self, space: Id, channel: Id, n: i64) -> Done {

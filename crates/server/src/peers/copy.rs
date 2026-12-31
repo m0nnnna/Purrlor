@@ -9,7 +9,7 @@ use tokio::time::{Instant, sleep, timeout};
 use tokio_tungstenite::{client_async_tls_with_config, connect_async_with_config, tungstenite::{Message as Frame, client::IntoClientRequest, protocol::WebSocketConfig}};
 
 use super::{Peer, files, malformed, news, own_calls, people, relay, send, sign, told};
-use crate::{App, actions::{self, Stored}, error::Result, hub::Stop, log::{Write, now}, notify::Job, read};
+use crate::{App, actions::{self, Stored}, error::Result, here, hub::{Stop, Writes}, log::{Write, now}, notify::Job, read};
 
 const FIRST_TRY: Duration = Duration::from_secs(1);
 const LAST_TRY: Duration = Duration::from_secs(60);
@@ -29,6 +29,7 @@ pub async fn follow(app: App, peer: Arc<Peer>) {
         let begun = Instant::now();
         let end = run(&app, &peer).await;
         peer.up.send_replace(false);
+        here::lost(&app, &peer);
         match end {
             Ok(()) => tracing::debug!("{} hung up", peer.domain),
             // Only an update helps, and its own tries to reach us are no reason to try sooner.
@@ -91,6 +92,7 @@ async fn run(app: &App, peer: &Arc<Peer>) -> Result<()> {
                 }
                 told(app, peer, everyone, calls).await?;
                 peer.up.send_replace(true);
+                here::introduce(app, peer).await?;
             }
             ToPeer::Whole { space, at, state } => coming = Some((space, at, state, Vec::new())),
             ToPeer::Members { space, members, more } => {
@@ -125,9 +127,21 @@ async fn run(app: &App, peer: &Arc<Peer>) -> Result<()> {
                 }
                 peer.arrived.send_modify(|count| *count += 1);
             }
+            ToPeer::Here { people } => here::heard(app, peer, people).await?,
+            ToPeer::Typing { space, channel, name, words, on } => {
+                let theirs = peers_space(app, peer, space).await?;
+                if theirs && here::sane(&name, &words) && app.stored_name(&name).contains(':') {
+                    app.hub.typing(space, Writes { channel, name, words, on });
+                }
+            }
+            ToPeer::Reads { space, channel, reads } => here::read_there(app, peer, space, channel, reads).await?,
             ToPeer::Unknown => {}
         }
     }
+}
+
+async fn peers_space(app: &App, peer: &Peer, space: Id) -> Result<bool> {
+    Ok(sqlx::query_scalar("select exists (select from spaces where id = $1 and home = $2)").bind(space.0).bind(&peer.domain).fetch_one(&app.db).await?)
 }
 
 /// Whether this is a Space of that server as far as is known here. False if it isn't known at all.

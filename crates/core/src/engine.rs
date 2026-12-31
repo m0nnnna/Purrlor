@@ -9,7 +9,7 @@ type Stored<T> = rusqlite::Result<T>;
 mod privacy;
 pub use privacy::Recovery;
 
-use crate::{keys::{Keys, Known, PACKAGES, SOME, Way, known}, room::Room, secret::{self, Inside, Stands, Whole}, store::{Change, Held, Pending, Store, about}};
+use crate::{around::Around, keys::{Keys, Known, PACKAGES, SOME, Way, known}, room::Room, secret::{self, Inside, Stands, Whole}, store::{Change, Held, Pending, Store, about}};
 
 /// How long to leave something the server couldn't do, in milliseconds.
 const AGAIN: i64 = 5000;
@@ -157,6 +157,8 @@ pub struct Engine {
     moved: Option<(Id, Id)>,
     /// People who look different now.
     faces: Vec<String>,
+    /// Who is there at this moment.
+    pub around: Around,
     /// The feed on the screen, the newest number there, and how many posts came since.
     watching: Option<(Feed, i64, i64)>,
     /// The stream on the screen.
@@ -236,6 +238,7 @@ impl Engine {
             streams: false,
             moved: None,
             faces: Vec::new(),
+            around: Around::default(),
             watching: None,
             room: None,
             unseen: 0,
@@ -260,7 +263,7 @@ impl Engine {
             thread.asked = false;
         }
         let logs = self.store.logs()?.into_iter().collect();
-        Ok(FromApp::Hello { protocol: PROTOCOL, app: self.app.clone(), token, features: vec![], logs })
+        Ok(FromApp::Hello { protocol: PROTOCOL, app: self.app.clone(), token, features: vec!["here".into()], logs })
     }
 
     /// Frames to send.
@@ -378,6 +381,13 @@ impl Engine {
         std::mem::take(&mut self.faces)
     }
 
+    /// This person writes in a channel, or has stopped.
+    pub fn write(&mut self, space: Id, channel: Id, on: bool, now: i64) {
+        if self.greeted {
+            self.out.extend(self.around.write(space, channel, on, now));
+        }
+    }
+
     /// Notices the server sent, for the app to show.
     pub fn notices(&mut self) -> Vec<Notice> {
         std::mem::take(&mut self.notices)
@@ -386,6 +396,9 @@ impl Engine {
     /// Does something: at once on this device, and on the server as soon as it can be.
     pub fn act(&mut self, action: Action, now: i64) -> Stored<i64> {
         let seq = self.store.queue(&action, now)?;
+        if let Action::StatusSet { status } = action {
+            self.around.me = Some(status);
+        }
         self.flush(now)?;
         Ok(seq)
     }
@@ -412,6 +425,7 @@ impl Engine {
 
     pub fn close(&mut self, channel: Id) {
         self.live.remove(&channel);
+        self.around.closed(channel);
         if self.wanted.remove(&channel).is_some() && self.greeted {
             self.out.push(FromApp::Close { channel });
         }
@@ -659,6 +673,7 @@ impl Engine {
     /// The connection is gone.
     pub fn lost(&mut self) {
         self.greeted = false;
+        self.around.lost();
     }
 
     fn ask(&mut self, what: Asked) -> u64 {
@@ -730,6 +745,7 @@ impl Engine {
 
     /// Takes in a frame.
     pub fn receive(&mut self, frame: FromServer, now: i64) -> Stored<Verdict> {
+        let Some(frame) = self.around.receive(frame, now) else { return Ok(Verdict::Go) };
         match frame {
             FromServer::Welcome { session, features, limits, .. } => {
                 // Screens refuse what is too large before it is sent.
@@ -868,7 +884,7 @@ impl Engine {
                 }
             }
             FromServer::Move { space, channel } => self.moved = Some((space, channel)),
-            FromServer::Pong | FromServer::Unknown => {}
+            FromServer::Here { .. } | FromServer::Typing { .. } | FromServer::Reads { .. } | FromServer::Pong | FromServer::Unknown => {}
         }
         Ok(Verdict::Go)
     }
@@ -877,6 +893,9 @@ impl Engine {
         let at = self.store.position(log)?.filter(|at| at.epoch == epoch && from <= at.n + 1);
         let events: Vec<(Event, Option<What>)> = events.into_iter().map(|event| {
             let change = event.change();
+            if let (Some(channel), Some(What::MessageNew(message))) = (event.channel, &change) {
+                self.around.stopped(channel, &message.by);
+            }
             (event, change)
         }).collect();
         let events = if let (Some(at), LogId::Space(space)) = (at, log) { self.read_events(space, at.n, events, now)? } else { events };

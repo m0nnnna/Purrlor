@@ -71,8 +71,53 @@ pub enum FromApp {
         #[serde(default)]
         after: i64,
     },
+    /// This person is writing in this channel, said again every few seconds while they are, or has stopped.
+    Typing { space: Id, channel: Id, on: bool },
     #[serde(other)]
     Unknown,
+}
+
+/// Whether someone is there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Presence {
+    #[default]
+    Online,
+    Away,
+    /// As something someone chose, it is being there without anyone seeing it.
+    #[serde(other)]
+    Offline,
+}
+
+/// What someone chose others to see of them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Status {
+    pub state: Presence,
+    /// In their own words.
+    pub text: String,
+    /// What they do instead of "typing".
+    pub typing: String,
+    /// Others see how far they have read.
+    pub receipts: bool,
+}
+
+impl Default for Status {
+    fn default() -> Self {
+        Self { state: Presence::Online, text: String::new(), typing: String::new(), receipts: true }
+    }
+}
+
+pub const MAX_STATUS: usize = 100;
+pub const MAX_TYPING: usize = 30;
+
+/// How someone is at this moment.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Here {
+    pub name: String,
+    pub state: Presence,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
 }
 
 tagged! {
@@ -310,6 +355,9 @@ pub enum Action as ReadAction {
     /// what they do. Apps don't show what they write.
     #[serde(rename = "person.block")]
     PersonBlock { account: Id, blocked: bool },
+    /// What others see of whether one is there.
+    #[serde(rename = "status.set")]
+    StatusSet { status: Status },
     /// How much to be told about a Space, or one channel. Without a level it goes back to the default.
     #[serde(rename = "notify.level")]
     NotifyLevel {
@@ -953,6 +1001,32 @@ pub enum FromServer as ReadFromServer {
         /// Those of the `faces` it asked for that have another name or picture now, by full name.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         faces: Vec<String>,
+    },
+    /// How people are that they share a Space or a DM with. Who isn't named with `whole` isn't there.
+    Here {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        whole: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        people: Vec<Here>,
+        /// What they chose themselves.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        me: Option<Status>,
+    },
+    /// Someone writes in a channel that is open, for the next few seconds, or has stopped.
+    Typing {
+        channel: Id,
+        name: String,
+        /// What they do instead of "typing".
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        words: String,
+        on: bool,
+    },
+    /// Up to which number others have read a channel that is open. All that is known, with `whole`.
+    Reads {
+        channel: Id,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        whole: bool,
+        reads: Vec<(String, i64)>,
     },
     /// A moderator wants this person in another voice channel. An app that isn't in a call ignores it.
     Move { space: Id, channel: Id },

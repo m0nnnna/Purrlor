@@ -4,7 +4,7 @@ use purrlor_core::{Badge, Status, now, protocol::{Action, Answer, Channel, Feed,
 use serde_json::json;
 
 use crate::{
-    builder::EditProfile, call::{CallBar, ChooseSource, Inside, TalkKey, use_voice}, card::{AudienceWindow, RepostWindow}, chat::Chat, dms::{DmPeople, Dms, KeysWindow, NewDm, NoDm}, feed::SocialScreen, files::Viewer, host, golive::{self, AirBar, EndAsk, GoLive}, home::Home, live, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify}, old::{self, Bringing, OLD_APP, OldList, OldTalkView, use_beside}, page,
+    around, builder::EditProfile, call::{CallBar, ChooseSource, Inside, TalkKey, use_voice}, card::{AudienceWindow, RepostWindow}, chat::Chat, dms::{DmPeople, Dms, KeysWindow, NewDm, NoDm}, feed::SocialScreen, files::Viewer, host, golive::{self, AirBar, EndAsk, GoLive}, home::Home, live, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify}, old::{self, Bringing, OLD_APP, OldList, OldTalkView, use_beside}, page,
     manage::{Manage, Part}, marks::Pins, nsfw, people, profile::Following, reports::{ReportWindow, Reports}, search::Search, social, space::{ChannelSettings, SpaceSettings},
     state::{Ask, At, Open, Watching, invite_in, may, provide_crowd, use_app}, stories::{NewStory, StoryViewer}, ui::{Avatar, Dialog, Field, Icon, Pick, Spinner, Switch}, video::{Edit as EditVideo, Upload}, words,
 };
@@ -141,6 +141,7 @@ pub fn Shell() -> Element {
             Some(Open::Member(space, account)) => rsx! { MemberCard { space, account } },
             Some(Open::Notify(space, channel)) => rsx! { ChannelNotify { space, channel } },
             Some(Open::Me) => rsx! { Me {} },
+            Some(Open::Status) => rsx! { around::StatusWindow {} },
             Some(Open::NewDm) => rsx! { NewDm {} },
             Some(Open::Dm(space)) => rsx! { DmPeople { key: "{space}", space } },
             Some(Open::Keys) => rsx! { KeysWindow {} },
@@ -607,10 +608,11 @@ fn SelfMenu(name: String) -> Element {
     let beside = use_beside();
     let profile = At::Person(social::handle(&name, &social::home(app)));
     rsx! {
-        button { class: "self", title: "You and your settings", "aria-label": "You and your settings", "popovertarget": "self-menu", onclick: opened, Avatar { name: name.clone() } }
+        button { class: "self", title: "You and your settings", "aria-label": "You and your settings", "popovertarget": "self-menu", onclick: opened, around::Mine { name: name.clone() } }
         div { id: "self-menu", class: "self-menu", popover: "auto", role: "group", "aria-label": "You",
             div { class: "who", Avatar { name: name.clone() } span { "{social::handle(&name, &social::home(app))}" } }
             button { "popovertarget": "self-menu", "popovertargetaction": "hide", onclick: move |_| app.go(profile.clone()), Icon { name: "people" } "Your profile" }
+            around::Choices {}
             // One of the two shows, by how it is now (`app.css`).
             button { class: "to-light", "popovertarget": "self-menu", "popovertargetaction": "hide", onclick: move |_| look("light"), Icon { name: "sun" } "Light look" }
             button { class: "to-dark", "popovertarget": "self-menu", "popovertargetaction": "hide", onclick: move |_| look("dark"), Icon { name: "moon" } "Dark look" }

@@ -160,9 +160,11 @@ async fn about(app: &App, me: Uuid, name: &str, named: &mut Named) -> Result<Val
         let found: Vec<String> = sqlx::query_scalar(sql).bind(me).fetch_all(&app.db).await?;
         Ok(found.into_iter().map(|name| app.full_name(&name)).collect())
     };
+    let status: Option<(String, String, String, bool)> = sqlx::query_as("select state, text, typing, receipts from statuses where account = $1").bind(me).fetch_optional(&app.db).await?;
+    let status = status.map(|(state, text, typing, receipts)| json!({ "state": state, "text": text, "typing": typing, "receipts": receipts }));
     let spaces: Vec<(Uuid, String, bool, String)> = sqlx::query_as("select s.id, s.name, s.owner = $1, m.nick from members m join spaces s on s.id = m.space where m.account = $1 and s.dm is null order by s.name").bind(me).fetch_all(&app.db).await?;
     Ok(json!({
-        "name": name, "id": Id(me), "made": made, "admin": admin, "public_page": public, "profile": profile,
+        "name": name, "id": Id(me), "made": made, "admin": admin, "public_page": public, "profile": profile, "status": status,
         "devices": devices.into_iter().map(|(app, made, used)| json!({ "app": app, "made": made, "used": used })).collect::<Vec<_>>(),
         "passkeys": sqlx::query_scalar::<_, String>("select name from passkeys where account = $1 order by created_at").bind(me).fetch_all(&app.db).await?,
         "follows": names("select a.name from follows f join accounts a on a.id = f.person where f.account = $1 order by a.name").await?,

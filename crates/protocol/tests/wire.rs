@@ -268,6 +268,10 @@ fn every_frame_reads_back() {
     same(FromServer::Error { id: None, failure: Code::TooOld.into() });
     same(FromServer::Going { wait: 1000 });
     same(FromServer::Move { space, channel });
+    let here = Here { name: "@mochi:purr.example".into(), state: Presence::Away, text: "Napping".into() };
+    same(FromServer::Here { whole: true, people: vec![here], me: Some(Status::default()) });
+    same(FromServer::Typing { channel, name: "@mochi:purr.example".into(), words: "purring".into(), on: true });
+    same(FromServer::Reads { channel, whole: false, reads: vec![("@mochi:purr.example".into(), 7)] });
     same(FromServer::Stream { stream: id(40), at: 5, hole: true, lines: vec![a_line()], now: Some(StreamNow { live: true, away: true, viewers: 3 }), title: Some("Naps".into()), gone: false, files: files() });
     same(FromServer::Stream { stream: id(40), at: 5, hole: false, lines: vec![], now: None, title: None, gone: true, files: Addresses::default() });
     same(FromApp::WatchStream { stream: Some(id(40)), after: 5 });
@@ -279,6 +283,8 @@ fn every_frame_reads_back() {
     same(FromApp::Watch { feed: None, after: 0 });
     same(FromApp::Use { active: true, notices: true, channel: Some(channel) });
     same(FromApp::Shown { message: message_id });
+    same(FromApp::Typing { space, channel, on: true });
+    same(FromApp::Do { id: 1, action: Action::StatusSet { status: Status { state: Presence::Offline, text: "Napping".into(), typing: "purring".into(), receipts: false } } });
     same(FromServer::Notice(Notice { title: "t".into(), body: "b".into(), url: "/s".into(), tag: "c".into(), message: Some(message_id), quiet: true }));
     let state = Snapshot::Account { account: Account { id: id(4), name: "@mochi:purr.example".into() }, spaces: vec![space], levels: vec![LevelSet { space, channel: None, level: Level::Nothing }], security: vec![SecurityNote { n: 1, at: 2, what: "password".into(), session: None }], blocked: vec![], nsfw: vec![id(21)] };
     same(FromServer::Snapshot { log: LogId::Account(id(4)), at: Position { epoch: 1, n: 1 }, state });
@@ -337,12 +343,12 @@ fn everything_between_servers() -> (Vec<FromPeer>, Vec<ToPeer>, Vec<PeerAsk>) {
         vec![
             ToPeer::Welcome { protocol: 1, time: 3, everyone: false, calls: None }, ToPeer::Whole { space: id(1), at, state: a_state() },
             ToPeer::Members { space: id(1), members: vec![Placed { member: a_member(), since: 1, changed: 2 }], more: false },
-            ToPeer::Batch { space: id(1), epoch: 2, from: 5, to: 9, events: vec![event], state: Some(a_state()) }, ToPeer::Gone { space: id(1) }, ToPeer::News { at, news },
+            ToPeer::Batch { space: id(1), epoch: 2, from: 5, to: 9, events: vec![event], state: Some(a_state()) }, ToPeer::Gone { space: id(1) }, ToPeer::Here { people: vec![] }, ToPeer::Typing { space: id(1), channel: id(2), name: "@mochi:purr.example".into(), words: String::new(), on: true }, ToPeer::Reads { space: id(1), channel: id(2), reads: vec![] }, ToPeer::News { at, news },
         ],
         vec![
             PeerAsk::Do { by: by.clone(), session: id(6), action: Action::MessageSend { space: id(1), channel: id(2), message: id(3), text: "hi".into(), reply: None, thread: None, poll: None, files: vec![a_file()], secret: None, nsfw: false }, known: vec![a_file()] },
             PeerAsk::Get { by, session: id(6), query: Query::Post { post: id(8) } }, PeerAsk::Before { space: id(1), channel: id(2), before: 40 }, PeerAsk::Keys { accounts: vec![id(4)], claim: true },
-            PeerAsk::Tell { told }, PeerAsk::Tell { told: Told::Move { account: id(5), space: id(1), channel: id(2) } },
+            PeerAsk::Tell { told }, PeerAsk::Tell { told: Told::Here { people: vec![] } }, PeerAsk::Tell { told: Told::Typing { space: id(1), channel: id(2), name: "@mochi:purr.example".into(), words: String::new(), on: false } }, PeerAsk::Tell { told: Told::Reads { space: id(1), channel: id(2), reads: vec![("@mochi:purr.example".into(), 3)] } }, PeerAsk::Tell { told: Told::Move { account: id(5), space: id(1), channel: id(2) } },
         ],
     )
 }

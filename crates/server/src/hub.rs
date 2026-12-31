@@ -3,11 +3,11 @@
 //! Nothing here is needed to be right: a connection knows its number in each log and reads on from there,
 //! from here if it can and from the database if not. Losing all of this loses nothing.
 use std::{
-    collections::{BTreeSet, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, atomic::{AtomicU64, Ordering}},
 };
 
-use purrlor_protocol::{Change, Event, Feed, Id, LogId, Notice};
+use purrlor_protocol::{Change, Event, Feed, Here, Id, LogId, Notice};
 use tokio::{sync::Notify, time::Instant};
 
 use crate::read::Shape;
@@ -77,7 +77,29 @@ struct Chatting {
     now: bool,
 }
 
+/// Someone writes, or has stopped.
+#[derive(Clone)]
+pub struct Writes {
+    pub channel: Id,
+    pub name: String,
+    pub words: String,
+    pub on: bool,
+}
+
+/// How people are, for a connection that wants to know.
+#[derive(Default)]
+pub struct Around {
+    /// All of it has to be told again.
+    pub whole: bool,
+    pub people: BTreeMap<String, Here>,
+    /// The last thing of each, by channel and name, with the Space.
+    pub writes: BTreeMap<(Id, String), (Id, Writes)>,
+    pub reads: BTreeMap<Id, (Id, BTreeMap<String, i64>)>,
+}
+
 struct Told {
+    /// Nothing for an app that didn't ask.
+    around: Option<Around>,
     attention: Attention,
     /// When anything last came from it.
     heard: Instant,
@@ -249,6 +271,33 @@ impl Wire {
         std::mem::take(&mut lock(&self.told).faced)
     }
 
+    /// Has it told how people are, from now on and all of it.
+    pub fn look_around(&self) {
+        lock(&self.told).around.get_or_insert_default().whole = true;
+        self.news.notify_one();
+    }
+
+    /// The same, if it is told of that at all.
+    pub fn look_again(&self) {
+        self.around(|around| around.whole = true);
+    }
+
+    pub fn looks(&self) -> bool {
+        lock(&self.told).around.is_some()
+    }
+
+    fn around(&self, change: impl FnOnce(&mut Around)) {
+        if let Some(around) = &mut lock(&self.told).around {
+            change(around);
+            self.news.notify_one();
+        }
+    }
+
+    /// What is new about people.
+    pub fn arounds(&self) -> Around {
+        lock(&self.told).around.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
     pub fn stale(&self) -> BTreeSet<Id> {
         std::mem::take(&mut lock(&self.told).stale)
     }
@@ -288,7 +337,7 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Hub {
     pub fn connect(&self, account: Id, session: Id) -> Arc<Wire> {
         let number = self.next.fetch_add(1, Ordering::Relaxed);
-        let wire = Arc::new(Wire { number, account, session, news: Notify::new(), stop: OnceLock::new(), told: Mutex::new(Told { attention: Attention::default(), heard: Instant::now(), ask: false, outbox: VecDeque::new(), shown: VecDeque::new(), go: None, watching: None, unseen: false, stale: BTreeSet::new(), chatting: None, faces: BTreeSet::new(), faced: BTreeSet::new() }) });
+        let wire = Arc::new(Wire { number, account, session, news: Notify::new(), stop: OnceLock::new(), told: Mutex::new(Told { around: None, attention: Attention::default(), heard: Instant::now(), ask: false, outbox: VecDeque::new(), shown: VecDeque::new(), go: None, watching: None, unseen: false, stale: BTreeSet::new(), chatting: None, faces: BTreeSet::new(), faced: BTreeSet::new() }) });
         lock(&self.wires).insert(number, wire.clone());
         wire
     }
@@ -361,6 +410,34 @@ impl Hub {
     pub fn keep_shape(&self, shape: &Arc<Shape>) {
         if let Some(log) = lock(&self.logs).get_mut(&LogId::Space(shape.space.id)) && log.shape.as_ref().is_none_or(|old| old.version < shape.version) {
             log.shape = Some(shape.clone());
+        }
+    }
+
+    /// How people are now, for whoever shares one of these Spaces with them.
+    pub fn here<'a>(&self, people: impl Iterator<Item = (&'a Here, &'a BTreeSet<Id>)>) {
+        let logs = lock(&self.logs);
+        for (here, spaces) in people {
+            for log in spaces.iter().filter_map(|space| logs.get(&LogId::Space(*space))) {
+                for wire in log.followers.values() {
+                    wire.around(|around| drop(around.people.insert(here.name.clone(), here.clone())));
+                }
+            }
+        }
+    }
+
+    pub fn typing(&self, space: Id, writes: Writes) {
+        if let Some(log) = lock(&self.logs).get(&LogId::Space(space)) {
+            for wire in log.followers.values() {
+                wire.around(|around| drop(around.writes.insert((writes.channel, writes.name.clone()), (space, writes.clone()))));
+            }
+        }
+    }
+
+    pub fn reads(&self, space: Id, channel: Id, reads: &BTreeMap<String, i64>) {
+        if let Some(log) = lock(&self.logs).get(&LogId::Space(space)) {
+            for wire in log.followers.values() {
+                wire.around(|around| around.reads.entry(channel).or_insert_with(|| (space, BTreeMap::new())).1.extend(reads.clone()));
+            }
         }
     }
 

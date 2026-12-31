@@ -105,7 +105,7 @@ export async function fill(at) {
 
   // People.
   const [orange, blue, green, pink] = await Promise.all([[255, 181, 71], [90, 140, 255], [90, 200, 120], [250, 140, 190]].map((color, at) => mochi.upload(png(320 + at, 200, color), 'image/png')));
-  for (const [key, value] of Object.entries({ displayname: 'Mochi the Cat', avatar_url: orange, 'xyz.nekous.bio': 'Naps a lot.', 'xyz.nekous.banner_url': blue, 'xyz.nekous.name_color': '#FFB547' })) await mochi.profile(key, value);
+  for (const [key, value] of Object.entries({ displayname: 'Mochi the Cat', avatar_url: orange, 'xyz.nekous.bio': 'Naps a lot.', 'xyz.nekous.banner_url': blue, 'xyz.nekous.name_color': '#FFB547', 'xyz.nekous.typing_verb': 'purring' })) await mochi.profile(key, value);
   await luna.profile('displayname', 'Luna');
   await mochi.keep('m.ignored_user_list', { ignored_users: { '@pest:other.example': {} } });
 

@@ -198,7 +198,7 @@ impl<'a> Writer<'a> {
     async fn clear(&mut self) -> Result<()> {
         sqlx::query("delete from spaces using old_spaces where old_spaces.space = spaces.id").execute(&mut *self.db).await?;
         let people: Vec<Uuid> = self.people.values().map(|(id, _)| id.0).collect();
-        for table in ["posts", "follows", "blocks", "profile_media", "profiles", "guestbook", "old_data"] {
+        for table in ["posts", "follows", "blocks", "profile_media", "profiles", "guestbook", "old_data", "statuses"] {
             sqlx::query(sqlx::AssertSqlSafe(format!("delete from {table} where account = any($1)"))).bind(&people).execute(&mut *self.db).await?;
         }
         Ok(())
@@ -734,6 +734,10 @@ impl<'a> Writer<'a> {
             sqlx::query("insert into profiles (account, display, bio, color, avatar, banner, page, style, brought) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)")
                 .bind(me).bind(crate::embed::html::line(text_of(profile, "displayname"), MAX_DISPLAY)).bind(say::cut(text_of(profile, "xyz.nekous.bio"), MAX_BIO)).bind(color)
                 .bind(avatar.as_ref().map(File::hash)).bind(banner.as_ref().map(encode)).bind((!page.0.is_empty()).then(|| encode(&page))).bind(style.as_ref().map(encode)).bind(brought).execute(&mut *self.db).await?;
+            let typing = crate::embed::html::line(text_of(profile, "xyz.nekous.typing_verb"), purrlor_protocol::MAX_TYPING);
+            if !typing.is_empty() {
+                sqlx::query("insert into statuses (account, state, text, typing, receipts) values ($1, 'online', '', $2, true)").bind(me).bind(typing).execute(&mut *self.db).await?;
+            }
             let shown = pages::files_of(avatar.as_ref().map(File::hash), banner.as_ref(), &page, style.as_ref());
             pages::keep_files(&mut *self.db, me, &shown).await?;
         }

@@ -7,7 +7,7 @@ use sqlx::{PgConnection, types::Uuid};
 use tokio::time::{Instant, sleep, timeout, timeout_at};
 
 use super::{PATIENCE, Peer, files, malformed, news, people, sign};
-use crate::{App, auth::sessions::Who, error::{Error, Result}, log::now, notify::Job, posts::{self, Opens}, queries, read};
+use crate::{App, auth::sessions::Who, error::{Error, Result}, here, hub::Writes, log::now, notify::Job, posts::{self, Opens}, queries, read};
 
 /// How long the copy of something may take to arrive after its server has said that it is done.
 const ARRIVES: Duration = Duration::from_secs(10);
@@ -534,6 +534,12 @@ pub async fn heard(app: &App, peer: &Arc<Peer>, told: Told) -> Result<()> {
                 }
             }
         }
+        Told::Here { people } => {
+            let theirs = people.into_iter().filter(|here| peer.owns(&here.name)).collect();
+            here::heard(app, peer, theirs).await?;
+        }
+        Told::Typing { space, channel, name, words, on } => here::typing_there(app, peer, space, Writes { channel, name, words, on }).await?,
+        Told::Reads { space, channel, reads } => here::read_there(app, peer, space, channel, reads).await?,
         Told::Unknown => {}
     }
     Ok(())

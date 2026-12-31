@@ -2036,6 +2036,69 @@ const parts = {
   },
 
   /** No connection: the saved copy is there at once, what is written waits, and it arrives once. */
+  // Who is there, who writes, and how far others have read.
+  async here() {
+    const [mira, nori] = await Promise.all(['mira', 'nori'].map((name) => signUp(name)));
+    await makeSpace(mira, 'The Window Sill');
+    await join_(nori, await invite(mira));
+    await nori.getByPlaceholder('Message #general').waitFor();
+    if (!(await mira.locator('.members').isVisible())) await mira.getByRole('button', { name: 'Members' }).first().click();
+    const row = mira.locator('.members .member').filter({ hasText: 'nori' });
+    await row.locator('.at[data-state="online"]').waitFor();
+
+    await you(nori, 'Set a status');
+    await field(nori, 'Status').fill('Watching birds');
+    await field(nori, 'While you write, others see').fill('chirping');
+    await button(nori, 'Save').click();
+    await row.locator('.words', { hasText: 'Watching birds' }).waitFor();
+    await you(nori, 'Away');
+    await row.locator('.at[data-state="away"]').waitFor();
+    await row.click();
+    await mira.locator('.standing', { hasText: 'Away: Watching birds' }).waitFor();
+    await shot(mira, 'here-card');
+    await mira.keyboard.press('Escape');
+
+    // Writing, and that it is over once it is sent.
+    await nori.locator('.composer textarea').pressSequentially('A bird');
+    await mira.locator('.writers', { hasText: 'nori is chirping' }).waitFor();
+    await shot(mira, 'here-writing');
+    await nori.locator('.composer textarea').press('Enter');
+    await seen(mira, 'A bird');
+    assert.equal((await mira.locator('.writers').textContent()).trim(), '', 'they are done writing');
+    // It ends by itself for someone who goes on to something else.
+    await mira.locator('.composer textarea').pressSequentially('Where');
+    await nori.locator('.writers', { hasText: 'mira is typing' }).waitFor();
+    await mira.locator('.composer textarea').fill('');
+    await nori.locator('.writers span').waitFor({ state: 'detached' });
+
+    await say(mira, 'On the fence');
+    const read = message(mira, 'On the fence').locator('.seen');
+    await read.waitFor();
+    assert.equal(await read.getAttribute('title'), 'Read by nori');
+    assert.equal(await mira.locator('.seen').count(), 1, 'one is only under the last one read');
+    await shot(mira, 'here-read');
+
+    // With receipts off, and then invisible.
+    await you(nori, 'Watching birds');
+    await nori.getByRole('switch', { name: 'Show what you have read' }).click();
+    await button(nori, 'Save').click();
+    await eventually(() => sql("select receipts from statuses s join accounts a on a.id = s.account where a.name = 'nori'") === 'f', 'receipts are off');
+    await say(mira, 'Still there?');
+    await seen(nori, 'Still there?');
+    await wait(2500);
+    assert.equal(await message(mira, 'Still there?').locator('.seen').count(), 0, 'nobody sees that it was read');
+    await you(nori, 'Invisible');
+    await mira.locator('.members section[data-out] .member').filter({ hasText: 'nori' }).waitFor();
+    assert.equal(await row.locator('.words').count(), 0);
+    // It is theirs, not the device's.
+    await nori.reload();
+    await nori.locator('.self .at[data-state="offline"]').waitFor();
+    await you(nori, 'Online');
+    await row.locator('.at[data-state="online"]').waitFor();
+    await nori.close();
+    await mira.locator('.members section[data-out] .member').filter({ hasText: 'nori' }).waitFor({ timeout: 15_000 });
+  },
+
   async offline() {
     const page = await signUp('fig');
     await makeSpace(page, 'Orchard');
@@ -2521,15 +2584,15 @@ const parts = {
 
   /** Taking along what is one's own, and closing the account. */
   async yours() {
-    const mochi = await signUp('clover');
+    const mochi = await signUp('burdock');
     await makeSpace(mochi, 'Meadow');
     const luna = await signUp('sorbet');
     await join_(luna, await invite(mochi));
     await say(luna, 'Only four leaves count');
     await seen(mochi, 'Only four leaves count');
-    await luna.locator('.member', { hasText: 'clover' }).click();
-    await button(luna, 'Write to clover').click();
-    await luna.getByPlaceholder('Message clover').waitFor();
+    await luna.locator('.member', { hasText: 'burdock' }).click();
+    await button(luna, 'Write to burdock').click();
+    await luna.getByPlaceholder('Message burdock').waitFor();
     await say(luna, 'I found one');
     await mochi.getByRole('button', { name: 'Direct messages, 1 unread' }).click();
     await mochi.locator('.channel.dm button', { hasText: 'sorbet' }).click();
@@ -2548,7 +2611,7 @@ const parts = {
     coming = luna.waitForEvent('download');
     await button(luna, 'Download my direct messages').click();
     const direct = JSON.parse(readFileSync(await (await coming).path(), 'utf8'));
-    assert.deepEqual(direct.conversations.map((talk) => [talk.name, talk.messages.map((said) => said.text)]), [['clover', ['I found one']]]);
+    assert.deepEqual(direct.conversations.map((talk) => [talk.name, talk.messages.map((said) => said.text)]), [['burdock', ['I found one']]]);
     await shot(luna, 'your-data');
     // The DM behind the window still goes on.
     await luna.keyboard.press('Escape');

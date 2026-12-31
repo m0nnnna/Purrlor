@@ -123,7 +123,7 @@ fn Face(space: Space, me: Id) -> Element {
     let group = space.dm.as_ref().is_some_and(|dm| !dm.pair);
     let other = space.dm.iter().flat_map(|dm| &dm.people).find(|person| person.id != me).map(|person| person.name.clone());
     match other {
-        Some(name) if !group => rsx! { Avatar { name, small: true } },
+        Some(name) if !group => rsx! { crate::around::There { name, small: true } },
         _ => rsx! { b { class: "avatar small", style: "--hue:{words::hue(&space.id.to_string())}", "aria-hidden": "true", Icon { name: "people" } } },
     }
 }

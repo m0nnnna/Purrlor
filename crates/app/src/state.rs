@@ -164,6 +164,8 @@ pub enum Open {
     /// What to be told about in a channel.
     Notify(Id, Id),
     Me,
+    /// What others see of whether one is there.
+    Status,
     /// Someone to write to.
     NewDm,
     /// The people in a DM.

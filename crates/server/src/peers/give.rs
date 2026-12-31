@@ -3,12 +3,12 @@
 use std::{collections::{BTreeMap, BTreeSet}, sync::Arc, time::Duration};
 
 use axum::{body::{Body, to_bytes}, extract::{State as Of, WebSocketUpgrade, ws::{Message as Frame, WebSocket}}, http::{HeaderMap, StatusCode}, response::{IntoResponse, Response}};
-use purrlor_protocol::{Account, Change, Code, Event, FromPeer, FromServer, Id, LogId, MAX_PEER_FRAME, Member, Message, PEER_PAGE, PEER_PROTOCOL, PeerAsk, Permission, Placed, Position, State, ToPeer, decode, encode};
+use purrlor_protocol::{Account, Change, Code, Event, FromPeer, FromServer, Here, Id, LogId, MAX_PEER_FRAME, Member, Message, PEER_PAGE, PEER_PROTOCOL, PeerAsk, Permission, Placed, Position, State, ToPeer, decode, encode};
 use sqlx::{PgConnection, types::Uuid};
 use tokio::time::{Instant, timeout};
 
 use super::{Peer, news, own_calls, people, send, told};
-use crate::{App, actions, error::Result, hub::{Entry, Stop, Wire}, live, log::now, queries, read::{self, Place, Shape}};
+use crate::{App, actions, error::Result, hub::{Entry, Stop, Wire, Writes}, live, log::now, queries, read::{self, Place, Shape}};
 
 const PING: Duration = Duration::from_secs(25);
 const SILENCE: Duration = Duration::from_secs(60);
@@ -102,6 +102,7 @@ async fn run(app: App, peer: Arc<Peer>, mut socket: Socket) -> Going {
     let mut giving = Giving { app, peer, socket, wire, spaces: BTreeMap::new(), news };
     let welcome = ToPeer::Welcome { protocol: PEER_PROTOCOL, time: now(), everyone: giving.peer.everyone, calls: own_calls(&giving.app) };
     giving.socket.send(&welcome).await?;
+    giving.wire.look_around();
     giving.list(spaces).await?;
     giving.tell_news().await?;
     let (mut ping, mut heard) = (tokio::time::interval(PING), Instant::now());
@@ -118,6 +119,7 @@ async fn run(app: App, peer: Arc<Peer>, mut socket: Socket) -> Going {
                 for space in giving.spaces.keys().copied().collect::<Vec<_>>() {
                     giving.space_news(space).await?;
                 }
+                giving.around().await?;
             }
             _ = moved.changed() => giving.list(BTreeMap::new()).await?,
             _ = numbered.changed() => giving.tell_news().await?,
@@ -177,6 +179,7 @@ impl Giving {
         for space in now {
             if !self.spaces.contains_key(&space) {
                 self.begin(space, have.remove(&space)).await?;
+                self.wire.look_again();
             }
         }
         Ok(())
@@ -229,6 +232,29 @@ impl Giving {
         for part in news::of_space(&app, space).await? {
             let news = news::items(&app, &self.peer, &part).await?;
             self.socket.send(&ToPeer::News { at: Position { epoch: 0, n: 0 }, news }).await?;
+        }
+        Ok(())
+    }
+
+    /// How people are, but not its own: those it knows.
+    async fn around(&mut self) -> Going {
+        let around = self.wire.arounds();
+        let people = if around.whole { self.app.here.among(&self.spaces.keys().copied().collect()) } else { around.people.into_values().collect() };
+        let people: Vec<Here> = people.into_iter().filter(|here| !self.peer.owns(&here.name)).collect();
+        for part in people.chunks(500) {
+            self.socket.send(&ToPeer::Here { people: part.to_vec() }).await?;
+        }
+        let sees = |spaces: &BTreeMap<Id, Given>, space: Id, channel: Id| spaces.get(&space).is_some_and(|given| given.sees.contains(&channel));
+        for (space, Writes { channel, name, words, on }) in around.writes.into_values() {
+            if sees(&self.spaces, space, channel) && !self.peer.owns(&name) {
+                self.socket.send(&ToPeer::Typing { space, channel, name, words, on }).await?;
+            }
+        }
+        for (channel, (space, reads)) in around.reads {
+            let reads: Vec<(String, i64)> = reads.into_iter().filter(|(name, _)| !self.peer.owns(name)).collect();
+            if sees(&self.spaces, space, channel) && !reads.is_empty() {
+                self.socket.send(&ToPeer::Reads { space, channel, reads }).await?;
+            }
         }
         Ok(())
     }

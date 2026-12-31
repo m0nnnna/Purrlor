@@ -6,7 +6,7 @@ use purrlor_core::{Place, Shown, now, protocol::{Action, Channel, Code, Id, Kind
 use serde_json::json;
 
 use crate::{
-    call::{CallBar, Stage, use_calls}, dms, embeds::Embeds, emotes::{self, Drawn, Emotes, Picker, Suggestions}, files::{self, Files},
+    around::{Seen, Standing, Writers, seen, use_around}, call::{CallBar, Stage, use_calls}, dms, embeds::Embeds, emotes::{self, Drawn, Emotes, Picker, Suggestions}, files::{self, Files},
     marks::{self, Picking, Reactions}, mentions::{self, Marks, Offers}, nsfw::{Covers, Plate, Tag, Toggle, use_covers}, page::{self, use_page}, people::{self, use_blocked}, polls::{NewPoll, PollCard}, shell::icon,
     state::{Ask, At, Found, Open, color, may, use_app, use_crowd}, threads::{ThreadList, ThreadPanel}, ui::{Avatar, Dialog, Icon}, upload::{Chosen, use_uploads}, words,
 };
@@ -198,6 +198,7 @@ pub fn Chat(space: Id, channel: Id) -> Element {
     if dm.is_some() {
         name = dms::title(&there.space, there.me.account);
     }
+    let other = dm.as_ref().filter(|dm| dm.pair).and_then(|dm| dm.people.iter().find(|person| person.id != there.me.account)).map(|person| person.name.clone());
     let bell: &'static str = if badge.level == Level::Nothing { "bell-off" } else { "bell" };
     let mut members = app.members;
     let calls = use_calls();
@@ -221,7 +222,11 @@ pub fn Chat(space: Id, channel: Id) -> Element {
                     button { class: "plain", "aria-label": if talk.dm { "Back to the list" } else { "Back to the channels" }, onclick: move |_| app.go(if talk.dm { At::Dms } else { At::Space(space, None) }), Icon { name: "back" } }
                 }
                 h2 { Icon { name: if talk.dm { "lock" } else { icon(&kind, &rules, space) } } span { "{name}" } }
-                p { class: "topic", title: "{topic}", "{topic}" }
+                if let Some(other) = other {
+                    div { class: "topic", Standing { name: other } }
+                } else {
+                    p { class: "topic", title: "{topic}", "{topic}" }
+                }
                 // The server can't look through what it can't read.
                 if !talk.dm {
                     button { class: "plain", title: "Search this channel", "aria-label": "Search this channel", onclick: move |_| app.show(Open::Search(space, Some(channel))), Icon { name: "search" } }
@@ -245,6 +250,7 @@ pub fn Chat(space: Id, channel: Id) -> Element {
             }
             if !voice || written() || !calls.is_in(channel) {
                 Timeline { space, channel, name: name.clone() }
+                Writers { channel }
                 if let Some(person) = shut {
                     p { class: "composer closed", "You blocked {words::short(&person.name)}. " button { class: "link", onclick: move |_| app.act(Action::PersonBlock { account: person.id, blocked: false }), "Unblock" } }
                 } else {
@@ -276,6 +282,8 @@ pub struct Line {
     new: bool,
     /// Its thread has been answered in since they were last here.
     answered: bool,
+    /// Whose reading ends here.
+    seen: Vec<String>,
 }
 
 pub fn lines(all: Vec<Shown>, first: bool, mark: Option<i64>) -> Vec<Line> {
@@ -293,7 +301,7 @@ pub fn lines(all: Vec<Shown>, first: bool, mark: Option<i64>) -> Vec<Line> {
         let near = before.is_some_and(|before| before.by == message.by && !before.deleted && (0..TOGETHER).contains(&(message.at - before.at)));
         let follows = near && !new_day && !new && message.reply.is_none();
         let answered = message.marks.replies.as_ref().is_some_and(|replies| read.is_some_and(|read| replies.at > read));
-        lines.push(Line { follows, day: new_day.then(|| words::day_name(day, today)), new, answered, shown });
+        lines.push(Line { follows, day: new_day.then(|| words::day_name(day, today)), new, answered, seen: Vec::new(), shown });
     }
     lines
 }
@@ -388,7 +396,17 @@ fn Timeline(space: Id, channel: Id, name: String) -> Element {
             Ok((held.have > 0, held.start && store.step(channel, from, 1, true)?.is_none()))
         })
     });
-    let shown = use_memo(move || lines(all(), known().1, mark()));
+    let ends = use_memo(move || past().map_or_else(|| before().is_none(), |(_, _, end)| end));
+    let around = use_around();
+    let reads = use_memo(move || around.reads(app, channel));
+    let shown = use_memo(move || {
+        let mut lines = lines(all(), known().1, mark());
+        let numbers: Vec<(i64, &str)> = lines.iter().map(|line| &line.shown.message).filter(|message| message.n > 0).map(|message| (message.n, message.by.as_str())).collect();
+        // From the middle of a channel nobody can tell who is further on.
+        let mut seen = if ends() { seen(&numbers, &reads.read()) } else { Default::default() };
+        lines.iter_mut().for_each(|line| line.seen = seen.remove(&line.shown.message.n).unwrap_or_default());
+        lines
+    });
 
     // The first ones have come.
     use_effect(move || {
@@ -397,7 +415,6 @@ fn Timeline(space: Id, channel: Id, name: String) -> Element {
         }
     });
 
-    let ends = use_memo(move || past().map_or_else(|| before().is_none(), |(_, _, end)| end));
     let mut older = move || {
         let Some(client) = app.now() else { return };
         if past.peek().is_some() {
@@ -518,7 +535,7 @@ pub fn Row(line: Line) -> Element {
     let crowd = use_crowd();
     let blocked = use_blocked();
     let covers = use_covers();
-    let Line { shown: Shown { message, sending, failed, pending, doubt }, follows, day, new, answered } = line;
+    let Line { shown: Shown { message, sending, failed, pending, doubt }, follows, day, new, answered, seen } = line;
     let id = message.id;
     let closed = is_closed(&message);
     let by = use_hook(|| message.by.clone());
@@ -667,6 +684,9 @@ pub fn Row(line: Line) -> Element {
                         }
                         button { class: "link", onclick: discard, "Drop it" }
                     }
+                }
+                if !seen.is_empty() {
+                    Seen { names: seen }
                 }
                 if on() && !message.deleted && message.n > 0 && !editing() {
                     Tools { message: message.clone(), root, adding, sheet }
@@ -1088,6 +1108,10 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
             }
         }
     });
+    // Others are told, but not of what is written in a thread they may not have open.
+    let writes = move |on| if let (None, Some(client)) = (talk.thread, app.now()) {
+        client.write(space, channel, on);
+    };
     let mut files = use_uploads(form.clone(), MAX_FILES, talk.dm);
     use_effect(move || {
         if !attach && !files.read().is_empty() {
@@ -1114,11 +1138,13 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
             files.write().clear();
             text.set(String::new());
             app.set_note(&draft, "");
+            writes(false);
             page::call("fill", &[json!(field), json!("")]);
             mark.set(None);
             talk.to_newest();
         }
     });
+    use_drop(move || writes(false));
     let left = MAX_TEXT as i64 - text.read().chars().count() as i64;
     let waiting = files.read().iter().any(|one| one.file.is_none());
     let nothing = text.read().trim().is_empty() && files.read().is_empty();
@@ -1156,6 +1182,7 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
                         let (field, draft) = (field.clone(), draft.clone());
                         move |event: FormEvent| {
                             app.set_note(&draft, &event.value());
+                            writes(!event.value().trim().is_empty());
                             text.set(event.value());
                             page::call("grow", &[json!(field)]);
                         }

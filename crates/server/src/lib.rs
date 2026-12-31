@@ -8,6 +8,7 @@ mod config;
 mod embed;
 mod error;
 mod guard;
+mod here;
 mod hub;
 mod import;
 mod live;
@@ -84,6 +85,7 @@ pub struct Inner {
     settings: settings::Settings,
     db: PgPool,
     hub: hub::Hub,
+    here: here::People,
     webauthn: Webauthn,
     tickets: auth::Tickets,
     buckets: tries::Buckets,
@@ -115,6 +117,7 @@ impl App {
         voice::start(app.clone(), waiting.1);
         streams::start(app.clone(), waiting.2);
         peers::start(app.clone());
+        here::start(app.clone());
         admin::start(app.clone());
         Ok(app)
     }
@@ -137,7 +140,7 @@ impl App {
         let (streams, about) = streams::Streams::new(config.streams.as_ref())?;
         let peers = peers::Peers::new(&config)?;
         let settings = settings::Settings::new(&config, &db).await.map_err(|error| format!("the settings: {error}"))?;
-        let app = Self(Arc::new(Inner { config, settings, db, hub: Default::default(), webauthn, tickets: Default::default(), buckets: Default::default(), guesses: Default::default(), nobody, shaping: Default::default(), files, embeds, push, notifier, voice, streams, peers }));
+        let app = Self(Arc::new(Inner { config, settings, db, hub: Default::default(), here: Default::default(), webauthn, tickets: Default::default(), buckets: Default::default(), guesses: Default::default(), nobody, shaping: Default::default(), files, embeds, push, notifier, voice, streams, peers }));
         Ok((app, (jobs, rooms, about)))
     }
 

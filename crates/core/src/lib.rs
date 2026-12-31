@@ -1,5 +1,6 @@
 //! What every Purrlor app shares. The [`Store`] is the app's own copy of what it has seen, the [`Engine`]
 //! keeps it in step with the server and knows nothing of networks, and the [`Client`] connects the two.
+mod around;
 mod client;
 mod engine;
 mod keys;
@@ -10,6 +11,7 @@ mod secret;
 mod store;
 pub mod text;
 
+pub use around::Writer;
 pub use client::{Client, Options, Status, ThreadShown};
 pub use engine::{Engine, Privacy, Recovery, Verdict};
 pub use net::{now, sleep, within};

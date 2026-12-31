@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::{Account, Action, Channel, Emote, Event, File, Happened, Id, InCall, Member, Person, PersonKeys, Position, Post, Query, Role, Space};
+use crate::{Account, Action, Channel, Emote, Event, File, Happened, Here, Id, InCall, Member, Person, PersonKeys, Position, Post, Query, Role, Space};
 
 /// The version of what servers say to each other. Its own, since servers and apps are updated apart.
 pub const PEER_PROTOCOL: u32 = 1;
@@ -163,6 +163,12 @@ pub enum ToPeer {
     },
     /// None of its people are in this Space any more: delete the copy.
     Gone { space: Id },
+    /// How people are at this moment in Spaces that its own are in. Forgotten with the connection.
+    Here { people: Vec<Here> },
+    /// Someone writes in a channel one of its people can see, or has stopped.
+    Typing { space: Id, channel: Id, name: String, #[serde(default)] words: String, on: bool },
+    /// How far people have read in such a channel.
+    Reads { space: Id, channel: Id, reads: Vec<(String, i64)> },
     /// Changes up to number `at`.
     News {
         at: Position,
@@ -237,6 +243,12 @@ pub enum Told {
     },
     /// A moderator wants this person in another voice channel.
     Move { account: Id, space: Id, channel: Id },
+    /// How its own people are that are in Spaces here.
+    Here { people: Vec<Here> },
+    /// One of them writes in a channel here, or has stopped.
+    Typing { space: Id, channel: Id, name: String, #[serde(default)] words: String, on: bool },
+    /// How far they have read in a channel here.
+    Reads { space: Id, channel: Id, reads: Vec<(String, i64)> },
     #[serde(other)]
     Unknown,
 }

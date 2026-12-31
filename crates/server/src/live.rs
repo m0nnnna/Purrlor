@@ -10,10 +10,10 @@ use axum::{
     http::HeaderMap,
     response::Response,
 };
-use purrlor_protocol::{Action, Change, Code, Counts, FromApp, FromServer, Id, Event, Kind, Limits, LogId, MAX_CATCH_UP, MAX_FRAME, MAX_TEXT, Member, Message, PAGE, PROTOCOL, Position, Query, SILENT, decode, encode};
+use purrlor_protocol::{Action, Change, Code, Counts, FromApp, FromServer, Id, Event, Kind, Limits, LogId, MAX_CATCH_UP, MAX_FRAME, MAX_TEXT, Member, Message, PAGE, PROTOCOL, Permission, Position, Query, SILENT, decode, encode};
 use tokio::{sync::{Semaphore, mpsc}, time::timeout};
 
-use crate::{App, actions, auth::sessions::{self, Who}, error::{Error, Result}, hub::{Attention, Entry, Stop, Wire}, log::now, peers::{self, Route}, posts, queries, read, streams};
+use crate::{App, actions, auth::sessions::{self, Who}, error::{Error, Result}, here, hub::{Attention, Entry, Stop, Wire, Writes}, log::now, peers::{self, Route}, posts, queries, read, streams};
 
 const PING: Duration = Duration::from_secs(25);
 const SILENCE: Duration = Duration::from_secs(60);
@@ -21,6 +21,8 @@ const HELLO: Duration = Duration::from_secs(10);
 /// How long one frame may take to leave. Someone slower is dropped, and catches up when they are back.
 const SLOW: Duration = Duration::from_secs(30);
 const MAX_OPEN: usize = 20;
+/// How often someone may say that they write: a second, and at once.
+const TYPING: (f64, f64) = (2.0, 20.0);
 /// What one connection may have waiting for other servers.
 const LINE: usize = 200;
 /// Questions to other servers at once, for one connection.
@@ -38,7 +40,7 @@ pub async fn connect(State(app): State<App>, headers: HeaderMap, upgrade: WebSoc
     upgrade.max_message_size(MAX_FRAME).max_frame_size(MAX_FRAME).on_upgrade(async move |socket| {
         let mut socket = Socket(socket);
         let why = match timeout(HELLO, socket.next()).await {
-            Ok(Some(FromApp::Hello { protocol: PROTOCOL, token, logs, .. })) => run(&app, &mut socket, token.or(cookie), logs).await,
+            Ok(Some(FromApp::Hello { protocol: PROTOCOL, token, logs, features, .. })) => run(&app, &mut socket, token.or(cookie), logs, features.iter().any(|feature| feature == "here")).await,
             Ok(Some(FromApp::Hello { .. })) => Err(End::Told(Code::TooOld.into())),
             Ok(Some(_)) => Err(End::Told(Code::BadRequest.into())),
             Ok(None) | Err(_) => Err(End::Lost),
@@ -126,6 +128,8 @@ struct Live<'a> {
     spaces: BTreeMap<Id, Following>,
     /// What waits for another server, or for something before it in the same line.
     away: Away,
+    /// Names of people who blocked them or whom they blocked: neither hears how the other is.
+    apart: BTreeSet<String>,
 }
 
 /// Things that are done or asked elsewhere, while this connection goes on.
@@ -142,7 +146,7 @@ struct Away {
 enum Done {
     Told(Box<FromServer>),
     /// Older messages are here now, or can't be had: this can be answered.
-    Ready(FromApp, Option<Error>),
+    Ready(Box<FromApp>, Option<Error>),
 }
 
 /// Whether something isn't done here right away. What isn't known here may come with something that waits in line.
@@ -193,15 +197,18 @@ pub(crate) async fn elsewhere(app: &App, who: &Who, action: Action) -> Result<(L
 impl Drop for Live<'_> {
     fn drop(&mut self) {
         self.app.hub.disconnect(&self.wire);
+        if self.app.hub.of(self.who.account) == 0 {
+            self.app.here.left(self.who.account);
+        }
     }
 }
 
-async fn run(app: &App, socket: &mut Socket, token: Option<String>, logs: BTreeMap<LogId, Position>) -> Going {
+async fn run(app: &App, socket: &mut Socket, token: Option<String>, logs: BTreeMap<LogId, Position>, around: bool) -> Going {
     let token = token.ok_or(Error::from(Code::SignedOut))?;
     let who = sessions::find(app, &token).await?;
     let wire = app.hub.connect(who.account, who.session);
     let (away, mut back) = Away::new(app, &who);
-    let mut live = Live { app, socket, wire, who, mine: (0, 0), spaces: BTreeMap::new(), away };
+    let mut live = Live { app, socket, wire, who, mine: (0, 0), spaces: BTreeMap::new(), away, apart: BTreeSet::new() };
     if app.hub.of(live.who.account) > CONNECTIONS {
         return Err(End::Told(Error::wait(60_000)));
     }
@@ -214,6 +221,9 @@ async fn run(app: &App, socket: &mut Socket, token: Option<String>, logs: BTreeM
     let limits = Limits { message: MAX_TEXT, upload: set.upload, video: set.video };
     live.socket.send(&FromServer::Welcome { protocol: PROTOCOL, session: live.who.session, features: [("voice", set.calls), ("streams", set.streams)].into_iter().filter(|(_, on)| *on).map(|(name, _)| name.into()).collect(), time: now(), limits }).await?;
     live.start(logs).await?;
+    if around {
+        live.wire.look_around();
+    }
 
     let (mut ping, mut used) = (tokio::time::interval(PING), Instant::now());
     loop {
@@ -240,7 +250,7 @@ async fn run(app: &App, socket: &mut Socket, token: Option<String>, logs: BTreeM
                     live.news().await?;
                     live.socket.send(&frame).await?;
                 }
-                Done::Ready(frame, why) => live.ready(frame, why).await?,
+                Done::Ready(frame, why) => live.ready(*frame, why).await?,
             },
             _ = ping.tick() => {
                 if live.wire.heard().elapsed() > SILENCE {
@@ -290,6 +300,7 @@ impl Live<'_> {
         }
         // Nothing said is none.
         let mut db = self.app.db.acquire().await.map_err(Error::from)?;
+        self.app.here.came(self.who.account, &self.who.name, here::chosen(&mut db, self.who.account).await?, self.spaces.keys().copied().collect());
         if posts::unseen(&mut db, self.who.account).await? > 0 {
             self.wire.recount();
         }
@@ -333,6 +344,7 @@ impl Live<'_> {
 
     async fn leave(&mut self, space: Id) -> Going {
         self.app.hub.unfollow(&self.wire, LogId::Space(space));
+        self.app.here.parted(self.who.account, space);
         self.spaces.remove(&space);
         self.socket.send(&FromServer::Gone { log: LogId::Space(space) }).await
     }
@@ -346,6 +358,7 @@ impl Live<'_> {
         if self.wire.asked() {
             self.socket.ping().await?;
         }
+        self.around().await?;
         if let Some((space, channel)) = self.wire.going() && self.spaces.get(&space).is_some_and(|following| following.counts.contains_key(&channel)) {
             self.socket.send(&FromServer::Move { space, channel }).await?;
         }
@@ -384,6 +397,45 @@ impl Live<'_> {
         Ok(())
     }
 
+    /// How people are that they share a Space with.
+    async fn around(&mut self) -> Going {
+        let around = self.wire.arounds();
+        if around.whole {
+            self.apart = here::apart(self.app, self.who.account).await?;
+            let me = here::chosen(&mut *self.app.db.acquire().await.map_err(Error::from)?, self.who.account).await?;
+            let mut people = self.app.here.among(&self.spaces.keys().copied().collect());
+            people.retain(|here| !self.apart.contains(&here.name));
+            self.socket.send(&FromServer::Here { whole: true, people, me: Some(me) }).await?;
+        } else if !around.people.is_empty() {
+            let people: Vec<_> = around.people.into_values().filter(|here| !self.apart.contains(&here.name)).collect();
+            self.socket.send(&FromServer::Here { whole: false, people, me: None }).await?;
+        }
+        let other = |name: &String| *name != self.who.name && !self.apart.contains(name);
+        let open = |space: Id, channel: Id| self.spaces.get(&space).is_some_and(|following| following.open.contains(&channel));
+        for (space, Writes { channel, name, words, on }) in around.writes.into_values() {
+            if open(space, channel) && other(&name) {
+                self.socket.send(&FromServer::Typing { channel, name, words, on }).await?;
+            }
+        }
+        for (channel, (space, reads)) in around.reads {
+            let reads: Vec<_> = reads.into_iter().filter(|(name, _)| other(name)).collect();
+            if open(space, channel) && !reads.is_empty() {
+                self.socket.send(&FromServer::Reads { channel, whole: false, reads }).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// They write in a channel. One that isn't theirs to write in just isn't told.
+    async fn typing(&mut self, space: Id, channel: Id, on: bool) -> Result<()> {
+        let Some(following) = self.spaces.get(&space).filter(|following| following.counts.contains_key(&channel)) else { return Ok(()) };
+        let rules = following.shape.channels.iter().find(|each| each.id == channel).map(|channel| channel.rules.as_slice());
+        if following.shape.space.standing(&following.shape.roles, &following.me).can(Permission::MessageSend, rules, now()) && self.app.buckets.take(format!("typing {}", self.who.account), TYPING).is_ok() {
+            here::typing(self.app, &self.who, space, channel, on).await?;
+        }
+        Ok(())
+    }
+
     async fn my_news(&mut self) -> Going {
         let log = LogId::Account(self.who.account);
         let (at, epoch) = self.mine;
@@ -402,7 +454,15 @@ impl Live<'_> {
         self.batch(log, epoch, at, to, events, counts).await?;
         for change in changes {
             match change {
-                Change::SpaceJoined { space } if !self.spaces.contains_key(&space) => self.follow(space, None).await?,
+                Change::SpaceJoined { space } if !self.spaces.contains_key(&space) => {
+                    self.follow(space, None).await?;
+                    self.app.here.joined(self.who.account, space);
+                    self.wire.look_again();
+                }
+                Change::PersonBlocked { person, .. } => {
+                    self.wire.look_again();
+                    self.app.hub.wires().iter().filter(|wire| wire.account == person.id).for_each(|wire| wire.look_again());
+                }
                 Change::SpaceGone { space } if self.spaces.contains_key(&space) => self.leave(space).await?,
                 _ => {}
             }
@@ -580,7 +640,12 @@ impl Live<'_> {
                 (id, Err(Error::wait(1000)))
             }
             FromApp::Do { id, action } => {
+                let read = if let Action::Read { space, channel, n } = action { Some((space, channel, n)) } else { None };
                 let done = actions::act(self.app, &self.who, action).await;
+                if let (Some((space, channel, n)), Ok(_)) = (read, &done) {
+                    let last = self.spaces.get(&space).map_or(0, |following| following.at);
+                    here::read(self.app, &self.who, space, channel, n.min(last));
+                }
                 // What it did is told first, or an app would show it as undone for a moment. What is done in a
                 // Space can be in their own log too, such as leaving it.
                 if let Ok((log, _)) = &done {
@@ -597,7 +662,13 @@ impl Live<'_> {
                 if self.fetches(channel, i64::MAX, FromApp::Open { id, space, channel, have }).await? {
                     return Ok(());
                 }
-                (id, self.open(id, space, channel, have).await)
+                let opened = self.open(id, space, channel, have).await;
+                if opened.is_ok() && self.wire.looks() {
+                    let mut reads = here::reads(self.app, &mut *self.app.db.acquire().await.map_err(Error::from)?, &self.who, space, channel).await?;
+                    reads.retain(|(name, _)| !self.apart.contains(name));
+                    self.socket.send(&FromServer::Reads { channel, whole: true, reads }).await?;
+                }
+                (id, opened)
             }
             FromApp::History { id, space, channel, before, after, around } => {
                 self.space_news(space).await?;
@@ -654,6 +725,7 @@ impl Live<'_> {
                 }
                 return Ok(());
             }
+            FromApp::Typing { space, channel, on } => return Ok(self.typing(space, channel, on).await?),
             FromApp::Ping => return self.socket.send(&FromServer::Pong).await,
             FromApp::Use { active, notices, channel } => {
                 self.wire.attend(Attention { active, notices, channel });
@@ -707,7 +779,7 @@ impl Live<'_> {
         tokio::spawn(async move {
             let (_place, _one) = (place, asking.acquire().await);
             let why = peers::reach(&app, space, channel, before).await.err();
-            let _ = done.send(Done::Ready(frame, why)).await;
+            let _ = done.send(Done::Ready(Box::new(frame), why)).await;
         });
         Ok(true)
     }

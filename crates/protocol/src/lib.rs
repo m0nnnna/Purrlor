@@ -21,7 +21,7 @@ mod streams;
 pub mod text;
 
 pub use can::{Permission, Permissions, Standing};
-pub use frames::{Action, Address, Answer, Code, Failure, FromApp, FromServer, Hit, Limits, Query};
+pub use frames::{Action, Address, Answer, Code, Failure, FromApp, FromServer, Here, Hit, Limits, MAX_STATUS, MAX_TYPING, Presence, Query, Status};
 pub use id::{Id, LogId, ParseError};
 pub use marks::{MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_PINS, MAX_REACTIONS, Marks, Poll, Reaction, Replies, is_reaction};
 pub use media::{Embed, EmbedKind, Emote, FRAMES, File, MAX_EMBEDS, MAX_EMOTE_SIZE, MAX_EMOTES, MAX_FILES, MAX_SEARCH, PART, Player, Shows, hash_of, is_emote_name, is_hash, player_address, shows};

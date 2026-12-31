@@ -1,15 +1,15 @@
 //! The connection: connects, hands frames to the engine, and connects again.
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
 use futures_util::future::{AbortHandle, abortable};
-use purrlor_protocol::{Account, AccountKeys, Action, Answer, Code, Emote, Feed, FromApp, FromServer, Id, Member, Notice, Query, StreamPage, decode, encode};
+use purrlor_protocol::{Account, AccountKeys, Action, Answer, Code, Emote, Feed, FromApp, FromServer, Here, Id, Member, Notice, Query, StreamPage, decode, encode};
 use tokio::sync::{Notify, oneshot, watch};
 
-use crate::{Badge, Engine, Place, Privacy, Recovery, Room, Shown, Store, Verdict, net::{In, Out, connect, now, sleep, spawn, within}, protocol::Space, secret::Whole};
+use crate::{Badge, Writer, Engine, Place, Privacy, Recovery, Room, Shown, Store, Verdict, net::{In, Out, connect, now, sleep, spawn, within}, protocol::Space, secret::Whole};
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -58,6 +58,8 @@ struct Shared {
     status: watch::Sender<Status>,
     /// Goes up whenever the store may have changed, for screens to look again.
     changed: watch::Sender<u64>,
+    /// Goes up when something about who is there has changed. Of that nothing is in the store.
+    around: watch::Sender<u64>,
     /// Something was noted that no screen waits for.
     noted: Notify,
 }
@@ -76,6 +78,7 @@ impl Shared {
         let mut engine = self.engine();
         engine.lost();
         self.waiting().clear();
+        self.around.send_modify(|count| *count += 1);
     }
 
     fn set(&self, status: Status) {
@@ -102,7 +105,7 @@ impl Drop for Client {
 impl Client {
     pub fn start(store: Store, options: Options) -> Self {
         let engine = Mutex::new(Engine::new(store, &options.app));
-        let shared = Arc::new(Shared { engine, waiting: Mutex::default(), send: Notify::new(), hurry: Notify::new(), status: watch::Sender::new(Status::Connecting), changed: watch::Sender::new(0), noted: Notify::new() });
+        let shared = Arc::new(Shared { engine, waiting: Mutex::default(), send: Notify::new(), hurry: Notify::new(), status: watch::Sender::new(Status::Connecting), changed: watch::Sender::new(0), around: watch::Sender::new(0), noted: Notify::new() });
         let (work, running) = abortable(run(shared.clone(), options));
         spawn(async move { let _ = work.await; });
         Self { shared, running }
@@ -120,6 +123,33 @@ impl Client {
 
     pub fn changed(&self) -> watch::Receiver<u64> {
         self.shared.changed.subscribe()
+    }
+
+    /// Goes up when who is there, who writes or how far others have read may have changed.
+    pub fn around(&self) -> watch::Receiver<u64> {
+        self.shared.around.subscribe()
+    }
+
+    /// Everyone who is there, by full name, and what this person chose for themselves.
+    pub fn people(&self) -> (BTreeMap<String, Here>, Option<purrlor_protocol::Status>) {
+        let engine = self.shared.engine();
+        (engine.around.people.clone(), engine.around.me.clone())
+    }
+
+    /// Who writes in a channel that is open.
+    pub fn writers(&self, channel: Id) -> Vec<Writer> {
+        self.shared.engine().around.writers(channel, now())
+    }
+
+    /// Up to which number others have read it.
+    pub fn reads(&self, channel: Id) -> BTreeMap<String, i64> {
+        self.shared.engine().around.reads(channel)
+    }
+
+    /// This person writes in a channel, or has stopped. As often as they press a key: the server is told now and then.
+    pub fn write(&self, space: Id, channel: Id, on: bool) {
+        self.shared.engine().write(space, channel, on, now());
+        self.shared.send.notify_one();
     }
 
     /// Changes the engine, then sends what that gave to send.
@@ -364,7 +394,12 @@ impl Client {
 
     /// Does something. It is stored when this returns, and is sent when it can be.
     pub fn act(&self, action: Action) -> rusqlite::Result<i64> {
-        self.with(|engine| engine.act(action, now()))
+        let mine = matches!(action, Action::StatusSet { .. });
+        let done = self.with(|engine| engine.act(action, now()));
+        if mine {
+            self.shared.around.send_modify(|count| *count += 1);
+        }
+        done
     }
 
     pub fn retry(&self, seq: i64) -> rusqlite::Result<()> {
@@ -637,7 +672,8 @@ async fn talk(shared: &Shared, to: &mut Out, from: &mut In, greeted: &mut bool) 
                     }
                 };
                 let welcome = matches!(frame, FromServer::Welcome { .. });
-                let nothing = matches!(frame, FromServer::Pong);
+                let around = matches!(frame, FromServer::Here { .. } | FromServer::Typing { .. } | FromServer::Reads { .. });
+                let nothing = around || matches!(frame, FromServer::Pong);
                 let (verdict, answers) = {
                     let mut engine = shared.engine();
                     (engine.receive(frame, now()), engine.answers())
@@ -652,6 +688,9 @@ async fn talk(shared: &Shared, to: &mut Out, from: &mut In, greeted: &mut bool) 
                 if welcome {
                     *greeted = true;
                     shared.set(Status::Online);
+                }
+                if around {
+                    shared.around.send_modify(|count| *count += 1);
                 }
                 if !nothing {
                     shared.change();

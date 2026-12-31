@@ -32,7 +32,7 @@ use tokio::{sync::{Mutex as Turn, Notify, watch}, task::AbortHandle, time::Insta
 pub use copy::{held, reach};
 pub use files::{Brought, bring};
 pub use people::{find_elsewhere, find_here, keys_of, look_again, person};
-pub use send::{Route, answer, for_here, forward, missing_keys, ready, route, route_query, tell};
+pub use send::{Route, answer, ask, for_here, forward, missing_keys, ready, route, route_query, tell};
 
 use crate::{App, config::Config, error::{Error, Result}, guard, hub::Stop, log::now, web};
 
@@ -133,6 +133,11 @@ impl Peer {
         };
         turn.lock_owned().await
     }
+}
+
+/// Whether this is how someone of that server is called.
+pub fn is_theirs(peer: &Peer, name: &str) -> bool {
+    peer.owns(name)
 }
 
 fn lock<T>(what: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

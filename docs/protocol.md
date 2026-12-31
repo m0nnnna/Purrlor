@@ -405,6 +405,37 @@ show one; `channel` what is on its screen. A notice's text is plain text. `url` 
 screens, `tag` is the same for all of a channel's (a newer one takes its place), and a notice without
 `message` isn't about a message.
 
+### Who is there
+
+Whether people are there, who is writing and how far others have read is only of this moment. **It is in no log**: it is
+gathered on the server and told once a second to the connections that asked for it, by `"here"` among the `features` of
+their `hello`. An app keeps it apart from its copy and forgets it when the connection ends.
+
+```json
+← { "t": "here", "whole": true, "me": { "state": "online", "text": "", "typing": "", "receipts": true },
+    "people": [ { "name": "@luna:purr.example", "state": "away", "text": "Napping" } ] }
+→ { "t": "typing", "space": "<id>", "channel": "<id>", "on": true }
+← { "t": "typing", "channel": "<id>", "name": "@luna:purr.example", "words": "purring", "on": true }
+← { "t": "reads", "channel": "<id>", "whole": true, "reads": [ ["@luna:purr.example", 812] ] }
+```
+
+- **People:** everyone who shares a Space or a DM with someone is told when they come, go or change their words. The first
+  `here` is `whole` and has everyone who isn't `offline`; later ones have those who changed. Someone is still there for 5 seconds
+  after their last connection went, and is `away` by itself after 10 minutes in which no app of theirs was `active`, unless
+  they are in a call.
+- **What one chooses:** `status.set { status }`, which the server keeps and tells to one's other devices as `me`. `state` is
+  `online`, `away` or `offline`, which means invisible: one looks like someone who isn't there, without words, and others see
+  neither one's writing nor one's reading. `text` has up to 100 characters. `typing` (up to 30) is what one does in place of
+  "typing". With `receipts` off nobody sees how far one has read.
+- **Writing:** an app says so when someone begins and every 4 seconds while they go on, and that it is over when it was sent or
+  left. Only connections that have the channel open hear of it. An app takes someone who says no more for 7 seconds to have stopped.
+- **Reading:** the marks of `read`, for a channel that is open: all of them just before `opened`, and then those that move. Only in
+  Spaces and DMs of up to 200 people.
+- **Between two of whom one has blocked the other**, none of this is told.
+- **Between servers**, each tells the others how its own people are, in frames like these, and is believed about nobody else. While a
+  server is away its people are `offline`. A mark that another server has heard before someone turned receipts off or became invisible
+  stays there until it hears again how far they have read.
+
 ### Push
 
 Web Push ([RFC 8030](https://www.rfc-editor.org/rfc/rfc8030), [8291](https://www.rfc-editor.org/rfc/rfc8291),
@@ -1253,6 +1284,8 @@ and deletes what was copied from it.
 | Questions waiting for other servers | 108 on one connection |
 | Actions | 10 a second per person, bursts of 30 |
 | Messages | 5 in 5 seconds per person per channel |
+| Saying that one writes | 2 a second per person, bursts of 20 |
+| Read marks are shown | in Spaces of up to 200 people |
 | Opening channels and fetching history | 10 a second per person, bursts of 50 |
 | Channels in a Space, roles in a Space | 500, 100 |
 | An upload | 100 MB (`PURRLOR_UPLOAD_LIMIT`, in MB) |

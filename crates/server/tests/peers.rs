@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use common::{Server, channel_create, peers::*, png, proxy::{Link, Proxy}, server_called, upload};
+use common::{Server, channel_create, eyes::{Eyes, status}, peers::*, png, proxy::{Link, Proxy}, server_called, upload};
 use purrlor_protocol::*;
 use purrlor_server::{Livekit, add_peer, ask_about, remove_peer, share_with_peer};
 use sqlx::PgPool;
@@ -1266,4 +1266,43 @@ async fn marked_and_hidden_between_servers(db: PgPool) {
         marks.and_then(|marks| decode::<Marks>(&marks).ok()).is_some_and(|marks| marks.nsfw && marks.nsfw_forced).then_some(())
     }).await;
     luna.no(Action::NsfwMark { about: Reported::Message { space, channel, message }, nsfw: false }, Code::Forbidden).await;
+}
+
+#[sqlx::test]
+async fn who_is_there_between_servers(db: PgPool) {
+    let two = Two::new(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let (space, channel) = mochi.live.space().await;
+    luna.join(space, PURR).await;
+    let (mut here, mut there) = (Eyes::new(&two.purr, &mochi.token).await, Eyes::new(&two.meow, &luna.token).await);
+    here.sees("@luna:meow.example", Presence::Online).await;
+    there.sees("@mochi:purr.example", Presence::Online).await;
+    luna.ok(status(Presence::Away, "On another server")).await;
+    here.until("their words", |eyes| eyes.people.get("@luna:meow.example").is_some_and(|here| here.state == Presence::Away && here.text == "On another server")).await;
+
+    here.open(space, channel).await;
+    there.open(space, channel).await;
+    luna.live.send(FromApp::Typing { space, channel, on: true }).await;
+    here.until("luna writes", |eyes| eyes.typing.iter().any(|(name, _, on)| name == "@luna:meow.example" && *on)).await;
+    mochi.live.send(FromApp::Typing { space, channel, on: true }).await;
+    there.until("mochi writes", |eyes| eyes.typing.iter().any(|(name, _, on)| name == "@mochi:purr.example" && *on)).await;
+    let (_, n) = mochi.live.say(space, channel, "hello").await;
+    soon("the message", || async { (stored(&two.meow, channel).await.len() == 1).then_some(()) }).await;
+    luna.ok(Action::Read { space, channel, n }).await;
+    here.until("luna has read it", |eyes| eyes.reads.get("@luna:meow.example") == Some(&n)).await;
+    let (_, n) = luna.live.say(space, channel, "hi").await;
+    mochi.ok(Action::Read { space, channel, n }).await;
+    there.until("mochi has read it", |eyes| eyes.reads.get("@mochi:purr.example") == Some(&n)).await;
+
+    // A server says how its own people are and nobody else's.
+    let meow = Forger::new(2, MEOW);
+    let lies = Told::Here { people: vec![Here { name: "@mochi:purr.example".into(), state: Presence::Away, text: "Lies".into() }] };
+    meow.ask(&two.purr, &PeerAsk::Tell { told: lies }).await;
+    meow.ask(&two.purr, &PeerAsk::Tell { told: Told::Typing { space, channel, name: "@mochi:purr.example".into(), words: String::new(), on: true } }).await;
+    here.typing.clear();
+    here.wait().await;
+    assert!(here.typing.is_empty() && here.people.values().all(|here| here.text != "Lies"));
+    drop((luna, there));
+    here.sees("@luna:meow.example", Presence::Offline).await;
 }

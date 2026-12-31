@@ -2,7 +2,7 @@
 use dioxus::prelude::*;
 use purrlor_core::{Place, now, protocol::{Action, Id, Member, Permission, Reported, Role}};
 
-use crate::{people::{self, BlockButton, Nickname}, call::VoiceOf, dms, state::{At, Ask, Open, color, may, use_app, use_crowd}, ui::{Avatar, Dialog, Field, Icon, Pick, Switch, named}, words, social::{self, To}};
+use crate::{around::{Standing, There, Words, is_out, use_around}, people::{self, BlockButton, Nickname}, call::VoiceOf, dms, state::{At, Ask, Open, color, may, use_app, use_crowd}, ui::{Avatar, Dialog, Field, Icon, Pick, Switch, named}, words, social::{self, To}};
 
 /// Drawn at once. The rest can be searched for.
 const MOST: usize = 200;
@@ -24,15 +24,24 @@ fn groups(place: &Place, members: Vec<Member>) -> Vec<(Id, String, Vec<Member>)>
 #[component]
 pub fn Members(space: Id) -> Element {
     let app = use_app();
+    let around = use_around();
     let crowd = use_crowd();
     let place = use_memo(move || app.place(space));
     let search = use_signal(String::new);
     let (mut search_now, mut open) = (search, app.members);
     let Some(there) = place() else { return rsx! {} };
     let wanted = search.read().trim().to_lowercase();
-    let mut found: Vec<Member> = crowd.read().0.values().filter(|member| wanted.is_empty() || words::short(&member.name).contains(&wanted) || member.nick.to_lowercase().contains(&wanted)).cloned().collect();
+    let found: Vec<Member> = crowd.read().0.values().filter(|member| wanted.is_empty() || words::short(&member.name).contains(&wanted) || member.nick.to_lowercase().contains(&wanted)).cloned().collect();
     let more = found.len().saturating_sub(MOST);
+    // Those who are there come first, also when there are too many to draw.
+    let (mut found, out): (Vec<Member>, Vec<Member>) = found.into_iter().partition(|member| !is_out(around, app, &member.name));
+    let missing = out.len();
     found.truncate(MOST);
+    let out: Vec<Member> = out.into_iter().take(MOST - found.len()).collect();
+    let mut all = groups(&there, found);
+    if !out.is_empty() {
+        all.push((Id(Default::default()), "Offline".into(), out));
+    }
     let owner = there.space.owner;
     rsx! {
         aside { class: "members", "aria-label": "Members",
@@ -42,13 +51,13 @@ pub fn Members(space: Id) -> Element {
             }
             input { r#type: "search", placeholder: "Find someone", "aria-label": "Find someone", oninput: move |event| search_now.set(event.value()) }
             div { class: "list",
-                for (id, name, members) in groups(&there, found) {
-                    section { key: "{id}",
-                        h3 { "{name}" span { "{members.len()}" } }
+                for (id, name, members) in all {
+                    section { key: "{id}", "data-out": if name == "Offline" { "true" },
+                        h3 { "{name}" span { if name == "Offline" { "{missing}" } else { "{members.len()}" } } }
                         for member in members {
                             button { key: "{member.account}", class: "member", title: "{member.name}", "data-timeout": if member.timeout > now() { "true" }, onclick: move |_| app.show(Open::Member(space, member.account)),
-                                Avatar { name: member.name.clone(), small: true }
-                                span { class: "name", style: color(&there, &member).map(|color| format!("--name:{color}")), {people::called(&crowd.read(), &member.name)} }
+                                There { name: member.name.clone(), small: true }
+                                span { class: "name", style: color(&there, &member).map(|color| format!("--name:{color}")), {people::called(&crowd.read(), &member.name)} Words { name: member.name.clone() } }
                                 if member.account == owner {
                                     small { "Owner" }
                                 }
@@ -103,6 +112,7 @@ pub fn MemberCard(space: Id, account: Id) -> Element {
         Dialog { title: short.clone(), onclose: move |()| app.close(),
             div { class: "body",
                 div { class: "who", Avatar { name: member.name.clone() } p { "{member.name}" } }
+                Standing { name: member.name.clone() }
                 To { at: At::Person(social::handle(&member.name, &social::home(app))), class: "wide", "See their profile" }
                 if !me {
                     button { class: "wide", onclick: move |_| async move { if dms::write_to(app, vec![account]).await { app.close(); } }, Icon { name: "chat" } "Write to {short}" }

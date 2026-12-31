@@ -115,6 +115,10 @@ subscriptions, and the key can't get lost apart from the rest. Changing the secr
 new subscriptions when they next start. The server's own origin is the VAPID subject.
 
 `server/src/notify.rs` decides who is told of a message or of what happened to their post, apart from sending it, and holds what waits to be pushed.
+`server/src/here.rs` knows who is there, who writes and how far people have read, tells it once a second, and keeps none of
+it in a log ([docs/protocol.md](../docs/protocol.md), "Who is there"). In the core it is `core/src/around.rs`, which has a signal
+of its own so that it doesn't have everything drawn again, and on the screen `app/src/around.rs`. `here` of `dev/screens.mjs` covers it.
+`server/src/mine.rs` packs someone's own data and closes accounts; `yours` covers it.
 `server/src/guard.rs` is what keeps both link previews and push away from addresses that aren't public.
 
 ## Posts

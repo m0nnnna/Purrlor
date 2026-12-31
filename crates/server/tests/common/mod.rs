@@ -1,5 +1,6 @@
 //! A server of a test's own, on a database of its own.
 #![allow(dead_code, clippy::unwrap_used)]
+pub mod eyes;
 pub mod peers;
 pub mod proxy;
 
