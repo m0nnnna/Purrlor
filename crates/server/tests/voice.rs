@@ -441,6 +441,29 @@ async fn deleting_a_channel_or_a_space_ends_its_calls(db: PgPool) {
 }
 
 #[sqlx::test]
+async fn an_admin_switches_them_off_and_on(db: PgPool) {
+    let mut den = Den::new(db).await;
+    let (talk, space) = (den.talk, den.space);
+    let mut luna = std::mem::replace(&mut den.luna, cat(&den.server, "tofu").await);
+    den.enter(&mut luna, talk).await;
+    den.holds(talk, &[&luna]).await;
+    assert!(purrlor_server::make_admin(&den.server.db, "mochi", true).await.unwrap());
+    let set = async |den: &Den, on: bool| {
+        let answer = den.server.http.patch(format!("http://{}/api/v1/admin/settings", den.server.address)).bearer_auth(&den.mochi.token).json(&json!({ "calls": on })).send().await.unwrap();
+        assert_eq!(answer.status(), 200);
+    };
+    set(&den, false).await;
+    den.holds(talk, &[]).await;
+    assert!(den.seen_by(&luna).await.is_empty());
+    let live = &mut den.server.hello(&luna.token, &[], 1).await.0;
+    assert_eq!(live.get(Query::Voice { space, channel: talk }).await.unwrap_err(), Code::NotFound);
+    set(&den, true).await;
+    (luna.live, _) = den.server.hello(&luna.token, &[], 1).await;
+    den.enter(&mut luna, talk).await;
+    den.holds(talk, &[&luna]).await;
+}
+
+#[sqlx::test]
 async fn without_livekit_there_are_no_calls(db: PgPool) {
     let server = common::server(db).await;
     let mut mochi = cat(&server, "mochi").await;

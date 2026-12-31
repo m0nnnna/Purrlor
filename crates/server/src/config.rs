@@ -20,6 +20,9 @@ pub struct Config {
     pub media: PathBuf,
     /// Without it there are no calls.
     pub voice: Option<Livekit>,
+    /// Whether calls and streams are on until an admin says otherwise in the app, where there is what they need.
+    pub calls_on: bool,
+    pub streams_on: bool,
     /// Without it there are no live streams.
     pub streams: Option<Mediamtx>,
     /// The folder with the web app, if this server is to serve it.
@@ -164,13 +167,8 @@ impl Limits {
         limits.upload = upload.unwrap_or(limits.upload);
         limits.video = video.unwrap_or(limits.video);
         // Two of the largest at once, or a gigabyte if that is more.
-        limits.uploads.1 = limits.uploads.1.max(2.0 * limits.most() as f64);
+        limits.uploads.1 = limits.uploads.1.max(2.0 * limits.upload.max(limits.video) as f64);
         limits
-    }
-
-    /// The largest file of any kind.
-    pub fn most(&self) -> u64 {
-        self.upload.max(self.video)
     }
 }
 
@@ -185,6 +183,8 @@ impl Config {
             Some("on") => Ok(true),
             Some(other) => Err(format!("{name} is \"{other}\", and can be on or off")),
         };
+        // On without a word.
+        let off = |name: &str| if get(name).is_none() { Ok(false) } else { on(name).map(|on| !on) };
         let address = |name: &str, kinds: [&str; 2]| match Url::parse(&need(name)?) {
             Ok(url) if kinds.contains(&url.scheme()) && url.has_host() => Ok(url),
             _ => Err(format!("{name} is not an address that starts with {}:// or {}://", kinds[0], kinds[1])),
@@ -227,6 +227,8 @@ impl Config {
             old_name: get("PURRLOR_OLD_NAME").map(|name| name.to_lowercase()),
             voice,
             streams,
+            calls_on: !off("PURRLOR_CALLS_START")?,
+            streams_on: !off("PURRLOR_STREAMS_START")?,
             domain: need("PURRLOR_DOMAIN")?.to_lowercase(),
             origin,
             sign_up: on("PURRLOR_SIGN_UP")?,

@@ -193,7 +193,7 @@ pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
             crate::voice::way_in(app, &here, &there)
         }
         Query::Upload { upload, size } => {
-            if size > app.config.limits.most() {
+            if size > app.settings.now().most() {
                 return Err(Code::TooLarge.into());
             }
             Ok(Answer::Upload { query: media::ticket(app, who.account, upload, size) })

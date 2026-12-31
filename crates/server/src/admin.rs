@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use data_encoding::BASE32_NOPAD;
-use purrlor_protocol::{Action, Id, LogId, Page};
+use purrlor_protocol::{Action, Code, Id, LogId, Page};
 use sqlx::{PgPool, types::Uuid};
 
 use crate::{
@@ -74,10 +74,14 @@ async fn order(config: &Config, db: &PgPool, what: &str, account: Id, secret: &s
     }
 }
 
+pub(crate) fn new_password() -> String {
+    BASE32_NOPAD.encode(&rand::random::<[u8; 10]>()).to_lowercase()
+}
+
 /// Gives someone a new password, which this returns, and signs them out everywhere.
 pub async fn password(config: &Config, db: &PgPool, name: &str, reason: &str) -> Told<String> {
     let (id, _) = own(config, db, name).await?;
-    let password = BASE32_NOPAD.encode(&rand::random::<[u8; 10]>()).to_lowercase();
+    let password = new_password();
     let hash = auth::hash(password.clone()).await.map_err(|error| format!("{error:?}"))?;
     order(config, db, "password", id, &hash, reason).await?;
     Ok(password)
@@ -98,7 +102,7 @@ pub async fn deactivate(config: &Config, db: &PgPool, name: &str, reason: &str) 
 pub async fn mark_admin(config: &Config, db: &PgPool, name: &str, on: bool) -> Told<()> {
     let (id, name) = own(config, db, name).await?;
     auth::make_admin(db, &name, on).await.map_err(broken)?;
-    note(db, if on { "made admin" } else { "no longer admin" }, Some(id), "").await.map_err(broken)?;
+    note(db, None, if on { "made admin" } else { "no longer admin" }, Some(id), "").await.map_err(broken)?;
     if !on && running(db).await.map_err(broken)? {
         order(config, db, "reconnect", id, "", "").await?;
     }
@@ -109,36 +113,51 @@ pub async fn mark_admin(config: &Config, db: &PgPool, name: &str, on: bool) -> T
 pub async fn create(config: &Config, db: &PgPool, name: &str, password: String, admin: bool) -> Told<String> {
     let app = App::idle(config.clone(), db.clone()).await?;
     let name = app.stored_name(name);
+    match make(&app, None, &name, password, admin).await {
+        Ok(()) => Ok(name),
+        Err(error) => Err(match error.0.code {
+            Code::BadRequest => "a name is 2 to 32 of a-z, 0-9, dot, dash and underscore, and starts with a letter or number. A password has at least 8 characters".into(),
+            Code::Conflict => format!("there is an account called {name} already"),
+            _ => format!("{error:?}"),
+        }),
+    }
+}
+
+/// The same, with the server running. The name is as it is stored.
+pub(crate) async fn make(app: &App, by: Option<Id>, name: &str, password: String, admin: bool) -> Result<()> {
     let fine = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c);
     if !(2..=32).contains(&name.len()) || !name.chars().all(fine) || !name.starts_with(|c: char| c.is_ascii_alphanumeric()) {
-        return Err("a name is 2 to 32 of a-z, 0-9, dot, dash and underscore, and starts with a letter or number".into());
+        return Err(Code::BadRequest.into());
     }
-    let password = auth::hash(password).await.map_err(|_| "a password has at least 8 characters")?;
-    let id = Id::new();
-    let made: Result<bool> = async {
-        let mut write = Write::begin(&app.db).await?;
-        let made = sqlx::query("insert into accounts (id, name, password, admin) values ($1, $2, $3, $4) on conflict (name) do nothing")
-            .bind(id.0).bind(&name).bind(password).bind(admin).execute(write.db()).await?.rows_affected() > 0;
-        if made {
-            write.create(LogId::Account(id)).await?;
-            sqlx::query("insert into server_audit (action, about) values ('account created', $1)").bind(id.0).execute(write.db()).await?;
-            write.commit(&app).await?;
-        }
-        Ok(made)
-    }.await;
-    if made.map_err(|error| format!("{error:?}"))? { Ok(name) } else { Err(format!("there is an account called {name} already")) }
+    let (id, password) = (Id::new(), auth::hash(password).await?);
+    let mut write = Write::begin(&app.db).await?;
+    let made = sqlx::query("insert into accounts (id, name, password, admin) values ($1, $2, $3, $4) on conflict (name) do nothing")
+        .bind(id.0).bind(name).bind(password).bind(admin).execute(write.db()).await?.rows_affected() > 0;
+    if !made {
+        return Err(Code::Conflict.into());
+    }
+    write.create(LogId::Account(id)).await?;
+    sqlx::query("insert into server_audit (by, action, about) values ($1, $2, $3)").bind(by.map(|by| by.0)).bind(if admin { "admin account created" } else { "account created" }).bind(id.0).execute(write.db()).await?;
+    write.commit(app).await
 }
 
 /// Hides someone from the public pages, their posts too, or shows them again. It acts at once.
 pub async fn hide(config: &Config, db: &PgPool, name: &str, hidden: bool, reason: &str) -> Told<()> {
     let (id, _) = account(config, db, name).await?;
     sqlx::query("update accounts set public_hidden = $2 where id = $1").bind(id.0).bind(hidden).execute(db).await.map_err(broken)?;
-    note(db, if hidden { "public page hidden" } else { "public page shown again" }, Some(id), reason).await.map_err(broken)
+    note(db, None, if hidden { "public page hidden" } else { "public page shown again" }, Some(id), reason).await.map_err(broken)
 }
 
-async fn note(db: &PgPool, action: &str, about: Option<Id>, reason: &str) -> sqlx::Result<()> {
-    sqlx::query("insert into server_audit (action, about, reason) values ($1, $2, $3)").bind(action).bind(about.map(|about| about.0)).bind(reason).execute(db).await?;
+/// Without `by` it was done on the command line.
+pub(crate) async fn note(db: &PgPool, by: Option<Id>, action: &str, about: Option<Id>, reason: &str) -> sqlx::Result<()> {
+    sqlx::query("insert into server_audit (by, action, about, reason) values ($1, $2, $3, $4)").bind(by.map(|by| by.0)).bind(action).bind(about.map(|about| about.0)).bind(reason).execute(db).await?;
     Ok(())
+}
+
+/// Whether people can make an account themselves. The running server sees it within a second.
+pub async fn sign_ups(db: &PgPool, on: bool) -> sqlx::Result<()> {
+    sqlx::query("update settings set sign_up = $1").bind(on).execute(db).await?;
+    note(db, None, if on { "signing up turned on" } else { "signing up turned off" }, None, "").await
 }
 
 /// Everyone whose page is on or hidden: name, on, hidden.
@@ -159,17 +178,33 @@ pub async fn audit(db: &PgPool, most: i64) -> sqlx::Result<Vec<(String, String, 
     ).bind(most).fetch_all(db).await
 }
 
+/// How much there is. Sizes are in bytes.
+#[derive(sqlx::FromRow, serde::Serialize)]
+pub struct Counts {
+    pub people: i64,
+    pub admins: i64,
+    pub spaces: i64,
+    pub messages: i64,
+    pub files: i64,
+    pub size: i64,
+    pub database: i64,
+}
+
+pub async fn counts(db: &PgPool) -> sqlx::Result<Counts> {
+    sqlx::query_as(
+        "select (select count(*) from accounts where server is null and gone is null) as people,
+                (select count(*) from accounts where server is null and gone is null and admin) as admins,
+                (select count(*) from spaces where home is null and dm is null) as spaces,
+                (select count(*) from messages) as messages,
+                (select count(*) from media where here) as files,
+                (select coalesce(sum(size), 0)::bigint from media where here) as size,
+                pg_database_size(current_database()) as database",
+    ).fetch_one(db).await
+}
+
 /// How things are, in lines.
 pub async fn status(db: &PgPool) -> sqlx::Result<String> {
-    let (people, admins, spaces, messages, files, size, database): (i64, i64, i64, i64, i64, i64, i64) = sqlx::query_as(
-        "select (select count(*) from accounts where server is null and gone is null),
-                (select count(*) from accounts where server is null and gone is null and admin),
-                (select count(*) from spaces where home is null and dm is null),
-                (select count(*) from messages),
-                (select count(*) from media where here),
-                (select coalesce(sum(size), 0)::bigint from media where here),
-                pg_database_size(current_database())",
-    ).fetch_one(db).await?;
+    let Counts { people, admins, spaces, messages, files, size, database } = counts(db).await?;
     let connected = if running(db).await? {
         let connected: i32 = sqlx::query_scalar("select connected from settings").fetch_one(db).await?;
         connected.to_string()
@@ -201,33 +236,36 @@ async fn carry_out(app: &App) -> Result<()> {
         "update orders set taken = true where id in (select id from orders where not taken order by id for update skip locked) returning id, what, account, secret, reason",
     ).fetch_all(&app.db).await?;
     for (id, what, account, secret, reason) in due {
-        let done = one(app, &what, Id(account), &secret, &reason).await;
+        let done = one(app, None, &what, Id(account), &secret, &reason).await;
         let (said, failed) = match done {
             Ok(said) => (said, None),
             Err(error) => (String::new(), Some(error.0.reference.map_or_else(|| format!("{:?}", error.0.code), |reference| format!("see the server's log, {reference}")))),
         };
         sqlx::query("update orders set done = true, secret = '', said = $2, failed = $3 where id = $1").bind(id).bind(said).bind(failed).execute(&app.db).await?;
     }
+    // The command line sets some of them too.
+    crate::settings::look(app).await?;
     let connected = app.connected() as i32;
     sqlx::query("update settings set connected = $1 where connected <> $1").bind(connected).execute(&app.db).await?;
     Ok(())
 }
 
-async fn one(app: &App, what: &str, account: Id, secret: &str, reason: &str) -> Result<String> {
+/// Without `by` it comes from the command line.
+pub(crate) async fn one(app: &App, by: Option<Id>, what: &str, account: Id, secret: &str, reason: &str) -> Result<String> {
     let name = app.who_is(&app.db, account).await?;
     match what {
         "password" => {
             let mut write = Write::begin(&app.db).await?;
             sqlx::query("update accounts set password = $2 where id = $1 and gone is null").bind(account.0).bind(secret).execute(write.db()).await?;
-            sqlx::query("insert into server_audit (action, about, reason) values ('password reset', $1, $2)").bind(account.0).bind(reason).execute(write.db()).await?;
+            sqlx::query("insert into server_audit (by, action, about, reason) values ($1, 'password reset', $2, $3)").bind(by.map(|by| by.0)).bind(account.0).bind(reason).execute(write.db()).await?;
             // Before the sessions go, so that their devices are told too.
             auth::tell(&mut write, account, &name, None, "password").await?;
             sqlx::query("delete from sessions where account = $1").bind(account.0).execute(write.db()).await?;
             write.commit(app).await?;
             app.hub.stop(Stop::SignedOut, |whose, _| whose == account);
         }
-        "second" => auth::drop_second(app, account, None, &name, reason).await?,
-        "deactivate" => return deactivated(app, account, name, reason).await,
+        "second" => auth::drop_second(app, account, by, &name, reason).await?,
+        "deactivate" => return deactivated(app, by, account, name, reason).await,
         "reconnect" => app.hub.stop(Stop::Going, |whose, _| whose == account),
         other => return Err(Error::ours(format!("an order to {other}"))),
     }
@@ -237,14 +275,14 @@ async fn one(app: &App, what: &str, account: Id, secret: &str, reason: &str) -> 
 /// As the server before this one did it: they can't sign in, their sessions end, the name stays taken, they leave
 /// every Space and their name and picture are cleared. Their messages and posts stay, but nothing of theirs is
 /// shown to people who aren't signed in.
-async fn deactivated(app: &App, account: Id, name: String, reason: &str) -> Result<String> {
+async fn deactivated(app: &App, by: Option<Id>, account: Id, name: String, reason: &str) -> Result<String> {
     // First, so that nothing lets them back in while the rest is done.
     let mut tx = app.db.begin().await?;
     sqlx::query("update accounts set gone = $2, password = '', admin = false, public_page = false where id = $1").bind(account.0).bind(now()).execute(&mut *tx).await?;
     for kind in ["sessions", "passkeys", "authenticators", "recovery_codes", "push_subscriptions"] {
         sqlx::query(sqlx::AssertSqlSafe(format!("delete from {kind} where account = $1"))).bind(account.0).execute(&mut *tx).await?;
     }
-    sqlx::query("insert into server_audit (action, about, reason) values ('deactivated', $1, $2)").bind(account.0).bind(reason).execute(&mut *tx).await?;
+    sqlx::query("insert into server_audit (by, action, about, reason) values ($1, 'deactivated', $2, $3)").bind(by.map(|by| by.0)).bind(account.0).bind(reason).execute(&mut *tx).await?;
     tx.commit().await?;
     app.hub.stop(Stop::SignedOut, |whose, _| whose == account);
     streams::tell(app, streams::Job::Cut(account));

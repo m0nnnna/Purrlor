@@ -33,6 +33,11 @@ makes the secrets, builds, starts, makes your admin account and offers a nightly
 
 ## Looking after it
 
+**In the app**, an admin has **Server admin** (the button with your name, at the bottom left). There one switches sign-ups, calls and
+live streams on and off, sets the size limits, the address for OBS and how long replays stay, makes accounts and gives new
+passwords, approves other servers and relays, and sees what the admins did. It takes effect at once, without a restart, and
+wins over what `.env` says. The rest is done on the server.
+
 `sudo purrlor help` lists everything. The ones you'll want:
 
 | Command | |
@@ -43,7 +48,7 @@ makes the secrets, builds, starts, makes your admin account and offers a nightly
 | `purrlor update --from <folder>` | The same, with an image built on another machine: see below |
 | `purrlor alerts <url>` | A message (ntfy, Discord, Slack) when it is down, the disk is filling or a backup failed |
 | `purrlor user list`, `add`, `reset-password`, `remove-second`, `deactivate`, `admin` | People |
-| `purrlor open-signups`, `close-signups` | Whether anyone can make an account (restarts the server) |
+| `purrlor open-signups`, `close-signups` | Whether anyone can make an account |
 | `purrlor pages hide <name>` | Takes their page and public posts away from signed-out visitors |
 | `purrlor audit` | What admins did, and why (`--reason "why"` on anything about a person) |
 | `purrlor relay` | Through which servers this one finds others, and who finds others through this one |
@@ -129,13 +134,16 @@ restore.
 
 ## Settings
 
-They are in `crates/deploy/.env`, mode 600. After changing one: `sudo purrlor start`.
+They are in `crates/deploy/.env`, mode 600. After changing one: `sudo purrlor start`. Those marked * only count until an
+admin sets the same thing in the app.
 
 | Setting | |
 |---|---|
-| `PURRLOR_SIGN_UP` | `on` or `off` |
+| `PURRLOR_SIGN_UP` * | `on` or `off` |
+| `PURRLOR_CALLS_START`, `PURRLOR_STREAMS_START` * | `off`: what they need is there, and an admin can switch them on in the app |
+| `PURRLOR_STREAMS` * | The address people put into OBS. It has to reach this machine itself, port 1935: a proxy for websites doesn't pass it on |
 | `COMPOSE_PROFILES` | `https`, `calls`, `streams`, with commas |
 | `PURRLOR_PORT`, `PURRLOR_BIND` | Where the server listens for the proxy (8080, 127.0.0.1) |
-| `PURRLOR_UPLOAD_LIMIT`, `PURRLOR_VIDEO_LIMIT` | In MB (100, 500) |
-| `PURRLOR_UPLINK_MBPS`, `PURRLOR_STREAMS_MOST`, `PURRLOR_STREAM_KBPS`, `PURRLOR_REPLAY_HOURS`, `PURRLOR_REPLAYS_GB` | For streams: `compose.yml` says what they do |
+| `PURRLOR_UPLOAD_LIMIT`, `PURRLOR_VIDEO_LIMIT` * | In MB (100, 500) |
+| `PURRLOR_UPLINK_MBPS`, `PURRLOR_STREAMS_MOST`, `PURRLOR_STREAM_KBPS`, `PURRLOR_REPLAY_HOURS`, `PURRLOR_REPLAYS_GB` * | For streams: `compose.yml` says what they do |
 | `PURRLOR_BUILD_JOBS` | How many processors a build may use |

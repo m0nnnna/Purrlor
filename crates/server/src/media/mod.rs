@@ -343,7 +343,7 @@ async fn part(app: &App, account: Id, up: &Up, body: Body) -> Result<Json<serde_
     if up.size == 0 {
         return Err(Code::BadRequest.into());
     }
-    if up.size > app.config.limits.most() {
+    if up.size > app.settings.now().most() {
         return Err(Code::TooLarge.into());
     }
     let key = (account, up.upload);
@@ -360,7 +360,7 @@ async fn part(app: &App, account: Id, up: &Up, body: Body) -> Result<Json<serde_
         return Ok(Json(json!({ "have": have })));
     }
     if up.at == 0 {
-        app.buckets.take_many(format!("upload {account}"), app.config.limits.uploads, up.size.max(LEAST) as f64)?;
+        app.buckets.take_many(format!("upload {account}"), app.settings.now().uploads(&app.config.limits), up.size.max(LEAST) as f64)?;
         if have == 0 && unfinished(&app.files, account).await >= UNFINISHED {
             return Err(Code::SlowDown.into());
         }
@@ -385,7 +385,7 @@ async fn part(app: &App, account: Id, up: &Up, body: Body) -> Result<Json<serde_
     file.flush().await.map_err(Error::ours)?;
     drop(file);
     // Only a video may be this large. Its first part says whether it is one, so that nothing else is taken in whole.
-    if up.size > app.config.limits.upload && up.at < 512 && total >= up.size.min(512) && !matches!(sniffed(&path).await?, Some("video/mp4" | "video/webm")) {
+    if up.size > app.settings.now().upload && up.at < 512 && total >= up.size.min(512) && !matches!(sniffed(&path).await?, Some("video/mp4" | "video/webm")) {
         let _ = fs::remove_file(&path).await;
         return Err(Code::TooLarge.into());
     }
@@ -396,7 +396,7 @@ async fn part(app: &App, account: Id, up: &Up, body: Body) -> Result<Json<serde_
     let whole = app.files.scratch();
     fs::rename(&path, &whole).await.map_err(Error::ours)?;
     let ready = prepare(app, whole).await?;
-    if up.size > app.config.limits.upload && !matches!(ready.kind, "video/mp4" | "video/webm") {
+    if up.size > app.settings.now().upload && !matches!(ready.kind, "video/mp4" | "video/webm") {
         return Err(Code::TooLarge.into());
     }
     let _keeping = app.files.keeping.read().await;

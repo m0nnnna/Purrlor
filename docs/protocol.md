@@ -548,7 +548,11 @@ is why the page says to go on only if they just started it themselves.
   session that can only set one up.
 - An admin can remove someone's second steps when they have lost them. This ends all their sessions,
   tells them, and goes in the server's audit log. It does **not** give access to their DMs.
-- From the server's command line an admin can give a new password, remove second steps, and deactivate an account:
+- **Running the server** (`/api/v1/admin/…`, JSON, for the app's admin pages): `GET overview`, `PATCH settings` (who can sign up,
+  sizes, calls, streams), `people`, `servers`, `relays`, `relay` and `audit`. Looking takes an admin's session; changing takes the
+  step-up above. Each change is a line in the audit log, takes effect at once and, where it changes what the app shows, the
+  server lets the apps connect again to hear of it. An admin can't take their own rights or account away.
+- From the app or the server's command line an admin can give a new password, remove second steps, and deactivate an account:
   the name is never free again, nobody can sign in to it, and its posts are no longer public or in the feeds of
   everyone. A running server does these within seconds. See [server.md](server.md).
 

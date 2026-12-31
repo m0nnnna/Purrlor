@@ -3042,9 +3042,10 @@ const parts = {
     await pepper.getByText('Reported. Thank you.').waitFor();
     await mochi.goto(`${origin}/s/${space}`);
     await button(mochi, 'You and your settings').click();
-    await mochi.getByRole('link', { name: 'Reports to this server' }).click();
+    await mochi.getByRole('link', { name: 'Server admin' }).click();
+    await mochi.waitForURL(`${origin}/admin`);
+    await button(mochi, 'Reports').click();
     await mochi.waitForURL(`${origin}/reports`);
-    await mochi.keyboard.press('Escape');
     // Other stories' reports may be there too.
     const about = reports.getByRole('listitem').filter({ hasText: 'a profile' });
     await about.getByRole('button', { name: 'Dismiss', exact: true }).click();

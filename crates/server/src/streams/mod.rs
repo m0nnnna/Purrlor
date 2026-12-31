@@ -10,7 +10,7 @@ mod whole;
 use std::{
     collections::{HashMap, VecDeque},
     path::PathBuf,
-    sync::{Mutex, MutexGuard, PoisonError, atomic::{AtomicBool, Ordering}},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, atomic::{AtomicBool, Ordering}},
     time::{Duration, Instant},
 };
 
@@ -126,7 +126,6 @@ impl Live {
 }
 
 pub struct Streams {
-    set: Option<Mediamtx>,
     /// For questions, and for the streams themselves.
     http: Client,
     pieces: Client,
@@ -142,26 +141,18 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Streams {
-    pub fn new(set: Option<Mediamtx>) -> std::result::Result<(Self, UnboundedReceiver<Job>), String> {
+    pub fn new(set: Option<&Mediamtx>) -> std::result::Result<(Self, UnboundedReceiver<Job>), String> {
         let (jobs, todo) = unbounded_channel();
         let client = || Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).connect_timeout(PATIENCE);
         let made = |builder: reqwest::ClientBuilder| builder.build().map_err(|error| format!("streams: {error}"));
-        if let Some(set) = &set {
+        if let Some(set) = set {
             for folder in ["new", "kept"] {
                 let folder = set.folder.join(folder);
                 std::fs::create_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
             }
         }
         let (http, pieces) = (made(client().timeout(PATIENCE))?, made(client().read_timeout(PIECE))?);
-        Ok((Self { set, http, pieces, jobs, live: Mutex::default(), problems: Mutex::default(), there: AtomicBool::new(true) }, todo))
-    }
-
-    pub fn on(&self) -> bool {
-        self.set.is_some()
-    }
-
-    fn set(&self) -> Result<&Mediamtx> {
-        self.set.as_ref().ok_or_else(|| Code::NotFound.into())
+        Ok((Self { http, pieces, jobs, live: Mutex::default(), problems: Mutex::default(), there: AtomicBool::new(true) }, todo))
     }
 
     fn trouble(&self, account: Id, problem: StreamProblem) {
@@ -182,8 +173,7 @@ impl Streams {
     }
 
     /// Whether another player of this person can be let in, and if `ticket` is given, lets it in.
-    fn admit(&self, stream: Id, account: Id, ticket: Option<&str>) -> Result<()> {
-        let set = self.set()?;
+    fn admit(&self, set: &Mediamtx, stream: Id, account: Id, ticket: Option<&str>) -> Result<()> {
         let mut all = lock(&self.live);
         let taken: f64 = all.values().map(|live| live.rate() * live.viewers.values().filter(|viewer| viewer.seen.elapsed() < SILENT).count() as f64).sum();
         let live = all.get_mut(&stream).ok_or(Code::NotFound)?;
@@ -232,9 +222,41 @@ fn secret_of(app: &App, account: Id, key: Id) -> String {
     sign(app, "stream-key", &[&account.to_string(), &key.to_string()])
 }
 
+impl App {
+    /// Whether there are live streams now. An admin can switch them off.
+    pub(crate) fn has_streams(&self) -> bool {
+        self.settings.now().streams
+    }
+
+    /// The MediaMTX there is, also while streams are off: what is left of them is still looked after.
+    fn mediamtx(&self) -> Option<Arc<Mediamtx>> {
+        self.settings.now().mediamtx.clone()
+    }
+
+    fn streaming(&self) -> Result<Arc<Mediamtx>> {
+        self.mediamtx().filter(|_| self.has_streams()).ok_or_else(|| Code::NotFound.into())
+    }
+}
+
+/// Whether MediaMTX answers now, for whoever looks after the server. None if there is none.
+pub async fn answers(app: &App) -> Option<bool> {
+    app.mediamtx()?;
+    Some(there(app).await.is_ok())
+}
+
+/// Ends everything that is live, since streams were switched off.
+pub async fn stop_all(app: &App) -> Result<()> {
+    let live: Vec<(Uuid, Uuid)> = sqlx::query_as("select id, account from streams where ended is null").fetch_all(&app.db).await?;
+    for (id, account) in live {
+        end(app, Id(id), now()).await?;
+        tell(app, Job::Cut(Id(account)));
+    }
+    Ok(())
+}
+
 /// After something about streams was stored.
 pub fn tell(app: &App, job: Job) {
-    if !app.streams.on() {
+    if app.mediamtx().is_none() {
         return;
     }
     match job {
@@ -297,7 +319,7 @@ impl There {
 }
 
 async fn ask(app: &App, method: Method, what: &str) -> std::result::Result<Bytes, String> {
-    let set = app.streams.set.as_ref().ok_or("streams are off")?;
+    let set = app.mediamtx().ok_or("there is no MediaMTX")?;
     let url = format!("{}/v3/{what}", set.api.as_str().trim_end_matches('/'));
     let answer = app.streams.http.request(method, url).basic_auth("purrlor", Some(&set.secret)).send().await.map_err(|error| error.without_url().to_string())?;
     if !answer.status().is_success() && answer.status() != StatusCode::NOT_FOUND {
@@ -330,10 +352,13 @@ async fn cut(app: &App, path: &There) {
 // The loop.
 
 pub fn start(app: App, mut todo: UnboundedReceiver<Job>) {
-    let Some(set) = app.streams.set.clone() else { return };
+    if app.mediamtx().is_none() {
+        return;
+    }
     tokio::spawn(async move {
         let mut coming = None::<Instant>;
-        loop {
+        // An admin may change what is set at any time.
+        while let Some(set) = app.mediamtx() {
             let busy = match look(&app, &set).await {
                 Ok(busy) => busy,
                 Err(error) => {
@@ -425,7 +450,9 @@ async fn look(app: &App, set: &Mediamtx) -> Result<bool> {
     }
     for (account, path) in paths {
         busy = true;
-        if let Err(problem) = begin(app, set, account, &path).await? {
+        if !app.has_streams() {
+            cut(app, &path).await;
+        } else if let Err(problem) = begin(app, set, account, &path).await? {
             app.streams.trouble(account, problem);
             cut(app, &path).await;
         }
@@ -605,7 +632,7 @@ async fn collect(app: &App, set: &Mediamtx, id: Id, account: Id, at: i64, ended:
 
 /// Deletes the folders of streams there aren't any more, and recordings that belong to none.
 pub async fn sweep(app: &App) -> Result<()> {
-    let Some(set) = &app.streams.set else { return Ok(()) };
+    let Some(set) = app.mediamtx() else { return Ok(()) };
     let mut all = fs::read_dir(set.folder.join("kept")).await.map_err(Error::ours)?;
     while let Some(entry) = all.next_entry().await.map_err(Error::ours)? {
         let Some(id) = entry.file_name().to_str().and_then(long) else { continue };
@@ -632,8 +659,8 @@ pub async fn sweep(app: &App) -> Result<()> {
 
 /// Every hour: streams that are over go, with their replays and chats.
 pub async fn tidy(app: &App) -> Result<()> {
-    let Some(set) = &app.streams.set else { return Ok(()) };
-    sqlx::query("delete from streams where ended < $1 and ready").bind(gone_before(set)).execute(&app.db).await?;
+    let Some(set) = app.mediamtx() else { return Ok(()) };
+    sqlx::query("delete from streams where ended < $1 and ready").bind(gone_before(&set)).execute(&app.db).await?;
     sqlx::query("delete from stream_mutes where until < $1").bind(now()).execute(&app.db).await?;
     sweep(app).await
 }
@@ -667,14 +694,14 @@ fn same(one: &str, other: &str) -> bool {
 
 /// `POST /api/v1/streams/door`: MediaMTX asks whether someone may do something.
 pub async fn door(State(app): State<App>, Query(known): Query<Known>, Json(asks): Json<Asks>) -> Result<StatusCode> {
-    let set = app.streams.set()?;
+    let set = app.mediamtx().ok_or(Code::NotFound)?;
     if !same(&known.secret, &set.secret) {
         return Err(Code::Forbidden.into());
     }
     match asks.action.as_str() {
         // That is us.
         "api" if same(&asks.password, &set.secret) => Ok(StatusCode::OK),
-        "publish" if matches!(asks.protocol.as_str(), "rtmp" | "webrtc") => {
+        "publish" if app.has_streams() && matches!(asks.protocol.as_str(), "rtmp" | "webrtc") => {
             let account = asks.path.strip_prefix("live/").and_then(long).ok_or(Code::Forbidden)?;
             let given = asks.query.split('&').find_map(|part| part.strip_prefix("key=")).unwrap_or(&asks.token);
             let mut db = app.db.acquire().await?;
@@ -682,7 +709,7 @@ pub async fn door(State(app): State<App>, Query(known): Query<Known>, Json(asks)
             if !key.is_some_and(|key| same(given, &secret_of(&app, account, Id(key)))) {
                 return Err(Code::Forbidden.into());
             }
-            if let Err(problem) = may(set, &mut db, account).await? {
+            if let Err(problem) = may(&set, &mut db, account).await? {
                 app.streams.trouble(account, problem);
                 return Err(Code::Forbidden.into());
             }
@@ -735,13 +762,13 @@ pub async fn watch(State(app): State<App>, Path((ticket, file)): Path<(String, S
 }
 
 async fn piece(app: &App, ticket: &str, file: &str, query: &str) -> Result<Response> {
-    let set = app.streams.set()?;
+    let set = app.streaming()?;
     let (stream, account) = read_ticket(app, "stream-watch", ticket).ok_or(Code::NotFound)?;
     let plain = file.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-.".contains(&byte)) && !file.starts_with('.');
     if !plain || !(file.ends_with(".m3u8") || file.ends_with(".mp4")) {
         return Err(Code::NotFound.into());
     }
-    app.streams.admit(stream, account, Some(ticket))?;
+    app.streams.admit(&set, stream, account, Some(ticket))?;
     let streamer = lock(&app.streams.live).get(&stream).map(|live| live.account).ok_or(Code::NotFound)?;
     // What a player asks to wait for: a number, a part of it, and whether it needs the whole list.
     let asked: Vec<&str> = query.split('&').filter(|part| {
@@ -809,12 +836,12 @@ pub struct Named {
 }
 
 async fn play(app: &App, ticket: &str, part: &str, name: &str, request: Request) -> Result<Response> {
-    let set = app.streams.set()?;
+    let set = app.streaming()?;
     let (stream, _) = read_ticket(app, "stream-replay", ticket).ok_or(Code::NotFound)?;
     let part: i32 = part.strip_suffix(".mp4").and_then(|part| part.parse().ok()).ok_or(Code::NotFound)?;
     let file: Option<String> = sqlx::query_scalar("select p.file from stream_parts p join streams s on s.id = p.stream where s.id = $1 and p.part = $2 and s.ended >= $3")
-        .bind(stream.0).bind(part).bind(gone_before(set)).fetch_optional(&app.db).await?;
-    let path = kept(set, stream).join(file.ok_or(Code::NotFound)?);
+        .bind(stream.0).bind(part).bind(gone_before(&set)).fetch_optional(&app.db).await?;
+    let path = kept(&set, stream).join(file.ok_or(Code::NotFound)?);
     let mime = "video/mp4".parse().map_err(Error::ours)?;
     let mut answer = ServeFile::new_with_mime(path, &mime).oneshot(request).await.map_err(Error::ours)?.map(Body::new);
     if let Ok(value) = HeaderValue::from_str(&disposition(if name.is_empty() { "inline" } else { "attachment" }, name)) {
@@ -841,7 +868,7 @@ pub async fn preflight() -> impl IntoResponse {
 }
 
 async fn pass(app: &App, account: &str, session: Option<&str>, method: Method, headers: &HeaderMap, body: Bytes) -> Result<Response> {
-    let set = app.streams.set()?;
+    let set = app.streaming()?;
     let account = short(long(account).ok_or(Code::NotFound)?);
     let mut url = format!("{}/live/{account}/whip", set.webrtc.as_str().trim_end_matches('/'));
     if let Some(session) = session {
@@ -941,7 +968,7 @@ fn lines(app: &App, rows: Vec<Said>, opens: &mut Opens) -> Vec<Line> {
 }
 
 pub async fn list(app: &App, db: &mut PgConnection, who: &Who, by: Option<Id>, before: Option<i64>) -> Result<Answer> {
-    let set = app.streams.set()?;
+    let set = app.streaming()?;
     let mut opens = Opens::new(app, who.account);
     let by = by.map(|by| by.0);
     let live: Vec<Row> = match before {
@@ -949,10 +976,10 @@ pub async fn list(app: &App, db: &mut PgConnection, who: &Who, by: Option<Id>, b
         None => sqlx::query_as(rows!("s.ended is null and ($1::uuid is null or s.account = $1) and not exists (select from blocks b where b.account = $2 and b.blocked = s.account and $1 is null) order by s.n desc limit 100")).bind(by).bind(who.account.0).fetch_all(&mut *db).await?,
     };
     let mut ended: Vec<Row> = sqlx::query_as(rows!("s.ended >= $3 and ($1::uuid is null or s.account = $1) and s.n < $2 and not exists (select from blocks b where b.account = $5 and b.blocked = s.account and $1 is null) and exists (select from stream_parts p where p.stream = s.id) order by s.n desc limit $4"))
-        .bind(by).bind(before.unwrap_or(i64::MAX)).bind(gone_before(set)).bind(REPLAYS as i64 + 1).bind(who.account.0).fetch_all(&mut *db).await?;
+        .bind(by).bind(before.unwrap_or(i64::MAX)).bind(gone_before(&set)).bind(REPLAYS as i64 + 1).bind(who.account.0).fetch_all(&mut *db).await?;
     let more = ended.len() > REPLAYS;
     ended.truncate(REPLAYS);
-    let mut made = |rows: Vec<Row>| rows.into_iter().map(|row| row.stream(app, set, &mut opens)).collect();
+    let mut made = |rows: Vec<Row>| rows.into_iter().map(|row| row.stream(app, &set, &mut opens)).collect();
     Ok(Answer::Streams { live: made(live), ended: made(ended), more, files: opens.done() })
 }
 
@@ -963,11 +990,11 @@ async fn find(set: &Mediamtx, db: &mut PgConnection, stream: Id) -> Result<Row> 
 }
 
 pub async fn page(app: &App, db: &mut PgConnection, who: &Who, id: Id) -> Result<Answer> {
-    let set = app.streams.set()?;
+    let set = app.streaming()?;
     let mut opens = Opens::new(app, who.account);
-    let row = find(set, db, id).await?;
+    let row = find(&set, db, id).await?;
     let (at, streamer) = (row.last, Id(row.by.account));
-    let stream = row.stream(app, set, &mut opens);
+    let stream = row.stream(app, &set, &mut opens);
     let (mut said, more) = before(db, id, i64::MAX).await?;
     let (moderator, live) = (streamer == who.account || who.admin, stream.now.live);
     let muted: Option<Option<i64>> = sqlx::query_scalar("select until from stream_mutes where streamer = $1 and account = $2 and coalesce(until > $3, true)").bind(streamer.0).bind(who.account.0).bind(now()).fetch_optional(&mut *db).await?;
@@ -978,7 +1005,7 @@ pub async fn page(app: &App, db: &mut PgConnection, who: &Who, id: Id) -> Result
         parts.into_iter().map(|(part, seconds, size)| Replay { seconds: seconds as u32, size: size as u64, path: format!("/api/v1/streams/replay/{ticket}/{part}.mp4") }).collect()
     };
     let watch = live.then(|| format!("/api/v1/streams/watch/{}/index.m3u8", ticket(app, "stream-watch", id, who.account)));
-    let full = live && app.streams.admit(id, who.account, None).is_err_and(|error| error.0.code == Code::TooLarge);
+    let full = live && app.streams.admit(&set, id, who.account, None).is_err_and(|error| error.0.code == Code::TooLarge);
     let lines = lines(app, std::mem::take(&mut said), &mut opens);
     Ok(Answer::Stream(Box::new(StreamPage { stream, watch, full, replay, lines, more, at, moderator, muted, files: opens.done() })))
 }
@@ -992,7 +1019,7 @@ async fn before(db: &mut PgConnection, stream: Id, before: i64) -> Result<(Vec<S
 }
 
 pub async fn older(app: &App, db: &mut PgConnection, who: &Who, id: Id, n: i64) -> Result<Answer> {
-    find(app.streams.set()?, db, id).await?;
+    find(&*app.streaming()?, db, id).await?;
     let mut opens = Opens::new(app, who.account);
     let (rows, more) = before(db, id, n).await?;
     Ok(Answer::StreamLines { lines: lines(app, rows, &mut opens), more, files: opens.done() })
@@ -1000,9 +1027,9 @@ pub async fn older(app: &App, db: &mut PgConnection, who: &Who, id: Id, n: i64) 
 
 /// What someone who has a stream on the screen is told next, and up to which number of its chat.
 pub async fn news(app: &App, viewer: Id, id: Id, after: i64, stands: bool) -> Result<(i64, Option<FromServer>)> {
-    let set = app.streams.set()?;
+    let set = app.streaming()?;
     let mut db = crate::read::still(&app.db).await?;
-    let row = match find(set, &mut db, id).await {
+    let row = match find(&set, &mut db, id).await {
         Ok(row) => row,
         Err(error) if error.0.code == Code::NotFound => {
             return Ok((after, Some(FromServer::Stream { stream: id, at: after, hole: false, lines: Vec::new(), now: None, title: None, gone: true, files: Addresses::default() })));
@@ -1039,7 +1066,7 @@ struct Set {
 }
 
 pub async fn setup(app: &App, db: &mut PgConnection, who: &Who) -> Result<Answer> {
-    let set = app.streams.set()?;
+    let set = app.streaming()?;
     let row: Option<Set> = sqlx::query_as("select title, cover, key, rest, rest_by_admin from stream_setups where account = $1").bind(who.account.0).fetch_optional(&mut *db).await?;
     let row = row.unwrap_or(Set { title: String::new(), cover: None, key: who.account.0, rest: None, rest_by_admin: false });
     let live: Option<Uuid> = sqlx::query_scalar("select id from streams where account = $1 and ended is null").bind(who.account.0).fetch_optional(&mut *db).await?;
@@ -1055,7 +1082,7 @@ pub async fn setup(app: &App, db: &mut PgConnection, who: &Who) -> Result<Answer
 }
 
 pub async fn muted(app: &App, db: &mut PgConnection, who: &Who) -> Result<Answer> {
-    app.streams.set()?;
+    app.streaming()?;
     #[derive(FromRow)]
     struct Quiet {
         #[sqlx(flatten)]

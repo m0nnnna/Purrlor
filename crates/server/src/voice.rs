@@ -31,6 +31,8 @@ pub enum Job {
     Room { channel: Id, gone: Option<String> },
     /// Look at all of a Space's calls: who may be there may have changed.
     Space(Id),
+    /// Look at every call there is.
+    Everywhere,
     /// Put someone out.
     Out { channel: Id, account: Id },
     /// Tell someone's apps to go to another channel.
@@ -65,15 +67,29 @@ impl Voice {
         Ok((Self { livekit, http, jobs }, todo))
     }
 
-    pub fn on(&self) -> bool {
-        self.livekit.is_some()
-    }
-
     pub fn tell(&self, job: Job) {
-        if self.on() {
+        if self.livekit.is_some() {
             let _ = self.jobs.send(job);
         }
     }
+}
+
+impl App {
+    /// Whether there are calls now. An admin can switch them off.
+    pub(crate) fn has_calls(&self) -> bool {
+        self.settings.now().calls
+    }
+}
+
+/// Puts everyone out, since calls were switched off. `settle` lets nobody back in.
+pub fn stop_all(app: &App) {
+    app.voice.tell(Job::Everywhere);
+}
+
+/// Whether LiveKit answers now, for whoever looks after the server. None if there is none.
+pub async fn answers(app: &App) -> Option<bool> {
+    let livekit = app.voice.livekit.as_ref()?;
+    Some(ask(app, livekit, "ListRooms", json!({ "roomList": true }), json!({})).await.is_ok())
 }
 
 type Hash = Hmac<Sha256>;
@@ -108,7 +124,7 @@ fn sources(may: impl Fn(Permission) -> bool, muted: bool) -> Vec<&'static str> {
 
 /// Answers `get voice`.
 pub fn way_in(app: &App, here: &Here, channel: &Channel) -> Result<Answer> {
-    let livekit = app.voice.livekit.as_ref().ok_or(Code::NotFound)?;
+    let livekit = app.voice.livekit.as_ref().filter(|_| app.has_calls()).ok_or(Code::NotFound)?;
     if channel.kind != Kind::Voice {
         return Err(Code::BadRequest.into());
     }
@@ -255,7 +271,7 @@ fn heed(what: &str, done: std::result::Result<Value, Not>) {
 }
 
 pub fn start(app: App, mut todo: UnboundedReceiver<Job>) {
-    if !app.voice.on() {
+    if app.voice.livekit.is_none() {
         return;
     }
     tokio::spawn(async move {
@@ -286,6 +302,7 @@ async fn work(app: &App, job: Job) -> Result<()> {
             }
             Ok(())
         }
+        Job::Everywhere => everywhere(app).await,
         Job::Out { channel, account } => {
             put_out(app, channel, account).await;
             settle(app, channel, None).await
@@ -399,7 +416,7 @@ async fn settle(app: &App, channel: Id, gone: Option<&str>) -> Result<()> {
     for (account, person) in &there {
         let member = read::member(app, write.db(), space, *account).await?.map(|(member, _)| member);
         let may = |permission, member: &Member| whole.standing(&roles, member).can(permission, Some(&found.rules), at);
-        let Some(member) = member.filter(|member| found.kind == Kind::Voice && may(Permission::VoiceJoin, member)) else {
+        let Some(member) = member.filter(|member| app.has_calls() && found.kind == Kind::Voice && may(Permission::VoiceJoin, member)) else {
             out.push(*account);
             continue;
         };

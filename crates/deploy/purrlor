@@ -24,7 +24,7 @@ BACKUP_FORMAT=1
 # among them: the database here was made with it.
 MACHINE_KEYS=(POSTGRES_PASSWORD COMPOSE_PROJECT_NAME COMPOSE_PROFILES PURRLOR_BIND PURRLOR_PORT PURRLOR_HTTP_PORT PURRLOR_HTTPS_PORT
   PURRLOR_HTTPS_HERE PURRLOR_SITE PURRLOR_CALLS_SITE PURRLOR_LIVEKIT PURRLOR_LIVEKIT_PORT PURRLOR_LIVEKIT_IP
-  PURRLOR_RTC_TCP PURRLOR_RTC_UDP PURRLOR_STREAMS PURRLOR_RTMP_PORT PURRLOR_WEBRTC_PORT PURRLOR_MEDIAMTX_IP
+  PURRLOR_RTC_TCP PURRLOR_RTC_UDP PURRLOR_STREAMS PURRLOR_STREAMS_START PURRLOR_RTMP_PORT PURRLOR_WEBRTC_PORT PURRLOR_MEDIAMTX_IP
   PURRLOR_UPLINK_MBPS PURRLOR_BUILD_JOBS PURRLOR_IMAGES PURRLOR_ALERT_URL PURRLOR_BACKUP_COPY_TO PURRLOR_BACKUP_KEEP)
 
 say() { printf '\n==> %s\n' "$*"; }
@@ -163,11 +163,11 @@ cmd_info() {
   echo "Purrlor $(version_string)"
   echo "  address    $(env_get PURRLOR_ORIGIN)"
   echo "  server     $(env_get PURRLOR_DOMAIN) (what comes after people's names; it can't be changed)"
-  echo "  sign-ups   $(env_get PURRLOR_SIGN_UP)"
   if has_profile https; then echo "  HTTPS      here (Caddy)"; else echo "  HTTPS      by what's in front: it sends to $(here):$(port)"; fi
-  if has_profile calls; then echo "  calls      on, through $(env_get PURRLOR_LIVEKIT)"; else echo "  calls      off"; fi
-  if has_profile streams; then echo "  streams    on, OBS sends to $(env_get PURRLOR_STREAMS)"; else echo "  streams    off"; fi
+  if has_profile calls; then echo "  calls      through $(env_get PURRLOR_LIVEKIT)"; else echo "  calls      not installed"; fi
+  if has_profile streams; then echo "  streams    OBS sends to $(env_get PURRLOR_STREAMS), or to what is set in the app"; else echo "  streams    not installed"; fi
   echo "  settings   $ENV_FILE (it holds the secrets)"
+  echo "  Who can sign up, and whether calls and streams are on, is in the app: your name, Server admin."
   echo
   echo "  'sudo $NAME status' shows how it is, 'sudo $NAME help' what else there is."
 }
@@ -331,9 +331,33 @@ cmd_get_image() {
   fi
 }
 
+# Whether something listens on a TCP port of this machine.
+taken() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+
+# What live streams need, on a server that was set up without them, so that an admin can switch them on in the app.
+# They stay off until then, and until then nobody gets anything out of these ports.
+add_streams() {
+  local rtmp=1935 webrtc=8189
+  ! has_profile streams || return 0
+  [ "$(project)" != purrlor-next ] || { rtmp=1936; webrtc=8190; }
+  while taken "$rtmp"; do rtmp=$((rtmp + 1)); done
+  [ -n "$(env_get PURRLOR_RTMP_PORT)" ] || env_set PURRLOR_RTMP_PORT "$rtmp"
+  [ -n "$(env_get PURRLOR_WEBRTC_PORT)" ] || env_set PURRLOR_WEBRTC_PORT "$webrtc"
+  rtmp="$(env_get PURRLOR_RTMP_PORT)"
+  [ -n "$(env_get PURRLOR_MEDIAMTX_SECRET)" ] || env_set PURRLOR_MEDIAMTX_SECRET "$(openssl rand -hex 32)"
+  [ -n "$(env_get PURRLOR_MEDIAMTX_IP)" ] || env_set PURRLOR_MEDIAMTX_IP "$(env_get PURRLOR_LIVEKIT_IP)"
+  if [ "$rtmp" = 1935 ]; then rtmp=""; else rtmp=":$rtmp"; fi
+  env_set PURRLOR_STREAMS "rtmp://$(env_get PURRLOR_DOMAIN)$rtmp/live"
+  env_set PURRLOR_STREAMS_START off
+  env_set COMPOSE_PROFILES "$(env_get COMPOSE_PROFILES | sed 's/.$/&,/')streams"
+  say "Live streams can be switched on in the app now, under Server admin"
+  echo "  They use the ports $(env_get PURRLOR_RTMP_PORT)/tcp (OBS) and $(env_get PURRLOR_WEBRTC_PORT)/udp (browsers)."
+}
+
 cmd_update_apply() {
   need_root update
   cmd_get_image
+  add_streams
   say "Restarting"
   compose up -d --remove-orphans
   say "Removing images the update left behind"
@@ -878,9 +902,8 @@ cmd_pages() {
 cmd_signups() {
   need_root "$1-signups"
   env_set PURRLOR_SIGN_UP "$([ "$1" = open ] && echo on || echo off)"
-  # The server reads it as it starts, so it starts again: apps reconnect by themselves.
-  compose up -d purrlor
-  say "Anyone $([ "$1" = open ] && echo can || echo cannot) make an account now."
+  # What an admin chose in the app counts for more than that, so the server is told as well.
+  srv signups "$([ "$1" = open ] && echo on || echo off)" </dev/null
 }
 
 main() {

@@ -127,7 +127,7 @@ async fn into(app: &App, peer: &Peer, hash: &str, who: Option<Id>, place: Option
     while let Some(part) = tokio::time::timeout(STALLED, parts.next()).await.map_err(|_| Code::HomeOffline)? {
         let part = part.map_err(|_| Code::HomeOffline)?;
         size += part.len() as u64;
-        if size > app.config.limits.most().max(MOST) {
+        if size > app.settings.now().most().max(MOST) {
             return Err(Code::TooLarge.into());
         }
         hasher.update(&part);
@@ -250,14 +250,14 @@ pub async fn receive(app: &App, peer: &Arc<Peer>, who: &Who, known: &[File], med
     }
     for file in known.iter().filter(|file| hashes.contains(&file.hash())) {
         let hash = file.hash();
-        if !is_hash(hash) || file.size > app.config.limits.most() {
+        if !is_hash(hash) || file.size > app.settings.now().most() {
             return Err(Code::TooLarge.into());
         }
         let mut db = app.db.acquire().await?;
         if Sight::new(who.account).find(app, &mut db, hash).await?.is_some() {
             continue;
         }
-        app.buckets.take_many(format!("upload {}", who.account), app.config.limits.uploads, file.size.max(1024) as f64)?;
+        app.buckets.take_many(format!("upload {}", who.account), app.settings.now().uploads(&app.config.limits), file.size.max(1024) as f64)?;
         let there: bool = sqlx::query_scalar("select exists (select from media where hash = $1)").bind(hash).fetch_one(&mut *db).await?;
         drop(db);
         if there {

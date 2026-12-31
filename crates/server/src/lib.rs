@@ -12,6 +12,7 @@ mod hub;
 mod import;
 mod live;
 mod log;
+mod manage;
 mod media;
 mod notify;
 mod peers;
@@ -20,6 +21,7 @@ mod public;
 mod push;
 mod queries;
 mod read;
+mod settings;
 mod stories;
 mod streams;
 mod tries;
@@ -76,6 +78,8 @@ pub struct App(Arc<Inner>);
 
 pub struct Inner {
     config: Config,
+    /// What an admin set in the app, over `config`.
+    settings: settings::Settings,
     db: PgPool,
     hub: hub::Hub,
     webauthn: Webauthn,
@@ -128,9 +132,10 @@ impl App {
         let push = push::Push::new(&config.secret, &config.origin, embeds.sites.clone())?;
         let (notifier, jobs) = notify::Notifier::new();
         let (voice, rooms) = voice::Voice::new(config.voice.clone())?;
-        let (streams, about) = streams::Streams::new(config.streams.clone())?;
+        let (streams, about) = streams::Streams::new(config.streams.as_ref())?;
         let peers = peers::Peers::new(&config)?;
-        let app = Self(Arc::new(Inner { config, db, hub: Default::default(), webauthn, tickets: Default::default(), buckets: Default::default(), guesses: Default::default(), nobody, shaping: Default::default(), files, embeds, push, notifier, voice, streams, peers }));
+        let settings = settings::Settings::new(&config, &db).await.map_err(|error| format!("the settings: {error}"))?;
+        let app = Self(Arc::new(Inner { config, settings, db, hub: Default::default(), webauthn, tickets: Default::default(), buckets: Default::default(), guesses: Default::default(), nobody, shaping: Default::default(), files, embeds, push, notifier, voice, streams, peers }));
         Ok((app, (jobs, rooms, about)))
     }
 
@@ -207,6 +212,7 @@ impl App {
             .route("/healthz", get(healthy))
             .route("/config.json", get(before::config))
             .nest("/api/v1/auth", auth::routes())
+            .nest("/api/v1/admin", manage::routes())
             .route("/api/v1/voice/news", post(voice::news))
             .route("/api/v1/voice/leave", post(voice::gone))
             .route("/api/v1/streams/door", post(streams::door))
@@ -266,7 +272,7 @@ impl App {
 
 /// What an app needs to know before anyone has signed in.
 async fn about(axum::extract::State(app): axum::extract::State<App>) -> axum::Json<serde_json::Value> {
-    axum::Json(serde_json::json!({ "domain": app.config.domain, "protocol": purrlor_protocol::PROTOCOL, "sign_up": app.config.sign_up }))
+    axum::Json(serde_json::json!({ "domain": app.config.domain, "protocol": purrlor_protocol::PROTOCOL, "sign_up": app.settings.now().sign_up }))
 }
 
 async fn healthy(axum::extract::State(app): axum::extract::State<App>) -> error::Result<&'static str> {

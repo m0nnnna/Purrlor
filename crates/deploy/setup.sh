@@ -212,19 +212,23 @@ else
   env_set PURRLOR_CALLS_SITE ""
 fi
 
-! on streams || SETUP_STREAMS="${SETUP_STREAMS:-yes}"
-if yes_to SETUP_STREAMS "Turn on live streams (OBS and browsers)?" no; then
-  profiles+=(streams)
-  secret PURRLOR_MEDIAMTX_SECRET
-  if [ "$NAME" = purrlor-next ]; then free PURRLOR_RTMP_PORT 1936; free PURRLOR_WEBRTC_PORT 8190
-  else free PURRLOR_RTMP_PORT 1935; free PURRLOR_WEBRTC_PORT 8189; fi
-  if [ -z "$(env_get PURRLOR_STREAMS)" ]; then
-    rtmp="$(env_get PURRLOR_RTMP_PORT)"
-    if [ "$rtmp" = 1935 ]; then env_set PURRLOR_STREAMS "rtmp://$DOMAIN/live"; else env_set PURRLOR_STREAMS "rtmp://$DOMAIN:$rtmp/live"; fi
-  fi
+# What streams need is always there, so that an admin can switch them on and off in the app. The answer is how it starts.
+! on streams || [ "$(env_get PURRLOR_STREAMS_START)" = off ] || SETUP_STREAMS="${SETUP_STREAMS:-yes}"
+if yes_to SETUP_STREAMS "Turn on live streams (OBS and browsers)? An admin can change it in the app" no; then
+  env_set PURRLOR_STREAMS_START on
   if [ -z "$(env_get PURRLOR_MEDIAMTX_IP)" ]; then public_ip; env_set PURRLOR_MEDIAMTX_IP "$SETUP_IP"; fi
 else
-  env_set PURRLOR_STREAMS ""
+  env_set PURRLOR_STREAMS_START off
+  # Without it, one can go live with OBS and not from a browser.
+  [ -n "$(env_get PURRLOR_MEDIAMTX_IP)" ] || env_set PURRLOR_MEDIAMTX_IP "$(env_get PURRLOR_LIVEKIT_IP)"
+fi
+profiles+=(streams)
+secret PURRLOR_MEDIAMTX_SECRET
+if [ "$NAME" = purrlor-next ]; then free PURRLOR_RTMP_PORT 1936; free PURRLOR_WEBRTC_PORT 8190
+else free PURRLOR_RTMP_PORT 1935; free PURRLOR_WEBRTC_PORT 8189; fi
+if [ -z "$(env_get PURRLOR_STREAMS)" ]; then
+  rtmp="$(env_get PURRLOR_RTMP_PORT)"
+  if [ "$rtmp" = 1935 ]; then env_set PURRLOR_STREAMS "rtmp://$DOMAIN/live"; else env_set PURRLOR_STREAMS "rtmp://$DOMAIN:$rtmp/live"; fi
 fi
 ! on old || profiles+=(old)
 env_set COMPOSE_PROFILES "$(IFS=,; echo "${profiles[*]}")"

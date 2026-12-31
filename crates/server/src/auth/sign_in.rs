@@ -65,7 +65,7 @@ pub struct SignUp {
 }
 
 pub async fn sign_up(State(app): State<App>, Address(address): Address, headers: HeaderMap, Json(asked): Json<SignUp>) -> Result<Response> {
-    if !app.config.sign_up {
+    if !app.settings.now().sign_up {
         return Err(Code::Forbidden.into());
     }
     let name = plain_name(&app, &asked.name);

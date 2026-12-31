@@ -24,6 +24,10 @@ there, including what it says that they reacted to or voted for.
   wait per account and per address. A browser has a `__Host-`, `HttpOnly`, `SameSite=Strict` cookie, and requests from
   other sites are refused by their `Origin`. Apps sign in through the system's browser (PKCE). Tokens are stored as hashes.
 - **Sensitive changes** ask for the second step again, and tell all the person's devices.
+- **Admins** can run the server from the app: everything there needs a sign-in from the last ten minutes and is in the audit log with
+  who did it and why. Whoever takes over an admin's account can do all of it, so give admins a second step (Server admin,
+  Features). Approving another server makes this one ask an address that the admin typed, also one inside its own network;
+  only whether it is a Purrlor server is told.
 - **Permissions:** one function, `can` in `crates/protocol/src/can.rs`, decides on the server and in the app.
 - **DMs:** MLS between devices; each message has its own key, sealed to every member. Files are encrypted before they
   are sent. An account vouches for its devices, and people can compare numbers.

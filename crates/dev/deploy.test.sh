@@ -114,10 +114,10 @@ check "with ports of its own" 'env_is PURRLOR_PORT 8180 && env_is PURRLOR_LIVEKI
 check "its own compose project" 'env_is COMPOSE_PROJECT_NAME purrlor-next'
 check "settings are private" '[ "$(stat -c %a "$PURRLOR_ENV_FILE")" = 600 ]'
 check "secrets are long" 'grep -Eqx "POSTGRES_PASSWORD=[0-9a-f]{64}" "$PURRLOR_ENV_FILE" && grep -Eqx "PURRLOR_LIVEKIT_SECRET=[0-9a-f]{64}" "$PURRLOR_ENV_FILE"'
-check "profiles" 'env_is COMPOSE_PROFILES https,calls'
+check "profiles" 'env_is COMPOSE_PROFILES https,calls,streams'
 check "it says what a relay is, and uses the usual one" 'grep -q "purrlor-server relay add purr.meowops.net" "$LOG" && echo "$out" | grep -q "nothing that people write"'
 check "calls have a name and an address" 'env_is PURRLOR_LIVEKIT wss://calls.purr.example && env_is PURRLOR_LIVEKIT_IP 203.0.113.7'
-check "no streams" 'env_is PURRLOR_STREAMS ""'
+check "streams wait to be switched on in the app" 'env_is PURRLOR_STREAMS_START off && env_is PURRLOR_STREAMS rtmp://purr.example:1936/live && env_is PURRLOR_MEDIAMTX_IP 203.0.113.7 && grep -Eqx "PURRLOR_MEDIAMTX_SECRET=[0-9a-f]{64}" "$PURRLOR_ENV_FILE"'
 check "the firewall is opened, SSH first" '[ "$(line_of "ufw allow OpenSSH")" -lt "$(line_of "ufw allow 443/tcp")" ] && grep -q "ufw allow 7982/udp" "$LOG"'
 check "the password goes in on standard input only" '[ "$(cat "$VOLS/typed")" = "not on any command line" ] && ! grep -q "not on any" "$LOG"'
 check "nothing secret is printed" '! grep -qF "$(sed -n "s/^POSTGRES_PASSWORD=//p" "$PURRLOR_ENV_FILE")" <<<"$out" && ! grep -q "not on any" <<<"$out"'
@@ -156,7 +156,7 @@ out="$(home env SETUP_IP=203.0.113.9)"; code=$?
 check "the proxy's side of it" '[ $code -eq 0 ] && grep -qx PURRLOR_BIND=192.168.1.20 "$WORK/env4" && grep -q "http://192.168.1.20:8080/healthz" "$LOG"'
 check "and what nginx needs" '[ "$(grep -c "proxy_pass http://192.168.1.20:8080;" "$REPO/deploy/nginx.conf")" = 2 ] && grep -q "proxy_pass http://192.168.1.20:7880;" "$REPO/deploy/nginx.conf" && grep -q "server_name home.example talk.home.example;" "$REPO/deploy/nginx.conf"'
 cp "$REPO/deploy/nginx.conf" "${KEEP_NGINX:-/dev/null}"
-check "streams" 'grep -qx PURRLOR_STREAMS=rtmp://two.example/live "$WORK/env2" && grep -qx COMPOSE_PROFILES=streams "$WORK/env2"'
+check "streams" 'grep -qx PURRLOR_STREAMS=rtmp://two.example/live "$WORK/env2" && grep -qx PURRLOR_STREAMS_START=on "$WORK/env2" && grep -qx COMPOSE_PROFILES=streams "$WORK/env2"'
 
 # --- doctor --------------------------------------------------------------------------------------
 
@@ -296,8 +296,11 @@ commit three; publish
 slow update --check --from "$DRIVE/images"
 slow update --from "$DRIVE/images"; code=$?
 check "the server starts it and builds nothing" '[ $code -eq 0 ] && grep -q "docker tag purrlor-server:pushed purrlor-purrlor:latest" "$LOG" && grep -q "compose .* up -d" "$LOG" && ! grep -q " build" "$LOG"'
+check "and brings what streams need, switched off" '[ "$(grep -cx "COMPOSE_PROFILES=streams\|PURRLOR_STREAMS_START=off\|PURRLOR_STREAMS=rtmp://chat.example/live\|PURRLOR_RTMP_PORT=1935" "$WORK/env5")" = 4 ] && grep -q "under Server admin" <<<"$out"'
 check "with the code it was made from, and not what came after" '[ "$(head_of "$SLOW")" = "$(sed -n s/^commit=//p "$DRIVE/images/image.txt")" ] && [ "$(head_of "$SLOW")" != "$(head_of "$FAST")" ]'
 slow update --check; code=$?; check "nothing newer on the drive" '[ $code -eq 0 ] && grep -q "Up to date" <<<"$out"'
+sed -i "s/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=https,calls/" "$WORK/env5"; secret="$(grep MEDIAMTX_SECRET "$WORK/env5")"
+slow update; code=$?; check "beside the other parts, with the secret there is" 'grep -qx COMPOSE_PROFILES=https,calls,streams "$WORK/env5" && grep -qx "$secret" "$WORK/env5"'
 slow update; code=$?; check "again: only what the settings changed" '[ $code -eq 0 ] && ! grep -q "docker load" "$LOG" && grep -q "up -d" "$LOG"'
 push_it; slow update --check; code=$?; check "it remembers the folder, both do" '[ $code -eq 10 ] && grep -q "An update is waiting" <<<"$out"'
 truncate -s 20 "$DRIVE/images/purrlor-server-$(head_of "$FAST" | cut -c1-12).tar.gz"

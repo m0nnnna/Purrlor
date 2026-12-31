@@ -6,7 +6,7 @@ use futures_channel::oneshot;
 use purrlor_core::{Badge, Client, Place, Status, Store, now, protocol::{Account, Action, Channel, Code, Failure, File, Feed, Id, Kind, Member, Permission, Post, Reported}};
 use serde_json::{Value, json};
 
-use crate::{host, page, words};
+use crate::{host, manage::Part, page, words};
 
 /// How close together news has to come to be a burst, and how often it is drawn then, in milliseconds.
 const BURST: i64 = 50;
@@ -41,6 +41,8 @@ pub enum At {
     Live(Id),
     /// What was reported in a Space, or for the server's admins all of it.
     Reports(Option<Id>),
+    /// Looking after the server, for its admins.
+    Manage(Part),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -96,6 +98,8 @@ impl At {
             ["s", space] => space.parse().map_or(Self::Home, |space| Self::Space(space, None)),
             ["s", space, "reports"] => space.parse().map_or(Self::Home, |space| Self::Reports(Some(space))),
             ["reports"] => Self::Reports(None),
+            ["admin"] => Self::Manage(Part::Overview),
+            ["admin", part] => Self::Manage(Part::read(part)),
             ["s", space, "posts"] => space.parse().map_or(Self::Home, |space| Self::Feed(Feed::Space(space))),
             ["s", space, channel] => space.parse().map_or(Self::Home, |space| Self::Space(space, channel.parse().ok())),
             ["invite", invite] => invite_at(invite).map_or(Self::Home, |(invite, server)| Self::Invite(invite, server)),
@@ -139,6 +143,8 @@ impl At {
             Self::Watch(Watching::Live) => "/watch/live".into(),
             Self::Live(stream) => format!("/live/{stream}"),
             Self::Reports(None) => "/reports".into(),
+            Self::Manage(Part::Overview) => "/admin".into(),
+            Self::Manage(part) => format!("/admin/{}", part.address()),
             Self::Reports(Some(space)) => format!("/s/{space}/reports"),
             Self::Watch(Watching::Search(ref words)) => format!("/watch/search/{}", encoded(words)),
         }

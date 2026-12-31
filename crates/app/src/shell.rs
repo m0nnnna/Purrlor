@@ -4,7 +4,7 @@ use purrlor_core::{Badge, Status, now, protocol::{Action, Answer, Channel, Feed,
 
 use crate::{
     call::{CallBar, ChooseSource, Inside, TalkKey, use_voice}, card::{AudienceWindow, RepostWindow}, chat::Chat, dms::{DmPeople, Dms, KeysWindow, NewDm, NoDm}, feed::SocialScreen, files::Viewer, host, golive::{self, AirBar, EndAsk, GoLive}, home::Home, live, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify}, old::{self, Bringing, OldList, OldTalkView},
-    marks::Pins, people, profile::{EditProfile, Following}, reports::{ReportWindow, Reports}, search::Search, social, space::{ChannelSettings, SpaceSettings},
+    manage::Manage, marks::Pins, people, profile::{EditProfile, Following}, reports::{ReportWindow, Reports}, search::Search, social, space::{ChannelSettings, SpaceSettings},
     state::{Ask, At, Open, Watching, invite_in, may, provide_crowd, use_app}, stories::{NewStory, StoryViewer}, ui::{Avatar, Dialog, Field, Icon, Pick, Spinner, Switch}, video::{Edit as EditVideo, Upload}, words,
 };
 
@@ -68,7 +68,7 @@ pub fn Shell() -> Element {
     let social = matches!(at, At::Feed(_) | At::Post(_) | At::Person(_) | At::Activity | At::Watch(_) | At::Live(_));
     let dm = space.is_some_and(|space| app.look(|store| store.dm(space)).is_some());
     rsx! {
-        div { class: "shell", "data-pane": if channel.is_some() || social || matches!(at, At::Old(Some(_)) | At::Reports(_)) { "chat" } else { "list" },
+        div { class: "shell", "data-pane": if channel.is_some() || social || matches!(at, At::Old(Some(_)) | At::Reports(_) | At::Manage(_)) { "chat" } else { "list" },
             div { class: "tops",
                 {update_pill()}
                 Offline {}
@@ -88,6 +88,8 @@ pub fn Shell() -> Element {
                 if open.is_none() && !(app.narrow)() {
                     main { class: "empty", h1 { "Old messages" } p { "What you brought from the old Purrlor. Only you can read it." } }
                 }
+            } else if let At::Manage(part) = at {
+                Manage { part }
             } else if let At::Reports(of) = at {
                 if let Some(space) = of {
                     Channels { key: "{space}", space, open: None }

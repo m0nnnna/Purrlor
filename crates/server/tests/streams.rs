@@ -674,6 +674,56 @@ async fn from_a_browser(db: PgPool) {
 }
 
 #[sqlx::test]
+async fn an_admin_switches_them_off_and_on(db: PgPool) {
+    let mut den = Den::new(db, |_| {}).await;
+    assert!(purrlor_server::make_admin(&den.server.db, "mochi", true).await.unwrap());
+    let set = async |den: &Den, what: Value| {
+        let answer = den.server.http.patch(format!("http://{}/api/v1/admin/settings", den.server.address)).bearer_auth(&den.mochi.token).json(&what).send().await.unwrap();
+        (answer.status().as_u16(), answer.json::<Value>().await.unwrap())
+    };
+    let features = async |den: &Den, token: &str| {
+        let mut live = den.server.live().await;
+        live.hello(token, &[]).await;
+        let FromServer::Welcome { features, .. } = live.next().await else { panic!() };
+        features.contains(&"streams".to_owned())
+    };
+    let setup = den.luna.setup().await;
+    assert_eq!(den.start(den.luna.id, &setup.key, "one").await, 200);
+    den.mochi.live(1).await;
+    assert!(features(&den, &den.mochi.token).await);
+
+    let (status, now) = set(&den, json!({ "streams": false })).await;
+    assert_eq!((status, &now["streams"]), (200, &json!(false)));
+    until("it is cut", async || den.kicked() == ["one"]).await;
+    den.stops(den.luna.id);
+    assert!(!features(&den, &den.mochi.token).await);
+    assert_eq!(den.knock(den.luna.id, &setup.key).await, 403);
+    // One that got past the door just before.
+    den.comes(den.luna.id, "late", "H264");
+    until("that too", async || den.kicked().contains(&"late".into())).await;
+    den.stops(den.luna.id);
+    let going: i64 = sqlx::query_scalar("select count(*) from streams where ended is null").fetch_one(&den.server.db).await.unwrap();
+    assert_eq!(going, 0);
+
+    let (status, now) = set(&den, json!({ "streams": true, "stream_address": "rtmp://192.168.1.8:1935/live", "stream_kbps": 2500, "streams_most": 1, "replay_hours": 0 })).await;
+    assert_eq!((status, &now["stream_kbps"]), (200, &json!(2500)));
+    for wrong in [json!({ "stream_address": "https://purr.example" }), json!({ "stream_kbps": 0 }), json!({ "streams_most": 0 })] {
+        assert_eq!(set(&den, wrong.clone()).await.0, 400, "{wrong}");
+    }
+    assert!(features(&den, &den.mochi.token).await);
+    (den.luna.live, _) = den.server.hello(&den.luna.token, &[], 0).await;
+    let setup = den.luna.setup().await;
+    assert_eq!((setup.address.as_str(), setup.bitrate), ("rtmp://192.168.1.8:1935/live", 2500));
+    // Whoever's stream has just ended waits a little before the next.
+    den.sql("delete from streams").await;
+    assert_eq!(den.start(den.luna.id, &setup.key, "two").await, 200);
+    den.luna.live(1).await;
+    (den.mochi.live, _) = den.server.hello(&den.mochi.token, &[], 0).await;
+    let key = den.mochi.setup().await.key;
+    assert_eq!(den.knock(den.mochi.id, &key).await, 403, "only one at once now");
+}
+
+#[sqlx::test]
 async fn without_mediamtx_there_are_none(db: PgPool) {
     let server = common::server(db).await;
     let mut mochi = cat(&server, "mochi").await;

@@ -16,7 +16,7 @@ struct There {
 impl Doing<'_> {
     /// Holds a stream until this is done.
     async fn stream(&mut self, id: Id) -> Result<Option<There>> {
-        if !self.app.streams.on() {
+        if !self.app.has_streams() {
             return Err(Code::NotFound.into());
         }
         Ok(sqlx::query_as("select account, ended, ready, last from streams where id = $1 for update").bind(id.0).fetch_optional(self.write.db()).await?)
@@ -36,7 +36,7 @@ impl Doing<'_> {
 
     /// Their settings, held until this is done. Whoever has never set anything has the first key.
     async fn stream_setup(&mut self) -> Result<()> {
-        if !self.app.streams.on() {
+        if !self.app.has_streams() {
             return Err(Code::NotFound.into());
         }
         sqlx::query("insert into stream_setups (account, key) values ($1, $1) on conflict do nothing").bind(self.who.account.0).execute(self.write.db()).await?;

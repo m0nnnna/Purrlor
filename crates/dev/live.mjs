@@ -875,6 +875,115 @@ const parts = {
     on.step("an admin ends OBS's stream and deletes it");
   },
 
+  /** An ADMIN's own pages: streams are switched on and off for everyone while the server runs, people get accounts,
+   *  new passwords and the door, and all of it is in the log. */
+  async manage(on) {
+    const boss = await on.signUp('boss');
+    const oz = await on.signUp('oz');
+    // Not for others, whatever address they type.
+    await on.go(oz, '/admin/people');
+    await oz.locator('.shell').waitFor();
+    await oz.getByText('only for the server').or(oz.locator('.manage .wrong')).first().waitFor();
+    on.server.run('admin', 'boss');
+    await boss.reload();
+    await on.go(oz, '/watch');
+    await oz.getByRole('button', { name: 'Put a video on WATCH' }).first().waitFor();
+    assert.equal(await button(oz, 'Go live').count(), 0);
+
+    await button(boss, 'You and your settings').click();
+    await boss.getByRole('link', { name: 'Server admin' }).click();
+    await boss.waitForURL(`${on.origin}/admin`);
+    const things = boss.locator('.things li');
+    await things.filter({ hasText: 'Live streams' }).filter({ hasText: 'Off' }).waitFor();
+    await things.filter({ hasText: 'Calls' }).filter({ hasText: 'Not installed' }).waitFor();
+    await both(boss, 'admin-overview');
+    await things.filter({ hasText: 'Live streams' }).getByRole('button', { name: 'Change' }).click();
+    await boss.waitForURL(`${on.origin}/admin/features`);
+    assert(await boss.getByRole('switch', { name: 'Voice, cameras and screens' }).isDisabled(), 'what is not there cannot be on');
+    const live = boss.getByRole('switch', { name: 'People can go live' });
+    await live.click();
+    await boss.getByText('Saved.').waitFor();
+    await eventually(async () => live.isChecked(), 'it is on');
+    await field(boss, 'Keep replays for this many hours').fill('none');
+    await boss.getByRole('region', { name: 'Live streams' }).getByRole('button', { name: 'Save' }).click();
+    await boss.getByText("isn't a whole number").waitFor();
+    await field(boss, 'Keep replays for this many hours').fill('48');
+    await boss.getByRole('region', { name: 'Live streams' }).getByRole('button', { name: 'Save' }).click();
+    await eventually(() => on.sql('select replay_hours from settings') === '48', 'numbers are kept');
+    assert.equal(await boss.getByText("MediaMTX doesn't answer").count(), 0);
+    await both(boss, 'admin-features');
+    on.step('an admin switches streams on');
+
+    // Nobody had to reload, and it really streams.
+    await button(oz, 'Go live').first().waitFor();
+    const setup = await on.goLive(oz, 'First one');
+    const sending = obs(setup);
+    await setup.window.getByText("You're live.", { exact: true }).waitFor({ timeout: 30_000 });
+    on.step('and someone goes live with OBS');
+    await live.click();
+    await sending.ended;
+    await button(oz, 'Go live').first().waitFor({ state: 'detached' });
+    on.step('switching them off ends what is live');
+
+    await boss.getByRole('switch', { name: 'Anyone can make an account' }).click();
+    await eventually(() => on.sql('select sign_up from settings') === 'f', 'closed');
+    await button(boss, 'People').click();
+    await field(boss, 'Username').fill('newt');
+    await button(boss, 'Make the account').click();
+    const handed = boss.locator('.codes code');
+    await handed.waitFor();
+    const first = await handed.innerText();
+    const newt = await on.device('newt');
+    const signIn = async (with_) => {
+      await newt.goto(on.origin);
+      await field(newt, 'Name').fill('newt');
+      await field(newt, 'Password').fill(with_);
+      await button(newt, 'Sign in').click();
+    };
+    await signIn(first);
+    await newt.locator('.shell').waitFor();
+    await button(boss, 'Done').click();
+    await field(boss, 'Find someone').fill('new');
+    const people = boss.getByRole('list', { name: 'People' }).getByRole('listitem');
+    await eventually(async () => (await people.count()) === 1, 'found as it is typed');
+    await button(boss, 'What you can do with newt').click();
+    await both(boss, 'admin-people');
+    await button(boss, 'New password').click();
+    const sure = dialog(boss, 'A new password for newt?');
+    await sure.getByRole('textbox').fill('forgot it');
+    await button(sure, 'New password').click();
+    await handed.waitFor();
+    const second = await handed.innerText();
+    assert.notEqual(second, first);
+    await newt.locator('.shell').waitFor({ state: 'detached' });
+    await signIn(second);
+    await newt.locator('.shell').waitFor();
+    await button(boss, 'Deactivate').click();
+    await button(dialog(boss, 'Deactivate newt for good?'), 'Deactivate').click();
+    await people.filter({ hasText: 'deactivated' }).waitFor();
+    await newt.locator('.shell').waitFor({ state: 'detached' });
+    on.step('an account is made, gets a new password and is closed');
+
+    await button(boss, 'Servers').click();
+    await boss.getByText('None yet.').waitFor();
+    await field(boss, "Another server's address").fill('nowhere.invalid');
+    await button(boss, 'Look it up').click();
+    await boss.locator('#notes .note.bad').first().waitFor();
+    await both(boss, 'admin-servers');
+    await button(boss, 'Log').click();
+    const log = boss.getByRole('list', { name: 'Log' }).getByRole('listitem');
+    await log.filter({ hasText: 'newt' }).filter({ hasText: 'forgot it' }).waitFor();
+    await eventually(async () => (await log.filter({ hasText: 'newt' }).count()) === 3, 'made, a new password, closed');
+    await both(boss, 'admin-log');
+    await boss.setViewportSize({ width: 390, height: 800 });
+    await shot(boss, 'admin-phone-log');
+    await on.go(boss, '/admin/features');
+    await live.waitFor();
+    await shot(boss, 'admin-phone');
+    assert.equal(await boss.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, 'nothing sticks out on a phone');
+    on.step('other servers, and the log');
+  },
+
   /** A server without live streams shows nothing of them. */
   async none(on) {
     const oz = await on.signUp('oz');
@@ -896,6 +1005,7 @@ const settings = {
   // Room for one viewer of a stream of some 2.7 Mbit/s, not two.
   full: { more: { PURRLOR_UPLINK_MBPS: '6' } },
   admin: { more: LIVEKIT },
+  manage: { more: { PURRLOR_STREAMS_START: 'off' } },
   none: { plain: true },
 };
 const chosen = only.length ? only : Object.keys(parts);

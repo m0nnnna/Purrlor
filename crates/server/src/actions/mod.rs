@@ -341,7 +341,7 @@ impl Doing<'_> {
     /// The files of a new message as the server knows them. Each must be one they uploaded or can see already,
     /// so that knowing a hash gets nobody anything.
     async fn files(&mut self, asked: Vec<File>) -> Result<Vec<File>> {
-        let most = self.app.config.limits.upload;
+        let most = self.app.settings.now().upload;
         self.files_up_to(asked, most).await
     }
 

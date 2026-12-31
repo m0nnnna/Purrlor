@@ -114,6 +114,17 @@ impl FromRequestParts<App> for Admin {
     }
 }
 
+/// An admin who only looks. What changes anything takes `Admin`.
+pub struct Overseer;
+
+impl FromRequestParts<App> for Overseer {
+    type Rejection = crate::Error;
+    async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self> {
+        let SignedIn(who) = SignedIn::from_request_parts(parts, app).await?;
+        if who.admin { Ok(Self) } else { Err(Code::Forbidden.into()) }
+    }
+}
+
 /// Where a request comes from, for limits. One home has a whole /64 of IPv6 addresses, so those count as one.
 pub struct Address(pub String);
 

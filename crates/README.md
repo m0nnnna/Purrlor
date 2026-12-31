@@ -48,7 +48,7 @@ On phones `web/call.js` plays silence during a call, or Android puts the browser
 `deploy/mediamtx.yml`, and browsers watch, stream themselves and play the replays. It measures the delay with a clock
 drawn into the picture. It needs ffmpeg and Docker, and several can run at once.
 
-`dev/live.mjs` does the same through the real screens, with the full or `--quick` web build: going live with "OBS" and
+`dev/live.mjs` (its part `manage` is the admin pages) does the same through the real screens, with the full or `--quick` web build: going live with "OBS" and
 from a browser with Chromium's made-up camera and microphone, watching, chatting, replays, and what is left running
 afterwards. Its parts run three at a time, in about two minutes; give it one's name to run only that, and
 `SHOTS=folder` for pictures. It shares `dev/mediamtx.mjs` with `dev/streams.mjs`. One of its parts uses the port of

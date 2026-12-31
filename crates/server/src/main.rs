@@ -8,6 +8,7 @@ const HELP: &str = "purrlor-server                 run the server
 purrlor-server status          how many people, Spaces, messages and files there are
 purrlor-server audit [how many]
                                what the admins did, newest first
+purrlor-server signups on|off  whether people can make an account themselves
 purrlor-server restored        run once after putting back a backup, before starting
 purrlor-server import <people> [<kept>] [again]
                                bring over what the Matrix server before this one holds: docs/importing.md
@@ -260,7 +261,7 @@ async fn run() -> Result<(), String> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let known = matches!(
         args[..],
-        [] | ["restored"] | ["status"] | ["audit"] | ["audit", _] | ["import", _, ..]
+        [] | ["restored"] | ["status"] | ["signups", "on" | "off"] | ["audit"] | ["audit", _] | ["import", _, ..]
             | ["people"] | ["people", "list"] | ["account", _] | ["account", _, "admin"] | ["admin", _] | ["admin", _, "off"]
             | ["password" | "second" | "deactivate", _] | ["pages"] | ["pages", "list"] | ["pages", "hide" | "unhide", _]
             | ["peers"] | ["peers", "add", _, ..] | ["peers", "everyone", _, "on" | "off"] | ["peers", "remove", _]
@@ -282,6 +283,11 @@ async fn run() -> Result<(), String> {
         }
         ["status"] => {
             println!("{}", admin::status(&db).await.map_err(broken)?);
+            return Ok(());
+        }
+        ["signups", on] => {
+            admin::sign_ups(&db, on == "on").await.map_err(broken)?;
+            println!("People {} make an account themselves now.", if on == "on" { "can" } else { "can't" });
             return Ok(());
         }
         ["audit", ref most @ ..] => {

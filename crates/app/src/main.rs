@@ -23,6 +23,7 @@ mod host;
 #[cfg(all(feature = "desktop", not(target_family = "wasm")))]
 mod installed;
 mod live;
+mod manage;
 mod marks;
 mod me;
 mod members;

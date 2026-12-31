@@ -210,8 +210,9 @@ async fn run(app: &App, socket: &mut Socket, token: Option<String>, logs: BTreeM
     if live.who.needs_second {
         return Err(End::Told(Code::NeedsSecond.into()));
     }
-    let limits = Limits { message: MAX_TEXT, upload: app.config.limits.upload, video: app.config.limits.video };
-    live.socket.send(&FromServer::Welcome { protocol: PROTOCOL, session: live.who.session, features: [("voice", app.voice.on()), ("streams", app.streams.on())].into_iter().filter(|(_, on)| *on).map(|(name, _)| name.into()).collect(), time: now(), limits }).await?;
+    let set = app.settings.now();
+    let limits = Limits { message: MAX_TEXT, upload: set.upload, video: set.video };
+    live.socket.send(&FromServer::Welcome { protocol: PROTOCOL, session: live.who.session, features: [("voice", set.calls), ("streams", set.streams)].into_iter().filter(|(_, on)| *on).map(|(name, _)| name.into()).collect(), time: now(), limits }).await?;
     live.start(logs).await?;
 
     let (mut ping, mut used) = (tokio::time::interval(PING), Instant::now());
@@ -664,7 +665,7 @@ impl Live<'_> {
             }
             FromApp::WatchStream { stream, after } => {
                 // Without an answer too. The first news says how it stands.
-                let may = self.app.streams.on() && self.app.buckets.take(format!("read {}", self.who.account), self.app.config.limits.reads).is_ok();
+                let may = self.app.has_streams() && self.app.buckets.take(format!("read {}", self.who.account), self.app.config.limits.reads).is_ok();
                 self.wire.chat(stream.filter(|_| may).map(|stream| (stream, after)));
                 return Ok(());
             }

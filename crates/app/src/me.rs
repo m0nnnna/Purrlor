@@ -3,7 +3,7 @@ use dioxus::prelude::*;
 use purrlor_core::now;
 use serde_json::{Value, json};
 
-use crate::{people::BlockedList, call::VoiceSettings, dms::{Keys, use_privacy}, host, notify::NotifySettings, old::Bring, page, sign_in::Gate, social::{self, To}, state::{App, At, use_app}, ui::{Dialog, Field, Icon, Tabs}, words};
+use crate::{people::BlockedList, call::VoiceSettings, dms::{Keys, use_privacy}, host, manage::Part, notify::NotifySettings, old::Bring, page, sign_in::Gate, social::{self, To}, state::{App, At, use_app}, ui::{Dialog, Field, Icon, Tabs}, words};
 
 #[component]
 pub fn Me() -> Element {
@@ -38,7 +38,7 @@ pub fn Me() -> Element {
                     p { class: "quiet", "Signed in as {name}" }
                     To { at: At::Person(social::handle(&name(), &social::home(app))), class: "link", "Your profile" }
                     if admin() == Some(true) {
-                        To { at: At::Reports(None), class: "link", "Reports to this server" }
+                        To { at: At::Manage(Part::Overview), class: "link", "Server admin" }
                     }
                     match at() {
                         "Devices" => rsx! { Devices {} },

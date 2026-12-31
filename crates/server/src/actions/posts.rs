@@ -97,7 +97,7 @@ impl Doing<'_> {
 
     /// Pictures and videos for a post or a comment.
     async fn shows(&mut self, files: Vec<File>, here: Option<&Here>) -> Result<Vec<File>> {
-        let most = self.app.config.limits.upload;
+        let most = self.app.settings.now().upload;
         self.shows_up_to(files, here, most).await
     }
 
@@ -230,7 +230,7 @@ impl Doing<'_> {
             }
             None => None,
         };
-        let most = if video.is_some() { self.app.config.limits.video } else { self.app.config.limits.upload };
+        let most = if video.is_some() { self.app.settings.now().video } else { self.app.settings.now().upload };
         let files = self.shows_up_to(files, here.as_ref(), most).await?;
         if video.is_some() && !files.iter().all(|file| matches!(file.kind.as_str(), "video/mp4" | "video/webm")) {
             return Err(Code::BadRequest.into());

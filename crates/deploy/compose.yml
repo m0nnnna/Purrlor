@@ -59,6 +59,8 @@ services:
       PURRLOR_LIVEKIT_SECRET: ${PURRLOR_LIVEKIT_SECRET:-}
       # The same for live streams.
       PURRLOR_STREAMS: ${PURRLOR_STREAMS:-}
+      # On or off until an admin says otherwise in the app.
+      PURRLOR_STREAMS_START: ${PURRLOR_STREAMS_START:-}
       PURRLOR_MEDIAMTX: http://mediamtx:9997
       PURRLOR_MEDIAMTX_SECRET: ${PURRLOR_MEDIAMTX_SECRET:-}
       PURRLOR_UPLINK_MBPS: ${PURRLOR_UPLINK_MBPS:-}
