@@ -571,9 +571,9 @@ const parts = {
     await pepper.mouse.move(stage.x + stage.width / 2, stage.y + stage.height / 2);
     await pepper.mouse.down();
     await wait(6000);
-    await viewer.getByText('2 of 3').waitFor({ timeout: 100 });
+    assert.match(await viewer.innerText(), /2 of 3/);
     await pepper.mouse.up();
-    await viewer.getByText('2 of 3').waitFor({ timeout: 100 });
+    assert.match(await viewer.innerText(), /2 of 3/);
     await shot(pepper, 'stories-picture');
     // Then by itself to the film, which goes on to its end and closes the lot.
     await viewer.getByText('3 of 3').waitFor({ timeout: 8000 });
@@ -597,7 +597,7 @@ const parts = {
       document.dispatchEvent(new Event('visibilitychange'));
     });
     await wait(6000);
-    await viewer.getByText('1 of 3').waitFor({ timeout: 100 });
+    assert.match(await viewer.innerText(), /1 of 3/);
     await pepper.evaluate(() => {
       delete document.visibilityState;
       delete document.hidden;

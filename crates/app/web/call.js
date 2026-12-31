@@ -86,6 +86,58 @@ window.purrlorCalls = ({ script, tell }) => {
   /** The codec computers can make on their graphics card, for screens. */
   const h264 = () => RTCRtpSender.getCapabilities?.('video')?.codecs.some((codec) => codec.mimeType === 'video/H264');
 
+  // --- A locked phone --------------------------------------------------------------------------------------
+  // Android puts the whole browser to sleep soon after the phone is locked or another app is opened, and the call
+  // ends for everyone else, unless the browser uses the microphone or plays something. Whoever joined muted does
+  // neither: what others say doesn't count as playing. So silence is played for as long as there is a call, and the
+  // phone shows it as what is playing. The Android app has a service of its own for this.
+  const phone = /Android|iPhone|iPad/.test(navigator.userAgent) && !location.hostname.startsWith('dioxus.');
+  let silence = null;
+  let resting = 0;
+  function stayAwake() {
+    clearTimeout(resting);
+    if (!phone) return;
+    if (!silence) {
+      // Under five seconds it would count as a mere noise, which keeps nothing awake.
+      const [rate, seconds] = [8000, 20];
+      const wave = new DataView(new ArrayBuffer(44 + rate * seconds));
+      new Uint8Array(wave.buffer).fill(128, 44);
+      [...'RIFF'].forEach((letter, at) => wave.setUint8(at, letter.charCodeAt()));
+      [...'WAVEfmt '].forEach((letter, at) => wave.setUint8(8 + at, letter.charCodeAt()));
+      [...'data'].forEach((letter, at) => wave.setUint8(36 + at, letter.charCodeAt()));
+      for (const [at, value] of [[4, 36 + rate * seconds], [16, 16], [24, rate], [28, rate], [40, rate * seconds]]) wave.setUint32(at, value, true);
+      for (const [at, value] of [[20, 1], [22, 1], [32, 1], [34, 8]]) wave.setUint16(at, value, true);
+      silence = new Audio(URL.createObjectURL(new Blob([wave], { type: 'audio/wav' })));
+      silence.loop = true;
+      // Another app's sound may have stopped it.
+      document.addEventListener('visibilitychange', () => now && document.visibilityState === 'visible' && stayAwake());
+    }
+    const session = navigator.mediaSession;
+    if (session) {
+      session.metadata = new MediaMetadata({ title: 'In a call', artist: 'Purrlor', artwork: [{ src: '/icon-192.png', sizes: '192x192', type: 'image/png' }] });
+      session.playbackState = 'playing';
+      // Pausing it there would only put the call to sleep.
+      for (const what of ['play', 'pause']) session.setActionHandler(what, () => {});
+    }
+    silence.play().catch((error) => console.info('the call may end when the phone is locked:', error?.name));
+  }
+  function rest() {
+    clearTimeout(resting);
+    if (!silence) return;
+    silence.pause();
+    const session = navigator.mediaSession;
+    if (!session) return;
+    session.metadata = null;
+    session.playbackState = 'none';
+    for (const what of ['play', 'pause']) session.setActionHandler(what, null);
+  }
+  /** The call broke off or is over. One that broke off is joined again for a while (`TRIES` in call.rs), awake. */
+  function over(id, why) {
+    if (why === 'lost') resting = setTimeout(rest, 180_000);
+    else rest();
+    tell({ call: id, over: why });
+  }
+
   /** Why a call ended that nobody here ended. */
   const ended = (reason) => ({
     [lk.DisconnectReason.DUPLICATE_IDENTITY]: 'elsewhere', [lk.DisconnectReason.PARTICIPANT_REMOVED]: 'removed', [lk.DisconnectReason.ROOM_DELETED]: 'gone',
@@ -95,6 +147,7 @@ window.purrlorCalls = ({ script, tell }) => {
     const before = now?.room;
     const call = (now = { id, channel, address, room: null, chosen });
     [deaf, volumes, said] = [quiet, loud, ''];
+    stayAwake();
     try {
       await before?.disconnect();
       await kit();
@@ -125,7 +178,7 @@ window.purrlorCalls = ({ script, tell }) => {
         if (now !== call) return;
         now = null;
         hang();
-        tell({ call: id, over: ended(reason) });
+        over(id, ended(reason));
       });
       await room.connect(address, token);
       if (now !== call) return room.disconnect();
@@ -136,7 +189,7 @@ window.purrlorCalls = ({ script, tell }) => {
       console.info('no call:', error?.message);
       now = null;
       call.room?.disconnect();
-      tell({ call: id, over: 'lost' });
+      over(id, 'lost');
     }
   }
 
@@ -151,6 +204,7 @@ window.purrlorCalls = ({ script, tell }) => {
   function leave() {
     const room = now?.room;
     now = null;
+    rest();
     hang();
     room?.disconnect();
   }

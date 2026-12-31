@@ -349,7 +349,7 @@ try {
   step('put out when they may not be there any more, and leaving');
 
   // On a phone.
-  const phone = await device('ada', { viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true });
+  const phone = await device('ada', { viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true, userAgent: 'Mozilla/5.0 (Linux; Android 16; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Mobile Safari/537.36' });
   await phone.goto(origin);
   await field(phone, 'Name').fill('ada');
   await field(phone, 'Password').fill('correct horse battery');
@@ -357,6 +357,10 @@ try {
   await phone.locator('.rail .space:not(.dms, .add)').first().click();
   await enter(phone, 'Lounge');
   assert.equal(await phone.locator('.composer').count(), 0, 'the call has the screen to itself');
+  // What keeps the browser awake once the phone is locked (`locked.mjs` does that on a real Android), and only a phone's.
+  const playing = (page) => page.evaluate(() => [navigator.mediaSession.metadata?.title ?? '', navigator.mediaSession.playbackState]);
+  await eventually(async () => String(await playing(phone)) === 'In a call,playing', 'the phone knows of the call');
+  assert.deepEqual(await playing(ada), ['', 'none']);
   await control(phone, 'Turn the camera on').click();
   await moving(phone, 'You');
   await shot(phone, 'call-phone');
@@ -369,6 +373,7 @@ try {
 
   // Calls move to another address. A page that was open keeps the old one until it is loaded again, the usual way.
   await button(phone, 'Leave the call').click();
+  await eventually(async () => String(await playing(phone)) === ',none', 'and that it is over');
   await open(ada, 'Lounge');
   moved = true;
   await server.down();

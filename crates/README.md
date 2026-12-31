@@ -41,6 +41,9 @@ against the plan's targets: run it on the full build, with nothing else going on
 `dev/calls.mjs` makes real calls between browsers with made-up cameras and microphones, through the LiveKit of
 `dev/compose.yml`, which tells whatever server listens on port 57883: one run at a time.
 
+`dev/locked.mjs` is a call in Chrome on an Android emulator that gets locked (it wipes that Chrome). It isn't part of CI.
+On phones `web/call.js` plays silence during a call, or Android puts the browser to sleep when the microphone isn't in use.
+
 `dev/streams.mjs` streams for real, in about a minute: ffmpeg sends what OBS sends to a MediaMTX of its own with
 `deploy/mediamtx.yml`, and browsers watch, stream themselves and play the replays. It measures the delay with a clock
 drawn into the picture. It needs ffmpeg and Docker, and several can run at once.
