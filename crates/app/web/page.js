@@ -552,6 +552,7 @@ window.purrlor = (() => {
   /** The most messages and bytes of them in one piece. The server takes 512 KB of it encrypted. */
   const [PIECE, PIECE_BYTES] = [100, 150_000];
   const books = new Map();
+  const bringers = new Map();
   const listed = (value) => (Array.isArray(value) ? value : []);
   const worded = (value, most) => (typeof value === 'string' ? value.slice(0, most) : '');
   const counted = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : 0);
@@ -589,27 +590,77 @@ window.purrlor = (() => {
 
   /** Reads the file that is chosen for `id`. */
   function bring(id, tell) {
-    const chooser = document.createElement('input');
-    chooser.type = 'file';
-    chooser.onchange = async () => {
-      const [file] = chooser.files;
-      chooser.value = '';
-      if (!file) return;
+    const read = async (file, by) => {
       try {
         const book = await readBook(file);
         books.set(id, { file, tell, ...book });
-        tell({ book: { id: book.id, talks: book.talks.map(({ pieces, ...talk }) => ({ ...talk, pieces: pieces.map((lines) => [lines[0].at, lines.length]) })) } });
+        tell({ by, book: { id: book.id, talks: book.talks.map(({ pieces, ...talk }) => ({ ...talk, pieces: pieces.map((lines) => [lines[0].at, lines.length]) })) } });
       } catch (error) {
         console.info('not read:', error.message);
         tell({ failed: error.message });
       }
     };
+    bringers.set(id, read);
+    const chooser = document.createElement('input');
+    chooser.type = 'file';
+    chooser.onchange = async () => {
+      const [file] = chooser.files;
+      chooser.value = '';
+      if (file) await read(file);
+    };
     choosers.set(id, chooser);
     return () => {
       choosers.delete(id);
+      bringers.delete(id);
       books.delete(id);
     };
   }
+
+  // The old Purrlor runs beside this one, at /old/ of the same address: what it leaves in the browser can be taken from
+  // there without a file, and who is signed in there needn't sign in again. `apps/web/src/app/oldVersion.ts`.
+  const MOVED = 'purrlor-move';
+  /** What it left, if anything, without making its database. */
+  const moved = () => new Promise((done) => {
+    const asked = indexedDB.open(MOVED);
+    asked.onupgradeneeded = () => asked.transaction.abort();
+    asked.onerror = (event) => {
+      event.preventDefault();
+      done(null);
+    };
+    asked.onsuccess = () => {
+      const db = asked.result;
+      const read = db.transaction('files').objectStore('files').get('moved');
+      read.onsuccess = () => {
+        db.close();
+        done(read.result ?? null);
+      };
+      read.onerror = () => {
+        db.close();
+        done(null);
+      };
+    };
+  });
+  async function bringMoved(id) {
+    const left = await moved().catch(() => null);
+    if (left?.blob) await bringers.get(id)?.(left.blob, worded(left.by, 300));
+  }
+  const dropMoved = () => indexedDB.deleteDatabase(MOVED);
+  const kept = (name) => {
+    try {
+      return localStorage.getItem(name) ?? '';
+    } catch {
+      return '';
+    }
+  };
+  /** The session of whoever is signed in to the old one here, once: who signs out of this one stays out. */
+  const oldSession = () => (kept('old-session') ? '' : kept('nekous_access_token'));
+  const oldTaken = () => {
+    try {
+      localStorage.setItem('old-session', 'taken');
+    } catch {}
+  };
+  const isOld = () => !!kept('nekous_access_token');
+
   function bringPiece(id, talk, piece) {
     const book = books.get(id);
     book?.tell({ piece: book.talks[talk]?.pieces[piece] ?? null, gone: true });
@@ -1499,5 +1550,5 @@ window.purrlor = (() => {
     stops.delete(number);
   }
 
-  return { listen, stop, unpick, cropped, bringPiece, bringFile, upload, still, source, sound, pauseStory, insert, bottom, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, copy, hold, call, early, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, whole, download, tellTabs, persist };
+  return { listen, stop, unpick, cropped, bringPiece, bringFile, bringMoved, dropMoved, oldSession, oldTaken, isOld, upload, still, source, sound, pauseStory, insert, bottom, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, copy, hold, call, early, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, whole, download, tellTabs, persist };
 })();

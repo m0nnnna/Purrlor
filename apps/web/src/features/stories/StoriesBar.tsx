@@ -7,6 +7,9 @@ import { firstUnseenIndex, hasUnseen, type StoryReel } from '../../matrix/storie
 import type { StoriesState } from '../../matrix/hooks/useStories';
 import { StoryComposer } from './StoryComposer';
 import { StoryViewer } from './StoryViewer';
+import { OLD_VERSION } from '../../app/oldVersion';
+import { MovedNotice } from '../../app/OldVersion';
+import { Modal } from '../../components/Modal';
 import './Stories.css';
 
 export function Bubble({
@@ -84,7 +87,12 @@ export function StoriesBar({ stories }: { stories: StoriesState }) {
           <p className="nu-stories__hint">Stories from people you follow show up here for 24 hours.</p>
         )}
       </div>
-      {composing && (
+      {composing && OLD_VERSION && (
+        <Modal title="Purrlor has a new version" onClose={() => setComposing(false)}>
+          <MovedNotice />
+        </Modal>
+      )}
+      {composing && !OLD_VERSION && (
         <StoryComposer
           displayName={ownName}
           onClose={() => setComposing(false)}

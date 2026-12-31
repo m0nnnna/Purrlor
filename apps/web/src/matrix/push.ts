@@ -2,6 +2,9 @@ import type { MatrixClient } from 'matrix-js-sdk';
 import { getRuntimeConfig } from '../app/runtimeConfig';
 import { getOpenIdTokenCached } from './openIdToken';
 import { nativeBridge, nativePushState, waitForNativeEndpoint } from './nativeApp';
+import { BASE } from '../app/oldVersion';
+
+const WORKER = `${BASE}sw.js`;
 
 /**
  * Account-wide (not per-Space, unlike voice — this follows the person, not a community) config
@@ -68,7 +71,7 @@ export function getPushSupport(): PushSupport {
 export async function isBackgroundPushEnabled(): Promise<boolean> {
   if (nativeBridge()) return !!nativePushState().endpoint;
   if (getPushSupport() === 'unsupported') return false;
-  const registration = await navigator.serviceWorker.getRegistration('/sw.js');
+  const registration = await navigator.serviceWorker.getRegistration(WORKER);
   const subscription = await registration?.pushManager.getSubscription();
   return !!subscription;
 }
@@ -123,7 +126,7 @@ export async function enableBackgroundPush(
 
   onStep('service-worker');
   const workerFailed = 'Your browser didn’t start Purrlor’s notification worker. Reload the page and try again.';
-  const registration = await within(navigator.serviceWorker.register('/sw.js'), STEP_TIMEOUT_MS, workerFailed);
+  const registration = await within(navigator.serviceWorker.register(WORKER), STEP_TIMEOUT_MS, workerFailed);
   await within(navigator.serviceWorker.ready, STEP_TIMEOUT_MS, workerFailed);
 
   onStep('push-service');
@@ -199,7 +202,7 @@ export async function showBackgroundPushConfirmation(): Promise<void> {
       native.testNotification();
       return;
     }
-    const registration = await navigator.serviceWorker.getRegistration('/sw.js');
+    const registration = await navigator.serviceWorker.getRegistration(WORKER);
     await registration?.showNotification('Notifications are on', {
       body: 'You’ll get Purrlor notifications on this device, even with it closed.',
       icon: '/favicon.ico',
@@ -273,7 +276,7 @@ export async function refreshBackgroundPush(mx: MatrixClient): Promise<void> {
     await setOwnPusher(mx, gatewayUrl, key);
     return;
   }
-  const registration = await navigator.serviceWorker.getRegistration('/sw.js');
+  const registration = await navigator.serviceWorker.getRegistration(WORKER);
   const subscription = await registration?.pushManager.getSubscription();
   if (!subscription) return;
   const pushkey = getOrCreatePushKey();
@@ -297,7 +300,7 @@ export async function disableBackgroundPush(mx: MatrixClient, gatewayUrl: string
     native.disablePush();
     return;
   }
-  const registration = await navigator.serviceWorker.getRegistration('/sw.js');
+  const registration = await navigator.serviceWorker.getRegistration(WORKER);
   const subscription = await registration?.pushManager.getSubscription();
   await subscription?.unsubscribe();
 }

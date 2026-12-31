@@ -35,6 +35,7 @@ import { pageLink } from '../../matrix/publicWeb';
 import { readPublicWebEnabled } from '../../matrix/publicWebSwitch';
 import { HeaderCommissionBadge } from '../profilePage/CommissionsBlock';
 import { ProfilePageEditor } from '../profilePage/ProfilePageEditor';
+import { OLD_VERSION } from '../../app/oldVersion';
 import './FeedView.css';
 import './ProfileView.css';
 import { nameOrFallback } from '../../matrix/displayName';
@@ -374,7 +375,7 @@ export function ProfileView({ userId, hidden = false }: { userId: string; hidden
 
                     {tab === 'posts' && (
                       <>
-                        {isMe && <PostComposer targets={targets} ready={feed.directoryLoaded} placeholder="Post something…" onPublished={feed.addSource} />}
+                        {isMe && !OLD_VERSION && <PostComposer targets={targets} ready={feed.directoryLoaded} placeholder="Post something…" onPublished={feed.addSource} />}
                         {newCount > 0 && (
                           <button
                             type="button"

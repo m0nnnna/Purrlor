@@ -27,6 +27,7 @@ node dev/live.mjs
 node dev/peers.mjs
 node dev/relays.mjs
 node dev/import.mjs
+node dev/switch.mjs           # needs `npm run build && npm run build:old` in apps/web
 node dev/outages.mjs
 node dev/mixed.mjs
 ```
@@ -34,7 +35,7 @@ node dev/mixed.mjs
 `cargo test` includes `core/tests/network.rs`, which cuts the network 1,000 times and takes about 40 seconds,
 and `core/tests/roles.rs`, which changes roles and channels at random and takes about 20. Who may do what is
 decided by `protocol/src/can.rs` alone, and `server/tests/roles.rs` tries to get around it.
-`dev/passkeys.mjs`, `screens`, `calls`, `streams`, `live`, `peers` and `import` need `npm ci` in `apps/web`, for Playwright. `dev/screens.mjs` plays thirty-five stories with the real
+`dev/passkeys.mjs`, `screens`, `calls`, `streams`, `live`, `peers`, `import` and `switch` need `npm ci` in `apps/web`, for Playwright. `dev/screens.mjs` plays thirty-five stories with the real
 screens (one of them needs Playwright's whole Chromium, since the headless shell shows no notifications); give it one's name to run only that, and `SHOTS=folder` for pictures. `dev/speed.mjs` measures the app
 against the plan's targets: run it on the full build, with nothing else going on.
 
@@ -64,7 +65,8 @@ at private addresses from a relay; with it, it never does.
 
 `dev/import.mjs` fills a real Matrix server (Continuwuity, in Docker) with some of everything that today's Purrlor
 keeps there, brings it over twice, compares, and signs in with an old password, in about 20 seconds.
-`docs/importing.md` says what comes along; `deploy/import.sh` does it on a server.
+`docs/importing.md` says what comes along; `deploy/import.sh` does it on a server. `dev/switch.mjs` is the day of the switch
+(`docs/switching.md`) on one machine, behind a real nginx, in about 15 seconds.
 
 `server/tests/outages.rs` (part of `cargo test`, about half a minute) runs three servers that know each other, with
 people on all of them doing things while the lines between them are cut at any byte, stall, lose answers, and the

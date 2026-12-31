@@ -10,9 +10,10 @@ import { RecoveryKeySetupScreen } from './RecoveryKeySetupScreen';
 import { AppShell } from './AppShell';
 import { PublicApp } from '../features/publicWeb/PublicApp';
 import { parsePublicRoute } from '../matrix/publicWeb';
+import { BASE } from './oldVersion';
 import { setHomeServer } from '../matrix/homeServer';
 
-const MASCOT_URL = '/icon-192.png';
+const MASCOT_URL = `${BASE}icon-192.png`;
 
 /** The mascot on the night sky while Purrlor starts. index.html draws the same markup before any
  *  script has run, so the page goes straight from it to this without a blank frame between. */

@@ -75,7 +75,8 @@ export async function openChannel(page: Page, spaceName: string, channelName: st
   await openSpace(page, spaceName);
   // The name, not the row's middle: hovering a row shows its actions over its right half.
   await role(page, 'channel-list-item').filter({ hasText: channelName }).getByText(channelName, { exact: true }).click();
-  await expect(role(page, 'composer-input')).toBeVisible();
+  // The read-only version has a notice in its place (old-version.spec.ts).
+  await expect(role(page, 'composer-input').or(role(page, 'old-version-notice')).last()).toBeVisible();
 }
 
 export function message(page: Page, text: string): Locator {

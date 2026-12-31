@@ -48,6 +48,12 @@ import { useRecoveryStatus } from '../matrix/hooks/useRecoveryStatus';
 import { WelcomeGuideHost } from '../features/onboarding/WelcomeGuideHost';
 import { openPostAtom, globalFeedOpenAtom, railSectionAtom, profileUserIdAtom, selectedRoomIdAtom, selectedSpaceViewAtom } from './state/selection';
 import { desktopMemberListHiddenAtom, mobileMemberListOpenAtom, mobileColumnOpenAtom } from './state/mobile';
+import { OLD_VERSION } from './oldVersion';
+import { getRuntimeConfig } from './runtimeConfig';
+import { NewVersionNotice, OldVersionBar } from './OldVersion';
+
+/** What keeps rooms in order by itself writes to them: not for the sample world, nor from the old version. */
+const KEEPS_ORDER = !isDemoMode() && !OLD_VERSION;
 
 /** Real Discord-shaped three-pane shell, wired to live Matrix data (Phase 1+). */
 export function AppShell() {
@@ -103,6 +109,7 @@ export function AppShell() {
       data-nu-members-hidden={membersHidden || onHome || onWatch || !selectedRoomId || globalFeedOpen || profileOpen || postOpen || spaceView !== null}
     >
       <Wallpaper />
+      {OLD_VERSION ? <OldVersionBar /> : getRuntimeConfig().moving && <NewVersionNotice />}
       <StatusClock />
       <StreamerHost />
       <VoiceCallSession>
@@ -124,28 +131,26 @@ export function AppShell() {
       <MusicPlayerHost />
       <MusicPlayerBar variant="mini" />
       {/* Not over a chat, where it covered the composer: on the channel list. */}
-      {isDemoMode() ? <DemoModeBanner /> : !mainPaneHasContent && <InstallHint />}
+      {isDemoMode() ? <DemoModeBanner /> : !mainPaneHasContent && !OLD_VERSION && <InstallHint />}
       <DesktopNotifications />
       <AppBadge />
-      {!isDemoMode() && <AutoAway />}
+      {KEEPS_ORDER && <AutoAway />}
       <NotificationRules />
-      {/* Writes power levels and kicks; the demo's sample world has nothing it should change. */}
-      {!isDemoMode() && <FeedGovernance />}
-      {!isDemoMode() && <ChannelGovernance />}
-      {!isDemoMode() && <ModerationWatcher />}
+      {KEEPS_ORDER && <FeedGovernance />}
+      {KEEPS_ORDER && <ChannelGovernance />}
+      {KEEPS_ORDER && <ModerationWatcher />}
       {!isDemoMode() && <HistoryPrefetch />}
       <ReminderWatcher />
       <CommissionAlerts />
       <MentionInboxCollector />
       <ActivityWatcher />
-      <MentionInviteAcceptor />
-      <SpaceAutoJoiner />
-      {/* Joins a server-wide room; the demo's sample world has none. */}
-      {!isDemoMode() && <EmoteLibraryWatcher />}
-      {!isDemoMode() && <FollowPublisher />}
+      {!OLD_VERSION && <MentionInviteAcceptor />}
+      {!OLD_VERSION && <SpaceAutoJoiner />}
+      {KEEPS_ORDER && <EmoteLibraryWatcher />}
+      {KEEPS_ORDER && <FollowPublisher />}
       <IncomingVerificationListener />
       {/* For someone new, after the recovery key is dealt with (features/onboarding/). */}
-      {!isDemoMode() && <WelcomeGuideHost blocked={recoveryStatus === 'needed' && !recoveryResolved} />}
+      {KEEPS_ORDER && <WelcomeGuideHost blocked={recoveryStatus === 'needed' && !recoveryResolved} />}
       {recoveryStatus === 'needed' && !recoveryResolved && (
         <RecoveryKeyPrompt onResolved={() => setRecoveryResolved(true)} />
       )}

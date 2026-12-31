@@ -48,6 +48,12 @@ mod here {
         async fn passkey(kind: &str, options: &str) -> JsValue;
         #[wasm_bindgen(js_namespace = purrlor)]
         fn passkeys() -> bool;
+        #[wasm_bindgen(js_namespace = purrlor, js_name = oldSession)]
+        fn old_session() -> String;
+        #[wasm_bindgen(js_namespace = purrlor, js_name = oldTaken)]
+        fn old_taken();
+        #[wasm_bindgen(js_namespace = purrlor, js_name = isOld)]
+        fn is_old() -> bool;
         #[wasm_bindgen(js_namespace = purrlor)]
         async fn load() -> js_sys::Uint8Array;
         #[wasm_bindgen(js_namespace = purrlor, catch)]
@@ -168,6 +174,32 @@ mod here {
         let answer = fetch(method, path, &body.map(|body| body.to_string()).unwrap_or_default()).await;
         let mut answer: Value = answer.as_string().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
         super::answered(answer["status"].as_u64().unwrap_or(0) as u16, answer["body"].take())
+    }
+
+    /// Signs in whoever is signed in to the old Purrlor in this browser. Only once: later, they may have left on purpose.
+    pub async fn from_old() -> bool {
+        let token = old_session();
+        if token.is_empty() {
+            return false;
+        }
+        match request("POST", "auth/moved", Some(json!({ "token": token, "app": app_name() }))).await {
+            Ok(answer) => {
+                old_taken();
+                answer["ticket"].is_null()
+            }
+            Err(failure) => {
+                // It says no, rather than nothing.
+                if failure.code == Code::SignedOut {
+                    old_taken();
+                }
+                false
+            }
+        }
+    }
+
+    /// Whether anyone is signed in to the old Purrlor in this browser.
+    pub fn has_old() -> bool {
+        is_old()
     }
 
     pub fn has_passkeys() -> bool {
@@ -416,6 +448,11 @@ mod here {
     }
 
     pub fn reload() {}
+
+    /// The old Purrlor kept nothing where this app could find it.
+    pub fn has_old() -> bool {
+        false
+    }
 
     pub async fn request(method: &str, path: &str, body: Option<Value>) -> Result<Value, Failure> {
         let Session { origin, token } = session().ok_or(Code::SignedOut)?;

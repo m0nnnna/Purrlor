@@ -270,7 +270,7 @@ rule sets.
 
 Written at container start from `PURRLOR_HOMESERVER_URL`. A non-empty `homeserver` locks the
 login and register screens to that homeserver. Empty or missing means the client asks which
-homeserver to use. A non-empty `moving` (`PURRLOR_MOVING`) shows "Move my messages" (docs/importing.md). Served with `Cache-Control: no-store`.
+homeserver to use. A non-empty `moving` (`PURRLOR_MOVING`) shows "Move my messages" (docs/importing.md) and makes open pages look for the rebuilt Purrlor at this address (docs/switching.md). Served with `Cache-Control: no-store`.
 
 ---
 

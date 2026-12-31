@@ -10,6 +10,7 @@
   "scripts": {
     "start": "vite",
     "build": "vite build",
+    "build:old": "vite build --base=/old/ --outDir dist-old",
     "preview": "vite preview",
     "lint": "eslint src e2e --max-warnings 0",
     "typecheck": "tsc --noEmit && tsc --noEmit -p e2e",

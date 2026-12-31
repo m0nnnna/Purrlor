@@ -7,6 +7,7 @@ import { applyDensityOnLoad } from './app/density';
 import { captureInstallPrompt } from './app/installApp';
 import { loadRuntimeConfig } from './app/runtimeConfig';
 import { installErrorReporting } from './app/errorReporting';
+import { BASE, OLD_VERSION, keepReadOnly } from './app/oldVersion';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
 import './styles/tokens.css';
 import './styles/base/shell.css';
@@ -15,6 +16,11 @@ import './styles/base/form.css';
 import './styles/base/frame.css';
 // After the frame: IRC mode (app/density.ts) tightens its sizes.
 import './styles/base/density.css';
+
+if (OLD_VERSION) {
+  keepReadOnly();
+  document.documentElement.dataset.nuOld = '';
+}
 
 // Before anything renders, so a saved custom theme (see app/theme.ts) is already in place —
 // no flash of the default look first.
@@ -29,7 +35,7 @@ captureInstallPrompt();
 
 // The worker that catches pictures shared in from other apps (public/sw.js); it also serves push.
 if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => void navigator.serviceWorker.register('/sw.js').catch(() => undefined));
+  window.addEventListener('load', () => void navigator.serviceWorker.register(`${BASE}sw.js`).catch(() => undefined));
 }
 
 const container = document.getElementById('root');

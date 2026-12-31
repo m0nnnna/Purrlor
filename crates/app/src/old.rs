@@ -8,7 +8,7 @@ use purrlor_core::{Client, OldLine, OldPart, OldPiece, OldShelf, OldTalk, Status
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{chat::Text, dms::use_privacy, files::Files, page::{self, use_page}, state::{App, Ask, At, Open, use_app}, ui::{Avatar, Icon, Spinner}, upload::{self, Sending, use_uploads}, words};
+use crate::{chat::Text, host, dms::use_privacy, files::Files, page::{self, use_page}, state::{App, Ask, At, Open, use_app}, ui::{Avatar, Icon, Spinner}, upload::{self, Sending, use_uploads}, words};
 
 /// What the button picks for, and the element whose files are encrypted and sent.
 const PICK: &str = "bring";
@@ -21,6 +21,17 @@ pub struct Olds {
     /// `None` until it was asked for.
     shelf: Signal<Option<Result<OldShelf, Code>>>,
     run: Signal<Option<Run>>,
+    /// Whether the old Purrlor can still be read in, beside this one.
+    beside: Signal<bool>,
+}
+
+/// Where that is, and where in it one's messages set out from.
+pub const OLD_APP: &str = "/old/";
+const OLD_MOVE: &str = "/old/?move";
+
+/// Whether to offer the way to the old Purrlor.
+pub fn use_beside() -> Signal<bool> {
+    use_context::<Olds>().beside
 }
 
 /// How far bringing them has come.
@@ -43,7 +54,7 @@ struct Book {
     talks: Vec<BookTalk>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct BookTalk {
     name: String,
     dm: bool,
@@ -74,7 +85,16 @@ struct BookFile {
 }
 
 pub fn provide() {
-    use_context_provider(|| Olds { shelf: Signal::new(None), run: Signal::new(None) });
+    let olds = use_context_provider(|| Olds { shelf: Signal::new(None), run: Signal::new(None), beside: Signal::new(false) });
+    // It has the same address, so only a browser can get there.
+    #[cfg(target_family = "wasm")]
+    use_future(move || async move {
+        let mut beside = olds.beside;
+        if let Ok(about) = host::request("GET", "server", None).await {
+            beside.set(about["old_app"] == true);
+        }
+    });
+    let _ = olds;
 }
 
 /// Why it stopped before the end.
@@ -132,9 +152,9 @@ impl Bringer {
         if self.olds.run.peek().as_ref().is_some_and(|run| !run.stopped) { Ok(()) } else { Err(Stop::Asked) }
     }
 
-    async fn all(&mut self, book: Book) -> Result<(), Stop> {
+    async fn all(&mut self, book: &Book) -> Result<(), Stop> {
         let shelf = patient(self.app, async |client| client.old_shelf().await).await?.unwrap_or_default();
-        for (number, talk) in book.talks.into_iter().enumerate() {
+        for (number, talk) in book.talks.iter().cloned().enumerate() {
             let number = number as u32;
             self.change(|run| run.name.clone_from(&talk.name));
             // What an earlier try brought of it stays, and this goes on after that.
@@ -251,25 +271,43 @@ pub fn Bringing() -> Element {
     let mut run = olds.run;
     let files = use_uploads(SENDER.into(), 1, true);
     let mut asked: Asked = use_hook(|| CopyValue::new(None));
+    // What someone else moved in this browser, and who.
+    let mut others = use_signal(|| None::<(Rc<Book>, String)>);
+    // `left` is what the old Purrlor left here, rather than a file: it is there until all of it has come.
+    let mut begin = move |book: Rc<Book>, left: bool| {
+        let total: u64 = book.talks.iter().flat_map(|talk| &talk.pieces).map(|(_, count)| u64::from(*count)).sum();
+        run.set(Some(Run { total, ..Run::default() }));
+        spawn(async move {
+            let end = Bringer { app, olds, files, asked }.all(&book).await;
+            if left && end.is_ok() {
+                page::call("dropMoved", &[]);
+            }
+            let again = if left { "It goes on the next time you open Purrlor." } else { "Open the same file again to go on." };
+            let over = match end {
+                Ok(()) => (match run.peek().as_ref().map_or(0, |run| run.lost) {
+                    0 => "All your old messages are here.".to_owned(),
+                    1 => "All your old messages are here. One file in them was too large or damaged.".to_owned(),
+                    lost => format!("All your old messages are here. {lost} files in them were too large or damaged."),
+                }, true),
+                Err(Stop::Asked) => (format!("Stopped. {again}"), true),
+                Err(Stop::Failed(Code::TooLarge)) => ("There is no more room for old messages here.".to_owned(), false),
+                Err(Stop::Failed(code)) => (format!("Your old messages aren't all here. {} {again}", words::why(code)), false),
+            };
+            if let Some(run) = run.write().as_mut() {
+                run.over = Some(over);
+            }
+        });
+    };
     use_page("bring", PICK, move |news| {
         if !news["book"].is_null() {
             let Ok(book) = serde_json::from_value::<Book>(Value::clone(&news["book"])) else { return app.say_bad("That file can't be read.") };
-            let total: u64 = book.talks.iter().flat_map(|talk| &talk.pieces).map(|(_, count)| u64::from(*count)).sum();
-            run.set(Some(Run { total, ..Run::default() }));
+            let book = Rc::new(book);
+            let Some(by) = news["by"].as_str().map(str::to_owned) else { return begin(book, false) };
             spawn(async move {
-                let end = Bringer { app, olds, files, asked }.all(book).await;
-                let over = match end {
-                    Ok(()) => (match run.peek().as_ref().map_or(0, |run| run.lost) {
-                        0 => "All your old messages are here.".to_owned(),
-                        1 => "All your old messages are here. One file in them was too large or damaged.".to_owned(),
-                        lost => format!("All your old messages are here. {lost} files in them were too large or damaged."),
-                    }, true),
-                    Err(Stop::Asked) => ("Stopped. Open the same file again to go on.".to_owned(), true),
-                    Err(Stop::Failed(Code::TooLarge)) => ("There is no more room for old messages here.".to_owned(), false),
-                    Err(Stop::Failed(code)) => (format!("Your old messages aren't all here. {} Open the same file again to go on.", words::why(code)), false),
-                };
-                if let Some(run) = run.write().as_mut() {
-                    run.over = Some(over);
+                let me = host::request("GET", "auth/me", None).await.unwrap_or_default();
+                match me["was"].as_str() {
+                    Some(was) if was.eq_ignore_ascii_case(&by) => begin(book, true),
+                    _ => others.set(Some((book, by))),
                 }
             });
         } else if news["piece"].is_array()  || news["gone"].is_boolean() {
@@ -284,6 +322,16 @@ pub fn Bringing() -> Element {
             });
         }
     });
+    // What the old Purrlor left in this browser, as soon as this device can lock it away.
+    let privacy = use_privacy();
+    let ready = use_memo(move || privacy.read().known && privacy.read().open && (app.status)() == Status::Online);
+    let mut looked = use_hook(|| CopyValue::new(false));
+    use_effect(move || {
+        if ready() && !looked() {
+            looked.set(true);
+            page::call("bringMoved", &[json!(PICK)]);
+        }
+    });
     let stop = move |_| {
         let over = run.peek().as_ref().is_none_or(|run| run.over.is_some());
         if over {
@@ -294,6 +342,13 @@ pub fn Bringing() -> Element {
     };
     rsx! {
         div { id: SENDER, "data-secret": "true", hidden: true }
+        if let Some((book, by)) = others() {
+            section { class: "bringing", "aria-label": "Someone's old messages",
+                b { "{by} moved their messages in this browser. Are they yours?" }
+                button { class: "link", r#type: "button", onclick: move |_| { others.set(None); begin(book.clone(), true); }, "Yes, bring them" }
+                button { class: "link", r#type: "button", onclick: move |_| { others.set(None); page::call("dropMoved", &[]); }, "No, delete them" }
+            }
+        }
         if let Some(Run { name, done, total, stopped, over, .. }) = run() {
             section { class: "bringing", "aria-label": "Your old messages", "data-bad": if matches!(over, Some((_, false))) { "true" },
                 if let Some((how, _)) = &over {
@@ -320,7 +375,11 @@ pub fn Bring() -> Element {
     rsx! {
         section { class: "old-messages",
             h3 { "Messages from the old Purrlor" }
-            p { class: "quiet", "Direct messages and encrypted channels don't come over by themselves. In the old Purrlor, open Settings, Your data, Move my messages, and then open the file it gives you here. Nobody but you can read what comes from it." }
+            if (olds.beside)() {
+                p { class: "quiet", "Direct messages and encrypted channels don't come over by themselves: only you can read them. The old Purrlor reads them for you and brings them here." }
+                a { class: "wide", href: OLD_MOVE, Icon { name: "upload" } "Bring them over" }
+            }
+            p { class: "quiet", if (olds.beside)() { "Or with a file:" } else { "Direct messages and encrypted channels don't come over by themselves." } " In the old Purrlor, open Settings, Your data, Move my messages, and then open the file it gives you here. Nobody but you can read what comes from it." }
             button { class: "wide", r#type: "button", disabled: running(), "data-pick": PICK, "data-one": "true", Icon { name: "upload" } if running() { "Bringing them…" } else { "Open the file" } }
             if privacy.read().old {
                 button { class: "link", r#type: "button", onclick: move |_| { app.close(); app.go(At::Old(None)) }, "Read your old messages" }
@@ -519,6 +578,30 @@ fn Page(piece: Shown, today: i64) -> Element {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// On the home page, while someone's messages are still over there.
+#[component]
+pub fn OldThere() -> Element {
+    let app = use_app();
+    let beside = use_beside();
+    let privacy = use_privacy();
+    let mut later = use_signal(move || app.note("old").is_some());
+    let olds = use_context::<Olds>();
+    let show = use_memo(move || beside() && privacy.read().known && !privacy.read().old && !later() && olds.run.read().is_none() && host::has_old());
+    if !show() {
+        return rsx! {};
+    }
+    rsx! {
+        section { class: "newcomer old-there",
+            h3 { "Bring your messages along" }
+            p { "Everything else has moved here. Your direct messages and encrypted channels can only be read by you, so you bring them yourself: the old Purrlor does it with one button." }
+            div { class: "row",
+                a { class: "main", href: OLD_MOVE, "Bring them over" }
+                button { class: "wide", r#type: "button", onclick: move |_| { app.set_note("old", "later"); later.set(true); }, "Not now" }
             }
         }
     }

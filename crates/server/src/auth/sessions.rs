@@ -164,6 +164,8 @@ pub async fn only_our_site(State(app): State<App>, request: Request, next: Next)
 pub enum Confirmed {
     Now,
     Like(Id),
+    /// They didn't: they have to before anything that asks for it.
+    Not,
 }
 
 /// Starts a session. A browser gets a cookie its scripts can't read, and an app gets the token.
@@ -176,14 +178,14 @@ pub async fn start_as(app: &App, headers: &HeaderMap, account: Id, label: &str, 
     let token = new_token();
     let label: String = label.chars().take(100).collect();
     let like = match confirmed {
-        Confirmed::Now => None,
+        Confirmed::Now | Confirmed::Not => None,
         Confirmed::Like(session) => Some(session.0),
     };
     let made = sqlx::query(
         "insert into sessions (id, account, token, app, confirmed_at)
-         select $1, $2, $3, $4, case when $5::uuid is null then now() else (select confirmed_at from sessions where id = $5) end
+         select $1, $2, $3, $4, case when $6 then 'epoch' when $5::uuid is null then now() else (select confirmed_at from sessions where id = $5) end
          where $5::uuid is null or exists (select from sessions where id = $5)",
-    ).bind(session.0).bind(account.0).bind(&sha256(token.as_bytes())[..]).bind(label).bind(like).execute(&app.db).await?;
+    ).bind(session.0).bind(account.0).bind(&sha256(token.as_bytes())[..]).bind(label).bind(like).bind(matches!(confirmed, Confirmed::Not)).execute(&app.db).await?;
     if made.rows_affected() == 0 {
         return Err(Code::SignedOut.into());
     }

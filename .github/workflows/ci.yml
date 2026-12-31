@@ -53,7 +53,7 @@ jobs:
       # watch.spec.ts makes its test clip with ffmpeg.
       - run: sudo apt-get install -y --no-install-recommends ffmpeg
       - run: npm run e2e:homeserver
-      - run: npm run build
+      - run: npm run build && npm run build:old
       - run: npm run e2e
       - name: Homeserver log
         if: failure()
@@ -125,6 +125,8 @@ jobs:
         run: node dev/outages.mjs
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: node dev/import.mjs
+      - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: (cd ../apps/web && npm run build && npm run build:old) && node dev/switch.mjs
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash dev/deploy.test.sh
       # Its find, sed and the like are others than Debian's.

@@ -313,5 +313,8 @@ async fn the_web_app_is_served_with_care(db: PgPool) {
     assert_eq!(get("/api/v1/nothing").await.0, 404);
     assert!(!get("/..%2foutside").await.3.contains("secret"));
     let about: serde_json::Value = serde_json::from_str(&get("/api/v1/server").await.3).unwrap();
-    assert_eq!(about, serde_json::json!({ "domain": "purr.example", "protocol": 1, "sign_up": true }));
+    assert_eq!(about, serde_json::json!({ "domain": "purr.example", "protocol": 1, "sign_up": true, "old_app": false }));
+    // A browser may still have the page of the app that had this address before, from after ours was made.
+    let answer = server.http.get(format!("http://{}/", server.address)).header("if-modified-since", "Fri, 01 Jan 2100 00:00:00 GMT").send().await.unwrap();
+    assert_eq!(answer.status(), 200);
 }

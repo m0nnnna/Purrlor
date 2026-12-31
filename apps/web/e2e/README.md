@@ -51,7 +51,7 @@ From `apps/web`, with Docker running:
 ```sh
 npx playwright install chromium   # once
 npm run e2e:homeserver            # a fresh server at 127.0.0.1:6167, token server at :6168, LiveKit at :7880
-npm run build
+npm run build && npm run build:old
 npm run e2e
 docker compose -f e2e/docker-compose.yml down
 ```

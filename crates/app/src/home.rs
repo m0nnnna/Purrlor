@@ -5,7 +5,7 @@ use dioxus::prelude::*;
 use purrlor_core::{Status, protocol::{Action, Answer, Code, Feed, Id, InCall, Level, Post, Query, Space}};
 
 use crate::{
-    call::CallBar, card::Card, dms, emotes::Emotes, feed::topped, files, live::{self, Refresh, StreamCard, use_lives}, people::use_blocked, social::{Show, To, Which, use_social},
+    call::CallBar, card::Card, dms, emotes::Emotes, feed::topped, files, live::{self, Refresh, StreamCard, use_lives}, old::OldThere, people::use_blocked, social::{Show, To, Which, use_social},
     state::{App, At, Open, use_app}, stories::Stories, ui::{Avatar, Icon}, words, write::emotes_of,
 };
 
@@ -128,6 +128,7 @@ pub fn Home() -> Element {
             div { class: "feed", tabindex: "0", role: "region", "aria-label": "What's happening",
                 div { class: "column",
                     Stories { home: true }
+                    OldThere {}
                     if spaces() == 0 {
                         section { class: "newcomer",
                             h3 { "Welcome to Purrlor" }

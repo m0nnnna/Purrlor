@@ -6,6 +6,7 @@ import { enterDemoMode } from '../demo/demoMode';
 import { getRuntimeConfig, homeserverDisplayName } from './runtimeConfig';
 import { TermsNotice } from './TermsOfService';
 import { LoginFeedPreview } from '../features/publicWeb/LoginFeedPreview';
+import { BASE } from './oldVersion';
 import './LoginScreen.css';
 
 type LoginScreenProps = {
@@ -50,7 +51,7 @@ export function LoginScreen({ onLoggedIn, onSwitchToRegister }: LoginScreenProps
     <div className="nu-login" data-nu-role="login-screen">
       <Wallpaper />
       <form className="nu-login__form" onSubmit={handleSubmit}>
-        <img className="nu-login__mascot" src="/icon-192.png" alt="" />
+        <img className="nu-login__mascot" src={`${BASE}icon-192.png`} alt="" />
         <h1 className="nu-login__title">Purrlor</h1>
         {accountDeleted && (
           <p className="nu-login__notice" role="status" data-nu-role="login-account-deleted">

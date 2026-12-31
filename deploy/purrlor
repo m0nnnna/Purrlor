@@ -569,6 +569,42 @@ for f in * .[!.]*; do
 done
 SH
 
+# The homeserver's data as it is this moment, in a folder beside it, for packing once the homeserver
+# runs again. Its database files (.sst) and uploads are only ever added or deleted, never changed, so
+# a second name for each (a hard link) is a copy that costs no time and no room; the few small files
+# that do change are copied. Uploads on another disk ('purrlor media move') get their names there. A
+# disk without hard links has its uploads packed as they are: at worst a few newer ones come along.
+read -r -d '' MATRIX_FREEZE <<'SH' || true
+set -e
+D=/var/lib/continuwuity
+S=$D/.purrlor-snapshot
+rm -rf "$S"
+mkdir "$S"
+cd "$D"
+for f in * .[!.]*; do
+  [ -e "$f" ] || continue
+  case "$f" in
+    .purrlor-snapshot|media) ;;
+    *.sst) cp -al "$f" "$S/" 2>/dev/null || cp -a "$f" "$S/" ;;
+    *) cp -a "$f" "$S/" ;;
+  esac
+done
+[ -e media ] || exit 0
+if [ -L media ]; then
+  M=/purrlor-media/.purrlor-snapshot
+  rm -rf "$M"
+  mkdir "$M"
+  for f in /purrlor-media/*; do
+    [ -e "$f" ] || continue
+    cp -al "$f" "$M/" 2>/dev/null || { rm -rf "$M"; M=/purrlor-media; break; }
+  done
+  ln -s "$M" "$S/media"
+else
+  cp -al media "$S/media" 2>/dev/null || { rm -rf "$S/media"; ln -s "$D/media" "$S/media"; }
+fi
+SH
+MATRIX_THAW='rm -rf /var/lib/continuwuity/.purrlor-snapshot /purrlor-media/.purrlor-snapshot'
+
 # And back in from /restore: what's there now goes first, so nothing newer than the backup stays.
 read -r -d '' DATA_IN <<'SH' || true
 set -e
@@ -605,10 +641,10 @@ fi
 SH
 
 # backup_make DIR [LABEL] -> BACKUP_FILE: everything a rebuilt server needs that git doesn't have.
-# The homeserver, token server and push gateway stop together for the copy (seconds, or a minute
-# or two with a lot of media), so what they hold agrees; they start again even when it fails.
+# The homeserver, token server and push gateway stop together for a moment (MATRIX_FREEZE), so what
+# they hold agrees, and start again before the slow part, even when it fails.
 backup_make() {
-  local dir="$1" label="${2:-}" work cid svc failed=""
+  local dir="$1" label="${2:-}" work cid svc failed="" matrix=""
   mkdir -p "$dir"
   BACKUP_FILE="$dir/purrlor-${label:+$label-}$(date +%Y%m%d-%H%M%S).tar.gz"
   # Beside the backup rather than in /tmp, which may be small or in memory: the homeserver's
@@ -625,11 +661,8 @@ backup_make() {
   maintenance_on
   compose stop "${services[@]}"
   if has_matrix; then
-    cid="$(service_cid matrix)"
-    # -h: when media lives elsewhere ('purrlor media move'), its folder here is a symlink to it —
-    # save the files, not the link.
-    docker run --rm --volumes-from "$cid" -v "$work:/backup" alpine \
-      tar -czhf /backup/matrix-db.tar.gz -C /var/lib/continuwuity . || failed="the homeserver's data"
+    matrix="$(service_cid matrix)"
+    docker run --rm --volumes-from "$matrix" alpine sh -c "$MATRIX_FREEZE" || failed="the homeserver's data"
   fi
   for svc in token-server push-gateway; do
     cid="$(service_cid "$svc")"
@@ -640,6 +673,15 @@ backup_make() {
   done
   compose start "${services[@]}"
   maintenance_off
+  if [ -n "$matrix" ]; then
+    if [ -z "$failed" ]; then
+      say "They're running again. Packing the copy"
+      # -h: media can be a symlink in there, and it's the files that are saved, not the link.
+      docker run --rm --volumes-from "$matrix" -v "$work:/backup" alpine \
+        tar -czhf /backup/matrix-db.tar.gz -C /var/lib/continuwuity/.purrlor-snapshot . || failed="the homeserver's data"
+    fi
+    docker run --rm --volumes-from "$matrix" alpine sh -c "$MATRIX_THAW" || warn "Couldn't delete the copy in the homeserver's volume (.purrlor-snapshot); the next backup does."
+  fi
   if [ -n "$failed" ]; then
     rm -rf "$work"
     die "Couldn't copy $failed (the error is above), so no backup was saved."
@@ -735,7 +777,7 @@ cmd_backup_schedule() {
       env_set PURRLOR_BACKUP_KEEP "$keep"
       cron_put purrlor-backup daily "$REPO_ROOT/deploy/purrlor backup run-scheduled"
       say "Nightly backups are on: one every night into $BACKUP_DIR, keeping the newest $keep."
-      echo "   The homeserver stops for the copy (seconds, or a minute or two with a lot of media)."
+      echo "   The homeserver stops for a moment while the copy is taken, which is packed once it runs again."
       echo "   'purrlor alerts' can tell you when one fails. Its log: /var/log/purrlor.log"
       [ -n "$(env_get PURRLOR_BACKUP_COPY_TO)" ] \
         || echo "   They stay on this server only. Copy them elsewhere too: sudo purrlor backup copy-to user@host:/path"

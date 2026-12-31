@@ -12,6 +12,8 @@ import { renderMessageText } from './renderMessageText';
 import { roleMentionGroups } from '../../matrix/roles';
 import { useRoomRoles } from '../../matrix/hooks/useSpaceRoles';
 import type { MentionGroup } from '../../matrix/messageFormatting';
+import { OLD_VERSION } from '../../app/oldVersion';
+import { MovedNotice } from '../../app/OldVersion';
 import './ThreadPanel.css';
 import { CollapsibleText } from './CollapsibleText';
 
@@ -103,7 +105,7 @@ export function ThreadPanel({
             />
           ))}
         </div>
-        {rootEventId && <Composer roomId={room.roomId} threadId={rootEventId} />}
+        {OLD_VERSION ? <MovedNotice /> : rootEventId && <Composer roomId={room.roomId} threadId={rootEventId} />}
       </div>
     </Modal>
   );

@@ -31,6 +31,8 @@ pub struct Config {
     pub old: Option<Url>,
     /// What everyone's name ended in there, if that was something else than `domain`. Links they shared have it.
     pub old_name: Option<String>,
+    /// Whether that Purrlor's own app can still be read in, at `/old/` of this address. What stands in front serves it.
+    pub old_app: bool,
 }
 
 /// The LiveKit that carries calls.
@@ -225,6 +227,7 @@ impl Config {
         Ok(Self {
             old: get("PURRLOR_OLD_SERVER").map(|_| address("PURRLOR_OLD_SERVER", ["http", "https"])).transpose()?,
             old_name: get("PURRLOR_OLD_NAME").map(|name| name.to_lowercase()),
+            old_app: on("PURRLOR_OLD_APP")?,
             voice,
             streams,
             calls_on: !off("PURRLOR_CALLS_START")?,

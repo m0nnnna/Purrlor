@@ -1,3 +1,5 @@
+import { BASE } from './oldVersion';
+
 /**
  * Per-deployment settings read at page load from `/config.json`, which the web container writes
  * at startup from its environment (apps/web/deploy/40-purrlor-config.sh) — so one built image can
@@ -45,7 +47,7 @@ export function parseRuntimeConfig(raw: unknown): RuntimeConfig {
  *  parse failure and is treated the same way. */
 export async function loadRuntimeConfig(): Promise<void> {
   try {
-    const res = await fetch('/config.json', { cache: 'no-store' });
+    const res = await fetch(`${BASE}config.json`, { cache: 'no-store' });
     config = res.ok ? parseRuntimeConfig(await res.json()) : {};
   } catch {
     config = {};

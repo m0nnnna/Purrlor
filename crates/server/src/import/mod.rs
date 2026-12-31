@@ -380,6 +380,22 @@ pub async fn knows(old: &Url, name: &str, password: &str) -> Option<std::result:
     }
 }
 
+/// Whose session there this is the token of. None if there is no asking it, and Some(None) if it is nobody's.
+pub async fn whose(old: &Url, token: &str) -> Option<Option<String>> {
+    let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(20)).build().ok()?;
+    let mut url = old.clone();
+    url.path_segments_mut().ok()?.pop_if_empty().extend(["_matrix", "client", "v3", "account", "whoami"]);
+    let answer = http.get(url).bearer_auth(token).send().await.inspect_err(|error| tracing::error!("the old server doesn't answer: {error}")).ok()?;
+    match answer.status().as_u16() {
+        200 => Some(answer.json::<Value>().await.ok()?["user_id"].as_str().map(str::to_owned)),
+        401 | 403 => Some(None),
+        status => {
+            tracing::error!("the old server answers whose a session is with {status}");
+            None
+        }
+    }
+}
+
 fn uuid(what: &str) -> Uuid {
     id(what).0
 }

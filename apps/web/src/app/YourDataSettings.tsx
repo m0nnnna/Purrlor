@@ -7,6 +7,7 @@ import { deleteAccount, spacesOnlyYouRun, WrongPasswordError, type DeleteProgres
 import { getRuntimeConfig } from './runtimeConfig';
 import { Modal } from '../components/Modal';
 import { clearDeviceCaches } from '../matrix/deviceCache';
+import { NEW_MESSAGES, OLD_VERSION, handOver } from './oldVersion';
 import './YourDataSettings.css';
 
 /** Set before the reload that follows deleting an account, so the sign-in screen can say it worked. */
@@ -129,7 +130,8 @@ function moveStatus(progress: MoveProgress | undefined): string {
     : `Downloading the files in them: ${progress.done} of ${progress.total}…`;
 }
 
-function MoveMyMessages() {
+/** Puts them in a file to take along, or, from the old version, straight into the new one. */
+export function MoveMyMessages() {
   const mx = useMatrixClient();
   const [includeFiles, setIncludeFiles] = useState(true);
   const [running, setRunning] = useState(false);
@@ -150,7 +152,13 @@ function MoveMyMessages() {
     try {
       const done = await buildMove(mx, { includeFiles, onProgress: setProgress, signal: controller.signal });
       setResult(done);
-      if (done.counts.messages > 0) saveFile(done.blob, done.fileName);
+      if (done.counts.messages > 0) {
+        if (OLD_VERSION) {
+          await handOver(done.blob, mx.getSafeUserId());
+          // What couldn't be read is worth knowing before leaving.
+          if (!done.counts.undecryptable && !done.counts.filesFailed) window.location.assign(NEW_MESSAGES);
+        } else saveFile(done.blob, done.fileName);
+      }
     } catch (err) {
       if (!controller.signal.aborted) setError(err instanceof Error ? err.message : 'Something went wrong');
     } finally {
@@ -163,13 +171,17 @@ function MoveMyMessages() {
       <h3 className="nu-your-data__heading">Move my messages</h3>
       <p className="nu-field__hint">
         For moving to the new Purrlor. Everything else comes over by itself, but your direct messages and encrypted
-        channels can only be read here, with your keys. This puts them in one file, which you open in the new Purrlor
-        under Settings → Messages.
+        channels can only be read here, with your keys.{' '}
+        {OLD_VERSION
+          ? 'This reads them and takes them to the new Purrlor, where only you can open them. Leave this page open until it goes there.'
+          : 'This puts them in one file, which you open in the new Purrlor under Settings → Messages.'}
       </p>
-      <p className="nu-field__hint">
-        <strong>The file isn't encrypted:</strong> whoever has it can read those conversations. Keep it to yourself, and
-        delete it once your messages are in the new Purrlor.
-      </p>
+      {!OLD_VERSION && (
+        <p className="nu-field__hint">
+          <strong>The file isn't encrypted:</strong> whoever has it can read those conversations. Keep it to yourself, and
+          delete it once your messages are in the new Purrlor.
+        </p>
+      )}
       <label className="nu-field__checkbox-row">
         <input
           type="checkbox"
@@ -206,14 +218,19 @@ function MoveMyMessages() {
           {result.counts.filesFailed > 0 && `${plural(result.counts.filesFailed, 'file', 'files')} couldn't be downloaded. `}
           {result.counts.undecryptable > 0 &&
             `${plural(result.counts.undecryptable, 'message', 'messages')} couldn't be decrypted in this session: another one, or your recovery key, may have the keys. `}
-          {result.counts.messages > 0 && (
-            <button type="button" className="nu-your-data__link" onClick={() => saveFile(result.blob, result.fileName)}>
-              Save it again
-            </button>
-          )}
+          {result.counts.messages > 0 &&
+            (OLD_VERSION ? (
+              <a className="nu-your-data__link" href={NEW_MESSAGES} data-nu-role="your-data-move-on">
+                Go on to the new Purrlor
+              </a>
+            ) : (
+              <button type="button" className="nu-your-data__link" onClick={() => saveFile(result.blob, result.fileName)}>
+                Save it again
+              </button>
+            ))}
         </p>
       )}
-      {error && <p className="nu-field__error">Couldn't make the file: {error}</p>}
+      {error && <p className="nu-field__error">Couldn't move them: {error}</p>}
     </section>
   );
 }
@@ -373,7 +390,7 @@ export function YourDataSettings() {
   return (
     <div className="nu-your-data" data-nu-role="your-data-settings">
       <DownloadMyData />
-      {getRuntimeConfig().moving && <MoveMyMessages />}
+      {(OLD_VERSION || getRuntimeConfig().moving) && <MoveMyMessages />}
       <section className="nu-your-data__section nu-your-data__section--danger" data-nu-role="your-data-delete">
         <h3 className="nu-your-data__heading">Delete my account</h3>
         <p className="nu-field__hint">

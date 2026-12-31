@@ -71,6 +71,8 @@ services:
       # Whoever came from the server before this one and signs in for the first time is asked for there.
       PURRLOR_OLD_SERVER: ${PURRLOR_OLD_SERVER:-}
       PURRLOR_OLD_NAME: ${PURRLOR_OLD_NAME:-}
+      # "on": that one can be read in at /old/ of this address, which what stands in front serves (old/beside.conf).
+      PURRLOR_OLD_APP: ${PURRLOR_OLD_APP:-}
     networks: [default, old]
     ports: ["${PURRLOR_BIND:-127.0.0.1}:${PURRLOR_PORT:-8080}:8080"]
     volumes: ["keys:/data", "media:/media", "recordings:/recordings"]

@@ -4,7 +4,7 @@ use purrlor_core::{Badge, Status, now, protocol::{Action, Answer, Channel, Feed,
 use serde_json::json;
 
 use crate::{
-    builder::EditProfile, call::{CallBar, ChooseSource, Inside, TalkKey, use_voice}, card::{AudienceWindow, RepostWindow}, chat::Chat, dms::{DmPeople, Dms, KeysWindow, NewDm, NoDm}, feed::SocialScreen, files::Viewer, host, golive::{self, AirBar, EndAsk, GoLive}, home::Home, live, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify}, old::{self, Bringing, OldList, OldTalkView}, page,
+    builder::EditProfile, call::{CallBar, ChooseSource, Inside, TalkKey, use_voice}, card::{AudienceWindow, RepostWindow}, chat::Chat, dms::{DmPeople, Dms, KeysWindow, NewDm, NoDm}, feed::SocialScreen, files::Viewer, host, golive::{self, AirBar, EndAsk, GoLive}, home::Home, live, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify}, old::{self, Bringing, OLD_APP, OldList, OldTalkView, use_beside}, page,
     manage::{Manage, Part}, marks::Pins, people, profile::Following, reports::{ReportWindow, Reports}, search::Search, social, space::{ChannelSettings, SpaceSettings},
     state::{Ask, At, Open, Watching, invite_in, may, provide_crowd, use_app}, stories::{NewStory, StoryViewer}, ui::{Avatar, Dialog, Field, Icon, Pick, Spinner, Switch}, video::{Edit as EditVideo, Upload}, words,
 };
@@ -600,6 +600,7 @@ fn SelfMenu(name: String) -> Element {
             admin.set(me["admin"] == true);
         }
     };
+    let beside = use_beside();
     let profile = At::Person(social::handle(&name, &social::home(app)));
     rsx! {
         button { class: "self", title: "You and your settings", "aria-label": "You and your settings", "popovertarget": "self-menu", onclick: opened, Avatar { name: name.clone() } }
@@ -610,6 +611,9 @@ fn SelfMenu(name: String) -> Element {
             button { class: "to-light", "popovertarget": "self-menu", "popovertargetaction": "hide", onclick: move |_| look("light"), Icon { name: "sun" } "Light look" }
             button { class: "to-dark", "popovertarget": "self-menu", "popovertargetaction": "hide", onclick: move |_| look("dark"), Icon { name: "moon" } "Dark look" }
             button { "popovertarget": "self-menu", "popovertargetaction": "hide", onclick: move |_| app.show(Open::Me), Icon { name: "gear" } "Settings" }
+            if beside() {
+                a { href: OLD_APP, Icon { name: "back" } "The old Purrlor" }
+            }
             if admin() {
                 button { "popovertarget": "self-menu", "popovertargetaction": "hide", onclick: move |_| app.go(At::Manage(Part::Overview)), Icon { name: "key" } "Server admin" }
             }

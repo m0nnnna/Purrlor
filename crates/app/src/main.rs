@@ -148,17 +148,22 @@ fn Root() -> Element {
         signed_in.set(Some(true));
         spawn(app.follow(store));
     });
-    use_future(move || async move {
-        let (store, there) = host::open().await;
-        if there { start.call(store) } else { signed_in.set(Some(false)) }
-    });
     // The same store goes on, with whatever was still to be sent, if it is the same person.
-    let again = move |()| {
+    let again = use_callback(move |()| {
         spawn(async move {
             let (store, _) = host::open_again(app.now()).await;
             start.call(store);
         });
-    };
+    });
+    use_future(move || async move {
+        let (store, there) = host::open().await;
+        #[cfg(target_family = "wasm")]
+        if !there && host::from_old().await {
+            app.say("You're signed in, as you were in the old Purrlor.");
+            return again.call(());
+        }
+        if there { start.call(store) } else { signed_in.set(Some(false)) }
+    });
 
     // Signed out from elsewhere: nothing more about them is shown here.
     use_effect(move || {
@@ -179,12 +184,12 @@ fn Root() -> Element {
     let screen = match (signed_in(), status) {
         // Public posts and pages need no account.
         #[cfg(target_family = "wasm")]
-        (Some(false), _) | (_, Status::Stopped(Code::SignedOut)) if visitor::shows(&(app.at)()) => rsx! { visitor::Public { onin: again } },
+        (Some(false), _) | (_, Status::Stopped(Code::SignedOut)) if visitor::shows(&(app.at)()) => rsx! { visitor::Public { onin: move |()| again.call(()) } },
         #[cfg(not(target_family = "wasm"))]
-        (Some(false), _) | (_, Status::Stopped(Code::SignedOut)) => rsx! { sign_in::PickServer { onin: again } },
+        (Some(false), _) | (_, Status::Stopped(Code::SignedOut)) => rsx! { sign_in::PickServer { onin: move |()| again.call(()) } },
         #[cfg(target_family = "wasm")]
-        (Some(false), _) | (_, Status::Stopped(Code::SignedOut)) => rsx! { SignIn { onin: again } },
-        (_, Status::Stopped(Code::NeedsSecond)) => rsx! { me::SetUp { ondone: again } },
+        (Some(false), _) | (_, Status::Stopped(Code::SignedOut)) => rsx! { SignIn { onin: move |()| again.call(()) } },
+        (_, Status::Stopped(Code::NeedsSecond)) => rsx! { me::SetUp { ondone: move |()| again.call(()) } },
         (_, Status::Stopped(code)) => rsx! {
             Gate { title: if code == Code::TooOld { "Purrlor was updated" } else { "Purrlor stopped" },
                 p { {words::why(code)} }
@@ -202,7 +207,7 @@ fn Root() -> Element {
         }
         themed::Player {}
         Notes {}
-        {program(EventHandler::new(again))}
+        {program(EventHandler::new(move |()| again.call(())))}
     }
 }
 

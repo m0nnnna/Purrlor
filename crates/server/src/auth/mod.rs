@@ -24,6 +24,7 @@ pub fn routes() -> Router<App> {
     Router::new()
         .route("/sign-up", post(sign_in::sign_up))
         .route("/login", post(sign_in::login))
+        .route("/moved", post(sign_in::moved))
         .route("/second", post(sign_in::second))
         .route("/passkey/start", post(passkeys::sign_in_start))
         .route("/passkey/finish", post(passkeys::sign_in_finish))

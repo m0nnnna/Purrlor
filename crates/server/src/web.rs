@@ -2,7 +2,7 @@
 //! next to it (`.br`).
 use std::path::Path;
 
-use axum::{Router, http::{HeaderName, HeaderValue, header}, response::{IntoResponse, Response}};
+use axum::{Router, extract::Request, middleware::map_request, http::{HeaderName, HeaderValue, header}, response::{IntoResponse, Response}};
 use crate::config::Livekit;
 use tower_http::{services::{ServeDir, ServeFile}, set_header::SetResponseHeaderLayer};
 
@@ -32,11 +32,18 @@ pub fn page(html: String, policy: HeaderValue) -> Response {
     (headers, html).into_response()
 }
 
+/// "Not modified since" would be about when a file was made, and a browser can have one from after ours: of the app that
+/// had this address before, or of a newer version that was taken back. It would never see ours.
+async fn whole(mut asked: Request) -> Request {
+    asked.headers_mut().remove(header::IF_MODIFIED_SINCE);
+    asked
+}
+
 /// Everything that isn't the server's own address. One that isn't a file gets the app, which knows what to show.
 pub fn files<S: Clone + Send + Sync + 'static>(folder: &Path, policy: impl Fn() -> HeaderValue + Clone + Send + Sync + 'static) -> Router<S> {
     let app = ServeFile::new(folder.join("index.html")).precompressed_br();
     let header = |name: HeaderName, value: &'static str| SetResponseHeaderLayer::overriding(name, HeaderValue::from_static(value));
-    // What has a hash in its name never changes. The rest is asked for again each time, which is quick if it is the same.
+    // What has a hash in its name never changes. The rest is asked for again each time.
     let keep = |answer: &Response| {
         let page = answer.headers().get(header::CONTENT_TYPE).is_none_or(|kind| kind.as_bytes().starts_with(b"text/html"));
         Some(HeaderValue::from_static(if page { "no-cache" } else { "public, max-age=3600" }))
@@ -45,6 +52,7 @@ pub fn files<S: Clone + Send + Sync + 'static>(folder: &Path, policy: impl Fn() 
     Router::new()
         .nest_service("/app", hashed)
         .fallback_service(ServeDir::new(folder).precompressed_br().fallback(app))
+        .layer(map_request(whole))
         .layer(SetResponseHeaderLayer::if_not_present(header::CACHE_CONTROL, keep))
         .layer(SetResponseHeaderLayer::overriding(header::CONTENT_SECURITY_POLICY, move |_: &Response| Some(policy())))
         .layer(header(header::X_CONTENT_TYPE_OPTIONS, "nosniff"))

@@ -273,7 +273,7 @@ impl App {
 
 /// What an app needs to know before anyone has signed in.
 async fn about(axum::extract::State(app): axum::extract::State<App>) -> axum::Json<serde_json::Value> {
-    axum::Json(serde_json::json!({ "domain": app.config.domain, "protocol": purrlor_protocol::PROTOCOL, "sign_up": app.settings.now().sign_up }))
+    axum::Json(serde_json::json!({ "domain": app.config.domain, "protocol": purrlor_protocol::PROTOCOL, "sign_up": app.settings.now().sign_up, "old_app": app.config.old_app }))
 }
 
 async fn healthy(axum::extract::State(app): axum::extract::State<App>) -> error::Result<&'static str> {

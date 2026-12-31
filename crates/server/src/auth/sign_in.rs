@@ -101,20 +101,44 @@ pub async fn login(State(app): State<App>, Address(address): Address, headers: H
     ).bind(&name).bind(format!("@{name}")).fetch_optional(&app.db).await?;
     // Someone who isn't here is checked against a password nobody has, so the answer takes as long.
     let (account, kept) = match row {
-        Some((id, hash, Some(there))) if hash.is_empty() => (Some(Id(id)), Kept::There(there)),
-        Some((id, hash, _)) => (Some(Id(id)), Kept::Here(hash)),
+        Some((id, hash, there)) => (Some(Id(id)), Kept::of(hash, there)),
         None => (None, Kept::Here(app.nobody.clone())),
     };
     let first = matches!(kept, Kept::There(_));
     check_password(&app, &address, &name, asked.password.clone(), kept).await?;
     let account = account.ok_or(Code::SignedOut)?;
     if first {
-        // From now on it is known here. It may be shorter than new ones have to be.
-        sqlx::query("update accounts set password = $2 where id = $1 and password = ''").bind(account.0).bind(hash_any(asked.password).await?).execute(&app.db).await?;
+        keep_password(&app, account, asked.password).await?;
     }
     let steps = second::steps(&app, account).await?;
     if steps.is_empty() {
         return sessions::start(&app, &headers, account, &asked.app, Confirmed::Now).await;
+    }
+    Ok(Json(json!({ "second": steps, "ticket": app.tickets.issue(Ticket::Second(account)) })).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct Moved {
+    /// Their session on the server before this one, which the old app kept in the browser.
+    token: String,
+    app: String,
+}
+
+/// Signs in whoever was signed in to the server before this one. Only until they have signed in here with their
+/// password: from then on that is what counts, and a session left over there opens nothing.
+pub async fn moved(State(app): State<App>, Address(address): Address, headers: HeaderMap, Json(asked): Json<Moved>) -> Result<Response> {
+    let old = app.config.old.as_ref().ok_or(Code::NotFound)?;
+    if asked.token.is_empty() || asked.token.len() > 1000 {
+        return Err(Code::BadRequest.into());
+    }
+    app.buckets.take(format!("moved {address}"), (20.0 / 900.0, 20.0))?;
+    let name = crate::import::whose(old, &asked.token).await.ok_or(Code::HomeOffline)?.ok_or(Code::SignedOut)?;
+    let account: Uuid = sqlx::query_scalar("select a.id from accounts a join old_people o on o.account = a.id where lower(o.name) = lower($1) and a.server is null and a.gone is null and a.password = ''")
+        .bind(name).fetch_optional(&app.db).await?.ok_or(Code::SignedOut)?;
+    let account = Id(account);
+    let steps = second::steps(&app, account).await?;
+    if steps.is_empty() {
+        return sessions::start(&app, &headers, account, &asked.app, Confirmed::Not).await;
     }
     Ok(Json(json!({ "second": steps, "ticket": app.tickets.issue(Ticket::Second(account)) })).into_response())
 }
@@ -124,6 +148,21 @@ enum Kept {
     Here(String),
     /// Still on the server before this one, for whoever had this name there.
     There(String),
+}
+
+impl Kept {
+    fn of(hash: String, there: Option<String>) -> Self {
+        match there {
+            Some(there) if hash.is_empty() => Self::There(there),
+            _ => Self::Here(hash),
+        }
+    }
+}
+
+/// From now on the password from there is known here. It may be shorter than new ones have to be.
+async fn keep_password(app: &App, account: Id, password: String) -> Result<()> {
+    sqlx::query("update accounts set password = $2 where id = $1 and password = ''").bind(account.0).bind(hash_any(password).await?).execute(&app.db).await?;
+    Ok(())
 }
 
 /// Checks a password, slowing down whoever keeps getting it wrong. The slowing is per address: if it were
@@ -197,8 +236,15 @@ pub async fn step_up(State(app): State<App>, AnySession(who): AnySession, Addres
             if who.has_second {
                 return Err(Code::Forbidden.into());
             }
-            let (name, hash): (String, String) = sqlx::query_as("select name, password from accounts where id = $1").bind(who.account.0).fetch_one(&app.db).await?;
-            check_password(&app, &address, &name, password, Kept::Here(hash)).await?;
+            // Who came along from the server before this one with their session there has no password here yet.
+            let (name, hash, there): (String, String, Option<String>) = sqlx::query_as("select a.name, a.password, o.name from accounts a left join old_people o on o.account = a.id where a.id = $1")
+                .bind(who.account.0).fetch_one(&app.db).await?;
+            let kept = Kept::of(hash, there);
+            let first = matches!(kept, Kept::There(_));
+            check_password(&app, &address, &name, password.clone(), kept).await?;
+            if first {
+                keep_password(&app, who.account, password).await?;
+            }
         }
         StepUp::Code { code } => {
             if second::check(&app, who.account, &code).await? {
@@ -257,8 +303,10 @@ pub async fn me(State(app): State<App>, AnySession(who): AnySession) -> Result<R
     ).bind(who.account.0).fetch_all(&app.db).await?;
     let passkeys: Vec<_> = passkeys.into_iter().map(|(id, name, made, used)| json!({ "id": Id(id), "name": name, "made": made, "used": used })).collect();
     let codes: i64 = sqlx::query_scalar("select count(*) from recovery_codes where account = $1 and used_at is null").bind(who.account.0).fetch_one(&app.db).await?;
+    // What they were called on the server before this one.
+    let was: Option<String> = sqlx::query_scalar("select name from old_people where account = $1").bind(who.account.0).fetch_optional(&app.db).await?;
     Ok(Json(json!({
-        "account": who.account, "name": who.name, "admin": who.admin, "session": who.session,
+        "account": who.account, "name": who.name, "was": was, "admin": who.admin, "session": who.session,
         "confirmed": who.confirmed, "needs_second": who.needs_second,
         "second": second::steps(&app, who.account).await?, "passkeys": passkeys, "recovery_codes_left": codes,
     })).into_response())

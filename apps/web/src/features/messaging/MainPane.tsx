@@ -43,6 +43,8 @@ import { StreamWatchView } from '../streaming/StreamWatchView';
 import { TypingIndicator } from './TypingIndicator';
 import { NoSpacesYet, useInNoSpace } from '../onboarding/WelcomeGuideHost';
 import { isDemoMode } from '../../demo/demoMode';
+import { OLD_VERSION } from '../../app/oldVersion';
+import { MovedNotice } from '../../app/OldVersion';
 import './MainPane.css';
 
 /** Same breakpoint as styles/base/shell.css's one-pane-at-a-time layout. */
@@ -338,7 +340,7 @@ function MainPaneContent() {
       <TopicBanner room={room} />
       <MessageTimeline roomId={room.roomId} onReply={setReplyingTo} />
       <TypingIndicator roomId={room.roomId} />
-      <Composer roomId={room.roomId} autoFocus replyingTo={replyingTo} onCancelReply={() => setReplyingTo(null)} />
+      {OLD_VERSION ? <MovedNotice /> : <Composer roomId={room.roomId} autoFocus replyingTo={replyingTo} onCancelReply={() => setReplyingTo(null)} />}
       {showPinned && <PinnedMessagesPanel room={room} onClose={() => setShowPinned(false)} />}
       {showSearch && <MessageSearchModal roomId={room.roomId} onClose={() => setShowSearch(false)} />}
       {showThreads && <ThreadsOverviewModal room={room} onClose={() => setShowThreads(false)} />}

@@ -11,18 +11,29 @@ and the old address isn't needed for anything once the copy of the old server is
 Other servers know nobody by the new names, so nothing of them comes along ([importing.md](importing.md)). Once both sides have switched
 and use the same relay, they find each other by themselves.
 
+## What it is like for people
+
+- **The address answers all the while.** Reading goes on during the whole switch. Writing pauses from closing the old
+  server until the new one has the address: a backup and an import, some minutes.
+- **The old Purrlor stays**, at `/old/` of the same address, to read in. Where one would write it says so and leads to the latest version,
+  and the new one has "The old Purrlor" in the menu on one's own icon. So one can go back and forth.
+- **Whoever was signed in stays signed in**, once, in a browser that had the old one open. Their password is still asked for before
+  anything that needs it.
+- **Whoever has the old one open** during the switch gets a window that leads over, within five minutes or when they look at it again.
+- **DMs and encrypted channels** still have to be brought by each person, since only their browser can read them. The new Purrlor offers
+  it on its home page, and one button in the old one does it, without a file. **There is no date by which they have to**: it works for as
+  long as the old one is there.
+
 ## Some weeks before
 
-1. **Update today's Purrlor** and set `PURRLOR_MOVING=on` in its `.env`, then `sudo purrlor restart web`. Now Account
-   Settings → Your data has **Move my messages**.
-2. **Tell people** the date, and that DMs and encrypted channels only come along if each person moves theirs before it.
-   The keys to them are in their browser, which nobody else can read, and which the app can't reach any more once the
-   address shows the new Purrlor.
+1. **Update today's Purrlor** and set `PURRLOR_MOVING=on` in its `.env`, then `sudo purrlor restart web`. Pages that are open on the day
+   then notice the switch. Account Settings → Your data also has **Move my messages**, for whoever wants a file of them already.
+2. **Tell people** the date. There is nothing they have to do before it.
 3. **Set up the new server** under a name for trying it, `https://new.purr.example` as `PURRLOR_ORIGIN`, with the
    final name, `purr.example`, as `PURRLOR_DOMAIN`. No other server can find it until that name leads to it, so a relay only starts to
    work on the day. It can be the same machine if it has room: about twice what `backups/purrlor-….tar.gz`
-   takes, unpacked, and its ports 7880 to 7882 and 1935 may be taken by today's LiveKit (`PURRLOR_LIVEKIT_PORT` moves
-   one of them; the others can't be shared while both have calls).
+   takes, unpacked. Then `PURRLOR_PORT` has to be another than 8080, which today's web container has, and its ports 7880 to 7882 and
+   1935 may be taken by today's LiveKit (`PURRLOR_LIVEKIT_PORT` moves one of them; the others can't be shared while both have calls).
 
 ## Trying it twice
 
@@ -40,17 +51,20 @@ Only go on when two of these were right. Note down how long the backup and the i
 1. **Close the old server for writing**, so that nothing is said that the import misses. With nginx in front, as
    `deploy/setup.sh` sets it up: `crates/deploy/old/closing.conf` says where its two files go; then
    `nginx -t && systemctl reload nginx`. People can still read, sign in and move their messages, and get told why
-   nothing can be written.
-2. `sudo purrlor backup`, `./import.sh <backup> again`. **Compare** as before. If it isn't right, open the old server
-   again (below) and find out why first.
-3. Set `PURRLOR_ORIGIN` of the new server to the address people know and `docker compose up -d`.
-4. **Point the address at the new server**: in the proxy, everything of that name goes to port 8080 of the new one,
+   nothing can be written. **It stays closed from now on.**
+2. `sudo purrlor backup`, `./import.sh <backup> again`. The old server is away for a second or two while the copy is taken.
+   **Compare** as before. If it isn't right, open the old server again (below) and find out why first.
+3. Set `PURRLOR_ORIGIN` of the new server to the address people know and `PURRLOR_OLD_APP=on`, and `docker compose up -d`.
+4. **Point the address at the new server**: in the proxy, everything of that name goes to the port of the new one,
    with `X-Forwarded-For` set, connections that stay open, no buffering and bodies of 9 MB. Take away the locations of
-   today's Purrlor below it (`/api/livekit/`, `/api/push/`, `/api/public/`, `/@…`).
+   today's Purrlor below it (`/api/livekit/`, `/api/push/`, `/api/public/`, `/@…`), and include `crates/deploy/old/beside.conf` in their
+   place, which says how. The Matrix server's own address stays as it is.
 5. Make yourself an admin: `docker compose exec purrlor purrlor-server admin <name>`.
-6. Look: sign in, write something, call someone, open a link to someone's page that was shared before.
+6. Look: sign in, write something, call someone, open a link to someone's page that was shared before, open `/old/`.
 7. `purrlor-next relay` says which relay is used and, within minutes, that it answered. `purr.meowops.net` is one itself
    (`relay on`, which the installer does there), and has to switch first for the others to find each other.
+
+`crates/dev/switch.mjs` does steps 1 to 4 on one machine, with someone who has the old one open and writes in an encrypted DM before.
 
 **What goes on working by itself.** People sign in with the name and password they had. Links that were shared lead to
 the same thing: `/@name`, `/@name/post/…`, and the join link of a public Space, which has become an invite that its
@@ -63,17 +77,17 @@ separate downloads until the release that replaces them.
 ## The way back
 
 Until people write on the new server, going back loses nothing: point the address at the old one again, take the
-`include` of `purrlor-closed.conf` out of its two server blocks, and reload nginx. The old server was only ever read.
+`include` of `purrlor-closed.conf` out of its two server blocks, and reload nginx. Whoever had the new one open reloads the page. The old server was only ever read.
 After that, what was written on the new one stays there and doesn't come back to the old one. So decide within the
 first hours, not days.
 
 ## Afterwards
 
 - **Keep the copy of the old server** (`old` in `compose.yml`) for 90 days, for first sign-ins.
-- **Stop today's containers** (`docker compose stop` in `deploy/`) once a day has gone well, but keep their volumes and
-  the last backup for the same 90 days.
-- **For those who were late to move their messages**, today's app can be put up again under another name, closed for
-  writing as above. They need their recovery key there, since their browser kept the keys for the old address only.
-- When 90 days are over: take `PURRLOR_OLD_SERVER` and `old` out of `.env`, and delete the old volumes and backups.
+- **Leave today's containers running** for as long: `web`, `matrix` and `token-server` are what `/old/` needs. LiveKit, Egress, Redis and
+  the push gateway can be stopped once a day has gone well.
+- When it is over, tell people some weeks ahead: with the old one go the messages that nobody brought along. Then take
+  `PURRLOR_OLD_APP`, `PURRLOR_OLD_SERVER` and `old` out of `.env`, the `include` of `purrlor-beside.conf` out of the proxy, stop the old
+  containers, and delete the old volumes and backups.
 - **The new desktop and Android apps** (`desktop-v3…`, `android-v3…`) replace the installed ones by their updates. Release
   them only when the servers their users are on have switched: the new apps can't talk to today's Purrlor.

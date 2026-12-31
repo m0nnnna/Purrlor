@@ -507,11 +507,19 @@ listed in Settings with a button to end each. They last 90 days from last use.
 |---|---|
 | Start: name and password, or a passkey | `POST login`, `POST passkey/start`, `POST passkey/finish` |
 | Second step | `POST second` with an authenticator code, a passkey or a recovery code |
+| From the Purrlor before this one | `POST moved` with the token of a session there. Only while nobody has used that account's password here |
 | Confirm it's you again | `POST step-up`, or `POST step-up/passkey` first for a passkey |
 | Desktop and Android | system browser, back to the app with a one-time code (OAuth 2.1's code flow with PKCE): `POST app/code` in the browser, `POST app/token` in the app |
 | Your account | `GET me`, `POST password`, `GET sessions`, `DELETE sessions/{id}`, `POST logout` |
 | Second steps | `POST passkeys/start` and `/finish`, `DELETE passkeys/{id}`, `POST authenticator/start` and `/finish`, `DELETE authenticator`, `POST recovery-codes` |
 | Admin | `GET` and `PUT admin/settings`, `POST admin/accounts/{name}/remove-second-steps` |
+
+**Coming from the old Purrlor.** Where it had the same address, a browser still has the session it kept there. The app sends
+its token once, `POST moved` `{ token, app }`; the server asks the old one's copy whose it is (`whoami`) and starts a session for the
+account that person has here. That session counts as not confirmed: whoever only has an old token can't change a password or a second
+step. The old password confirms it, and is kept from then on, after which `moved` answers `signed_out`. Someone who has set a second
+step here is asked for it as after a password. `GET me` says with `was` what one was called there, and `GET /api/v1/server` with `old_app` whether
+the old one can be read in at `/old/`.
 
 **How the apps get back from the browser.** The app makes a random verifier, keeps it, and opens
 `/connect?challenge=…` (the base64url SHA-256 of the verifier) with `&port=N` from the desktop app or

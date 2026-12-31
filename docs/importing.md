@@ -5,7 +5,7 @@ The rebuilt Purrlor (`crates/`) doesn't speak Matrix. `purrlor-server import` br
 
 ## Doing it
 
-1. On the old server: `sudo purrlor backup`. It stops for a moment and writes `backups/purrlor-….tar.gz`.
+1. On the old server: `sudo purrlor backup`. It stops for a second or two and writes `backups/purrlor-….tar.gz`.
 2. Set the new one up (`crates/deploy/setup.sh`), with the address people open as its name. That needn't be the old
    `MATRIX_SERVER_NAME`: `@mochi:matrix.purr.example` becomes `@mochi:purr.example`, everywhere it stands. The old name goes into
    `.env` as `PURRLOR_OLD_NAME`, for old links and for signing in the first time.
@@ -30,9 +30,12 @@ The order to do it in on a server that people use, and the way back: [switching.
   `COMPOSE_PROFILES` out of `.env`, and delete the volume. Whoever comes later needs a new password from an admin.
 - **Links they shared** go on working: to their page, to a post, and to join a public Space (it has an invite for them,
   which its managers can delete). `crates/server/src/before.rs` knows them.
-- Second steps and sessions don't come along. The new app offers a second step again.
+- Second steps don't come along. The new app offers one again.
+- **Sessions** do in one case: if the old app had the same address, whoever is signed in there is signed in here the first time they come
+  (`POST /api/v1/auth/moved`), until they have used their password here once.
 - **DMs and encrypted messages** can't be brought over by any server. The old app has **Move my messages** in its
-  settings, for which people need the old app and their keys: they should do that before the old server goes. See below.
+  settings, for which people need the old app and their keys. If it stays at `/old/` of the same address, that takes one button and no file, and has
+  time for as long as it stays. See below.
 
 ## What comes along
 
@@ -71,6 +74,11 @@ person can open, others' messages too, and saves them in one file, with the pict
 new app: settings → Messages → **Open the file**. It is encrypted there and kept as that person's own copy, to read
 under Old messages in the list of DMs. Nobody else gets anything from it, and it can't be written in.
 
+**Without a file**, if the old one is at `/old/` of the new one's address (`docs/switching.md`): the same button, in the strip on top, leaves the
+same bytes in the browser (IndexedDB `purrlor-move`, with whose they are) and goes to the new Purrlor, which brings them in and deletes
+them there. If they are of someone else than who is signed in, it asks first. `handOver` in `apps/web/src/app/oldVersion.ts` and
+`bringMoved` in `page.js` are the two ends.
+
 The file itself isn't encrypted, which the old app says; it should be deleted afterwards. If bringing it stops
 halfway, opening the same file again goes on from there. Two different files are kept beside each other.
 
@@ -90,4 +98,5 @@ are there. The token is of an application service that
 may act as anyone there; `import.sh` registers one on the copy and takes it away again. The server itself must be
 stopped meanwhile.
 
-`crates/dev/import.mjs` fills a real old server with some of everything, imports it twice, compares, and signs in.
+`crates/dev/import.mjs` fills a real old server with some of everything, imports it twice, compares, and signs in, by password and as
+someone who still is signed in over there. `crates/dev/switch.mjs` is the whole day of the switch, with both versions at one address.

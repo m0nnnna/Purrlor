@@ -60,7 +60,7 @@ try {
   writeFileSync(people, names.join('\n'));
   told(`${names.length} people: ${names.join(' ')}`);
 
-  server = await start('import', { PURRLOR_DOMAIN: 'cats.test', PURRLOR_OLD_NAME: DOMAIN, PURRLOR_OLD_SERVER: old, PURRLOR_OLD_TOKEN: token, PURRLOR_WEB: join(import.meta.dirname, '../target/web') });
+  server = await start('import', { PURRLOR_DOMAIN: 'cats.test', PURRLOR_OLD_NAME: DOMAIN, PURRLOR_OLD_APP: 'on', PURRLOR_OLD_SERVER: old, PURRLOR_OLD_TOKEN: token, PURRLOR_WEB: join(import.meta.dirname, '../target/web') });
   assert.match(bring().said, /the server is running/, 'it leaves a running server alone');
   await server.down();
   const first = bring();
@@ -131,13 +131,82 @@ try {
 
   // ---- People come ----
   await server.up();
+  const post = (path, body, cookie) => fetch(`${server.origin}/api/v1/auth/${path}`, { method: 'POST', headers: { 'content-type': 'application/json', origin: server.origin, ...(cookie && { cookie }) }, body: JSON.stringify(body) });
+  const sessionOf = async (who) => (await (await fetch(`${old}/_matrix/client/v3/login`, { method: 'POST', body: JSON.stringify({ type: 'm.login.password', identifier: { type: 'm.id.user', user: who }, password: PASSWORDS[who] }) })).json()).access_token;
+  browser = await chromium.launch();
+
+  // Who is signed in to the old one needs no password here, until they have used it here.
+  const felix = await sessionOf('felix=cat');
+  assert.equal((await post('moved', { token: 'made-up', app: 'Test' })).status, 401, "nobody's session");
+  assert.equal((await post('moved', { token, app: 'Test' })).status, 401, "the importer's own token is nobody's");
+  const came = await post('moved', { token: felix, app: 'Test' });
+  assert.equal(came.status, 200, 'their session there opens this');
+  const cookie = came.headers.getSetCookie()[0].split(';')[0];
+  const mine = async () => (await fetch(`${server.origin}/api/v1/auth/me`, { headers: { cookie } })).json();
+  assert.deepEqual([(await mine()).name, (await mine()).was, (await mine()).confirmed], ['@felix_cat:cats.test', `@felix=cat:${DOMAIN}`, false], 'as themselves, but not as if they had given their password');
+  assert.equal((await post('password', { password: 'a-brand-new-password' }, cookie)).status, 403, 'so it changes no password');
+  assert.equal((await post('step-up', { password: 'wrong' }, cookie)).status, 401);
+  assert.equal((await post('step-up', { password: PASSWORDS['felix=cat'] }, cookie)).status, 204, 'the one from there confirms them');
+  assert.equal((await mine()).confirmed, true);
+  assert.equal((await post('moved', { token: felix, app: 'Test' })).status, 401, 'from then on a session from there opens nothing');
+
+  // In a browser that has the old app: signed in at once, and what it left there comes along by itself.
+  const luna = await (await browser.newContext({ viewport: { width: 1280, height: 900 }, colorScheme: 'dark' })).newPage();
+  luna.setDefaultTimeout(15_000);
+  await luna.goto(`${server.origin}/healthz`);
+  await luna.evaluate((mine) => localStorage.setItem('nekous_access_token', mine), await sessionOf('luna'));
+  await luna.goto(server.origin);
+  await luna.getByText("You're signed in, as you were in the old Purrlor.").waitFor();
+  await luna.getByRole('heading', { name: 'Bring your messages along' }).waitFor();
+  assert.equal(await luna.getByRole('link', { name: 'Bring them over' }).getAttribute('href'), '/old/?move');
+  if (process.env.SHOTS) await luna.screenshot({ path: join(process.env.SHOTS, 'import-came-along.png') });
+  await luna.getByRole('button', { name: 'You and your settings' }).click();
+  assert.equal(await luna.getByRole('link', { name: 'The old Purrlor' }).getAttribute('href'), '/old/');
+  // As `handOver` in apps/web/src/app/oldVersion.ts does.
+  const leave = (by, text) => luna.evaluate(async ([by, text]) => {
+    const words = new TextEncoder().encode(JSON.stringify({ id: crypto.randomUUID(), from: 'purr.test', at: Date.now(), talks: [{ name: 'Mochi', dm: true, people: ['Mochi'], messages: [{ at: Date.now(), by: 'Mochi', text }] }] }));
+    const size = new DataView(new ArrayBuffer(4));
+    size.setUint32(0, words.length);
+    const db = await new Promise((done) => {
+      const asked = indexedDB.open('purrlor-move', 1);
+      asked.onupgradeneeded = () => asked.result.createObjectStore('files');
+      asked.onsuccess = () => done(asked.result);
+    });
+    const write = db.transaction('files', 'readwrite');
+    write.objectStore('files').put({ blob: new Blob(['purrlor messages 1\n', size, words]), by }, 'moved');
+    await new Promise((done) => (write.oncomplete = done));
+    db.close();
+  }, [by, text]);
+  const left = () => luna.evaluate(async () => (await indexedDB.databases()).some((one) => one.name === 'purrlor-move'));
+  await leave(`@luna:${DOMAIN}`, 'psst, under the sofa');
+  await luna.goto(`${server.origin}/old-messages`);
+  await luna.getByText('All your old messages are here.', { exact: true }).waitFor();
+  await luna.locator('.channel.dm button', { hasText: 'Mochi' }).click();
+  await luna.locator('.piece', { hasText: 'psst, under the sofa' }).waitFor();
+  await luna.waitForFunction(async () => !(await indexedDB.databases()).some((one) => one.name === 'purrlor-move'));
+  // Someone else's, in the same browser.
+  await leave(`@mochi:${DOMAIN}`, 'not for luna');
+  await luna.goto(server.origin);
+  await luna.getByText(`@mochi:${DOMAIN} moved their messages in this browser. Are they yours?`).waitFor();
+  assert.equal(await luna.getByRole('heading', { name: 'Bring your messages along' }).count(), 0, 'they have theirs');
+  await luna.getByRole('button', { name: 'No, delete them' }).click();
+  await luna.waitForFunction(async () => !(await indexedDB.databases()).some((one) => one.name === 'purrlor-move'));
+  assert.equal(await left(), false);
+  same("select a.name, count(*) from old_messages o join accounts a on a.id = o.account group by 1", ['luna|2'], 'the list and one piece');
+  // Who signs out stays out.
+  await luna.context().clearCookies();
+  await luna.evaluate(async () => { for (const one of await indexedDB.databases()) indexedDB.deleteDatabase(one.name); });
+  await luna.goto(server.origin);
+  await luna.getByLabel('Password', { exact: true }).waitFor();
+  await luna.context().close();
+  told('who is signed in there is signed in here, and what they left in the browser comes along');
+
   const signIn = (who, password) => fetch(`${server.origin}/api/v1/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: who, password, app: 'Test' }) });
   assert.equal((await signIn('luna', 'wrong')).status, 401, 'a wrong password');
   assert.equal((await signIn('luna', PASSWORDS.luna)).status, 200, 'the old password, though it is short');
   assert.equal((await signIn('felix=cat', PASSWORDS['felix=cat'])).status, 200, 'by the name it was there');
   assert.equal((await signIn(`@mochi:${DOMAIN}`, PASSWORDS.mochi)).status, 200, 'or by the whole name');
   assert.equal((await signIn('ghost', PASSWORDS.ghost)).status, 401, 'an account that was closed stays closed');
-  browser = await chromium.launch();
   const page = await (await browser.newContext({ viewport: { width: 1280, height: 900 }, colorScheme: 'dark' })).newPage();
   const wrong = [];
   page.on('pageerror', (error) => wrong.push(error.message));
