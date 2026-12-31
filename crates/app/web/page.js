@@ -4,6 +4,19 @@ window.purrlor = (() => {
   const by = (id) => document.getElementById(id);
   const from = document.currentScript?.src;
 
+  // React to changes, not the initial state of a post mounted during scrolling.
+  const motion = matchMedia('(prefers-reduced-motion: no-preference)');
+  function sparkle(element) {
+    if (!motion.matches || document.hidden || element.hasAttribute('data-spark')) return;
+    element.setAttribute('data-spark', '');
+    setTimeout(() => element.removeAttribute('data-spark'), 850);
+  }
+  new MutationObserver((changes) => {
+    for (const { target, oldValue } of changes) {
+      if (oldValue === 'false' && target.matches(':is(.act.like, .reaction)[aria-pressed="true"]')) sparkle(target);
+    }
+  }).observe(document, { subtree: true, attributes: true, attributeOldValue: true, attributeFilter: ['aria-pressed'] });
+
   // --- The message list ------------------------------------------------------------------------------------
   // Holds the page still while Rust adds and takes away messages above, and asks for more when an end is near.
   // Browsers with scroll anchoring do the first part themselves. WebKit has none, so there we do it.
@@ -76,9 +89,33 @@ window.purrlor = (() => {
     const wheel = (event) => {
       if (event.deltaY < 0) wheeled = performance.now();
     };
-    const changes = new MutationObserver(() => {
+    // Only animate appends at the live edge. Older pages and jumps replace or prepend rows.
+    const stack = list.querySelector('.rows');
+    let tail = stack.lastElementChild;
+    let live = last();
+    const changes = new MutationObserver((records) => {
       waiting = false;
       settle();
+      const next = stack.lastElementChild;
+      if (motion.matches) {
+        if (live && last() && pinned && next !== tail) {
+          const row = next?.querySelector(':scope > .row:not(.blocked, [data-failed])');
+          const appended = tail?.parentNode === stack && tail.matches('.line, .start:has(h3)');
+          if (row && (appended || row.hasAttribute('data-sending'))) sparkle(row);
+        }
+        // A first emoji creates a button already pressed, without a false → true change.
+        for (const { target, addedNodes } of records) {
+          if (!addedNodes.length || !target.matches('.row, .reactions')) continue;
+          for (const node of addedNodes) {
+            if (node.nodeType !== 1) continue;
+            const pressed = '.reaction[aria-pressed="true"]';
+            if (node.matches(pressed)) sparkle(node);
+            if (node.matches('.reactions')) node.querySelectorAll(pressed).forEach(sparkle);
+          }
+        }
+      }
+      tail = next;
+      live = last();
     });
     const sizes = new ResizeObserver(settle);
     changes.observe(list, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-first', 'data-last'] });
