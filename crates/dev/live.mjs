@@ -717,7 +717,7 @@ const parts = {
     // Around the app meanwhile, without reloading.
     await kim.keyboard.press('Escape');
     await kim.locator('.rail').getByRole('button', { name: /^Feed/ }).click();
-    await kim.waitForURL(/\/(home|everyone)$/);
+    await kim.waitForURL(/\/(following|everyone)$/);
     await button(kim, 'WATCH').click();
     await bar.getByText("You're live").waitFor();
     await eventually(async () => (await bar.textContent()).includes('1 watching'), 'the bar says who watches', 20);

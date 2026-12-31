@@ -144,6 +144,7 @@ try {
   await page.getByLabel('Name', { exact: true }).fill('mochi');
   await page.getByLabel('Password', { exact: true }).fill(PASSWORDS.mochi);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Spaces' }).getByRole('button', { name: 'Cat Café' }).click();
   await page.getByText('general', { exact: true }).first().click();
   await page.locator('.line', { hasText: 'Nap?' }).getByText('2 people voted').waitFor();
   await page.mouse.move(680, 400);
