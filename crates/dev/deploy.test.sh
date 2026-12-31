@@ -28,6 +28,16 @@ if [ "$1" = run ]; then
     *) exec tar -C "$volume" --exclude=./tmp -cf - . ;;
   esac
 fi
+case "$1 $2" in
+  "image inspect") cat "$STAND/label" 2>/dev/null; exit 0 ;;
+  "load -q") [ -z "${LOAD_FAILS:-}" ] || exit 1; gzip -dc "$4" > "$STAND/loaded"; exit 0 ;;
+  "tag purrlor-server:pushed") cp "$STAND/loaded" "$STAND/label"; exit 0 ;;
+  "save purrlor-server:pushed") cat "$STAND/built"; exit 0 ;;
+esac
+if [ "$1" = build ]; then
+  for arg in "$@"; do case "$arg" in purrlor.commit=*) echo "${arg#*=}" > "$STAND/built" ;; esac; done
+  exit 0
+fi
 [ "$1" = compose ] || exit 0
 shift
 while [ $# -gt 0 ]; do case "$1" in -f|--env-file|--project-directory) shift 2 ;; *) break ;; esac; done
@@ -73,7 +83,7 @@ esac
 FAKE
 chmod +x "$STUBS"/*
 
-export WORK VOLS LOG="$WORK/log" PATH="$STUBS:$PATH"
+export WORK STAND="$WORK" VOLS LOG="$WORK/log" PATH="$STUBS:$PATH"
 export PURRLOR_ENV_FILE="$WORK/env" PURRLOR_BACKUP_DIR="$WORK/backups" PURRLOR_STATE_DIR="$WORK/state"
 export PURRLOR_SYSTEMD_DIR="$WORK/units" PURRLOR_CRON_D="$WORK/no-cron" PURRLOR_BIN_DIR="$BIN" PURRLOR_NO_ROOT=1
 export PURRLOR_ALERT_WAIT=0 PURRLOR_ALERT_DISK=101
@@ -254,6 +264,54 @@ run backup copy-to "-oProxyCommand=x@h:/"; code=$?
 check "an option isn't an address" '[ $code -ne 0 ]'
 run backup schedule off
 check "off" '[ ! -f "$WORK/units/purrlor-next-backup.timer" ]'
+
+# --- an image from another machine --------------------------------------------------------------
+
+# What is published, the fast machine's checkout and the server's.
+PUBLISHED="$WORK/published.git" FAST="$WORK/fast" SLOW="$WORK/slow" DRIVE="$WORK/drive"
+export GIT_CONFIG_GLOBAL="$WORK/gitconfig" GIT_CONFIG_NOSYSTEM=1
+git config --global user.name Test; git config --global user.email test@example.com; git config --global init.defaultBranch main
+git init -q --bare "$PUBLISHED"; git clone -q "$PUBLISHED" "$FAST" 2>/dev/null
+mkdir -p "$FAST/crates/deploy" "$DRIVE"
+cp "$HERE/../deploy/purrlor" "$HERE/../deploy/push.sh" "$HERE/../deploy/compose.yml" "$HERE/../deploy/Dockerfile" "$FAST/crates/deploy/"
+printf 'deploy/.push-to\n' > "$FAST/crates/.gitignore"
+commit() { echo "$1" > "$FAST/crates/note"; git -C "$FAST" add -A; git -C "$FAST" commit -qm "$1"; }
+publish() { git -C "$FAST" push -q origin main 2>/dev/null; }
+push_it() { out="$("$FAST/crates/deploy/push.sh" "$@" 2>&1 </dev/null)"; }
+commit one; publish; git clone -q "$PUBLISHED" "$SLOW"
+printf 'PURRLOR_DOMAIN=chat.example\nCOMPOSE_PROJECT_NAME=purrlor\n' > "$WORK/env5"
+slow() { reset_log; out="$(PURRLOR_ENV_FILE="$WORK/env5" "$SLOW/crates/deploy/purrlor" "$@" 2>&1 </dev/null)"; }
+head_of() { git -C "$1" rev-parse HEAD; }
+
+push_it; code=$?; check "push.sh wants a folder" '[ $code -ne 0 ] && grep -q "Say which folder" <<<"$out"'
+slow update --from "$DRIVE"; code=$?; check "nothing there yet" '[ $code -ne 0 ] && grep -q "no image in" <<<"$out" && ! grep -q IMAGES "$WORK/env5"'
+commit two
+push_it "$DRIVE/images"; code=$?; check "what isn't pushed isn't built" '[ $code -ne 0 ] && grep -q "git push" <<<"$out" && [ ! -e "$DRIVE/images/image.txt" ]'
+publish; echo changed > "$FAST/crates/note"
+push_it "$DRIVE/images"; code=$?; check "nor what isn't committed" '[ $code -ne 0 ] && grep -q "Commit them first" <<<"$out"'
+git -C "$FAST" checkout -q -- .
+reset_log; push_it "$DRIVE/images"; code=$?
+check "an image on the drive" '[ $code -eq 0 ] && grep -qx "commit=$(head_of "$FAST")" "$DRIVE/images/image.txt" && [ -z "$(ls -A "$DRIVE/images" | grep part)" ]'
+commit three; publish
+slow update --check --from "$DRIVE/images"
+slow update --from "$DRIVE/images"; code=$?
+check "the server starts it and builds nothing" '[ $code -eq 0 ] && grep -q "docker tag purrlor-server:pushed purrlor-purrlor:latest" "$LOG" && grep -q "compose .* up -d" "$LOG" && ! grep -q " build" "$LOG"'
+check "with the code it was made from, and not what came after" '[ "$(head_of "$SLOW")" = "$(sed -n s/^commit=//p "$DRIVE/images/image.txt")" ] && [ "$(head_of "$SLOW")" != "$(head_of "$FAST")" ]'
+slow update --check; code=$?; check "nothing newer on the drive" '[ $code -eq 0 ] && grep -q "Up to date" <<<"$out"'
+slow update; code=$?; check "again: only what the settings changed" '[ $code -eq 0 ] && ! grep -q "docker load" "$LOG" && grep -q "up -d" "$LOG"'
+push_it; slow update --check; code=$?; check "it remembers the folder, both do" '[ $code -eq 10 ] && grep -q "An update is waiting" <<<"$out"'
+truncate -s 20 "$DRIVE/images/purrlor-server-$(head_of "$FAST" | cut -c1-12).tar.gz"
+slow update; code=$?; check "half a file is never loaded" '[ $code -ne 0 ] && grep -q "Nothing was changed" <<<"$out" && ! grep -q "docker load\|up -d" "$LOG"'
+push_it; slow update; code=$?; check "and then a whole one" '[ $code -eq 0 ] && grep -qx "$(head_of "$FAST")" "$WORK/label"'
+sed -i "s/^commit=.*/commit=$(git -C "$FAST" rev-parse HEAD~1)/" "$DRIVE/images/image.txt"
+slow update; code=$?; check "never back to an older one" '[ $code -ne 0 ] && grep -q "older than what runs here" <<<"$out" && ! grep -q "docker load" "$LOG"'
+sed -i "s/^commit=.*/commit=$(printf 'f%.0s' $(seq 40))/" "$DRIVE/images/image.txt"
+slow update; code=$?; check "nor one of code that nobody has" '[ $code -ne 0 ] && grep -q "Push that branch first" <<<"$out"'
+push_it; sed -i "s#^platform=.*#platform=linux/riscv64#" "$DRIVE/images/image.txt"; rm "$WORK/label"
+slow update; code=$?; check "nor one for another kind of machine" '[ $code -ne 0 ] && grep -q "PURRLOR_PLATFORM" <<<"$out"'
+mv "$DRIVE" "$DRIVE.away"
+slow update; code=$?; check "the drive isn't connected" '[ $code -ne 0 ] && grep -q "Is the drive connected" <<<"$out" && ! grep -q "up -d" "$LOG"'
+slow update --build; code=$?; check "building here again" '[ $code -eq 0 ] && grep -q "compose .* build" "$LOG"'
 
 # --- people --------------------------------------------------------------------------------------
 

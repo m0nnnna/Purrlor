@@ -25,7 +25,7 @@ BACKUP_FORMAT=1
 MACHINE_KEYS=(POSTGRES_PASSWORD COMPOSE_PROJECT_NAME COMPOSE_PROFILES PURRLOR_BIND PURRLOR_PORT PURRLOR_HTTP_PORT PURRLOR_HTTPS_PORT
   PURRLOR_HTTPS_HERE PURRLOR_SITE PURRLOR_CALLS_SITE PURRLOR_LIVEKIT PURRLOR_LIVEKIT_PORT PURRLOR_LIVEKIT_IP
   PURRLOR_RTC_TCP PURRLOR_RTC_UDP PURRLOR_STREAMS PURRLOR_RTMP_PORT PURRLOR_WEBRTC_PORT PURRLOR_MEDIAMTX_IP
-  PURRLOR_UPLINK_MBPS PURRLOR_BUILD_JOBS PURRLOR_ALERT_URL PURRLOR_BACKUP_COPY_TO PURRLOR_BACKUP_KEEP)
+  PURRLOR_UPLINK_MBPS PURRLOR_BUILD_JOBS PURRLOR_IMAGES PURRLOR_ALERT_URL PURRLOR_BACKUP_COPY_TO PURRLOR_BACKUP_KEEP)
 
 say() { printf '\n==> %s\n' "$*"; }
 warn() { printf '!!  %s\n' "$*" >&2; }
@@ -130,6 +130,8 @@ purrlor — look after this Purrlor server
   purrlor restart [service]  restart everything, or one service
   purrlor start | stop       start or stop the whole server
   purrlor update             get the newest code, build it and restart onto it (--check: only look)
+  purrlor update --from DIR  the same with an image that push.sh put into DIR on a faster machine, now and
+                             from then on (--build: build here again)
   purrlor version            the version this server runs
   purrlor doctor             check it from the outside, the way a browser would
   purrlor alerts [url|test|off]  get a message when something's down, a disk is filling up,
@@ -240,34 +242,99 @@ cmd_doctor() {
 
 git_() { git -c safe.directory='*' -C "$DIR" "$@"; }
 
+# image_says KEY -> what push.sh wrote about the image in the folder that images come from.
+image_says() { sed -n "s/^$1=//p" "$(env_get PURRLOR_IMAGES)/image.txt" 2>/dev/null | tail -n1 || true; }
+
 cmd_update() {
-  local check=0 upstream
+  local check=0 upstream target usage="Usage: $NAME update [--check] [--from <folder with an image from push.sh> | --build]"
+  need_root update
   case "${1:-}" in
     "") ;;
     --check) check=1 ;;
-    *) die "Usage: $NAME update [--check]" ;;
+    --from)
+      case "${2:-}" in /*) ;; *) die "$usage (the folder's full path)" ;; esac
+      [ -f "$2/image.txt" ] || die "There's no image in $2. Is the drive connected? crates/deploy/push.sh puts one there, on a faster machine."
+      env_set PURRLOR_IMAGES "${2%/}" ;;
+    --build) env_set PURRLOR_IMAGES "" ;;
+    *) die "$usage" ;;
   esac
-  need_root update
   git_ fetch --quiet || die "Couldn't reach $(git_ remote get-url origin 2>/dev/null || echo origin) to look for updates."
   upstream="$(git_ rev-parse --abbrev-ref '@{upstream}' 2>/dev/null)" || die "This checkout follows no branch. Switch to one (git checkout master) first."
-  if git_ merge-base --is-ancestor "$upstream" HEAD; then
-    echo "Up to date: Purrlor $(version_string)"
-    [ "$check" -eq 0 ] || return 0
+  target="$upstream"
+  if [ -n "$(env_get PURRLOR_IMAGES)" ]; then
+    # The rest of what the image was made from, and nothing newer.
+    target="$(image_says commit)"
+    [ -n "$target" ] || die "There's no image in $(env_get PURRLOR_IMAGES). Is the drive connected? To build here instead: $NAME update --build"
+    git_ merge-base --is-ancestor "$target" "$upstream" 2>/dev/null || die "The image is of ${target:0:12}, which isn't on $upstream. Push that branch first."
+  fi
+  if git_ merge-base --is-ancestor "$target" HEAD; then
+    if [ "$target" = "$upstream" ] || [ "$target" = "$(running_commit)" ]; then
+      echo "Up to date: Purrlor $(version_string)"
+      [ "$check" -eq 0 ] || return 0
+    elif [ -n "$(running_commit)" ] && git_ merge-base --is-ancestor "$target" "$(running_commit)" 2>/dev/null; then
+      # What a newer one did to the database, an older one can't read.
+      die "The image in $(env_get PURRLOR_IMAGES) is older than what runs here. Run push.sh again on the other machine."
+    elif [ "$check" -eq 1 ]; then
+      echo "An update is waiting: an image of Purrlor $(image_says version)"
+      return 10
+    fi
   elif [ "$check" -eq 1 ]; then
     # Exit 10 = an update is waiting, the same as before.
-    echo "An update is waiting: $(git_ rev-list --count "HEAD..$upstream") commit(s) on $upstream"
+    echo "An update is waiting: $(git_ rev-list --count "HEAD..$target") commit(s) on $upstream"
     return 10
   else
-    git_ merge --quiet --ff-only "$upstream" || die "Couldn't fast-forward to $upstream: there are local changes. Check 'git status'."
+    git_ merge --quiet --ff-only "$target" || die "Couldn't fast-forward to $target: there are local changes. Check 'git status'."
   fi
   # This very script may just have been replaced, so carry on in the fresh copy.
   exec "$DIR/purrlor" update-apply
 }
 
+# running_commit -> what the image here was made from, if it came from push.sh.
+running_commit() { docker image inspect -f '{{index .Config.Labels "purrlor.commit"}}' "$(project)-purrlor" 2>/dev/null || true; }
+
+# The image that compose would build, made on another machine.
+load_image() {
+  local from file local_copy
+  from="$(env_get PURRLOR_IMAGES)"
+  file="$(image_says file)"
+  if [ -n "$file" ] && [ "$(image_says commit)" = "$(running_commit)" ]; then
+    echo "  ok   Purrlor $(image_says version) is here already"
+    return 0
+  fi
+  case "$file" in ""|*/*) die "There's no image in $from. Is the drive connected? To build here instead: $NAME update --build" ;; esac
+  case "$(image_says platform)-$(uname -m)" in
+    linux/amd64-x86_64|linux/arm64-aarch64) ;;
+    *) die "The image is for $(image_says platform), and this machine is $(uname -m). Set PURRLOR_PLATFORM for push.sh." ;;
+  esac
+  # Checked and loaded from one copy, so that nothing changes in between.
+  local_copy="$(mktemp)"
+  if ! cp "$from/$file" "$local_copy" || [ "$(sha256sum "$local_copy" | cut -d' ' -f1)" != "$(image_says sha256)" ]; then
+    rm -f "${local_copy:?}"
+    die "$from/$file is damaged or only half there. Nothing was changed. Try again, or run push.sh again."
+  fi
+  docker load -q -i "$local_copy" >/dev/null || { rm -f "${local_copy:?}"; die "Docker couldn't load $from/$file. Nothing was changed."; }
+  rm -f "${local_copy:?}"
+  docker tag purrlor-server:pushed "$(project)-purrlor:latest"
+  docker rmi purrlor-server:pushed >/dev/null 2>&1 || true
+  echo "  ok   Purrlor $(image_says version), made on another machine"
+}
+
+# What setup.sh and an update both do.
+cmd_get_image() {
+  need_root get-image
+  if [ -n "$(env_get PURRLOR_IMAGES)" ]; then
+    say "Loading the image from $(env_get PURRLOR_IMAGES)"
+    load_image
+  else
+    say "Building (the first time takes a while)"
+    compose build
+  fi
+}
+
 cmd_update_apply() {
   need_root update
-  say "Building and restarting (the first build takes a while)"
-  compose build
+  cmd_get_image
+  say "Restarting"
   compose up -d --remove-orphans
   say "Removing images the update left behind"
   docker image prune -f >/dev/null
@@ -829,6 +896,7 @@ main() {
     stop) need_root stop; compose stop ;;
     update) cmd_update "$@" ;;
     update-apply) cmd_update_apply ;;
+    get-image) cmd_get_image ;;
     version) version_string; echo ;;
     doctor) cmd_doctor ;;
     alerts) cmd_alerts "$@" ;;

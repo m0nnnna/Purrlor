@@ -84,13 +84,16 @@ install_packages() {
 }
 for tool in curl openssl git; do have "$tool" || install_packages "$tool" ca-certificates; done
 
-# The server is small, but building it takes memory: there are no ready-made images of the rebuild yet.
+# The server is small, but building it takes memory. SETUP_IMAGES is a folder with an image from push.sh, for a machine that
+# is better at it.
+[ -z "${SETUP_IMAGES:-}" ] || [ -f "$SETUP_IMAGES/image.txt" ] || die "There's no image in $SETUP_IMAGES: crates/deploy/push.sh puts one there."
+BUILDS=1; [ -z "${SETUP_IMAGES:-$(env_get PURRLOR_IMAGES)}" ] || BUILDS=0
 MEMORY=$(awk '/^MemTotal:|^SwapTotal:/ { sum += $2 } END { print int(sum / 1024) }' /proc/meminfo)
 echo "  memory and swap: $MEMORY MB"
-[ "$MEMORY" -ge 3500 ] || warn "Building Purrlor here needs about 4 GB of memory and swap together. Add swap, or the build may be killed."
+[ "$BUILDS" -eq 0 ] || [ "$MEMORY" -ge 3500 ] || warn "Building Purrlor here needs about 4 GB of memory and swap together. Add swap, or the build may be killed."
 FREE=$(df -Pk "$DIR" | awk 'NR == 2 { print int($4 / 1048576) }')
 echo "  free disk: $FREE GB"
-[ "$FREE" -ge 10 ] || warn "The build and the images need about 10 GB, before anyone uploads anything."
+[ "$BUILDS" -eq 0 ] || [ "$FREE" -ge 10 ] || warn "The build and the images need about 10 GB, before anyone uploads anything."
 
 if ! have docker; then
   say "Installing Docker"
@@ -110,6 +113,7 @@ umask 077
 [ ! -f "$ENV_FILE" ] || echo "  There are settings here already. Their secrets and ports are kept."
 touch "$ENV_FILE"
 chmod 600 "$ENV_FILE"
+[ -z "${SETUP_IMAGES:-}" ] || env_set PURRLOR_IMAGES "${SETUP_IMAGES%/}"
 
 # The Purrlor before this one, if it's here, owns the name `purrlor` and its usual ports.
 NAME=purrlor
@@ -249,13 +253,13 @@ fi
 [ "${#ports[@]}" -eq 0 ] || echo "  Behind a router, have it forward them to this machine: they don't go through the proxy."
 
 # ---------------------------------------------------------------------------
-say "Building and starting (the first time takes a while)"
+say "Getting the server and starting it"
 # ---------------------------------------------------------------------------
 
 compose() {
   COMPOSE_PROJECT_NAME="$(env_get COMPOSE_PROJECT_NAME)" docker compose --project-directory "$DIR" -f "$DIR/compose.yml" --env-file "$ENV_FILE" "$@"
 }
-compose build
+"$DIR/purrlor" get-image
 compose up -d --remove-orphans
 PORT="$(env_get PURRLOR_PORT)"
 echo "  waiting for it to answer"

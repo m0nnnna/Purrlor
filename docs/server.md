@@ -40,6 +40,7 @@ makes the secrets, builds, starts, makes your admin account and offers a nightly
 | `purrlor status`, `purrlor doctor` | Is it running, how much is in it; does it answer from outside |
 | `purrlor logs [service]`, `purrlor restart` | |
 | `purrlor update` | The newest code of the branch you cloned, built and started (`--check` only looks) |
+| `purrlor update --from <folder>` | The same, with an image built on another machine: see below |
 | `purrlor alerts <url>` | A message (ntfy, Discord, Slack) when it is down, the disk is filling or a backup failed |
 | `purrlor user list`, `add`, `reset-password`, `remove-second`, `deactivate`, `admin` | People |
 | `purrlor open-signups`, `close-signups` | Whether anyone can make an account (restarts the server) |
@@ -51,6 +52,28 @@ makes the secrets, builds, starts, makes your admin account and offers a nightly
 **Deactivating** can't be undone. The person is signed out, can't sign in, and nobody can have the name. What they
 wrote stays where others can read it, but their posts are no longer public or in the feeds of everyone, and their
 profile is emptied. A Space they own stays theirs, and the command says so.
+
+## Building on another machine
+
+Building takes a slow machine long. A faster one, with Docker and a checkout of the same branch, can do it and leave the image in a folder that both reach, such as a
+network drive:
+
+```bash
+crates/deploy/push.sh /mnt/deploy/purrlor-rust
+```
+
+On the server, with the path that the folder has there:
+
+```bash
+sudo purrlor update --from /mnt/deploy/purrlor-rust
+```
+
+Both remember the folder, so afterwards `crates/deploy/push.sh` and `sudo purrlor update` are enough. What is built is the newest commit, which has to be pushed, since
+the server gets the scripts and settings of the same version with git. A file that is damaged or half copied isn't loaded, nor an image older than what runs.
+`purrlor update --build` goes back to building on the server. For a new server, `SETUP_IMAGES=/mnt/deploy/purrlor-rust` before `setup.sh` does the same
+from the start (`sudo SETUP_IMAGES=… bash crates/deploy/setup.sh`).
+
+**Whoever can write to that folder decides what the server runs.** Let nobody else write there.
 
 ## Other servers
 
