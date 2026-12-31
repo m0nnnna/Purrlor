@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use ciborium::Value;
 use serde::{Deserialize, Serialize};
 
-use crate::{Dm, Embed, Emote, File, Id, Level, LevelSet, Marks, Mentions, Permissions, PostsAt, Secret, SecurityNote, can::Standing};
+use crate::{Dm, Embed, Emote, File, Id, Level, LevelSet, Marks, Mentions, Permissions, PostsAt, Secret, SecurityNote, again, can::Standing};
 
 /// How far along a log an app is. The epoch goes up when a server is restored from a backup, which makes
 /// the old numbers mean something else.
@@ -42,14 +42,13 @@ impl Event {
             (Value::Text("kind".into()), Value::Text(self.kind.clone())),
             (Value::Text("data".into()), self.data.clone()),
         ]);
-        whole.deserialized().ok()
+        again(&whole).ok()
     }
 }
 
+tagged! { "kind" "data" "Change"
 /// The kinds of event.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "data")]
-pub enum Change {
+pub enum Change as ReadChange {
     // In a Space's log.
     #[serde(rename = "space.changed")]
     SpaceChanged(Space),
@@ -158,6 +157,7 @@ pub enum Change {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         level: Option<Level>,
     },
+}
 }
 
 impl Change {
@@ -392,12 +392,11 @@ pub struct Counts {
     pub mentions: i64,
 }
 
+tagged! { "of" beside "Snapshot"
 /// A log's subject as it is now, for an app that is new to it or too far behind.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "of", rename_all = "snake_case")]
 // Each is made once and taken apart right away.
 #[allow(clippy::large_enum_variant)]
-pub enum Snapshot {
+pub enum Snapshot as ReadSnapshot {
     Account {
         account: Account,
         spaces: Vec<Id>,
@@ -427,6 +426,7 @@ pub enum Snapshot {
         #[serde(default)]
         posts: PostsAt,
     },
+}
 }
 
 impl Space {

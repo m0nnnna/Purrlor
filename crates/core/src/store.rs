@@ -1,9 +1,9 @@
 //! The app's own database. Each frame from the server is stored in one transaction together with how far
 //! it gets us, so stopping at any moment leaves a copy that is behind and never one that is wrong.
-use std::{collections::HashMap, fs, path::Path};
+use std::{cell::{Cell, RefCell}, collections::HashMap, fs, path::Path};
 
 use purrlor_protocol::{Account, Action, Change as What, Channel, Code, Counts, Dm, Emote, Event, Id, InCall, Level, LevelSet, LogId, Marks, Member, Message, Permission, Position, PostsAt, Reported, Role, Secret, SecurityNote, Space, Standing, decode, encode};
-use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, config::DbConfig, params};
 use uuid::Uuid;
 
 type Result<T> = rusqlite::Result<T>;
@@ -176,6 +176,16 @@ impl Place {
 
 pub struct Store {
     db: Connection,
+    /// What was read of Spaces. Every screen asks for it whenever anything changed, and it hardly ever did.
+    known: RefCell<Known>,
+    places: Cell<u64>,
+}
+
+/// Spaces as they were read, until something about one is written.
+#[derive(Default)]
+struct Known {
+    spaces: Option<Vec<Space>>,
+    places: HashMap<Id, Option<Place>>,
 }
 
 impl Store {
@@ -294,10 +304,10 @@ impl Store {
 
     /// Leaves nothing: for signing out.
     pub fn erase(&mut self) -> Result<()> {
-        let change = Change(self.db.transaction()?);
-        change.erase()?;
-        change.0.execute("delete from account", [])?;
-        change.0.commit()
+        self.write(|change| {
+            change.erase()?;
+            change.0.execute("delete from account", []).map(|_| ())
+        })
     }
 
     /// Forgets what isn't sent yet: for a second copy of a store whose first will send it.
@@ -320,6 +330,8 @@ impl Store {
         db.pragma_update_and_check(None, "journal_mode", "wal", |_| Ok(()))?;
         // Losing power can cost the last few frames, which the server sends again. Not so for the outbox: see `queue`.
         db.pragma_update(None, "synchronous", "normal")?;
+        // Plans don't depend on what is looked for. Otherwise some are made again each time.
+        db.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
         let version: i32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if version < VERSION {
             let tx = db.transaction()?;
@@ -350,14 +362,24 @@ impl Store {
             tx.pragma_update(None, "user_version", VERSION)?;
             tx.commit()?;
         }
-        Ok(Self { db })
+        Ok(Self { db, known: RefCell::default(), places: Cell::new(0) })
     }
 
     pub fn write<T>(&mut self, work: impl FnOnce(&Change) -> Result<T>) -> Result<T> {
-        let change = Change(self.db.transaction()?);
+        let change = Change(self.db.transaction()?, Cell::new(false));
         let done = work(&change)?;
-        change.0.commit()?;
+        let Change(all, spaces) = change;
+        all.commit()?;
+        if spaces.get() {
+            self.known.take();
+            self.places.set(self.places.get() + 1);
+        }
         Ok(done)
+    }
+
+    /// Goes up when what [`Store::account`] and [`Store::place`] give may have changed.
+    pub fn places_changed(&self) -> u64 {
+        self.places.get()
     }
 
     pub fn logs(&self) -> Result<Vec<(LogId, Position)>> {
@@ -371,7 +393,7 @@ impl Store {
     }
 
     pub fn account(&self) -> Result<Option<Account>> {
-        self.db.query_row("select id, name from account", [], |row| Ok(Account { id: Id(row.get(0)?), name: row.get(1)? })).optional()
+        self.db.prepare_cached("select id, name from account")?.query_row([], |row| Ok(Account { id: Id(row.get(0)?), name: row.get(1)? })).optional()
     }
 
     /// How far a Space's posts are: there are new ones if `last` is over `seen`.
@@ -381,7 +403,12 @@ impl Store {
     }
 
     fn all_spaces(&self) -> Result<Vec<Space>> {
-        self.db.prepare_cached("select data from spaces")?.query_map([], |row| read(row, 0))?.collect()
+        if let Some(spaces) = &self.known.borrow().spaces {
+            return Ok(spaces.clone());
+        }
+        let spaces: Vec<Space> = self.db.prepare_cached("select data from spaces")?.query_map([], |row| read(row, 0))?.collect::<Result<_>>()?;
+        self.known.borrow_mut().spaces = Some(spaces.clone());
+        Ok(spaces)
     }
 
     /// Someone's DMs and the one channel of each, those last written in first.
@@ -414,9 +441,16 @@ impl Store {
 
     /// `None` for a Space this person isn't in.
     pub fn place(&self, space: Id) -> Result<Option<Place>> {
-        let found = self.db.query_row("select data, me from spaces where id = ?1 and me is not null", [space.0], |row| Ok((read(row, 0)?, read(row, 1)?))).optional()?;
-        let Some((there, me)) = found else { return Ok(None) };
-        Ok(Some(Place { space: there, roles: roles(&self.db, space)?, me }))
+        if let Some(place) = self.known.borrow().places.get(&space) {
+            return Ok(place.clone());
+        }
+        let found = self.db.prepare_cached("select data, me from spaces where id = ?1 and me is not null")?.query_row([space.0], |row| Ok((read(row, 0)?, read(row, 1)?))).optional()?;
+        let place = match found {
+            Some((there, me)) => Some(Place { space: there, roles: roles(&self.db, space)?, me }),
+            None => None,
+        };
+        self.known.borrow_mut().places.insert(space, place.clone());
+        Ok(place)
     }
 
     /// A Space's custom emotes by name.
@@ -756,7 +790,8 @@ fn held(db: &Connection, channel: Id) -> Result<Option<Held>> {
 }
 
 /// One transaction's worth of changes.
-pub struct Change<'a>(Transaction<'a>);
+/// Whether it changes the account, a Space, its roles or this person's place in it goes with it.
+pub struct Change<'a>(Transaction<'a>, Cell<bool>);
 
 impl Change<'_> {
     pub fn position(&self, log: LogId) -> Result<Option<Position>> {
@@ -778,6 +813,7 @@ impl Change<'_> {
     }
 
     fn erase(&self) -> Result<()> {
+        self.1.set(true);
         for table in ["logs", "spaces", "roles", "channels", "messages", "emotes", "unknown_events", "outbox", "notes", "levels", "security", "calls", "kept", "pins", "posts_at", "blocked", "nsfw_mine"] {
             self.0.execute(&format!("delete from {table}"), [])?;
         }
@@ -786,6 +822,7 @@ impl Change<'_> {
 
     /// Whose store this is. If it was someone else's, nothing of theirs is left.
     pub fn set_account(&self, account: &Account) -> Result<()> {
+        self.1.set(true);
         let before: Option<Uuid> = self.0.query_row("select id from account", [], |row| row.get(0)).optional()?;
         if before.is_some_and(|before| before != account.id.0) {
             self.erase()?;
@@ -874,6 +911,7 @@ impl Change<'_> {
     }
 
     pub fn set_space(&self, space: &Space) -> Result<()> {
+        self.1.set(true);
         self.0.execute("delete from coming where space = ?1", [space.id.0])?;
         self.0.execute("insert into spaces (id, data) values (?1, ?2) on conflict do update set data = ?2", params![space.id.0, encode(space)]).map(|_| ())
     }
@@ -882,6 +920,7 @@ impl Change<'_> {
     pub fn set_me(&self, space: Id, member: &Member) -> Result<bool> {
         let mine = self.account()?.is_some_and(|account| account.id == member.account);
         if mine {
+            self.1.set(true);
             self.0.execute("update spaces set me = ?2 where id = ?1", params![space.0, encode(member)])?;
         }
         Ok(mine)
@@ -892,11 +931,13 @@ impl Change<'_> {
     }
 
     pub fn set_role(&self, space: Id, role: &Role) -> Result<()> {
+        self.1.set(true);
         self.0.execute("insert into roles (id, space, data) values (?1, ?2, ?3) on conflict do update set data = ?3", params![role.id.0, space.0, encode(role)]).map(|_| ())
     }
 
     /// Nobody holds it any more, and channels say nothing about it.
     pub fn forget_role(&self, space: Id, role: Id) -> Result<()> {
+        self.1.set(true);
         self.0.execute("delete from roles where id = ?1", [role.0])?;
         let me: Option<Member> = self.0.query_row("select me from spaces where id = ?1 and me is not null", [space.0], |row| read(row, 0)).optional()?;
         if let Some(mut me) = me {
@@ -915,6 +956,7 @@ impl Change<'_> {
     }
 
     pub fn forget_space(&self, space: Id) -> Result<()> {
+        self.1.set(true);
         self.forget_log(LogId::Space(space))?;
         for channel in self.channel_ids(space)? {
             self.forget_channel(channel)?;

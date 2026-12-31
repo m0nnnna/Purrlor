@@ -232,6 +232,9 @@ pub struct App {
     pub client: Signal<Option<Rc<Handle>>>,
     /// Goes up when the store may have changed.
     tick: Signal<u64>,
+    /// Goes up when the account, a Space or this person's place in one may have changed. Every message and post drawn
+    /// asks for those, and would be drawn again each time anything at all happens.
+    places: Signal<u64>,
     pub status: Signal<Status>,
     pub at: Signal<At>,
     pub open: Signal<Option<Open>>,
@@ -314,6 +317,7 @@ impl App {
         let app = Self {
             client: use_signal(|| None),
             tick: use_signal(|| 0),
+            places: use_signal(|| 0),
             status: use_signal(|| Status::Connecting),
             at: use_signal(|| At::read(&host::path())),
             open: use_signal(|| None),
@@ -349,7 +353,7 @@ impl App {
         }
         spawn(host::keep_saved(client.clone()));
         let (mut changed, mut status) = (client.changed(), client.status());
-        let (mut last, mut close) = (0, 0);
+        let (mut last, mut close, mut places) = (0, 0, None);
         loop {
             // One thing after the other is drawn at once. A burst, such as every Space on a new device, isn't drawn
             // piece by piece: each time looks everything up again.
@@ -365,6 +369,10 @@ impl App {
             }
             changed.borrow_and_update();
             *self.tick.write() += 1;
+            let there = client.store(|store| store.places_changed());
+            if places.replace(there) != Some(there) {
+                *self.places.write() += 1;
+            }
             let news = futures_util::future::select(Box::pin(changed.changed()), Box::pin(status.changed())).await;
             let replaced = self.client.peek().as_ref().is_none_or(|there| !Rc::ptr_eq(&there.0, &client));
             if replaced || matches!(news, futures_util::future::Either::Left((Err(_), _)) | futures_util::future::Either::Right((Err(_), _))) {
@@ -406,11 +414,16 @@ impl App {
     }
 
     pub fn account(&self) -> Option<Account> {
-        self.look(|store| store.account())
+        self.look_at_places(|store| store.account())
     }
 
     pub fn place(&self, space: Id) -> Option<Place> {
-        self.look(|store| store.place(space))
+        self.look_at_places(|store| store.place(space))
+    }
+
+    fn look_at_places<T: Default>(&self, work: impl FnOnce(&mut Store) -> Result<T, purrlor_core::Broken>) -> T {
+        self.places.read();
+        self.client.read().as_ref().and_then(|handle| handle.0.store(work).ok()).unwrap_or_default()
     }
 
     pub fn channels(&self, space: Id) -> Vec<Badge> {

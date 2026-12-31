@@ -2,7 +2,7 @@
 //! page can be odd, but never more than the editor could make. `docs/protocol.md`, "Pages".
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 
-use crate::{File, Id, Person, Player};
+use crate::{File, Id, Person, Player, again};
 
 /// Parts of a page.
 pub const MAX_BLOCKS: usize = 40;
@@ -29,7 +29,7 @@ pub const SIGNATURES: usize = 30;
 
 /// Something from a later version is as if it had been left out, and doesn't keep the rest from being read.
 fn or_default<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(from: D) -> Result<T, D::Error> {
-    Ok(ciborium::Value::deserialize(from)?.deserialized().unwrap_or_default())
+    Ok(again(&ciborium::Value::deserialize(from)?).unwrap_or_default())
 }
 
 macro_rules! choices {
@@ -61,15 +61,23 @@ choices! { /// How a picture fills the background: all of it once, or as often a
     Fit: Fill, Tile }
 choices! { Stroke: Line, Dots }
 
+tagged! { "back" "data" "Background" "snake_case"
 /// What is behind everything. The page's own colour is under it.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(tag = "back", content = "data", rename_all = "snake_case")]
-pub enum Background {
-    #[default]
+#[derive(Eq)]
+pub enum Background as ReadBackground {
     Plain,
     /// From one colour to another, `turn` degrees around.
     Blend { from: String, to: String, turn: u16 },
     Picture { file: File, #[serde(default)] fit: Fit },
+}
+}
+
+// Not derived, which would put its mark in what is read too.
+#[allow(clippy::derivable_impls)]
+impl Default for Background {
+    fn default() -> Self {
+        Self::Plain
+    }
 }
 
 /// How a page looks. Colours are `#rrggbb`.
@@ -128,10 +136,10 @@ impl PageStyle {
     }
 }
 
+tagged! { "block" "data" "PageBlock" "snake_case"
 /// A part of a page. For files the server takes `media` from these and says the rest itself.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "block", content = "data", rename_all = "snake_case")]
-pub enum PageBlock {
+#[derive(Eq)]
+pub enum PageBlock as ReadPageBlock {
     Text {
         #[serde(default)]
         title: String,
@@ -219,6 +227,7 @@ pub enum PageBlock {
     },
     /// From a later version.
     Unknown,
+}
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -315,8 +324,8 @@ impl<'de> Deserialize<'de> for Page {
     fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
         let blocks = Vec::<ciborium::Value>::deserialize(from)?;
         Ok(Self(blocks.into_iter().map(|block| {
-            block.deserialized().or_else(|_| {
-                block.deserialized().map(|Before::Gallery { files }| {
+            again(&block).or_else(|_| {
+                again(&block).map(|Before::Gallery { files }| {
                     let pieces = files.into_iter().map(|file| Piece { file, ..Piece::default() }).collect();
                     PageBlock::Gallery { title: String::new(), side: Side::Left, albums: vec![Album { pieces, ..Album::default() }] }
                 })

@@ -56,6 +56,12 @@ pub fn encode<T: Serialize>(value: &T) -> Vec<u8> {
     out
 }
 
+/// Reads a part that was kept as it came. Through bytes, so that all that is ever read comes from the same place:
+/// a browser would otherwise download the code for each kind once more.
+pub fn again<T: DeserializeOwned>(value: &ciborium::Value) -> Result<T, String> {
+    decode(&encode(value))
+}
+
 /// A frame from the wire. The error is for the log, not for people.
 pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
     ciborium::from_reader(bytes).map_err(|error| error.to_string())

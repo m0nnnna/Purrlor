@@ -637,10 +637,13 @@ async fn talk(shared: &Shared, to: &mut Out, from: &mut In, greeted: &mut bool) 
                     }
                 };
                 let welcome = matches!(frame, FromServer::Welcome { .. });
+                let nothing = matches!(frame, FromServer::Pong);
                 let (verdict, answers) = {
                     let mut engine = shared.engine();
                     (engine.receive(frame, now()), engine.answers())
                 };
+                // What someone waited for goes to them. Nothing else is different, so nobody has to look again.
+                let nothing = nothing || !answers.is_empty();
                 for (id, answer) in answers {
                     if let Some(waiting) = shared.waiting().remove(&id) {
                         let _ = waiting.send(answer);
@@ -650,7 +653,9 @@ async fn talk(shared: &Shared, to: &mut Out, from: &mut In, greeted: &mut bool) 
                     *greeted = true;
                     shared.set(Status::Online);
                 }
-                shared.change();
+                if !nothing {
+                    shared.change();
+                }
                 match verdict {
                     Ok(Verdict::Go) => {}
                     Ok(Verdict::Again(wait)) => return Over::Asked(wait),

@@ -751,9 +751,8 @@ pub struct Address {
     pub query: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "got", content = "data")]
-pub enum Answer {
+tagged! { "got" "data" "Answer"
+pub enum Answer as ReadAnswer {
     #[serde(rename = "members")]
     Members { members: Vec<Member>, more: bool },
     #[serde(rename = "invites")]
@@ -868,13 +867,31 @@ pub enum Answer {
     #[serde(other)]
     Unknown,
 }
+}
 
+/// Reads a failure with its request beside it. Written out, since serde would read it through a buffer.
+fn refused<'de, D: serde::Deserializer<'de>>(from: D) -> Result<(Option<u64>, Failure), D::Error> {
+    #[derive(Deserialize)]
+    struct Refused {
+        #[serde(default)]
+        id: Option<u64>,
+        code: Code,
+        #[serde(default)]
+        wait: Option<u64>,
+        #[serde(default)]
+        reference: Option<String>,
+        #[serde(default)]
+        word: Option<String>,
+    }
+    let Refused { id, code, wait, reference, word } = Refused::deserialize(from)?;
+    Ok((id, Failure { code, wait, reference, word }))
+}
+
+tagged! { "t" beside "FromServer"
 /// What a server sends.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "t", rename_all = "snake_case")]
 // A snapshot is the largest, and there is never more than one of these at a time.
 #[allow(clippy::large_enum_variant)]
-pub enum FromServer {
+pub enum FromServer as ReadFromServer {
     Welcome { protocol: u32, session: Id, #[serde(default)] features: Vec<String>, time: i64, limits: Limits },
     /// Everything from `from` to `to` in a log. Events left out (a channel that isn't open, or one this
     /// person can't see) are still covered, so they don't look like a gap.
@@ -904,9 +921,11 @@ pub enum FromServer {
         messages: Vec<Message>,
     },
     /// Answers `get`.
+    #[serde(deserialize_with = "crate::tagged::with_id")]
     Got { id: u64, #[serde(flatten)] answer: Answer },
     /// The action is done, as this number in this log.
     Done { id: u64, log: LogId, n: i64 },
+    #[serde(deserialize_with = "refused")]
     Error {
         /// The request it is about; absent when it is about the connection, which then closes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -956,6 +975,7 @@ pub enum FromServer {
     },
     #[serde(other)]
     Unknown,
+}
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

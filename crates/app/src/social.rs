@@ -630,6 +630,8 @@ pub fn allowed(app: App, audience: Audience, permission: Permission) -> bool {
 /// Why someone can't write in a Space, if they are timed out there.
 pub fn timed_out(app: App, audience: Audience) -> Option<String> {
     let Audience::Space(space) = audience else { return None };
+    // It ends by itself, so what is drawn looks again whenever something happens.
+    app.changed();
     let until = app.place(space)?.me.timeout;
     (until > now()).then(|| format!("You are timed out until {}.", words::moment(until, now())))
 }

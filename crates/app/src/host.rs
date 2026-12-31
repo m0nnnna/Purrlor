@@ -1,16 +1,22 @@
 //! What a browser and a desktop do differently: where the app's copy is kept, how requests are signed in, and
 //! what time it is here.
-use purrlor_core::{Store, protocol::{Code, Failure}};
+use purrlor_core::{Store, protocol::{Code, Failure, decode, encode}};
 use serde_json::Value;
 
 pub use here::*;
+
+/// Reads what JSON says. By way of CBOR, which all of these are read from anyway: a browser would otherwise download
+/// the code for each of them twice.
+pub fn from_json<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T, String> {
+    decode(&encode(value))
+}
 
 /// What came of a request. No connection counts as the server being offline.
 fn answered(status: u16, body: Value) -> Result<Value, Failure> {
     match status {
         200..=299 => Ok(body),
         0 => Err(Code::HomeOffline.into()),
-        _ => Err(serde_json::from_value(body).unwrap_or(Code::ServerError.into())),
+        _ => Err(from_json(&body).unwrap_or(Code::ServerError.into())),
     }
 }
 

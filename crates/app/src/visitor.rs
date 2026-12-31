@@ -18,7 +18,7 @@ pub fn shows(at: &At) -> bool {
 
 async fn get<T: serde::de::DeserializeOwned>(path: String) -> Result<T, Failure> {
     let answer = host::request("GET", &path, None).await?;
-    serde_json::from_value(answer).map_err(|_| Code::Unknown.into())
+    host::from_json(&answer).map_err(|_| Code::Unknown.into())
 }
 
 #[component]

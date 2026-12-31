@@ -39,6 +39,11 @@ decided by `protocol/src/can.rs` alone, and `server/tests/roles.rs` tries to get
 screens (one of them needs Playwright's whole Chromium, since the headless shell shows no notifications); give it one's name to run only that, and `SHOTS=folder` for pictures. `dev/speed.mjs` measures the app
 against the plan's targets: run it on the full build, with nothing else going on.
 
+Three things keep it there. `App::look` runs again whenever anything at all changed, so nothing that is drawn many
+times, such as a message or a post, may use it: `App::account` and `App::place` only look again when those changed. A plain
+answer from the server changes nothing, so it wakes nobody but who asked. And the large enums of the protocol are read by
+`protocol/src/tagged.rs`, since what serde makes for them was a tenth of the download.
+
 `dev/calls.mjs` makes real calls between browsers with made-up cameras and microphones, through the LiveKit of
 `dev/compose.yml`, which tells whatever server listens on port 57883: one run at a time.
 

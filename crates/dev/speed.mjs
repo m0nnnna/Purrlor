@@ -87,8 +87,9 @@ try {
     devtools.on('Network.webSocketFrameReceived', ({ response }) => (bytes += response.payloadData.length * 0.75));
     const from = Date.now();
     await page.goto(origin + path, { waitUntil: 'commit' });
-    await page.locator('.text', { hasText: 'Message 15000.' }).waitFor({ timeout: 60000 });
-    return { page, devtools, took: Date.now() - from, bytes };
+    // Looked for in every frame. Playwright's own waiting looks twice a second in the end.
+    const there = await page.waitForFunction(() => [...document.querySelectorAll('.text')].some((text) => text.textContent.includes('Message 15000.')) && performance.timeOrigin + performance.now(), null, { polling: 'raf', timeout: 60000 });
+    return { page, devtools, took: (await there.jsonValue()) - from, bytes };
   };
 
   const slow = await browser.newContext({ storageState: state, viewport: { width: 390, height: 780 }, isMobile: true, hasTouch: true });

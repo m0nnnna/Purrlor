@@ -6,7 +6,7 @@ use dioxus::prelude::*;
 use futures_channel::oneshot;
 use purrlor_core::{Client, OldLine, OldPart, OldPiece, OldShelf, OldTalk, Status, now, old_id, protocol::{Action, Code, File, Id}};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::{chat::Text, host, dms::use_privacy, files::Files, page::{self, use_page}, state::{App, Ask, At, Open, use_app}, ui::{Avatar, Icon, Spinner}, upload::{self, Sending, use_uploads}, words};
 
@@ -300,7 +300,7 @@ pub fn Bringing() -> Element {
     };
     use_page("bring", PICK, move |news| {
         if !news["book"].is_null() {
-            let Ok(book) = serde_json::from_value::<Book>(Value::clone(&news["book"])) else { return app.say_bad("That file can't be read.") };
+            let Ok(book) = host::from_json::<Book>(&news["book"]) else { return app.say_bad("That file can't be read.") };
             let book = Rc::new(book);
             let Some(by) = news["by"].as_str().map(str::to_owned) else { return begin(book, false) };
             spawn(async move {
@@ -312,7 +312,7 @@ pub fn Bringing() -> Element {
             });
         } else if news["piece"].is_array()  || news["gone"].is_boolean() {
             if let Some(tell) = asked.write().take() {
-                let _ = tell.send(serde_json::from_value(Value::clone(&news["piece"])).map_err(drop));
+                let _ = tell.send(host::from_json(&news["piece"]).map_err(drop));
             }
         } else if let Some(why) = news["failed"].as_str() {
             app.say_bad(match why {

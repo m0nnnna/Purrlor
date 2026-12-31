@@ -130,7 +130,7 @@ pub enum News {
 /// Reads what it knows, so that one thing from a later version doesn't lose the others.
 fn each<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<News>, D::Error> {
     let news = Vec::<ciborium::Value>::deserialize(from)?;
-    Ok(news.into_iter().map(|one| one.deserialized().unwrap_or(News::Unknown)).collect())
+    Ok(news.into_iter().map(|one| crate::again(&one).unwrap_or(News::Unknown)).collect())
 }
 
 /// What the server that is followed sends.

@@ -2270,6 +2270,8 @@ const parts = {
       listen('nutmeg, reading', reader);
       await reader.goto(`${origin}/s/${space}/${channel}${search}`);
       await seen(reader, 'Message 1200.');
+      // The newest few are drawn first, and there is nothing to scroll yet.
+      await reader.waitForFunction(() => { const list = document.querySelector('.scroller'); return list.scrollHeight > list.clientHeight + 200; });
       const all = await reader.evaluate(scrollBack);
       assert.equal(all.numbers.length, 1200, `${name}: all of them, ${all.numbers.length}`);
       assert(all.numbers.every((number, at) => number === at + 1), `${name}: in order`);
@@ -2285,6 +2287,35 @@ const parts = {
       await context.close();
     };
     await Promise.all([['the browser holds the page still', ''], ['we hold it still', '?ownanchor']].map(read));
+
+    // On a slow network someone is at the very top before older messages come. They stay with what they were reading.
+    const context = await browser.newContext({ viewport: { width: 1000, height: 700 }, storageState: await page.context().storageState() });
+    await context.routeWebSocket(/\/live/, (socket) => {
+      const server = socket.connectToServer();
+      server.onMessage((frame) => setTimeout(() => socket.send(frame), 1500));
+    });
+    const reader = await context.newPage();
+    listen('nutmeg, far away', reader);
+    await reader.goto(`${origin}/s/${space}/${channel}`);
+    await seen(reader, 'Message 1200.');
+    const [was, is] = await reader.evaluate(async () => {
+      const list = document.querySelector('.scroller');
+      const frame = () => new Promise((done) => requestAnimationFrame(done));
+      const first = () => list.querySelector('.line .text');
+      // All that is here already comes at once. Then there is a wait.
+      for (let held = null, since = performance.now(); performance.now() - since < 500; ) {
+        list.scrollTop = 0;
+        await frame();
+        if (held !== first() || list.scrollTop > 0) [held, since] = [first(), performance.now()];
+      }
+      const row = first();
+      const at = row.getBoundingClientRect().top;
+      const end = performance.now() + 20000;
+      while (first() === row && performance.now() < end) await frame();
+      return [at, first() === row ? 'nothing came' : row.getBoundingClientRect().top];
+    });
+    assert(Math.abs(was - is) < 40, `at the top: from ${was} to ${is}`);
+    await context.close();
   },
 
   /** Direct messages: only the people in one can read them. With files, a second tab, a group, and people checking
@@ -3551,7 +3582,8 @@ async function scrollBack() {
     for (const [number, at] of after) {
       if (number) numbers.add(number);
       const was = before.get(number);
-      if (was !== undefined && at > 0 && at < innerHeight && Math.abs(at - was - moved) > 1 && jumps.length < 5) jumps.push([number, Math.round(at - was - moved)]);
+      // A busy browser may drop a step that a script takes, and nothing moves. That is no jump.
+      if (was !== undefined && at > 0 && at < innerHeight && Math.abs(at - was - moved) > 1 && Math.abs(at - was) > 1 && jumps.length < 5) jumps.push([number, Math.round(at - was - moved)]);
     }
   }
   return { numbers: [...numbers].sort((a, b) => a - b), jumps, most };

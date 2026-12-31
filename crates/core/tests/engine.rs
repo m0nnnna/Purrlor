@@ -298,8 +298,10 @@ fn leaving_a_space_leaves_nothing_of_it() {
     let mut test = Test::new();
     test.open(10, true, vec![message(10, "private")]);
     test.send("unsent");
+    assert!(test.engine.store.place(test.space).unwrap().is_some() && test.engine.store.spaces().unwrap().len() == 1);
     test.take(FromServer::Gone { log: LogId::Space(test.space) });
     let store = &test.engine.store;
+    assert!(store.place(test.space).unwrap().is_none());
     assert!(store.spaces().unwrap().is_empty() && store.outbox().unwrap().is_empty() && store.messages(test.channel, None, 9).unwrap().is_empty());
     // Asked back in: the channel is still on the screen, so it opens by itself.
     test.engine.outgoing();
@@ -308,12 +310,23 @@ fn leaving_a_space_leaves_nothing_of_it() {
 }
 
 #[test]
+fn signing_out_leaves_no_space_behind() {
+    let mut test = Test::new();
+    let store = &mut test.engine.store;
+    assert!(store.place(test.space).unwrap().is_some() && store.spaces().unwrap().len() == 1);
+    store.erase().unwrap();
+    assert!(store.place(test.space).unwrap().is_none() && store.spaces().unwrap().is_empty() && store.account().unwrap().is_none());
+}
+
+#[test]
 fn someone_else_signing_in_finds_nothing() {
     let mut test = Test::new();
     test.open(10, true, vec![message(10, "private")]);
     let account = Account { id: Id::new(), name: "@luna:purr.example".into() };
+    assert!(test.engine.store.place(test.space).unwrap().is_some());
     test.take(FromServer::Snapshot { log: LogId::Account(account.id), at: Position { epoch: 1, n: 1 }, state: Snapshot::Account { account, spaces: vec![], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![] } });
     assert!(test.engine.store.spaces().unwrap().is_empty() && test.shown().is_empty());
+    assert!(test.engine.store.place(test.space).unwrap().is_none());
     assert_eq!(test.engine.store.logs().unwrap().len(), 1);
 }
 
@@ -392,6 +405,10 @@ fn roles_and_channels_follow_their_events() {
     assert_eq!(now.standing().rank(), 2);
     test.batch(16, 16, vec![event(16, None, Change::RoleDeleted { role: helper })]);
     assert!(place(&test).me.roles.is_empty() && !place(&test).can(Permission::MessagePin, None, 0));
+    // A message changes nothing of that, so what is drawn by it stays.
+    let before = test.engine.store.places_changed();
+    test.send("hello");
+    assert_eq!(test.engine.store.places_changed(), before);
 
     // A category is followed by what is in it, wherever that came in.
     let under = |parent, channel| Channel { parent: Some(parent), ..channel };

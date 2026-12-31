@@ -8,10 +8,10 @@ pub const MAX_REASON: usize = 1000;
 pub const MAX_WORDS: usize = 500;
 pub const MAX_WORD: usize = 100;
 
+tagged! { "of" beside "Reported"
 /// What a report is about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "of", rename_all = "snake_case")]
-pub enum Reported {
+#[derive(Copy, Eq)]
+pub enum Reported as ReadReported {
     Message { space: Id, channel: Id, message: Id },
     Post { post: Id },
     Comment { post: Id, comment: Id },
@@ -20,6 +20,7 @@ pub enum Reported {
     Person { account: Id },
     #[serde(other)]
     Unknown,
+}
 }
 
 /// How a report was dealt with.

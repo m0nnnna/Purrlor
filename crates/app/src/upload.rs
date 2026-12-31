@@ -228,7 +228,7 @@ fn uploads(element: String, most: usize, secret: bool, videos: bool, refuse: imp
         }
         let Some(key) = news["key"].as_u64() else { return };
         if news["closed"].is_object() {
-            let Ok(Closed { kind, size, width, height, sealed, key: opens }) = serde_json::from_value(news["closed"].clone()) else { return };
+            let Ok(Closed { kind, size, width, height, sealed, key: opens }) = crate::host::from_json(&news["closed"]) else { return };
             // One that is too large already says so.
             if list.peek().iter().any(|one| one.key == key && one.failed.is_some()) {
                 return page::call("unpick", &[json!(key)]);
@@ -242,7 +242,7 @@ fn uploads(element: String, most: usize, secret: bool, videos: bool, refuse: imp
         } else if let Some(sent) = news["sent"].as_u64() {
             change(list, key, |one| one.sent = sent);
         } else if news["done"].is_object() {
-            let file: Option<File> = serde_json::from_value(news["done"].clone()).ok();
+            let file: Option<File> = crate::host::from_json(&news["done"]).ok();
             change(list, key, |one| {
                 one.file = file.map(|file| match one.closed.take() {
                     Some(closed) => File { media: file.media, name: one.name.clone(), ..closed },
@@ -250,7 +250,7 @@ fn uploads(element: String, most: usize, secret: bool, videos: bool, refuse: imp
                 });
             });
         } else if news["failed"].is_string() {
-            let code: Code = serde_json::from_value(Value::clone(&news["failed"])).unwrap_or(Code::ServerError);
+            let code: Code = crate::host::from_json(&news["failed"]).unwrap_or(Code::ServerError);
             change(list, key, |one| one.failed = Some(why(code).into()));
         }
     });

@@ -31,6 +31,11 @@ window.purrlor = (() => {
     let wheeled = -Infinity;
     let anchor = null;
     let offset = 0;
+    // The topmost row and where it was. At the very top no browser holds the page still: what comes there would
+    // push everything down.
+    let head = null;
+    let headAt = 0;
+    const place = (row) => row.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop;
     if (!anchors) list.style.overflowAnchor = 'none';
     const last = () => list.dataset.last === 'true';
     const end = () => list.scrollHeight - list.clientHeight;
@@ -56,7 +61,7 @@ window.purrlor = (() => {
     };
     const look = () => {
       frame = 0;
-      if (waiting) return;
+      if (waiting || !lists.has(id)) return;
       const older = list.dataset.first !== 'true' && list.scrollTop < NEAR;
       const newer = !last() && end() - list.scrollTop < NEAR;
       if (older || newer) {
@@ -64,7 +69,8 @@ window.purrlor = (() => {
         tell({ more: older && (list.scrollTop < end() - list.scrollTop || !newer) ? 'older' : 'newer' });
       }
     };
-    const soon = () => (frame ||= requestAnimationFrame(look));
+    // Once this frame is painted: new rows are made then, and the next frame only has to paint them.
+    const soon = () => (frame ||= requestAnimationFrame(() => setTimeout(look)));
     const settle = () => {
       // They may have scrolled since we last heard: that is theirs, and only the rest is ours to undo.
       const theirs = anchors ? 0 : before - list.scrollTop;
@@ -74,7 +80,12 @@ window.purrlor = (() => {
       else if (!anchors && anchor?.isConnected) {
         const moved = anchor.getBoundingClientRect().top - list.getBoundingClientRect().top - offset - theirs;
         if (Math.abs(moved) > 0.5) list.scrollTop += moved;
+      } else if (anchors && head?.isConnected && list.scrollTop <= 0) {
+        const moved = place(head) - headAt;
+        if (moved > 0.5) list.scrollTop = moved;
       }
+      head = rows()[0] ?? null;
+      headAt = head ? place(head) : 0;
       before = list.scrollTop;
       remember();
       soon();

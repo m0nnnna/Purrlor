@@ -18,7 +18,10 @@ const quick = process.argv[2] === '--quick';
 const profile = quick ? 'web-quick' : 'web';
 const to = resolve(process.argv[quick ? 3 : 2] ?? join(crates, 'target/web'));
 const made = join(crates, 'target/web-parts');
-const run = (program, ...args) => execFileSync(program, args, { cwd: crates, stdio: 'inherit' });
+// SQLite comes with everything switched on. The app's saved copy uses none of this, and it would be downloaded.
+const unused = ['FTS5', 'RTREE', 'SESSION', 'PREUPDATE_HOOK', 'DBPAGE_VTAB', 'DBSTAT_VTAB', 'BYTECODE_VTAB', 'STMTVTAB', 'MATH_FUNCTIONS', 'OFFSET_SQL_FUNC', 'COLUMN_METADATA', 'UNLOCK_NOTIFY'];
+const env = { ...process.env, SQLITE_WASM_RS_FLAGS: [...unused.map((name) => `-USQLITE_ENABLE_${name}`), '-DSQLITE_OMIT_JSON'].join(' ') };
+const run = (program, ...args) => execFileSync(program, args, { cwd: crates, stdio: 'inherit', env });
 
 run('cargo', 'build', '-p', 'purrlor-app', '--features', 'web', '--profile', profile, '--target', 'wasm32-unknown-unknown', '--locked');
 rmSync(made, { recursive: true, force: true });

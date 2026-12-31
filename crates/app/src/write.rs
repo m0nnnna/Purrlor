@@ -79,7 +79,7 @@ pub fn Writer(
     use_context_provider(|| Emotes(emotes));
     let mut files = use_uploads_checked(id.clone(), MAX_POST_FILES, false, videos, |_, _, _| None);
     use_hook(|| {
-        let had: Vec<File> = serde_json::from_value(kept["files"].clone()).unwrap_or_default();
+        let had: Vec<File> = crate::host::from_json(&kept["files"]).unwrap_or_default();
         files.write().extend(had.into_iter().enumerate().map(|(at, file)| Sending::kept(KEPT_KEY + at as u64, file)));
     });
     let keep = use_callback({
