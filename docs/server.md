@@ -68,6 +68,13 @@ On the server, with the path that the folder has there:
 sudo purrlor update --from /mnt/deploy/purrlor-rust
 ```
 
+Or with the script that lies beside the image. It first copies the image into the server's own folder (`images/` in the clone, the newest
+two), also works where the server is older than this, and is run again for each new image:
+
+```bash
+sudo bash /mnt/deploy/purrlor-rust/update-from-share.sh /opt/purrlor-test
+```
+
 Both remember the folder, so afterwards `crates/deploy/push.sh` and `sudo purrlor update` are enough. What is built is the newest commit, which has to be pushed, since
 the server gets the scripts and settings of the same version with git. A file that is damaged or half copied isn't loaded, nor an image older than what runs.
 `purrlor update --build` goes back to building on the server. For a new server, `SETUP_IMAGES=/mnt/deploy/purrlor-rust` before `setup.sh` does the same

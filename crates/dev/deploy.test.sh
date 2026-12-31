@@ -273,7 +273,7 @@ export GIT_CONFIG_GLOBAL="$WORK/gitconfig" GIT_CONFIG_NOSYSTEM=1
 git config --global user.name Test; git config --global user.email test@example.com; git config --global init.defaultBranch main
 git init -q --bare "$PUBLISHED"; git clone -q "$PUBLISHED" "$FAST" 2>/dev/null
 mkdir -p "$FAST/crates/deploy" "$DRIVE"
-cp "$HERE/../deploy/purrlor" "$HERE/../deploy/push.sh" "$HERE/../deploy/compose.yml" "$HERE/../deploy/Dockerfile" "$FAST/crates/deploy/"
+cp "$HERE/../deploy/purrlor" "$HERE/../deploy/push.sh" "$HERE/../deploy/update-from-share.sh" "$HERE/../deploy/compose.yml" "$HERE/../deploy/Dockerfile" "$FAST/crates/deploy/"
 printf 'deploy/.push-to\n' > "$FAST/crates/.gitignore"
 commit() { echo "$1" > "$FAST/crates/note"; git -C "$FAST" add -A; git -C "$FAST" commit -qm "$1"; }
 publish() { git -C "$FAST" push -q origin main 2>/dev/null; }
@@ -312,6 +312,23 @@ slow update; code=$?; check "nor one for another kind of machine" '[ $code -ne 0
 mv "$DRIVE" "$DRIVE.away"
 slow update; code=$?; check "the drive isn't connected" '[ $code -ne 0 ] && grep -q "Is the drive connected" <<<"$out" && ! grep -q "up -d" "$LOG"'
 slow update --build; code=$?; check "building here again" '[ $code -eq 0 ] && grep -q "compose .* build" "$LOG"'
+
+# The script that push.sh leaves beside the image.
+sed -i '/^PURRLOR_IMAGES=/d' "$WORK/env5"
+shared() { reset_log; out="$(PURRLOR_ENV_FILE="$SLOW/crates/deploy/.env" bash "$DRIVE/images/update-from-share.sh" "$@" 2>&1 </dev/null)"; }
+mv "$DRIVE.away" "$DRIVE"; commit four; publish; push_it; BEFORE="$(head_of "$SLOW")"
+shared "$WORK/nowhere"; code=$?; check "the script: no server in that folder" '[ $code -ne 0 ] && grep -q "isn.t a clone" <<<"$out"'
+shared "$SLOW"; code=$?; check "nor one that isn't set up" '[ $code -ne 0 ] && grep -q "setup.sh" <<<"$out" && [ ! -e "$SLOW/images" ]'
+cp "$WORK/env5" "$SLOW/crates/deploy/.env"
+FILE="purrlor-server-$(head_of "$FAST" | cut -c1-12).tar.gz"
+cp "$DRIVE/images/$FILE" "$WORK/whole"; truncate -s 20 "$DRIVE/images/$FILE"
+shared "$SLOW"; code=$?; check "half an image isn't taken" '[ $code -ne 0 ] && grep -q "Nothing was changed" <<<"$out" && [ -z "$(ls -A "$SLOW/images")" ] && [ "$(head_of "$SLOW")" = "$BEFORE" ] && [ ! -s "$LOG" ]'
+cp "$WORK/whole" "$DRIVE/images/$FILE"
+shared "$SLOW"; code=$?
+check "a whole one is, and the server starts it" '[ $code -eq 0 ] && cmp -s "$WORK/whole" "$SLOW/images/$FILE" && [ "$(head_of "$SLOW")" = "$(head_of "$FAST")" ] && grep -q "docker load" "$LOG" && grep -q "up -d" "$LOG" && ! grep -q " build" "$LOG"'
+shared "$SLOW"; code=$?; check "again: nothing new to load" '[ $code -eq 0 ] && ! grep -q "docker load" "$LOG"'
+for word in five six; do commit "$word"; publish; push_it; shared "$SLOW"; done
+check "two images are kept" '[ "$(find "$SLOW/images" -name "purrlor-server-*" | wc -l)" -eq 2 ] && [ -f "$SLOW/images/purrlor-server-$(head_of "$FAST" | cut -c1-12).tar.gz" ]'
 
 # --- people --------------------------------------------------------------------------------------
 

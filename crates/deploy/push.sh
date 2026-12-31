@@ -43,9 +43,13 @@ cp "$WORK/image.tar.gz" "$PART"
 mv -f "$PART" "$TO/purrlor-server-${COMMIT:0:12}.tar.gz"
 printf 'commit=%s\nversion=%s\nplatform=%s\nfile=%s\nsha256=%s\n' "$COMMIT" "${VERSION#v}" "$PLATFORM" "purrlor-server-${COMMIT:0:12}.tar.gz" "$SUM" > "$WORK/image.txt"
 cp "$WORK/image.txt" "$TO/image.txt"
+# From what was committed, as the image is.
+cp "$WORK/deploy/update-from-share.sh" "$PART"
+mv -f "$PART" "$TO/update-from-share.sh"
 # The one before stays, for whoever is reading it or wants it back. Older ones go.
 find "$TO" -maxdepth 1 -name 'purrlor-server-*.tar.gz' -printf '%T@ %p\n' | sort -rn | tail -n +3 | cut -d' ' -f2- | while IFS= read -r old; do rm -f "$old"; done
 
 printf '\n  ok   %s, %s MB\n' "$TO" "$(($(stat -c %s "$WORK/image.tar.gz") / 1000000))"
-echo "  On the server, with its own path to that folder:  sudo purrlor update --from <folder>"
+echo "  On the server, with its own path to that folder:  sudo bash <folder>/update-from-share.sh [where the server is]"
+echo "  or, without keeping a copy of the image there:     sudo purrlor update --from <folder>"
 echo "  It remembers the folder: from then on 'sudo purrlor update' is enough."
