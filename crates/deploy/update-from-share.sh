@@ -48,7 +48,9 @@ git_ cat-file -e "$commit^{commit}" 2>/dev/null || die "The code of this image (
 git_ merge-base --is-ancestor "$commit" HEAD || git_ merge --quiet --ff-only "$commit" || die "Couldn't move $APP to this version: something in it was changed. See: git -C $APP status"
 echo "  ok   $(git_ log -1 --format='%h %s')"
 
-# This one and the one before stay; older ones go.
-find "$IMAGES" -maxdepth 1 -name 'purrlor-server-*.tar.gz' -printf '%T@ %p\n' | sort -rn | tail -n +3 | cut -d' ' -f2- | while IFS= read -r old; do rm -f "$old"; done
+# This one and the one before stay; older ones go. If that fails it is no reason to stop. BusyBox's find, on Alpine,
+# can't say how old a file is.
+# shellcheck disable=SC2012 # push.sh chose the names
+{ ls -t "$IMAGES"/purrlor-server-*.tar.gz | tail -n +3 | while IFS= read -r old; do rm -f "$old"; done; } || true
 
 exec "$DEPLOY/purrlor" update --from "$IMAGES"

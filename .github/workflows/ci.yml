@@ -127,6 +127,10 @@ jobs:
         run: node dev/import.mjs
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash dev/deploy.test.sh
+      # Its find, sed and the like are others than Debian's.
+      - name: The same on Alpine
+        if: ${{ !cancelled() }}
+        run: docker run --rm -v "$GITHUB_WORKSPACE:/repo:ro" -w /repo/crates alpine:3.23 sh -c 'apk add -q --no-cache bash git curl openssl && adduser -D me && exec su me -s /bin/bash -c "bash dev/deploy.test.sh"'
 
   token-server:
     name: token-server

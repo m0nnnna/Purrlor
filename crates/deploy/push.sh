@@ -47,7 +47,8 @@ cp "$WORK/image.txt" "$TO/image.txt"
 cp "$WORK/deploy/update-from-share.sh" "$PART"
 mv -f "$PART" "$TO/update-from-share.sh"
 # The one before stays, for whoever is reading it or wants it back. Older ones go.
-find "$TO" -maxdepth 1 -name 'purrlor-server-*.tar.gz' -printf '%T@ %p\n' | sort -rn | tail -n +3 | cut -d' ' -f2- | while IFS= read -r old; do rm -f "$old"; done
+# shellcheck disable=SC2012 # the names are the ones above
+{ ls -t "$TO"/purrlor-server-*.tar.gz | tail -n +3 | while IFS= read -r old; do rm -f "$old"; done; } || true
 
 printf '\n  ok   %s, %s MB\n' "$TO" "$(($(stat -c %s "$WORK/image.tar.gz") / 1000000))"
 echo "  On the server, with its own path to that folder:  sudo bash <folder>/update-from-share.sh [where the server is]"
