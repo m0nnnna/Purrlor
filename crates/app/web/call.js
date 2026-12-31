@@ -2,7 +2,7 @@
 // Rust says what to do and draws the call from what this tells it: src/call.rs has the words both use. The Linux
 // app's web view has no calls of its own, so there src/call_linux.rs does the same work.
 window.purrlorCalls = ({ script, tell }) => {
-  /** The call there is: `{ id, channel, room, chosen }`. Everything late checks that it is still this one. */
+  /** The call there is: `{ id, channel, address, room, chosen }`. Everything late checks that it is still this one. */
   let now = null;
   let lk = null;
   const tiles = new Map();
@@ -93,7 +93,7 @@ window.purrlorCalls = ({ script, tell }) => {
 
   async function join({ call: id, channel, address, token, deaf: quiet, volumes: loud, chosen }) {
     const before = now?.room;
-    const call = (now = { id, channel, room: null, chosen });
+    const call = (now = { id, channel, address, room: null, chosen });
     [deaf, volumes, said] = [quiet, loud, ''];
     try {
       await before?.disconnect();
@@ -139,6 +139,14 @@ window.purrlorCalls = ({ script, tell }) => {
       tell({ call: id, over: 'lost' });
     }
   }
+
+  // This page came with the addresses it may connect to. If calls are somewhere else since, only a new page helps.
+  addEventListener('securitypolicyviolation', ({ effectiveDirective, blockedURI }) => {
+    if (!now?.address || effectiveDirective !== 'connect-src' || URL.parse(blockedURI)?.host !== new URL(now.address).host) return;
+    const { id } = now;
+    leave();
+    tell({ call: id, over: 'old' });
+  });
 
   function leave() {
     const room = now?.room;

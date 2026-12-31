@@ -59,6 +59,8 @@ export async function start(what, more = {}, build = 'debug', program = join(her
   await up();
   return {
     origin, sql, up, down,
+    /** Other settings from the next `up` on. */
+    set: (more) => Object.assign(env, more),
     /** Another program from the next `up` on, on the same database. */
     swap: (other) => (serving = program = other),
     /** Runs one of its commands. */

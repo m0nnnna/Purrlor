@@ -234,6 +234,7 @@ impl Calls {
             "elsewhere" => self.app.say("You joined the call on another device, so it ended here."),
             "removed" => self.app.say("You were taken out of the call."),
             "gone" => self.app.say("The call is over: its channel is gone."),
+            "old" => self.app.say_bad("Reload this page to join the call. The server's settings have changed since you opened it."),
             _ => self.app.say_bad("The call can't be reached. Try again in a while."),
         }
     }

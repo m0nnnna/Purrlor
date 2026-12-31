@@ -44,6 +44,8 @@ const browser = await chromium.launch({ channel: 'chromium', args: ['--use-fake-
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 /** While LiveKit is restarted, its library says that it can't be reached. */
 let fallen = false;
+/** While the server is started again with calls elsewhere, the browser says that a page lost it, and may not reach them. */
+let moved = false;
 const wrong = [];
 const shot = async (page, name) => process.env.SHOTS && page.screenshot({ path: join(process.env.SHOTS, `${name}.png`) });
 const button = (page, name) => page.getByRole('button', { name, exact: true });
@@ -81,7 +83,7 @@ async function device(name, options = {}) {
   page.on('pageerror', (error) => wrong.push(`${name}: ${error.message}`));
   page.on('console', (line) => {
     if (process.env.TALK) console.log(name, line.type(), line.text());
-    if (line.type() === 'error' && !/Failed to load resource|WebSocket connection|while trying to \(re\)connect|DataChannel error on \w+: User-Initiated Abort|data channel .\w+. closed unexpectedly/.test(line.text()) && !(fallen && /Failed to fetch|websocket error during connection establishment/.test(line.text()))) wrong.push(`${name}: ${line.text()}`);
+    if (line.type() === 'error' && !/Failed to load resource|WebSocket connection|while trying to \(re\)connect|DataChannel error on \w+: User-Initiated Abort|data channel .\w+. closed unexpectedly/.test(line.text()) && !(moved && /Content Security Policy|already in CLOSING or CLOSED/.test(line.text())) && !(fallen && /Failed to fetch|websocket error during connection establishment/.test(line.text()))) wrong.push(`${name}: ${line.text()}`);
   });
   return page;
 }
@@ -289,6 +291,22 @@ try {
   await phone.locator('.chat .callbar').waitFor();
   await shot(phone, 'call-phone-chat');
   step('on a phone');
+
+  // Calls move to another address. A page that was open keeps the old one until it is loaded again, the usual way.
+  await button(phone, 'Leave the call').click();
+  await open(ada, 'Lounge');
+  moved = true;
+  await server.down();
+  server.set({ PURRLOR_LIVEKIT: LIVEKIT.PURRLOR_LIVEKIT.replace('127.0.0.1', 'localhost') });
+  await server.up();
+  await eventually(async () => {
+    if (await button(ada, 'Join the call').isVisible()) await button(ada, 'Join the call').click();
+    return ada.locator('.note', { hasText: 'Reload this page to join the call.' }).isVisible();
+  }, 'it says what to do', 30);
+  await ada.reload();
+  await enter(ada, 'Lounge');
+  moved = false;
+  step('at a new address, after a reload');
 } catch (error) {
   console.error(error);
   process.exitCode = 1;
