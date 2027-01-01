@@ -29,6 +29,8 @@
 # room for 14. PURRLOR_STREAMS_MOST (2) is how many can be live, PURRLOR_STREAM_KBPS (6000) the most each may send,
 # PURRLOR_REPLAY_HOURS (72) how long replays stay, 0 for none, and PURRLOR_REPLAYS_GB (50) what they may take.
 #
+# PURRLOR_PROXY=http://proxy.example:3128 is for a server that reaches the internet only through a proxy.
+#
 # To bring over what the Purrlor before this one held, run ./import.sh: docs/importing.md.
 #
 # `purrlor backup` saves what matters. By hand: custom/ and the first three volumes. Without `keys`, nobody's authenticator or recovery codes work; `media` holds the
@@ -51,6 +53,9 @@ services:
       PURRLOR_UPLOAD_LIMIT: ${PURRLOR_UPLOAD_LIMIT:-}
       PURRLOR_VIDEO_LIMIT: ${PURRLOR_VIDEO_LIMIT:-}
       PURRLOR_TERMS: /custom/terms.html
+      # How this reaches the internet, if only through a proxy: docs/server.md, "Through a proxy".
+      PURRLOR_PROXY: ${PURRLOR_PROXY:-}
+      PURRLOR_PROXY_NAMES: ${PURRLOR_PROXY_NAMES:-}
       # For links to this server to open in the Android app.
       PURRLOR_ANDROID_PACKAGE: ${PURRLOR_ANDROID_PACKAGE:-}
       PURRLOR_ANDROID_CERT_SHA256: ${PURRLOR_ANDROID_CERT_SHA256:-}
@@ -76,6 +81,7 @@ services:
       # "on": that one can be read in at /old/ of this address, which what stands in front serves (old/beside.conf).
       PURRLOR_OLD_APP: ${PURRLOR_OLD_APP:-}
     networks: [default, old]
+    extra_hosts: ["host.docker.internal:host-gateway"]
     ports: ["${PURRLOR_BIND:-127.0.0.1}:${PURRLOR_PORT:-8080}:8080"]
     # custom/terms.html is the server's own Terms of Service. The folder, since an editor may put a new file in its place.
     volumes: ["keys:/data", "${PURRLOR_MEDIA_DIR:-media}:/media", "recordings:/recordings", "${PURRLOR_CUSTOM_DIR:-./custom}:/custom:ro"]

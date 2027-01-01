@@ -17,7 +17,7 @@ use serde_json::json;
 use sha2::Sha256;
 use sqlx::types::Uuid;
 
-use crate::{App, auth::sessions::SignedIn, error::Result, guard::{self, TestSites}};
+use crate::{App, auth::sessions::SignedIn, error::Result, guard::{self, TestSites}, outgoing::Way};
 
 /// The longest address a device may give.
 const MAX_ENDPOINT: usize = 1024;
@@ -61,7 +61,7 @@ pub struct Push {
 
 impl Push {
     /// The VAPID key is worked out from the server's secret, so there is nothing more to keep or back up.
-    pub fn new(secret: &[u8; 32], origin: &Url, sites: TestSites) -> std::result::Result<Self, String> {
+    pub fn new(secret: &[u8; 32], origin: &Url, way: &Way, sites: TestSites) -> std::result::Result<Self, String> {
         let key = (0u8..)
             .find_map(|round| {
                 let mut bytes = [0; 32];
@@ -71,7 +71,7 @@ impl Push {
             })
             .ok_or("no push key could be made")?;
         let public = BASE64URL_NOPAD.encode(&key.public_key().to_sec1_bytes());
-        let client = guard::client(sites.clone()).user_agent("Purrlor").build().map_err(|error| error.to_string())?;
+        let client = guard::client(way, sites.clone())?.user_agent("Purrlor").build().map_err(|error| error.to_string())?;
         Ok(Self { client, sites, key: SigningKey::from(key), public, origin: origin.origin().ascii_serialization() })
     }
 
@@ -209,7 +209,7 @@ mod tests {
     }
 
     fn push(sites: TestSites) -> Push {
-        Push::new(&[7; 32], &Url::parse("https://purr.example/").expect("an address"), sites).expect("a key")
+        Push::new(&[7; 32], &Url::parse("https://purr.example/").expect("an address"), &Way::default(), sites).expect("a key")
     }
 
     #[test]

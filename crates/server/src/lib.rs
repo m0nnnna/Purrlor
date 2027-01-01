@@ -24,6 +24,7 @@ mod media;
 pub mod metrics;
 mod mine;
 mod notify;
+mod outgoing;
 mod pages;
 mod peers;
 mod posts;
@@ -149,12 +150,14 @@ impl App {
         let webauthn = WebauthnBuilder::new(host, &config.origin).and_then(|builder| builder.rp_name("Purrlor").build()).map_err(|error| format!("passkeys can't be set up: {error}"))?;
         let nobody = auth::nobody().await.map_err(|error| format!("{:?}", error.0))?;
         let files = media::Files::new(&config.media)?;
-        let embeds = embed::Embeds::new()?;
-        let push = push::Push::new(&config.secret, &config.origin, embeds.sites.clone())?;
+        let sites = guard::TestSites::default();
+        let way = outgoing::Way::new(&config, sites.clone())?;
+        let embeds = embed::Embeds::new(&way, sites.clone())?;
+        let push = push::Push::new(&config.secret, &config.origin, &way, sites)?;
         let (notifier, jobs) = notify::Notifier::new();
         let (voice, rooms) = voice::Voice::new(config.voice.clone())?;
         let (streams, about) = streams::Streams::new(config.streams.as_ref())?;
-        let peers = peers::Peers::new(&config)?;
+        let peers = peers::Peers::new(&config, way)?;
         let settings = settings::Settings::new(&config, &db).await.map_err(|error| format!("the settings: {error}"))?;
         let app = Self(Arc::new(Inner { config, settings, db, hub: Default::default(), here: Default::default(), webauthn, tickets: Default::default(), joining: Default::default(), buckets: Default::default(), guesses: Default::default(), nobody, shaping: Default::default(), files, embeds, push, notifier, voice, streams, peers, metrics: Default::default() }));
         Ok((app, (jobs, rooms, about)))

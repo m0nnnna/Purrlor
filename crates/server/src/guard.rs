@@ -10,6 +10,8 @@ use std::{
 
 use reqwest::{Client, ClientBuilder, Url, dns, redirect};
 
+use crate::outgoing::{To, Way};
+
 const PORTS: [u16; 4] = [80, 443, 8080, 8443];
 const PRIVATE_ENDINGS: [&str; 6] = [".local", ".localhost", ".internal", ".lan", ".home", ".arpa"];
 
@@ -71,22 +73,22 @@ impl TestSites {
         self.get(name).is_some()
     }
 
-    fn get(&self, name: &str) -> Option<SocketAddr> {
+    pub fn get(&self, name: &str) -> Option<SocketAddr> {
         self.0.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(name).copied()
     }
 }
 
 /// A client for such addresses. It follows no redirect by itself, so that each can be checked.
-pub fn client(sites: TestSites) -> ClientBuilder {
-    Client::builder()
+pub fn client(way: &Way, sites: TestSites) -> Result<ClientBuilder, String> {
+    let builder = Client::builder()
         .dns_resolver(Arc::new(Resolver(sites)))
         .redirect(redirect::Policy::none())
-        // A proxy from the environment would look names up itself, past the check.
-        .no_proxy()
         .referer(false)
         // Every request connects anew, to an address just checked.
         .pool_max_idle_per_host(0)
-        .connect_timeout(Duration::from_secs(5))
+        .connect_timeout(Duration::from_secs(5));
+    // A proxy would look names up itself, past the check, so with one the check is made on the way to it.
+    way.set(builder, To::Anywhere)
 }
 
 /// The address of a page, if it may be asked for at all. Where its name leads is checked when connecting.

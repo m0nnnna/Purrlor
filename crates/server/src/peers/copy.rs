@@ -8,8 +8,8 @@ use sqlx::{PgConnection, types::Uuid};
 use tokio::time::{Instant, sleep, timeout};
 use tokio_tungstenite::{client_async_tls_with_config, connect_async_with_config, tungstenite::{Message as Frame, client::IntoClientRequest, protocol::WebSocketConfig}};
 
-use super::{Peer, files, malformed, news, own_calls, people, relay, send, sign, told};
-use crate::{App, actions::{self, Stored}, calendar, error::Result, here, hub::{Stop, Writes}, log::{Write, now}, notify::Job, read};
+use super::{Peer, files, malformed, news, own_calls, people, send, sign, told};
+use crate::{App, actions::{self, Stored}, calendar, error::Result, here, hub::{Stop, Writes}, log::{Write, now}, notify::Job, outgoing::To, read};
 
 const FIRST_TRY: Duration = Duration::from_secs(1);
 const LAST_TRY: Duration = Duration::from_secs(60);
@@ -59,10 +59,11 @@ async fn run(app: &App, peer: &Arc<Peer>) -> Result<()> {
     request.headers_mut().extend(sign::sign(&app.peers.key, &app.config.domain, "GET", &address, b"", now() / 1000));
     let limits = WebSocketConfig::default().max_message_size(Some(MAX_PEER_FRAME)).max_frame_size(Some(MAX_PEER_FRAME));
     let connect = async {
-        // Nobody here chose it, so its name must not lead inside.
-        if peer.relayed && app.config.secure() {
+        // If nobody here chose it, its name must not lead inside.
+        let strange = peer.relayed && app.config.secure();
+        if strange || app.peers.way.is_proxy() {
             let to = reqwest::Url::parse(&peer.origin).ok()?;
-            let stream = relay::reach(&to).await?;
+            let stream = app.peers.way.reach(&to, if strange { To::Anywhere } else { To::Approved }).await?;
             return Some(client_async_tls_with_config(request, stream, Some(limits), None).await);
         }
         Some(connect_async_with_config(request, Some(limits), true).await)
