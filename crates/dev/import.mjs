@@ -136,20 +136,41 @@ try {
   same(`select a.name, p.text from post_mutes m join accounts a on a.id = m.account join posts p on p.id = m.post`, ['mochi|My very first post'], 'muted posts');
   same(`select a.name, m.text, r.at > 1790000000000 from reminders r join accounts a on a.id = r.account join messages m on m.id = r.message`, ['luna|Look, a sunset|t'], 'reminders');
   same(`select a.name, p.name from follows f join accounts a on a.id = f.account join accounts p on p.id = f.person order by 2, 1`, ['ghost|mochi', 'luna|mochi'], 'follows');
-  same(`select s.state, s.typing, s.receipts from statuses s join accounts a on a.id = s.account`, ['online|purring|t'], 'what one does in place of typing');
+  same(`select a.name, s.state, s.text, s.typing, s.receipts from statuses s join accounts a on a.id = s.account order by 1`, ['luna|online|Chasing a moth||t', 'mochi|online||purring|t'], 'what one says of oneself, and does in place of typing');
+  same(`select a.name, b.name from blocks k join accounts a on a.id = k.account join accounts b on b.id = k.blocked`, ['luna|nova'], 'blocks');
+  same(`select r.reason, a.name, r.author_name, r.author = (select id from accounts where '@' || name || ':cats.test' = r.author_name), r.place, r.text, r.done_by, r.outcome, r.done_at > r.at, s.name from reports r join accounts a on a.id = r.by join spaces s on s.id = r.space where r.at = 1790000000000 order by 1`, [
+    'Because of comment|mochi|@luna:cats.test|t|a comment · everyone|So cute|@mochi:cats.test|dismissed|t|Cat Café',
+    'Because of open|felix_cat|@luna:cats.test|t|#general · Cat Café|Thank you so much!||||Cat Café',
+    'Because of over|felix_cat|@luna:cats.test|t|#general · Cat Café|A typo|@luna:cats.test|deleted|t|Cat Café',
+    'Because of post|luna|@mochi:cats.test|t|a post · everyone|||||Cat Café',
+    'Found by the list of blocked words: Because of word|mochi|@luna:cats.test|t|#general · Cat Café|catnip!||||Cat Café',
+  ], 'reports: open ones are open, and settled ones say who did what');
+  // They lead to what was reported: these are the IDs in what each is about.
+  same(`select r.reason from reports r where exists (select from messages m where position(m.id::text::bytea in r.about) > 0) or exists (select from comments c where position(c.id::text::bytea in r.about) > 0 and position(c.post::text::bytea in r.about) > 0) or exists (select from posts p where p.title = 'Many colours' and position(p.id::text::bytea in r.about) > 0) order by 1`, ['Because of comment', 'Because of open', 'Because of post', 'Found by the list of blocked words: Because of word'], 'what they are about is here');
+  const counted = (what, there, here, ...why) => {
+    const lines = first.said.split('\n');
+    const at = lines.findIndex((line) => line.startsWith(what.padEnd(22)));
+    const end = lines.findIndex((line, index) => index > at && !/^ +-?\+?\d+  /.test(line));
+    assert.deepEqual([lines[at]?.slice(what.length).trim().split(/ +/).slice(0, 2), lines.slice(at + 1, end).map((line) => line.trim())], [[`${there}`, `${here}`], why], what);
+  };
+  counted('DMs and groups', 3, 0, '-1  channels taken out of their Space: people bring them along themselves', '-2  people bring theirs along themselves');
+  counted('reports', 8, 5, '-1  of people of other servers', '-1  put there by someone who is no moderator', '-1  there twice');
+  counted('posts', 9, 6, '-1  reposts of a comment without a word of their own: only posts can be reposted here', '-1  reposts of what is gone or on another server', '-1  reposts of what was posted in a Space, outside of it and without a word of their own: here it stays in there');
+  counted('status texts', 1, 1);
+  counted('page drafts', 1, 0, '-1  never published: kept with what else has no place here');
   same(`select display, bio, color, avatar is not null, banner is not null, page is not null from profiles p join accounts a on a.id = p.account where a.name = 'mochi'`, ['Mochi the Cat|Naps a lot.|#ffb547|t|t|t'], 'the profile');
   same(`select name, public_page, public_hidden from accounts where public_page or public_hidden or name like 'felix%' order by name`, ['felix_cat|f|f', 'luna|t|t', 'mochi|t|f'], 'whose page is public, and who is hidden');
   same(`select a.name, c.likes from comment_likes l join accounts a on a.id = l.account join comments c on c.id = l.comment`, ['felix_cat|1'], 'a like of a comment');
   same(`select p.text from profiles o join accounts a on a.id = o.account join posts p on p.id = o.pinned`, ['My very first post'], 'the post on top of a profile');
   same(`select count(*) from profiles p join accounts a on a.id = p.account where a.name like 'felix%' and avatar is not null`, ['0'], 'what was taken down stays away');
   assert.match(first.said, /taken down by an admin/);
-  same(`select what, data #>> '{content,body}' from old_data order by what`, ['xyz.nekous.profile_page |'], 'the page as it was is kept');
+  same(`select what, data #>> '{content,body}' from old_data order by what`, ['xyz.nekous.profile_page |', 'xyz.nekous.profile_page_draft|'], 'the page as it was is kept, and the one that was being made');
   same(`select a.name, b.name, g.text from guestbook g join accounts a on a.id = g.account join accounts b on b.id = g.by`, ['mochi|luna|I was here'], 'the guestbook');
   same(`select p.brought, p.style is not null, (select count(*) from profile_media m where m.account = p.account), (select count(*) from profile_media m where m.account = p.account and m.members) from profiles p join accounts a on a.id = p.account where a.name = 'mochi'`, ['t|t|4|1'], 'how the page looks, and what it shows');
   same(`select b.name, g.title from commission_agreed g join accounts a on a.id = g.account join accounts b on b.id = g.client where a.name = 'mochi'`, ['luna|Two cats'], 'a client who may be named');
   same(`select a.name, b.name from commission_waits w join accounts a on a.id = w.account join accounts b on b.id = w.artist`, ['luna|mochi'], 'who waits for an artist');
   same('select count(*) from accounts where server is not null', ['0'], 'nobody of another server');
-  same(`select count(*) from old_files where keep`, ['4'], 'with its files');
+  same(`select count(*) from old_files where keep`, ['5'], 'with its files');
 
   // ---- Once more ----
   const dump = () => server.sql(`select 'account', id, name from accounts union all select 'space', id, name from spaces union all select 'role', id, name from roles union all select 'channel', id, name from channels
@@ -234,6 +255,14 @@ try {
   await luna.getByLabel('Password', { exact: true }).waitFor();
   await luna.context().close();
   told('who is signed in there is signed in here, and what they left in the browser comes along');
+
+  // Signing in and looking around is nothing that an import takes away.
+  await server.down();
+  const looked = bring();
+  assert(looked.fine, looked.said);
+  await server.up();
+  server.sql('update accounts set welcomed = true');
+  told('and imported once more after that');
 
   const hook = (secret) => fetch(`${server.origin}/api/webhooks/${encodeURIComponent(there.general)}/w1/${secret}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ content: 'Build 43 passed' }) });
   assert.equal((await hook('wrong')).status, 404);

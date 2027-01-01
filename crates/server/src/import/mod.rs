@@ -335,6 +335,7 @@ fn wanted(world: &World) -> BTreeMap<String, Want> {
             wants(&person.profile[what], name, false, &mut all);
         }
         wants(&person.kept["xyz.nekous.private_posts"], name, false, &mut all);
+        wants(&person.kept[write::DRAFT], name, true, &mut all);
     }
     for room in world.rooms.values() {
         // Rooms nobody reads don't come along.

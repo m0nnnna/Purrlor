@@ -1,6 +1,6 @@
 //! Reading the old server, a Matrix homeserver, as an application service that may look through everyone's eyes.
 //! Nothing here writes to it: every request is a GET.
-use std::{collections::{BTreeMap, HashMap}, time::Duration};
+use std::{collections::{BTreeMap, HashMap, HashSet}, time::Duration};
 
 use futures_util::{StreamExt, TryStreamExt, stream};
 use serde_json::Value;
@@ -10,7 +10,10 @@ use webauthn_rs::prelude::Url;
 const AT_ONCE: usize = 8;
 const PAGE: &str = "500";
 /// Of what someone keeps for themselves, what is read.
-const KEPT: [&str; 13] = ["xyz.nekous.embed_settings", "xyz.nekous.onboarding", "xyz.nekous.feed_background", "xyz.nekous.commission_alerts", "xyz.nekous.notification_settings", "xyz.nekous.post_notifications", "xyz.nekous.reminders", "xyz.nekous.news_seen", "xyz.nekous.follows", "xyz.nekous.saved_messages", "xyz.nekous.private_posts", "xyz.nekous.space_nicknames", "m.ignored_user_list"];
+const KEPT: [&str; 14] = ["xyz.nekous.profile_page_draft", "xyz.nekous.embed_settings", "xyz.nekous.onboarding", "xyz.nekous.feed_background", "xyz.nekous.commission_alerts", "xyz.nekous.notification_settings", "xyz.nekous.post_notifications", "xyz.nekous.reminders", "xyz.nekous.news_seen", "xyz.nekous.follows", "xyz.nekous.saved_messages", "xyz.nekous.private_posts", "xyz.nekous.space_nicknames", "m.ignored_user_list"];
+
+/// What a voice channel can be, by another way of making one.
+pub const CALL: &str = "org.matrix.msc3417.call";
 
 /// What they are told of, beside those.
 pub const RULES: &str = "m.push_rules";
@@ -38,6 +41,11 @@ pub fn text<'a>(value: &'a Value, path: &[&str]) -> &'a str {
     path.iter().fold(value, |value, key| &value[*key]).as_str().unwrap_or_default()
 }
 
+/// The room of something a Space lists. What was taken out of it is still named there, but with no server to find it through.
+pub fn listed(link: &Event) -> Option<&str> {
+    link.key.as_deref().filter(|_| link.content["via"].as_array().is_some_and(|via| !via.is_empty()))
+}
+
 impl Event {
     fn read(value: &Value) -> Option<Self> {
         let said = |key: &str| value[key].as_str().map(str::to_owned);
@@ -57,6 +65,8 @@ impl Event {
 pub struct Person {
     pub profile: Value,
     pub kept: HashMap<&'static str, Value>,
+    /// What they wrote others should see beside their name.
+    pub status: String,
 }
 
 #[derive(Debug, Default)]
@@ -104,6 +114,11 @@ impl Room {
 
     pub fn is_space(&self) -> bool {
         self.set("m.room.create")["type"] == "m.space"
+    }
+
+    /// Where the moderators of a Space keep what was reported to them.
+    pub fn is_reports(&self) -> bool {
+        self.set("m.room.create")["type"] == "xyz.nekous.review_room"
     }
 
     pub fn encrypted(&self) -> bool {
@@ -157,15 +172,28 @@ impl World {
     pub fn channels(&self, space: &Room) -> (Vec<&Room>, usize) {
         let mut links: Vec<(&str, i64, &str)> = Vec::new();
         for link in space.all("m.space.child") {
-            if link.content["via"].as_array().is_some_and(|via| !via.is_empty()) {
+            if let Some(room) = listed(link) {
                 // Those without an order come last.
-                links.push((link.content["order"].as_str().unwrap_or("\u{ff}"), link.at, link.key.as_deref().unwrap_or_default()));
+                links.push((link.content["order"].as_str().unwrap_or("\u{ff}"), link.at, room));
             }
         }
         links.sort_unstable();
         let rooms: Vec<&Room> = links.iter().filter_map(|(_, _, room)| self.rooms.get(*room)).collect();
         let hidden = links.len() - rooms.len();
         (rooms.into_iter().filter(|room| !room.is_space() && room.feed().is_none()).collect(), hidden)
+    }
+
+    /// The rooms that are neither a Space's nor someone's posts, and whether a Space once had them: DMs, groups, and
+    /// channels that were taken out.
+    pub fn apart(&self) -> Vec<(&Room, bool)> {
+        let links: Vec<&Event> = self.rooms.values().filter(|room| room.is_space()).flat_map(|space| space.all("m.space.child")).collect();
+        let inside: HashSet<&str> = links.iter().filter_map(|link| listed(link)).collect();
+        let once: HashSet<&str> = links.iter().filter_map(|link| link.key.as_deref()).collect();
+        self.rooms.values().filter(|room| {
+            // Reports are kept in one of these too, and the server has one for its admins.
+            let kind = &room.set("m.room.create")["type"];
+            (kind.is_null() || kind == CALL) && room.feed().is_none() && !inside.contains(room.id.as_str()) && !room.maker().starts_with("@conduit:")
+        }).map(|room| (room, once.contains(room.id.as_str()))).collect()
     }
 }
 
@@ -228,6 +256,7 @@ impl Old {
             person.kept.insert(what, self.get(&["v3", "user", name, "account_data", what], &[], name).await?);
         }
         person.kept.insert(RULES, self.get(&["v3", "pushrules", ""], &[], name).await?);
+        person.status = text(&self.get(&["v3", "presence", name, "status"], &[], name).await?, &["status_msg"]).to_owned();
         let joined = self.get(&["v3", "joined_rooms"], &[], name).await?;
         Ok((person, joined["joined_rooms"].as_array().into_iter().flatten().filter_map(|room| room.as_str().map(str::to_owned)).collect()))
     }
@@ -293,6 +322,7 @@ impl Old {
         for space in world.rooms.values().filter(|room| room.is_space()).filter(ours) {
             read.extend(world.channels(space).0.into_iter().map(|room| (room.id.clone(), room.reader.clone())));
         }
+        read.extend(world.rooms.values().filter(|room| room.is_reports()).map(|room| (room.id.clone(), room.reader.clone())));
         read.sort_unstable();
         read.dedup();
         let mut looked = stream::iter(&read).map(async |(room, me)| Ok::<_, String>((room, self.history(room, me).await?))).buffer_unordered(AT_ONCE);
@@ -309,5 +339,30 @@ impl Old {
             }
         }
         Ok(world)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn set(kind: &str, key: &str, content: Value) -> Event {
+        Event { id: format!("${kind}{key}"), kind: kind.into(), by: "@a:b".into(), at: 1, key: Some(key.into()), content, gone: false }
+    }
+
+    #[test]
+    fn a_channel_taken_out_of_its_space_is_counted_with_the_dms() {
+        let room = |id: &str, create: Value| Room::of(id, vec![set("m.room.create", "", create)]);
+        let space = Room::of("!space", vec![
+            set("m.room.create", "", json!({ "type": "m.space" })), set("m.space.child", "!in", json!({ "via": ["b"] })), set("m.space.child", "!out", json!({})), set("m.space.child", "!none", json!({ "via": [] })),
+        ]);
+        let rooms = [space, room("!in", json!({})), room("!out", json!({})), room("!none", json!({ "type": CALL })), room("!dm", json!({})), room("!reports", json!({ "type": "xyz.nekous.review_room" })), room("!feed", json!({ "type": "xyz.nekous.profile" }))];
+        let world = World { rooms: rooms.into_iter().map(|room| (room.id.clone(), room)).collect(), ..World::default() };
+        let apart: Vec<(&str, bool)> = world.apart().into_iter().map(|(room, once)| (room.id.as_str(), once)).collect();
+        assert_eq!(apart, [("!dm", false), ("!none", true), ("!out", true)]);
+        let channels: Vec<&str> = world.rooms.get("!space").map(|space| world.channels(space).0.into_iter().map(|room| room.id.as_str()).collect()).unwrap_or_default();
+        assert_eq!(channels, ["!in"]);
     }
 }

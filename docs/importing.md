@@ -46,7 +46,9 @@ The order to do it in on a server that people use, and the way back: [switching.
 | Roles | the levels become Moderator and Admin and the Space's own roles, each allowed what its level was |
 | Channels | order, categories, topics, slowmode, NSFW, no players, who can see and write. Someone let into a private channel gets a role for it |
 | Messages | with their date, author, edits and what they said before, replies, threads, reactions, pins, polls with votes, mentions, files and voice messages |
-| Posts | with pictures, likes, who is in them, comments and their likes, reposts, and who can see them; the one pinned to a profile; private posts; videos with their views |
+| Posts | with pictures, likes, who is in them, comments and their likes, reposts, and who can see them; the one pinned to a profile; private posts; videos with their views. What was written with a repost of a comment, or with one of a Space's post outside of it, comes without what it was about |
+| Reports to a Space's moderators | open ones as open, and settled ones with who did what and when. Not those by people of other servers |
+| The status text | beside one's name |
 | Pages for people who aren't signed in | who switched theirs on, and whom an admin hid. A page that an admin kept off is off, but its owner can switch it on here |
 | Who follows and blocks whom | among the people of this server |
 | Webhooks | with their secrets, so what posts to one goes on doing so at the address it has, as long as the new server is at the old app's address |
@@ -72,10 +74,17 @@ only does of what someone here looked at lately; the importer counts the rest.
 
 **What stays behind**, each counted in what the importer prints: encrypted messages and DMs, second
 hearts from one person, reactions that are neither an emoji nor an emote, reposts of what is gone, and
-stories, streams and replays, which last days at most, and files an admin took down.
+stories, streams and replays, which last days at most, and files an admin took down. Also reposts without a word of their own that the new
+Purrlor has no such thing for: of a comment, since only posts can be reposted, and of what was posted in a Space, outside of it, since
+here that stays in there. **Channels that were taken out of their Space** are counted with the DMs: nobody saw them in the Space any more, and whoever is
+still in one brings its messages along themselves.
+
+**Not counted, and not brought**: which emotes one used last, which stories one has seen, whether one DM is louder than the others, emotes that
+were set up in another Matrix app, and the token server's `audit.log`, which stays in the backup.
 
 **Kept for later** in the table `old_data`: what people without an account
-here wrote in guestbooks, and every page as it was, with their files.
+here wrote in guestbooks, every page as it was, and the one someone was changing and hadn't published, with their files. They are in
+`from-before.json` of what each person can download of themselves.
 
 Levels below zero (people muted in one channel) and accounts that ran the old server are named in the log or left to the
 admin: nobody becomes an admin of the new server by themselves.

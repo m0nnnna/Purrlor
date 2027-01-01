@@ -79,6 +79,7 @@ export async function person(at, name, password) {
     keep: (kind, content, room) => call('PUT', `client/v3/user/${e(me.id)}/${room ? `rooms/${e(room)}/` : ''}account_data/${e(kind)}`, content),
     rule: (kind, name, rule) => call('PUT', `client/v3/pushrules/global/${kind}/${e(name)}`, rule),
     profile: (key, value) => call('PUT', `client/v3/profile/${e(me.id)}/${e(key)}`, { [key]: value }),
+    presence: (said) => call('PUT', `client/v3/presence/${e(me.id)}/status`, { presence: 'online', status_msg: said }),
     upload: async (bytes, kind) => (await call('POST', 'media/v3/upload', bytes, { 'content-type': kind })).content_uri,
     /** As the old app does in private places. */
     async hide(bytes) {
@@ -233,7 +234,7 @@ export async function fill(at) {
   await luna.send(hers, 'xyz.nekous.post', { body: '', 'xyz.nekous.repost_of': copy });
   await luna.send(hers, 'xyz.nekous.post', { body: 'Look at this', 'xyz.nekous.repost_of': copy });
   await luna.send(hers, 'xyz.nekous.post', { body: '', 'xyz.nekous.repost_of': { ...copy, eventId: removed } });
-  await mochi.send(inside, 'xyz.nekous.post', { body: 'Only for the café', 'xyz.nekous.attachments': [{ kind: 'image', file: await mochi.hide(png(200, 100, [10, 200, 200])), name: 'cup.png', info: info('image/png', 200, 100), tags: [{ user_id: luna.id, x: 2500, y: 99999 }, { user_id: '@friend:other.example', x: 1, y: 1 }] }] });
+  const cafe = await mochi.send(inside, 'xyz.nekous.post', { body: 'Only for the café', 'xyz.nekous.attachments': [{ kind: 'image', file: await mochi.hide(png(200, 100, [10, 200, 200])), name: 'cup.png', info: info('image/png', 200, 100), tags: [{ user_id: luna.id, x: 2500, y: 99999 }, { user_id: '@friend:other.example', x: 1, y: 1 }] }] });
   await mochi.keep('xyz.nekous.private_posts', { items: [{ id: 'p1', spaceId: '', body: 'Dear diary', createdAt: Date.now() - 86_400_000 }] });
   for (const someone of [luna, felix, felix]) await react(someone, mine, post, '❤️');
   await react(felix, mine, post, '😂');
@@ -262,6 +263,47 @@ export async function fill(at) {
   await luna.keep('xyz.nekous.commission_alerts', { users: [mochi.id, '@friend:other.example'] });
   await luna.send(mine, 'xyz.nekous.guestbook', { body: 'I was here' });
   await luna.keep('xyz.nekous.follows', { users: [mochi.id, `@nobody:${DOMAIN}`, '@friend:other.example'], spaces: [space] });
+
+  // A channel that was taken out of its Space: the link to it is emptied, and what was said in it is still there.
+  const attic = await channel('attic');
+  await felix.join(attic);
+  await felix.say(attic, 'Dust everywhere');
+  await mochi.state(space, 'm.space.child', {}, attic);
+  // A DM that isn't encrypted.
+  const talk = await felix.room({ preset: 'trusted_private_chat', is_direct: true, invite: [mochi.id] });
+  await mochi.join(talk);
+  await felix.say(talk, 'Nobody encrypted this');
+  // What was reported to the moderators of the Space, in the room they have for it.
+  const list = await mochi.room({ name: 'Cat Café reports', preset: 'private_chat', creation_content: { type: 'xyz.nekous.review_room' }, power_level_content_override: { users: { [luna.id]: 50 } } });
+  await mochi.state(space, 'xyz.nekous.moderation', { blocked_words: ['catnip', ''], review_room: list });
+  for (const someone of [luna, felix]) {
+    await mochi.invite(list, someone.id);
+    await someone.join(list);
+  }
+  const reported = 1_790_000_000_000;
+  const report = (who, id, room, event, from, author, more = {}) => who.send(list, 'xyz.nekous.report', { report_id: id, space_id: space, room_id: room, event_id: event, reported_user: author.id, reason: `Because of ${id}`, reported_at: reported, reporter: from, ...more });
+  const settle = (who, event, action) => who.send(list, 'xyz.nekous.report_resolution', { action, ...about('m.reference', event) });
+  await report(mochi, 'open', general, answer, felix.id, luna, { excerpt: 'Thank you so much!' });
+  // Another moderator's app had it too.
+  await report(luna, 'open', general, answer, felix.id, luna);
+  const over = await report(mochi, 'over', general, typo, felix.id, luna, { excerpt: 'A typo' });
+  await settle(mochi, over, 'dismissed');
+  await settle(luna, over, 'deleted');
+  // Only a moderator's word counts.
+  await settle(felix, over, 'banned');
+  await report(felix, 'forged', general, hello, luna.id, mochi);
+  await report(mochi, 'far', general, hello, '@friend:other.example', mochi);
+  const under = await report(luna, 'comment', mine, comment, mochi.id, luna, { content_kind: 'comment', post_id: post, excerpt: 'So cute' });
+  await settle(mochi, under, 'dismissed');
+  await report(mochi, 'post', mine, anchor, luna.id, mochi, { content_kind: 'post', post_id: anchor });
+  await report(mochi, 'word', general, root, mochi.id, luna, { excerpt: 'catnip!', automod: { word: 'catnip', deleted: true } });
+  // Reposts without a word that the new one can't have: of a comment, and of what is only for a Space.
+  await luna.send(hers, 'xyz.nekous.post', { body: '', 'xyz.nekous.repost_of': { ...copy, eventId: comment, sender: luna.id, body: 'So cute', commentOn: { eventId: post, sender: mochi.id } } });
+  await luna.send(hers, 'xyz.nekous.post', { body: '', 'xyz.nekous.repost_of': { ...copy, eventId: cafe, body: 'Only for the café', origin: { kind: 'space', spaceId: space } } });
+  // What someone says of themselves, whom they want nothing to do with, and a page that isn't published yet.
+  await luna.presence('Chasing a moth');
+  await luna.keep('m.ignored_user_list', { ignored_users: { [`@nova:${DOMAIN}`]: {} } });
+  await mochi.keep('xyz.nekous.profile_page_draft', { page: { version: 1, style: {}, blocks: [{ id: 'z', type: 'image', url: await mochi.upload(png(33, 33, [9, 9, 9]), 'image/png') }] }, updated_ts: 1 });
 
   // What is there for everyone: emotes by name and whose, badges, and one that someone made up.
   const library = await mochi.room({ room_alias_name: 'purrlor-emotes', creation_content: { type: 'xyz.nekous.emote_library' }, power_level_content_override: { users: { [felix.id]: -1 }, events: { 'im.ponies.room_emotes': 0 } } });
