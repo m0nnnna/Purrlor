@@ -74,9 +74,12 @@ impl Cat {
         let (_, first) = (live.next().await, live.next().await);
         let FromServer::Snapshot { state: Snapshot::Account { spaces, .. }, .. } = first else { panic!("{first:?}") };
         for _ in spaces {
-            let FromServer::Snapshot { state: Snapshot::Space { space: there, roles, me, channels, .. }, .. } = live.next().await else { panic!() };
-            if there.id == space {
-                return Some((there, roles, me, channels));
+            match live.next().await {
+                FromServer::Snapshot { state: Snapshot::Space { space: there, roles, me, channels, .. }, .. } if there.id == space => return Some((there, roles, me, channels)),
+                FromServer::Snapshot { state: Snapshot::Space { .. }, .. } => {}
+                // They were put out of it since the first answer.
+                FromServer::Gone { .. } => {}
+                other => panic!("{other:?}"),
             }
         }
         None

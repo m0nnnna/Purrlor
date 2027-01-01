@@ -93,7 +93,7 @@ jobs:
       - run: rustup update stable && rustup default stable && rustup component add clippy && rustup target add wasm32-unknown-unknown
       - run: docker compose -f dev/compose.yml up -d --wait
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
+      - run: cargo test --locked --no-fail-fast
       - run: cargo clippy --locked -p purrlor-app --features web --target wasm32-unknown-unknown -- -D warnings
       - name: What the web app is put together with
         run: |
