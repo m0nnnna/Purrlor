@@ -71,8 +71,11 @@ app keeps data for it, its import (`docs/importing.md`).
 - [x] Bug reports, badges and the server's emotes in Server admin
 
 ## Other programs
-- [ ] The terminal app
+- [x] The terminal app
 
 ## Different on purpose
 - Checking devices with emoji: DMs use MLS, with a recovery key (`docs/protocol.md`).
 - Encrypted channels: only DMs are end-to-end encrypted.
+
+## In neither
+Searching in DMs (the old app's search asks the server, which can't read them), calls in DMs, and approving followers.

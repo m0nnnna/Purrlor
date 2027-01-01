@@ -91,3 +91,5 @@ first hours, not days.
   containers, and delete the old volumes and backups.
 - **The new desktop and Android apps** (`desktop-v3…`, `android-v3…`) replace the installed ones by their updates. Release
   them only when the servers their users are on have switched: the new apps can't talk to today's Purrlor.
+- **The terminal app** of today (`tui-v1…`) stops working with the switch. The new one is released by a tag `tui-v2…`, which can be
+  pushed before: it is a file that people fetch themselves.

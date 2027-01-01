@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["protocol", "server", "core", "app"]
+members = ["protocol", "server", "core", "app", "tui"]
 # Not the app: on Linux it needs system libraries for screens that nothing else here does.
-default-members = ["protocol", "server", "core"]
+default-members = ["protocol", "server", "core", "tui"]
 
 [workspace.package]
 edition = "2024"
