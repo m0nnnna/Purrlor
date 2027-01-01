@@ -427,9 +427,9 @@ async fn settle(app: &App, channel: Id, gone: Option<&str>) -> Result<()> {
         }
         now_there.insert(*account);
         if !before.contains(account) {
-            sqlx::query("insert into calls (account, space, channel, since) values ($1, $2, $3, $4) on conflict (account) do update set space = $2, channel = $3, since = $4").bind(account.0).bind(space.0).bind(channel.0).bind(person.since()).execute(write.db()).await?;
+            sqlx::query("insert into calls (account, space, channel, since) values ($1, $2, $3, $4) on conflict (account) do update set space = $2, channel = $3, since = $4, muted = false, deaf = false").bind(account.0).bind(space.0).bind(channel.0).bind(person.since()).execute(write.db()).await?;
             let by = member.name.clone();
-            write.add(log, &by, None, |_| Change::VoiceJoined(InCall { channel, account: *account, name: member.name })).await?;
+            write.add(log, &by, None, |_| Change::VoiceJoined(InCall { channel, account: *account, name: member.name, muted: false, deaf: false })).await?;
         }
     }
     for account in before.difference(&now_there) {

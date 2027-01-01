@@ -58,7 +58,7 @@ fn a_role() -> Role {
 }
 
 fn in_call() -> InCall {
-    InCall { channel: id(2), account: id(4), name: "@mochi:purr.example".into() }
+    InCall { channel: id(2), account: id(4), name: "@mochi:purr.example".into(), muted: true, deaf: false }
 }
 
 fn a_member() -> Member {
@@ -246,6 +246,7 @@ fn every_frame_reads_back() {
         Action::PreviewsSet(Previews { show: LinksAs::Cards, dms: true }),
         Action::ActivitySeen { n: 5 },
         Action::VoiceMove { space, account: id(4), channel: Some(channel) },
+        Action::VoiceState { space, channel, muted: true, deaf: false },
     ] {
         same(FromApp::Do { id: 3, action });
     }

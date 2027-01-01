@@ -463,6 +463,26 @@ pub fn use_voice() {
             calls.change(|chosen| chosen.mic = false);
         }
     });
+    // What others see of them: whether they are muted or deafened, also those who aren't in the call. The server has it
+    // from here, and is told when what it says is something else. An older one doesn't know it, and that is all right.
+    let call = use_memo(move || calls.now.read().as_ref().filter(|call| call.live.state == State::On).map(|call| (call.space, call.channel)));
+    let untold = use_memo(move || {
+        let (space, channel) = call().filter(|_| (app.status)() == Status::Online)?;
+        let me = app.place(space)?.me.account;
+        let said = app.look(|store| store.calls(space)).into_iter().find(|person| person.account == me && person.channel == channel)?;
+        let now = (!calls.mic() || muted(), (calls.deaf)());
+        ((said.muted, said.deaf) != now).then_some((space, channel, now))
+    });
+    use_effect(move || {
+        let Some(news) = untold() else { return };
+        spawn(async move {
+            // Whoever changes their mind at once said nothing.
+            sleep(Duration::from_millis(300)).await;
+            let Some(client) = app.now().filter(|_| *untold.peek() == Some(news)) else { return };
+            let (space, channel, (muted, deaf)) = news;
+            let _ = client.act_now(Action::VoiceState { space, channel, muted, deaf }).await;
+        });
+    });
     use_drop(move || {
         if calls.now.peek().is_some() {
             calls.leave();
@@ -524,12 +544,20 @@ pub fn Inside(space: Id, channel: Id) -> Element {
                 li { key: "{person.account}",
                     button { class: "member", title: "{person.name}", "data-speaking": if speaking.read().contains(&person.account) { "true" }, onclick: move |_| app.show(crate::state::Open::Member(space, person.account)),
                         Avatar { name: person.name.clone(), small: true }
-                        span { {people::called(&crowd.read(), &person.name)} }
+                        span { class: "called", {people::called(&crowd.read(), &person.name)} }
+                        if person.muted { Quiet { what: "Muted", icon: "mic-off" } }
+                        if person.deaf { Quiet { what: "Deafened", icon: "deaf" } }
                     }
                 }
             }
         }
     }
+}
+
+/// That someone in a call is muted or deafened.
+#[component]
+fn Quiet(what: &'static str, icon: &'static str) -> Element {
+    rsx! { span { class: "quiet-one", role: "img", title: what, "aria-label": what, Icon { name: icon } } }
 }
 
 /// The call someone is in, wherever in the app they are.
@@ -594,6 +622,8 @@ struct Shot {
     name: String,
     screen: bool,
     me: bool,
+    /// They hear nobody.
+    deaf: bool,
 }
 
 /// The call in a voice channel, above its messages.
@@ -607,6 +637,7 @@ pub fn Stage(space: Id, channel: Id, chat: Signal<bool>) -> Element {
     let live = use_memo(move || calls.now.read().as_ref().filter(|call| call.channel == channel).map(|call| call.live.clone()));
     let me = use_memo(move || app.place(space).map(|place| place.me.account));
     let names = use_memo(move || there().into_iter().filter(|person| person.channel == channel).map(|person| (person.account, person.name)).collect::<BTreeMap<_, _>>());
+    let deaf = use_memo(move || there().into_iter().filter(|person| person.deaf).map(|person| person.account).collect::<Vec<_>>());
     let voice = use_memo(move || {
         app.changed();
         app.now().is_some_and(|client| client.voice())
@@ -644,9 +675,9 @@ pub fn Stage(space: Id, channel: Id, chat: Signal<bool>) -> Element {
         let mine = me() == Some(person.id);
         let name = names.read().get(&person.id).cloned().or_else(|| app.account().filter(|_| mine).map(|account| account.name)).unwrap_or_default();
         if person.screen {
-            shots.push(Shot { person: person.clone(), name: name.clone(), screen: true, me: mine });
+            shots.push(Shot { person: person.clone(), name: name.clone(), screen: true, me: mine, deaf: false });
         }
-        shots.push(Shot { person: person.clone(), name, screen: false, me: mine });
+        shots.push(Shot { person: person.clone(), name, screen: false, me: mine, deaf: if mine { (calls.deaf)() } else { deaf.read().contains(&person.id) } });
     }
     // What someone chose to see large, or else a screen that is shown to them.
     let is = |shot: &Shot, which: (Id, bool)| (shot.person.id, shot.screen) == which;
@@ -718,7 +749,8 @@ fn Sends(what: &'static str, on: bool, ready: bool, label: &'static str) -> Elem
 
 #[component]
 fn Tile(shot: Shot, big: bool, shares: bool, onpick: EventHandler<()>) -> Element {
-    let Shot { person, name, screen, me } = shot;
+    let Shot { person, name, screen, me, deaf } = shot;
+    let calls = use_calls();
     let id = use_hook(|| format!("tile-{}", Id::new()));
     let crowd = use_crowd();
     let short = if me { "You".to_owned() } else { people::called(&crowd.read(), &name) };
@@ -734,7 +766,10 @@ fn Tile(shot: Shot, big: bool, shares: bool, onpick: EventHandler<()>) -> Elemen
             button { class: "pick", "aria-label": if big { "Show everyone the same size" } else { "Show {label} large" }, "aria-pressed": if big { "true" } else { "false" }, onclick: move |_| onpick.call(()) }
             footer {
                 if person.muted && !screen {
-                    span { title: "Muted", "aria-label": "Muted", Icon { name: "mic-off" } }
+                    Quiet { what: "Muted", icon: "mic-off" }
+                }
+                if deaf {
+                    Quiet { what: "Deafened", icon: "deaf" }
                 }
                 span { "{label}" }
                 if person.weak && !screen {

@@ -360,6 +360,11 @@ pub struct InCall {
     pub channel: Id,
     pub account: Id,
     pub name: String,
+    /// What their app last said: nobody hears them, and they hear nobody.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deaf: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

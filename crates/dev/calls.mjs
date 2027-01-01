@@ -150,7 +150,7 @@ async function newVoice(page, name) {
 const channel = (page, name) => page.locator('.channel').filter({ has: page.locator('> button > span', { hasText: name }) });
 const open = (page, name) => channel(page, name).locator('> button').first().click();
 /** Who the list of channels says is in a call. */
-const inside = (page, name) => channel(page, name).locator('.inside-call span:not(.avatar)').allTextContents();
+const inside = (page, name) => channel(page, name).locator('.inside-call .called').allTextContents();
 const insideIs = (page, name, who) => eventually(async () => String((await inside(page, name)).sort()) === String(who), `${name} has ${who}`);
 const enter = async (page, name) => {
   await open(page, name);
@@ -209,15 +209,24 @@ try {
   await cy.goBack();
   step('two people hear each other, and a third sees who is there, also on the home page');
 
+  // Also for who isn't in it.
+  const looks = (page, name, how) => page.locator('.inside-call li', { hasText: name }).getByLabel(how, { exact: true });
   await control(ada, 'Mute').click();
   await tile(bo, 'ada').getByLabel('Muted').waitFor();
+  await looks(cy, 'ada', 'Muted').waitFor();
+  assert.equal(await looks(cy, 'bo', 'Muted').count(), 0);
   await control(ada, 'Unmute').click();
+  await looks(cy, 'ada', 'Muted').waitFor({ state: 'detached' });
   await tile(bo, 'ada').getByLabel('Muted').waitFor({ state: 'detached' });
   await speaks(bo, 'ada');
   await control(ada, 'Deafen: hear nobody').click();
   await eventually(() => ada.evaluate(() => window.sounds.length && window.sounds.every((sound) => sound.muted)), 'nothing is heard');
   await tile(bo, 'ada').getByLabel('Muted').waitFor();
+  await tile(bo, 'ada').getByLabel('Deafened').waitFor();
+  await looks(cy, 'ada', 'Deafened').waitFor();
+  await shot(cy, 'call-deafened');
   await control(ada, 'Hear the call again').click();
+  await looks(cy, 'ada', 'Deafened').waitFor({ state: 'detached' });
   await eventually(() => ada.evaluate(() => window.sounds.some((sound) => !sound.muted && !sound.paused)), 'they are heard again');
   await speaks(bo, 'ada');
   await member(ada, 'bo');

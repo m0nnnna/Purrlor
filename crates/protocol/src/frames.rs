@@ -267,6 +267,9 @@ pub enum Action as ReadAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         channel: Option<Id>,
     },
+    /// Whether this person is muted or deafened in the call they are in, for others to see.
+    #[serde(rename = "voice.state")]
+    VoiceState { space: Id, channel: Id, muted: bool, deaf: bool },
     #[serde(rename = "member.kick")]
     MemberKick { space: Id, account: Id, #[serde(default)] reason: String },
     /// Also for someone who isn't in the Space.
@@ -691,7 +694,7 @@ impl Action {
             | Self::ChannelCreate { space, .. } | Self::ChannelChange { space, .. } | Self::ChannelMove { space, .. } | Self::ChannelRole { space, .. } | Self::ChannelDelete { space, .. }
             | Self::RoleCreate { space, .. } | Self::RoleChange { space, .. } | Self::RoleOrder { space, .. } | Self::RoleDelete { space, .. }
             | Self::MemberRole { space, .. } | Self::MemberTimeout { space, .. } | Self::MemberKick { space, .. } | Self::MemberBan { space, .. } | Self::MemberUnban { space, .. }
-            | Self::InviteCreate { space, .. } | Self::InviteDelete { space, .. } | Self::VoiceMute { space, .. } | Self::VoiceMove { space, .. }
+            | Self::InviteCreate { space, .. } | Self::InviteDelete { space, .. } | Self::VoiceMute { space, .. } | Self::VoiceMove { space, .. } | Self::VoiceState { space, .. }
             | Self::SpaceWords { space, .. } | Self::NewsWrite { space, .. } | Self::MemberNick { space, .. } | Self::MessageReact { space, .. } | Self::MessagePin { space, .. } | Self::PollVote { space, .. } | Self::PollEnd { space, .. } | Self::ReportClose { space: Some(space), .. }
             | Self::MessageSend { space, .. } | Self::MessageEdit { space, .. } | Self::MessageDelete { space, .. } | Self::MessageUnembed { space, .. }
             | Self::EmoteAdd { space, .. } | Self::EmoteRename { space, .. } | Self::EmoteDelete { space, .. } | Self::DmAdd { space, .. }

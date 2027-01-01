@@ -142,8 +142,8 @@ pub fn used_as(used: Used) -> &'static str {
 
 /// Everyone in a Space's voice channels, hidden ones included.
 pub async fn calls(app: &App, db: &mut PgConnection, space: Id) -> Result<Vec<InCall>> {
-    let rows: Vec<(Uuid, Uuid, String)> = sqlx::query_as("select c.channel, c.account, a.name from calls c join accounts a on a.id = c.account where c.space = $1 order by c.account").bind(space.0).fetch_all(db).await?;
-    Ok(rows.into_iter().map(|(channel, account, name)| InCall { channel: Id(channel), account: Id(account), name: app.full_name(&name) }).collect())
+    let rows: Vec<(Uuid, Uuid, String, bool, bool)> = sqlx::query_as("select c.channel, c.account, a.name, c.muted, c.deaf from calls c join accounts a on a.id = c.account where c.space = $1 order by c.account").bind(space.0).fetch_all(db).await?;
+    Ok(rows.into_iter().map(|(channel, account, name, muted, deaf)| InCall { channel: Id(channel), account: Id(account), name: app.full_name(&name), muted, deaf }).collect())
 }
 
 /// A Space's roles, lowest first.

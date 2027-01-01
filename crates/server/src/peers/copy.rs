@@ -320,8 +320,8 @@ async fn store_emote(app: &App, db: &mut PgConnection, peer: &Peer, space: Id, e
 async fn joined_call(app: &App, db: &mut PgConnection, peer: &Peer, space: Id, call: &InCall) -> Result<()> {
     if people::note_one(app, db, &peer.domain, &Account { id: call.account, name: call.name.clone() }).await? {
         // Its word doesn't end a call that is somewhere else.
-        sqlx::query("insert into calls (account, space, channel, since) select $1, $2, id, $4 from channels where id = $3 and space = $2 on conflict (account) do update set space = $2, channel = $3, since = $4 where calls.space in (select id from spaces where home = $5)")
-            .bind(call.account.0).bind(space.0).bind(call.channel.0).bind(now()).bind(&peer.domain).execute(db).await?;
+        sqlx::query("insert into calls (account, space, channel, since, muted, deaf) select $1, $2, id, $4, $6, $7 from channels where id = $3 and space = $2 on conflict (account) do update set space = $2, channel = $3, since = $4, muted = $6, deaf = $7 where calls.space in (select id from spaces where home = $5)")
+            .bind(call.account.0).bind(space.0).bind(call.channel.0).bind(now()).bind(&peer.domain).bind(call.muted).bind(call.deaf).execute(db).await?;
     }
     Ok(())
 }

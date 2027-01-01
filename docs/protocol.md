@@ -1209,6 +1209,11 @@ is there, and looks at everything once a minute besides, so lost or late news le
 app that is being closed says so with `POST /api/v1/voice/leave { "channel" }`: LiveKit alone would wait
 a while for it to come back.
 
+**Muted and deafened** is what someone's app says of itself: `voice.state { space, channel, muted, deaf }` while they are in that call
+(otherwise `not_found`), again when it changes and after each time they join. Whoever sees who is in hears of it as
+another `voice.joined` with `muted` and `deaf`, which are left out when they aren't so, and both are among the `calls` of the snapshot.
+An older server doesn't know the action, and an app shows nothing then.
+
 **Losing it.** Whoever may not be in the call any more is taken out: kicked, banned, timed out, signed out of
 the app they are in it with, or without `channel.see` or `voice.join`. Losing one of the other three takes away
 what it lets them send, at once.
