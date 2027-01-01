@@ -552,6 +552,15 @@ async fn everyones_posts_are_shared_when_both_admins_want_it(db: PgPool) {
     soon("both", || async { (anywhere(&two.meow, "before sharing").await && anywhere(&two.meow, "after sharing").await).then_some(()) }).await;
     let texts: Vec<String> = luna.page(Feed::Everyone, None).await.into_iter().map(|post| post.text).collect();
     assert_eq!(texts, ["after sharing", "before sharing"]);
+    // For who is signed in, there too, and for nobody else.
+    let inside = mochi.post(Audience::SignedIn, "behind the door").await;
+    soon("it", || async { anywhere(&two.meow, "behind the door").await.then_some(()) }).await;
+    assert_eq!(luna.page(Feed::Everyone, None).await[0].audience, Audience::SignedIn);
+    for server in [&two.purr, &two.meow] {
+        let feed = server.http.get(format!("http://{}/api/v1/public/feed", server.address)).send().await.unwrap().text().await.unwrap();
+        assert!(feed.contains("after sharing") && !feed.contains("behind the door"), "{feed}");
+        assert_eq!(server.http.get(format!("http://{}/api/v1/public/posts/{inside}", server.address)).send().await.unwrap().status(), 404);
+    }
     let story = Id::new();
     luna.ok(Action::StoryCreate { story, text: "a nap".into(), file: None }).await;
     soon("the story", || async { anywhere(&two.purr, "a nap").await.then_some(()) }).await;

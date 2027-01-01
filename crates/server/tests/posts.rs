@@ -141,7 +141,7 @@ async fn each_audience_sees_what_it_should(db: PgPool) {
     let (author, token) = (mochi.id, mochi.token.clone());
     tofu.follow(mochi.id).await;
     // Who sees it: the author, a member who doesn't follow, a follower who isn't a member.
-    let audiences = [(Audience::Public, [true, true, true]), (Audience::Followers, [true, false, true]), (Audience::Space(space), [true, true, false]), (Audience::OnlyMe, [true, false, false])];
+    let audiences = [(Audience::Public, [true, true, true]), (Audience::SignedIn, [true, true, true]), (Audience::Followers, [true, false, true]), (Audience::Space(space), [true, true, false]), (Audience::OnlyMe, [true, false, false])];
     for (at, (audience, sees)) in audiences.into_iter().enumerate() {
         let (post, comment, text) = (Id::new(), Id::new(), format!("{audience}"));
         let shown = upload(&server, &token, &png(40, 30, 10 + at as u8)).await;
@@ -152,7 +152,7 @@ async fn each_audience_sees_what_it_should(db: PgPool) {
             let who = format!("{} and {audience}", cat.name);
             assert_eq!(cat.sees(post).await, sees, "{who}");
             assert_eq!(cat.feed(Feed::Person(author)).await.contains(&text), sees, "{who}: a person's posts");
-            assert_eq!(cat.feed(Feed::Everyone).await.contains(&text), audience == Audience::Public, "{who}: everyone's");
+            assert_eq!(cat.feed(Feed::Everyone).await.contains(&text), audience.is_wide(), "{who}: everyone's");
             assert_eq!(cat.live.get(Query::Comments { post, before: i64::MAX }).await.is_ok(), sees, "{who}: comments");
             for file in [&shown, &said] {
                 assert_eq!(cat.live.address(&file.media).await.is_some(), sees, "{who}: files");

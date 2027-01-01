@@ -2,7 +2,7 @@
 //! tell. Posts of other servers are stored as they come, so that reading a feed waits for nobody.
 use std::{collections::BTreeSet, time::Duration};
 
-use purrlor_protocol::{Account, Answer, Audience, Code, Embed, File, Id, MAX_BIO, MAX_BLOCKS, MAX_DISPLAY, MAX_POST_FILES, MAX_STORY, MAX_TEXT, MAX_TITLE, News, Page, PageBlock, PageStyle, Person, Post, Profile, STORY_LIFE, Shows, encode, hash_of, is_color, is_hash};
+use purrlor_protocol::{Account, Answer, Audience, Code, Embed, File, Id, MAX_BIO, MAX_BLOCKS, MAX_DISPLAY, MAX_POST_FILES, MAX_STORY, MAX_TEXT, MAX_TITLE, News, Page, PageBlock, PageStyle, Person, Post, Profile, SIGNED_IN, STORY_LIFE, Shows, encode, hash_of, is_color, is_hash};
 use sqlx::{PgConnection, types::Uuid};
 use tokio::time::timeout;
 
@@ -35,7 +35,7 @@ macro_rules! followed {
 macro_rules! gives {
     () => {
         concat!(
-            "(p.home is null and not p.shut and ((p.audience = 'public' and ($2 or ", followed!("p.account"), " or exists (select from posts_lent pl where pl.post = p.id and pl.server = $1)))
+            "(p.home is null and not p.shut and ((p.audience in ('public', 'signed_in') and ($2 or ", followed!("p.account"), " or exists (select from posts_lent pl where pl.post = p.id and pl.server = $1)))
               or (p.audience = 'followers' and ", followed!("p.account"), ")
               or (p.audience = 'space' and exists (select from members gm join accounts ga on ga.id = gm.account where gm.space = p.space and ga.server = $1))))"
         )
@@ -111,7 +111,9 @@ pub async fn items(app: &App, peer: &Peer, part: &[(String, Id)]) -> Result<Vec<
 
     let asked = of("post");
     let given: Vec<Uuid> = sqlx::query_scalar(concat!("select p.id from posts p where p.id = any($3) and ", gives!())).bind(&peer.domain).bind(peer.shares()).bind(&asked).fetch_all(&mut *db).await?;
-    let there = posts::plain(app, &mut db, &given).await?;
+    let mut there = posts::plain(app, &mut db, &given).await?;
+    // It would leave what it has as it was, which may be for more people.
+    there.retain(|post| post.audience != Audience::SignedIn || peer.knows(SIGNED_IN));
     // Only an ID, which says nothing to a server that never had it.
     let gone = asked.into_iter().filter(|id| !there.iter().any(|post| post.id.0 == *id)).map(|id| News::PostGone { id: Id(id) }).collect::<Vec<_>>();
     news.extend(there.into_iter().rev().map(|post| News::Post(Box::new(post))));
@@ -307,6 +309,7 @@ fn sane(post: &Post) -> bool {
 pub async fn store_post(app: &App, db: &mut PgConnection, peer: &Peer, post: &Post) -> Result<bool> {
     let (name, space) = match post.audience {
         Audience::Public => ("public", None),
+        Audience::SignedIn => ("signed_in", None),
         Audience::Followers => ("followers", None),
         Audience::Space(space) => ("space", Some(space.0)),
         Audience::OnlyMe | Audience::Unknown => return Err(malformed(peer, "a post for nobody")),
@@ -327,7 +330,7 @@ pub async fn store_post(app: &App, db: &mut PgConnection, peer: &Peer, post: &Po
     if let Some(shown) = &post.original {
         // One of its own comes with it. Of anyone else's it only counts if it is here.
         let here: bool = sqlx::query_scalar("select exists (select from posts where id = $1)").bind(shown.id.0).fetch_one(&mut *db).await?;
-        if shown.original.is_none() && (peer.owns(&shown.by.name) || space.is_some()) && shown.audience == if space.is_some() && shown.audience != Audience::Public { post.audience } else { Audience::Public } {
+        if shown.original.is_none() && (peer.owns(&shown.by.name) || space.is_some()) && (shown.audience.is_wide() || (space.is_some() && shown.audience == post.audience)) {
             // Not a reason to go without the repost.
             if let Err(error) = Box::pin(store_post(app, db, peer, shown)).await && error.0.code == Code::ServerError {
                 return Err(error);

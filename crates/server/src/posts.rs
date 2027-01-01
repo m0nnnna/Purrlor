@@ -7,11 +7,12 @@ use sqlx::{FromRow, PgConnection, types::Uuid};
 use crate::{App, actions::list, auth::sessions::Who, error::Result, hub::Wire, log::now, media, pages, read::{self, FITS, Here}};
 
 /// The one rule about who may see a post, for every query: `seen!("p", "$1")` is whether account `$1` may see
-/// the post `p`. Its comments, files and what happened to it go by the same.
+/// the post `p`. Its comments, files and what happened to it go by the same. What people who aren't signed in may
+/// see is asked in `public.rs` alone.
 macro_rules! seen {
     ($post:literal, $who:literal) => {
         concat!(
-            "((not ", $post, ".shut or sees_hidden(", $who, ", ", $post, ".account, ", $post, ".space)) and (", $post, ".audience = 'public' or (", $post, ".account = ", $who, " and ", $post, ".audience <> 'space')
+            "((not ", $post, ".shut or sees_hidden(", $who, ", ", $post, ".account, ", $post, ".space)) and (", $post, ".audience in ('public', 'signed_in') or (", $post, ".account = ", $who, " and ", $post, ".audience <> 'space')
               or (", $post, ".audience = 'followers' and exists (select from follows sf where sf.account = ", $who, " and sf.person = ", $post, ".account))
               or (", $post, ".audience = 'space' and exists (select from members sm where sm.space = ", $post, ".space and sm.account = ", $who, "))))"
         )
@@ -268,9 +269,9 @@ macro_rules! followed {
 async fn newest(db: &mut PgConnection, viewer: Id, feed: Feed, before: i64, only: Only, most: i64) -> Result<Vec<Place>> {
     let (query, whose) = match feed {
         Feed::Home => (followed!(""), None),
-        Feed::Everyone => (concat!("select n, id, account from posts where audience = 'public' and not shut and ", shared!("home"), " and ", stays!("posts.account"), " and n < $2 and ", heeds!("$1", "posts.account"), " order by n desc limit $3"), None),
+        Feed::Everyone => (concat!("select n, id, account from posts where audience in ('public', 'signed_in') and not shut and ", shared!("home"), " and ", stays!("posts.account"), " and n < $2 and ", heeds!("$1", "posts.account"), " order by n desc limit $3"), None),
         Feed::Space(space) => (concat!("select n, id, account from posts where space = $4 and n < $2 and (not shut or sees_hidden($1, account, space)) and ", heeds!("$1", "posts.account"), " order by n desc limit $3"), Some(space)),
-        Feed::Watch => (concat!("select p.n, p.id, p.account from posts p where p.title is not null and p.audience = 'public' and not p.shut and ", shared!("p.home"), " and ", stays!("p.account"), " and p.n < $2 and ", heeds!("$1", "p.account"), " and ", seen!("p", "$1"), " order by p.n desc limit $3"), None),
+        Feed::Watch => (concat!("select p.n, p.id, p.account from posts p where p.title is not null and p.audience in ('public', 'signed_in') and not p.shut and ", shared!("p.home"), " and ", stays!("p.account"), " and p.n < $2 and ", heeds!("$1", "p.account"), " and ", seen!("p", "$1"), " order by p.n desc limit $3"), None),
         Feed::WatchFollowing => (followed!(" and p.title is not null"), None),
         Feed::Person(person) if only == Only::Videos => (concat!("select p.n, p.id, p.account from posts p where p.account = $4 and p.title is not null and p.n < $2 and ", seen!("p", "$1"), " order by p.n desc limit $3"), Some(person)),
         Feed::Person(person) if only == Only::Files => (concat!("select p.n, p.id, p.account from posts p where p.account = $4 and p.files is not null and p.n < $2 and ", seen!("p", "$1"), " order by p.n desc limit $3"), Some(person)),
@@ -639,7 +640,7 @@ pub async fn announce(app: &App, post: Id) -> Result<()> {
     accounts.dedup();
     type Theirs = (Uuid, Uuid, Option<Uuid>, bool, bool, bool);
     let rows: Vec<Theirs> = sqlx::query_as(concat!(
-        "select v.id, p.account, p.space, p.audience = 'public' and ", shared!("p.home"), ",
+        "select v.id, p.account, p.space, p.audience in ('public', 'signed_in') and ", shared!("p.home"), ",
             exists (select from follows where account = v.id and person = p.account) or exists (select from space_follows where account = v.id and space = p.space), p.title is not null
          from posts p cross join unnest($2::uuid[]) v(id) where p.id = $1 and p.account <> v.id and ", heeds!("v.id", "p.account"), " and ", seen!("p", "v.id")
     )).bind(post.0).bind(&accounts).fetch_all(&app.db).await?;

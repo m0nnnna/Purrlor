@@ -274,10 +274,10 @@ fn will_be_in((feed, show): Which, action: &Action, me: Id) -> bool {
     }
     match feed {
         Feed::Home => true,
-        Feed::Everyone => *audience == Audience::Public,
+        Feed::Everyone => audience.is_wide(),
         Feed::Space(space) => *audience == Audience::Space(space),
         Feed::Person(person) => person == me,
-        Feed::Watch => video.is_some() && *audience == Audience::Public,
+        Feed::Watch => video.is_some() && audience.is_wide(),
         Feed::WatchFollowing => video.is_some(),
         Feed::Hidden | Feed::Liked | Feed::Unknown => false,
     }

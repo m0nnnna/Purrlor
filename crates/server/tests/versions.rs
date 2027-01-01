@@ -113,7 +113,7 @@ async fn knock(other: &Other, version: u32) -> Option<ToPeer> {
         request.headers_mut().insert(name, value.parse().unwrap());
     }
     let (mut socket, _) = connect_async(request).await.ok()?;
-    let hello = later(value(&FromPeer::Hello { protocol: version, everyone: false, calls: None, spaces: Default::default(), news: Position { epoch: 0, n: 0 } }));
+    let hello = later(value(&FromPeer::Hello { protocol: version, everyone: false, calls: None, spaces: Default::default(), news: Position { epoch: 0, n: 0 }, knows: vec![] }));
     futures_util::SinkExt::send(&mut socket, Sent::binary(bytes_of(&hello))).await.ok()?;
     loop {
         match socket.next().await? {

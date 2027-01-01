@@ -26,6 +26,7 @@ struct There {
 fn columns(audience: Audience) -> Result<(&'static str, Option<Uuid>)> {
     Ok(match audience {
         Audience::Public => ("public", None),
+        Audience::SignedIn => ("signed_in", None),
         Audience::Followers => ("followers", None),
         Audience::Space(space) => ("space", Some(space.0)),
         Audience::OnlyMe => ("only_me", None),

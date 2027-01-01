@@ -86,6 +86,7 @@ async fn only_public_posts_are_there(db: PgPool) {
     luna.ok(Action::SpaceJoin { space, invite: None, server: None }).await;
     let public = mochi.post(Audience::Public, "for all, @luna", vec![]).await;
     let hidden = [
+        mochi.post(Audience::SignedIn, "for who is signed in", vec![]).await,
         mochi.post(Audience::Followers, "for followers", vec![]).await,
         mochi.post(Audience::OnlyMe, "for me", vec![]).await,
         // Even of a Space anyone may join.
@@ -123,11 +124,13 @@ async fn a_repost_shows_only_what_is_public_itself(db: PgPool) {
     let shown = feed(&server, "").await;
     assert_eq!(shown.posts[0].original.as_ref().unwrap().text, "the original");
 
-    mochi.ok(Action::PostAudience { post: original, audience: Audience::Followers }).await;
-    let (_, body) = visit(&server, &format!("/api/v1/public/posts/{quote}")).await;
-    assert!(!body.contains("the original") && !body.contains(&mochi.id.to_string()) && !body.contains(&original.to_string()), "{body}");
-    let post = serde_json::from_str::<PublicPosts>(&body).unwrap().posts.remove(0);
-    assert!(post.repost && post.original.is_none());
+    for audience in [Audience::SignedIn, Audience::Followers] {
+        mochi.ok(Action::PostAudience { post: original, audience }).await;
+        let (_, body) = visit(&server, &format!("/api/v1/public/posts/{quote}")).await;
+        assert!(!body.contains("the original") && !body.contains(&mochi.id.to_string()) && !body.contains(&original.to_string()), "{body}");
+        let post = serde_json::from_str::<PublicPosts>(&body).unwrap().posts.remove(0);
+        assert!(post.repost && post.original.is_none());
+    }
 }
 
 #[sqlx::test]
@@ -137,6 +140,7 @@ async fn a_page_is_there_only_when_its_owner_switched_it_on(db: PgPool) {
     mochi.profile("cats and naps", None).await;
     mochi.post(Audience::Public, "for all", vec![]).await;
     mochi.post(Audience::Followers, "for followers", vec![]).await;
+    mochi.post(Audience::SignedIn, "for who is signed in", vec![]).await;
 
     let nobody = visit(&server, "/api/v1/public/profiles/nobody").await;
     assert_eq!(nobody.0, StatusCode::NOT_FOUND);

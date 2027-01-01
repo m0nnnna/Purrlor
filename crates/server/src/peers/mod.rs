@@ -56,6 +56,8 @@ pub struct Peer {
     /// Theirs does.
     theirs: AtomicBool,
     calls: Mutex<Option<String>>,
+    /// What it said that it knows, when it last connected.
+    knows: Mutex<Vec<String>>,
     /// Our connection to it stands.
     up: watch::Sender<bool>,
     /// It said something, so it is worth trying again right away.
@@ -109,6 +111,11 @@ impl Peer {
     /// Whether each side's Everyone feed has the other's public posts.
     fn shares(&self) -> bool {
         self.everyone && self.theirs.load(Ordering::Relaxed)
+    }
+
+    /// Whether it knows something that was added later.
+    fn knows(&self, what: &str) -> bool {
+        lock(&self.knows).iter().any(|one| one == what)
     }
 
     /// Whether there is room for something more that nobody here asked for. One that an admin chose has all there is.
@@ -360,7 +367,7 @@ pub async fn look(app: &App) -> Result<()> {
             continue;
         };
         let peer = Arc::new(Peer {
-            id: Id(id), domain: domain.clone(), origin, key, everyone, relayed, theirs: AtomicBool::new(theirs), calls: Mutex::new(calls), up: watch::Sender::new(false),
+            id: Id(id), domain: domain.clone(), origin, key, everyone, relayed, theirs: AtomicBool::new(theirs), calls: Mutex::new(calls), knows: Default::default(), up: watch::Sender::new(false),
             awake: Notify::new(), waiting: Notify::new(), arrived: watch::Sender::new(0), changed: Default::default(), turns: Default::default(), tasks: Default::default(),
         });
         app.peers.all.write().unwrap_or_else(PoisonError::into_inner).insert(domain, peer.clone());

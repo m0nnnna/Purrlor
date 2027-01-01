@@ -116,7 +116,7 @@ try {
   same(`select c.name, count(*) from messages m join channels c on c.id = m.channel where c.name <> 'general' group by 1 order by 1`, ['announcements|2', 'secret|1', 'staff|1'], 'the other channels');
   same(`select p.text, p.audience, p.repost, p.original is not null, p.bare, p.likes, p.comments, p.reposts, coalesce(p.title, ''), p.views from posts p order by p.n`, [
     'Dear diary|only_me|f|f|f|0|0|0||0',
-    'They move.|public|f|f|f|0|1|0|Many colours|41', 'They move.|only_me|f|f|f|0|0|0|A secret|0',
+    'They move.|public|f|f|f|0|1|0|Many colours|41', 'They move.|signed_in|f|f|f|0|0|0|A secret|0',
     'My very first post|public|f|f|f|2|2|2||0', 'Content warning: spiders / / Be careful|public|f|f|f|0|0|0||0'.replace(' / / ', '\n\n'),
     '|public|t|t|t|0|0|0||0', 'Look at this|public|t|t|f|0|0|0||0', 'Only for the café|space|f|f|f|0|0|0||0',
   ].join('\n').split('\n'), 'posts and videos');

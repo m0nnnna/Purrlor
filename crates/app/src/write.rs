@@ -240,7 +240,8 @@ pub fn Compose(#[props(default)] space: Option<Id>, repost: Option<Rc<Post>>, on
         }
     });
     // For a Space they have left, or one where a repost can't go, it falls to fewer people and never to more.
-    let audience = [chosen(), Audience::OnlyMe].into_iter().find(|to| options.contains(to)).or(options.first().copied()).unwrap_or(Audience::OnlyMe);
+    let next = if chosen() == Audience::Public { Audience::SignedIn } else { Audience::OnlyMe };
+    let audience = [chosen(), next, Audience::OnlyMe].into_iter().find(|to| options.contains(to)).or(options.first().copied()).unwrap_or(Audience::OnlyMe);
     // One video alone can go on WATCH too, which asks for a title and nothing else.
     let mut attached = use_signal(Vec::<Sending>::new);
     let mut watched = use_signal(|| false);
@@ -335,6 +336,9 @@ pub fn Compose(#[props(default)] space: Option<Id>, repost: Option<Rc<Post>>, on
             Toggle { on: nsfw }
             if audience == Audience::Public && repost.is_none() {
                 p { class: "quiet reach", "Anyone on the web can see this, even without signing in." }
+            }
+            if audience == Audience::SignedIn && repost.is_none() {
+                p { class: "quiet reach", "For everyone with an account, here or on another Purrlor server. Not for the rest of the web." }
             }
             div { id: "{thumb}", class: "on-watch",
                 if one.is_some() {

@@ -391,7 +391,7 @@ fn everything_between_servers() -> (Vec<FromPeer>, Vec<ToPeer>, Vec<PeerAsk>) {
     ];
     let told = Told::Happened { id: id(11), account: id(4), what: Happened::Comment, by: a_person(), at: 6, post: id(8), about: Some(id(10)), text: "purr".into() };
     (
-        vec![FromPeer::Hello { protocol: 1, everyone: true, calls: Some("wss://calls.other.example".into()), spaces: [(id(1), at)].into(), news: at }],
+        vec![FromPeer::Hello { protocol: 1, everyone: true, calls: Some("wss://calls.other.example".into()), spaces: [(id(1), at)].into(), news: at, knows: vec!["signed_in".into()] }],
         vec![
             ToPeer::Welcome { protocol: 1, time: 3, everyone: false, calls: None }, ToPeer::Whole { space: id(1), at, state: a_state() },
             ToPeer::Members { space: id(1), members: vec![Placed { member: a_member(), since: 1, changed: 2 }], more: false },
@@ -422,7 +422,7 @@ fn what_servers_say_reads_back() {
 fn version_1_between_servers_still_reads() {
     let (space, channel, luna) = ("00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002", "00000000-0000-0000-0000-000000000005");
     let hello = cbor!({ "t" => "hello", "protocol" => 1, "news" => { "epoch" => 0, "n" => 0 } }).expect("a value");
-    assert_eq!(decode::<FromPeer>(&encode(&hello)), Ok(FromPeer::Hello { protocol: 1, everyone: false, calls: None, spaces: Default::default(), news: Position { epoch: 0, n: 0 } }));
+    assert_eq!(decode::<FromPeer>(&encode(&hello)), Ok(FromPeer::Hello { protocol: 1, everyone: false, calls: None, spaces: Default::default(), news: Position { epoch: 0, n: 0 }, knows: vec![] }));
     let asked = cbor!({
         "ask" => "do", "as" => { "id" => luna, "name" => "@luna:other.example" }, "session" => luna,
         "action" => "message.send", "data" => { "space" => space, "channel" => channel, "message" => luna, "text" => "hi" }

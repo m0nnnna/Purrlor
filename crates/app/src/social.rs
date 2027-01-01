@@ -212,10 +212,10 @@ fn belongs((feed, show): Which, post: &Post) -> bool {
     }
     match feed {
         Feed::Home => true,
-        Feed::Everyone => post.audience == Audience::Public,
+        Feed::Everyone => post.audience.is_wide(),
         Feed::Space(space) => post.audience == Audience::Space(space),
         Feed::Person(person) => person == post.by.account,
-        Feed::Watch => post.video.is_some() && post.audience == Audience::Public,
+        Feed::Watch => post.video.is_some() && post.audience.is_wide(),
         // Only one's own are added here, and those are followed.
         Feed::WatchFollowing => post.video.is_some(),
         Feed::Hidden => post.hidden,
@@ -846,6 +846,7 @@ pub fn timed_out(app: App, audience: Audience) -> Option<String> {
 pub fn audience_name(app: App, audience: Audience) -> String {
     match audience {
         Audience::Public => "Everyone".into(),
+        Audience::SignedIn => "People who are signed in".into(),
         Audience::Followers => "Followers".into(),
         Audience::OnlyMe => "Only me".into(),
         Audience::Space(space) => app.place(space).map_or_else(|| "A Space".into(), |place| place.space.name),
@@ -853,9 +854,9 @@ pub fn audience_name(app: App, audience: Audience) -> String {
     }
 }
 
-/// Those someone can post for: everyone, followers, themselves, and the Spaces they may post in.
+/// Those someone can post for: everyone, everyone who is signed in, followers, themselves, and the Spaces they may post in.
 pub fn audiences(app: App) -> Vec<Audience> {
-    let mut all = vec![Audience::Public, Audience::Followers, Audience::OnlyMe];
+    let mut all = vec![Audience::Public, Audience::SignedIn, Audience::Followers, Audience::OnlyMe];
     let spaces = app.look(|store| store.spaces());
     all.extend(spaces.into_iter().map(|space| Audience::Space(space.id)).filter(|audience| allowed(app, *audience, Permission::PostCreate)));
     all

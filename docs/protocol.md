@@ -874,7 +874,8 @@ the post it is about. Posts aren't in a log and apps keep no copy of them: a fee
 
 | Audience | Who |
 |---|---|
-| `public` | Everyone with an account here. The only ones in the feed of everyone |
+| `public` | Everyone, also people who [aren't signed in](#signed-out) |
+| `signed_in` | Everyone with an account, here or on a peer, and nobody else. This and `public` are in the feed of everyone |
 | `followers` | Those who follow the author |
 | `space:<id>` | Members of that Space. The author too only while they are one |
 | `only_me` | The author |
@@ -888,7 +889,7 @@ is written once (`seen!` in `server/src/posts.rs`). A post one can't see is `not
 - `post.create { post, audience, text, files, repost? }`. Up to 4 pictures and videos. `repost` is a post to
   show inside this one. Without text and files it is a *bare* repost: one per person and post, and reposting it
   reposts what it shows. A repost never reaches more people than its original could: a public post can be reposted
-  to anyone, a Space's only in that Space, and the others not at all. An original that is deleted or not visible is left out, and `repost` stays true.
+  to anyone, one for people who are signed in to any of them but not to everyone, a Space's only in that Space, and the others not at all. An original that is deleted or not visible is left out, and `repost` stays true.
 - `post.edit { post, text }`, `post.unembed { post, url }`, `post.like { post, liked }`.
 - `post.audience { post, audience }` keeps the likes and comments. Once someone else has commented it can only
   go to fewer people, since they wrote for those who were there.
@@ -917,7 +918,7 @@ In a Space, posting takes `post.create`, commenting `message.send`, liking `mess
 | Feed | What is in it |
 |---|---|
 | `home` | One's own, those of people one follows, and those of Spaces one follows |
-| `everyone` | Public ones |
+| `everyone` | Those that are `public` or `signed_in` |
 | `hidden` | Those that were hidden and that this person could [show again](#not-safe-for-work) |
 | `space:<id>` | That Space's |
 | `person:<id>` | One person's. `files` leaves only those with pictures or videos |
@@ -1022,7 +1023,7 @@ off act at once. The app uses the same addresses signed in and out: `/everyone` 
 | `GET /api/v1/public/online` | `{ "online": 12 }`: how many people of this server have the app open. Those who are invisible aren't counted, and nothing says who |
 
 **What is shown.** A post whose audience is `public`, of someone who isn't deactivated or hidden by an admin.
-Never anything of a Space, for followers or oneself, a story or a DM. A repost carries the original only if that is
+Never anything for people who are signed in, of a Space, for followers or oneself, a story or a DM. A repost carries the original only if that is
 shown too; otherwise all there is to see is that something was shared. Likes, reposts and comments are numbers;
 nobody is listed, and nothing says who was mentioned. Comments aren't shown. A video is a post, and plays on its page.
 
@@ -1390,12 +1391,15 @@ new people of it who come here up to 1000 at once and then one in five seconds.
 ### Following
 
 Each side opens a WebSocket to the other, `/api/v1/peer/live`, and sends one frame, `hello { protocol,
-everyone, calls?, spaces: { <space>: { epoch, n } }, news: { epoch, n } }`: how far it is in each Space it
+everyone, calls?, spaces: { <space>: { epoch, n } }, news: { epoch, n }, knows? }`: how far it is in each Space it
 has a copy of, and in the list of changes to other things. From then on only the other side sends.
 
 - `welcome { protocol, time, everyone, calls? }`. A follower that says a version of the protocol that isn't spoken gets
   this, with the one that is, and nothing else. A server told a version it doesn't speak waits a minute before it tries
   again.
+- `knows` names things that were added later. `signed_in`: it keeps posts with that audience from people who aren't signed in.
+  A follower that doesn't say so never gets such a post, and if it had the post from when more people could see it, it gets
+  `post_gone`. So the post isn't on that server at all.
 - **Spaces and DMs its people are in**, with the numbers of their log:
   `whole { space, at, state }` and then `members { space, members, more }` begin a copy, and
   `batch { space, epoch, from, to, events, state? }` goes on with it. `state` is the Space with its roles, and those of its channels,

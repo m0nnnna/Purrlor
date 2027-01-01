@@ -183,8 +183,8 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
     let mut mark = use_signal(|| false);
     let (hidden, post_muted) = (post.hidden, post.muted);
     let may_like = post.liked || allowed(app, post.audience, Permission::MessageReact);
-    // Only what is public anyway, or within the same Space.
-    let may_repost = post.audience == Audience::Public || (space && allowed(app, post.audience, Permission::PostCreate));
+    // Only what is for everyone anyway, or within the same Space.
+    let may_repost = post.audience.is_wide() || (space && allowed(app, post.audience, Permission::PostCreate));
     let ask = Ask { title: "Delete this post?".into(), text: "It is gone for everyone, with its comments, and can't be brought back.".into(), yes: "Delete it".into(), action: Action::PostDelete { post: id } };
     let (liked, likes, reposted) = (post.liked, post.likes, post.reposted);
     let original = post.original.clone();

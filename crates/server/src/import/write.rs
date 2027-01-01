@@ -1280,7 +1280,7 @@ impl<'a> Writer<'a> {
                 let title = Some(crate::embed::html::line(text_of(video, "title"), MAX_TITLE)).filter(|title| !title.is_empty()).unwrap_or("Video".into());
                 file.name = title.clone();
                 let duration = (video["duration"].as_f64().unwrap_or(0.0).round() as i64).clamp(1, i64::from(MAX_DURATION)) as i32;
-                let mut post = Post::new(video_id(room, key), me, video["uploaded_at"].as_i64().filter(|at| *at > 0 && *at <= event.at).unwrap_or(event.at), if video["visibility"] == "private" { Audience::OnlyMe } else { Audience::Public });
+                let mut post = Post::new(video_id(room, key), me, video["uploaded_at"].as_i64().filter(|at| *at > 0 && *at <= event.at).unwrap_or(event.at), if video["visibility"] == "private" { Audience::SignedIn } else { Audience::Public });
                 post.text = say::cut(text_of(video, "description"), MAX_TEXT);
                 post.files = vec![file];
                 post.video = Some((title, duration, self.picture(&video["thumbnail"]), views.get(&format!("{owner}|{key}")).copied().unwrap_or(0).max(0)));
@@ -1304,6 +1304,10 @@ impl<'a> Writer<'a> {
             // Reposting a repost without a word reposts what that shows.
             if let Some(there) = original.filter(|there| all[*there].is_bare()) {
                 original = all[there].of.as_ref().and_then(|of| known.get(of)).copied().filter(|there| !all[*there].is_bare());
+            }
+            // A video for people who are signed in stays so when it is reposted.
+            if all[at].to == Audience::Public && original.is_some_and(|there| all[there].to == Audience::SignedIn) {
+                all[at].to = Audience::SignedIn;
             }
             let original = original.filter(|there| all[at].to.may_repost(all[*there].to) && *there != at);
             all[at].original = original.map(|there| all[there].id);
@@ -1389,6 +1393,7 @@ impl<'a> Writer<'a> {
         let (name, space) = match post.to {
             Audience::Space(space) => ("space", Some(space.0)),
             Audience::OnlyMe => ("only_me", None),
+            Audience::SignedIn => ("signed_in", None),
             _ => ("public", None),
         };
         let mut files = post.files.clone();

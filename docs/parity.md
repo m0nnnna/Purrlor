@@ -94,3 +94,7 @@ The old app's code was gone through once more, screen by screen. What the list a
 - [x] The feed without a connection
 - [x] The desktop app: zoom, spelling, a menu on right click, media keys, and being away by the computer's own clock
 - [x] Servers that follow releases or the newest version, and download images that are already built
+
+## The third comparison (2027-01-01)
+
+- [x] Videos and posts that only people who are signed in can see, here and on other servers
