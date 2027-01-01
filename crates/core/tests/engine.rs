@@ -779,7 +779,7 @@ fn levels_and_mentions_are_kept() {
     assert_eq!(test.engine.store.unread().unwrap().get(&space), Some(&(1, 1)));
 
     // A level shows at once, before the server has it. A channel goes by its Space until it has its own.
-    assert_eq!((badge(&test).level, badge(&test).chosen), (Level::Mentions, None));
+    assert_eq!((badge(&test).level, badge(&test).chosen), (Level::All, None));
     test.engine.act(Action::NotifyLevel { space, channel: None, level: Some(Level::Nothing) }, 1).unwrap();
     assert_eq!((badge(&test).level, badge(&test).chosen), (Level::Nothing, None));
     assert!(test.engine.store.unread().unwrap().is_empty(), "nothing is heard of");

@@ -260,11 +260,6 @@ pub(crate) struct Said {
     pub reply: Option<Uuid>,
 }
 
-/// What goes for someone who has chosen nothing: a DM is always worth telling.
-fn default_level(space: &Space) -> Level {
-    if space.dm.is_some() { Level::All } else { Level::default() }
-}
-
 /// What is said of a message marked NSFW.
 pub(crate) const COVERED: &str = "sent something marked NSFW";
 
@@ -305,7 +300,7 @@ async fn note(app: &App, db: &mut PgConnection, (space, roles, channel): (&Space
     Ok(sqlx::query_scalar(
         "insert into activity (id, account, at, what, by, message, space, channel, place, said, seen)
          select gen_random_uuid(), a.id, m.at, case when a.name = any($4) then 'called' when a.name = $5 then 'answered' else 'word' end, b.id, m.id, $6, m.channel, m.n, $7,
-            coalesce(c.level, s.level, 'mentions') = 'nothing' or coalesce(r.n >= m.n, false)
+            coalesce(c.level, s.level, 'all') = 'nothing' or coalesce(r.n >= m.n, false)
          from messages m join accounts b on b.name = $2 cross join unnest($3::uuid[]) v(id) join accounts a on a.id = v.id
             left join channel_levels c on c.channel = m.channel and c.account = a.id left join space_levels s on s.space = $6 and s.account = a.id left join read_markers r on r.channel = m.channel and r.account = a.id
          where m.id = $1 and not m.deleted on conflict do nothing returning account",
@@ -353,14 +348,6 @@ async fn message_sent(app: &App, space_id: Id, channel_id: Id, message: Id) -> R
     }
     let connected: Vec<Uuid> = wires.keys().map(|account| account.0).collect();
     let mut db = read::still(&app.db).await?;
-    // Most messages mention nobody, in a Space where nobody asked to hear of everything: nothing more to do.
-    let wanted: bool = sqlx::query_scalar(
-        "select exists (select from messages where id = $3 and mentioned is not null)
-            or exists (select from spaces where id = $1 and dm is not null) or exists (select from space_levels where space = $1 and level = 'all') or exists (select from channel_levels where channel = $2 and level = 'all')",
-    ).bind(space_id.0).bind(channel_id.0).bind(message.0).fetch_one(&mut *db).await?;
-    if !wanted {
-        return Ok(());
-    }
     let said: Option<Said> = sqlx::query_as("select by, text, files, marks, mentions, mentioned, reply from messages where id = $1 and channel = $2 and not deleted")
         .bind(message.0).bind(channel_id.0).fetch_optional(&mut *db).await?;
     let Some(said) = said else { return Ok(()) };
@@ -379,7 +366,7 @@ async fn message_sent(app: &App, space_id: Id, channel_id: Id, message: Id) -> R
                 when 'all' then true
                 when 'mentions' then m.space = any($4) or m.account = any($4) or exists (select from member_roles r where r.space = m.space and r.account = m.account and r.role = any($4))
                 else false end",
-    ).bind(space_id.0).bind(channel_id.0).bind(app.stored_name(&said.by)).bind(&mentioned).bind(&connected).bind(default_level(&space).name()).fetch_all(&mut *db).await?;
+    ).bind(space_id.0).bind(channel_id.0).bind(app.stored_name(&said.by)).bind(&mentioned).bind(&connected).bind(Level::default().name()).fetch_all(&mut *db).await?;
     let reachable: Vec<Uuid> = sqlx::query_scalar("select distinct account from push_subscriptions where account = any($1)")
         .bind(candidates.iter().map(|candidate| candidate.0).collect::<Vec<_>>()).fetch_all(&mut *db).await?;
     let reachable: BTreeSet<Uuid> = reachable.into_iter().collect();
@@ -660,7 +647,7 @@ async fn still_worth_it(app: &App, key: Key, channel_id: Id, space_id: Id, ids: 
     let level = |name: Option<String>| name.and_then(|name| Level::from_name(&name));
     let chosen: (Option<String>, Option<String>) = sqlx::query_as("select (select level from channel_levels where channel = $1 and account = $3), (select level from space_levels where space = $2 and account = $3)")
         .bind(channel_id.0).bind(space_id.0).bind(key.account.0).fetch_one(&mut *db).await?;
-    let level = Level::of(level(chosen.0), level(chosen.1).or(Some(default_level(&space))));
+    let level = Level::of(level(chosen.0), level(chosen.1));
     let at: i64 = sqlx::query_scalar("select last from logs where id = $1").bind(purrlor_protocol::LogId::Space(space_id).to_string()).fetch_one(&mut *db).await?;
     let Some(counts) = read::counts(&mut db, key.account, &member.name, space_id, [channel_id], at).await?.remove(&channel_id) else { return Ok(None) };
     let count = if level == Level::All { counts.unread } else { counts.mentions };

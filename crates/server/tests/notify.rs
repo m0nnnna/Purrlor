@@ -65,6 +65,8 @@ impl Den {
         for cat in [&mut luna, &mut tofu] {
             cat.ok(Action::SpaceJoin { space, invite: None, server: None }).await;
         }
+        // Most of these tests are about mentions.
+        sqlx::query("insert into space_levels (space, account, level) select space, account, 'mentions' from members").execute(&server.db).await.unwrap();
         Self { server, space, channel, mochi, luna, tofu }
     }
 
@@ -398,6 +400,7 @@ async fn whoever_cannot_see_a_channel_hears_nothing(db: PgPool) {
 async fn levels_are_kept_in_the_account_log(db: PgPool) {
     let mut den = Den::new(db).await;
     let (space, channel) = (den.space, den.channel);
+    sqlx::query("delete from space_levels").execute(&den.server.db).await.unwrap();
     let (mut other, _) = den.server.hello(&den.luna.token, &[], 1).await;
     let level = |channel, level| Action::NotifyLevel { space, channel, level };
     den.luna.ok(level(None, Some(Level::Nothing))).await;
@@ -424,6 +427,38 @@ async fn levels_are_kept_in_the_account_log(db: PgPool) {
     den.luna.ok(Action::SpaceLeave { space }).await;
     let left: i64 = sqlx::query_scalar("select count(*) from space_levels").fetch_one(&den.server.db).await.unwrap();
     assert_eq!(left, 0);
+}
+
+#[sqlx::test]
+async fn who_chose_nothing_hears_of_every_message(db: PgPool) {
+    let mut den = Den::new(db).await;
+    sqlx::query("delete from space_levels").execute(&den.server.db).await.unwrap();
+    let mut push = PushService::new(&den.server).await;
+    let (space, channel) = (den.space, den.channel);
+    let few = den.role("few", &[den.luna.id], &[]).await;
+    let private = den.hidden(few).await;
+    for cat in [&den.luna, &den.tofu] {
+        Device::new(&cat.name[1..5]).subscribe(&den.server, &cat.token).await;
+    }
+    let (mut luna, _) = den.server.hello(&den.luna.token, &[], 1).await;
+    using(&mut luna, false, None).await;
+    den.tofu.ok(Action::NotifyLevel { space, channel: None, level: Some(Level::Mentions) }).await;
+
+    den.mochi.live.say(space, channel, "plain words").await;
+    assert_eq!(next_notice(&mut luna).await.body, "plain words");
+    assert_eq!(push.next().await.path, "luna");
+    // A private channel is no quieter.
+    den.mochi.live.say(space, private, "among few").await;
+    assert_eq!(next_notice(&mut luna).await.body, "among few");
+    assert_eq!(push.next().await.path, "luna");
+    // Whoever chose mentions hears of those only, and of everything again once the choice is taken back.
+    push.quiet(DELAY * 3).await;
+    den.tofu.ok(Action::NotifyLevel { space, channel: None, level: None }).await;
+    den.luna.ok(Action::NotifyLevel { space, channel: Some(channel), level: Some(Level::Nothing) }).await;
+    sleep(GATHER).await;
+    den.mochi.live.say(space, channel, "more of them").await;
+    assert_eq!(push.next().await.path, "tofu");
+    push.quiet(DELAY * 3).await;
 }
 
 #[sqlx::test]

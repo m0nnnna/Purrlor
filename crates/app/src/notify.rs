@@ -119,7 +119,7 @@ pub fn NotifySettings() -> Element {
         _ => "",
     };
     rsx! {
-        Switch { label: "Notify me on this device", hint: "Mentions of you, and whatever else you've asked for per Space or channel.", on: state == "on",
+        Switch { label: "Notify me on this device", hint: "Every message, unless you've chosen less for its Space or channel.", on: state == "on",
             disabled: !why.is_empty(), onchange: move |on| system::turn(app, on) }
         if !why.is_empty() {
             p { class: "wrong", role: "status", "{why}" }
@@ -162,7 +162,7 @@ pub fn LevelPick(space: Id, channel: Option<Id>) -> Element {
         chosen().map(|level| level.name().to_owned()).unwrap_or_default()
     } else {
         // Nobody is mentioned in a DM: the server can't tell.
-        chosen().unwrap_or(if dm() { Level::All } else { Level::default() }).name().to_owned()
+        chosen().unwrap_or_default().name().to_owned()
     };
     rsx! {
         Pick { label: "Notify me about", at, options, onpick: move |to: String| app.act(Action::NotifyLevel { space, channel, level: Level::from_name(&to) }) }

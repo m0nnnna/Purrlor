@@ -512,8 +512,7 @@ impl Store {
     /// A Space's channels from top to bottom, each category followed by what is under it.
     pub fn channels(&self, space: Id) -> Result<Vec<Badge>> {
         let mut found = self.db.prepare_cached("select data, unread, read, last, mentions, (select level from levels where target = channels.id) from channels where space = ?1")?;
-        // Everything in a DM is meant for them.
-        let whole = self.level(space)?.or(self.dm(space)?.map(|_| Level::All));
+        let whole = self.level(space)?;
         let all: Vec<Badge> = found.query_map([space.0], |row| {
             let chosen = row.get::<_, Option<String>>(5)?.and_then(|name| Level::from_name(&name));
             let counts = Counts { unread: row.get(1)?, read: row.get(2)?, last: row.get(3)?, mentions: row.get(4)? };

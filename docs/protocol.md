@@ -488,8 +488,8 @@ account log, so reading on one device clears the others. Nothing is stored per m
 everyone or of a role: a message says whom it is to, and counting looks at that.
 
 **Levels.** Each Space and channel has a level: **all**, **mentions** or **nothing**. A channel follows its
-Space unless it has its own. **A Space nobody has chosen for is at `mentions`.** `notify.level { space,
-channel?, level? }` sets one, and no `level` takes the choice back. The account log carries it
+Space unless it has its own. **Who has chosen nothing hears `all`**, in DMs as in Spaces of any size. `notify.level { space,
+channel?, level? }` sets one, and no `level` takes the choice back: nothing is stored then, and an `all` somebody chose is stored as such. The account log carries it
 (`notify.level`, and `levels` in its snapshot), so every device agrees. At `nothing` an app draws the channel
 quietly and shows no count for it.
 
@@ -507,7 +507,7 @@ notify: members other than the sender who want it by their level and can see the
    (`shown`), and nothing is pushed to its session: never two notices for one message on one device.
 
 A channel rings at most once in 30 seconds. What comes sooner is gathered into the next push ("3 new in …"),
-and a notice says it is `quiet`, to be shown without a sound.
+and a notice says it is `quiet`: it takes the place of the last one without popping up again.
 
 An app says how it is being used, after `welcome` and whenever that changes:
 
@@ -1596,7 +1596,7 @@ An admin can change these.
 - **DM files have no server thumbnails**, because the server can't see them.
 - **A file is opened by a signed address, or by what shows it to everyone**, and either is checked on each request.
 - **No disk quota per person** yet, only the rate at which they can upload.
-- **A Space is at `mentions`** until someone chooses otherwise, so joining a busy one is quiet.
+- **A Space is at `all`** until someone chooses otherwise, as in the Purrlor before.
 - **Pushes say who, where and a short preview**, since only the device can read them.
 - **Anyone can follow anyone** who hasn't blocked them. Approving followers is in no task yet.
 - **Comments have no link previews**, and don't appear by themselves while a post is open.
