@@ -1661,7 +1661,7 @@ impl<'a> Writer<'a> {
 
     /// Counts what is here now, from the tables themselves.
     async fn count(&mut self) -> Result<()> {
-        const HERE: [(&str, &str); 25] = [
+        const HERE: [(&str, &str); 26] = [
             ("accounts", "select count(*) from old_people"),
             ("Spaces", "select count(*) from old_spaces"),
             ("members", "select count(*) from members m join old_spaces o on o.space = m.space"),
@@ -1679,6 +1679,7 @@ impl<'a> Writer<'a> {
             ("follows", "select count(*) from follows f join old_people o on o.account = f.account"),
             ("blocks", "select count(*) from blocks b join old_people o on o.account = b.account where b.brought"),
             ("reports", "select count(*) from reports r join old_spaces o on o.space = r.space"),
+            ("page drafts", "select count(*) from page_drafts d join old_people o on o.account = d.account"),
             ("status texts", "select count(*) from statuses s join old_people o on o.account = s.account where s.text <> ''"),
             ("likes of comments", "select count(*) from comment_likes l join comments c on c.id = l.comment join posts p on p.id = c.post join old_people o on o.account = p.account"),
             ("webhooks", "select count(*) from webhooks w join channels c on c.id = w.channel join old_spaces o on o.space = c.space"),
