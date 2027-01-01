@@ -7,10 +7,10 @@ app keeps data for it, its import (`docs/importing.md`).
 ## Spaces
 - [x] Calendar: events, who is going, month view, `.ics` files, announcing in a channel, a reminder 15 minutes before
 - [ ] Watch parties: an event with something to play, its start reminder, countdown and "Join now"
-- [ ] News page, shown once to everyone after it changes, with its own permission
-- [ ] NSFW channels: a tag in the list, and a warning the first time
-- [ ] Dragging channels and categories, and one's own order of Spaces on the rail
-- [ ] Finding public Spaces on other servers
+- [x] News page, shown once to everyone after it changes, with its own permission
+- [x] NSFW channels: a tag in the list, and a warning the first time
+- [x] Dragging channels and categories, and one's own order of Spaces on the rail
+- [x] Finding public Spaces on other servers
 - [ ] Welcome guide for a new account, and opening it again
 
 ## Chat

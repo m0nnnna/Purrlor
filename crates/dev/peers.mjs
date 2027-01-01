@@ -149,6 +149,27 @@ try {
   await seen(nova, 'Hello over there');
   step('someone found by name on the other server');
 
+  // A Space that anyone may join is among those to explore there too, and its news comes along.
+  await button(nova, 'Make or join a Space').first().click();
+  await field(nova, 'Name of a new Space').fill('Open Garden');
+  await button(nova, 'Make it').click();
+  await nova.locator('.channels .title', { hasText: 'Open Garden' }).click();
+  await nova.getByRole('switch', { name: 'Anyone may join' }).click();
+  await button(nova, 'Save').click();
+  await nova.getByText('Saved.').waitFor();
+  await nova.keyboard.press('Escape');
+  await nova.locator('.channels').getByRole('button', { name: 'News' }).click();
+  await button(nova, 'Write').click();
+  await nova.getByRole('textbox', { name: 'News' }).fill('Bring your own watering can');
+  await button(nova, 'Save').click();
+  await nova.locator('.news .text').waitFor();
+  await button(orin, 'Home').click();
+  const garden = orin.locator('.to-join', { hasText: 'Open Garden' });
+  await garden.getByText('1 member, on purr.test').waitFor();
+  await button(garden, 'Join Open Garden').click();
+  await orin.locator('.news .text', { hasText: 'Bring your own watering can' }).waitFor();
+  step('a Space found on the other server, with its news');
+
   // An encrypted DM across.
   await mochi.locator('.member', { hasText: 'luna:meow.test' }).click();
   await button(mochi, 'Write to luna:meow.test').click();
@@ -186,7 +207,7 @@ try {
   step('posts');
 
   // The Space's server goes away. What was said can be read, and what is written waits.
-  const space = `/s/${purr.sql("select id from spaces where dm is null")}`;
+  const space = `/s/${purr.sql("select id from spaces where name = 'The Cat Club'")}`;
   await luna.goto(`${meow.origin}${space}`);
   await seen(luna, 'Before anyone came');
   await purr.down();

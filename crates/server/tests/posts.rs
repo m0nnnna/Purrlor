@@ -472,12 +472,12 @@ async fn a_space_has_new_posts_until_they_are_seen(db: PgPool) {
     };
     let post = mochi.post(Audience::Space(space), "news").await;
     let n = luna.one(post).await.unwrap().0.n;
-    assert_eq!(at(&luna).await, PostsAt { last: n, seen: 0 });
+    assert_eq!(at(&luna).await, PostsAt { last: n, seen: 0, news: 0 });
     assert_eq!(at(&mochi).await.last, 0, "one's own isn't new");
     tofu.ok(Action::SpaceJoin { space, invite: None, server: None }).await;
-    assert_eq!(at(&tofu).await, PostsAt { last: n, seen: n }, "nor what was there before");
+    assert_eq!(at(&tofu).await, PostsAt { last: n, seen: n, news: 0 }, "nor what was there before");
     luna.ok(Action::PostsSeen { space, n: i64::MAX }).await;
-    assert_eq!(at(&luna).await, PostsAt { last: n, seen: n }, "never further than there is");
+    assert_eq!(at(&luna).await, PostsAt { last: n, seen: n, news: 0 }, "never further than there is");
     luna.ok(Action::PostsSeen { space, n: 1 }).await;
     assert_eq!(at(&luna).await.seen, n);
 }

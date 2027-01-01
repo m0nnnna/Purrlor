@@ -116,6 +116,9 @@ try {
   same(`select split_part(text, E'\\n', 1) from posts where nsfw union all select text from messages where position('\\x646e736677f5'::bytea in marks) > 0`, ['Content warning: spiders', 'Look, a sunset'], 'what was covered there is covered here');
   same(`select c.text, a.name, r.text from comments c join accounts a on a.id = c.account left join comments r on r.id = c.reply order by c.at`, ['So cute|luna|', 'Thanks @luna|mochi|So cute', 'Pretty|luna|'], 'comments');
   same(`select a.name, m.text, s.at from saved s join accounts a on a.id = s.account join messages m on m.id = s.message`, ['luna|Look, a sunset|1700000000000'], 'saved messages');
+  same(`select n.text, n.by, s.news = n.at, (select string_agg(a.name, ',') from posts_seen p join accounts a on a.id = p.account where p.news = s.news) from space_news n join spaces s on s.id = n.space`, ['We have **moved**|@mochi:cats.test|t|luna'], 'the news');
+  same(`select name from channels where nsfw and no_players`, ['general'], 'what is NSFW');
+  same(`select a.name, cardinality(o.spaces) from space_order o join accounts a on a.id = o.account`, ['luna|1'], 'the order of Spaces');
   same(`select c.title, c.going, c.interested, h.name, c.place, c.party, c.end_at - c.start_at from calendar c left join channels h on h.id = c.channel order by c.start_at`, ['Film night|1|1|Lounge||https://youtu.be/dQw4w9WgXcQ|7200000', 'Tea|0|0||The window||'], 'the calendar');
   same(`select a.name, a2.going from calendar_answers a2 join accounts a on a.id = a2.account order by 1`, ['felix_cat|f', 'luna|t'], 'who comes');
   same(`select a.name, m.text, r.at > 1790000000000 from reminders r join accounts a on a.id = r.account join messages m on m.id = r.message`, ['luna|Look, a sunset|t'], 'reminders');
@@ -235,7 +238,9 @@ try {
   await page.getByLabel('Password', { exact: true }).fill(PASSWORDS.mochi);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page.getByRole('navigation', { name: 'Spaces' }).getByRole('button', { name: 'Cat Café' }).click();
+  await page.getByText('We have').waitFor();
   await page.getByText('general', { exact: true }).first().click();
+  await page.getByRole('button', { name: 'I\'m 18 or older, continue' }).click();
   await page.locator('.line', { hasText: 'Nap?' }).getByText('2 people voted').waitFor();
   await page.mouse.move(680, 400);
   for (let tries = 0; tries < 40 && !(await page.locator('.line .text', { hasText: 'Hello @luna' }).isVisible()); tries++) {

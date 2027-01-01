@@ -76,7 +76,7 @@ export async function person(at, name, password) {
     send: async (room, kind, content) => (await call('PUT', `client/v3/rooms/${e(room)}/send/${e(kind)}/t${count++}-${Date.now()}`, content)).event_id,
     say: (room, body, more = {}) => me.send(room, 'm.room.message', { msgtype: 'm.text', body, ...more }),
     redact: (room, event) => call('PUT', `client/v3/rooms/${e(room)}/redact/${e(event)}/t${count++}`, {}),
-    keep: (kind, content) => call('PUT', `client/v3/user/${e(me.id)}/account_data/${e(kind)}`, content),
+    keep: (kind, content, room) => call('PUT', `client/v3/user/${e(me.id)}/${room ? `rooms/${e(room)}/` : ''}account_data/${e(kind)}`, content),
     profile: (key, value) => call('PUT', `client/v3/profile/${e(me.id)}/${e(key)}`, { [key]: value }),
     upload: async (bytes, kind) => (await call('POST', 'media/v3/upload', bytes, { 'content-type': kind })).content_uri,
     /** As the old app does in private places. */
@@ -125,7 +125,10 @@ export async function fill(at) {
   const secret = await channel('secret', { preset: 'private_chat' }, '3');
   const staff = await channel('staff', { preset: 'private_chat', initial_state: [{ type: 'xyz.nekous.channel_settings', state_key: '', content: { moderators_only: true, slowmode_seconds: 30 } }] }, '4');
   const hidden = await channel('hidden', { preset: 'private_chat', initial_state: [{ type: 'm.room.encryption', state_key: '', content: { algorithm: 'm.megolm.v1.aes-sha2' } }] }, '5');
-  await mochi.state(general, 'xyz.nekous.channel_settings', { moderators: [felix.id], slowmode_seconds: 5 });
+  await mochi.state(general, 'xyz.nekous.channel_settings', { moderators: [felix.id], slowmode_seconds: 5, nsfw: true, no_players: true });
+  await mochi.state(space, 'xyz.nekous.space_news', { body: 'We have **moved**', revision: 'r1', updated_ts: 1790000000000, updated_by: mochi.id });
+  await luna.keep('xyz.nekous.news_seen', { [space]: 'r1' });
+  await luna.keep('org.matrix.msc3230.space_order', { order: 'a' }, space);
   await mochi.state(space, 'xyz.nekous.channel_categories', { categories: [{ id: 'k1', name: 'Talk', channelIds: [lounge, general] }, { id: 'k2', name: 'Behind the scenes', channelIds: [staff, secret, hidden] }] });
   await mochi.state(space, 'xyz.nekous.roles', { roles: [{ id: 'h', name: 'Helper', level: 25, color: '#7fb2ff' }] });
   await mochi.state(space, 'm.room.power_levels', { users: { [luna.id]: 50, [felix.id]: 25 }, kick: 25, invite: 50, events: { 'm.room.pinned_events': 25 } });

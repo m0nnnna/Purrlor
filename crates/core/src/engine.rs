@@ -989,7 +989,7 @@ impl Engine {
 
     fn snapshot(&mut self, log: LogId, at: Position, state: Snapshot) -> Stored<()> {
         match state {
-            Snapshot::Account { account, spaces, levels, security, blocked, nsfw, saved, reminders } => {
+            Snapshot::Account { account, spaces, levels, security, blocked, nsfw, saved, reminders, order } => {
                 self.store.write(|change| {
                     change.set_account(&account)?;
                     change.set_spaces(&spaces)?;
@@ -999,6 +999,7 @@ impl Engine {
                     change.set_all_nsfw_mine(&nsfw)?;
                     change.set_all_saved(&saved)?;
                     change.set_all_reminders(&reminders)?;
+                    change.set_space_order(&order)?;
                     change.move_to(log, at)
                 })?;
                 self.listed = true;
@@ -1143,7 +1144,9 @@ fn apply(change: &Change, log: LogId, event: &Event, what: Option<What>) -> Stor
             What::ReminderSet(reminder) => change.set_reminder(&reminder),
             What::ReminderDropped { message } => change.drop_reminder(message),
             What::SecuritySeen { n } => change.security_seen(n),
-            What::PostsSeen { space, n } => change.set_posts_at(space, PostsAt { last: 0, seen: n }),
+            What::PostsSeen { space, n } => change.set_posts_at(space, PostsAt { seen: n, ..PostsAt::default() }),
+            What::NewsSeen { space, at } => change.set_posts_at(space, PostsAt { news: at, ..PostsAt::default() }),
+            What::SpacesOrdered { spaces } => change.set_space_order(&spaces),
             What::SpaceJoined { space } => change.set_coming(space, true),
             What::SpaceGone { space } => change.set_coming(space, false),
             _ => Ok(()),
@@ -1165,7 +1168,7 @@ fn apply(change: &Change, log: LogId, event: &Event, what: Option<What>) -> Stor
         (What::ChannelChanged(channel), _) => change.set_channel(space, &channel),
         (What::ChannelDeleted { channel }, _) => change.forget_channel(channel),
         // One's own aren't new.
-        (What::SpacePosts { last }, _) if change.account()?.is_none_or(|me| me.name != event.by) => change.set_posts_at(space, PostsAt { last, seen: 0 }),
+        (What::SpacePosts { last }, _) if change.account()?.is_none_or(|me| me.name != event.by) => change.set_posts_at(space, PostsAt { last, ..PostsAt::default() }),
         (What::EventChanged(event), _) => change.set_event(space, &event),
         (What::EventDeleted { event }, _) => change.forget_event(event),
         (What::EventAnswered { event, account, coming, going, interested }, _) => {

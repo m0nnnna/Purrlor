@@ -14,7 +14,7 @@ impl Doing<'_> {
             let same = there.is_some_and(|there| there.owner == owner && there.name == name);
             return if same { Ok((log, 1)) } else { Err(Code::Conflict.into()) };
         }
-        let space = Space { id, name: name.into(), description: String::new(), owner, public: false, dm: None, server: None, icon: None };
+        let space = Space { id, name: name.into(), description: String::new(), owner, public: false, dm: None, server: None, icon: None, news: 0 };
         let role = Role { id, name: "Member".into(), color: String::new(), position: 0, can: Permission::EVERYONE.iter().copied().collect() };
         sqlx::query("insert into spaces (id, name, owner) values ($1, $2, $3)").bind(id.0).bind(name).bind(owner.0).execute(self.write.db()).await?;
         self.store_role(id, &role).await?;
@@ -66,6 +66,67 @@ impl Doing<'_> {
         }
         self.note(id, "space.change", &space.name, &what.join(", ")).await?;
         self.tell(id, Change::SpaceChanged(space)).await
+    }
+
+    pub(super) async fn news_write(&mut self, id: Id, text: &str, tell: bool) -> Done {
+        let (here, last) = self.enter(id).await?;
+        here.need(Permission::NewsEdit, None)?;
+        let text = text.trim();
+        if text.chars().count() > MAX_NEWS {
+            return Err(Code::TooLarge.into());
+        }
+        self.allowed(&here, None, &[text]).await?;
+        let had: Option<String> = sqlx::query_scalar("select text from space_news where space = $1").bind(id.0).fetch_optional(self.write.db()).await?;
+        if had.as_deref().unwrap_or_default() == text && !(tell && had.is_some()) {
+            return Ok((LogId::Space(id), last));
+        }
+        let mut space = here.space.clone();
+        if text.is_empty() {
+            space.news = 0;
+            sqlx::query("delete from space_news where space = $1").bind(id.0).execute(self.write.db()).await?;
+        } else {
+            // What is written for the first time is always shown.
+            if tell || had.is_none() {
+                space.news = self.write.at.max(space.news + 1);
+            }
+            sqlx::query("insert into space_news (space, text, at, by) values ($1, $2, $3, $4) on conflict (space) do update set text = $2, at = $3, by = $4")
+                .bind(id.0).bind(text).bind(self.write.at).bind(&self.who.name).execute(self.write.db()).await?;
+        }
+        sqlx::query("update spaces set news = $2 where id = $1").bind(id.0).bind(space.news).execute(self.write.db()).await?;
+        self.note(id, "space.news", "", if text.is_empty() { "removed" } else if tell { "for everyone to see" } else { "" }).await?;
+        if space.news == here.space.news {
+            return Ok((LogId::Space(id), last));
+        }
+        self.tell(id, Change::SpaceChanged(space)).await
+    }
+
+    pub(super) async fn news_seen(&mut self, space: Id, at: i64) -> Done {
+        let (mine, me) = (LogId::Account(self.who.account), self.who.account.0);
+        let now = self.write.at;
+        let here = Here::find(self.app, self.write.db(), self.who, space, now).await?;
+        let last = self.write.lock(mine).await?;
+        let at = at.clamp(0, here.space.news);
+        let moved = sqlx::query("insert into posts_seen as old (space, account, news) values ($1, $2, $3) on conflict (space, account) do update set news = $3 where old.news < $3").bind(space.0).bind(me).bind(at).execute(self.write.db()).await?;
+        if moved.rows_affected() == 0 {
+            return Ok((mine, last));
+        }
+        Ok((mine, self.write.add(mine, &self.who.name, None, |_| Change::NewsSeen { space, at }).await?))
+    }
+
+    pub(super) async fn spaces_order(&mut self, mut spaces: Vec<Id>) -> Done {
+        let mine = LogId::Account(self.who.account);
+        if spaces.len() > 2000 {
+            return Err(Code::TooLarge.into());
+        }
+        let mut met = std::collections::BTreeSet::new();
+        spaces.retain(|space| met.insert(*space));
+        let last = self.write.lock(mine).await?;
+        let ids: Vec<_> = spaces.iter().map(|space| space.0).collect();
+        let done = sqlx::query("insert into space_order as old (account, spaces) values ($1, $2) on conflict (account) do update set spaces = $2 where old.spaces <> $2").bind(self.who.account.0).bind(ids).execute(self.write.db()).await?;
+        if done.rows_affected() == 0 {
+            return Ok((mine, last));
+        }
+        Ok((mine, self.write.add(mine, &self.who.name, None, |_| Change::SpacesOrdered { spaces }).await?))
     }
 
     pub(super) async fn space_give(&mut self, id: Id, account: Id) -> Done {

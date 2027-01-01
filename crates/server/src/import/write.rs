@@ -2,7 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use purrlor_protocol::{
-    CalendarEvent, Coming, MAX_EVENT_PLACE, MAX_EVENT_TEXT, MAX_EVENT_TITLE, Party, Plan, playable,
+    CalendarEvent, Coming, MAX_EVENT_PLACE, MAX_EVENT_TEXT, MAX_EVENT_TITLE, MAX_NEWS, Party, Plan, playable,
     Audience, File, Id, LogId, MAX_BIO, MAX_VOICE, MAX_WAVE, Voice, Hook, MAX_HOOK_NAME, hash_of, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_EMOTES, MAX_FOLLOWS, MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_CAPTION, MAX_FRIENDS, MAX_LINE_LENGTH, MAX_PAGE_SPACES, MAX_PEOPLE, MAX_PINS, MAX_REACTIONS, MAX_SIGNATURE, MAX_TAGS, MAX_TEXT, MAX_TITLE, MAX_WAIT, MAX_WORD, MAX_WORDS,
     Album, Background, Border, Effect, Fit, Font, Marks, Mentions, Page, PageBlock, PageLink, PageSpace, PageStyle, Permission, Person, Piece, Poll, Reaction, Record, Replies, Shows, Side, Stroke, Track, encode, is_color, is_page_link, is_reaction, shows,
     text::{self as written, Mention},
@@ -249,6 +249,13 @@ impl<'a> Writer<'a> {
         self.log(LogId::Space(space), 0).await?;
 
         let roles = self.roles(space, room).await?;
+        let news = room.set("xyz.nekous.space_news");
+        let told = say::cut(text(news, &["body"]), MAX_NEWS);
+        let written = if told.trim().is_empty() { 0 } else { news["updated_ts"].as_i64().unwrap_or(1).max(1) };
+        if written > 0 {
+            sqlx::query("insert into space_news (space, text, at, by) values ($1, $2, $3, $4)").bind(space.0).bind(told.trim()).bind(written).bind(self.full(news["updated_by"].as_str().unwrap_or(room.maker()))).execute(&mut *self.db).await?;
+            sqlx::query("update spaces set news = $2 where id = $1").bind(space.0).bind(written).execute(&mut *self.db).await?;
+        }
         for name in room.joined() {
             self.tally.found("members", 1);
             let Some(account) = self.local(name) else {
@@ -257,6 +264,9 @@ impl<'a> Writer<'a> {
             };
             let nick = self.world.people[name].kept["xyz.nekous.space_nicknames"][&room.id].as_str().map(|nick| say::cut(nick, 50)).unwrap_or_default();
             sqlx::query("insert into members (space, account, since, nick) values ($1, $2, 0, $3)").bind(space.0).bind(account).bind(nick).execute(&mut *self.db).await?;
+            if written > 0 && self.world.people[name].kept["xyz.nekous.news_seen"][&room.id] == news["revision"] {
+                sqlx::query("insert into posts_seen (space, account, news) values ($1, $2, $3)").bind(space.0).bind(account).bind(written).execute(&mut *self.db).await?;
+            }
             let level = room.level(name);
             if let Some((_, role)) = roles.iter().rev().find(|(takes, _)| *takes <= level) {
                 self.hold(space, account, *role).await?;
@@ -401,9 +411,9 @@ impl<'a> Writer<'a> {
         let settings = room.set("xyz.nekous.channel_settings");
         let name = Some(say::cut(text(room.set("m.room.name"), &["name"]), 100)).filter(|name| !name.is_empty()).unwrap_or("channel".into());
         // The same channel can be in two Spaces, and goes to the first.
-        let made = sqlx::query("insert into channels (id, space, name, position, kind, parent, topic, slowmode) values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict (id) do nothing")
+        let made = sqlx::query("insert into channels (id, space, name, position, kind, parent, topic, slowmode, nsfw, no_players) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) on conflict (id) do nothing")
             .bind(channel.0).bind(space.0).bind(&name).bind(position).bind(if voice { "voice" } else { "text" }).bind(category.map(|id| id.0))
-            .bind(say::cut(text(room.set("m.room.topic"), &["topic"]), 1000)).bind(settings["slowmode_seconds"].as_i64().unwrap_or(0).clamp(0, 21_600) as i32).execute(&mut *self.db).await?;
+            .bind(say::cut(text(room.set("m.room.topic"), &["topic"]), 1000)).bind(settings["slowmode_seconds"].as_i64().unwrap_or(0).clamp(0, 21_600) as i32).bind(settings["nsfw"] == true).bind(settings["no_players"] == true).execute(&mut *self.db).await?;
         if made.rows_affected() == 0 {
             self.tally.left("channels", "in two Spaces: they went to the first");
             return Ok(());
@@ -768,6 +778,11 @@ impl<'a> Writer<'a> {
                     Some(them) if them != me => self.pair("insert into blocks (account, blocked) values ($1, $2) on conflict do nothing", me, them).await?,
                     _ => self.tally.left("blocks", self.missing(who)),
                 }
+            }
+            let mut order: Vec<(&str, Uuid)> = self.spaces.iter().filter_map(|(room, space)| Some((world.rooms.get(room.as_str())?.orders.get(name)?.as_str(), space.0))).collect();
+            order.sort_unstable();
+            if !order.is_empty() {
+                sqlx::query("insert into space_order (account, spaces) values ($1, $2) on conflict (account) do nothing").bind(me).bind(order.into_iter().map(|(_, space)| space).collect::<Vec<_>>()).execute(&mut *self.db).await?;
             }
             for one in person.kept["xyz.nekous.saved_messages"]["items"].as_array().into_iter().flatten() {
                 let Some(event) = one["eventId"].as_str() else { continue };

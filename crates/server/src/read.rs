@@ -56,11 +56,12 @@ pub async fn account(app: &App, db: &mut PgConnection, who: &Who, spaces: &[Id])
     let nsfw: Vec<Uuid> = sqlx::query_scalar("select id from nsfw_mine where account = $1 order by at").bind(who.account.0).fetch_all(&mut *db).await?;
     let saved: Vec<Uuid> = sqlx::query_scalar("select message from saved where account = $1").bind(who.account.0).fetch_all(&mut *db).await?;
     let reminders = crate::calendar::reminders(db, who.account).await?;
+    let order: Option<Vec<Uuid>> = sqlx::query_scalar("select spaces from space_order where account = $1").bind(who.account.0).fetch_optional(&mut *db).await?;
     let saved = saved.into_iter().map(Id).collect();
     let nsfw = nsfw.into_iter().map(Id).collect();
     let blocked = blocked.into_iter().map(|(id, name)| Account { id: Id(id), name: app.full_name(&name) }).collect();
     let security = notes.into_iter().map(|(n, at, what, session)| SecurityNote { n, at, what, session: session.map(Id) }).collect();
-    Ok(Snapshot::Account { account: Account { id: who.account, name: who.name.clone() }, spaces: spaces.to_vec(), levels, security, blocked, nsfw, saved, reminders })
+    Ok(Snapshot::Account { account: Account { id: who.account, name: who.name.clone() }, spaces: spaces.to_vec(), levels, security, blocked, nsfw, saved, reminders, order: order.into_iter().flatten().map(Id).collect() })
 }
 
 /// A Space's roles and channels.
@@ -98,9 +99,9 @@ pub async fn shape(app: &App, db: &mut PgConnection, id: Id, place: &Place) -> R
 }
 
 pub async fn space(app: &App, db: &mut PgConnection, id: Id) -> Result<Option<Space>> {
-    type Row = (String, String, Uuid, bool, Option<String>, Option<String>, Option<String>);
-    let row: Option<Row> = sqlx::query_as("select name, description, owner, public, dm, home, icon from spaces where id = $1").bind(id.0).fetch_optional(&mut *db).await?;
-    let Some((name, description, owner, public, dm, server, icon)) = row else { return Ok(None) };
+    type Row = (String, String, Uuid, bool, Option<String>, Option<String>, Option<String>, i64);
+    let row: Option<Row> = sqlx::query_as("select name, description, owner, public, dm, home, icon, news from spaces where id = $1").bind(id.0).fetch_optional(&mut *db).await?;
+    let Some((name, description, owner, public, dm, server, icon, news)) = row else { return Ok(None) };
     let dm = match dm {
         Some(dm) => {
             let people: Vec<(Uuid, String)> = sqlx::query_as("select a.id, a.name from members m join accounts a on a.id = m.account where m.space = $1 order by m.since, a.id").bind(id.0).fetch_all(db).await?;
@@ -108,7 +109,7 @@ pub async fn space(app: &App, db: &mut PgConnection, id: Id) -> Result<Option<Sp
         }
         None => None,
     };
-    Ok(Some(Space { id, name, description, owner: Id(owner), public, dm, server, icon: icon.map(|hash| app.media_name(&hash)) }))
+    Ok(Some(Space { id, name, description, owner: Id(owner), public, dm, server, icon: icon.map(|hash| app.media_name(&hash)), news }))
 }
 
 /// The number a member can read from: in a DM only what was written since they came.
@@ -137,12 +138,12 @@ pub async fn roles(db: &mut PgConnection, space: Id) -> Result<Vec<Role>> {
     Ok(rows.into_iter().map(|(id, name, color, position, can)| Role { id: Id(id), name, color, position, can: Permissions::from_names(can) }).collect())
 }
 
-type ChannelRow = (Uuid, String, String, Option<Uuid>, i64, String, i32);
+type ChannelRow = (Uuid, String, String, Option<Uuid>, i64, String, i32, bool, bool);
 
 /// A Space's channels in order, or only one of them.
 pub async fn channels(db: &mut PgConnection, space: Id, only: Option<Id>) -> Result<Vec<Channel>> {
     let only = only.map(|id| id.0);
-    let rows: Vec<ChannelRow> = sqlx::query_as("select id, name, kind, parent, position, topic, slowmode from channels where space = $1 and ($2::uuid is null or id = $2) order by position, id")
+    let rows: Vec<ChannelRow> = sqlx::query_as("select id, name, kind, parent, position, topic, slowmode, nsfw, no_players from channels where space = $1 and ($2::uuid is null or id = $2) order by position, id")
         .bind(space.0).bind(only).fetch_all(&mut *db).await?;
     let rules: Vec<(Uuid, Uuid, Vec<String>, Vec<String>)> = sqlx::query_as("select channel, role, allow, deny from channel_rules join channels on id = channel where space = $1 and ($2::uuid is null or id = $2) order by role")
         .bind(space.0).bind(only).fetch_all(db).await?;
@@ -150,13 +151,13 @@ pub async fn channels(db: &mut PgConnection, space: Id, only: Option<Id>) -> Res
     for (channel, role, allow, deny) in rules {
         of.entry(channel).or_default().push(Rule { role: Id(role), allow: Permissions::from_names(allow), deny: Permissions::from_names(deny) });
     }
-    Ok(rows.into_iter().map(|(id, name, kind, parent, position, topic, slowmode)| {
+    Ok(rows.into_iter().map(|(id, name, kind, parent, position, topic, slowmode, nsfw, no_players)| {
         let kind = match kind.as_str() {
             "voice" => Kind::Voice,
             "category" => Kind::Category,
             _ => Kind::Text,
         };
-        Channel { id: Id(id), name, kind, parent: parent.map(Id), position, topic, slowmode: slowmode.max(0) as u32, rules: of.remove(&id).unwrap_or_default() }
+        Channel { id: Id(id), name, kind, parent: parent.map(Id), position, topic, slowmode: slowmode.max(0) as u32, nsfw, no_players, rules: of.remove(&id).unwrap_or_default() }
     }).collect())
 }
 

@@ -1680,7 +1680,95 @@ window.purrlor = (() => {
   }
 
   // --- How Rust listens ------------------------------------------------------------------------------------
-  const listeners = { keep, feed, player, story, backstep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), play: ongoing('play', lives), onair, talk, press, unlock, tabs, bring, crop, record, spoken, carrying };
+  /**
+   * Puts things in order by dragging: whatever has `data-drag`, which says what it is, among others of that kind. A
+   * channel can also go into a category. A finger has to rest on it first, since otherwise it scrolls. Alt with an
+   * arrow key does the same one step at a time.
+   */
+  const sort = (_, tell) => {
+    let held = null, from = [0, 0], over = null, moving = false, wait = 0;
+    const thing = (node) => node?.closest?.('[data-drag]');
+    const clear = () => {
+      over?.removeAttribute('data-drop');
+      over = null;
+    };
+    const begin = () => {
+      moving = true;
+      held.setAttribute('data-held', '');
+    };
+    const end = () => {
+      clearTimeout(wait);
+      clear();
+      held?.removeAttribute('data-held');
+      held = null;
+      moving = false;
+    };
+    const down = (event) => {
+      if (event.button || held) return end();
+      held = thing(event.target);
+      from = [event.clientX, event.clientY];
+      if (held && event.pointerType === 'touch') wait = setTimeout(begin, 450);
+    };
+    const move = (event) => {
+      if (!held) return;
+      if (!moving) {
+        if (Math.hypot(event.clientX - from[0], event.clientY - from[1]) < 6) return;
+        if (event.pointerType === 'touch') return end();
+        begin();
+      }
+      clear();
+      const list = held.parentElement, edges = list.getBoundingClientRect();
+      if (event.clientY < edges.top + 24) list.scrollTop -= 10;
+      else if (event.clientY > edges.bottom - 24) list.scrollTop += 10;
+      const item = thing(document.elementFromPoint(event.clientX, event.clientY));
+      if (!item || item === held) return;
+      const into = held.dataset.drag === 'channel' && item.dataset.drag === 'category';
+      if (!into && item.dataset.drag !== held.dataset.drag) return;
+      const box = item.getBoundingClientRect();
+      over = item;
+      over.dataset.drop = into ? 'in' : event.clientY < box.top + box.height / 2 ? 'before' : 'after';
+    };
+    const swallow = (event) => {
+      event.stopPropagation();
+      event.preventDefault();
+    };
+    const up = () => {
+      if (moving) {
+        // Letting go isn't a click on it.
+        addEventListener('click', swallow, { capture: true, once: true });
+        setTimeout(() => removeEventListener('click', swallow, true));
+        if (over) tell({ kind: held.dataset.drag, id: held.dataset.id, to: over.dataset.id, place: over.dataset.drop });
+      }
+      end();
+    };
+    const key = (event) => {
+      if (event.key === 'Escape' && moving) return end();
+      const item = event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown') && thing(event.target);
+      if (!item) return;
+      event.preventDefault();
+      const kind = item.dataset.drag, all = [...document.querySelectorAll(`[data-drag="${kind}"]`)];
+      const next = all[all.indexOf(item) + (event.key === 'ArrowUp' ? -1 : 1)];
+      if (!next) return;
+      tell({ kind, id: item.dataset.id, to: next.dataset.id, place: event.key === 'ArrowUp' ? 'before' : 'after' });
+      // It may have been taken out and put back in, which takes the focus.
+      setTimeout(() => {
+        const now = document.querySelector(`[data-drag="${kind}"][data-id="${item.dataset.id}"]`);
+        if (now && !now.contains(document.activeElement)) (now.matches('button') ? now : now.querySelector('button'))?.focus();
+      }, 150);
+    };
+    const still = (event) => moving && event.cancelable && event.preventDefault();
+    const own = (event) => held && event.preventDefault();
+    const on = [['pointerdown', down], ['pointermove', move], ['pointerup', up], ['pointercancel', end], ['keydown', key], ['dragstart', own], ['contextmenu', still]];
+    for (const [what, how] of on) document.addEventListener(what, how);
+    document.addEventListener('touchmove', still, { passive: false });
+    return () => {
+      end();
+      for (const [what, how] of on) document.removeEventListener(what, how);
+      document.removeEventListener('touchmove', still);
+    };
+  };
+
+  const listeners = { sort, keep, feed, player, story, backstep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), play: ongoing('play', lives), onair, talk, press, unlock, tabs, bring, crop, record, spoken, carrying };
   const stops = new Map();
   let next = 0;
   /** Starts one of the above that go on telling. `tell` gets JSON text. The number is for `stop`. */

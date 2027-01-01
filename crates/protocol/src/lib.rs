@@ -36,7 +36,7 @@ pub use posts::{LIKERS, Activity, Addresses, Answered, Audience, COMMENTS, Comme
 pub use reports::{A_DM, Closed, MAX_REASON, MAX_WORD, MAX_WORDS, Outcome, Report, Reported};
 pub use streams::{LINES, Line, MAX_LINE, MAX_MUTE, Muted, REPLAYS, Replay, Stream, StreamNow, StreamPage, StreamProblem, StreamSetup};
 pub use hooks::{Hook, MAX_HOOK_NAME, MAX_WEBHOOKS, Webhook};
-pub use log::{MAX_SAVED, SILENT, Account, Audit, Ban, Change, Channel, Counts, Event, InCall, Invite, Kind, Member, Message, Position, Role, Rule, Saved, Snapshot, Space};
+pub use log::{MAX_NEWS, MAX_SAVED, SpaceNews, SILENT, Account, Audit, Ban, Change, Channel, Counts, Event, InCall, Invite, Kind, Member, Message, Position, Role, Rule, Saved, Snapshot, Space};
 
 use serde::{Serialize, de::DeserializeOwned};
 

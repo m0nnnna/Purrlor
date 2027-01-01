@@ -207,8 +207,8 @@ async fn store_state(app: &App, db: &mut PgConnection, peer: &Peer, state: &Stat
     let there = as_here(app, db, peer, space).await?;
     let icon = there.icon.as_deref().map(hash_of).map(str::to_owned);
     let mut changed = old != Some(there);
-    sqlx::query("update spaces set name = $2, description = $3, owner = $4, public = $5, dm = $6, icon = $7 where id = $1").bind(space.id.0).bind(&space.name).bind(&space.description).bind(space.owner.0).bind(space.public)
-        .bind(space.dm.as_ref().map(|dm| if dm.pair { "pair" } else { "group" })).bind(icon).execute(&mut *db).await?;
+    sqlx::query("update spaces set name = $2, description = $3, owner = $4, public = $5, dm = $6, icon = $7, news = $8 where id = $1").bind(space.id.0).bind(&space.name).bind(&space.description).bind(space.owner.0).bind(space.public)
+        .bind(space.dm.as_ref().map(|dm| if dm.pair { "pair" } else { "group" })).bind(icon).bind(space.news).execute(&mut *db).await?;
 
     let roles = read::roles(db, space.id).await?;
     if roles != state.roles {
@@ -242,9 +242,9 @@ async fn store_state(app: &App, db: &mut PgConnection, peer: &Peer, state: &Stat
                 Kind::Category => "category",
                 _ => "text",
             };
-            let done = sqlx::query("insert into channels (id, space, name, kind, position, topic, slowmode, held_from) values ($1, $2, $3, $4, $5, $6, $7, $8)
-                on conflict (id) do update set name = $3, kind = $4, position = $5, topic = $6, slowmode = $7, parent = null where channels.space = $2")
-                .bind(channel.id.0).bind(space.id.0).bind(&channel.name).bind(kind).bind(channel.position).bind(&channel.topic).bind(channel.slowmode as i32).bind(held).execute(&mut *db).await?;
+            let done = sqlx::query("insert into channels (id, space, name, kind, position, topic, slowmode, held_from, nsfw, no_players) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                on conflict (id) do update set name = $3, kind = $4, position = $5, topic = $6, slowmode = $7, nsfw = $9, no_players = $10, parent = null where channels.space = $2")
+                .bind(channel.id.0).bind(space.id.0).bind(&channel.name).bind(kind).bind(channel.position).bind(&channel.topic).bind(channel.slowmode as i32).bind(held).bind(channel.nsfw).bind(channel.no_players).execute(&mut *db).await?;
             if done.rows_affected() == 0 {
                 return Err(malformed(peer, "a channel of another Space"));
             }
@@ -516,7 +516,7 @@ fn about(change: &Change, space: Id, channels: &BTreeMap<Id, i64>, roles: &BTree
         Change::RoleChanged(role) => roles.contains(&role.id),
         Change::RoleDeleted { role } => !roles.contains(role),
         Change::ChannelChanged(channel) => channels.contains_key(&channel.id),
-        Change::SpaceJoined { .. } | Change::SpaceGone { .. } | Change::Read { .. } | Change::PostsSeen { .. } | Change::Security { .. } | Change::SecuritySeen { .. } | Change::KeysChanged {} | Change::Level { .. } | Change::PersonBlocked { .. } | Change::NsfwMine { .. } | Change::MessageSaved { .. } => false,
+        Change::SpaceJoined { .. } | Change::SpaceGone { .. } | Change::Read { .. } | Change::PostsSeen { .. } | Change::NewsSeen { .. } | Change::SpacesOrdered { .. } | Change::Security { .. } | Change::SecuritySeen { .. } | Change::KeysChanged {} | Change::Level { .. } | Change::PersonBlocked { .. } | Change::NsfwMine { .. } | Change::MessageSaved { .. } => false,
         _ => true,
     }
 }

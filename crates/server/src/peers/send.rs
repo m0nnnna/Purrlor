@@ -96,7 +96,7 @@ pub async fn route(app: &App, who: &Who, action: &Action) -> Result<Route> {
         }
         Action::FollowPerson { account, .. } | Action::GuestbookSign { account, .. } | Action::GuestbookRemove { account, .. } => of_person(app, *account).await,
         // These are about something here, which may be a copy that is still coming.
-        Action::FollowSpace { space, .. } | Action::PostsSeen { space, .. } | Action::Read { space, .. } | Action::NotifyLevel { space, .. } => Ok(match of_space(app, *space).await? {
+        Action::FollowSpace { space, .. } | Action::PostsSeen { space, .. } | Action::NewsSeen { space, .. } | Action::Read { space, .. } | Action::NotifyLevel { space, .. } => Ok(match of_space(app, *space).await? {
             Route::Unknown => Route::Unknown,
             _ => Route::Here,
         }),
@@ -116,7 +116,7 @@ pub async fn route_query(app: &App, query: &Query) -> Result<Route> {
         return Ok(Route::Here);
     }
     match query {
-        Query::Reports { space: Some(space), .. } | Query::Webhooks { space, .. } | Query::Words { space } | Query::Attending { space, .. } | Query::Message { space, .. } | Query::Pins { space, .. } | Query::Thread { space, .. } | Query::Threads { space, .. } => of_space(app, *space).await,
+        Query::Reports { space: Some(space), .. } | Query::Webhooks { space, .. } | Query::Words { space } | Query::News { space } | Query::Attending { space, .. } | Query::Message { space, .. } | Query::Pins { space, .. } | Query::Thread { space, .. } | Query::Threads { space, .. } => of_space(app, *space).await,
         Query::Invites { space } | Query::Bans { space } | Query::Audit { space, .. } | Query::DmKeys { space, .. } | Query::Voice { space, .. } | Query::Feed { feed: Feed::Space(space), .. } => of_space(app, *space).await,
         Query::Invite { server, .. } => Ok(to(app, server.as_deref())),
         Query::Feed { feed: Feed::Person(person), .. } | Query::Guestbook { account: person, .. } => of_person(app, *person).await,
@@ -130,7 +130,7 @@ pub async fn route_query(app: &App, query: &Query) -> Result<Route> {
 }
 
 pub fn may_ask(query: &Query) -> bool {
-    matches!(query, Query::Reports { space: Some(_), .. } | Query::Webhooks { .. } | Query::Words { .. } | Query::Attending { .. } | Query::Message { .. } | Query::Pins { .. } | Query::Thread { .. } | Query::Threads { .. } | Query::Invites { .. } | Query::Bans { .. } | Query::Audit { .. } | Query::DmKeys { .. } | Query::Voice { .. } | Query::Invite { .. } | Query::Post { .. } | Query::Comments { .. } | Query::Likes { .. } | Query::Profile { .. } | Query::Guestbook { .. }
+    matches!(query, Query::Reports { space: Some(_), .. } | Query::Webhooks { .. } | Query::Words { .. } | Query::News { .. } | Query::Attending { .. } | Query::Message { .. } | Query::Pins { .. } | Query::Thread { .. } | Query::Threads { .. } | Query::Invites { .. } | Query::Bans { .. } | Query::Audit { .. } | Query::DmKeys { .. } | Query::Voice { .. } | Query::Invite { .. } | Query::Post { .. } | Query::Comments { .. } | Query::Likes { .. } | Query::Profile { .. } | Query::Guestbook { .. }
         | Query::Feed { feed: Feed::Space(_) | Feed::Person(_), .. })
 }
 
@@ -426,7 +426,7 @@ async fn localised(app: &App, peer: &Peer, who: &Who, about: Option<Id>, answer:
                 None => Answer::Messages { messages, more },
             }
         }
-        answer @ (Answer::Words { .. } | Answer::Reports { .. } | Answer::Invites { .. } | Answer::Bans { .. } | Answer::Audit { .. } | Answer::DmKeys { .. } | Answer::Attending { .. }) => return Ok(answer),
+        answer @ (Answer::Words { .. } | Answer::News { .. } | Answer::Reports { .. } | Answer::Invites { .. } | Answer::Bans { .. } | Answer::Audit { .. } | Answer::DmKeys { .. } | Answer::Attending { .. }) => return Ok(answer),
         Answer::Voice { address, token } => {
             // Only where that server said its calls are: anything else the page couldn't reach anyway.
             let there = super::lock(&peer.calls).clone();

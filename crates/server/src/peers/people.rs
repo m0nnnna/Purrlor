@@ -335,6 +335,44 @@ pub async fn find_elsewhere(app: &App, who: &Who, text: &str) -> Result<Vec<Pers
     Ok(people)
 }
 
+/// Our own public Spaces, for a server where someone looks for one.
+pub async fn spaces_for(app: &App, peer: &Peer, text: &str) -> Result<Answer> {
+    app.buckets.take(format!("look {}", peer.id), LOOKS)?;
+    let (spaces, more) = crate::queries::open_spaces(app, &mut *app.db.acquire().await?, text, None).await?;
+    Ok(Answer::Spaces { spaces, more })
+}
+
+/// Spaces that the servers this one knows let anyone join, asked for like people. Those with the most people first.
+pub async fn spaces_elsewhere(app: &App, text: &str) -> Result<Answer> {
+    let text: String = text.trim().chars().take(100).collect();
+    let ask = async |peer: std::sync::Arc<Peer>| match send::ask(app, &peer, &PeerAsk::Spaces { text: text.clone() }, QUICK).await.ok()? {
+        FromServer::Got { answer: Answer::Spaces { spaces, .. }, .. } => Some((peer, spaces)),
+        _ => None,
+    };
+    let peers = app.peers.list().into_iter().filter(|peer| peer.is_up());
+    let found: Vec<_> = futures_util::future::join_all(peers.map(ask)).await.into_iter().flatten().collect();
+    let mut all = Vec::new();
+    let mut tx = app.db.begin().await?;
+    for (peer, spaces) in found {
+        let fine = spaces.into_iter().take(EACH).filter(|(space, _)| space.public && space.dm.is_none() && space.server.is_none() && !space.name.trim().is_empty());
+        for (space, people) in fine {
+            // One that says it is one of ours, or another server's, isn't what it says.
+            let other: Option<bool> = sqlx::query_scalar("select home is distinct from $2 from spaces where id = $1").bind(space.id.0).bind(&peer.domain).fetch_optional(&mut *tx).await?;
+            if other == Some(true) {
+                continue;
+            }
+            let plain = |text: &str, most: usize| text.chars().filter(|each| !each.is_control()).take(most).collect::<String>();
+            let space = purrlor_protocol::Space { name: plain(&space.name, 100), description: plain(&space.description, 1000), ..space };
+            all.push((super::copy::as_here(app, &mut tx, &peer, &space).await?, people.max(0)));
+        }
+    }
+    tx.commit().await?;
+    all.sort_by_key(|(_, people)| std::cmp::Reverse(*people));
+    let more = all.len() > MOST;
+    all.truncate(MOST);
+    Ok(Answer::Spaces { spaces: all, more })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

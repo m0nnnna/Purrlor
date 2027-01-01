@@ -10,7 +10,7 @@ use webauthn_rs::prelude::Url;
 const AT_ONCE: usize = 8;
 const PAGE: &str = "500";
 /// Of what someone keeps for themselves, what is read.
-const KEPT: [&str; 6] = ["xyz.nekous.reminders", "xyz.nekous.follows", "xyz.nekous.saved_messages", "xyz.nekous.private_posts", "xyz.nekous.space_nicknames", "m.ignored_user_list"];
+const KEPT: [&str; 7] = ["xyz.nekous.reminders", "xyz.nekous.news_seen", "xyz.nekous.follows", "xyz.nekous.saved_messages", "xyz.nekous.private_posts", "xyz.nekous.space_nicknames", "m.ignored_user_list"];
 
 pub struct Old {
     http: reqwest::Client,
@@ -65,6 +65,8 @@ pub struct Room {
     pub public: bool,
     /// Oldest first.
     pub history: Vec<Event>,
+    /// For a Space, where people want it among theirs: words to sort by.
+    pub orders: BTreeMap<String, String>,
 }
 
 impl Room {
@@ -235,6 +237,10 @@ impl Old {
         }
         if room.is_space() {
             room.public = self.get(&["v3", "directory", "list", "room", id], &[], &room.reader).await?["visibility"] == "public";
+            for name in inside {
+                let order = self.get(&["v3", "user", name, "rooms", id, "account_data", "org.matrix.msc3230.space_order"], &[], name).await?;
+                room.orders.extend(order["order"].as_str().map(|order| (name.clone(), order.to_owned())));
+            }
         }
         Ok(room)
     }

@@ -22,7 +22,7 @@ mod voice;
 
 pub use dms::store_keys;
 pub use marks::{keep_marks, marks};
-use purrlor_protocol::{Action, Change, Channel, Code, Embed, File, Id, Kind, LogId, MAX_FILES, MAX_STATUS, MAX_TEXT, MAX_TYPING, Marks, Message, Permission, Poll, Secret, Status, Voice, decode, encode, is_hash, text};
+use purrlor_protocol::{Action, Change, Channel, Code, Embed, File, Id, Kind, LogId, MAX_FILES, MAX_NEWS, MAX_STATUS, MAX_TEXT, MAX_TYPING, Marks, Message, Permission, Poll, Secret, Status, Voice, decode, encode, is_hash, text};
 use sqlx::{FromRow, types::Uuid};
 
 use crate::{App, auth::sessions::Who, embed, error::{Error, Result}, log::Write, media, notify::Job, read::{self, FITS, Here}};
@@ -167,9 +167,9 @@ impl Doing<'_> {
             Action::InviteCreate { space, invite, uses, hours } => self.invite_create(space, invite, uses, hours).await,
             Action::InviteDelete { space, invite } => self.invite_delete(space, invite).await,
             Action::ChannelCreate { space, channel, name, kind, parent, rules } => {
-                self.channel_create(space, Channel { id: channel, name, kind, parent, position: 0, topic: String::new(), slowmode: 0, rules }).await
+                self.channel_create(space, Channel { id: channel, name, kind, parent, position: 0, topic: String::new(), slowmode: 0, nsfw: false, no_players: false, rules }).await
             }
-            Action::ChannelChange { space, channel, name, topic, slowmode } => self.channel_change(space, channel, name, topic, slowmode).await,
+            change @ Action::ChannelChange { .. } => self.channel_change(change).await,
             Action::ChannelMove { space, channel, parent, after } => self.channel_move(space, channel, parent, after).await,
             Action::ChannelRole { space, channel, role, allow, deny, clear } => self.channel_role(space, channel, role, &allow, &deny, &clear).await,
             Action::ChannelDelete { space, channel } => self.channel_delete(space, channel).await,
@@ -184,6 +184,9 @@ impl Doing<'_> {
             Action::MemberUnban { space, account } => self.member_unban(space, account).await,
             Action::MemberNick { space, account, nick } => self.member_nick(space, account, &nick).await,
             Action::SpaceWords { space, words } => self.space_words(space, words).await,
+            Action::NewsWrite { space, text, tell } => self.news_write(space, &text, tell).await,
+            Action::NewsSeen { space, at } => self.news_seen(space, at).await,
+            Action::SpacesOrder { spaces } => self.spaces_order(spaces).await,
             Action::MessageReact { space, channel, message, what, on } => self.message_react(space, channel, message, what, on).await,
             Action::MessagePin { space, channel, message, pinned } => self.message_pin(space, channel, message, pinned).await,
             Action::PollVote { space, channel, message, options } => self.poll_vote(space, channel, message, options).await,

@@ -333,7 +333,7 @@ impl Actor {
             0 => drop(self.tell(Action::SpaceChange { space, name: Some(format!("Space {n}")), description: Some(format!("about {n}")), public: None, icon: None }).await),
             1 => {
                 let Some(channel) = pick(&mut self.random, &place.channels) else { return };
-                self.tell(Action::ChannelChange { space, channel, name: Some(format!("c{n}")), topic: Some(format!("topic {n}")), slowmode: None }).await;
+                self.tell(Action::ChannelChange { space, channel, name: Some(format!("c{n}")), topic: Some(format!("topic {n}")), slowmode: None, nsfw: None, no_players: None }).await;
             }
             2 if place.channels.len() < 4 => {
                 let channel = Id::new();
@@ -670,7 +670,7 @@ async fn same_space(run: &Run, dbs: &[PgPool], space: Id, home: usize, there: us
     for channel in channels {
         let rules: Vec<(Uuid, Vec<String>, Vec<String>)> = sqlx::query_as("select role, allow, deny from channel_rules where channel = $1").bind(channel).fetch_all(at_home).await.unwrap();
         let rules: Vec<Rule> = rules.into_iter().map(|(role, allow, deny)| Rule { role: Id(role), allow: Permissions::from_names(allow), deny: Permissions::from_names(deny) }).collect();
-        let shape = Space { id: space, name: String::new(), description: String::new(), owner: Id(owner), public: false, dm: dm.then(|| Dm { pair: false, people: vec![] }), server: None, icon: None };
+        let shape = Space { id: space, name: String::new(), description: String::new(), owner: Id(owner), public: false, dm: dm.then(|| Dm { pair: false, people: vec![] }), server: None, icon: None, news: 0 };
         for account in &theirs {
             let held: Vec<Uuid> = sqlx::query_scalar("select role from member_roles where space = $1 and account = $2").bind(space.0).bind(account).fetch_all(at_home).await.unwrap();
             let member = Member { nick: String::new(), account: Id(*account), name: String::new(), roles: held.into_iter().map(Id).collect(), timeout: 0, muted: false };

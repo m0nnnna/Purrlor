@@ -95,7 +95,7 @@ async fn members_cannot_run_things(db: PgPool) {
         Action::SpaceGive { space, account: den.tofu.id },
         Action::SpaceDelete { space },
         channel_create(space, Id::new(), "dogs"),
-        Action::ChannelChange { space, channel, name: Some("dogs".into()), topic: None, slowmode: None },
+        Action::ChannelChange { space, channel, name: Some("dogs".into()), topic: None, slowmode: None, nsfw: None, no_players: None },
         Action::ChannelMove { space, channel, parent: None, after: None },
         den.rule(space, &[], &[Permission::MessageSend]),
         Action::ChannelDelete { space, channel },
@@ -238,7 +238,7 @@ async fn a_hidden_channel_leaves_no_trace(db: PgPool) {
     // She opens it, and is then shut out while connected, and it is renamed after that.
     luna.open(space, secret, 0).await;
     den.mochi.ok(Action::MemberRole { space, account: den.luna.id, role: den.moderator, has: false }).await;
-    den.mochi.ok(Action::ChannelChange { space, channel: secret, name: Some("party".into()), topic: None, slowmode: None }).await;
+    den.mochi.ok(Action::ChannelChange { space, channel: secret, name: Some("party".into()), topic: None, slowmode: None, nsfw: None, no_players: None }).await;
     let (_, last) = den.mochi.live.say(space, secret, "without luna").await;
     let (mut at, mut kinds) = (0, Vec::new());
     while at < last {
@@ -285,14 +285,14 @@ async fn timeouts_slowmode_and_announcements_hold(db: PgPool) {
     den.tofu.ok(den.say()).await;
     den.luna.no(Action::MemberTimeout { space, account: tofu, minutes: 60 * 24 * 60, reason: String::new() }, Code::BadRequest).await;
 
-    den.luna.ok(Action::ChannelChange { space, channel, name: None, topic: Some("slowly".into()), slowmode: Some(3600) }).await;
+    den.luna.ok(Action::ChannelChange { space, channel, name: None, topic: Some("slowly".into()), slowmode: Some(3600), nsfw: None, no_players: None }).await;
     let action = den.say();
     let slow = den.tofu.live.ask(|id| FromApp::Do { id, action }).await;
     assert!(matches!(slow, FromServer::Error { failure: Failure { code: Code::SlowDown, wait: Some(3_500_000..=3_600_000), .. }, .. }), "{slow:?}");
     for _ in 0..2 {
         den.luna.ok(den.say()).await;
     }
-    den.luna.ok(Action::ChannelChange { space, channel, name: None, topic: None, slowmode: Some(0) }).await;
+    den.luna.ok(Action::ChannelChange { space, channel, name: None, topic: None, slowmode: Some(0), nsfw: None, no_players: None }).await;
 
     den.mochi.ok(den.rule(space, &[], &[Permission::MessageSend])).await;
     den.mochi.ok(den.rule(den.moderator, &[Permission::MessageSend], &[])).await;
@@ -436,7 +436,7 @@ async fn spaces_to_join_are_found(db: PgPool) {
     }
     let [_, cats, dogs] = made[..] else { panic!() };
     async fn find(cat: &mut Cat, text: &str) -> Vec<(Id, i64)> {
-        match cat.live.get(Query::Spaces { text: text.into() }).await {
+        match cat.live.get(Query::Spaces { text: text.into(), elsewhere: false }).await {
             Ok(Answer::Spaces { spaces, more: false }) => spaces.into_iter().map(|(space, people)| (space.id, people)).collect(),
             other => panic!("{other:?}"),
         }
@@ -451,4 +451,59 @@ async fn spaces_to_join_are_found(db: PgPool) {
     assert_eq!(find(&mut luna, "").await, [(cats, 2), (dogs, 1)], "the most people first");
     mochi.ok(Action::MemberBan { space: dogs, account: luna.id, reason: String::new() }).await;
     assert_eq!(find(&mut luna, "").await, [(cats, 2)]);
+}
+
+#[sqlx::test]
+async fn news_is_shown_until_it_was_seen(db: PgPool) {
+    let server = server(db).await;
+    let (mut mochi, mut luna) = (Cat::new(&server, "mochi", 0).await, Cat::new(&server, "luna", 0).await);
+    let space = Id::new();
+    mochi.ok(Action::SpaceCreate { space, name: "Cats".into() }).await;
+    mochi.ok(Action::SpaceChange { space, name: None, description: None, public: Some(true), icon: None }).await;
+    luna.ok(Action::SpaceJoin { space, invite: None, server: None }).await;
+    let write = |text: &str, tell| Action::NewsWrite { space, text: text.into(), tell };
+    luna.no(write("Mine", true), Code::Forbidden).await;
+    mochi.no(write(&"x".repeat(MAX_NEWS + 1), true), Code::TooLarge).await;
+    async fn at(server: &Server, space: Id) -> i64 {
+        sqlx::query_scalar("select news from spaces where id = $1").bind(space.0).fetch_one(&server.db).await.unwrap()
+    }
+    async fn read(cat: &mut Cat, space: Id) -> Option<String> {
+        match cat.live.get(Query::News { space }).await {
+            Ok(Answer::News { news }) => news.map(|news| news.text),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(read(&mut luna, space).await, None);
+    mochi.ok(write("", true)).await;
+    assert_eq!(at(&server, space).await, 0, "nothing isn't news");
+    // The first is always shown, a small change isn't again, and neither is the same once more.
+    mochi.ok(write(" Fish on Friday ", false)).await;
+    let first = at(&server, space).await;
+    assert!(first > 0);
+    assert_eq!(read(&mut luna, space).await.as_deref(), Some("Fish on Friday"));
+    luna.ok(Action::NewsSeen { space, at: first + 1_000_000 }).await;
+    let seen = async || sqlx::query_scalar::<_, i64>("select news from posts_seen where space = $1 and account = $2").bind(space.0).bind(luna.id.0).fetch_one(&server.db).await.unwrap();
+    assert_eq!(seen().await, first, "never more than there is");
+    mochi.ok(write("Fish on Fridays", false)).await;
+    assert_eq!(at(&server, space).await, first);
+    mochi.ok(write("Fish on Saturday", true)).await;
+    assert!(at(&server, space).await > seen().await);
+    mochi.ok(write(" ", false)).await;
+    assert_eq!((at(&server, space).await, read(&mut luna, space).await), (0, None));
+    let mut tofu = Cat::new(&server, "tofu", 0).await;
+    assert!(tofu.live.get(Query::News { space }).await.is_err(), "not for who isn't in it");
+}
+
+#[sqlx::test]
+async fn spaces_are_in_the_order_someone_wants(db: PgPool) {
+    let server = server(db).await;
+    let mut mochi = Cat::new(&server, "mochi", 0).await;
+    let (one, two) = (Id::new(), Id::new());
+    for space in [one, two] {
+        mochi.ok(Action::SpaceCreate { space, name: "Cats".into() }).await;
+    }
+    mochi.ok(Action::SpacesOrder { spaces: vec![two, one, two] }).await;
+    let kept: Vec<uuid::Uuid> = sqlx::query_scalar("select spaces from space_order where account = $1").bind(mochi.id.0).fetch_one(&server.db).await.unwrap();
+    assert_eq!(kept, [two.0, one.0]);
+    mochi.no(Action::SpacesOrder { spaces: (0..2001).map(|_| Id::new()).collect() }, Code::TooLarge).await;
 }

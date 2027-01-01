@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Account, AccountKeys, Activity, Addresses, Audience, Audit, Ban, ByteBuf, Coming, Comment, Counts, Device, Event, Feed, File, Id, Invite, Kind, Level, Line, LogId, Member, Message, Muted, MyKeys, Notice, Outcome, Page, PageStyle, Permissions, Person, PersonKeys, Plan, Poll, Position, Post, Profile, Reminder, Report, Reported, Rule, Saved, Secret, Signature, Snapshot, Space, Starts, StoriesOf, Stream, StreamNow, StreamPage, StreamSetup, Video, VideoChange, Trend, Webhook};
+use crate::{Account, AccountKeys, Activity, Addresses, Audience, Audit, Ban, ByteBuf, Coming, Comment, Counts, Device, Event, Feed, File, Id, Invite, Kind, Level, Line, LogId, Member, Message, Muted, MyKeys, Notice, Outcome, Page, PageStyle, Permissions, Person, PersonKeys, Plan, Poll, Position, Post, Profile, Reminder, Report, Reported, Rule, Saved, Secret, Signature, Snapshot, Space, SpaceNews, Starts, StoriesOf, Stream, StreamNow, StreamPage, StreamSetup, Video, VideoChange, Trend, Webhook};
 
 /// What an app sends.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -143,6 +143,15 @@ pub enum Action as ReadAction {
     /// All the words and phrases that can't be said in this Space, except by who may delete messages.
     #[serde(rename = "space.words")]
     SpaceWords { space: Id, words: Vec<String> },
+    /// What everyone in a Space should know. Nothing in it takes the news away. With `tell` everyone is shown it once more.
+    #[serde(rename = "news.write")]
+    NewsWrite { space: Id, text: String, #[serde(default)] tell: bool },
+    /// They have seen a Space's news, as [`Space::news`] says when it is from.
+    #[serde(rename = "news.seen")]
+    NewsSeen { space: Id, at: i64 },
+    /// The order in which someone wants their Spaces.
+    #[serde(rename = "spaces.order")]
+    SpacesOrder { spaces: Vec<Id> },
     /// Makes another member the owner.
     #[serde(rename = "space.give")]
     SpaceGive { space: Id, account: Id },
@@ -183,6 +192,10 @@ pub enum Action as ReadAction {
         topic: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         slowmode: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nsfw: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        no_players: Option<bool>,
     },
     /// Puts it under a category, or under none, and after another channel there, or first.
     #[serde(rename = "channel.move")]
@@ -631,7 +644,7 @@ impl Action {
             | Self::RoleCreate { space, .. } | Self::RoleChange { space, .. } | Self::RoleOrder { space, .. } | Self::RoleDelete { space, .. }
             | Self::MemberRole { space, .. } | Self::MemberTimeout { space, .. } | Self::MemberKick { space, .. } | Self::MemberBan { space, .. } | Self::MemberUnban { space, .. }
             | Self::InviteCreate { space, .. } | Self::InviteDelete { space, .. } | Self::VoiceMute { space, .. } | Self::VoiceMove { space, .. }
-            | Self::SpaceWords { space, .. } | Self::MemberNick { space, .. } | Self::MessageReact { space, .. } | Self::MessagePin { space, .. } | Self::PollVote { space, .. } | Self::PollEnd { space, .. } | Self::ReportClose { space: Some(space), .. }
+            | Self::SpaceWords { space, .. } | Self::NewsWrite { space, .. } | Self::MemberNick { space, .. } | Self::MessageReact { space, .. } | Self::MessagePin { space, .. } | Self::PollVote { space, .. } | Self::PollEnd { space, .. } | Self::ReportClose { space: Some(space), .. }
             | Self::MessageSend { space, .. } | Self::MessageEdit { space, .. } | Self::MessageDelete { space, .. } | Self::MessageUnembed { space, .. }
             | Self::EmoteAdd { space, .. } | Self::EmoteRename { space, .. } | Self::EmoteDelete { space, .. } | Self::DmAdd { space, .. }
             | Self::WebhookCreate { space, .. } | Self::WebhookChange { space, .. } | Self::WebhookDelete { space, .. }
@@ -854,7 +867,10 @@ pub enum Query {
     /// Spaces that anyone may join and this person isn't in, those with the most people first. With words, those
     /// that have them in their name or description.
     #[serde(rename = "spaces")]
-    Spaces { #[serde(default)] text: String },
+    Spaces { #[serde(default)] text: String, #[serde(default)] elsewhere: bool },
+    /// What a Space's news says.
+    #[serde(rename = "news")]
+    News { space: Id },
     /// What others did with their posts and comments, newest first.
     #[serde(rename = "activity")]
     Activity {
@@ -907,6 +923,8 @@ pub enum Answer as ReadAnswer {
     /// Each with how many people are in it. `more` says that there are others, which words would find.
     #[serde(rename = "spaces")]
     Spaces { spaces: Vec<(Space, i64)>, more: bool },
+    #[serde(rename = "news")]
+    News { news: Option<SpaceNews> },
     #[serde(rename = "bans")]
     Bans { bans: Vec<Ban> },
     #[serde(rename = "audit")]

@@ -224,7 +224,24 @@ fn Explore(online: Memo<bool>) -> Element {
         }
         spawn(async move {
             let Some(client) = app.now() else { return };
-            let answer = client.get(Query::Spaces { text: text.clone() }).await;
+            let here = client.get(Query::Spaces { text: text.clone(), elsewhere: false }).await;
+            if *words.peek() != text {
+                return;
+            }
+            found.set(Some(match &here {
+                Ok(Answer::Spaces { spaces, more }) => Ok((spaces.clone(), *more)),
+                Ok(_) => Err(Code::Unknown),
+                Err(code) => Err(*code),
+            }));
+            // Other servers take longer to answer, and what they have goes after it.
+            let answer = match (here, client.get(Query::Spaces { text: text.clone(), elsewhere: true }).await) {
+                (Ok(Answer::Spaces { mut spaces, more }), Ok(Answer::Spaces { spaces: others, more: further })) => {
+                    let known: Vec<Id> = spaces.iter().map(|(space, _)| space.id).collect();
+                    spaces.extend(others.into_iter().filter(|(space, _)| !known.contains(&space.id)));
+                    Ok(Answer::Spaces { spaces, more: more || further })
+                }
+                _ => return,
+            };
             // Other words may have been asked for meanwhile.
             if *words.peek() == text {
                 found.set(Some(match answer {

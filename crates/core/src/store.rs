@@ -1,6 +1,6 @@
 //! The app's own database. Each frame from the server is stored in one transaction together with how far
 //! it gets us, so stopping at any moment leaves a copy that is behind and never one that is wrong.
-use std::{cell::{Cell, RefCell}, collections::HashMap, fs, path::Path};
+use std::{cell::{Cell, RefCell}, collections::{BTreeMap, HashMap}, fs, path::Path};
 
 use purrlor_protocol::{Account, Action, CalendarEvent, Change as What, Channel, Code, Coming, Counts, Dm, Emote, Hook, Event, Id, InCall, Level, LevelSet, LogId, Marks, Member, Message, Permission, Position, PostsAt, Reminder, Reported, Role, Secret, SecurityNote, Space, Standing, decode, encode};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, config::DbConfig, params};
@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 type Result<T> = rusqlite::Result<T>;
 
-const VERSION: i32 = 9;
+const VERSION: i32 = 10;
 /// What a copy from version 1 lacks. It has no message with files: there were none to be had.
 const TO_2: &str = "
 alter table messages add files blob;
@@ -114,10 +114,14 @@ create table nsfw_mine (id blob primary key) without rowid;
 const TO_9: &str = "
 create table saved (id blob primary key) without rowid;
 alter table messages add hook blob;
+";
+const TO_10: &str = "
 -- Each Space's calendar. `mine` is what this person says of it.
 create table calendar (id blob primary key, space blob not null, data blob not null, mine blob) without rowid;
 create index calendar_space on calendar (space);
 create table reminders (message blob primary key, data blob not null) without rowid;
+alter table posts_at add news integer not null default 0;
+create table space_order (space blob primary key, place integer not null) without rowid;
 ";
 
 /// Something waiting to be sent.
@@ -371,6 +375,9 @@ impl Store {
             if version < 9 {
                 tx.execute_batch(TO_9)?;
             }
+            if version < 10 {
+                tx.execute_batch(TO_10)?;
+            }
             tx.pragma_update(None, "user_version", VERSION)?;
             tx.commit()?;
         }
@@ -410,7 +417,7 @@ impl Store {
 
     /// How far a Space's posts are: there are new ones if `last` is over `seen`.
     pub fn posts_at(&self, space: Id) -> Result<PostsAt> {
-        let found = self.db.prepare_cached("select last, seen from posts_at where space = ?1")?.query_row([space.0], |row| Ok(PostsAt { last: row.get(0)?, seen: row.get(1)? })).optional()?;
+        let found = self.db.prepare_cached("select last, seen, news from posts_at where space = ?1")?.query_row([space.0], |row| Ok(PostsAt { last: row.get(0)?, seen: row.get(1)?, news: row.get(2)? })).optional()?;
         Ok(found.unwrap_or_default())
     }
 
@@ -442,7 +449,9 @@ impl Store {
     pub fn spaces(&self) -> Result<Vec<Space>> {
         let mut spaces = self.all_spaces()?;
         spaces.retain(|space| space.dm.is_none());
-        spaces.sort_by_cached_key(|space| (space.name.to_lowercase(), space.id));
+        // In this person's own order, and those that aren't in it after them by name.
+        let order: BTreeMap<Id, i64> = self.db.prepare_cached("select space, place from space_order")?.query_map([], |row| Ok((Id(row.get(0)?), row.get(1)?)))?.collect::<Result<_>>()?;
+        spaces.sort_by_cached_key(|space| (order.get(&space.id).copied().unwrap_or(i64::MAX), space.name.to_lowercase(), space.id));
         Ok(spaces)
     }
 
@@ -702,7 +711,9 @@ impl Store {
                 Action::EventAnswer { event, coming, .. } => change.attend(event, coming)?,
                 Action::ReminderSet(reminder) => change.set_reminder(&reminder)?,
                 Action::ReminderDrop { message } => change.drop_reminder(message)?,
-                Action::PostsSeen { space, n } => change.set_posts_at(space, PostsAt { last: 0, seen: n })?,
+                Action::PostsSeen { space, n } => change.set_posts_at(space, PostsAt { seen: n, ..PostsAt::default() })?,
+                Action::NewsSeen { space, at } => change.set_posts_at(space, PostsAt { news: at, ..PostsAt::default() })?,
+                Action::SpacesOrder { ref spaces } => change.set_space_order(spaces)?,
                 _ => {}
             }
             change.0.execute(
@@ -756,7 +767,7 @@ pub fn about(action: &Action) -> (Id, Option<Id>, Option<Id>) {
         Action::Read { space, channel, .. } => (space, Some(channel), None),
         // It is about the account, and waits for nothing else.
         Action::SecuritySeen { .. } | Action::KeysCreate { .. } | Action::KeysDevice { .. } | Action::KeysAsk { .. } | Action::KeysGive { .. } | Action::KeysGot { .. } | Action::OldKeep { .. } | Action::OldDrop {}
-        | Action::ProfileChange { .. } | Action::PostPin { .. } | Action::ActivitySeen { .. } | Action::StatusSet { .. } => (Id(Uuid::nil()), None, None),
+        | Action::ProfileChange { .. } | Action::PostPin { .. } | Action::ActivitySeen { .. } | Action::StatusSet { .. } | Action::SpacesOrder { .. } => (Id(Uuid::nil()), None, None),
         // What is done to one post, or about one person, goes in order and holds up nothing else.
         Action::PostCreate { post, .. } | Action::PostEdit { post, .. } | Action::PostAudience { post, .. } | Action::PostDelete { post } | Action::PostUnembed { post, .. } | Action::PostLike { post, .. } | Action::PostView { post }
         | Action::CommentCreate { post, .. } | Action::CommentEdit { post, .. } | Action::CommentDelete { post, .. } | Action::CommentLike { post, .. }
@@ -780,6 +791,7 @@ pub fn about(action: &Action) -> (Id, Option<Id>, Option<Id>) {
         | Action::SpaceWords { space, .. } | Action::MemberNick { space, .. } | Action::MemberRole { space, .. } | Action::MemberTimeout { space, .. } | Action::MemberKick { space, .. } | Action::MemberBan { space, .. } | Action::MemberUnban { space, .. }
         | Action::InviteCreate { space, .. } | Action::InviteDelete { space, .. } | Action::EmoteAdd { space, .. } | Action::EmoteRename { space, .. } | Action::EmoteDelete { space, .. }
         | Action::VoiceMute { space, .. } | Action::VoiceMove { space, .. } | Action::DmStart { space, .. } | Action::DmAdd { space, .. }
+        | Action::NewsWrite { space, .. } | Action::NewsSeen { space, .. }
         | Action::FollowSpace { space, .. } | Action::PostsSeen { space, .. } => (space, None, None),
     }
 }
@@ -871,7 +883,7 @@ impl Change<'_> {
 
     fn erase(&self) -> Result<()> {
         self.1.set(true);
-        for table in ["logs", "spaces", "roles", "channels", "messages", "emotes", "unknown_events", "outbox", "notes", "levels", "security", "calls", "kept", "pins", "posts_at", "blocked", "nsfw_mine", "saved", "calendar", "reminders"] {
+        for table in ["logs", "spaces", "roles", "channels", "messages", "emotes", "unknown_events", "outbox", "notes", "levels", "security", "calls", "kept", "pins", "posts_at", "blocked", "nsfw_mine", "saved", "calendar", "reminders", "space_order"] {
             self.0.execute(&format!("delete from {table}"), [])?;
         }
         Ok(())
@@ -1030,8 +1042,8 @@ impl Change<'_> {
     }
 
     /// Notes how far a Space's posts are. Neither number goes back.
-    pub fn set_posts_at(&self, space: Id, PostsAt { last, seen }: PostsAt) -> Result<()> {
-        self.0.execute("insert into posts_at (space, last, seen) values (?1, ?2, ?3) on conflict do update set last = max(last, ?2), seen = max(seen, ?3)", params![space.0, last, seen]).map(|_| ())
+    pub fn set_posts_at(&self, space: Id, PostsAt { last, seen, news }: PostsAt) -> Result<()> {
+        self.0.execute("insert into posts_at (space, last, seen, news) values (?1, ?2, ?3, ?4) on conflict do update set last = max(last, ?2), seen = max(seen, ?3), news = max(news, ?4)", params![space.0, last, seen, news]).map(|_| ())
     }
 
     /// The same as the server has it, in place of what was there.
@@ -1088,6 +1100,11 @@ impl Change<'_> {
 
     pub fn drop_reminder(&self, message: Id) -> Result<()> {
         self.0.execute("delete from reminders where message = ?1", [message.0]).map(|_| ())
+    }
+
+    pub fn set_space_order(&self, spaces: &[Id]) -> Result<()> {
+        self.0.execute("delete from space_order", [])?;
+        spaces.iter().enumerate().try_for_each(|(place, space)| self.0.execute("insert or ignore into space_order (space, place) values (?1, ?2)", params![space.0, place as i64]).map(|_| ()))
     }
 
     pub fn set_all_reminders(&self, all: &[Reminder]) -> Result<()> {

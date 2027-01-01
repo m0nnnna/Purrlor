@@ -2099,6 +2099,126 @@ const parts = {
     await mira.locator('.members section[data-out] .member').filter({ hasText: 'nori' }).waitFor({ timeout: 15_000 });
   },
 
+  // News that is shown once, a channel that asks first, and things put in order by dragging.
+  async news() {
+    const [hazel, rowan] = await Promise.all(['hazel', 'rowan'].map((name) => signUp(name)));
+    await makeSpace(hazel, 'Orchard');
+    await join_(rowan, await invite(hazel));
+    await rowan.getByPlaceholder('Message #general').waitFor();
+    assert.equal(await rowan.locator('.channels').getByRole('button', { name: 'News' }).count(), 0, 'there is none');
+
+    await button(hazel.locator('.channels'), 'News').click();
+    await hazel.getByText('No news yet.').waitFor();
+    await button(hazel, 'Write').click();
+    await hazel.getByRole('textbox', { name: 'News' }).fill('The **apples** are ripe');
+    await button(hazel, 'Save').click();
+    await hazel.locator('.news .text b', { hasText: 'apples' }).waitFor();
+    await shot(hazel, 'news');
+
+    // Opening the Space shows it, and then the channel as ever.
+    const fresh = rowan.locator('.channels').getByRole('button', { name: 'News, not seen yet' });
+    await fresh.waitFor();
+    await button(rowan, 'Home').click();
+    await button(rowan.locator('.rail'), 'Orchard').click();
+    await rowan.locator('.news .text b', { hasText: 'apples' }).waitFor();
+    assert.ok(rowan.url().endsWith('/news'));
+    await fresh.waitFor({ state: 'detached' });
+    await button(rowan, 'Continue to #general').click();
+    await rowan.getByPlaceholder('Message #general').waitFor();
+    await eventually(() => sql("select p.news = s.news from posts_seen p join spaces s on s.id = p.space join accounts a on a.id = p.account where a.name = 'rowan'") === 't', 'the server knows');
+    await button(rowan, 'Home').click();
+    await button(rowan.locator('.rail'), 'Orchard').click();
+    await rowan.getByPlaceholder('Message #general').waitFor();
+
+    // A small change is shown to nobody again.
+    const change = async (text, again) => {
+      await button(hazel, 'Edit').click();
+      await hazel.getByRole('textbox', { name: 'News' }).fill(text);
+      if (!again) await hazel.getByRole('switch', { name: 'Show it to everyone again' }).click();
+      await button(hazel, 'Save').click();
+      await hazel.locator('.news .text', { hasText: text }).waitFor();
+    };
+    await change('The apples are ripe!', false);
+    await wait(500);
+    assert.equal(await fresh.count(), 0);
+    await change('The pears are ripe', true);
+    await fresh.waitFor();
+
+    // A channel that is marked asks first, once on each device.
+    for (const name of ['cellar', 'attic']) {
+      await button(hazel, 'New channel').click();
+      await field(hazel, 'Name').fill(name);
+      await button(hazel, 'Make it').click();
+      await hazel.getByPlaceholder(`Message #${name}`).waitFor();
+    }
+    await hazel.getByRole('button', { name: 'Settings of cellar' }).click();
+    await hazel.getByRole('dialog').getByRole('switch', { name: 'NSFW' }).click();
+    await hazel.getByRole('dialog').getByRole('switch', { name: 'No players' }).click();
+    await button(hazel.getByRole('dialog'), 'Save').click();
+    await hazel.getByText('Saved.').waitFor();
+    await hazel.keyboard.press('Escape');
+    await hazel.locator('.channels .channel', { hasText: 'cellar' }).getByText('NSFW').waitFor();
+    assert.equal(sql("select nsfw and no_players from channels where name = 'cellar'"), 't');
+    const cellar = rowan.locator('.channels .channel', { hasText: 'cellar' }).getByRole('button').first();
+    await cellar.click();
+    await rowan.getByText('Do not open this at work').waitFor();
+    assert.equal(await rowan.getByPlaceholder('Message #cellar').count(), 0);
+    await shot(rowan, 'news-door');
+    await button(rowan, 'Go back').click();
+    await rowan.getByPlaceholder('Message #general').waitFor();
+    await cellar.click();
+    await button(rowan, "I'm 18 or older, continue").click();
+    await rowan.getByPlaceholder('Message #cellar').waitFor();
+    // The browser puts its copy away a moment later.
+    await wait(1500);
+    await rowan.reload();
+    await rowan.getByPlaceholder('Message #cellar').waitFor();
+
+    // Dragged to other places, which everyone sees.
+    const channels = (page) => page.locator('.channels [data-drag="channel"], .channels .category').evaluateAll((all) => all.map((one) => one.querySelector('span').textContent));
+    const order = (page, wanted, why) => eventually(async () => (await channels(page)).join() === wanted.join(), why, async () => channels(page));
+    const named = (page, name) => page.locator('[data-drag]').filter({ has: page.getByText(name, { exact: true }) });
+    const drag = async (page, one, to, low) => {
+      const [from, there] = [await one.boundingBox(), await to.boundingBox()];
+      await page.mouse.move(from.x + 30, from.y + from.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(from.x + 40, from.y + from.height / 2 + 8, { steps: 2 });
+      await page.mouse.move(there.x + 30, there.y + there.height * (low ? 0.8 : 0.2), { steps: 4 });
+      await shot(page, 'news-drag');
+      await page.mouse.up();
+    };
+    await order(hazel, ['general', 'cellar', 'attic'], 'as they were made');
+    await drag(hazel, named(hazel, 'attic'), named(hazel, 'general'), false);
+    await order(hazel, ['attic', 'general', 'cellar'], 'the last goes first');
+    await hazel.getByPlaceholder('Message #attic').waitFor();
+    await drag(hazel, named(hazel, 'attic'), named(hazel, 'general'), true);
+    await order(hazel, ['general', 'attic', 'cellar'], 'and after the next');
+    await button(hazel, 'New channel').click();
+    await field(hazel, 'Name').fill('Upstairs');
+    await field(hazel, 'Kind').selectOption({ label: 'Category: a heading that channels go under' });
+    await button(hazel, 'Make it').click();
+    await named(hazel, 'Upstairs').waitFor();
+    await drag(hazel, named(hazel, 'attic'), named(hazel, 'Upstairs'), true);
+    await order(hazel, ['general', 'cellar', 'Upstairs', 'attic'], 'into a category');
+    await eventually(() => sql("select p.name from channels c join channels p on p.id = c.parent where c.name = 'attic'") === 'Upstairs', 'it is in there');
+    // With the keys too.
+    await named(hazel, 'cellar').getByRole('button').first().focus();
+    await hazel.keyboard.press('Alt+ArrowUp');
+    await order(hazel, ['cellar', 'general', 'Upstairs', 'attic'], 'one up');
+
+    // One's own order of Spaces, on all of one's devices.
+    await makeSpace(hazel, 'Barn');
+    const spaces = () => hazel.locator('.rail [data-drag="space"]').evaluateAll((all) => all.map((one) => one.title).join());
+    assert.equal(await spaces(), 'Barn,Orchard');
+    await drag(hazel, hazel.locator('.rail [title="Orchard"]'), hazel.locator('.rail [title="Barn"]'), false);
+    await eventually(async () => await spaces() === 'Orchard,Barn', 'their order');
+    await hazel.locator('.channels .title', { hasText: 'Barn' }).waitFor();
+    await eventually(() => sql("select cardinality(o.spaces) from space_order o join accounts a on a.id = o.account where a.name = 'hazel'") === '2', 'kept');
+    await hazel.reload();
+    await hazel.locator('.rail [title="Barn"]').waitFor();
+    assert.equal(await spaces(), 'Orchard,Barn');
+  },
+
   // The calendar of a Space, and messages that come back.
   async calendar() {
     const [juniper, sorrel] = await Promise.all(['juniper', 'sorrel'].map((name) => signUp(name)));

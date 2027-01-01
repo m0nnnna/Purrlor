@@ -1,7 +1,7 @@
 //! What people can look up: lists that aren't kept on every device.
 use std::collections::BTreeMap;
 
-use purrlor_protocol::{Account, AccountKeys, Address, Answer, Asking, Audit, Ban, ByteBuf, Closed, Code, Device, DeviceKeys, Hit, Id, Invite, MAX_PINS, MAX_SEARCH, Message, MyKeys, Outcome, PAGE, Permission, PersonKeys, Query, Report, Reported, Saved, Starts, Trend, Webhook, decode, hash_of, is_hash};
+use purrlor_protocol::{Account, AccountKeys, Address, Answer, Asking, Audit, Ban, ByteBuf, Closed, Code, Device, DeviceKeys, Hit, Id, Invite, MAX_PINS, MAX_SEARCH, Message, MyKeys, Outcome, PAGE, Permission, PersonKeys, Query, Report, Reported, Saved, Space, SpaceNews, Starts, Trend, Webhook, decode, hash_of, is_hash};
 use purrlor_protocol::text::only_tag;
 use sqlx::{FromRow, PgConnection, Postgres, QueryBuilder, types::Uuid};
 
@@ -39,6 +39,24 @@ fn page<T>(mut rows: Vec<T>, most: usize) -> (Vec<T>, bool) {
     (rows, more)
 }
 
+/// Spaces anyone may join that `viewer` isn't in, those with the most people first. Without a viewer only those that
+/// live here.
+pub async fn open_spaces(app: &App, db: &mut PgConnection, text: &str, viewer: Option<Id>) -> Result<(Vec<(Space, i64)>, bool)> {
+    let text: String = text.trim().to_lowercase().chars().take(MAX_LOOK).collect();
+    let rows: Vec<(Uuid, i64)> = sqlx::query_as(
+        "select s.id, (select count(*) from members m where m.space = s.id) as people from spaces s
+         where s.public and s.dm is null and ($1::uuid is not null or s.home is null) and ($2 = '' or position($2 in lower(s.name)) > 0 or position($2 in lower(s.description)) > 0)
+            and not exists (select from members m where m.space = s.id and m.account = $1) and not exists (select from bans b where b.space = s.id and b.account = $1)
+         order by people desc, s.id desc limit $3",
+    ).bind(viewer.map(|id| id.0)).bind(text).bind(FOUND as i64 + 1).fetch_all(&mut *db).await?;
+    let (rows, more) = page(rows, FOUND);
+    let mut spaces = Vec::new();
+    for (id, people) in rows {
+        spaces.extend(read::space(app, db, Id(id)).await?.map(|space| (space, people)));
+    }
+    Ok((spaces, more))
+}
+
 pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
     app.buckets.take(format!("read {}", who.account), app.config.limits.reads)?;
     if let Query::DmKeys { space, claim: true } = query {
@@ -50,6 +68,10 @@ pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
         if *elsewhere {
             return Ok(Answer::Found { people: peers::find_elsewhere(app, who, text).await? });
         }
+    }
+    if let Query::Spaces { text, elsewhere: true } = &query {
+        app.buckets.take(format!("find {}", who.account), app.config.limits.finds)?;
+        return peers::spaces_elsewhere(app, text).await;
     }
     let mut db = read::still(&app.db).await?;
     match query {
@@ -76,20 +98,14 @@ pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
             let members = sqlx::query_scalar("select count(*) from members where space = $1").bind(space.id.0).fetch_one(&mut *db).await?;
             Ok(Answer::Invite { space, members })
         }
-        Query::Spaces { text } => {
+        Query::News { space } => {
+            Here::find(app, &mut db, who, space, now()).await?;
+            let news: Option<(String, i64, String)> = sqlx::query_as("select text, at, by from space_news where space = $1").bind(space.0).fetch_optional(&mut *db).await?;
+            Ok(Answer::News { news: news.map(|(text, at, by)| SpaceNews { text, at, by }) })
+        }
+        Query::Spaces { text, .. } => {
             app.buckets.take(format!("search {}", who.account), app.config.limits.searches)?;
-            let text: String = text.trim().to_lowercase().chars().take(MAX_LOOK).collect();
-            let rows: Vec<(Uuid, i64)> = sqlx::query_as(
-                "select s.id, (select count(*) from members m where m.space = s.id) as people from spaces s
-                 where s.public and s.dm is null and ($2 = '' or position($2 in lower(s.name)) > 0 or position($2 in lower(s.description)) > 0)
-                    and not exists (select from members m where m.space = s.id and m.account = $1) and not exists (select from bans b where b.space = s.id and b.account = $1)
-                 order by people desc, s.id desc limit $3",
-            ).bind(who.account.0).bind(text).bind(FOUND as i64 + 1).fetch_all(&mut *db).await?;
-            let (rows, more) = page(rows, FOUND);
-            let mut spaces = Vec::new();
-            for (id, people) in rows {
-                spaces.extend(read::space(app, &mut db, Id(id)).await?.map(|space| (space, people)));
-            }
+            let (spaces, more) = open_spaces(app, &mut db, &text, Some(who.account)).await?;
             Ok(Answer::Spaces { spaces, more })
         }
         Query::Bans { space } => {

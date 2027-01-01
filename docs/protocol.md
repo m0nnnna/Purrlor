@@ -306,6 +306,21 @@ a post or comment in that Space that has one of them is refused with `blocked_wo
 which. Capitals, accents and what stands between the words of a phrase don't matter, and only whole words count. Who may
 delete messages may say them. `get words` answers those who may change them, and nobody else is told of the list.
 
+### News
+
+What everyone in a Space should know: one text of up to 10,000 characters. `news.write { space, text, tell? }`, with `news.edit`, changes it,
+and without words takes it away. The Space's `news` is the time it was last written for everyone to see: with `tell`, or when
+there was none before. So a small change leaves it as it is. `get news { space }` answers `news { news? }` with `{ text, at, by }`.
+
+An app that opens a Space whose `news` is later than what the person has seen shows that first. Then it says so with `news.seen { space,
+at }`, which is the event `news.seen` of the account's log and `news` among the `posts` of the Space's snapshot.
+
+### Channels that are marked
+
+`channel.change` also takes `nsfw`, for which an app asks whoever opens the channel first, once on each device, and `no_players`, with which
+links show their picture there and nothing to play. Both are only for apps to go by: the server sends what is in such a
+channel like any other.
+
 ### Webhooks
 
 An address at which something that isn't a person, such as GitHub or a monitor, writes into a channel:
@@ -610,6 +625,10 @@ two groups is written to the Space's audit log. Details:
 - An invite can have a number of uses and an end. Those of someone who is kicked or banned go with them.
   Without an invite only a public Space can be joined. `get spaces { text? }` finds those that one isn't in, with
   the most people first: 30 `spaces`, each with its number of members, and whether there are `more`.
+  With `elsewhere` it asks the servers this one knows for theirs instead, which takes longer. They come with their `server`, which
+  `space.join` needs.
+- **The order of one's Spaces** is the person's own: `spaces.order { spaces }`, and the event `spaces.ordered` of the account's log, whose
+  snapshot has it as `order`. Those that aren't in it come after the others, by name.
 - The owner can't leave, and can hand the Space to another member or delete it.
 
 The same function is in the shared core, so apps can hide buttons. That is only for looks, and the
@@ -1289,7 +1308,7 @@ come back in the copy, so what it did is there when it looks (after ten seconds 
 the same). The other requests are `get` (a query, for one
 person), `before { space, channel, before }`, `keys { accounts, claim }`, `find { text }` (its own people whose name
 has this in it, without saying who looks; a server that doesn't know it answers `bad_request`),
-`faces { names }` (how to show up to 100 of its own people, answered like `find`) and `tell`:
+`spaces { text }` (its public Spaces, likewise), `faces { names }` (how to show up to 100 of its own people, answered like `find`) and `tell`:
 
 - `happened { id, account, what, by, at, post, about?, text }`: someone commented on, answered, liked, reposted or
   mentioned one of yours. The `id` counts once, however often it is told.
@@ -1366,6 +1385,7 @@ and deletes what was copied from it.
 | Stories | 10 per person, then 3 a minute; 30 at a time, 200 characters |
 | Files in a message, embeds of a message | 10, 3 |
 | Custom emotes in a Space, size of one | 200, 512 KB |
+| A Space's news | 10,000 characters |
 | Events coming up in a Space; characters of a title, of what it is about, of a place | 200; 200, 4,000, 500 |
 | Reminders of one person | 200 |
 | Webhooks of a channel, characters in a webhook's name | 10, 80 |

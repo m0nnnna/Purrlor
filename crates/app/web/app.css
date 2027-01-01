@@ -1348,3 +1348,24 @@ button.nsfw:is(:hover, [aria-pressed="true"]) { border-color: var(--danger); bac
 .choices { display: grid; gap: 8px; }
 .due { position: fixed; inset: auto 16px calc(16px + env(safe-area-inset-bottom)) auto; z-index: 20; display: grid; gap: 8px; width: min(340px, calc(100vw - 32px)); }
 .due .card { display: grid; gap: 6px; padding: 12px 14px; background: var(--high); border: 1px solid var(--accent); overflow-wrap: anywhere; }
+
+/* News, channels that are asked about first, and things being put in order. */
+.news .card { padding: 18px 20px; }
+.news .card .text { max-width: none; }
+.news .card .quiet { margin-top: 14px; font-size: 13px; }
+.news-text { width: 100%; min-height: 240px; resize: vertical; }
+.news form, .news .column { display: grid; gap: 14px; justify-items: start; }
+.news form > *, .news .column > :not(button) { justify-self: stretch; }
+.nsfw-door { gap: 14px; text-align: center; }
+.nsfw-door p { max-width: 46ch; }
+.nsfw-door .row { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
+.channel small.nsfw { flex: none; padding: 0 5px; font-size: 9px; line-height: 1.6; }
+.embed .still { display: block; }
+[data-drag] { -webkit-touch-callout: none; }
+[data-held] { opacity: 0.45; }
+:root:has([data-held]) { cursor: grabbing; user-select: none; }
+.category[data-drop="before"], .channel[data-drop="before"] { box-shadow: inset 0 2px var(--accent); }
+.category[data-drop="after"], .channel[data-drop="after"] { box-shadow: inset 0 -2px var(--accent); }
+.category[data-drop="in"] { background: var(--high); box-shadow: inset 0 0 0 1px var(--accent); }
+.rail .space[data-drop="before"] { box-shadow: 0 -4px 0 -1px var(--accent); }
+.rail .space[data-drop="after"] { box-shadow: 0 4px 0 -1px var(--accent); }

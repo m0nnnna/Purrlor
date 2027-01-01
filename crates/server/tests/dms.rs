@@ -193,7 +193,7 @@ async fn nobody_runs_a_dm(db: PgPool) {
             Action::SpaceGive { space, account },
             Action::SpaceDelete { space },
             channel_create(space, Id::new(), "more"),
-            Action::ChannelChange { space, channel, name: Some("x".into()), topic: None, slowmode: None },
+            Action::ChannelChange { space, channel, name: Some("x".into()), topic: None, slowmode: None, nsfw: None, no_players: None },
             Action::ChannelDelete { space, channel },
             Action::RoleCreate { space, role, name: "boss".into(), color: String::new(), can: [Permission::Admin].into() },
             Action::MemberKick { space, account, reason: String::new() },

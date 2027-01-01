@@ -144,6 +144,12 @@ pub enum Change as ReadChange {
     /// They have looked at a Space's posts up to this number.
     #[serde(rename = "posts.seen")]
     PostsSeen { space: Id, n: i64 },
+    /// They have seen a Space's news of this time.
+    #[serde(rename = "news.seen")]
+    NewsSeen { space: Id, at: i64 },
+    /// The order in which they want their Spaces. Those that aren't in it come after.
+    #[serde(rename = "spaces.ordered")]
+    SpacesOrdered { spaces: Vec<Id> },
     /// Something about signing in changed: shown to the person, so they notice if it wasn't them.
     #[serde(rename = "security")]
     Security {
@@ -232,6 +238,25 @@ pub struct Space {
     /// Its picture, as [`File::media`](crate::File) names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// When its news was last written for everyone to see, or 0 for none. Who hasn't seen that is shown it first.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub news: i64,
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
+}
+
+/// How long a Space's news can be, in characters.
+pub const MAX_NEWS: usize = 10_000;
+
+/// What a Space's news says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceNews {
+    pub text: String,
+    /// When it was last changed, and by whom.
+    pub at: i64,
+    pub by: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -285,6 +310,12 @@ pub struct Channel {
     /// Seconds each person waits between messages.
     #[serde(default)]
     pub slowmode: u32,
+    /// Not safe for work: whoever opens it first is asked whether they want to.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nsfw: bool,
+    /// What links show has no players here, only pictures.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_players: bool,
     #[serde(default)]
     pub rules: Vec<Rule>,
 }
@@ -444,6 +475,8 @@ pub enum Snapshot as ReadSnapshot {
         saved: Vec<Id>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         reminders: Vec<Reminder>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        order: Vec<Id>,
     },
     /// Only the channels this person can see. `me` is their own membership.
     Space {

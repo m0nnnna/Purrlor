@@ -45,6 +45,8 @@ pub enum At {
     Reports(Option<Id>),
     /// What is on in a Space.
     Events(Id),
+    /// What everyone in a Space should know.
+    News(Id),
     /// Looking after the server, for its admins.
     Manage(Part),
 }
@@ -104,6 +106,7 @@ impl At {
             ["reports"] => Self::Reports(None),
             ["admin"] => Self::Manage(Part::Overview),
             ["admin", part] => Self::Manage(Part::read(part)),
+            ["s", space, "news"] => space.parse().map_or(Self::Home, Self::News),
             ["s", space, "events"] => space.parse().map_or(Self::Home, Self::Events),
             // One message, which `marks::linked` goes on to.
             ["s", space, channel, _] => space.parse().map_or(Self::Home, |space| Self::Space(space, channel.parse().ok())),
@@ -159,6 +162,7 @@ impl At {
             Self::Manage(Part::Overview) => "/admin".into(),
             Self::Manage(part) => format!("/admin/{}", part.address()),
             Self::Events(space) => format!("/s/{space}/events"),
+            Self::News(space) => format!("/s/{space}/news"),
             Self::Reports(Some(space)) => format!("/s/{space}/reports"),
             Self::Watch(Watching::Search(ref words)) => format!("/watch/search/{}", encoded(words)),
         }
@@ -505,6 +509,9 @@ impl App {
             None => self.place(space).is_some(),
         };
         if self.when_there(|| there().then_some(())).await.is_some() {
+            if channel.is_none() && crate::news::fresh(*self, space) {
+                return self.go(At::News(space));
+            }
             let channel = channel.or_else(|| if *self.narrow.peek() { None } else { self.last_in(space) });
             self.go(At::Space(space, channel));
         }
@@ -552,6 +559,10 @@ impl App {
 
     /// To a Space: straight to a channel, or on a phone to the list of them.
     pub fn go_to(&self, space: Id) {
+        // News they haven't seen comes first, and once.
+        if crate::news::fresh(*self, space) {
+            return self.go(At::News(space));
+        }
         let channel = if *self.narrow.peek() { None } else { self.last_in(space) };
         self.go(At::Space(space, channel));
     }

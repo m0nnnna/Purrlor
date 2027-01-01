@@ -416,6 +416,13 @@ pub struct PostsAt {
     /// The newest by someone else.
     pub last: i64,
     pub seen: i64,
+    /// The Space's news they have seen, as [`Space::news`](crate::Space::news) says when it is from.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub news: i64,
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
 }
 
 /// What someone who isn't signed in gets of public posts: `GET /api/v1/public/feed`. `files` are what opens

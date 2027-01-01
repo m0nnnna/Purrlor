@@ -543,10 +543,10 @@ pub async fn unseen(db: &mut PgConnection, account: Id) -> Result<i64> {
 
 /// How far a Space's posts are for one member.
 pub async fn posts_at(db: &mut PgConnection, account: Id, space: Id) -> Result<PostsAt> {
-    let (last, seen) = sqlx::query_as(
-        concat!("select coalesce((select n from posts where space = $1 and account <> $2 and not shut and ", heeds!("$2", "posts.account"), " order by n desc limit 1), 0), coalesce((select n from posts_seen where space = $1 and account = $2), 0)"),
+    let (last, seen, news) = sqlx::query_as(
+        concat!("select coalesce((select n from posts where space = $1 and account <> $2 and not shut and ", heeds!("$2", "posts.account"), " order by n desc limit 1), 0), coalesce((select n from posts_seen where space = $1 and account = $2), 0), coalesce((select news from posts_seen where space = $1 and account = $2), 0)"),
     ).bind(space.0).bind(account.0).fetch_one(db).await?;
-    Ok(PostsAt { last, seen })
+    Ok(PostsAt { last, seen, news })
 }
 
 /// Starts telling a connection of new posts in a feed, beginning with those after a number.

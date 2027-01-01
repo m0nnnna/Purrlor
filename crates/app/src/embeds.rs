@@ -5,6 +5,10 @@ use purrlor_core::protocol::{Embed, EmbedKind, Id, player_address};
 
 use crate::{files::{Picture, fitted, use_src}, host, state::{Open, use_app}, ui::Icon, words};
 
+/// Whether links have no players here, which a channel can be set to.
+#[derive(Clone, Copy)]
+pub struct Still(pub Memo<bool>);
+
 /// The one player that is loaded, by message or post, and link.
 #[derive(Clone, Copy)]
 pub struct Playing(pub Signal<Option<(Id, String)>>);
@@ -75,6 +79,14 @@ pub fn Media(of: Id, embed: Embed) -> Element {
     let app = use_app();
     let mut playing = use_context::<Playing>().0;
     let file = use_src(embed.media.as_ref().map(|file| file.media.clone()).unwrap_or_default());
+    let still = try_use_context::<Still>().is_some_and(|still| still.0());
+    let playable = embed.player.is_some() || matches!(embed.kind, EmbedKind::Video | EmbedKind::Audio);
+    if still && playable {
+        return match embed.image.clone() {
+            Some(image) => rsx! { a { class: "still", href: "{embed.url}", target: "_blank", rel: "noopener noreferrer nofollow", "aria-label": "{embed.title}", Picture { file: image, wide: 400, high: 225 } } },
+            None => rsx! { a { href: "{embed.url}", target: "_blank", rel: "noopener noreferrer nofollow", "{embed.url}" } },
+        };
+    }
     if let Some(player) = embed.player.clone() {
         // The table is the only place a frame's address comes from.
         let Some(address) = player_address(&player, &host::host_name()) else { return rsx! {} };

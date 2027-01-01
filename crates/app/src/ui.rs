@@ -17,6 +17,7 @@ pub fn Icon(name: &'static str) -> Element {
         "lock" => "M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4",
         "plus" => "M12 5v14M5 12h14",
         "clock" => "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2",
+        "news" => "M4 10v4h3l9 4V6L7 10zM7 14l1 5h3l-1-4M19 9.5v5",
         "calendar" => "M4 6h16v14H4zM4 10h16M8 3v4M16 3v4",
         "close" => "M6 6l12 12M18 6 6 18",
         "back" => "M15 5l-7 7 7 7",

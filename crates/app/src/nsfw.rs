@@ -2,9 +2,9 @@
 use std::{collections::BTreeSet, rc::Rc};
 
 use dioxus::prelude::*;
-use purrlor_core::protocol::{Audience, Id, Permission, Post};
+use purrlor_core::protocol::{Audience, Id, Kind, Permission, Post};
 
-use crate::{host, social::{self, allowed}, state::{App, use_app}, ui::Icon};
+use crate::{host, social::{self, allowed}, state::{App, At, use_app}, ui::Icon};
 
 /// What stays covered here, and what was uncovered since the app started. By number, so that a list that draws
 /// something again covers nothing that was opened.
@@ -80,6 +80,39 @@ pub fn is_ours(app: App, post: &Rc<Post>) -> bool {
 }
 
 /// In the place of what is covered.
+/// A channel that is marked: whoever opens it first on this device is asked before anything of it shows.
+#[component]
+pub fn Door(space: Id, channel: Id, children: Element) -> Element {
+    let app = use_app();
+    let mut open = use_signal(|| app.note(&format!("nsfw {channel}")).is_some());
+    let there = use_memo(move || app.channels(space).into_iter().map(|badge| badge.channel).find(|there| there.id == channel));
+    let Some(there) = there().filter(|there| there.nsfw && !open()) else { return children };
+    let enter = move |_| {
+        app.set_note(&format!("nsfw {channel}"), "yes");
+        open.set(true);
+    };
+    let leave = move |_| {
+        // Back to a channel that may be shown, or on a phone to the list.
+        let other = app.channels(space).into_iter().map(|badge| badge.channel).find(|other| other.kind == Kind::Text && !other.nsfw);
+        app.go(match other.filter(|_| !*app.narrow.peek()) {
+            Some(other) => At::Space(space, Some(other.id)),
+            None if *app.narrow.peek() => At::Space(space, None),
+            None => At::Home,
+        });
+    };
+    rsx! {
+        main { class: "empty nsfw-door", "aria-label": "{there.name}",
+            span { class: "nsfw", "NSFW" }
+            h1 { "Do not open this at work" }
+            p { "#{there.name} is marked NSFW. It may have adult content that isn't safe to have on a screen around other people." }
+            div { class: "row",
+                button { class: "wide", onclick: leave, "Go back" }
+                button { class: "main", onclick: enter, "I'm 18 or older, continue" }
+            }
+        }
+    }
+}
+
 #[component]
 pub fn Plate(id: Id) -> Element {
     let covers = use_covers();

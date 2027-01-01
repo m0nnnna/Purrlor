@@ -35,6 +35,7 @@ mod marks;
 mod me;
 mod members;
 mod mentions;
+mod news;
 mod notify;
 mod nsfw;
 mod old;

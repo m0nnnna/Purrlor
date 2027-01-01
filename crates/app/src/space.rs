@@ -83,7 +83,7 @@ fn Overview(space: Id) -> Element {
             form { onsubmit: save,
                 Field { label: "Name", value: name, most: 100 }
                 Field { label: "Description", value: description, most: 1000 }
-                Switch { label: "Anyone may join", hint: "Everyone here finds it on their home page. Without this, people need an invite.", on: public(), onchange: move |on| public.set(on) }
+                Switch { label: "Anyone may join", hint: "Everyone finds it on their home page, also on servers this one is connected to. Without this, people need an invite.", on: public(), onchange: move |on| public.set(on) }
                 button { class: "main", disabled: same || name().trim().is_empty(), "Save" }
             }
         } else {
@@ -193,7 +193,7 @@ fn RoleForm(space: Id, role: Role) -> Element {
             for (heading, all) in words::GROUPS {
                 fieldset { key: "{heading}", class: "picks",
                     legend { "{heading}" }
-                    for permission in all.iter().copied().filter(|permission| words::in_use(*permission)) {
+                    for permission in all.iter().copied() {
                         Switch {
                             key: "{permission.name()}",
                             label: words::permission(permission).0,
@@ -385,10 +385,11 @@ fn ChannelForm(space: Id, channel: Channel, all: Vec<Channel>) -> Element {
     let id = channel.id;
     let (name, topic) = (use_signal(|| channel.name.clone()), use_signal(|| channel.topic.clone()));
     let mut slowmode = use_signal(|| channel.slowmode);
-    let same = name.read().trim() == channel.name && topic.read().trim() == channel.topic && slowmode() == channel.slowmode;
+    let (mut nsfw, mut still) = (use_signal(|| channel.nsfw), use_signal(|| channel.no_players));
+    let same = name.read().trim() == channel.name && topic.read().trim() == channel.topic && slowmode() == channel.slowmode && nsfw() == channel.nsfw && still() == channel.no_players;
     let save = move |event: FormEvent| async move {
         event.prevent_default();
-        let action = Action::ChannelChange { space, channel: id, name: Some(name().trim().into()), topic: Some(topic().trim().into()), slowmode: Some(slowmode()) };
+        let action = Action::ChannelChange { space, channel: id, name: Some(name().trim().into()), topic: Some(topic().trim().into()), slowmode: Some(slowmode()), nsfw: Some(nsfw()), no_players: Some(still()) };
         if app.settle(action).await {
             app.say("Saved.");
         }
@@ -424,6 +425,8 @@ fn ChannelForm(space: Id, channel: Channel, all: Vec<Channel>) -> Element {
             if !category {
                 Field { label: "Topic", value: topic, most: 500 }
                 Pick { label: "Slowmode", at: slowmode().to_string(), options: slow, onpick: move |to: String| slowmode.set(to.parse().unwrap_or(0)) }
+                Switch { label: "NSFW", hint: "Tagged in the list, and people are asked before they first open it.", on: nsfw(), onchange: move |on| nsfw.set(on) }
+                Switch { label: "No players", hint: "Links show their picture and title here, without anything to play.", on: still(), onchange: move |on| still.set(on) }
             }
             button { class: "main", disabled: same || name.read().trim().is_empty(), "Save" }
         }
@@ -463,7 +466,7 @@ fn ChannelRoles(place: Place, channel: Channel) -> Element {
     rsx! {
         p { class: "quiet", "This goes before what the role says for the whole Space. To make a channel private, block “See channels” for everyone and allow it for the roles that may come in." }
         Pick { label: "Role", at: role.id.to_string(), options: roles.iter().map(|there| (there.id.to_string(), if there.id == space { "Member (everyone)".into() } else { there.name.clone() })).collect::<Vec<_>>(), onpick: move |to: String| open.set(to.parse().unwrap_or(space)) }
-        for permission in Permission::ALL.iter().copied().filter(|permission| permission.per_channel() && words::in_use(*permission)) {
+        for permission in Permission::ALL.iter().copied().filter(|permission| permission.per_channel()) {
             Pick {
                 key: "{role.id}{permission.name()}",
                 label: words::permission(permission).0,

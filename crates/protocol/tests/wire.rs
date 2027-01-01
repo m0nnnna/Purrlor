@@ -46,11 +46,11 @@ fn rule() -> Rule {
 }
 
 fn a_channel() -> Channel {
-    Channel { id: id(2), name: "general".into(), kind: Kind::Voice, parent: Some(id(7)), position: 3, topic: "cats".into(), slowmode: 5, rules: vec![rule()] }
+    Channel { id: id(2), name: "general".into(), kind: Kind::Voice, parent: Some(id(7)), position: 3, topic: "cats".into(), slowmode: 5, nsfw: true, no_players: true, rules: vec![rule()] }
 }
 
 fn a_space() -> Space {
-    Space { id: id(1), name: "Cats".into(), description: "Meow".into(), owner: id(4), public: true, dm: Some(Dm { pair: true, people: vec![Account { id: id(4), name: "@mochi:purr.example".into() }] }), server: Some("other.example".into()), icon: Some("other.example/picture".into()) }
+    Space { id: id(1), name: "Cats".into(), description: "Meow".into(), owner: id(4), public: true, dm: Some(Dm { pair: true, people: vec![Account { id: id(4), name: "@mochi:purr.example".into() }] }), server: Some("other.example".into()), icon: Some("other.example/picture".into()), news: 7 }
 }
 
 fn a_role() -> Role {
@@ -151,7 +151,7 @@ fn every_frame_reads_back() {
         Action::SpaceJoin { space, invite: Some(id(5)), server: None },
         Action::SpaceLeave { space },
         Action::ChannelCreate { space, channel, name: "general".into(), kind: Kind::Text, parent: None, rules: vec![rule()] },
-        Action::ChannelChange { space, channel, name: Some("cats".into()), topic: None, slowmode: Some(3) },
+        Action::ChannelChange { space, channel, name: Some("cats".into()), topic: None, slowmode: Some(3), nsfw: None, no_players: None },
         Action::ChannelMove { space, channel, parent: Some(id(7)), after: None },
         Action::ChannelRole { space, channel, role: id(6), allow: [Permission::ChannelSee].into(), deny: Permissions::default(), clear: Permissions::default() },
         Action::ChannelDelete { space, channel },
@@ -225,6 +225,9 @@ fn every_frame_reads_back() {
         Action::GuestbookSign { account: id(1), signature: id(2), text: "Hi".into() },
         Action::GuestbookRemove { account: id(1), signature: id(2) },
         Action::PostsSeen { space, n: 5 },
+        Action::NewsWrite { space, text: "Meow".into(), tell: true },
+        Action::NewsSeen { space, at: 7 },
+        Action::SpacesOrder { spaces: vec![space] },
         Action::ActivitySeen { n: 5 },
         Action::VoiceMove { space, account: id(4), channel: Some(channel) },
     ] {
@@ -270,7 +273,7 @@ fn every_frame_reads_back() {
     let event = Event { n: 5, at: 7, by: "@mochi:purr.example".into(), channel: Some(channel), kind, data };
     same(FromServer::Welcome { protocol: 1, session: id(5), features: vec![], time: 1, limits: Limits { message: MAX_TEXT, upload: 5, video: 9 } });
     same(FromServer::Batch { log: LogId::Space(space), epoch: 1, from: 5, to: 6, events: vec![event], counts: counts.clone() });
-    let state = Snapshot::Space { space: a_space(), roles: vec![a_role()], me: a_member(), channels: vec![a_channel()], counts, emotes: vec![Emote { id: id(8), name: "blep".into(), media: a_file().media }], calls: vec![in_call()], posts: PostsAt { last: 5, seen: 4 }, events: vec![an_event()] };
+    let state = Snapshot::Space { space: a_space(), roles: vec![a_role()], me: a_member(), channels: vec![a_channel()], counts, emotes: vec![Emote { id: id(8), name: "blep".into(), media: a_file().media }], calls: vec![in_call()], posts: PostsAt { last: 5, seen: 4, news: 7 }, events: vec![an_event()] };
     same(FromServer::Snapshot { log: LogId::Space(space), at: Position { epoch: 1, n: 6 }, state });
     same(FromServer::Gone { log: LogId::Space(space) });
     same(FromServer::Opened { id: 1, channel, at: 6, joined: true, messages: vec![message()] });
@@ -298,7 +301,7 @@ fn every_frame_reads_back() {
     same(FromApp::Typing { space, channel, on: true });
     same(FromApp::Do { id: 1, action: Action::StatusSet { status: Status { state: Presence::Offline, text: "Napping".into(), typing: "purring".into(), receipts: false } } });
     same(FromServer::Notice(Notice { title: "t".into(), body: "b".into(), url: "/s".into(), tag: "c".into(), message: Some(message_id), quiet: true }));
-    let state = Snapshot::Account { account: Account { id: id(4), name: "@mochi:purr.example".into() }, spaces: vec![space], levels: vec![LevelSet { space, channel: None, level: Level::Nothing }], security: vec![SecurityNote { n: 1, at: 2, what: "password".into(), session: None }], blocked: vec![], nsfw: vec![id(21)], saved: vec![], reminders: vec![a_reminder()] };
+    let state = Snapshot::Account { account: Account { id: id(4), name: "@mochi:purr.example".into() }, spaces: vec![space], levels: vec![LevelSet { space, channel: None, level: Level::Nothing }], security: vec![SecurityNote { n: 1, at: 2, what: "password".into(), session: None }], blocked: vec![], nsfw: vec![id(21)], saved: vec![], reminders: vec![a_reminder()], order: vec![space] };
     same(FromServer::Snapshot { log: LogId::Account(id(4)), at: Position { epoch: 1, n: 1 }, state });
 }
 
@@ -334,6 +337,8 @@ fn every_change_reads_back() {
         Change::ReminderSet(a_reminder()),
         Change::ReminderDropped { message: id(9) },
         Change::PostsSeen { space: id(1), n: 5 },
+        Change::NewsSeen { space: id(1), at: 7 },
+        Change::SpacesOrdered { spaces: vec![id(1)] },
         Change::Level { space: id(1), channel: Some(id(2)), level: None },
     ] {
         let (kind, data) = change.parts();

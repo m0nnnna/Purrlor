@@ -226,11 +226,6 @@ pub fn permission(permission: Permission) -> (&'static str, &'static str) {
     }
 }
 
-/// Whether anything uses a permission yet. The rest are kept back until it does, so nobody sets what does nothing.
-pub fn in_use(permission: Permission) -> bool {
-    permission != Permission::NewsEdit
-}
-
 pub const GROUPS: [(&str, &[Permission]); 3] = [
     ("Everyone", Permission::EVERYONE),
     ("Moderating", &[
@@ -243,6 +238,7 @@ pub const GROUPS: [(&str, &[Permission]); 3] = [
 pub fn audit(line: &Audit) -> String {
     let done = match line.action.as_str() {
         "space.change" => "changed the Space",
+        "space.news" => "wrote the news",
         "space.give" => "made the owner",
         "channel.create" => "made the channel",
         "channel.change" => "changed the channel",

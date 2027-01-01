@@ -66,7 +66,8 @@ impl Doing<'_> {
         Ok(done)
     }
 
-    pub(super) async fn channel_change(&mut self, space: Id, id: Id, text: Option<String>, topic: Option<String>, slowmode: Option<u32>) -> Done {
+    pub(super) async fn channel_change(&mut self, change: Action) -> Done {
+        let Action::ChannelChange { space, channel: id, name: text, topic, slowmode, nsfw, no_players } = change else { return Err(Code::BadRequest.into()) };
         let (here, last) = self.enter(space).await?;
         let old = here.channel(self.write.db(), id).await?;
         here.need(Permission::ChannelManage, Some(&old))?;
@@ -86,10 +87,18 @@ impl Doing<'_> {
             new.slowmode = slowmode;
             what.push(format!("slowmode {slowmode} seconds"));
         }
+        if let Some(nsfw) = nsfw.filter(|nsfw| *nsfw != old.nsfw) {
+            new.nsfw = nsfw;
+            what.push(if nsfw { "NSFW".into() } else { "not NSFW".into() });
+        }
+        if let Some(off) = no_players.filter(|off| *off != old.no_players) {
+            new.no_players = off;
+            what.push(if off { "no players".into() } else { "players".into() });
+        }
         if new == old {
             return Ok((LogId::Space(space), last));
         }
-        sqlx::query("update channels set name = $2, topic = $3, slowmode = $4 where id = $1").bind(id.0).bind(&new.name).bind(&new.topic).bind(new.slowmode as i32).execute(self.write.db()).await?;
+        sqlx::query("update channels set name = $2, topic = $3, slowmode = $4, nsfw = $5, no_players = $6 where id = $1").bind(id.0).bind(&new.name).bind(&new.topic).bind(new.slowmode as i32).bind(new.nsfw).bind(new.no_players).execute(self.write.db()).await?;
         self.note(space, "channel.change", &new.name, &what.join(", ")).await?;
         let done = self.tell(space, Change::ChannelChanged(new)).await?;
         self.still_fits(space).await?;

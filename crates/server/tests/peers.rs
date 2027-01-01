@@ -1401,3 +1401,35 @@ async fn a_calendar_elsewhere(db: PgPool) {
     luna.ok(Action::SpaceLeave { space }).await;
     soon("who left", || async { (rows(&two.purr).await == [("Afterwards".to_owned(), 1, 1)]).then_some(()) }).await;
 }
+
+#[sqlx::test]
+async fn spaces_news_and_marks_elsewhere(db: PgPool) {
+    let two = Two::new(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let (space, channel) = mochi.live.space().await;
+    mochi.ok(Action::SpaceChange { space, name: Some("Harbour cats".into()), description: None, public: Some(true), icon: None }).await;
+    let (closed, _) = mochi.live.space().await;
+    mochi.ok(Action::SpaceChange { space: closed, name: Some("Harbour secrets".into()), description: None, public: Some(false), icon: None }).await;
+    let found = async |cat: &mut Cat, text: &str, elsewhere| match cat.live.get(Query::Spaces { text: text.into(), elsewhere }).await {
+        Ok(Answer::Spaces { spaces, .. }) => spaces.into_iter().map(|(space, people)| (space.id, space.server, people)).collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    assert!(found(&mut luna, "harbour", false).await.is_empty());
+    assert_eq!(found(&mut luna, "HARBOUR", true).await, [(space, Some(PURR.to_owned()), 1)]);
+    assert!(found(&mut luna, "nothing like it", true).await.is_empty());
+    luna.join(space, PURR).await;
+    // What is said about it there shows here.
+    mochi.ok(Action::ChannelChange { space, channel, name: None, topic: None, slowmode: None, nsfw: Some(true), no_players: Some(true) }).await;
+    mochi.ok(Action::NewsWrite { space, text: "Tuna is in".into(), tell: false }).await;
+    let at: i64 = sqlx::query_scalar("select news from spaces where id = $1").bind(space.0).fetch_one(&two.purr.db).await.unwrap();
+    soon("the copy", || async {
+        let there: (i64, bool, bool) = sqlx::query_as("select s.news, c.nsfw, c.no_players from spaces s join channels c on c.space = s.id where c.id = $1").bind(channel.0).fetch_one(&two.meow.db).await.unwrap();
+        (there == (at, true, true)).then_some(())
+    }).await;
+    let answer = luna.live.get(Query::News { space }).await;
+    assert!(matches!(&answer, Ok(Answer::News { news: Some(news) }) if news.text == "Tuna is in" && news.by == mochi.name), "{answer:?}");
+    luna.ok(Action::NewsSeen { space, at }).await;
+    let seen: i64 = sqlx::query_scalar("select news from posts_seen where space = $1 and account = $2").bind(space.0).bind(luna.id.0).fetch_one(&two.meow.db).await.unwrap();
+    assert_eq!(seen, at);
+}

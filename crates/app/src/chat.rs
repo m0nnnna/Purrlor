@@ -6,7 +6,7 @@ use purrlor_core::{Place, Shown, now, protocol::{Action, Channel, Code, Id, Kind
 use serde_json::json;
 
 use crate::{
-    around::{Seen, Standing, Writers, seen, use_around}, call::{CallBar, Stage, use_calls}, dms, embeds::Embeds, emotes::{self, Drawn, Emotes, Picker, Suggestions}, files::{self, Files}, hooks,
+    around::{Seen, Standing, Writers, seen, use_around}, call::{CallBar, Stage, use_calls}, dms, embeds::{Embeds, Still}, emotes::{self, Drawn, Emotes, Picker, Suggestions}, files::{self, Files}, hooks,
     calendar::Told, marks::{self, Picking, Reactions}, mentions::{self, Marks, Offers}, nsfw::{Covers, Plate, Tag, Toggle, use_covers}, page::{self, use_page}, people::use_blocked, polls::{NewPoll, PollCard}, saved::{Kept, use_kept}, shell::icon, social::{To, visiting},
     state::{Ask, At, Found, Open, color, may, use_app, use_crowd}, threads::{ThreadList, ThreadPanel}, ui::{Dialog, Icon}, upload::{Chosen, use_uploads}, voice::Recorder, words,
 };
@@ -163,6 +163,7 @@ pub fn Chat(space: Id, channel: Id) -> Element {
     let blocked = use_blocked();
     let emotes = use_memo(move || app.look(|store| store.emotes(space)));
     use_context_provider(|| Emotes(emotes));
+    use_context_provider(|| Still(Memo::new(move || badge.read().as_ref().is_some_and(|badge| badge.channel.no_players))));
     let rights = use_memo(move || {
         let there = app.channels(space).into_iter().find(|badge| badge.channel.id == channel).map(|badge| badge.channel);
         let place = app.place(space);

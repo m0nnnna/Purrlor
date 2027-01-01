@@ -4,9 +4,9 @@ use purrlor_core::{Badge, Status, now, protocol::{Action, Answer, Channel, Feed,
 use serde_json::json;
 
 use crate::{
-    around, builder::EditProfile, call::{CallBar, ChooseSource, Inside, TalkKey, use_voice}, card::{AudienceWindow, RepostWindow}, chat::Chat, dms::{DmPeople, Dms, KeysWindow, NewDm, NoDm}, forward::Forward, feed::SocialScreen, files::Viewer, host, golive::{self, AirBar, EndAsk, GoLive}, home::Home, live, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify}, old::{self, Bringing, OLD_APP, OldList, OldTalkView, use_beside}, page,
+    around, builder::EditProfile, call::{CallBar, ChooseSource, Inside, TalkKey, use_voice}, card::{AudienceWindow, RepostWindow}, chat::Chat, dms::{DmPeople, Dms, KeysWindow, NewDm, NoDm}, forward::Forward, feed::SocialScreen, files::Viewer, host, golive::{self, AirBar, EndAsk, GoLive}, home::Home, live, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify}, old::{self, Bringing, OLD_APP, OldList, OldTalkView, use_beside}, page::{self, use_page},
     calendar::{DueCards, EventWindow, Events, RemindWindow}, manage::{Manage, Part}, likes::LikedBy, marks::Pins, nsfw, people, profile::Following, reports::{ReportWindow, Reports}, saved::{self, SavedMessages}, search::Search, social, space::{ChannelSettings, SpaceSettings},
-    state::{Ask, At, Open, Watching, invite_in, may, provide_crowd, use_app}, stories::{NewStory, StoryViewer}, ui::{Avatar, Dialog, Field, Icon, Pick, Spinner, Switch}, video::{Edit as EditVideo, Upload}, words,
+    state::{App, Ask, At, Open, Watching, invite_in, may, provide_crowd, use_app}, stories::{NewStory, StoryViewer}, ui::{Avatar, Dialog, Field, Icon, Pick, Spinner, Switch}, video::{Edit as EditVideo, Upload}, words,
 };
 
 #[component]
@@ -22,6 +22,7 @@ pub fn Shell() -> Element {
     use_notify();
     use_voice();
     golive::use_air_keeper();
+    use_page("sort", "", move |news| sorted(app, &news));
     let spaces = use_memo(move || app.look(|store| store.spaces()));
     let at = (app.at)();
 
@@ -30,7 +31,7 @@ pub fn Shell() -> Element {
         let spaces = spaces.read();
         let gone = match (app.at)() {
             // On a new device the first moment has no Spaces yet, and a link must not end up somewhere else.
-            At::Space(space, _) | At::Feed(Feed::Space(space)) | At::Reports(Some(space)) | At::Events(space) => !app.look(|store| Ok(store.space(space)?.is_some() || store.coming(space)?)) && app.sure(None),
+            At::Space(space, _) | At::Feed(Feed::Space(space)) | At::Reports(Some(space)) | At::Events(space) | At::News(space) => !app.look(|store| Ok(store.space(space)?.is_some() || store.coming(space)?)) && app.sure(None),
             _ => false,
         };
         // Out of a group, back to the list of them.
@@ -62,7 +63,7 @@ pub fn Shell() -> Element {
     let (space, channel) = match at {
         At::Space(space, _) | At::Feed(Feed::Space(space)) if app.look(|store| store.space(space)).is_none() => return rsx! { Spinner {} },
         At::Space(space, channel) => (Some(space), channel),
-        At::Reports(Some(space)) | At::Events(space) => (Some(space), None),
+        At::Reports(Some(space)) | At::Events(space) | At::News(space) => (Some(space), None),
         At::Feed(Feed::Space(space)) => (Some(space), None),
         _ => (None, None),
     };
@@ -71,7 +72,7 @@ pub fn Shell() -> Element {
     let social = matches!(at, At::Feed(_) | At::Found(_) | At::Post(_) | At::Person(_) | At::Activity | At::Watch(_) | At::Live(_));
     let dm = space.is_some_and(|space| app.look(|store| store.dm(space)).is_some());
     rsx! {
-        div { class: "shell", "data-pane": if channel.is_some() || social || matches!(at, At::Old(Some(_)) | At::Reports(_) | At::Events(_) | At::Manage(_)) { "chat" } else { "list" },
+        div { class: "shell", "data-pane": if channel.is_some() || social || matches!(at, At::Old(Some(_)) | At::Reports(_) | At::Events(_) | At::News(_) | At::Manage(_)) { "chat" } else { "list" },
             div { class: "tops",
                 {update_pill()}
                 Offline {}
@@ -97,6 +98,11 @@ pub fn Shell() -> Element {
                 Channels { key: "{of}", space: of, open: None }
                 for of in [of] {
                     Events { key: "{of}", space: of }
+                }
+            } else if let At::News(of) = at {
+                Channels { key: "{of}", space: of, open: None }
+                for of in [of] {
+                    crate::news::News { key: "{of}", space: of }
                 }
             } else if let At::Reports(of) = at {
                 if let Some(space) = of {
@@ -124,7 +130,7 @@ pub fn Shell() -> Element {
                 } else if let Some(channel) = channel {
                     // A list of one: keys only count inside a list, and each channel needs its own state.
                     for channel in [channel] {
-                        Chat { key: "{channel}", space, channel }
+                        nsfw::Door { key: "{channel}", space, channel, Chat { space, channel } }
                     }
                     if (app.members)() && !dm && (app.thread)().is_none_or(|(there, _)| there != channel) {
                         Members { key: "{space}", space }
@@ -215,6 +221,33 @@ fn Offline() -> Element {
     }
 }
 
+/// Something was dragged to another place among its kind: a Space on the rail, or a channel or category in the list.
+fn sorted(app: App, news: &serde_json::Value) {
+    let id = |what: &str| news[what].as_str().and_then(|id| id.parse::<Id>().ok());
+    let (Some(id), Some(to)) = (id("id"), id("to")) else { return };
+    let (kind, place) = (news["kind"].as_str().unwrap_or_default(), news["place"].as_str().unwrap_or_default());
+    let after = place == "after";
+    if kind == "space" {
+        let mut spaces: Vec<Id> = app.look(|store| store.spaces()).into_iter().map(|space| space.id).filter(|space| *space != id).collect();
+        let Some(at) = spaces.iter().position(|space| *space == to) else { return };
+        spaces.insert(at + usize::from(after), id);
+        return app.act(Action::SpacesOrder { spaces });
+    }
+    let (At::Space(space, _) | At::Feed(Feed::Space(space)) | At::Events(space) | At::News(space) | At::Reports(Some(space))) = *app.at.peek() else { return };
+    let all: Vec<_> = app.channels(space).into_iter().map(|badge| badge.channel).filter(|channel| channel.id != id).collect();
+    let Some(there) = all.iter().find(|channel| channel.id == to) else { return };
+    // Those it will be among, as they are shown.
+    let parent = if place == "in" { Some(to) } else { there.parent };
+    let near: Vec<Id> = all.iter().filter(|channel| channel.parent == parent && (channel.kind == Kind::Category) == (kind == "category")).map(|channel| channel.id).collect();
+    let after = match near.iter().position(|channel| *channel == to) {
+        Some(at) if after => Some(near[at]),
+        Some(at) => at.checked_sub(1).map(|at| near[at]),
+        // Into a category: last in it.
+        None => near.last().copied(),
+    };
+    spawn(async move { app.settle(Action::ChannelMove { space, channel: id, parent, after }).await; });
+}
+
 #[component]
 fn Rail() -> Element {
     let app = use_app();
@@ -272,6 +305,8 @@ fn Rail() -> Element {
                     button {
                         key: "{space.id}",
                         class: "space",
+                        "data-drag": "space",
+                        "data-id": "{space.id}",
                         title: "{space.name}",
                         "aria-label": if mentions > 0 { "{space.name}, {mentions} mentions" } else if unread > 0 { "{space.name}, unread messages" } else { "{space.name}" },
                         "aria-current": if here == Some(space.id) { "true" },
@@ -312,6 +347,8 @@ fn Channels(space: Id, open: Option<Id>, #[props(default)] posts: bool) -> Eleme
     let review = may(&place, Permission::ReportReview, None);
     let reports = matches!((app.at)(), At::Reports(Some(of)) if of == space);
     let events = (app.at)() == At::Events(space);
+    let news = (app.at)() == At::News(space);
+    let fresh = place.space.news > new_posts().news;
     let shown = channels().into_iter().filter(|Badge { channel, counts, level, .. }| {
         // A folded category still shows what is unread in it.
         let in_folded = channel.parent.is_some_and(|parent| folded.read().contains(&parent));
@@ -335,6 +372,13 @@ fn Channels(space: Id, open: Option<Id>, #[props(default)] posts: bool) -> Eleme
                         }
                     }
                 }
+                if place.space.news > 0 || may(&place, Permission::NewsEdit, None) {
+                    div { class: "channel", "data-on": if news { "true" }, "data-unread": if fresh { "true" },
+                        button { "aria-current": if news { "page" }, "aria-label": if fresh { "News, not seen yet" } else { "News" }, onclick: move |_| app.go(At::News(space)), Icon { name: "news" } span { "News" }
+                            if fresh { b { class: "dot" } }
+                        }
+                    }
+                }
                 div { class: "channel", "data-on": if events { "true" },
                     button { "aria-current": if events { "page" }, onclick: move |_| app.go(At::Events(space)), Icon { name: "calendar" } span { "Events" } }
                 }
@@ -345,7 +389,7 @@ fn Channels(space: Id, open: Option<Id>, #[props(default)] posts: bool) -> Eleme
                 }
                 for Badge { channel, counts, level, .. } in shown {
                     if channel.kind == Kind::Category {
-                        div { key: "{channel.id}", class: "category",
+                        div { key: "{channel.id}", class: "category", "data-drag": if manage { "category" }, "data-id": "{channel.id}",
                             button { "aria-expanded": if folded.read().contains(&channel.id) { "false" } else { "true" }, onclick: move |_| fold(channel.id), Icon { name: "down" } span { "{channel.name}" } }
                             if manage {
                                 button { class: "plain", title: "New channel here", "aria-label": "New channel in {channel.name}", onclick: move |_| app.show(Open::NewChannel(space, Some(channel.id))), Icon { name: "plus" } }
@@ -355,12 +399,15 @@ fn Channels(space: Id, open: Option<Id>, #[props(default)] posts: bool) -> Eleme
                             }
                         }
                     } else {
-                        div { key: "{channel.id}", class: "channel", "data-on": if open == Some(channel.id) { "true" }, "data-unread": if counts.unread > 0 && level != Level::Nothing { "true" }, "data-quiet": if level == Level::Nothing { "true" },
+                        div { key: "{channel.id}", class: "channel", "data-drag": if manage { "channel" }, "data-id": "{channel.id}", "data-on": if open == Some(channel.id) { "true" }, "data-unread": if counts.unread > 0 && level != Level::Nothing { "true" }, "data-quiet": if level == Level::Nothing { "true" },
                             button {
                                 "aria-current": if open == Some(channel.id) { "page" },
                                 onclick: move |_| app.go(At::Space(space, Some(channel.id))),
                                 Icon { name: icon(&channel.kind, &channel.rules, everyone) }
                                 span { "{channel.name}" }
+                                if channel.nsfw {
+                                    small { class: "nsfw", "NSFW" }
+                                }
                                 if level == Level::Nothing {
                                     small { class: "muted", title: "Nothing from here is notified", "aria-label": "Quiet", Icon { name: "bell-off" } }
                                 } else if counts.mentions > 0 {
