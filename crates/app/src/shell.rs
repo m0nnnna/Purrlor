@@ -68,7 +68,7 @@ pub fn Shell() -> Element {
     };
     // A link to a channel that is so new that it isn't here yet.
     let coming = channel.zip(space).is_some_and(|(channel, space)| !app.sure(Some(space)) && !app.channels(space).iter().any(|badge| badge.channel.id == channel));
-    let social = matches!(at, At::Feed(_) | At::Post(_) | At::Person(_) | At::Activity | At::Watch(_) | At::Live(_));
+    let social = matches!(at, At::Feed(_) | At::Found(_) | At::Post(_) | At::Person(_) | At::Activity | At::Watch(_) | At::Live(_));
     let dm = space.is_some_and(|space| app.look(|store| store.dm(space)).is_some());
     rsx! {
         div { class: "shell", "data-pane": if channel.is_some() || social || matches!(at, At::Old(Some(_)) | At::Reports(_) | At::Manage(_)) { "chat" } else { "list" },
@@ -223,7 +223,7 @@ fn Rail() -> Element {
     // A video's page is WATCH's, wherever they came from.
     let video = use_memo(move || matches!((app.at)(), At::Post(id) if social.thread.read().as_ref().is_some_and(|thread| thread.post.id == id && thread.post.video.is_some())));
     let in_watch = video() || matches!((app.at)(), At::Watch(_) | At::Live(_));
-    let in_feed = !video() && matches!((app.at)(), At::Feed(Feed::Home | Feed::Everyone) | At::Post(_) | At::Person(_));
+    let in_feed = !video() && matches!((app.at)(), At::Feed(Feed::Home | Feed::Everyone) | At::Found(_) | At::Post(_) | At::Person(_));
     let unseen = use_memo(move || {
         app.changed();
         app.now().map_or(0, |client| client.unseen())

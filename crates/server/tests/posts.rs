@@ -862,3 +862,67 @@ async fn a_new_picture_is_heard_of_by_whoever_shows_the_old_one(db: PgPool) {
     let many: Vec<String> = (0..101).map(|n| format!("@{n}:purr.example")).collect();
     assert_eq!(den.tofu.live.get(Query::Faces { names: many }).await.unwrap_err(), Code::TooLarge);
 }
+
+impl Cat {
+    async fn find(&mut self, text: &str) -> Vec<String> {
+        match self.live.get(Query::Posts { text: text.into(), before: None }).await.unwrap() {
+            Answer::Feed { posts, .. } => posts.into_iter().map(|post| post.text).collect(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn trends(&mut self) -> Vec<(String, i64)> {
+        match self.live.get(Query::Tags {}).await.unwrap() {
+            Answer::Tags { tags } => tags.into_iter().map(|trend| (trend.tag, trend.posts)).collect(),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[sqlx::test]
+async fn posts_are_found_by_words_and_tags(db: PgPool) {
+    let Den { server: _server, space, mut mochi, mut luna, mut tofu } = den(db).await;
+    mochi.post(Audience::Public, "A sunny #Nap by the window").await;
+    mochi.post(Audience::Public, "C# isn't a tag, nor is issue #1").await;
+    mochi.post(Audience::Followers, "A secret nap").await;
+    mochi.post(Audience::Space(space), "A #nap for the den").await;
+    mochi.post(Audience::OnlyMe, "My own #nap").await;
+    let edited = mochi.post(Audience::Public, "#мяу and #cats").await;
+    assert_eq!(tofu.find("#nap").await, ["A sunny #Nap by the window"]);
+    assert_eq!(luna.find(" #NAP ").await, ["A #nap for the den", "A sunny #Nap by the window"], "what each may see");
+    assert_eq!(mochi.find("#nap").await.len(), 3);
+    assert_eq!(tofu.find("nap sun").await, ["A sunny #Nap by the window"], "the beginnings of words, and all of them");
+    assert_eq!(tofu.find("nap").await.len(), 1);
+    assert_eq!(tofu.find("mochi window").await.len(), 1, "or of who wrote it");
+    assert_eq!(tofu.find("#МЯУ").await.len(), 1);
+    assert_eq!(tofu.find("#1").await.len(), 1, "no tag, so a word");
+    assert_eq!(tofu.live.get(Query::Posts { text: " ".into(), before: None }).await.err(), Some(Code::BadRequest));
+    tofu.follow(mochi.id).await;
+    assert_eq!(tofu.find("secret").await, ["A secret nap"]);
+    // Only what everyone can see is trending, each post once.
+    luna.post(Audience::Public, "#cats #Cats #nap").await;
+    luna.post(Audience::Public, "#cats").await;
+    assert_eq!(tofu.trends().await, [("cats".to_owned(), 3), ("nap".into(), 2), ("мяу".into(), 1)]);
+    mochi.ok(Action::PostEdit { post: edited, text: "no tags".into(), video: None }).await;
+    assert!(tofu.find("#мяу").await.is_empty());
+    tofu.ok(Action::PersonBlock { account: luna.id, blocked: true }).await;
+    assert_eq!(tofu.trends().await, [("nap".to_owned(), 1)]);
+}
+
+#[sqlx::test]
+async fn one_post_is_on_top_of_a_profile(db: PgPool) {
+    let Den { server: _server, mut mochi, mut luna, .. } = den(db).await;
+    let (first, second) = (mochi.post(Audience::Public, "first").await, mochi.post(Audience::OnlyMe, "second").await);
+    mochi.ok(Action::PostPin { post: first, pinned: true }).await;
+    let pinned = |profile: Profile| profile.pinned.map(|post| (post.text, post.pinned));
+    assert_eq!(pinned(luna.profile("mochi").await.unwrap()), Some(("first".into(), true)));
+    assert_eq!(luna.no(Action::PostPin { post: first, pinned: true }).await, Code::NotFound, "only one's own");
+    mochi.ok(Action::PostPin { post: second, pinned: true }).await;
+    assert!(!mochi.one(first).await.unwrap().0.pinned, "there is one");
+    assert_eq!(pinned(mochi.profile("mochi").await.unwrap()), Some(("second".into(), true)));
+    assert_eq!(pinned(luna.profile("mochi").await.unwrap()), None, "she may not see it");
+    mochi.ok(Action::PostPin { post: first, pinned: false }).await;
+    assert!(mochi.one(second).await.unwrap().0.pinned, "another one's pin isn't taken off");
+    mochi.ok(Action::PostDelete { post: second }).await;
+    assert_eq!(pinned(mochi.profile("mochi").await.unwrap()), None);
+}

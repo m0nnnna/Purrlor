@@ -2099,6 +2099,48 @@ const parts = {
     await mira.locator('.members section[data-out] .member').filter({ hasText: 'nori' }).waitFor({ timeout: 15_000 });
   },
 
+  // Hashtags, looking for posts, and the one on top of a profile.
+  async found() {
+    const fern = await signUp('maidenhair');
+    await fern.goto(`${origin}/everyone`);
+    await write(fern, 'A walk in the #Woods, see #fungi', 'Everyone');
+    await write(fern, 'Found three chanterelles in the #woods', 'Everyone');
+    await write(fern, 'Issue #1 in C# is no tag', 'Everyone');
+    await post(fern, 'Issue #1').waitFor();
+    assert.equal(await post(fern, 'Issue #1').locator('.hashtag').count(), 0);
+    const moss = await signUp('sphagnum');
+    await moss.goto(`${origin}/everyone`);
+    await moss.locator('.trending .hashtag', { hasText: '#woods' }).waitFor();
+    await shot(moss, 'found-trending');
+    await post(moss, 'see #fungi').locator('.hashtag', { hasText: '#Woods' }).click();
+    await moss.getByText('Posts with #woods').waitFor();
+    assert.equal(new URL(moss.url()).pathname, '/search/%23woods');
+    await post(moss, 'chanterelles').waitFor();
+    assert.equal(await moss.locator('article.post').count(), 2);
+    await shot(moss, 'found-tag');
+    await moss.getByRole('searchbox', { name: 'Search posts' }).fill('chanter maidenhair');
+    await moss.getByRole('searchbox', { name: 'Search posts' }).press('Enter');
+    await eventually(async () => await moss.locator('article.post').count() === 1, 'the one that has both');
+    await moss.reload();
+    await post(moss, 'chanterelles').waitFor();
+    await moss.getByRole('searchbox', { name: 'Search posts' }).fill('zzyzx');
+    await moss.getByRole('searchbox', { name: 'Search posts' }).press('Enter');
+    await moss.getByText('No posts you can see have that.').waitFor();
+
+    await post(fern, 'A walk in').getByRole('button', { name: 'More' }).click();
+    await button(fern, 'Pin to your profile').click();
+    await fern.getByText("It's on top of your profile now.").waitFor();
+    await moss.goto(`${origin}/u/maidenhair`);
+    await moss.locator('.pinned-post').waitFor();
+    await post(moss, 'Issue #1').waitFor();
+    assert.deepEqual((await moss.locator('article.post .text').allTextContents()).map((text) => text.slice(0, 6)), ['A walk', 'Issue ', 'Found '], 'on top, and only there');
+    await shot(moss, 'found-pinned');
+    await fern.goto(`${origin}/u/maidenhair`);
+    await post(fern, 'A walk in').getByRole('button', { name: 'More' }).click();
+    await button(fern, 'Take off the top of your profile').click();
+    await fern.locator('.pinned-post').waitFor({ state: 'detached' });
+  },
+
   // A program that writes into a channel.
   async webhooks() {
     const fig = await signUp('figwort');

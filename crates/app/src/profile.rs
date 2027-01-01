@@ -3,10 +3,10 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use purrlor_core::{Status, protocol::{Answer, Code, Feed, Profile as Theirs, Query, Reported, is_color}};
+use purrlor_core::{Status, protocol::{Answer, Code, Feed, Post, Profile as Theirs, Query, Reported, is_color}};
 
 use crate::{
-    dms, feed::FeedList, people::BlockButton, files, live::{self, LiveNow, Past}, social::{Face, Portrait, Known, Show, Social, To, Who, called, handle, home, use_social},
+    card::Card, dms, feed::FeedList, people::BlockButton, files, live::{self, LiveNow, Past}, social::{Face, Portrait, Known, Show, Social, To, Who, called, handle, home, use_social},
     state::{App, At, Open, use_app}, themed::{On, Parts, Themed, is_empty}, ui::{Dialog, Icon}, words,
 };
 
@@ -102,6 +102,7 @@ pub fn Profile(name: String) -> Element {
             }
         }
     };
+    let pinned = profile.pinned.clone().filter(|_| tab == TABS[0]).map(Rc::<Post>::from);
     let about = On::of(app, &profile.person, false);
     if tab == "Page" {
         return rsx! {
@@ -127,9 +128,13 @@ pub fn Profile(name: String) -> Element {
         Themed { style: profile.style.clone(), page: profile.page.clone(), about,
             // A list of one, so that each tab has its own.
             for key in [format!("{person}-{tab}")] {
-                FeedList { key: "{key}", feed: Feed::Person(person), show, grid: show == Show::Videos, label, empty,
+                FeedList { key: "{key}", feed: Feed::Person(person), show, grid: show == Show::Videos, label, empty, but: pinned.as_ref().map(|post| post.id),
                     below: (show == Show::Videos).then(|| rsx! { Past { list: theirs, account: person } }),
                     {head.clone()}
+                    if let Some(post) = pinned.clone() {
+                        p { class: "pinned-post", Icon { name: "pin" } "Pinned" }
+                        Card { post }
+                    }
                     if show == Show::Videos {
                         LiveNow { list: theirs }
                     }

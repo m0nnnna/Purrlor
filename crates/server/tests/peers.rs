@@ -1329,3 +1329,22 @@ async fn what_a_webhook_says_is_seen_elsewhere(db: PgPool) {
     let query = luna.live.address(&icon.media).await.expect("an address");
     assert_eq!(two.meow.fetch(&icon.media, &query).await.status().as_u16(), 200);
 }
+
+#[sqlx::test]
+async fn a_pinned_post_and_hashtags_of_elsewhere(db: PgPool) {
+    let two = Two::new(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let post = Id::new();
+    mochi.ok(Action::PostCreate { post, audience: Audience::Public, text: "On top, with a #tag".into(), files: vec![], repost: None, video: None, nsfw: false }).await;
+    mochi.ok(Action::PostPin { post, pinned: true }).await;
+    let name = || Query::Profile { name: "@mochi:purr.example".into() };
+    let Ok(Answer::Profile { profile, .. }) = luna.live.get(name()).await else { panic!() };
+    assert_eq!(profile.pinned.map(|post| post.text).as_deref(), Some("On top, with a #tag"));
+    luna.ok(Action::FollowPerson { account: mochi.id, following: true }).await;
+    let Ok(Answer::Feed { posts, .. }) = luna.live.get(Query::Posts { text: "#tag".into(), before: None }).await else { panic!() };
+    assert_eq!(posts.len(), 1, "her server finds tags in it too");
+    mochi.ok(Action::PostPin { post, pinned: false }).await;
+    let Ok(Answer::Profile { profile, .. }) = luna.live.get(name()).await else { panic!() };
+    assert_eq!(profile.pinned, None);
+}

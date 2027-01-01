@@ -46,7 +46,7 @@ The order to do it in on a server that people use, and the way back: [switching.
 | Roles | the levels become Moderator and Admin and the Space's own roles, each allowed what its level was |
 | Channels | order, categories, topics, slowmode, who can see and write. Someone let into a private channel gets a role for it |
 | Messages | with their date, author, edits, replies, threads, reactions, pins, polls with votes, mentions, files and voice messages |
-| Posts | with pictures, likes, comments, reposts, and who can see them; private posts; videos with their views |
+| Posts | with pictures, likes, comments, reposts, and who can see them; the one pinned to a profile; private posts; videos with their views |
 | Pages for people who aren't signed in | who switched theirs on, and whom an admin hid. A page that an admin kept off is off, but its owner can switch it on here |
 | Who follows and blocks whom | among the people of this server |
 | Webhooks | with their secrets, so what posts to one goes on doing so at the address it has, as long as the new server is at the old app's address |

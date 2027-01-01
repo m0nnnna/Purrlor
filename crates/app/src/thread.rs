@@ -229,7 +229,7 @@ fn CommentRow(post: Id, comment: Comment, refused: Option<Pending>, mine: bool, 
                 } else if covered {
                     Plate { id }
                 } else if !comment.text.is_empty() {
-                    Text { text: comment.text.clone(), edited: false, marks: marks(app, &comment.mentions) }
+                    Text { text: comment.text.clone(), edited: false, marks: marks(app, &comment.mentions), tags: true }
                 }
                 if !covered && !comment.files.is_empty() {
                     Files { files: comment.files.clone() }

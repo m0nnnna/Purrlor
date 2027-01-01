@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AccountKeys, Activity, Addresses, Audience, Audit, Ban, ByteBuf, Comment, Counts, Device, Event, Feed, File, Id, Invite, Kind, Level, Line, LogId, Member, Message, Muted, MyKeys, Notice, Outcome, Page, PageStyle, Permissions, Person, PersonKeys, Poll, Position, Post, Profile, Report, Reported, Rule, Saved, Secret, Signature, Snapshot, Space, Starts, StoriesOf, Stream, StreamNow, StreamPage, StreamSetup, Video, VideoChange, Webhook};
+use crate::{AccountKeys, Activity, Addresses, Audience, Audit, Ban, ByteBuf, Comment, Counts, Device, Event, Feed, File, Id, Invite, Kind, Level, Line, LogId, Member, Message, Muted, MyKeys, Notice, Outcome, Page, PageStyle, Permissions, Person, PersonKeys, Poll, Position, Post, Profile, Report, Reported, Rule, Saved, Secret, Signature, Snapshot, Space, Starts, StoriesOf, Stream, StreamNow, StreamPage, StreamSetup, Video, VideoChange, Trend, Webhook};
 
 /// What an app sends.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -513,6 +513,9 @@ pub enum Action as ReadAction {
     /// Has its posts in the home feed. Leaving the Space ends it.
     #[serde(rename = "follow.space")]
     FollowSpace { space: Id, following: bool },
+    /// Puts one's own post on top of one's profile, in place of any other, or takes it off.
+    #[serde(rename = "post.pin")]
+    PostPin { post: Id, pinned: bool },
     /// What is left out stays as it is. An empty text takes something away.
     #[serde(rename = "profile.change")]
     ProfileChange {
@@ -739,6 +742,17 @@ pub enum Query {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<i64>,
     },
+    /// Posts with these words in them or in their author's names, newest first, among those this person may see. Or
+    /// with a hashtag, if that is all there is: `#cats`. Answered as a feed.
+    #[serde(rename = "posts")]
+    Posts {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<i64>,
+    },
+    /// The hashtags that most public posts of the last day have.
+    #[serde(rename = "tags")]
+    Tags {},
     /// Who has stories. With `home` their own and those of people they follow, otherwise everyone's.
     #[serde(rename = "stories")]
     Stories {
@@ -898,6 +912,8 @@ pub enum Answer as ReadAnswer {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         starts: Option<Starts>,
     },
+    #[serde(rename = "tags")]
+    Tags { tags: Vec<Trend> },
     #[serde(rename = "feed")]
     Feed {
         posts: Vec<Post>,

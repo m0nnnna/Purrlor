@@ -189,7 +189,7 @@ async fn shown(app: &App, db: &mut PgConnection, name: &str) -> Result<PublicPro
             }
         }
     }
-    let profile = Profile { person, bio: row.bio.unwrap_or_default(), color: row.color.unwrap_or_default(), banner, page, style, brought: false, following: false };
+    let profile = Profile { person, bio: row.bio.unwrap_or_default(), color: row.color.unwrap_or_default(), banner, page, style, brought: false, following: false, pinned: None };
     Ok(PublicProfile { profile, files: files.done() })
 }
 

@@ -82,6 +82,7 @@ pub async fn everything(app: &App, was: &str, world: &World, files: &HashMap<Str
     to.profiles().await?;
     to.pages(kept).await?;
     to.posts(&kept.views, thumbnail).await?;
+    to.pinned_posts().await?;
     to.count().await?;
     let counts = tally.json();
     sqlx::query("insert into old_imports (counts, feed) select $1, last from feed_clock on conflict (only_row) do update set counts = $1, feed = excluded.feed, at = now()").bind(counts).execute(&mut *tx).await?;
@@ -786,6 +787,17 @@ impl<'a> Writer<'a> {
             }
             let shown = pages::files_of(avatar.as_ref().map(File::hash), banner.as_ref(), &page, style.as_ref());
             pages::keep_files(&mut *self.db, me, &shown).await?;
+        }
+        Ok(())
+    }
+
+    /// The post on top of a profile, once posts are there.
+    async fn pinned_posts(&mut self) -> Result<()> {
+        for (name, person) in &self.world.people {
+            let (Some(me), event) = (self.local(name), text_of(&person.profile["xyz.nekous.pinned_post"], "event_id")) else { continue };
+            if !event.is_empty() {
+                sqlx::query("update profiles set pinned = p.id from posts p where profiles.account = $1 and p.id = $2 and p.account = $1").bind(me).bind(uuid(event)).execute(&mut *self.db).await?;
+            }
         }
         Ok(())
     }

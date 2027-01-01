@@ -3,7 +3,7 @@
 use std::{collections::HashSet, rc::Rc};
 
 use dioxus::prelude::*;
-use purrlor_core::{Pending, Status, protocol::{Action, Answer, Audience, Code, Feed, Id, Post, Query}};
+use purrlor_core::{Pending, Status, protocol::{Action, Answer, Audience, Code, Feed, Id, Post, Query, Trend, text}};
 use serde_json::json;
 
 use crate::{
@@ -43,6 +43,7 @@ pub fn SocialScreen(at: At) -> Element {
         At::Feed(Feed::Space(space)) => format!("Posts in {}", app.place(*space).map(|place| place.space.name).unwrap_or_default()),
         At::Feed(Feed::Hidden) => "Hidden posts".into(),
         At::Feed(_) => "Following".into(),
+        At::Found(_) => "Search".into(),
         At::Post(id) if social.thread.read().as_ref().is_some_and(|thread| thread.post.id == *id && thread.post.video.is_some()) => "Video".into(),
         At::Post(_) => "Post".into(),
         At::Person(name) if *name == mine => "You".into(),
@@ -63,6 +64,7 @@ pub fn SocialScreen(at: At) -> Element {
             move || app.go(At::Space(space, None))
         })),
         At::Watch(Watching::Search(_)) => Some(Rc::new(move || app.back(At::Watch(Watching::Latest)))),
+        At::Found(_) => Some(Rc::new(move || app.back(At::Feed(Feed::Home)))),
         At::Live(_) => Some(Rc::new(move || app.back(At::Watch(Watching::Live)))),
         _ if narrow => Some(Rc::new(move || to_list(app))),
         _ => None,
@@ -86,9 +88,14 @@ pub fn SocialScreen(at: At) -> Element {
                 if let At::Feed(Feed::Space(space)) = at {
                     FollowSpace { key: "{space}", space }
                 }
+                if let Some(words) = match &at { At::Found(words) => Some(words.clone()), At::Feed(Feed::Home | Feed::Everyone) => Some(String::new()), _ => None } {
+                    for words in [words] {
+                        Find { key: "{words}", words, videos: false }
+                    }
+                }
                 if let At::Watch(watching) = &at {
                     for words in [match watching { Watching::Search(words) => words.clone(), _ => String::new() }] {
-                        FindVideos { key: "{words}", words }
+                        Find { key: "{words}", words, videos: true }
                     }
                     if streams() {
                         button { class: "plain", r#type: "button", title: "Go live", "aria-label": "Go live", onclick: move |_| app.show(Open::GoLive), Icon { name: "live" } }
@@ -126,6 +133,7 @@ pub fn SocialScreen(at: At) -> Element {
                     At::Feed(Feed::Everyone) => rsx! {
                         FeedList { key: "{key}", feed: Feed::Everyone, label: "Everyone's posts", empty: "Nobody has posted for everyone yet.",
                             Compose {}
+                            Trending {}
                         }
                     },
                     At::Feed(Feed::Hidden) => rsx! {
@@ -138,6 +146,17 @@ pub fn SocialScreen(at: At) -> Element {
                             Stories { home: true }
                             Compose {}
                             button { class: "link", r#type: "button", onclick: move |_| app.show(Open::Following), "Who you follow" }
+                        }
+                    },
+                    At::Found(words) if words.is_empty() => rsx! {
+                        div { key: "{key}", class: "feed", tabindex: "0", div { class: "column",
+                            Trending {}
+                            p { class: "nothing quiet", "Look for words in posts, for who wrote them, or for a #tag." }
+                        } }
+                    },
+                    At::Found(words) => rsx! {
+                        FeedList { key: "{key}", feed: Feed::Everyone, show: Show::Words(social.term(&words)), label: "Posts found", empty: "No posts you can see have that.",
+                            p { class: "quiet found-for", if text::only_tag(&words).is_some() { "Posts with {words}" } else { "Posts with “{words}”" } }
                         }
                     },
                     At::Post(post) => rsx! { PostPage { key: "{key}", id: post } },
@@ -167,19 +186,45 @@ pub fn SocialScreen(at: At) -> Element {
     }
 }
 
-/// The box that looks among the videos. Its words are part of the address.
+/// The hashtags most posts of the last day have. It always takes the same room, so that nothing below it moves.
 #[component]
-fn FindVideos(words: String) -> Element {
+fn Trending() -> Element {
+    let app = use_app();
+    let mut trends = use_social().trends;
+    use_future(move || async move {
+        let Some(client) = app.now() else { return };
+        if let Ok(Answer::Tags { tags }) = client.get(Query::Tags {}).await {
+            trends.set(Some(tags));
+        }
+    });
+    let tags = trends();
+    rsx! {
+        div { class: "trending", role: "group", "aria-label": "Trending in the last day",
+            span { class: "quiet", if tags.as_ref().is_some_and(Vec::is_empty) { "No #tags in the last day’s posts yet." } else { "Trending" } }
+            for Trend { tag, posts } in tags.into_iter().flatten() {
+                To { key: "{tag}", at: At::Found(format!("#{tag}")), class: "hashtag", label: format!("#{tag}, {posts} posts"), "#{tag}" small { "{posts}" } }
+            }
+        }
+    }
+}
+
+/// The box that looks among posts, or among videos. Its words are part of the address.
+#[component]
+fn Find(words: String, videos: bool) -> Element {
     let app = use_app();
     let mut typed = use_hook(|| CopyValue::new(words.clone()));
+    let what = if videos { "Search videos" } else { "Search posts" };
     rsx! {
         form { class: "find-videos", role: "search",
             onsubmit: move |event| {
                 event.prevent_default();
                 let words = typed.peek().trim().to_owned();
-                app.go(At::Watch(if words.is_empty() { Watching::Latest } else { Watching::Search(words) }));
+                app.go(match videos {
+                    true => At::Watch(if words.is_empty() { Watching::Latest } else { Watching::Search(words) }),
+                    false => At::Found(words),
+                });
             },
-            input { r#type: "search", initial_value: "{words}", maxlength: MAX_WORDS as i64, placeholder: "Search videos", "aria-label": "Search videos", oninput: move |event| typed.set(event.value()) }
+            input { r#type: "search", initial_value: "{words}", maxlength: MAX_WORDS as i64, placeholder: "{what}", "aria-label": "{what}", oninput: move |event| typed.set(event.value()) }
             button { class: "plain", title: "Search", "aria-label": "Search", Icon { name: "search" } }
         }
     }
@@ -244,7 +289,7 @@ pub fn topped(old: Option<Kept>, posts: Vec<Rc<Post>>, more: bool, at: i64) -> K
 /// A feed: what is above it, then its posts, a page at a time. `grid` shows videos side by side. `below` comes
 /// after the last post, once that is there.
 #[component]
-pub fn FeedList(feed: Feed, #[props(default)] show: Show, #[props(default)] grid: bool, label: String, empty: String, #[props(default)] below: Option<Element>, children: Element) -> Element {
+pub fn FeedList(feed: Feed, #[props(default)] show: Show, #[props(default)] grid: bool, label: String, empty: String, #[props(default)] below: Option<Element>, #[props(default)] but: Option<Id>, children: Element) -> Element {
     let app = use_app();
     let social = use_social();
     let addresses = use_context::<files::Addresses>();
@@ -274,7 +319,8 @@ pub fn FeedList(feed: Feed, #[props(default)] show: Show, #[props(default)] grid
         spawn(async move {
             let before = if newest { None } else { kept.peek().as_ref().and_then(|kept| kept.posts.last().map(|post| post.n)) };
             let query = match show {
-                Show::Words(term) => Query::Videos { text: social.words(term), before },
+                Show::Words(term) if feed == Feed::Watch => Query::Videos { text: social.words(term), before },
+                Show::Words(term) => Query::Posts { text: social.words(term), before },
                 _ => Query::Feed { feed, before, files: show == Show::Files, videos: show == Show::Videos },
             };
             let answer = match app.now() {
@@ -409,7 +455,7 @@ pub fn FeedList(feed: Feed, #[props(default)] show: Show, #[props(default)] grid
                     }
                     match kept() {
                         Some(kept) => rsx! {
-                            if kept.posts.is_empty() {
+                            if kept.posts.is_empty() && but.is_none() {
                                 p { class: "nothing quiet", "{empty}" }
                             }
                             if grid {
@@ -419,7 +465,8 @@ pub fn FeedList(feed: Feed, #[props(default)] show: Show, #[props(default)] grid
                                     }
                                 }
                             } else {
-                                for post in kept.posts.iter().cloned() {
+                                // One that is shown above already isn't here again.
+                                for post in kept.posts.iter().filter(|post| Some(post.id) != but).cloned() {
                                     Slot { key: "{post.id}", post, drawn }
                                 }
                             }
@@ -489,7 +536,7 @@ mod tests {
 
     fn kept(numbers: &[i64], ids: &[Id]) -> Kept {
         let by = Person { account: Id::new(), name: "@a:x".into(), display: String::new(), avatar: None };
-        let posts = numbers.iter().map(|&n| Rc::new(Post { id: ids[n as usize], n, at: 0, by: by.clone(), audience: Audience::Public, video: None, text: String::new(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 0, comments: 0, reposts: 0, liked: false, reposted: None, repost: false, original: None, nsfw: false, nsfw_forced: false, hidden: false })).collect();
+        let posts = numbers.iter().map(|&n| Rc::new(Post { pinned: false, id: ids[n as usize], n, at: 0, by: by.clone(), audience: Audience::Public, video: None, text: String::new(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 0, comments: 0, reposts: 0, liked: false, reposted: None, repost: false, original: None, nsfw: false, nsfw_forced: false, hidden: false })).collect();
         Kept { posts, more: true, at: numbers.first().copied().unwrap_or(0) }
     }
 

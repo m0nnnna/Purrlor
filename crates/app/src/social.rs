@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use purrlor_core::{Pending, now, protocol::{Action, Activity, Answer, Audience, Code, Comment, Feed, Id, Permission, Person, Post, Profile, Query, Reported, Space}};
+use purrlor_core::{Pending, now, protocol::{Action, Activity, Answer, Audience, Code, Comment, Feed, Id, Permission, Person, Post, Profile, Query, Reported, Space, Trend}};
 
 use crate::{faces, files, host, state::{App, At, may, use_app}, stories, ui::Avatar, words};
 
@@ -100,6 +100,8 @@ pub struct Social {
     pub viewing: Signal<Option<stories::Viewing>>,
     /// The post page is to put the cursor in the box for comments.
     pub answer: CopyValue<bool>,
+    /// The hashtags that were trending when last asked.
+    pub trends: Signal<Option<Vec<Trend>>>,
     /// What waits in the outbox about posts.
     pub queue: Memo<Rc<Queue>>,
     /// What was last seen waiting, and what has been done since. The difference is what the server has answered.
@@ -415,6 +417,25 @@ impl Social {
         }
     }
 
+    /// Puts one's own post on top of one's profile, or takes it off.
+    pub async fn pin(self, app: App, addresses: files::Addresses, post: &Post, pinned: bool) {
+        let (id, by) = (post.id, post.by.clone());
+        if !app.settle(Action::PostPin { post: id, pinned }).await {
+            return;
+        }
+        self.change(|there| {
+            let now = pinned && there.id == id;
+            if there.by.account == by.account && there.pinned != now {
+                Rc::make_mut(there).pinned = now;
+            }
+        });
+        app.say(if pinned { "It's on top of your profile now." } else { "It isn't on top of your profile any more." });
+        let name = handle(&by.name, &home(app));
+        if self.profiles.peek().iter().any(|known| known.name == name) {
+            let _ = crate::profile::ask(app, self, addresses, name).await;
+        }
+    }
+
     pub async fn follow_person(mut self, app: App, person: Person, following: bool) {
         if app.settle(Action::FollowPerson { account: person.account, following }).await {
             if let Some(follows) = &mut *self.follows.write() {
@@ -486,6 +507,7 @@ pub fn provide() {
         stories: use_signal(Default::default),
         viewing: use_signal(|| None),
         answer: use_hook(|| CopyValue::new(false)),
+        trends: use_signal(|| None),
         queue,
         had,
         watching: use_hook(|| CopyValue::new(0)),
@@ -680,7 +702,7 @@ mod tests {
 
     fn post() -> Post {
         let by = Person { account: Id::new(), name: "@mochi:x".into(), display: String::new(), avatar: None };
-        Post { id: Id::new(), n: 5, at: 0, by, audience: Audience::Public, video: None, text: "hi".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 2, comments: 1, reposts: 0, liked: false, reposted: None, repost: false, original: None, nsfw: false, nsfw_forced: false, hidden: false }
+        Post { pinned: false, id: Id::new(), n: 5, at: 0, by, audience: Audience::Public, video: None, text: "hi".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 2, comments: 1, reposts: 0, liked: false, reposted: None, repost: false, original: None, nsfw: false, nsfw_forced: false, hidden: false }
     }
 
     fn waits(action: Action, failed: Option<Code>) -> Pending {

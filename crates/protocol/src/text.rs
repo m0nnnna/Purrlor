@@ -28,6 +28,42 @@ pub enum Span {
 /// Marks inside marks inside marks: deeper than this they are text.
 const DEPTH: usize = 6;
 
+/// The longest hashtag, in characters without its `#`.
+pub const MAX_TAG: usize = 64;
+
+/// Words with the hashtags among them apart: each piece, and the tag it is in small letters. A tag is `#` and
+/// letters, digits or `_`, with a letter among them, and doesn't begin within a word or a link: `C#` and `#1` are none.
+pub fn tagged(words: &str) -> Vec<(&str, Option<String>)> {
+    let part = |char: char| char.is_alphabetic() || char.is_ascii_digit() || char == '_';
+    let (mut pieces, mut from, mut at) = (Vec::new(), 0, 0);
+    while let Some(next) = words[at..].find('#') {
+        let hash = at + next;
+        let rest = &words[hash + 1..];
+        let end = rest.find(|char| !part(char)).unwrap_or(rest.len());
+        let glued = words[..hash].chars().next_back().is_some_and(|before| part(before) || "&#/".contains(before));
+        at = hash + 1 + end;
+        if !glued && rest[..end].contains(char::is_alphabetic) && rest[..end].chars().count() <= MAX_TAG {
+            if from < hash {
+                pieces.push((&words[from..hash], None));
+            }
+            pieces.push((&words[hash..at], Some(rest[..end].to_lowercase())));
+            from = at;
+        }
+    }
+    if from < words.len() {
+        pieces.push((&words[from..], None));
+    }
+    pieces
+}
+
+/// The hashtag that is all there is.
+pub fn only_tag(words: &str) -> Option<String> {
+    match &mut tagged(words.trim())[..] {
+        [(_, tag)] => tag.take(),
+        _ => None,
+    }
+}
+
 /// The text in one line without its marks, for a preview. A spoiler stays hidden.
 pub fn plain(text: &str) -> String {
     fn add(spans: &[Span], to: &mut String) {
@@ -514,5 +550,20 @@ mod tests {
             super::mentions(&piece.repeat(8000 / piece.chars().count()), &roles);
         }
         assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    }
+}
+
+#[cfg(test)]
+mod tag_tests {
+    use super::*;
+
+    #[test]
+    fn hashtags() {
+        let tags = |words: &str| tagged(words).into_iter().filter_map(|(_, tag)| tag).collect::<Vec<_>>();
+        assert_eq!(tags("#Cats and #мяу_2, (#nap)"), ["cats", "мяу_2", "nap"]);
+        assert_eq!(tags("C# a#b #1 ## #! x/#y &#z ##w"), [""; 0]);
+        assert_eq!(tagged("a #b c"), [("a ", None), ("#b", Some("b".into())), (" c", None)]);
+        assert_eq!((only_tag(" #Cats "), only_tag("#cats nap"), only_tag("cats")), (Some("cats".into()), None, None));
+        assert_eq!(tags(&format!("#{}", "a".repeat(MAX_TAG + 1))), [""; 0]);
     }
 }

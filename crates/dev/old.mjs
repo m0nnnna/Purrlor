@@ -206,6 +206,7 @@ export async function fill(at) {
   const post = await mochi.send(mine, 'xyz.nekous.post', { body: 'My first post, @Luna', format: html, formatted_body: `My first post, ${link(luna, '@Luna')}`, 'xyz.nekous.attachments': [attached(green, 322, 200)] });
   await mochi.send(mine, 'xyz.nekous.post', { body: '* My first post', 'm.new_content': { body: 'My very first post', 'xyz.nekous.attachments': [attached(green, 322, 200)] }, ...about('m.replace', post) });
   await mochi.send(mine, 'xyz.nekous.post', { body: 'Be careful', 'xyz.nekous.content_warning': 'spiders' });
+  await mochi.profile('xyz.nekous.pinned_post', { room_id: mine, event_id: post });
   const removed = await mochi.send(mine, 'xyz.nekous.post', { body: 'Not this' });
   await react(luna, mine, removed, '❤️');
   await mochi.redact(mine, removed);

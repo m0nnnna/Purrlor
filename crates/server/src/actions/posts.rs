@@ -684,6 +684,22 @@ impl Doing<'_> {
         file.filter(|file| file.shown_as() == Shows::Picture).map(Some).ok_or_else(|| Code::BadRequest.into())
     }
 
+    pub(super) async fn post_pin(&mut self, post: Id, pinned: bool) -> Done {
+        let me = self.who.account;
+        self.write.lock(LogId::Account(me)).await?;
+        if !pinned {
+            sqlx::query("update profiles set pinned = null where account = $1 and pinned = $2").bind(me.0).bind(post.0).execute(self.write.db()).await?;
+            return self.done().await;
+        }
+        let there: Option<(Uuid, bool)> = sqlx::query_as("select account, bare from posts where id = $1").bind(post.0).fetch_optional(self.write.db()).await?;
+        match there {
+            Some((account, false)) if account == me.0 => {}
+            _ => return Err(Code::NotFound.into()),
+        }
+        sqlx::query("insert into profiles (account, pinned) values ($1, $2) on conflict (account) do update set pinned = $2").bind(me.0).bind(post.0).execute(self.write.db()).await?;
+        self.done().await
+    }
+
     pub(super) async fn profile_change(&mut self, change: Action) -> Done {
         let Action::ProfileChange { display, bio, color, avatar, banner, page, style, plain } = change else { return Err(Code::BadRequest.into()) };
         let me = self.who.account;

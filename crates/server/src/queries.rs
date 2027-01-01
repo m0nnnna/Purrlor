@@ -1,7 +1,8 @@
 //! What people can look up: lists that aren't kept on every device.
 use std::collections::BTreeMap;
 
-use purrlor_protocol::{Account, AccountKeys, Address, Answer, Asking, Audit, Ban, ByteBuf, Closed, Code, Device, DeviceKeys, Hit, Id, Invite, MAX_PINS, MAX_SEARCH, Message, MyKeys, Outcome, PAGE, Permission, PersonKeys, Query, Report, Reported, Saved, Starts, Webhook, decode, hash_of, is_hash};
+use purrlor_protocol::{Account, AccountKeys, Address, Answer, Asking, Audit, Ban, ByteBuf, Closed, Code, Device, DeviceKeys, Hit, Id, Invite, MAX_PINS, MAX_SEARCH, Message, MyKeys, Outcome, PAGE, Permission, PersonKeys, Query, Report, Reported, Saved, Starts, Trend, Webhook, decode, hash_of, is_hash};
+use purrlor_protocol::text::only_tag;
 use sqlx::{FromRow, PgConnection, Postgres, QueryBuilder, types::Uuid};
 
 use crate::{App, actions::Stored, auth::sessions::Who, error::Result, log::now, media, peers, posts::{self, Only}, read::{self, FITS, Here}, stories, streams};
@@ -15,6 +16,8 @@ const HITS: usize = 25;
 const FOUND: usize = 30;
 const MAX_LOOK: usize = 100;
 /// Words of a search.
+/// Hashtags that are trending.
+const TRENDS: i64 = 6;
 const WORDS: usize = 8;
 
 #[derive(FromRow)]
@@ -114,7 +117,27 @@ pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
                 return Err(Code::BadRequest.into());
             }
             app.buckets.take(format!("search {}", who.account), app.config.limits.searches)?;
-            videos(app, &mut db, who, words, before).await
+            posts_with(app, &mut db, who, words, before, true).await
+        }
+        Query::Posts { text, before } => {
+            let words = words(&text)?;
+            if words.is_empty() {
+                return Err(Code::BadRequest.into());
+            }
+            app.buckets.take(format!("search {}", who.account), app.config.limits.searches)?;
+            match only_tag(&text) {
+                Some(tag) => tagged(app, &mut db, who, &tag, before).await,
+                None => posts_with(app, &mut db, who, words, before, false).await,
+            }
+        }
+        Query::Tags {} => {
+            let since = now() - 24 * 60 * 60 * 1000;
+            let tags: Vec<(String, i64)> = sqlx::query_as(concat!(
+                "select tag, count(*) from posts p cross join unnest(p.tags) tag
+                 where p.audience = 'public' and not p.shut and p.n > $2 and p.at > $2 and ", posts::shared!("p.home"), " and ", posts::stays!("p.account"), " and ", posts::heeds!("$1", "p.account"), "
+                 group by tag order by count(*) desc, tag limit $3"
+            )).bind(who.account.0).bind(since).bind(TRENDS).fetch_all(&mut *db).await?;
+            Ok(Answer::Tags { tags: tags.into_iter().map(|(tag, posts)| Trend { tag, posts }).collect() })
         }
         Query::Stories { home } => stories::row(app, &mut db, who, home).await,
         Query::Streams { by, before } => streams::list(app, &mut db, who, by, before).await,
@@ -416,8 +439,16 @@ fn matches(query: &mut QueryBuilder<Postgres>, word: String) {
     query.push(")::tsquery");
 }
 
-/// Public videos that have each word in their title, their description or their author's names.
-async fn videos(app: &App, db: &mut PgConnection, who: &Who, words: Vec<String>, before: Option<i64>) -> Result<Answer> {
+/// A public post that is offered here, or one that is for fewer and for this person too.
+macro_rules! offered {
+    () => {
+        concat!("not p.shut and not p.bare and (p.audience <> 'public' or p.account = v.id or (", posts::shared!("p.home"), " and ", posts::stays!("p.account"), ") or exists (select from follows f where f.account = v.id and f.person = p.account)) and ",
+            posts::heeds!("v.id", "p.account"), " and ", posts::seen!("p", "v.id"))
+    };
+}
+
+/// Posts that have each word in their title, their text or their author's names. Or public videos that do.
+async fn posts_with(app: &App, db: &mut PgConnection, who: &Who, words: Vec<String>, before: Option<i64>, videos: bool) -> Result<Answer> {
     sqlx::query("set local statement_timeout = '3s'").execute(&mut *db).await?;
     let at: i64 = sqlx::query_scalar("select last from feed_clock").fetch_one(&mut *db).await?;
     let mut authors = Vec::new();
@@ -427,7 +458,11 @@ async fn videos(app: &App, db: &mut PgConnection, who: &Who, words: Vec<String>,
         authors.push(query.build_query_scalar::<Uuid>().fetch_all(&mut *db).await?);
     }
     let mut query = QueryBuilder::<Postgres>::new("select p.n, p.id, p.account from posts p cross join (select ");
-    query.push_bind(who.account.0).push(concat!("::uuid as id) v where p.title is not null and p.audience = 'public' and ", posts::shared!("p.home"), " and ", posts::heeds!("v.id", "p.account"), " and ")).push(posts::seen!("p", "v.id"));
+    query.push_bind(who.account.0).push("::uuid as id) v where ").push(if videos {
+        concat!("p.title is not null and p.audience = 'public' and ", posts::shared!("p.home"), " and ", posts::heeds!("v.id", "p.account"), " and ", posts::seen!("p", "v.id"))
+    } else {
+        offered!()
+    });
     for (word, authors) in words.into_iter().zip(authors) {
         query.push(" and (p.search @@ ");
         matches(&mut query, word);
@@ -438,6 +473,15 @@ async fn videos(app: &App, db: &mut PgConnection, who: &Who, words: Vec<String>,
     }
     query.push(" order by p.n desc limit ").push_bind(purrlor_protocol::POSTS as i64 + 1);
     let places = query.build_query_as().fetch_all(&mut *db).await?;
+    posts::page(app, db, who, places, at).await
+}
+
+/// Posts with a hashtag.
+async fn tagged(app: &App, db: &mut PgConnection, who: &Who, tag: &str, before: Option<i64>) -> Result<Answer> {
+    sqlx::query("set local statement_timeout = '3s'").execute(&mut *db).await?;
+    let at: i64 = sqlx::query_scalar("select last from feed_clock").fetch_one(&mut *db).await?;
+    let places = sqlx::query_as(concat!("select p.n, p.id, p.account from posts p cross join (select $1::uuid as id) v where p.tags @> array[lower($2 collate pg_c_utf8)] and p.n < $3 and ", offered!(), " order by p.n desc limit $4"))
+        .bind(who.account.0).bind(tag).bind(before.unwrap_or(i64::MAX)).bind(purrlor_protocol::POSTS as i64 + 1).fetch_all(&mut *db).await?;
     posts::page(app, db, who, places, at).await
 }
 

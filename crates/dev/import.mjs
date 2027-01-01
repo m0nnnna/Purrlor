@@ -119,6 +119,7 @@ try {
   same(`select s.state, s.typing, s.receipts from statuses s join accounts a on a.id = s.account`, ['online|purring|t'], 'what one does in place of typing');
   same(`select display, bio, color, avatar is not null, banner is not null, page is not null from profiles p join accounts a on a.id = p.account where a.name = 'mochi'`, ['Mochi the Cat|Naps a lot.|#ffb547|t|t|t'], 'the profile');
   same(`select name, public_page, public_hidden from accounts where public_page or public_hidden or name like 'felix%' order by name`, ['felix_cat|f|f', 'luna|t|t', 'mochi|t|f'], 'whose page is public, and who is hidden');
+  same(`select p.text from profiles o join accounts a on a.id = o.account join posts p on p.id = o.pinned`, ['My very first post'], 'the post on top of a profile');
   same(`select count(*) from profiles p join accounts a on a.id = p.account where a.name like 'felix%' and avatar is not null`, ['0'], 'what was taken down stays away');
   assert.match(first.said, /taken down by an admin/);
   same(`select what, data #>> '{content,body}' from old_data order by what`, ['xyz.nekous.profile_page |'], 'the page as it was is kept');

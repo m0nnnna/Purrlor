@@ -204,6 +204,9 @@ pub struct Post {
     /// A moderator has hidden it. Only the author and moderators still get it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// Its author has it on top of their profile.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
 }
 
 /// What makes a post a video.
@@ -325,6 +328,16 @@ pub struct Profile {
     /// Whoever asked follows them. Nobody else is told, and neither are they.
     #[serde(default)]
     pub following: bool,
+    /// The post they have on top, if whoever asked may see it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<Box<Post>>,
+}
+
+/// A hashtag in small letters, and how many public posts of the last day have it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Trend {
+    pub tag: String,
+    pub posts: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

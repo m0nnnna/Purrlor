@@ -87,7 +87,7 @@ fn a_story() -> Story {
 }
 
 fn a_post() -> Post {
-    let original = Post { id: id(20), n: 4, at: 7, by: a_person(), audience: Audience::Public, text: "meow".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 0, comments: 0, reposts: 1, liked: false, reposted: None, repost: false, original: None, video: None, nsfw: false, nsfw_forced: false, hidden: false };
+    let original = Post { pinned: true, id: id(20), n: 4, at: 7, by: a_person(), audience: Audience::Public, text: "meow".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 0, comments: 0, reposts: 1, liked: false, reposted: None, repost: false, original: None, video: None, nsfw: false, nsfw_forced: false, hidden: false };
     Post { id: id(21), n: 5, audience: Audience::Space(id(1)), edited: true, files: vec![a_file()], embeds: vec![an_embed()], mentions: vec!["@tom:purr.example".into()], likes: 3, comments: 2, liked: true, reposted: Some(id(22)), repost: true, original: Some(Box::new(original.clone())), video: Some(Box::new(a_video())), nsfw: true, nsfw_forced: true, hidden: true, ..original }
 }
 
@@ -207,6 +207,7 @@ fn every_frame_reads_back() {
         Action::PostDelete { post: id(21) },
         Action::PostUnembed { post: id(21), url: "https://a.example".into() },
         Action::PostLike { post: id(21), liked: true },
+        Action::PostPin { post: id(21), pinned: true },
         Action::CommentCreate { post: id(21), comment: id(23), text: "purr".into(), reply: Some(id(24)), files: vec![a_file()] },
         Action::CommentEdit { post: id(21), comment: id(23), text: "prr".into() },
         Action::CommentDelete { post: id(21), comment: id(23) },
@@ -222,7 +223,7 @@ fn every_frame_reads_back() {
         same(FromApp::Do { id: 3, action });
     }
 
-    for query in [Query::Feed { feed: Feed::Person(id(4)), before: Some(5), files: true, videos: false }, Query::Feed { feed: Feed::WatchFollowing, before: None, files: false, videos: false }, Query::Feed { feed: Feed::Hidden, before: None, files: false, videos: false }, Query::Feed { feed: Feed::Person(id(4)), before: None, files: false, videos: true }, Query::Videos { text: "nap".into(), before: Some(5) }, Query::Stories { home: true }, Query::Streams { by: Some(id(4)), before: Some(5) }, Query::Stream { stream: id(40) }, Query::StreamLines { stream: id(40), before: 5 }, Query::StreamSetup {}, Query::StreamMuted {}, Query::Post { post: id(21) }, Query::Comments { post: id(21), before: 5 }, Query::Profile { name: "@mochi:purr.example".into() }, Query::People { accounts: vec![id(4)] }, Query::Follows {}, Query::Activity { before: Some(5) }, Query::Keys {}, Query::DmKeys { space, claim: true }, Query::Voice { space, channel }, Query::Members { space, after: Some(id(4)) }, Query::Invites { space }, Query::Invite { invite: id(5), server: None }, Query::Bans { space }, Query::Audit { space, before: Some(9) }, Query::Media { media: vec!["ab".into()] }, Query::Upload { upload: id(3), size: 5 }, Query::Search { space, channel: Some(channel), text: "cat".into(), author: Some("@mochi:x".into()), files: true, links: false, before: Some((3, id(4))) }] {
+    for query in [Query::Posts { text: "#cats".into(), before: Some(5) }, Query::Tags {}, Query::Feed { feed: Feed::Person(id(4)), before: Some(5), files: true, videos: false }, Query::Feed { feed: Feed::WatchFollowing, before: None, files: false, videos: false }, Query::Feed { feed: Feed::Hidden, before: None, files: false, videos: false }, Query::Feed { feed: Feed::Person(id(4)), before: None, files: false, videos: true }, Query::Videos { text: "nap".into(), before: Some(5) }, Query::Stories { home: true }, Query::Streams { by: Some(id(4)), before: Some(5) }, Query::Stream { stream: id(40) }, Query::StreamLines { stream: id(40), before: 5 }, Query::StreamSetup {}, Query::StreamMuted {}, Query::Post { post: id(21) }, Query::Comments { post: id(21), before: 5 }, Query::Profile { name: "@mochi:purr.example".into() }, Query::People { accounts: vec![id(4)] }, Query::Follows {}, Query::Activity { before: Some(5) }, Query::Keys {}, Query::DmKeys { space, claim: true }, Query::Voice { space, channel }, Query::Members { space, after: Some(id(4)) }, Query::Invites { space }, Query::Invite { invite: id(5), server: None }, Query::Bans { space }, Query::Audit { space, before: Some(9) }, Query::Media { media: vec!["ab".into()] }, Query::Upload { upload: id(3), size: 5 }, Query::Search { space, channel: Some(channel), text: "cat".into(), author: Some("@mochi:x".into()), files: true, links: false, before: Some((3, id(4))) }] {
         same(FromApp::Get { id: 4, query });
     }
     let (by, at) = ("@mochi:purr.example".to_owned(), 7);
@@ -231,8 +232,9 @@ fn every_frame_reads_back() {
         Answer::Feed { posts: vec![a_post()], more: true, at: 9, files: files() },
         Answer::Post { post: Box::new(a_post()), comments: vec![a_comment()], more: false, files: files() },
         Answer::Comments { comments: vec![a_comment()], more: true, files: files() },
-        Answer::Profile { profile: Box::new(Profile { person: a_person(), bio: "A cat".into(), color: "#7fb2ff".into(), banner: Some(a_file()), page: a_page(), style: Some(Box::new(a_style())), brought: true, following: true }), files: files() },
+        Answer::Profile { profile: Box::new(Profile { person: a_person(), bio: "A cat".into(), color: "#7fb2ff".into(), banner: Some(a_file()), page: a_page(), style: Some(Box::new(a_style())), brought: true, following: true, pinned: Some(Box::new(a_post())) }), files: files() },
         Answer::People { people: vec![a_person()], files: files() },
+        Answer::Tags { tags: vec![Trend { tag: "cats".into(), posts: 3 }] },
         Answer::Follows { people: vec![a_person()], spaces: vec![space], files: files() },
         Answer::Activity { activity: vec![Activity { id: id(25), n: 1, at, what: Happened::Reply, by: a_person(), post: id(21), about: Some(id(23)), text: "purr".into(), seen: true }], more: false, files: files() },
         Answer::Stories { people: vec![StoriesOf { by: a_person(), stories: vec![a_story()] }], more: true, files: files() },

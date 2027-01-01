@@ -819,6 +819,12 @@ An answer holds the posts with their authors, counts, whether you liked or repos
 `files`, the [addresses](#media) of every picture in it: **one request a page**. `get post { post }` gives one with
 its newest 50 comments, and `get comments { post, before }` those before.
 
+**Searching.** `get posts { text, before? }` gives those that have every word in their text, their title or their author's names,
+matched as in [message search](#search), among the public ones offered here and the others this person may see. If `text` is
+one hashtag (`#cats`), it gives those that have it. `get tags` gives up to 6 `{ tag, posts }`: what most public posts of the
+last 24 hours have. A hashtag is `#` and letters, digits or `_`, at most 64 with a letter among them, not within a word or a
+link; capitals don't matter. The server finds them by itself in what is written, also in posts of other servers.
+
 **Order.** Each post has a number `n`: the milliseconds when this server got it, or one more than the last if
 that is taken. Taking a number waits for the post before it to be stored, so numbers turn up in order. `before`
 is the last `n` of the page before, and pages neither repeat nor skip while people post.
@@ -839,7 +845,7 @@ twenty times as long, and hold up nothing else. An edit tells nobody.
 
 **Profiles.** `get profile { name }` gives anyone's to anyone with an account here: display name, bio, colour,
 avatar, banner and a page of up to 40 blocks (`text`, `links`, `picture`, `gallery`), of which an app skips the
-kinds it doesn't know. `profile.change` sets what it names and leaves the rest. Links are only `https:`. `get people { accounts }` gives the names and avatars of up to 100.
+kinds it doesn't know. `post.pin { post, pinned }` puts one post of one's own on top, in place of any other: it is the profile's `pinned` for those who may see it, and has `pinned` wherever it shows. `profile.change` sets what it names and leaves the rest. Links are only `https:`. `get people { accounts }` gives the names and avatars of up to 100.
 `get faces { names }` gives the same by full name, and from then on the connection hears in `now { faces }` which of
 them have another name or picture (up to 5000 people; asked again after each connection). Of people of other servers
 it gives what is known here, and asks their server behind it if that was last done over an hour ago. `get find { text, elsewhere? }` finds `people` by a part of

@@ -340,7 +340,7 @@ fn named(answer: &Answer) -> Vec<Id> {
         Answer::Feed { posts, .. } => posts.iter().flat_map(post).collect(),
         Answer::Post { post: one, comments, .. } => post(one).chain(comments.iter().map(|comment| comment.by.account)).collect(),
         Answer::Comments { comments, .. } => comments.iter().map(|comment| comment.by.account).collect(),
-        Answer::Profile { profile, .. } => vec![profile.person.account],
+        Answer::Profile { profile, .. } => profile.pinned.iter().flat_map(|pinned| post(pinned)).chain([profile.person.account]).collect(),
         _ => Vec::new(),
     }
 }
@@ -374,6 +374,8 @@ async fn localised(app: &App, peer: &Peer, who: &Who, about: Option<Id>, answer:
         }
         Answer::Profile { profile, .. } => {
             news::store_profile(app, &mut tx, peer, &profile).await?;
+            let pinned = kept(app, &mut tx, peer, who, profile.pinned.iter().map(|post| (**post).clone()).collect(), stale).await?.pop().filter(|post| post.by.account == profile.person.account);
+            sqlx::query("update profiles set pinned = $2 where account = $1").bind(profile.person.account.0).bind(pinned.map(|post| post.id.0)).execute(&mut *tx).await?;
             let name = profile.person.name.clone();
             tx.commit().await?;
             let mut db = read::still(&app.db).await?;

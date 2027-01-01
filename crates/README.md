@@ -120,6 +120,7 @@ it in a log ([docs/protocol.md](../docs/protocol.md), "Who is there"). In the co
 of its own so that it doesn't have everything drawn again, and on the screen `app/src/around.rs`. `here` of `dev/screens.mjs` covers it.
 Voice messages are recorded by `record` in `app/web/page.js`; `app/src/voice.rs` shows the recorder and the player, and
 `app/src/forward.rs` sends a message on, and `app/src/saved.rs` lists the ones somebody saved.
+Hashtags are found by `text::tagged` in the protocol crate for the screen and by `post_tags` in the database for searching; the two have to agree (`posts`, `found`).
 What programs write through webhooks comes in at `server/src/hooks.rs`; `app/src/hooks.rs` has their settings (`webhooks`). `spoken` covers both, with a microphone that Chromium makes up.
 `server/src/mine.rs` packs someone's own data and closes accounts; `yours` covers it.
 `server/src/guard.rs` is what keeps both link previews and push away from addresses that aren't public.

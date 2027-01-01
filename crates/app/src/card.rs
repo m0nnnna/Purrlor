@@ -198,6 +198,7 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
     let id = post.id;
     let mine = app.account().is_some_and(|account| account.id == post.by.account);
     let space = matches!(post.audience, Audience::Space(_));
+    let addresses = use_context::<crate::files::Addresses>();
     let may_edit = mine && allowed(app, post.audience, Permission::PostCreate);
     let covers = use_covers();
     let moderates = !visiting && nsfw::keeps_order(app, covers, &post);
@@ -249,7 +250,7 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
                 oncancel: move |()| editing.set(false),
             }
         } else if !covered && !post.text.is_empty() {
-            Text { text: post.text.clone(), edited: false, marks: marks(app, &post.mentions) }
+            Text { text: post.text.clone(), edited: false, marks: marks(app, &post.mentions), tags: true }
         }
         match post.video.as_deref() {
             Some(video) if !full => rsx! { InPost { id, video: video.clone(), covered } },
@@ -318,6 +319,18 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
                     }
                     if mine {
                         button { r#type: "button", onclick: move |_| app.show(Open::Audience(again.clone())), "Change who sees it" }
+                        if !is_bare(&post) {
+                            button { r#type: "button",
+                                onclick: {
+                                    let post = post.clone();
+                                    move |_| {
+                                        let post = post.clone();
+                                        spawn(async move { social.pin(app, addresses, &post, !post.pinned).await });
+                                    }
+                                },
+                                if post.pinned { "Take off the top of your profile" } else { "Pin to your profile" }
+                            }
+                        }
                     }
                     if may_mark {
                         button { r#type: "button", onclick: move |_| { covers.close(id); social.act(app, Action::NsfwMark { about: Reported::Post { post: id }, nsfw: !marked }); }, if marked { "Not NSFW" } else { "Mark as NSFW" } }
@@ -350,7 +363,7 @@ fn Quote(post: Rc<Post>) -> Element {
         div { class: "quoted-post",
             Head { post: post.clone() }
             if !covered && !post.text.is_empty() {
-                Text { text: post.text.clone(), edited: false, marks: marks(app, &post.mentions) }
+                Text { text: post.text.clone(), edited: false, marks: marks(app, &post.mentions), tags: true }
             }
             match post.video.as_deref() {
                 Some(video) => rsx! { InPost { id: post.id, video: video.clone(), covered } },

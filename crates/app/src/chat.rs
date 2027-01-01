@@ -7,7 +7,7 @@ use serde_json::json;
 
 use crate::{
     around::{Seen, Standing, Writers, seen, use_around}, call::{CallBar, Stage, use_calls}, dms, embeds::Embeds, emotes::{self, Drawn, Emotes, Picker, Suggestions}, files::{self, Files}, hooks,
-    marks::{self, Picking, Reactions}, mentions::{self, Marks, Offers}, nsfw::{Covers, Plate, Tag, Toggle, use_covers}, page::{self, use_page}, people::use_blocked, polls::{NewPoll, PollCard}, saved::{Kept, use_kept}, shell::icon,
+    marks::{self, Picking, Reactions}, mentions::{self, Marks, Offers}, nsfw::{Covers, Plate, Tag, Toggle, use_covers}, page::{self, use_page}, people::use_blocked, polls::{NewPoll, PollCard}, saved::{Kept, use_kept}, shell::icon, social::{To, visiting},
     state::{Ask, At, Found, Open, color, may, use_app, use_crowd}, threads::{ThreadList, ThreadPanel}, ui::{Dialog, Icon}, upload::{Chosen, use_uploads}, voice::Recorder, words,
 };
 
@@ -952,7 +952,8 @@ fn Sheet(message: Message, root: bool, adding: Signal<bool>, sheet: Signal<bool>
 
 /// Text as it is formatted, in a message or a post.
 #[component]
-pub fn Text(text: String, edited: bool, marks: Option<Rc<Marks>>) -> Element {
+pub fn Text(text: String, edited: bool, marks: Option<Rc<Marks>>, #[props(default)] tags: bool) -> Element {
+    use_context_provider(|| Tags(tags));
     let blocks = text::parse(&text);
     let large = text::only_emotes(&blocks);
     let (last, ends_in_text) = (blocks.len().saturating_sub(1), matches!(blocks.last(), Some(Block::Text(_))));
@@ -973,6 +974,26 @@ pub fn Text(text: String, edited: bool, marks: Option<Rc<Marks>>) -> Element {
     }
 }
 
+/// Hashtags in this text lead somewhere. Only in posts and what is said about them.
+#[derive(Clone, Copy)]
+struct Tags(bool);
+
+/// Words without marks, in which there may be hashtags.
+#[component]
+fn Plain(text: String) -> Element {
+    if !use_context::<Tags>().0 || !text.contains('#') || visiting() {
+        return rsx! { "{text}" };
+    }
+    rsx! {
+        for (piece, tag) in text::tagged(&text) {
+            match tag {
+                Some(tag) => rsx! { To { at: At::Found(format!("#{tag}")), class: "hashtag", "{piece}" } },
+                None => rsx! { "{piece}" },
+            }
+        }
+    }
+}
+
 #[component]
 fn Spans(spans: Vec<Span>, marks: Option<Rc<Marks>>) -> Element {
     rsx! {
@@ -983,11 +1004,11 @@ fn Spans(spans: Vec<Span>, marks: Option<Rc<Marks>>) -> Element {
                         for (piece, chip) in mentions::marked(&text, marks) {
                             match chip {
                                 Some(mine) => rsx! { span { class: if mine { "mention me" } else { "mention" }, "{piece}" } },
-                                None => rsx! { "{piece}" },
+                                None => rsx! { Plain { text: piece } },
                             }
                         }
                     },
-                    None => rsx! { "{text}" },
+                    None => rsx! { Plain { text } },
                 },
                 Span::Bold(spans) => rsx! { b { Spans { spans, marks: marks.clone() } } },
                 Span::Italic(spans) => rsx! { i { Spans { spans, marks: marks.clone() } } },

@@ -253,6 +253,7 @@ impl Doing<'_> {
             Action::CommentDelete { post, comment } => self.comment_delete(post, comment).await,
             Action::FollowPerson { account, following } => self.follow_person(account, following).await,
             Action::FollowSpace { space, following } => self.follow_space(space, following).await,
+            Action::PostPin { post, pinned } => self.post_pin(post, pinned).await,
             change @ Action::ProfileChange { .. } => self.profile_change(change).await,
             Action::GuestbookSign { account, signature, text } => self.guestbook_sign(account, signature, &text).await,
             Action::GuestbookRemove { account, signature } => self.guestbook_remove(account, signature).await,

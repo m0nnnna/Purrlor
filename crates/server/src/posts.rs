@@ -115,6 +115,7 @@ struct Row {
     nsfw: bool,
     nsfw_forced: bool,
     shut: bool,
+    pinned: bool,
 }
 
 async fn rows(db: &mut PgConnection, viewer: Option<Id>, ids: &[Uuid]) -> Result<Vec<Row>> {
@@ -124,7 +125,7 @@ async fn rows(db: &mut PgConnection, viewer: Option<Id>, ids: &[Uuid]) -> Result
     Ok(sqlx::query_as(concat!(
         "select p.*, a.name, o.display, o.avatar,
             exists (select from post_likes l where l.post = p.id and l.account = $1) as liked,
-            (select b.id from posts b where b.original = p.id and b.account = $1 and b.bare) as reposted
+            (select b.id from posts b where b.original = p.id and b.account = $1 and b.bare) as reposted, coalesce(o.pinned = p.id, false) as pinned
          from posts p join accounts a on a.id = p.account left join profiles o on o.account = p.account
          where p.id = any($2) and (($1 is null and not p.shut) or ", seen!("p", "$1"), ")"
     )).bind(viewer.map(|viewer| viewer.0)).bind(ids).fetch_all(db).await?)
@@ -169,7 +170,7 @@ fn post(app: &App, row: Row) -> (Post, Option<Uuid>) {
         id: Id(row.id), n: row.n, at: row.at, by: row.by.person(app), audience: audience(&row.audience, row.space), text: row.text, edited: row.edited,
         files: list(row.files), embeds: list(row.embeds), mentions: list(row.mentions), likes: row.likes, comments: row.comments, reposts: row.reposts,
         liked: row.liked, reposted: row.reposted.map(Id), repost: row.repost, original: None, video,
-        nsfw: row.nsfw || row.nsfw_forced, nsfw_forced: row.nsfw_forced, hidden: row.shut,
+        nsfw: row.nsfw || row.nsfw_forced, nsfw_forced: row.nsfw_forced, hidden: row.shut, pinned: row.pinned,
     };
     (post, row.original)
 }
@@ -389,12 +390,13 @@ struct ProfileRow {
     brought: Option<bool>,
     server: Option<String>,
     following: bool,
+    pinned: Option<Uuid>,
 }
 
 pub async fn profile(app: &App, db: &mut PgConnection, who: &Who, name: &str) -> Result<Answer> {
     let name = app.stored_name(name);
     let row: Option<ProfileRow> = sqlx::query_as(
-        "select a.id as account, a.name, o.display, o.avatar, o.bio, o.color, o.banner, o.page, o.style, o.brought, a.server, exists (select from follows where account = $1 and person = a.id) as following
+        "select a.id as account, a.name, o.display, o.avatar, o.bio, o.color, o.banner, o.page, o.style, o.brought, o.pinned, a.server, exists (select from follows where account = $1 and person = a.id) as following
          from accounts a left join profiles o on o.account = a.id where a.name = $2",
     ).bind(who.account.0).bind(name).fetch_optional(&mut *db).await?;
     let row = row.ok_or(Code::NotFound)?;
@@ -405,9 +407,13 @@ pub async fn profile(app: &App, db: &mut PgConnection, who: &Who, name: &str) ->
     if row.server.is_none() {
         pages::fill(app, db, person.account, Some(who.account), &mut page).await?;
     }
+    let pinned = load(app, db, who.account, row.pinned.as_slice()).await?.pop().map(Box::new);
     let brought = row.brought.unwrap_or(false) && person.account == who.account;
-    let profile = Profile { person, bio: row.bio.unwrap_or_default(), color: row.color.unwrap_or_default(), banner, page, style, brought, following: row.following };
+    let profile = Profile { person, bio: row.bio.unwrap_or_default(), color: row.color.unwrap_or_default(), banner, page, style, brought, following: row.following, pinned };
     let mut opens = Opens::new(app, who.account);
+    if let Some(pinned) = &profile.pinned {
+        opens.post(pinned);
+    }
     opens.person(&profile.person);
     opens.files(&profile.banner);
     opens.files(profile.page.files().chain(profile.style.as_deref().and_then(PageStyle::picture)));

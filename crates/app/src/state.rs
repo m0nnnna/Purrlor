@@ -29,6 +29,8 @@ pub enum At {
     Connect,
     /// Those one follows, everyone, or a Space's posts.
     Feed(Feed),
+    /// Posts with some words or a hashtag. Without any, what is trending.
+    Found(String),
     /// One post with its comments.
     Post(Id),
     /// A profile, by the account's name without its `@`.
@@ -110,6 +112,8 @@ impl At {
             ["following"] | ["home"] => Self::Feed(Feed::Home),
             ["everyone"] | ["feed"] => Self::Feed(Feed::Everyone),
             ["hidden"] => Self::Feed(Feed::Hidden),
+            ["search"] => Self::Found(String::new()),
+            ["search", words] => Self::Found(decoded(words)),
             ["p", post] => post.parse().map_or(Self::Home, Self::Post),
             ["u", name] if name.len() <= 320 && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-:".contains(&byte)) => Self::Person(name.into()),
             ["activity"] => Self::Activity,
@@ -137,6 +141,8 @@ impl At {
             Self::Feed(Feed::Everyone) => "/everyone".into(),
             Self::Feed(Feed::Hidden) => "/hidden".into(),
             Self::Feed(_) => "/following".into(),
+            Self::Found(ref words) if words.is_empty() => "/search".into(),
+            Self::Found(ref words) => format!("/search/{}", encoded(words)),
             Self::Post(post) => format!("/p/{post}"),
             Self::Person(ref name) => format!("/u/{name}"),
             Self::Activity => "/activity".into(),

@@ -785,6 +785,11 @@ figure.block > :is(a, button) .picture { margin: 0 auto; }
 .find-videos input { min-width: 0; }
 .social > header input[type="search"] { min-height: 36px; padding-block: 4px; }
 .column .upload { margin-top: 12px; }
+.hashtag { color: var(--accent); text-decoration: none; }
+.hashtag:hover { text-decoration: underline; }
+.trending { display: flex; align-items: center; gap: 14px; min-height: 46px; overflow-x: auto; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.trending small { margin-inline-start: 4px; color: var(--faint); }
+.pinned-post { display: flex; align-items: center; gap: 6px; margin: 14px 0 -6px; color: var(--soft); font-size: 13px; }
 .found-for { padding-top: 14px; overflow-wrap: anywhere; }
 
 .video-form .choose { display: grid; justify-items: start; gap: 6px; }
