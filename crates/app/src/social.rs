@@ -267,8 +267,8 @@ pub fn apply(post: &mut Post, action: &Action) {
                 }
             }
         }
-        // What a moderator marked is unmarked only by one.
-        Action::NsfwMark { about: Reported::Post { post: of }, nsfw } if *of == id => (post.nsfw, post.nsfw_forced) = (*nsfw, *nsfw && post.nsfw_forced),
+        // What a moderator marked is unmarked only by one, and then the author's own word stays.
+        Action::NsfwMark { about: Reported::Post { post: of }, nsfw } if *of == id => (post.nsfw, post.nsfw_forced) = (*nsfw || post.nsfw_own, *nsfw && post.nsfw_forced),
         Action::PostHide { post: of, hidden } if *of == id => post.hidden = *hidden,
         Action::PostMute { post: of, muted } if *of == id => post.muted = *muted,
         Action::PostAudience { post: of, audience } if *of == id => post.audience = *audience,
@@ -500,7 +500,7 @@ impl Social {
                 }
                 Action::NsfwMark { about: Reported::Comment { comment, .. }, nsfw } => {
                     for there in thread.comments.iter_mut().filter(|there| there.id == *comment) {
-                        there.nsfw = *nsfw;
+                        (there.nsfw, there.nsfw_forced) = (*nsfw || there.nsfw_own, *nsfw && there.nsfw_forced);
                     }
                 }
                 _ => {}
@@ -851,7 +851,7 @@ mod tests {
 
     fn post() -> Post {
         let by = Person { account: Id::new(), name: "@mochi:x".into(), display: String::new(), avatar: None, color: None };
-        Post { pinned: false, muted: false, id: Id::new(), n: 5, at: 0, by, audience: Audience::Public, video: None, text: "hi".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 2, comments: 1, reposts: 0, liked: false, reposted: None, repost: false, original: None, nsfw: false, nsfw_forced: false, hidden: false }
+        Post { pinned: false, muted: false, id: Id::new(), n: 5, at: 0, by, audience: Audience::Public, video: None, text: "hi".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 2, comments: 1, reposts: 0, liked: false, reposted: None, repost: false, original: None, nsfw: false, nsfw_forced: false, nsfw_own: false, hidden: false }
     }
 
     #[test]
@@ -905,7 +905,7 @@ mod tests {
 
     #[test]
     fn earlier_comments_stay_under_a_newer_page() {
-        let comment = |n| Comment { likes: 0, liked: false, id: Id::new(), n, at: 0, by: post().by, text: String::new(), edited: false, reply: None, files: vec![], mentions: vec![], nsfw: false, nsfw_forced: false };
+        let comment = |n| Comment { likes: 0, liked: false, id: Id::new(), n, at: 0, by: post().by, text: String::new(), edited: false, reply: None, files: vec![], mentions: vec![], nsfw: false, nsfw_forced: false, nsfw_own: false };
         let numbers = |all: Vec<Comment>| all.iter().map(|comment| comment.n).collect::<Vec<_>>();
         let had: Vec<_> = (1..=4).map(comment).collect();
         // The third was deleted, and one is new.

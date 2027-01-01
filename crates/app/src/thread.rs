@@ -1,6 +1,6 @@
 //! One post on a page of its own, with its comments.
 use dioxus::prelude::*;
-use purrlor_core::{Pending, Status, now, protocol::{Action, Answer, Audience, Code, Comment, Id, MAX_COMMENT, Permission, Query, Reported}};
+use purrlor_core::{Pending, Status, now, protocol::{Action, Answer, Audience, Code, Comment, Id, MAX_COMMENT, Nsfw, Permission, Query, Reported}};
 use serde_json::json;
 
 use crate::{
@@ -112,7 +112,7 @@ pub fn PostPage(id: Id) -> Element {
             Action::CommentDelete { comment, .. } => comments.retain(|there| there.id != *comment),
             Action::CommentEdit { comment, text, .. } => comments.iter_mut().filter(|there| there.id == *comment).for_each(|there| (there.text, there.edited) = (text.clone(), true)),
             Action::CommentLike { comment, liked, .. } => comments.iter_mut().filter(|there| there.id == *comment).for_each(|there| like(there, *liked)),
-            Action::NsfwMark { about: Reported::Comment { comment, .. }, nsfw } => comments.iter_mut().filter(|there| there.id == *comment).for_each(|there| there.nsfw = *nsfw),
+            Action::NsfwMark { about: Reported::Comment { comment, .. }, nsfw } => comments.iter_mut().filter(|there| there.id == *comment).for_each(|there| (there.nsfw, there.nsfw_forced) = (*nsfw || there.nsfw_own, *nsfw && there.nsfw_forced)),
             _ => {}
         }
     }
@@ -196,6 +196,7 @@ fn CommentRow(post: Id, comment: Comment, react: bool, refused: Option<Pending>,
     let covered = covers.over(id, comment.nsfw, mine);
     let (marked, for_me) = (comment.nsfw, covers.is_mine(id));
     let may_mark = moderates || (mine && !comment.nsfw_forced);
+    let says = Nsfw::of(comment.nsfw, comment.nsfw_forced, comment.nsfw_own);
     let about = Reported::Comment { post, comment: id };
     let by = comment.by.clone();
     let name = crate::social::called(&by);
@@ -266,7 +267,10 @@ fn CommentRow(post: Id, comment: Comment, react: bool, refused: Option<Pending>,
                         button { r#type: "button", onclick: move |_| { mark.set(marked); editing.set(true); }, "Edit" }
                     }
                     if may_mark {
-                        button { r#type: "button", onclick: move |_| { covers.close(id); social.act(app, Action::NsfwMark { about, nsfw: !marked }); }, if marked { "Not NSFW" } else { "Mark as NSFW" } }
+                        button { r#type: "button", onclick: move |_| { covers.close(id); social.act(app, Action::NsfwMark { about, nsfw: !marked }); }, {nsfw::mark_name(says, mine)} }
+                    }
+                    if moderates && nsfw::may_insist(says, mine) {
+                        button { r#type: "button", onclick: move |_| social.act(app, Action::NsfwMark { about, nsfw: true }), {nsfw::INSIST} }
                     }
                     if for_me || !(may_mark || mine || marked) {
                         button { r#type: "button", onclick: move |_| { covers.close(id); app.act(Action::NsfwMine { id, nsfw: !for_me }); }, if for_me { "Not NSFW for me" } else { "Mark as NSFW for me" } }

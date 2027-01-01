@@ -2,7 +2,7 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use purrlor_core::{Pending, Status, now, protocol::{Action, Answer, Audience, Id, MAX_TEXT, Mentions, Permission, Post, Query, Reported}};
+use purrlor_core::{Pending, Status, now, protocol::{Action, Answer, Audience, Id, MAX_TEXT, Mentions, Nsfw, Permission, Post, Query, Reported}};
 use serde_json::json;
 
 use crate::{
@@ -179,6 +179,7 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
     let covered = covers.over(id, post.nsfw, mine);
     let (marked, for_me) = (post.nsfw, covers.is_mine(id));
     let may_mark = if marked { (moderates && (mine || space || ours || post.nsfw_forced)) || (mine && !post.nsfw_forced) } else { mine || moderates };
+    let says = Nsfw::of(post.nsfw, post.nsfw_forced, post.nsfw_own);
     let mut mark = use_signal(|| false);
     let (hidden, post_muted) = (post.hidden, post.muted);
     let may_like = post.liked || allowed(app, post.audience, Permission::MessageReact);
@@ -310,7 +311,10 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
                         }
                     }
                     if may_mark {
-                        button { r#type: "button", onclick: move |_| { covers.close(id); social.act(app, Action::NsfwMark { about: Reported::Post { post: id }, nsfw: !marked }); }, if marked { "Not NSFW" } else { "Mark as NSFW" } }
+                        button { r#type: "button", onclick: move |_| { covers.close(id); social.act(app, Action::NsfwMark { about: Reported::Post { post: id }, nsfw: !marked }); }, {nsfw::mark_name(says, mine)} }
+                    }
+                    if moderates && nsfw::may_insist(says, mine) {
+                        button { r#type: "button", onclick: move |_| social.act(app, Action::NsfwMark { about: Reported::Post { post: id }, nsfw: true }), {nsfw::INSIST} }
                     }
                     if for_me || !(mine || moderates || marked) {
                         button { r#type: "button", onclick: move |_| { covers.close(id); app.act(Action::NsfwMine { id, nsfw: !for_me }); }, if for_me { "Not NSFW for me" } else { "Mark as NSFW for me" } }

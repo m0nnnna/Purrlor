@@ -303,9 +303,12 @@ or a search hit says "NSFW" instead of the text. Whoever wrote it sees it as it 
   as in a [report](#reports): `message`, `post` or `comment`.
 - **By a moderator,** with the same action: who has `message.delete` in the Space, the server's admins for what is in no
   Space, and a post's author for the comments on it. It is noted in the audit log, `nsfw_forced` says so, and the
-  author can't take it back. A moderator takes back both.
-- In a channel it is the event `message.nsfw { id, nsfw, forced }`, kept in the message's `marks`. Posts and comments
-  have the fields `nsfw` and `nsfw_forced`.
+  author can't take it back. That goes also for what its author has marked already: then `nsfw_own` says that both have.
+- **Taking it back:** `nsfw: false` from a moderator takes back the moderators' word first. What the author marked too
+  stays marked, and is the author's to take back again. Of what only its author has marked a moderator takes back that.
+- In a channel it is the event `message.nsfw { id, nsfw, forced, own }`, kept in the message's `marks`. Posts and comments
+  have the same three fields, `nsfw`, `nsfw_forced` and `nsfw_own`. An older server doesn't say `own`, and takes
+  back both at once.
 - **For oneself:** `nsfw.mine { id, nsfw }` covers any of these for one person, on all their devices, and nobody else is
   told. It is an event of the account's log, and the snapshot has them all as `nsfw`. At most 5,000. This is the only one
   there is in a DM, where the server is told nothing about a message.

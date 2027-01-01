@@ -1063,6 +1063,21 @@ fn a_mark_shows_at_once() {
     assert!(marks(&test).nsfw && !marks(&test).nsfw_forced);
 }
 
+/// A moderator insists on what its author has marked, and lets go of it again.
+#[test]
+fn insisting_on_a_mark_shows_at_once() {
+    let mut test = Test::new();
+    let (space, channel) = (test.space, test.channel);
+    let theirs = Message { marks: Marks { nsfw: true, ..Marks::default() }, ..message(7, "claws") };
+    let about = Reported::Message { space, channel, message: theirs.id };
+    test.open(10, true, vec![theirs]);
+    for (nsfw, is) in [(true, (true, true, true)), (false, (true, false, false)), (false, (false, false, false))] {
+        test.engine.act(Action::NsfwMark { about, nsfw }, 1).unwrap();
+        let marks = test.engine.store.messages(channel, None, 10).unwrap()[0].message.marks.clone();
+        assert_eq!((marks.nsfw, marks.nsfw_forced, marks.nsfw_own), is);
+    }
+}
+
 #[test]
 fn who_is_blocked_is_known() {
     let mut test = Test::new();

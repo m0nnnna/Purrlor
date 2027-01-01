@@ -67,12 +67,26 @@ async fn an_author_marks_a_post_and_a_moderator_can_insist(db: PgPool) {
     assert_eq!(marks(&mut tofu, post).await, (true, true));
     // The author can't take that back, also not by marking it first.
     tofu.no(mark(Reported::Post { post }, false), Code::Forbidden).await;
-    tofu.ok(mark(Reported::Post { post }, true)).await;
-    tofu.no(mark(Reported::Post { post }, false), Code::Forbidden).await;
     momo.ok(mark(Reported::Post { post }, false)).await;
     assert_eq!(marks(&mut tofu, post).await, (false, false));
+    momo.ok(mark(Reported::Post { post }, true)).await;
+    tofu.ok(mark(Reported::Post { post }, true)).await;
+    tofu.no(mark(Reported::Post { post }, false), Code::Forbidden).await;
+    // Then the author's own stays when the moderator's goes, and is theirs to take back again.
+    assert!(tofu.one(post).await.unwrap().0.nsfw_own);
+    momo.ok(mark(Reported::Post { post }, false)).await;
+    assert_eq!(marks(&mut tofu, post).await, (true, false));
+    // A moderator insists on what its author has marked, twice as well as once.
+    momo.ok(mark(Reported::Post { post }, true)).await;
+    momo.ok(mark(Reported::Post { post }, true)).await;
+    assert_eq!(marks(&mut tofu, post).await, (true, true));
+    tofu.no(mark(Reported::Post { post }, false), Code::Forbidden).await;
+    momo.ok(mark(Reported::Post { post }, false)).await;
+    assert!(!tofu.one(post).await.unwrap().0.nsfw_own, "only said of what both have marked");
+    tofu.ok(mark(Reported::Post { post }, false)).await;
+    assert_eq!(marks(&mut tofu, post).await, (false, false));
     let noted: Vec<String> = sqlx::query_scalar("select action from server_audit order by id").fetch_all(&server.db).await.unwrap();
-    assert_eq!(noted.iter().filter(|action| action.starts_with("post.")).collect::<Vec<_>>(), ["post.nsfw", "post.nsfw_off"]);
+    assert_eq!(noted.iter().filter(|action| action.starts_with("post.")).collect::<Vec<_>>(), ["post.nsfw", "post.nsfw_off"].repeat(3));
 
     // In a Space it takes someone who may delete there. The server's admin doesn't even see it.
     let inside = tofu.post(Audience::Space(space), "more claws").await;
@@ -89,8 +103,18 @@ async fn an_author_marks_a_post_and_a_moderator_can_insist(db: PgPool) {
     mochi.ok(mark(about, true)).await;
     tofu.ok(mark(about, true)).await;
     let (_, comments) = luna.one(inside).await.unwrap();
-    assert_eq!((comments[0].nsfw, comments[0].nsfw_forced), (true, true));
-    luna.ok(mark(about, false)).await;
+    assert_eq!((comments[0].nsfw, comments[0].nsfw_forced, comments[0].nsfw_own), (true, true, true));
+    mochi.ok(mark(about, false)).await;
+    let other = Id::new();
+    luna.ok(Action::CommentCreate { post: inside, comment: other, text: "ow ow".into(), reply: None, files: vec![] }).await;
+    let second = Reported::Comment { post: inside, comment: other };
+    for (who, nsfw, is) in [(0, true, (true, false, false)), (1, true, (true, true, true)), (2, false, (true, false, false)), (1, false, (false, false, false))] {
+        let who = [&mut luna, &mut mochi, &mut tofu].into_iter().nth(who).unwrap();
+        who.ok(mark(second, nsfw)).await;
+        let (_, comments) = who.one(inside).await.unwrap();
+        let comment = comments.iter().find(|comment| comment.id == other).unwrap();
+        assert_eq!((comment.nsfw, comment.nsfw_forced, comment.nsfw_own), is);
+    }
     let elsewhere = Reported::Comment { post, comment };
     luna.no(mark(elsewhere, true), Code::NotFound).await;
     for about in [Reported::Story { story: post }, Reported::Person { account: tofu.id }, Reported::Unknown] {
@@ -121,6 +145,18 @@ async fn a_message_is_marked_in_the_log(db: PgPool) {
     momo.no(mark(about, true), Code::NotFound).await;
     luna.ok(mark(about, false)).await;
     assert_eq!(there(&mut mochi, space, channel, message).await, (false, false));
+    // Insisting on what its author marked. That stays when the moderator's word goes, and is the author's again.
+    tofu.ok(mark(about, true)).await;
+    luna.ok(mark(about, true)).await;
+    assert_eq!(there(&mut mochi, space, channel, message).await, (true, true));
+    tofu.no(mark(about, false), Code::Forbidden).await;
+    luna.ok(mark(about, false)).await;
+    assert_eq!(there(&mut mochi, space, channel, message).await, (true, false));
+    tofu.ok(mark(about, false)).await;
+    assert_eq!(there(&mut mochi, space, channel, message).await, (false, false));
+    let Ok(Answer::Audit { lines, .. }) = mochi.live.get(Query::Audit { space, before: None }).await else { panic!() };
+    let noted: Vec<_> = lines.iter().rev().filter(|line| line.by == luna.name).map(|line| &line.action[..]).collect();
+    assert_eq!(noted, ["message.nsfw", "message.nsfw_off", "message.nsfw", "message.nsfw_off"]);
 }
 
 #[sqlx::test]

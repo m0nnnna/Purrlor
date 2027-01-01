@@ -2,7 +2,7 @@
 use std::{collections::BTreeSet, rc::Rc};
 
 use dioxus::prelude::*;
-use purrlor_core::protocol::{Audience, Id, Kind, Permission, Post};
+use purrlor_core::protocol::{Audience, Id, Kind, Nsfw, Permission, Post};
 
 use crate::{host, social::{self, allowed}, state::{App, At, use_app}, ui::Icon};
 
@@ -70,6 +70,31 @@ pub fn keeps_order(app: App, covers: Covers, post: &Post) -> bool {
     match post.audience {
         Audience::Space(_) => allowed(app, post.audience, Permission::MessageDelete),
         _ => (covers.admin)(),
+    }
+}
+
+/// What a moderator presses on something that its author has marked.
+pub const INSIST: &str = "Keep it NSFW";
+
+/// And once they have, which leaves what the author said.
+pub const LEAVE: &str = "Let the author unmark it";
+
+/// Whether a moderator can add their word to the author's.
+pub fn may_insist(says: Nsfw, mine: bool) -> bool {
+    says.author && !says.moderator && !mine
+}
+
+/// Whether taking it back leaves the author's word, which the menu says then.
+pub fn leaves(says: Nsfw, mine: bool) -> bool {
+    says.author && says.moderator && !mine
+}
+
+/// What the button that marks it, or takes that back, is called.
+pub fn mark_name(says: Nsfw, mine: bool) -> &'static str {
+    match says {
+        _ if leaves(says, mine) => LEAVE,
+        Nsfw { author: false, moderator: false } => "Mark as NSFW",
+        _ => "Not NSFW",
     }
 }
 

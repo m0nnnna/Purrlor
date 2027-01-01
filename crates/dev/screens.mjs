@@ -5227,6 +5227,47 @@ const parts = {
     await shot(luna, 'nsfw-message');
     await plate(luna).click();
     await seen(luna, 'A mouse, sort of');
+
+    // What its author has marked already a moderator can insist on, and let go of again. The author's own mark stays.
+    const marks = (query, is) => eventually(() => sql(query) === is, `it is marked ${is}`);
+    const press = async (page, text, name) => {
+      await message(page, text).hover();
+      await message(page, text).getByRole('button', { name, exact: true }).click();
+    };
+    const may = async (page, text, name) => {
+      await message(page, text).hover();
+      return message(page, text).getByRole('button', { name, exact: true }).count();
+    };
+    await say(pepper, 'A rat, perhaps');
+    await seen(mochi, 'A rat, perhaps');
+    await press(pepper, 'A rat, perhaps', 'Mark as NSFW');
+    await plate(mochi).last().click();
+    assert.equal(await may(mochi, 'A rat, perhaps', 'Not NSFW'), 1);
+    assert.equal(await may(pepper, 'A rat, perhaps', 'Keep it NSFW'), 0, 'that is not for its author');
+    await press(mochi, 'A rat, perhaps', 'Keep it NSFW');
+    await eventually(async () => !(await may(pepper, 'A rat, perhaps', 'Not NSFW')), 'its author can no longer unmark it');
+    assert.equal(await may(mochi, 'A rat, perhaps', 'Not NSFW') + await may(mochi, 'A rat, perhaps', 'Keep it NSFW'), 0);
+    await shot(mochi, 'nsfw-insisted');
+    await press(mochi, 'A rat, perhaps', 'Let the author unmark it');
+    await eventually(() => may(pepper, 'A rat, perhaps', 'Not NSFW'), 'it is theirs again, and still marked');
+    await press(pepper, 'A rat, perhaps', 'Not NSFW');
+    await message(pepper, 'A rat, perhaps').locator('.nsfw').waitFor({ state: 'detached' });
+
+    // A post, by the server's admin.
+    for (const page of [mochi, pepper]) await page.goto(`${origin}/p/${id}`);
+    await more(mochi, 'Not NSFW');
+    await marks(`select nsfw::text || nsfw_forced from posts where id = '${id}'`, 'falsefalse');
+    await pepper.reload();
+    await more(pepper, 'Mark as NSFW');
+    await marks(`select nsfw::text || nsfw_forced from posts where id = '${id}'`, 'truefalse');
+    await mochi.reload();
+    await more(mochi, 'Keep it NSFW');
+    await marks(`select nsfw::text || nsfw_forced from posts where id = '${id}'`, 'truetrue');
+    await more(mochi, 'Let the author unmark it');
+    await marks(`select nsfw::text || nsfw_forced from posts where id = '${id}'`, 'truefalse');
+    await pepper.reload();
+    await more(pepper, 'Not NSFW');
+    await marks(`select nsfw::text || nsfw_forced from posts where id = '${id}'`, 'falsefalse');
   },
 
   /** BLOCKING a person: what they write is shown closed, their DM goes, and they can be unblocked. */

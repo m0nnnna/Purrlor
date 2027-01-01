@@ -1330,6 +1330,15 @@ async fn marked_and_hidden_between_servers(db: PgPool) {
         marks.and_then(|marks| decode::<Marks>(&marks).ok()).is_some_and(|marks| marks.nsfw && marks.nsfw_forced).then_some(())
     }).await;
     luna.no(Action::NsfwMark { about: Reported::Message { space, channel, message }, nsfw: false }, Code::Forbidden).await;
+    // Once luna says so too, that stays when mochi takes back theirs, and is luna's to take back.
+    let mark = |nsfw| Action::NsfwMark { about: Reported::Message { space, channel, message }, nsfw };
+    luna.ok(mark(true)).await;
+    mochi.ok(mark(false)).await;
+    soon("only luna's at Meow", || async {
+        let marks: Option<Vec<u8>> = sqlx::query_scalar("select marks from messages where id = $1").bind(message.0).fetch_one(&two.meow.db).await.unwrap();
+        marks.and_then(|marks| decode::<Marks>(&marks).ok()).is_some_and(|marks| marks.nsfw && !marks.nsfw_forced && !marks.nsfw_own).then_some(())
+    }).await;
+    luna.ok(mark(false)).await;
 }
 
 #[sqlx::test]

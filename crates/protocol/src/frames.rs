@@ -381,7 +381,8 @@ pub enum Action as ReadAction {
         outcome: Outcome,
     },
     /// Marks a post, comment or message of a Space as not safe for work, or takes that back. The author can, and
-    /// whoever may delete it. What a moderator has marked the author can't take back.
+    /// whoever may delete it. What a moderator has marked the author can't take back, also if they had marked it
+    /// themselves before.
     #[serde(rename = "nsfw.mark")]
     NsfwMark { about: Reported, nsfw: bool },
     /// The same for this person only. Nobody else is told, and not the author either.
