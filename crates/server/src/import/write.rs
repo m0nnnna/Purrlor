@@ -205,7 +205,7 @@ impl<'a> Writer<'a> {
     async fn clear(&mut self) -> Result<()> {
         sqlx::query("delete from spaces using old_spaces where old_spaces.space = spaces.id").execute(&mut *self.db).await?;
         let people: Vec<Uuid> = self.people.values().map(|(id, _)| id.0).collect();
-        for table in ["posts", "follows", "blocks", "profile_media", "profiles", "guestbook", "old_data", "statuses"] {
+        for table in ["posts", "follows", "blocks", "profile_media", "profiles", "guestbook", "old_data", "statuses", "saved"] {
             sqlx::query(sqlx::AssertSqlSafe(format!("delete from {table} where account = any($1)"))).bind(&people).execute(&mut *self.db).await?;
         }
         Ok(())
@@ -695,6 +695,15 @@ impl<'a> Writer<'a> {
                     _ => self.tally.left("blocks", self.missing(who)),
                 }
             }
+            for one in person.kept["xyz.nekous.saved_messages"]["items"].as_array().into_iter().flatten() {
+                let Some(event) = one["eventId"].as_str() else { continue };
+                self.tally.found("saved messages", 1);
+                let done = sqlx::query("insert into saved (account, message, space, channel, at) select $1, m.id, c.space, c.id, $3 from messages m join channels c on c.id = m.channel where m.id = $2 and not m.deleted on conflict do nothing")
+                    .bind(me).bind(uuid(event)).bind(one["savedAt"].as_i64().unwrap_or_default()).execute(&mut *self.db).await?;
+                if done.rows_affected() == 0 {
+                    self.tally.left("saved messages", "of messages that aren't here");
+                }
+            }
         }
         Ok(())
     }
@@ -1108,7 +1117,7 @@ impl<'a> Writer<'a> {
 
     /// Counts what is here now, from the tables themselves.
     async fn count(&mut self) -> Result<()> {
-        const HERE: [(&str, &str); 15] = [
+        const HERE: [(&str, &str); 16] = [
             ("accounts", "select count(*) from old_people"),
             ("Spaces", "select count(*) from old_spaces"),
             ("members", "select count(*) from members m join old_spaces o on o.space = m.space"),
@@ -1123,6 +1132,7 @@ impl<'a> Writer<'a> {
             ("comments", "select count(*) from comments c join posts p on p.id = c.post join old_people o on o.account = p.account"),
             ("follows", "select count(*) from follows f join old_people o on o.account = f.account"),
             ("blocks", "select count(*) from blocks b join old_people o on o.account = b.account"),
+            ("saved messages", "select count(*) from saved s join old_people o on o.account = s.account"),
             ("files", "select count(*) from old_files where address = any($1)"),
         ];
         let wanted: Vec<&str> = self.files.keys().map(String::as_str).collect();

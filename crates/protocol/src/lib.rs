@@ -32,7 +32,7 @@ pub use peers::{AboutServer, FromPeer, MAX_PEER_FRAME, News, PEER_CLOCK, PEER_PA
 pub use posts::{Activity, Addresses, Answered, Audience, COMMENTS, Comment, Feed, Happened, MAX_BIO, MAX_COMMENT, MAX_DISPLAY, MAX_FOLLOWS, MAX_DURATION, MAX_NSFW, MAX_POST_FILES, MAX_STORIES, MAX_STORY, MAX_TITLE, MAX_VIDEOS, POSTS, Person, Post, PostsAt, Profile, PublicPosts, PublicProfile, STORY_LIFE, StoriesOf, Story, Video, VideoChange};
 pub use reports::{A_DM, Closed, MAX_REASON, MAX_WORD, MAX_WORDS, Outcome, Report, Reported};
 pub use streams::{LINES, Line, MAX_LINE, MAX_MUTE, Muted, REPLAYS, Replay, Stream, StreamNow, StreamPage, StreamProblem, StreamSetup};
-pub use log::{SILENT, Account, Audit, Ban, Change, Channel, Counts, Event, InCall, Invite, Kind, Member, Message, Position, Role, Rule, Snapshot, Space};
+pub use log::{MAX_SAVED, SILENT, Account, Audit, Ban, Change, Channel, Counts, Event, InCall, Invite, Kind, Member, Message, Position, Role, Rule, Saved, Snapshot, Space};
 
 use serde::{Serialize, de::DeserializeOwned};
 

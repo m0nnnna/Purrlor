@@ -49,6 +49,7 @@ The order to do it in on a server that people use, and the way back: [switching.
 | Posts | with pictures, likes, comments, reposts, and who can see them; private posts; videos with their views |
 | Pages for people who aren't signed in | who switched theirs on, and whom an admin hid. A page that an admin kept off is off, but its owner can switch it on here |
 | Who follows and blocks whom | among the people of this server |
+| Saved messages | those of messages that came along: not of encrypted rooms |
 
 **Nothing of other servers comes along**: not their Spaces, nor their people, posts, comments and likes, nor who follows, blocks or
 banned them. Their names are other ones once they have moved, so everyone finds each other anew, by themselves if both use the same relay

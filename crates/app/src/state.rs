@@ -177,6 +177,7 @@ pub enum Open {
     View(File),
     /// A message to send on, and the Space it is in.
     Forward(Box<Message>, Id),
+    Saved,
     /// Looking through a Space, starting in one channel or in all.
     Search(Id, Option<Id>),
     /// Reposting a post with words of one's own.

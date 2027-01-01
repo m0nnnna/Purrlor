@@ -11,6 +11,7 @@ mod nsfw;
 mod old;
 mod posts;
 mod reports;
+mod saved;
 mod roles;
 mod spaces;
 mod stories;
@@ -188,6 +189,7 @@ impl Doing<'_> {
             Action::ReportClose { space, report, outcome } => self.report_close(space, report, outcome).await,
             Action::NsfwMark { about, nsfw } => self.nsfw_mark(about, nsfw).await,
             Action::NsfwMine { id, nsfw } => self.nsfw_mine(id, nsfw).await,
+            Action::MessageSave { space, channel, message, saved } => self.message_save(space, channel, message, saved).await,
             Action::PostHide { post, hidden } => self.post_hide(post, hidden).await,
             Action::PersonBlock { account, blocked } => self.person_block(account, blocked).await,
             Action::StatusSet { status } => self.status_set(status).await,

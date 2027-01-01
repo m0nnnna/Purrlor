@@ -1,7 +1,7 @@
 //! What people can look up: lists that aren't kept on every device.
 use std::collections::BTreeMap;
 
-use purrlor_protocol::{Account, AccountKeys, Address, Answer, Asking, Audit, Ban, ByteBuf, Closed, Code, Device, DeviceKeys, Hit, Id, Invite, MAX_PINS, MAX_SEARCH, Message, MyKeys, Outcome, PAGE, Permission, PersonKeys, Query, Report, Reported, Starts, decode, hash_of, is_hash};
+use purrlor_protocol::{Account, AccountKeys, Address, Answer, Asking, Audit, Ban, ByteBuf, Closed, Code, Device, DeviceKeys, Hit, Id, Invite, MAX_PINS, MAX_SEARCH, Message, MyKeys, Outcome, PAGE, Permission, PersonKeys, Query, Report, Reported, Saved, Starts, decode, hash_of, is_hash};
 use sqlx::{FromRow, PgConnection, Postgres, QueryBuilder, types::Uuid};
 
 use crate::{App, actions::Stored, auth::sessions::Who, error::Result, log::now, media, peers, posts::{self, Only}, read::{self, FITS, Here}, stories, streams};
@@ -156,6 +156,39 @@ pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
             let rows = sqlx::query_as("select * from messages where channel = $1 and pinned and n > $2 and not deleted order by n desc limit $3").bind(channel.0).bind(floor).bind(MAX_PINS).fetch_all(&mut *db).await?;
             let (messages, whole) = read::fit(rows, usize::MAX, FITS);
             Ok(Answer::Messages { messages, more: !whole })
+        }
+        Query::Saved { before } => {
+            let rows: Vec<(Uuid, Uuid, Uuid, i64)> = sqlx::query_as(
+                "select message, space, channel, at from saved where account = $1
+                 and ($2::uuid is null or (at, message) < (select b.at, b.message from saved b where b.account = $1 and b.message = $2)) order by at desc, message desc limit $3",
+            ).bind(who.account.0).bind(before.map(|before| before.0)).bind(PAGE + 1).fetch_all(&mut *db).await?;
+            let mut more = rows.len() > PAGE as usize;
+            let (mut floors, mut saved, mut room) = (BTreeMap::new(), Vec::new(), FITS);
+            for (id, space, channel, at) in rows.into_iter().take(PAGE as usize) {
+                let place = (Id(space), Id(channel));
+                // Where they can't look any more, nothing of it is given.
+                let floor = match floors.get(&place) {
+                    Some(floor) => *floor,
+                    None => {
+                        let floor = look(app, &mut db, who, place.0, place.1).await.ok().map(|(floor, _)| floor);
+                        floors.insert(place, floor);
+                        floor
+                    }
+                };
+                let row: Option<Stored> = match floor {
+                    Some(floor) => sqlx::query_as("select * from messages where id = $1 and channel = $2 and n > $3 and not deleted").bind(id).bind(channel).bind(floor).fetch_optional(&mut *db).await?,
+                    None => None,
+                };
+                let message: Option<Message> = row.map(Into::into);
+                let size = message.as_ref().map_or(0, |message| purrlor_protocol::encode(message).len());
+                if size > room && !saved.is_empty() {
+                    more = true;
+                    break;
+                }
+                room = room.saturating_sub(size);
+                saved.push(Saved { id: Id(id), space: place.0, channel: place.1, at, message });
+            }
+            Ok(Answer::Saved { saved, more })
         }
         Query::Thread { space, channel, message, before } => {
             look(app, &mut db, who, space, channel).await?;

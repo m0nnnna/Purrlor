@@ -119,7 +119,7 @@ new subscriptions when they next start. The server's own origin is the VAPID sub
 it in a log ([docs/protocol.md](../docs/protocol.md), "Who is there"). In the core it is `core/src/around.rs`, which has a signal
 of its own so that it doesn't have everything drawn again, and on the screen `app/src/around.rs`. `here` of `dev/screens.mjs` covers it.
 Voice messages are recorded by `record` in `app/web/page.js`; `app/src/voice.rs` shows the recorder and the player, and
-`app/src/forward.rs` sends a message on. `spoken` covers both, with a microphone that Chromium makes up.
+`app/src/forward.rs` sends a message on, and `app/src/saved.rs` lists the ones somebody saved. `spoken` covers both, with a microphone that Chromium makes up.
 `server/src/mine.rs` packs someone's own data and closes accounts; `yours` covers it.
 `server/src/guard.rs` is what keeps both link previews and push away from addresses that aren't public.
 

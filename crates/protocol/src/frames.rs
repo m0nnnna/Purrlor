@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AccountKeys, Activity, Addresses, Audience, Audit, Ban, ByteBuf, Comment, Counts, Device, Event, Feed, File, Id, Invite, Kind, Level, Line, LogId, Member, Message, Muted, MyKeys, Notice, Outcome, Page, PageStyle, Permissions, Person, PersonKeys, Poll, Position, Post, Profile, Report, Reported, Rule, Secret, Signature, Snapshot, Space, Starts, StoriesOf, Stream, StreamNow, StreamPage, StreamSetup, Video, VideoChange};
+use crate::{AccountKeys, Activity, Addresses, Audience, Audit, Ban, ByteBuf, Comment, Counts, Device, Event, Feed, File, Id, Invite, Kind, Level, Line, LogId, Member, Message, Muted, MyKeys, Notice, Outcome, Page, PageStyle, Permissions, Person, PersonKeys, Poll, Position, Post, Profile, Report, Reported, Rule, Saved, Secret, Signature, Snapshot, Space, Starts, StoriesOf, Stream, StreamNow, StreamPage, StreamSetup, Video, VideoChange};
 
 /// What an app sends.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -348,6 +348,9 @@ pub enum Action as ReadAction {
     /// The same for this person only. Nobody else is told, and not the author either.
     #[serde(rename = "nsfw.mine")]
     NsfwMine { id: Id, nsfw: bool },
+    /// Puts a message on this person's own list of them, or takes it off. Nobody else is told.
+    #[serde(rename = "message.save")]
+    MessageSave { space: Id, channel: Id, message: Id, saved: bool },
     /// Whoever may delete someone else's post can hide it instead, and show it again.
     #[serde(rename = "post.hide")]
     PostHide { post: Id, hidden: bool },
@@ -630,6 +633,12 @@ pub enum Query {
     /// A channel's pinned messages, newest first.
     #[serde(rename = "pins")]
     Pins { space: Id, channel: Id },
+    /// The messages this person has saved, last saved first. `before` is the last one's ID of the page before.
+    #[serde(rename = "saved")]
+    Saved {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<Id>,
+    },
     /// What is in a message's thread, oldest first: the newest page of it, or the one before a number.
     #[serde(rename = "thread")]
     Thread {
@@ -836,6 +845,8 @@ pub enum Answer as ReadAnswer {
     /// For `pins` and `threads`.
     #[serde(rename = "messages")]
     Messages { messages: Vec<Message>, more: bool },
+    #[serde(rename = "saved")]
+    Saved { saved: Vec<Saved>, more: bool },
     /// `None` if there is none.
     #[serde(rename = "old")]
     Old {

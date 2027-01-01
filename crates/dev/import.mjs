@@ -112,6 +112,7 @@ try {
   ].join('\n').split('\n'), 'posts and videos');
   same(`select split_part(text, E'\\n', 1) from posts where nsfw union all select text from messages where position('\\x646e736677f5'::bytea in marks) > 0`, ['Content warning: spiders', 'Look, a sunset'], 'what was covered there is covered here');
   same(`select c.text, a.name, r.text from comments c join accounts a on a.id = c.account left join comments r on r.id = c.reply order by c.at`, ['So cute|luna|', 'Thanks @luna|mochi|So cute', 'Pretty|luna|'], 'comments');
+  same(`select a.name, m.text, s.at from saved s join accounts a on a.id = s.account join messages m on m.id = s.message`, ['luna|Look, a sunset|1700000000000'], 'saved messages');
   same(`select a.name, p.name from follows f join accounts a on a.id = f.account join accounts p on p.id = f.person order by 2, 1`, ['ghost|mochi', 'luna|mochi'], 'follows');
   same(`select s.state, s.typing, s.receipts from statuses s join accounts a on a.id = s.account`, ['online|purring|t'], 'what one does in place of typing');
   same(`select display, bio, color, avatar is not null, banner is not null, page is not null from profiles p join accounts a on a.id = p.account where a.name = 'mochi'`, ['Mochi the Cat|Naps a lot.|#ffb547|t|t|t'], 'the profile');

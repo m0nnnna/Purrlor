@@ -288,7 +288,7 @@ async fn deactivated(app: &App, by: Option<Id>, account: Id, name: String, reaso
     streams::tell(app, streams::Job::Cut(account));
 
     // What only they could see.
-    for kind in ["old_messages", "old_data", "nsfw_mine", "follows"] {
+    for kind in ["old_messages", "old_data", "nsfw_mine", "saved", "follows"] {
         sqlx::query(sqlx::AssertSqlSafe(format!("delete from {kind} where account = $1"))).bind(account.0).execute(&app.db).await?;
     }
 

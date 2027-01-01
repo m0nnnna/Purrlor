@@ -5,7 +5,7 @@ use serde_json::json;
 
 use crate::{
     around, builder::EditProfile, call::{CallBar, ChooseSource, Inside, TalkKey, use_voice}, card::{AudienceWindow, RepostWindow}, chat::Chat, dms::{DmPeople, Dms, KeysWindow, NewDm, NoDm}, forward::Forward, feed::SocialScreen, files::Viewer, host, golive::{self, AirBar, EndAsk, GoLive}, home::Home, live, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify}, old::{self, Bringing, OLD_APP, OldList, OldTalkView, use_beside}, page,
-    manage::{Manage, Part}, marks::Pins, nsfw, people, profile::Following, reports::{ReportWindow, Reports}, search::Search, social, space::{ChannelSettings, SpaceSettings},
+    manage::{Manage, Part}, marks::Pins, nsfw, people, profile::Following, reports::{ReportWindow, Reports}, saved::{self, SavedMessages}, search::Search, social, space::{ChannelSettings, SpaceSettings},
     state::{Ask, At, Open, Watching, invite_in, may, provide_crowd, use_app}, stories::{NewStory, StoryViewer}, ui::{Avatar, Dialog, Field, Icon, Pick, Spinner, Switch}, video::{Edit as EditVideo, Upload}, words,
 };
 
@@ -16,6 +16,7 @@ pub fn Shell() -> Element {
     social::provide();
     people::provide_blocked();
     nsfw::provide();
+    saved::provide_kept();
     live::provide();
     old::provide();
     use_notify();
@@ -143,6 +144,7 @@ pub fn Shell() -> Element {
             Some(Open::Me) => rsx! { Me {} },
             Some(Open::Status) => rsx! { around::StatusWindow {} },
             Some(Open::NewDm) => rsx! { NewDm {} },
+            Some(Open::Saved) => rsx! { SavedMessages {} },
             Some(Open::Dm(space)) => rsx! { DmPeople { key: "{space}", space } },
             Some(Open::Keys) => rsx! { KeysWindow {} },
             Some(Open::Ask(ask)) => rsx! { Asked { ask } },
@@ -617,6 +619,7 @@ fn SelfMenu(name: String) -> Element {
             // One of the two shows, by how it is now (`app.css`).
             button { class: "to-light", "popovertarget": "self-menu", "popovertargetaction": "hide", onclick: move |_| look("light"), Icon { name: "sun" } "Light look" }
             button { class: "to-dark", "popovertarget": "self-menu", "popovertargetaction": "hide", onclick: move |_| look("dark"), Icon { name: "moon" } "Dark look" }
+            button { "popovertarget": "self-menu", "popovertargetaction": "hide", onclick: move |_| app.show(Open::Saved), Icon { name: "bookmark" } "Saved messages" }
             button { "popovertarget": "self-menu", "popovertargetaction": "hide", onclick: move |_| app.show(Open::Me), Icon { name: "gear" } "Settings" }
             if beside() {
                 a { href: OLD_APP, Icon { name: "back" } "The old Purrlor" }

@@ -1,0 +1,113 @@
+//! The messages one has saved to find again.
+use std::collections::{BTreeMap, BTreeSet};
+
+use dioxus::prelude::*;
+use purrlor_core::protocol::{Action, Answer, Id, Message, Query, Saved};
+
+use crate::{dms, marks, nsfw::use_covers, people::{self, use_blocked}, shell::when, state::{use_app, use_crowd}, ui::{Avatar, Dialog}, words};
+
+/// Which ones are saved, for the buttons of a message.
+#[derive(Clone, Copy)]
+pub struct Kept(Memo<BTreeSet<Id>>);
+
+impl Kept {
+    pub fn has(self, message: Id) -> bool {
+        self.0.read().contains(&message)
+    }
+}
+
+pub fn provide_kept() {
+    let app = use_app();
+    let kept = use_memo(move || app.look(|store| store.saved()).into_iter().collect());
+    use_context_provider(|| Kept(kept));
+}
+
+pub fn use_kept() -> Kept {
+    use_context()
+}
+
+#[component]
+pub fn SavedMessages() -> Element {
+    let (app, covers, crowd, blocked) = (use_app(), use_covers(), use_crowd(), use_blocked());
+    let mut all = use_signal(Vec::<Saved>::new);
+    let mut gone = use_signal(BTreeSet::<Id>::new);
+    // `None` while it asks.
+    let mut more = use_signal(|| None::<bool>);
+    let mut wrong = use_signal(|| None);
+    let fetch = move |before: Option<Id>| async move {
+        let Some(client) = app.now() else { return };
+        more.set(None);
+        match client.get(Query::Saved { before }).await {
+            Ok(Answer::Saved { saved, more: further }) => {
+                let lost: Vec<Saved> = saved.iter().filter(|one| one.message.is_none()).cloned().collect();
+                all.write().extend(saved);
+                more.set(Some(further));
+                // Of a Space on another server not everything is kept on this one.
+                for one in lost.into_iter().filter(|one| app.place(one.space).is_some_and(|place| place.space.server.is_some())) {
+                    if let Ok(Answer::Messages { mut messages, .. }) = client.get(Query::Message { space: one.space, channel: one.channel, message: one.id }).await
+                        && let Some(there) = all.write().iter_mut().find(|there| there.id == one.id)
+                    {
+                        there.message = messages.pop();
+                    }
+                }
+            }
+            Ok(_) => more.set(Some(false)),
+            Err(code) => {
+                wrong.set(Some(words::why(code)));
+                more.set(Some(false));
+            }
+        }
+    };
+    use_future(move || fetch(None));
+    let mut names = BTreeMap::new();
+    let rows: Vec<(Saved, Option<Message>, String)> = all.read().iter().filter(|one| !gone.read().contains(&one.id)).map(|one| {
+        // What this device holds is opened, which the server's copy of a DM isn't.
+        let message = app.look(|store| store.message(one.id)).or_else(|| one.message.clone()).filter(|message| !message.deleted);
+        let name = names.entry((one.space, one.channel)).or_insert_with(|| {
+            let Some(place) = app.place(one.space) else { return "Somewhere you aren't any more".to_owned() };
+            if place.space.dm.is_some() {
+                return app.account().map_or_else(String::new, |me| dms::title(&place.space, me.id));
+            }
+            let channel = app.channels(one.space).into_iter().find(|badge| badge.channel.id == one.channel).map(|badge| badge.channel.name);
+            channel.map_or_else(|| place.space.name.clone(), |channel| format!("#{channel} in {}", place.space.name))
+        });
+        (one.clone(), message, name.clone())
+    }).collect();
+    rsx! {
+        Dialog { title: "Saved messages", onclose: move |()| app.close(),
+            div { class: "body",
+                if let Some(wrong) = wrong() { p { class: "wrong", role: "alert", {wrong} } }
+                if rows.is_empty() && more() == Some(false) && wrong().is_none() {
+                    p { class: "quiet", "Nothing saved yet. Choose “Save” on a message to find it here again. Only you can see this list." }
+                }
+                ul { class: "hits", "aria-label": "Saved messages",
+                    for (one, message, place) in rows {
+                        li { key: "{one.id}",
+                            match message {
+                                Some(message) if blocked.read().contains(&message.by) => rsx! { span { class: "quiet", "Message from someone you blocked" } },
+                                Some(message) => rsx! {
+                                    button { r#type: "button",
+                                        onclick: { let message = message.clone(); move |_| marks::go_to(app, one.space, one.channel, &message) },
+                                        span { class: "head", Avatar { name: message.by.clone(), small: true } b { {people::called(&crowd.read(), &message.by)} } time { {when(message.at)} } }
+                                        span { class: "where", "{place}" }
+                                        span { class: "preview", {marks::line(&message, covers)} }
+                                    }
+                                },
+                                None => rsx! { span { class: "quiet", "{place}: this message isn't there any more." } },
+                            }
+                            button { class: "link", r#type: "button", "aria-label": "Remove the one from {place} from the list",
+                                onclick: move |_| { app.act(Action::MessageSave { space: one.space, channel: one.channel, message: one.id, saved: false }); gone.write().insert(one.id); },
+                                "Remove"
+                            }
+                        }
+                    }
+                }
+                match more() {
+                    None => rsx! { p { class: "quiet", "Loading…" } },
+                    Some(true) => rsx! { button { class: "wide", r#type: "button", onclick: move |_| fetch(all.peek().last().map(|one| one.id)), "Show more" } },
+                    Some(false) => rsx! {},
+                }
+            }
+        }
+    }
+}

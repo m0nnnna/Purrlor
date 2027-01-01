@@ -196,3 +196,33 @@ async fn a_link_to_something_marked_gives_nothing_away(db: PgPool) {
     let page = server.http.get(format!("http://{}/p/{post}", server.address)).send().await.unwrap().text().await.unwrap();
     assert!(!page.contains("claws"), "{page}");
 }
+
+#[sqlx::test]
+async fn messages_are_saved_for_oneself(db: PgPool) {
+    let Den { server, space, channel, mut mochi, mut luna, mut tofu, .. } = den(db).await;
+    let (first, _) = tofu.live.say(space, channel, "the good sardines").await;
+    let (second, _) = tofu.live.say(space, channel, "the warm radiator").await;
+    let save = |message, saved| Action::MessageSave { space, channel, message, saved };
+    for message in [first, second, second] {
+        luna.ok(save(message, true)).await;
+    }
+    let listed = async |cat: &mut Cat, before| {
+        let Ok(Answer::Saved { saved, more }) = cat.live.get(Query::Saved { before }).await else { panic!() };
+        assert!(!more);
+        saved.into_iter().map(|one| (one.id, one.message.map(|message| message.text))).collect::<Vec<_>>()
+    };
+    let text = |text: &str| Some(text.to_owned());
+    assert_eq!(listed(&mut luna, None).await, [(second, text("the warm radiator")), (first, text("the good sardines"))]);
+    assert_eq!(listed(&mut luna, Some(second)).await, [(first, text("the good sardines"))]);
+    assert_eq!(listed(&mut tofu, None).await, [], "nobody else has it");
+    let (_, frames) = server.hello(&luna.token, &[], 0).await;
+    let FromServer::Snapshot { state: Snapshot::Account { saved, .. }, .. } = &frames[0] else { panic!("{frames:?}") };
+    assert_eq!(saved.len(), 2, "her other devices know");
+    // What is deleted, or in a channel she can't see any more, isn't shown by it.
+    tofu.ok(Action::MessageDelete { space, channel, message: first }).await;
+    assert_eq!(listed(&mut luna, None).await, [(second, text("the warm radiator")), (first, None)]);
+    mochi.ok(Action::ChannelRole { space, channel, role: space, allow: Permissions::default(), deny: [Permission::ChannelSee].into(), clear: Permissions::default() }).await;
+    assert_eq!(listed(&mut luna, None).await, [(second, None), (first, None)]);
+    luna.ok(save(first, false)).await;
+    assert_eq!(listed(&mut luna, None).await, [(second, None)]);
+}

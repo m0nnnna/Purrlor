@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 type Result<T> = rusqlite::Result<T>;
 
-const VERSION: i32 = 8;
+const VERSION: i32 = 9;
 /// What a copy from version 1 lacks. It has no message with files: there were none to be had.
 const TO_2: &str = "
 alter table messages add files blob;
@@ -109,6 +109,10 @@ create table blocked (account blob primary key, name text not null) without rowi
 /// What a copy from version 7 lacks: what this person has covered for themselves.
 const TO_8: &str = "
 create table nsfw_mine (id blob primary key) without rowid;
+";
+/// What a copy from before version 9 lacks: which messages are saved.
+const TO_9: &str = "
+create table saved (id blob primary key) without rowid;
 ";
 
 /// Something waiting to be sent.
@@ -359,6 +363,9 @@ impl Store {
             if version < 8 {
                 tx.execute_batch(TO_8)?;
             }
+            if version < 9 {
+                tx.execute_batch(TO_9)?;
+            }
             tx.pragma_update(None, "user_version", VERSION)?;
             tx.commit()?;
         }
@@ -573,6 +580,11 @@ impl Store {
         self.db.prepare_cached("select id from nsfw_mine")?.query_map([], |row| Ok(Id(row.get(0)?)))?.collect()
     }
 
+    /// The messages this person has saved.
+    pub fn saved(&self) -> Result<Vec<Id>> {
+        self.db.prepare_cached("select id from saved")?.query_map([], |row| Ok(Id(row.get(0)?)))?.collect()
+    }
+
     /// The people this person has blocked, by name.
     pub fn blocked(&self) -> Result<Vec<Account>> {
         self.db.prepare_cached("select account, name from blocked order by name")?.query_map([], |row| Ok(Account { id: Id(row.get(0)?), name: row.get(1)? }))?.collect()
@@ -653,6 +665,7 @@ impl Store {
                 // Hiding someone takes their name, which the server gives. Showing them again needs nothing.
                 Action::PersonBlock { account, blocked: false } => change.set_blocked(&Account { id: account, name: String::new() }, false)?,
                 Action::NsfwMine { id, nsfw } => change.set_nsfw_mine(id, nsfw)?,
+                Action::MessageSave { message, saved, .. } => change.set_saved(message, saved)?,
                 Action::PostsSeen { space, n } => change.set_posts_at(space, PostsAt { last: 0, seen: n })?,
                 _ => {}
             }
@@ -712,7 +725,7 @@ pub fn about(action: &Action) -> (Id, Option<Id>, Option<Id>) {
         Action::PostCreate { post, .. } | Action::PostEdit { post, .. } | Action::PostAudience { post, .. } | Action::PostDelete { post } | Action::PostUnembed { post, .. } | Action::PostLike { post, .. } | Action::PostView { post }
         | Action::CommentCreate { post, .. } | Action::CommentEdit { post, .. } | Action::CommentDelete { post, .. }
         | Action::PostHide { post, .. } | Action::NsfwMark { about: Reported::Post { post } | Reported::Comment { post, .. }, .. } => (post, None, None),
-        Action::NsfwMine { id, .. } => (id, None, None),
+        Action::NsfwMine { id, .. } | Action::MessageSave { message: id, .. } => (id, None, None),
         // Nothing else can be marked.
         Action::NsfwMark { .. } => (Id(Uuid::nil()), None, None),
         Action::ReportCreate { report, .. } | Action::ReportClose { report, .. } => (report, None, None),
@@ -814,7 +827,7 @@ impl Change<'_> {
 
     fn erase(&self) -> Result<()> {
         self.1.set(true);
-        for table in ["logs", "spaces", "roles", "channels", "messages", "emotes", "unknown_events", "outbox", "notes", "levels", "security", "calls", "kept", "pins", "posts_at", "blocked", "nsfw_mine"] {
+        for table in ["logs", "spaces", "roles", "channels", "messages", "emotes", "unknown_events", "outbox", "notes", "levels", "security", "calls", "kept", "pins", "posts_at", "blocked", "nsfw_mine", "saved"] {
             self.0.execute(&format!("delete from {table}"), [])?;
         }
         Ok(())
@@ -1098,6 +1111,16 @@ impl Change<'_> {
     pub fn set_all_nsfw_mine(&self, all: &[Id]) -> Result<()> {
         self.0.execute("delete from nsfw_mine", [])?;
         all.iter().try_for_each(|id| self.set_nsfw_mine(*id, true))
+    }
+
+    pub fn set_saved(&self, id: Id, saved: bool) -> Result<()> {
+        let query = if saved { "insert into saved (id) values (?1) on conflict do nothing" } else { "delete from saved where id = ?1" };
+        self.0.execute(query, [id.0]).map(|_| ())
+    }
+
+    pub fn set_all_saved(&self, all: &[Id]) -> Result<()> {
+        self.0.execute("delete from saved", [])?;
+        all.iter().try_for_each(|id| self.set_saved(*id, true))
     }
 
     pub fn set_all_blocked(&self, people: &[Account]) -> Result<()> {

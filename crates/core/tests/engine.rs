@@ -38,7 +38,7 @@ impl Test {
         test.take(FromServer::Snapshot {
             log: LogId::Account(test.account),
             at: Position { epoch: 1, n: 1 },
-            state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![test.space], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![] },
+            state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![test.space], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![] },
         });
         test.snapshot(1, 10);
         test
@@ -324,7 +324,7 @@ fn someone_else_signing_in_finds_nothing() {
     test.open(10, true, vec![message(10, "private")]);
     let account = Account { id: Id::new(), name: "@luna:purr.example".into() };
     assert!(test.engine.store.place(test.space).unwrap().is_some());
-    test.take(FromServer::Snapshot { log: LogId::Account(account.id), at: Position { epoch: 1, n: 1 }, state: Snapshot::Account { account, spaces: vec![], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![] } });
+    test.take(FromServer::Snapshot { log: LogId::Account(account.id), at: Position { epoch: 1, n: 1 }, state: Snapshot::Account { account, spaces: vec![], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![] } });
     assert!(test.engine.store.spaces().unwrap().is_empty() && test.shown().is_empty());
     assert!(test.engine.store.place(test.space).unwrap().is_none());
     assert_eq!(test.engine.store.logs().unwrap().len(), 1);
@@ -541,14 +541,14 @@ fn a_space_on_its_way_is_known() {
     let account = |n, spaces| FromServer::Snapshot {
         log: LogId::Account(test.account),
         at: Position { epoch: 1, n },
-        state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces, levels: vec![], security: vec![], blocked: vec![], nsfw: vec![] },
+        state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces, levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![] },
     };
     let (two, one) = (account(2, vec![space, other]), account(3, vec![space]));
     test.take(two);
     assert_eq!(known(&test), (false, true));
     test.take(one);
     assert_eq!(known(&test), (false, false));
-    let both = FromServer::Snapshot { log: LogId::Account(test.account), at: Position { epoch: 1, n: 4 }, state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![other], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![] } };
+    let both = FromServer::Snapshot { log: LogId::Account(test.account), at: Position { epoch: 1, n: 4 }, state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![other], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![] } };
     test.take(both);
     assert_eq!(known(&test), (false, true));
     test.take(FromServer::Gone { log: LogId::Space(other) });
@@ -581,7 +581,7 @@ fn a_window_moves_through_a_channel() {
 }
 
 fn a_file() -> File {
-    File { media: format!("purr.example/{}", "a".repeat(64)), name: "cat.png".into(), kind: "image/png".into(), size: 9, width: 4, height: 3, blur: String::new(), key: None }
+    File { media: format!("purr.example/{}", "a".repeat(64)), name: "cat.png".into(), kind: "image/png".into(), size: 9, width: 4, height: 3, blur: String::new(), key: None, voice: None }
 }
 
 fn an_embed(url: &str) -> Embed {
@@ -672,7 +672,7 @@ fn a_saved_copy_from_before_files_is_brought_up_to_date() {
     drop(Store::open(&path).unwrap());
     // As version 1 left it.
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; alter table messages drop column thread; alter table messages drop column marks; alter table messages drop column secret; drop table kept; drop table pins; drop table posts_at; alter table messages drop column files; alter table messages drop column embeds; drop table emotes; alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; drop table calls; pragma user_version = 1; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; alter table messages drop column thread; alter table messages drop column marks; alter table messages drop column secret; drop table kept; drop table pins; drop table posts_at; alter table messages drop column files; alter table messages drop column embeds; drop table emotes; alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; drop table calls; pragma user_version = 1; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     let store = Store::open(&path).unwrap();
     assert_eq!(store.note("at").unwrap().as_deref(), Some("here"));
@@ -686,7 +686,7 @@ fn a_saved_copy_from_before_calls_is_brought_up_to_date() {
     let path = folder.path().join("store.db");
     drop(Store::open(&path).unwrap());
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; alter table messages drop column thread; alter table messages drop column marks; alter table messages drop column secret; drop table kept; drop table pins; drop table posts_at; drop table calls; pragma user_version = 3; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; alter table messages drop column thread; alter table messages drop column marks; alter table messages drop column secret; drop table kept; drop table pins; drop table posts_at; drop table calls; pragma user_version = 3; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     let mut store = Store::open(&path).unwrap();
     assert_eq!(store.note("at").unwrap().as_deref(), Some("here"));
@@ -736,7 +736,7 @@ fn a_saved_copy_from_before_notifications_is_brought_up_to_date() {
     drop(Store::open(&path).unwrap());
     // As version 2 left it.
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; alter table messages drop column thread; alter table messages drop column marks; alter table messages drop column secret; drop table kept; drop table pins; drop table posts_at; alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; drop table calls; pragma user_version = 2; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; alter table messages drop column thread; alter table messages drop column marks; alter table messages drop column secret; drop table kept; drop table pins; drop table posts_at; alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; drop table calls; pragma user_version = 2; insert into notes values ('at', 'here')").unwrap();
     db.execute("insert into messages (id, channel, n, changed, at, author, text, edited, deleted) values (?1, ?2, 1, 1, 1, '@luna:x', 'old', 0, 0)", [vec![1u8; 16], vec![2u8; 16]]).unwrap();
     drop(db);
     let mut store = Store::open(&path).unwrap();
@@ -783,7 +783,7 @@ fn levels_and_mentions_are_kept() {
     test.take(FromServer::Batch { log, epoch: 1, from: 2, to: 2, events, counts: BTreeMap::new() });
     assert_eq!(badge(&test).chosen, None);
     // A snapshot says them all.
-    let state = Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![space], levels: vec![LevelSet { space, channel: Some(channel), level: Level::Mentions }], security: vec![], blocked: vec![], nsfw: vec![] };
+    let state = Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![space], levels: vec![LevelSet { space, channel: Some(channel), level: Level::Mentions }], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![] };
     test.take(FromServer::Snapshot { log, at: Position { epoch: 1, n: 3 }, state });
     assert_eq!((badge(&test).level, test.engine.store.level(space).unwrap()), (Level::Mentions, None));
 }
@@ -828,7 +828,7 @@ fn a_saved_copy_from_before_posts_is_brought_up_to_date() {
     let space = Id::new();
     drop(Store::open(&path).unwrap());
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; alter table messages drop column thread; alter table messages drop column marks; drop table posts_at; pragma user_version = 5; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; alter table messages drop column thread; alter table messages drop column marks; drop table posts_at; pragma user_version = 5; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     let store = Store::open(&path).unwrap();
     assert_eq!(store.note("at").unwrap().as_deref(), Some("here"), "nothing was thrown away");
@@ -925,7 +925,7 @@ fn a_saved_copy_from_before_threads_is_brought_up_to_date() {
     let path = dir.path().join("purrlor.db");
     drop(Store::open(&path).unwrap());
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; alter table messages drop column thread; alter table messages drop column marks; pragma user_version = 6; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; alter table messages drop column thread; alter table messages drop column marks; pragma user_version = 6; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     let store = Store::open(&path).unwrap();
     assert_eq!(store.note("at").unwrap().as_deref(), Some("here"), "nothing was thrown away");
@@ -938,7 +938,7 @@ fn a_saved_copy_from_before_covers_is_brought_up_to_date() {
     let path = dir.path().join("purrlor.db");
     drop(Store::open(&path).unwrap());
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop table nsfw_mine; pragma user_version = 7; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("drop table nsfw_mine; drop table saved; pragma user_version = 7; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     for _ in 0..2 {
         let store = Store::open(&path).unwrap();
@@ -1048,7 +1048,7 @@ fn what_someone_covers_for_themselves_is_known() {
     let event = event(2, None, Change::NsfwMine { id: post, nsfw: false });
     test.take(FromServer::Batch { log: mine, epoch: 1, from: 2, to: 2, events: vec![event], counts: BTreeMap::new() });
     assert!(test.engine.store.nsfw_mine().unwrap().is_empty());
-    test.take(FromServer::Snapshot { log: mine, at: Position { epoch: 1, n: 9 }, state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![test.space], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![post] } });
+    test.take(FromServer::Snapshot { log: mine, at: Position { epoch: 1, n: 9 }, state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![test.space], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![post], saved: vec![] } });
     assert_eq!(test.engine.store.nsfw_mine().unwrap(), [post]);
 }
 
@@ -1073,6 +1073,19 @@ fn who_is_blocked_is_known() {
     test.engine.act(Action::PersonBlock { account: luna.id, blocked: false }, 1).unwrap();
     assert!(test.engine.store.blocked().unwrap().is_empty(), "at once");
     test.take(told(3, true));
-    test.take(FromServer::Snapshot { log: mine, at: Position { epoch: 1, n: 9 }, state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![test.space], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![] } });
+    test.take(FromServer::Snapshot { log: mine, at: Position { epoch: 1, n: 9 }, state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![test.space], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![] } });
     assert!(test.engine.store.blocked().unwrap().is_empty());
+}
+
+#[test]
+fn a_saved_copy_from_before_saved_messages_is_brought_up_to_date() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("purrlor.db");
+    drop(Store::open(&path).unwrap());
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("drop table saved; pragma user_version = 8; insert into notes values ('at', 'here')").unwrap();
+    drop(db);
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.note("at").unwrap().as_deref(), Some("here"), "nothing was thrown away");
+    assert!(store.saved().unwrap().is_empty());
 }

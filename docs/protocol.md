@@ -248,6 +248,11 @@ all use it, so they can't come to disagree. An event that isn't newer than the m
   thread, for who can see it: what an app goes by when a report or a list points at something it doesn't hold.
 - **Pins:** `message.pin { message, pinned }`, with `message.pin`. 100 in a channel. `get pins { space, channel }` answers
   `messages`, newest first.
+- **Saved messages:** `message.save { space, channel, message, saved }` puts a message on a list of one's own, or takes it off.
+  It is the event `message.saved` of the account's log, and its snapshot has the IDs as `saved`. Nobody else is told. At
+  most 1,000. `get saved { before? }` answers `saved { saved: [{ id, space, channel, at, message? }], more }`, last saved
+  first. Without `message` it was deleted, the person can't see it any more, or it is in a Space of another server that
+  this one has no copy of: then `get message` may have it. A DM's is encrypted as ever.
 - **Threads:** a message sent with `thread` is an answer to that one, and isn't shown among the channel's. One level
   only. `get thread { space, channel, message, before? }` answers `thread { root, messages, more }`, a page of the newest
   before `before` with the oldest first, and `get threads { space, channel, before? }` the messages that have one,

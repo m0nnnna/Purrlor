@@ -3328,6 +3328,25 @@ const parts = {
     await pepper.keyboard.press('Escape');
     await shot(pepper, 'marks-phone');
 
+    // Saved for oneself, and found again from the menu on one's own icon.
+    await moreOf(pepper, 'Fish on Friday');
+    await sheet.getByRole('button', { name: 'Save', exact: true }).click();
+    await moreOf(pepper, 'Fish on Friday');
+    await sheet.getByRole('button', { name: 'Take off your saved ones' }).waitFor();
+    await pepper.keyboard.press('Escape');
+    await theirs.hover();
+    await theirs.getByRole('button', { name: 'Save', exact: true }).click();
+    await shot(mochi, 'marks-tools');
+    await button(mochi, 'You and your settings').click();
+    await mochi.locator('#self-menu').getByRole('button', { name: 'Saved messages' }).click();
+    const saved = mochi.getByRole('dialog', { name: 'Saved messages' });
+    await saved.getByText('#general in Meadow').waitFor();
+    await saved.getByText('Fish on Friday').waitFor();
+    await shot(mochi, 'marks-saved');
+    await saved.getByRole('button', { name: /^Remove the one from/ }).click();
+    await saved.getByText('Nothing saved yet.').waitFor();
+    await mochi.keyboard.press('Escape');
+
     await theirs.hover();
     await theirs.getByRole('button', { name: 'Pin', exact: true }).click();
     await message(pepper, 'Fish on Friday').locator('.pinned').waitFor();

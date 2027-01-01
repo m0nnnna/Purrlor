@@ -154,7 +154,7 @@ export async function fill(at) {
   await felix.say(general, 'What was it?', about('m.thread', root, { is_falling_back: true, 'm.in_reply_to': { event_id: root } }));
   await luna.redact(general, root);
   await mochi.send(general, 'm.room.message', { msgtype: 'm.image', body: 'nap.png', url: green, info: info('image/png', 322, 200) });
-  await mochi.send(general, 'm.room.message', { msgtype: 'm.image', body: 'Look, a sunset', filename: 'sunset.png', file: await mochi.hide(png(300, 180, [240, 120, 60])), info: info('image/png', 300, 180), 'page.codeberg.everypizza.msc4193.spoiler': true });
+  const sunset = await mochi.send(general, 'm.room.message', { msgtype: 'm.image', body: 'Look, a sunset', filename: 'sunset.png', file: await mochi.hide(png(300, 180, [240, 120, 60])), info: info('image/png', 300, 180), 'page.codeberg.everypizza.msc4193.spoiler': true });
   await mochi.send(general, 'm.room.message', { msgtype: 'm.audio', body: 'Voice message.ogg', url: await mochi.upload(Buffer.concat([Buffer.from('OggS'), Buffer.alloc(40, 1)]), 'audio/ogg'), info: { mimetype: 'audio/ogg', size: 44, duration: 2500 }, 'org.matrix.msc3245.voice': {}, 'org.matrix.msc1767.audio': { duration: 2500, waveform: [0, 512, 1024] } });
   await mochi.send(general, 'm.room.message', { msgtype: 'm.file', body: 'notes.txt', url: await mochi.upload(Buffer.from('Buy tuna.\n'), 'text/plain'), info: { mimetype: 'text/plain', size: 10 } });
   await mochi.send(general, 'm.room.message', { msgtype: 'm.image', body: 'old.png', url: `mxc://${DOMAIN}/alsolostforever` });
@@ -162,6 +162,7 @@ export async function fill(at) {
   await felix.send(general, 'm.room.message', { msgtype: 'm.emote', body: 'yawns' });
   await mochi.say(general, 'Everyone @room come here', { 'm.mentions': { room: true } });
   await mochi.say(general, `${'A long story. '.repeat(700)}The end.`);
+  await luna.keep('xyz.nekous.saved_messages', { items: [{ roomId: general, eventId: sunset, savedAt: 1700000000000 }, { roomId: general, eventId: '$nothing', savedAt: 1700000000001 }] });
   const poll = await mochi.send(general, 'org.matrix.msc3381.poll.start', { 'org.matrix.msc1767.text': 'Nap?', 'org.matrix.msc3381.poll.start': { question: { 'org.matrix.msc1767.text': 'Nap?' }, kind: 'org.matrix.msc3381.poll.disclosed', max_selections: 1, answers: [{ id: 'y', 'org.matrix.msc1767.text': 'Yes' }, { id: 'n', 'org.matrix.msc1767.text': 'No' }] } });
   const vote = (who, answers) => who.send(general, 'org.matrix.msc3381.poll.response', { ...about('m.reference', poll), 'org.matrix.msc3381.poll.response': { answers } });
   await vote(luna, ['n']);

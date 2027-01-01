@@ -7,7 +7,7 @@ use serde_json::json;
 
 use crate::{
     around::{Seen, Standing, Writers, seen, use_around}, call::{CallBar, Stage, use_calls}, dms, embeds::Embeds, emotes::{self, Drawn, Emotes, Picker, Suggestions}, files::{self, Files},
-    marks::{self, Picking, Reactions}, mentions::{self, Marks, Offers}, nsfw::{Covers, Plate, Tag, Toggle, use_covers}, page::{self, use_page}, people::{self, use_blocked}, polls::{NewPoll, PollCard}, shell::icon,
+    marks::{self, Picking, Reactions}, mentions::{self, Marks, Offers}, nsfw::{Covers, Plate, Tag, Toggle, use_covers}, page::{self, use_page}, people::{self, use_blocked}, polls::{NewPoll, PollCard}, saved::{Kept, use_kept}, shell::icon,
     state::{Ask, At, Found, Open, color, may, use_app, use_crowd}, threads::{ThreadList, ThreadPanel}, ui::{Avatar, Dialog, Icon}, upload::{Chosen, use_uploads}, voice::Recorder, words,
 };
 
@@ -754,6 +754,8 @@ enum Deed {
     Pin,
     Copy,
     Forward,
+    /// On this person's own list, or off it.
+    Save,
     Edit,
     Nsfw,
     /// Covered for this person only.
@@ -771,6 +773,7 @@ impl Deed {
             Self::Pin => "pin",
             Self::Copy => "copy",
             Self::Forward => "forward",
+            Self::Save => "bookmark",
             Self::Edit => "pencil",
             Self::Nsfw | Self::NsfwMine => "eye-off",
             Self::Delete => "trash",
@@ -778,7 +781,7 @@ impl Deed {
         }
     }
 
-    fn name(self, message: &Message, covers: Covers) -> &'static str {
+    fn name(self, message: &Message, covers: Covers, kept: Kept) -> &'static str {
         match self {
             Self::Nsfw if message.marks.nsfw => "Not NSFW",
             Self::Nsfw => "Mark as NSFW",
@@ -791,6 +794,8 @@ impl Deed {
             Self::Pin => "Pin",
             Self::Copy => "Copy the text",
             Self::Forward => "Forward",
+            Self::Save if kept.has(message.id) => "Take off your saved ones",
+            Self::Save => "Save",
             Self::Edit => "Edit",
             Self::Delete => "Delete",
             Self::Report => "Report",
@@ -814,6 +819,7 @@ fn deeds(app: crate::state::App, covers: Covers, talk: Talk, message: &Message, 
         (Deed::Pin, can(Permission::MessagePin)),
         (Deed::Copy, !message.text.is_empty()),
         (Deed::Forward, !is_closed(message) && message.marks.poll.is_none()),
+        (Deed::Save, true),
         (Deed::Edit, mine && send && !is_closed(message) && message.marks.poll.is_none()),
         (Deed::Nsfw, marks),
         (Deed::NsfwMine, covers.is_mine(message.id) || !(marks || mine || message.marks.nsfw)),
@@ -830,15 +836,16 @@ struct Doing {
     emotes: Memo<Vec<purrlor_core::protocol::Emote>>,
     crowd: Memo<crate::state::Crowd>,
     covers: Covers,
+    kept: Kept,
 }
 
 fn use_doing() -> Doing {
-    Doing { app: use_app(), talk: use_context(), emotes: use_context::<Emotes>().0, crowd: use_crowd(), covers: use_covers() }
+    Doing { app: use_app(), talk: use_context(), emotes: use_context::<Emotes>().0, crowd: use_crowd(), covers: use_covers(), kept: use_kept() }
 }
 
 impl Doing {
     fn act(self, deed: Deed, message: &Message, mut adding: Signal<bool>) {
-        let Self { app, talk, emotes, crowd, covers } = self;
+        let Self { app, talk, emotes, crowd, covers, kept } = self;
         let (mut reply, mut editing) = (talk.reply, talk.editing);
         let Talk { space, channel, .. } = talk;
         let id = message.id;
@@ -857,6 +864,7 @@ impl Doing {
                 page::call("copy", &[json!(text::without_emotes(&message.text, &emotes.peek()))]);
                 app.say("Copied.");
             }
+            Deed::Save => app.act(Action::MessageSave { space, channel, message: id, saved: !kept.has(id) }),
             Deed::Forward => app.show(Open::Forward(Box::new(message.clone()), space)),
             Deed::Edit => editing.set(Some(id)),
             Deed::Nsfw => {
@@ -898,7 +906,7 @@ fn Tools(message: Message, root: bool, adding: Signal<bool>, sheet: Signal<bool>
                 }
             }
             for deed in shown {
-                button { key: "{deed:?}", class: if deed == Deed::Delete { "danger" }, r#type: "button", title: deed.name(&message, covers), "aria-label": deed.name(&message, covers),
+                button { key: "{deed:?}", class: if deed == Deed::Delete { "danger" }, r#type: "button", title: deed.name(&message, covers, doing.kept), "aria-label": deed.name(&message, covers, doing.kept),
                     onclick: {
                         let message = message.clone();
                         move |_| doing.act(deed, &message, adding)
@@ -932,7 +940,7 @@ fn Sheet(message: Message, root: bool, adding: Signal<bool>, sheet: Signal<bool>
                                 sheet.set(false);
                             }
                         },
-                        Icon { name: deed.icon() } {deed.name(&message, doing.covers)}
+                        Icon { name: deed.icon() } {deed.name(&message, doing.covers, doing.kept)}
                     }
                 }
             }

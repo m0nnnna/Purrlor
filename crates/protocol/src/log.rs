@@ -148,6 +148,9 @@ pub enum Change as ReadChange {
     /// They want a post, comment or message covered as not safe for work, for themselves only, or no more.
     #[serde(rename = "nsfw.mine")]
     NsfwMine { id: Id, nsfw: bool },
+    /// They have saved a message to find it again, or taken it off that list.
+    #[serde(rename = "message.saved")]
+    MessageSaved { message: Id, saved: bool },
     /// How much they want to hear from a Space or a channel. Without one it goes back to the default.
     #[serde(rename = "notify.level")]
     Level {
@@ -413,6 +416,9 @@ pub enum Snapshot as ReadSnapshot {
         /// What they have covered for themselves.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         nsfw: Vec<Id>,
+        /// The messages they have saved.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        saved: Vec<Id>,
     },
     /// Only the channels this person can see. `me` is their own membership.
     Space {
@@ -436,4 +442,19 @@ impl Space {
     pub fn standing<'a>(&self, roles: &'a [Role], member: &'a Member) -> Standing<'a> {
         Standing { space: self.id, owner: self.owner, dm: self.dm.is_some(), roles, member }
     }
+}
+
+/// How many messages someone can save.
+pub const MAX_SAVED: i64 = 1000;
+
+/// A message someone has saved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Saved {
+    pub id: Id,
+    pub space: Id,
+    pub channel: Id,
+    pub at: i64,
+    /// Not there if it was deleted, they can't see it any more, or this server has no copy of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<Message>,
 }

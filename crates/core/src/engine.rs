@@ -989,7 +989,7 @@ impl Engine {
 
     fn snapshot(&mut self, log: LogId, at: Position, state: Snapshot) -> Stored<()> {
         match state {
-            Snapshot::Account { account, spaces, levels, security, blocked, nsfw } => {
+            Snapshot::Account { account, spaces, levels, security, blocked, nsfw, saved } => {
                 self.store.write(|change| {
                     change.set_account(&account)?;
                     change.set_spaces(&spaces)?;
@@ -997,6 +997,7 @@ impl Engine {
                     change.set_security(&security)?;
                     change.set_all_blocked(&blocked)?;
                     change.set_all_nsfw_mine(&nsfw)?;
+                    change.set_all_saved(&saved)?;
                     change.move_to(log, at)
                 })?;
                 self.listed = true;
@@ -1136,6 +1137,7 @@ fn apply(change: &Change, log: LogId, event: &Event, what: Option<What>) -> Stor
             What::Security { what, session } => change.add_security(&SecurityNote { n: event.n, at: event.at, what, session }),
             What::PersonBlocked { person, blocked } => change.set_blocked(&person, blocked),
             What::NsfwMine { id, nsfw } => change.set_nsfw_mine(id, nsfw),
+            What::MessageSaved { message, saved } => change.set_saved(message, saved),
             What::SecuritySeen { n } => change.security_seen(n),
             What::PostsSeen { space, n } => change.set_posts_at(space, PostsAt { last: 0, seen: n }),
             What::SpaceJoined { space } => change.set_coming(space, true),
