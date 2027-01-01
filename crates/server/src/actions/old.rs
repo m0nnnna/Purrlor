@@ -4,8 +4,11 @@ use purrlor_protocol::{ByteBuf, MAX_OLD, MOST_OLD};
 
 impl Doing<'_> {
     pub(super) async fn old_keep(&mut self, id: Id, sealed: ByteBuf, files: Vec<String>) -> Done {
-        if sealed.is_empty() || files.len() > 1000 {
+        if files.len() > 1000 || (sealed.is_empty() && !files.is_empty()) {
             return Err(Code::BadRequest.into());
+        }
+        if sealed.is_empty() {
+            return self.old_gone(id).await;
         }
         if sealed.len() > MAX_OLD {
             return Err(Code::TooLarge.into());
@@ -30,6 +33,17 @@ impl Doing<'_> {
         self.freed.extend(before);
         // Their other devices only have to know that there is something.
         if count == 0 { self.keys_changed().await } else { Ok((mine, last)) }
+    }
+
+    /// Lets one piece go, or none if it isn't there.
+    async fn old_gone(&mut self, id: Id) -> Done {
+        let (mine, account) = (LogId::Account(self.who.account), self.who.account.0);
+        let last = self.write.lock(mine).await?;
+        let files: Vec<String> = sqlx::query_scalar("delete from old_message_files where account = $1 and message = $2 returning hash").bind(account).bind(id.0).fetch_all(self.write.db()).await?;
+        self.freed.extend(files);
+        let gone = sqlx::query("delete from old_messages where account = $1 and id = $2").bind(account).bind(id.0).execute(self.write.db()).await?;
+        let left: bool = sqlx::query_scalar("select exists (select from old_messages where account = $1)").bind(account).fetch_one(self.write.db()).await?;
+        if gone.rows_affected() > 0 && !left { self.keys_changed().await } else { Ok((mine, last)) }
     }
 
     pub(super) async fn old_drop(&mut self) -> Done {

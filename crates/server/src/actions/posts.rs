@@ -1,7 +1,7 @@
 //! Posts, comments, likes, follows and profiles.
 use std::collections::{BTreeMap, BTreeSet};
 
-use purrlor_protocol::{Audience, Background, Happened, MAX_BIO, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_FOLLOWS, MAX_PEOPLE, MAX_POST_FILES, MAX_SIGNATURE, MAX_TITLE, MAX_VIDEOS, Page, PageBlock, PageStyle, Person, Shows, TAG_SCALE, Tagged, MAX_TAGGED, Taking, Told, Video, VideoChange, text::Mention};
+use purrlor_protocol::{Audience, Background, Happened, MAX_BIO, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_FOLLOWS, MAX_PEOPLE, MAX_POST_FILES, MAX_SIGNATURE, MAX_TITLE, MAX_VIDEOS, Nsfw, Page, PageBlock, PageStyle, Person, Shows, TAG_SCALE, Tagged, MAX_TAGGED, Taking, Told, Video, VideoChange, text::Mention};
 
 use super::*;
 use crate::{pages, posts::{audience, heeds, seen, sees}};
@@ -487,21 +487,21 @@ impl Doing<'_> {
 
     pub(super) async fn post_nsfw(&mut self, id: Id, nsfw: bool) -> Done {
         let (there, here) = self.visible(id).await?;
-        let (marked, forced, away): (bool, bool, bool) = sqlx::query_as("select nsfw, nsfw_forced, home is not null from posts where id = $1").bind(id.0).fetch_one(self.write.db()).await?;
+        let (author, moderator, away): (bool, bool, bool) = sqlx::query_as("select nsfw, nsfw_forced, home is not null from posts where id = $1").bind(id.0).fetch_one(self.write.db()).await?;
         let mine = there.account == self.who.account.0;
         // The author's word and a moderator's are kept apart. Only a moderator takes back a moderator's.
-        let new = match (mine, nsfw) {
-            (true, true) => (true, forced),
-            (true, false) if forced && !self.moderates(&there, here.as_ref()) => return Err(Code::Forbidden.into()),
-            (false, true) => (marked, true),
-            // What another server says of its post isn't changed here.
-            (_, false) => (marked && away, false),
-        };
-        if new != (marked, forced) || !(mine || self.moderates(&there, here.as_ref())) {
+        if mine && !nsfw && moderator && !self.moderates(&there, here.as_ref()) {
+            return Err(Code::Forbidden.into());
+        }
+        let was = Nsfw { author, moderator };
+        let mut new = was.after(nsfw, mine);
+        // What another server says of its post isn't changed here.
+        new.author |= author && away;
+        if new != was || !(mine || self.moderates(&there, here.as_ref())) {
             if !mine {
                 self.moderate(id, &there, here.as_ref(), if nsfw { "post.nsfw" } else { "post.nsfw_off" }, there.account).await?;
             }
-            sqlx::query("update posts set nsfw = $2, nsfw_forced = $3 where id = $1").bind(id.0).bind(new.0).bind(new.1).execute(self.write.db()).await?;
+            sqlx::query("update posts set nsfw = $2, nsfw_forced = $3 where id = $1").bind(id.0).bind(new.author).bind(new.moderator).execute(self.write.db()).await?;
         }
         self.done().await
     }
@@ -510,19 +510,18 @@ impl Doing<'_> {
     pub(super) async fn comment_nsfw(&mut self, post: Id, id: Id, nsfw: bool) -> Done {
         let (there, here) = self.visible(post).await?;
         let row: Option<(Uuid, bool, bool)> = sqlx::query_as("select account, nsfw, nsfw_forced from comments where id = $1 and post = $2").bind(id.0).bind(post.0).fetch_optional(self.write.db()).await?;
-        let (by, marked, forced) = row.ok_or(Code::NotFound)?;
+        let (by, author, moderator) = row.ok_or(Code::NotFound)?;
         let (mine, own) = (by == self.who.account.0, there.account == self.who.account.0);
-        let new = match (mine, nsfw) {
-            (true, true) => (true, forced),
-            (true, false) if forced && !own && !self.moderates(&there, here.as_ref()) => return Err(Code::Forbidden.into()),
-            (false, true) => (marked, true),
-            (_, false) => (false, false),
-        };
-        if new != (marked, forced) || !(mine || own || self.moderates(&there, here.as_ref())) {
+        if mine && !nsfw && moderator && !own && !self.moderates(&there, here.as_ref()) {
+            return Err(Code::Forbidden.into());
+        }
+        let was = Nsfw { author, moderator };
+        let new = was.after(nsfw, mine);
+        if new != was || !(mine || own || self.moderates(&there, here.as_ref())) {
             if !mine && !own {
                 self.moderate(post, &there, here.as_ref(), if nsfw { "comment.nsfw" } else { "comment.nsfw_off" }, by).await?;
             }
-            sqlx::query("update comments set nsfw = $2, nsfw_forced = $3 where id = $1").bind(id.0).bind(new.0).bind(new.1).execute(self.write.db()).await?;
+            sqlx::query("update comments set nsfw = $2, nsfw_forced = $3 where id = $1").bind(id.0).bind(new.author).bind(new.moderator).execute(self.write.db()).await?;
         }
         self.done().await
     }

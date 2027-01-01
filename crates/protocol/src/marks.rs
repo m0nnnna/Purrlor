@@ -36,6 +36,40 @@ pub struct Marks {
     /// A moderator says so, and the author can't take that back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nsfw_forced: bool,
+    /// Its author says so too, which stays when a moderator takes back theirs. Only said beside `nsfw_forced`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nsfw_own: bool,
+}
+
+/// Who says that something is not safe for work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Nsfw {
+    pub author: bool,
+    pub moderator: bool,
+}
+
+impl Nsfw {
+    /// From the three fields that a message, a post and a comment have.
+    pub fn of(nsfw: bool, forced: bool, own: bool) -> Self {
+        Self { author: nsfw && (own || !forced), moderator: nsfw && forced }
+    }
+
+    /// And back to them.
+    pub fn fields(self) -> (bool, bool, bool) {
+        (self.author || self.moderator, self.moderator, self.author && self.moderator)
+    }
+
+    /// What it is after its author (`mine`) or a moderator marked it or took that back. Whether they may isn't asked.
+    pub fn after(self, nsfw: bool, mine: bool) -> Self {
+        match (nsfw, mine) {
+            (true, true) => Self { author: true, ..self },
+            (true, false) => Self { moderator: true, ..self },
+            // An author who may take back a moderator's wants none at all.
+            (false, true) => Self::default(),
+            // First the moderators' own word, and what the author said only after that.
+            (false, false) => Self { author: self.author && self.moderator, moderator: false },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,7 +200,7 @@ impl Message {
             Change::MessageEmbeds { embeds, .. } => self.embeds.clone_from(embeds),
             Change::MessageReacted { what, on, .. } => self.marks.react(what, by, *on),
             Change::MessagePinned { pinned, .. } => self.marks.pinned = *pinned,
-            Change::MessageNsfw { nsfw, forced, .. } => (self.marks.nsfw, self.marks.nsfw_forced) = (*nsfw, *nsfw && *forced),
+            Change::MessageNsfw { nsfw, forced, own, .. } => (self.marks.nsfw, self.marks.nsfw_forced, self.marks.nsfw_own) = (*nsfw, *nsfw && *forced, *nsfw && *forced && *own),
             Change::PollVoted { options, .. } => if let Some(poll) = &mut self.marks.poll {
                 poll.vote(by, options);
             },
@@ -229,6 +263,25 @@ mod tests {
         assert!(root.follow(5, 50, LUNA, &Change::MessageDeleted { id: first.id, thread: Some(root.id) }));
         assert_eq!(root.marks.replies.unwrap().count, 1);
         assert!(!root.follow(6, 60, LUNA, &Change::MessageReacted { id: root.id, what: "❤️".into(), on: true }));
+    }
+
+    #[test]
+    fn the_author_and_a_moderator_each_have_their_say() {
+        let none = Nsfw::default();
+        let (author, moderator) = (none.after(true, true), none.after(true, false));
+        let both = author.after(true, false);
+        assert_eq!([none, author, moderator, both].map(Nsfw::fields), [(false, false, false), (true, false, false), (true, true, false), (true, true, true)]);
+        assert_eq!((both, both.after(false, false), author.after(false, false), moderator.after(false, false)), (moderator.after(true, true), author, none, none));
+        assert_eq!((both.after(false, true), both.after(true, false)), (none, both), "an author who is a moderator takes back all of it");
+        for one in [none, author, moderator, both] {
+            let (nsfw, forced, own) = one.fields();
+            assert_eq!(Nsfw::of(nsfw, forced, own), one);
+        }
+        // A server that doesn't say whose it is: a moderator's alone.
+        assert_eq!(Nsfw::of(true, true, false), moderator);
+        let mut said = message(1);
+        assert!(said.follow(2, 2, LUNA, &Change::MessageNsfw { id: said.id, nsfw: true, forced: true, own: true }) && said.marks.nsfw_own);
+        assert!(said.follow(3, 3, LUNA, &Change::MessageNsfw { id: said.id, nsfw: true, forced: false, own: false }) && said.marks.nsfw && !said.marks.nsfw_forced && !said.marks.nsfw_own);
     }
 
     #[test]

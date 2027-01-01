@@ -196,6 +196,21 @@ http {
   await shot('messages');
   told('the open page leads over, signs in by itself, and the DM comes along');
 
+  // Moved once more: what is here already isn't there twice.
+  const moved = () => server.sql('select count(*) from old_messages');
+  const before = moved();
+  await page.goto(`${origin}/old/?move`);
+  await role('your-data-move-start').click();
+  await role('your-data-move-on').click();
+  await page.waitForURL(`${origin}/old-messages`);
+  await page.getByText('All your old messages are here.', { exact: true }).waitFor();
+  assert.equal(await page.locator('.channel.dm button', { hasText: 'Mochi' }).count(), 1);
+  await page.locator('.channel.dm button', { hasText: 'Mochi' }).click();
+  await page.locator('.piece', { hasText: 'the fish is under the sofa' }).waitFor();
+  assert.equal(await page.locator('.piece .line', { hasText: 'the fish is under the sofa' }).count(), 1);
+  assert.equal(moved(), before);
+  told('moving them again leaves one copy');
+
   // Back to the old one to look something up, and over again.
   await page.getByRole('button', { name: 'You and your settings' }).click();
   await page.getByRole('link', { name: 'The old Purrlor' }).click();

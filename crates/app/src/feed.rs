@@ -574,7 +574,7 @@ mod tests {
 
     fn kept(numbers: &[i64], ids: &[Id]) -> Kept {
         let by = Person { account: Id::new(), name: "@a:x".into(), display: String::new(), avatar: None, color: None };
-        let posts = numbers.iter().map(|&n| Rc::new(Post { pinned: false, muted: false, id: ids[n as usize], n, at: 0, by: by.clone(), audience: Audience::Public, video: None, text: String::new(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 0, comments: 0, reposts: 0, liked: false, reposted: None, repost: false, original: None, nsfw: false, nsfw_forced: false, hidden: false })).collect();
+        let posts = numbers.iter().map(|&n| Rc::new(Post { pinned: false, muted: false, id: ids[n as usize], n, at: 0, by: by.clone(), audience: Audience::Public, video: None, text: String::new(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 0, comments: 0, reposts: 0, liked: false, reposted: None, repost: false, original: None, nsfw: false, nsfw_forced: false, nsfw_own: false, hidden: false })).collect();
         Kept { posts, more: true, at: numbers.first().copied().unwrap_or(0) }
     }
 

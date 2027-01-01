@@ -112,13 +112,15 @@ pub enum Change as ReadChange {
     MessageReacted { id: Id, what: String, on: bool },
     #[serde(rename = "message.pinned")]
     MessagePinned { id: Id, pinned: bool },
-    /// It was marked not safe for work, or that was taken back. `forced`: by a moderator.
+    /// It was marked not safe for work, or that was taken back. `forced`: by a moderator, and with `own` by its author too.
     #[serde(rename = "message.nsfw")]
     MessageNsfw {
         id: Id,
         nsfw: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         forced: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        own: bool,
     },
     /// What whoever did it chooses now, in place of what they chose before.
     #[serde(rename = "poll.voted")]

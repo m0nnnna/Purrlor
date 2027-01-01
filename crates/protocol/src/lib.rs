@@ -28,7 +28,7 @@ pub use directory::{BADGE, Badge, Directory, MAX_ALL_SHARED, MAX_BADGES, MAX_BUG
 pub use can::{Permission, Permissions, Standing};
 pub use frames::{Action, Address, Answer, Code, Failure, FromApp, FromServer, Here, Hit, Limits, MAX_STATUS, MAX_TYPING, Presence, Query, Status};
 pub use id::{Id, LogId, ParseError};
-pub use marks::{MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_PINS, MAX_REACTIONS, Marks, Poll, Reaction, Replies, is_reaction};
+pub use marks::{MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_PINS, MAX_REACTIONS, Marks, Nsfw, Poll, Reaction, Replies, is_reaction};
 pub use media::{Embed, EmbedKind, LinksAs, MAX_CARRIED, Previews, carried, is_carried, Emote, FRAMES, File, MAX_EMBEDS, MAX_EMOTE_SIZE, MAX_EMOTES, MAX_FILES, MAX_SEARCH, MAX_TAGGED, MAX_VOICE, MAX_WAVE, PART, Playable, Player, Shows, TAG_SCALE, Tagged, Voice, hash_of, is_audio, is_emote_name, is_hash, playable, player_address, shows, Used};
 pub use secret::{AccountKeys, Asking, ByteBuf, Device, DeviceKeys, Dm, LOW_PACKAGES, MAX_BODY, MAX_DM, MAX_OLD, MAX_PACKAGES, MAX_WELCOME, MOST_OLD, Mls, MyKeys, PersonKeys, Seal, Secret, Starts};
 pub use notify::{FeedPicture, Hearing, MAX_DIM, Level, LevelSet, MAX_PEOPLE, MAX_ROLES, MAX_KEYWORD, MAX_KEYWORDS, Mentions, Notice, SecurityNote, security_words};

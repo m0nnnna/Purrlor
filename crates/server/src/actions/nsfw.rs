@@ -1,6 +1,6 @@
 //! What is not safe for work, and posts that moderators hide. `docs/protocol.md`, "Not safe for work".
 use super::*;
-use purrlor_protocol::{MAX_NSFW, Reported};
+use purrlor_protocol::{MAX_NSFW, Nsfw, Reported};
 
 impl Doing<'_> {
     pub(super) async fn nsfw_mark(&mut self, about: Reported, nsfw: bool) -> Done {
@@ -21,14 +21,16 @@ impl Doing<'_> {
         if !moderates && (!mine || (marks.nsfw_forced && !nsfw)) {
             return Err(Code::Forbidden.into());
         }
-        let forced = nsfw && (marks.nsfw_forced || !mine);
-        if (marks.nsfw, marks.nsfw_forced) == (nsfw, forced) {
+        let was = Nsfw::of(marks.nsfw, marks.nsfw_forced, marks.nsfw_own);
+        let new = was.after(nsfw, mine);
+        if new == was {
             return Ok((LogId::Space(space), message.changed));
         }
         if !mine {
             self.note(space, if nsfw { "message.nsfw" } else { "message.nsfw_off" }, &message.by, &there.name).await?;
         }
-        self.mark(space, channel, message, Change::MessageNsfw { id, nsfw, forced }).await
+        let (nsfw, forced, own) = new.fields();
+        self.mark(space, channel, message, Change::MessageNsfw { id, nsfw, forced, own }).await
     }
 
     /// Covers something for this person, or no more. Whether it is there isn't said: they had it from somewhere.

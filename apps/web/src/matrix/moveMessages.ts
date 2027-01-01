@@ -18,7 +18,8 @@ export const MAGIC = 'purrlor messages 1\n';
 
 export type MovedFile = { name: string; type: string; from: number; size: number };
 export type MovedMessage = { at: number; by: string; me?: true; text: string; files?: MovedFile[]; lost?: string[] };
-export type MovedTalk = { name: string; dm: boolean; people: string[]; messages: MovedMessage[] };
+/** `room` is how the new app knows a conversation again that it has from an earlier file. */
+export type MovedTalk = { room: string; name: string; dm: boolean; people: string[]; messages: MovedMessage[] };
 export type MoveIndex = { id: string; from: string; at: number; talks: MovedTalk[] };
 
 export type MoveProgress = { step: 'rooms' | 'files'; done: number; total: number };
@@ -161,7 +162,7 @@ export async function buildMove(mx: MatrixClient, { includeFiles, onProgress, si
     });
     const space = spaceId ? mx.getRoom(spaceId)?.name : undefined;
     const people = room.getMembers().filter((member) => member.userId !== me && ['join', 'invite', 'leave'].includes(member.membership ?? '')).map((member) => member.rawDisplayName || member.userId);
-    talks.push({ name: space ? `${space}: ${room.name}` : room.name || room.roomId, dm: direct.has(room.roomId), people: people.slice(0, 100), messages });
+    talks.push({ room: room.roomId, name: space ? `${space}: ${room.name}` : room.name || room.roomId, dm: direct.has(room.roomId), people: people.slice(0, 100), messages });
     counts.messages += messages.length;
   }
   counts.talks = talks.length;

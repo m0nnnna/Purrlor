@@ -894,10 +894,10 @@ window.purrlor = (() => {
         pieces.at(-1).push(line);
         bytes += own;
       }
-      return { name: worded(talk.name, 200) || 'Conversation', dm: talk.dm === true, people: listed(talk.people).slice(0, 100).map((name) => worded(name, 200)), pieces };
+      return { room: worded(talk.room, 300), name: worded(talk.name, 200) || 'Conversation', dm: talk.dm === true, people: listed(talk.people).slice(0, 100).map((name) => worded(name, 200)), pieces };
     }).filter((talk) => talk.pieces.length);
     if (!talks.length) throw new Error('empty');
-    return { id: index.id, talks, from: files };
+    return { id: index.id, at: counted(index.at), talks, from: files };
   }
 
   /** Reads the file that is chosen for `id`. */
@@ -906,7 +906,7 @@ window.purrlor = (() => {
       try {
         const book = await readBook(file);
         books.set(id, { file, tell, ...book });
-        tell({ by, book: { id: book.id, talks: book.talks.map(({ pieces, ...talk }) => ({ ...talk, pieces: pieces.map((lines) => [lines[0].at, lines.length]) })) } });
+        tell({ by, book: { id: book.id, at: book.at, talks: book.talks.map(({ pieces, ...talk }) => ({ ...talk, pieces: pieces.map((lines) => [lines[0].at, lines.length]) })) } });
       } catch (error) {
         console.info('not read:', error.message);
         tell({ failed: error.message });

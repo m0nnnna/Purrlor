@@ -210,6 +210,9 @@ pub struct Post {
     /// A moderator says so, and the author can't take that back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nsfw_forced: bool,
+    /// Its author says so too, which stays when a moderator takes back theirs. Only said beside `nsfw_forced`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nsfw_own: bool,
     /// A moderator has hidden it. Only the author and moderators still get it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
@@ -312,6 +315,8 @@ pub struct Comment {
     pub nsfw: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nsfw_forced: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nsfw_own: bool,
 }
 
 fn is_none(count: &i64) -> bool {

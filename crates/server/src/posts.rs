@@ -175,7 +175,7 @@ fn post(app: &App, row: Row) -> (Post, Option<Uuid>) {
         id: Id(row.id), n: row.n, at: row.at, by: row.by.person(app), audience: audience(&row.audience, row.space), text: row.text, edited: row.edited,
         files: list(row.files), embeds: list(row.embeds), mentions: list(row.mentions), likes: row.likes, comments: row.comments, reposts: row.reposts,
         liked: row.liked, reposted: row.reposted.map(Id), repost: row.repost, original: None, video,
-        nsfw: row.nsfw || row.nsfw_forced, nsfw_forced: row.nsfw_forced, hidden: row.shut, pinned: row.pinned, muted: row.muted,
+        nsfw: row.nsfw || row.nsfw_forced, nsfw_forced: row.nsfw_forced, nsfw_own: row.nsfw && row.nsfw_forced, hidden: row.shut, pinned: row.pinned, muted: row.muted,
     };
     (post, row.original)
 }
@@ -357,7 +357,7 @@ async fn some_comments(app: &App, db: &mut PgConnection, viewer: Id, post: Id, b
     let comment = |row: CommentRow| {
         let to = row.to_account.zip(row.to_name).map(|(account, name)| Someone { account, name, display: row.to_display, avatar: row.to_avatar, color: None });
         let reply = row.reply.zip(to).map(|(comment, to)| Answered { comment: Id(comment), by: to.person(app) });
-        Comment { id: Id(row.id), n: row.n, at: row.at, by: row.by.person(app), text: row.text, edited: row.edited, reply, files: list(row.files), mentions: list(row.mentions), likes: row.likes, liked: row.liked, nsfw: row.nsfw || row.nsfw_forced, nsfw_forced: row.nsfw_forced }
+        Comment { id: Id(row.id), n: row.n, at: row.at, by: row.by.person(app), text: row.text, edited: row.edited, reply, files: list(row.files), mentions: list(row.mentions), likes: row.likes, liked: row.liked, nsfw: row.nsfw || row.nsfw_forced, nsfw_forced: row.nsfw_forced, nsfw_own: row.nsfw && row.nsfw_forced }
     };
     Ok((rows.into_iter().rev().map(comment).collect(), more))
 }

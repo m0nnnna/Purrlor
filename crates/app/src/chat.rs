@@ -2,12 +2,12 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use purrlor_core::{Place, Shown, now, protocol::{Action, Channel, Code, Id, Kind, MAX_FILES, MAX_TEXT, Level, Message, Permission, Reported, hash_of}, text::{self, Block, Span}};
+use purrlor_core::{Place, Shown, now, protocol::{Action, Channel, Code, Id, Kind, MAX_FILES, MAX_TEXT, Level, Message, Nsfw, Permission, Reported, hash_of}, text::{self, Block, Span}};
 use serde_json::json;
 
 use crate::{
     around::{Seen, Standing, Writers, seen, use_around}, call::{CallBar, Stage, use_calls}, code::{self, Hue}, commands::{self, Meant}, dms, embeds::{Embeds, Still}, emotes::{self, Drawn, Emotes, Picker, Suggestions}, everyone, files::{self, Files}, hooks,
-    calendar::Told, marks::{self, Picking, Reactions}, mentions::{self, Marks, Offers}, nsfw::{Covers, Plate, Tag, Toggle, use_covers}, page::{self, use_page}, people::use_blocked, polls::{NewPoll, PollCard}, saved::{Kept, use_kept}, shell::icon, social::{To, visiting},
+    calendar::Told, marks::{self, Picking, Reactions}, mentions::{self, Marks, Offers}, nsfw::{self, Covers, Plate, Tag, Toggle, use_covers}, page::{self, use_page}, people::use_blocked, polls::{NewPoll, PollCard}, saved::{Kept, use_kept}, shell::icon, social::{To, visiting},
     state::{Ask, At, Found, Open, color, may, use_app, use_crowd}, threads::{ThreadList, ThreadPanel}, ui::{Dialog, Icon}, upload::{Chosen, use_uploads}, voice::Recorder, words,
 };
 
@@ -766,6 +766,10 @@ enum Deed {
     Remind,
     Edit,
     Nsfw,
+    /// A moderator's word on top of the author's, who can't take it back then.
+    Insist,
+    /// That taken back, which leaves the author's.
+    Leave,
     /// Covered for this person only.
     NsfwMine,
     Delete,
@@ -784,7 +788,8 @@ impl Deed {
             Self::Save => "bookmark",
             Self::Remind => "clock",
             Self::Edit => "pencil",
-            Self::Nsfw | Self::NsfwMine => "eye-off",
+            Self::Nsfw | Self::NsfwMine | Self::Leave => "eye-off",
+            Self::Insist => "lock",
             Self::Delete => "trash",
             Self::Report => "flag",
         }
@@ -794,6 +799,8 @@ impl Deed {
         match self {
             Self::Nsfw if message.marks.nsfw => "Not NSFW",
             Self::Nsfw => "Mark as NSFW",
+            Self::Insist => nsfw::INSIST,
+            Self::Leave => nsfw::LEAVE,
             Self::NsfwMine if covers.is_mine(message.id) => "Not NSFW for me",
             Self::NsfwMine => "Mark as NSFW for me",
             Self::React => "Add reaction",
@@ -822,6 +829,8 @@ fn deeds(app: crate::state::App, covers: Covers, talk: Talk, message: &Message, 
     let send = can(Permission::MessageSend);
     let moderates = !talk.dm && can(Permission::MessageDelete);
     let marks = !talk.dm && (moderates || (mine && !message.marks.nsfw_forced));
+    let says = Nsfw::of(message.marks.nsfw, message.marks.nsfw_forced, message.marks.nsfw_own);
+    let leaves = nsfw::leaves(says, mine);
     let all = [
         (Deed::React, can(Permission::MessageReact)),
         (Deed::Reply, send && !root),
@@ -832,7 +841,9 @@ fn deeds(app: crate::state::App, covers: Covers, talk: Talk, message: &Message, 
         (Deed::Save, true),
         (Deed::Remind, true),
         (Deed::Edit, mine && send && !is_closed(message) && message.marks.poll.is_none()),
-        (Deed::Nsfw, marks),
+        (Deed::Nsfw, marks && !leaves),
+        (Deed::Insist, moderates && nsfw::may_insist(says, mine)),
+        (Deed::Leave, moderates && leaves),
         (Deed::NsfwMine, covers.is_mine(message.id) || !(marks || mine || message.marks.nsfw)),
         (Deed::Delete, mine || can(Permission::MessageDelete)),
         // There is nobody to report.
@@ -880,10 +891,11 @@ impl Doing {
             Deed::Remind => app.show(Open::Remind(space, channel, id)),
             Deed::Forward => app.show(Open::Forward(Box::new(message.clone()), space)),
             Deed::Edit => editing.set(Some(id)),
-            Deed::Nsfw => {
+            Deed::Nsfw | Deed::Leave => {
                 covers.close(id);
                 app.act(Action::NsfwMark { about: Reported::Message { space, channel, message: id }, nsfw: !message.marks.nsfw });
             }
+            Deed::Insist => app.act(Action::NsfwMark { about: Reported::Message { space, channel, message: id }, nsfw: true }),
             Deed::NsfwMine => {
                 covers.close(id);
                 app.act(Action::NsfwMine { id, nsfw: !covers.is_mine(id) });

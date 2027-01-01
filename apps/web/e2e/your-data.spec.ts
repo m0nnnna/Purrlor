@@ -131,11 +131,13 @@ test('Move my messages: both sides of DMs and encrypted rooms, with their files,
   expect(bytes.subarray(0, magic.length).toString()).toBe(magic);
   const start = magic.length + 4 + bytes.readUInt32BE(magic.length);
   const index = JSON.parse(bytes.subarray(magic.length + 4, start).toString('utf8')) as {
-    talks: { name: string; dm: boolean; messages: { by: string; me?: boolean; text: string; files?: { name: string; from: number; size: number }[] }[] }[];
+    talks: { room: string; name: string; dm: boolean; messages: { by: string; me?: boolean; text: string; files?: { name: string; from: number; size: number }[] }[] }[];
   };
   const talk = index.talks.find((one) => one.dm)!;
   expect(talk.messages.map((message) => [message.text, message.me ?? false])).toEqual([['psst from bob', false]]);
   const secret = index.talks.find((one) => one.name === secretRoom)!;
+  // What the new app knows a conversation by when it is moved again.
+  expect(index.talks.every((one) => one.room.startsWith('!'))).toBe(true);
   expect(secret.messages[0]).toMatchObject({ text: 'only alice can read this', me: true });
   const [picture] = secret.messages[1].files!;
   expect(picture.name).toBe('swatch.png');

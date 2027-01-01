@@ -369,7 +369,7 @@ async fn what_was_brought_from_the_old_server(db: PgPool) {
     let (first, second) = (old_id(book, 0, 0), old_id(book, 0, 1));
     assert!(first == old_id(book, 0, 0) && first != second && first != old_id(book, 1, 0));
     let piece = OldPiece { lines: vec![line("an old secret")] };
-    let shelf = OldShelf { talks: vec![OldTalk { book, number: 0, name: "Tom".into(), dm: true, people: vec!["Tom".into()], pieces: vec![OldPart { id: first, at: 5, count: 1 }], whole: true }] };
+    let shelf = OldShelf { talks: vec![OldTalk { book, number: 0, name: "Tom".into(), dm: true, people: vec!["Tom".into()], pieces: vec![OldPart { id: first, at: 5, count: 1 }], whole: true, room: "!tom".into(), made: 7 }] };
     mochi.client.keep_piece(first, &piece).await.unwrap();
     mochi.client.keep_shelf(&shelf).await.unwrap();
     mochi.client.keep_shelf(&shelf).await.unwrap();
@@ -391,6 +391,11 @@ async fn what_was_brought_from_the_old_server(db: PgPool) {
     // A server that hands out one piece for another is found out.
     sqlx::query("update old_messages set id = $1 where id = $2").bind(second.0).bind(first.0).execute(&db).await.unwrap();
     assert_eq!(phone.client.old_piece(second).await, Err(Code::BadRequest));
+
+    // One that another took the place of goes, and the list stays.
+    mochi.client.drop_piece(second).await.unwrap();
+    assert_eq!(phone.client.old_piece(second).await, Ok(None));
+    assert!(phone.client.old_shelf().await.unwrap().is_some() && phone.client.privacy().old);
 }
 
 /// Whoever wants previews in DMs waits for them, but not for long and never in vain.

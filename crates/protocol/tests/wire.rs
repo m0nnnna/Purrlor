@@ -87,12 +87,12 @@ fn a_story() -> Story {
 }
 
 fn a_post() -> Post {
-    let original = Post { pinned: true, muted: true, id: id(20), n: 4, at: 7, by: a_person(), audience: Audience::Public, text: "meow".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 0, comments: 0, reposts: 1, liked: false, reposted: None, repost: false, original: None, video: None, nsfw: false, nsfw_forced: false, hidden: false };
-    Post { id: id(21), n: 5, audience: Audience::Space(id(1)), edited: true, files: vec![a_file()], embeds: vec![an_embed()], mentions: vec!["@tom:purr.example".into()], likes: 3, comments: 2, liked: true, reposted: Some(id(22)), repost: true, original: Some(Box::new(original.clone())), video: Some(Box::new(a_video())), nsfw: true, nsfw_forced: true, hidden: true, ..original }
+    let original = Post { pinned: true, muted: true, id: id(20), n: 4, at: 7, by: a_person(), audience: Audience::Public, text: "meow".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 0, comments: 0, reposts: 1, liked: false, reposted: None, repost: false, original: None, video: None, nsfw: false, nsfw_forced: false, nsfw_own: false, hidden: false };
+    Post { id: id(21), n: 5, audience: Audience::Space(id(1)), edited: true, files: vec![a_file()], embeds: vec![an_embed()], mentions: vec!["@tom:purr.example".into()], likes: 3, comments: 2, liked: true, reposted: Some(id(22)), repost: true, original: Some(Box::new(original.clone())), video: Some(Box::new(a_video())), nsfw: true, nsfw_forced: true, nsfw_own: true, hidden: true, ..original }
 }
 
 fn a_comment() -> Comment {
-    Comment { likes: 2, liked: true, id: id(23), n: 2, at: 7, by: a_person(), text: "purr".into(), edited: true, reply: Some(Answered { comment: id(24), by: a_person() }), files: vec![a_file()], mentions: vec!["@tom:purr.example".into()], nsfw: true, nsfw_forced: true }
+    Comment { likes: 2, liked: true, id: id(23), n: 2, at: 7, by: a_person(), text: "purr".into(), edited: true, reply: Some(Answered { comment: id(24), by: a_person() }), files: vec![a_file()], mentions: vec!["@tom:purr.example".into()], nsfw: true, nsfw_forced: true, nsfw_own: true }
 }
 
 fn a_style() -> PageStyle {
@@ -337,7 +337,7 @@ fn every_change_reads_back() {
         Change::MessageNew(message()),
         Change::MessageEdited(message()),
         Change::MessageDeleted { id: id(9), thread: None },
-        Change::MessageNsfw { id: id(9), nsfw: true, forced: true },
+        Change::MessageNsfw { id: id(9), nsfw: true, forced: true, own: true },
         Change::NsfwMine { id: id(9), nsfw: true },
         Change::VoiceJoined(in_call()),
         Change::VoiceLeft { channel: id(2), account: id(4) },

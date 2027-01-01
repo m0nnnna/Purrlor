@@ -2,7 +2,7 @@
 //! it gets us, so stopping at any moment leaves a copy that is behind and never one that is wrong.
 use std::{cell::{Cell, RefCell}, collections::{BTreeMap, HashMap}, fs, path::Path};
 
-use purrlor_protocol::{Account, Action, CalendarEvent, Change as What, Channel, Code, Coming, Counts, Dm, Emote, Hook, Event, Id, InCall, Level, LevelSet, LinksAs, LogId, Marks, Previews, Member, Message, Permission, Position, PostsAt, Reminder, Reported, Role, Secret, SecurityNote, Space, Standing, decode, encode, Version};
+use purrlor_protocol::{Account, Action, CalendarEvent, Change as What, Channel, Code, Coming, Counts, Dm, Emote, Hook, Event, Id, InCall, Level, LevelSet, LinksAs, LogId, Marks, Nsfw, Previews, Member, Message, Permission, Position, PostsAt, Reminder, Reported, Role, Secret, SecurityNote, Space, Standing, decode, encode, Version};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, config::DbConfig, params};
 use uuid::Uuid;
 
@@ -689,8 +689,10 @@ impl Store {
                 Action::MessageReact { message, what, on, .. } if failed.is_none() => soon(&mut all, &me, &What::MessageReacted { id: message, what, on }),
                 Action::MessagePin { message, pinned, .. } if failed.is_none() => soon(&mut all, &me, &What::MessagePinned { id: message, pinned }),
                 Action::NsfwMark { about: Reported::Message { message, .. }, nsfw } if failed.is_none() => {
-                    let forced = all.iter().any(|old| old.message.id == message && (old.message.marks.nsfw_forced || old.message.by != me));
-                    soon(&mut all, &me, &What::MessageNsfw { id: message, nsfw, forced });
+                    let Some(old) = all.iter().find(|old| old.message.id == message).map(|old| &old.message) else { continue };
+                    let was = Nsfw::of(old.marks.nsfw, old.marks.nsfw_forced, old.marks.nsfw_own);
+                    let (nsfw, forced, own) = was.after(nsfw, old.by == me).fields();
+                    soon(&mut all, &me, &What::MessageNsfw { id: message, nsfw, forced, own });
                 }
                 Action::PollVote { message, options, .. } if failed.is_none() => soon(&mut all, &me, &What::PollVoted { id: message, options }),
                 Action::PollEnd { message, .. } if failed.is_none() => soon(&mut all, &me, &What::PollEnded { id: message }),
