@@ -472,3 +472,17 @@ async fn earlier_versions(db: PgPool) {
     let left: i64 = sqlx::query_scalar("select count(*) from message_versions").fetch_one(&db).await.unwrap();
     assert_eq!(left, 0);
 }
+
+/// A picture that its sender covered. Nothing else can be.
+#[sqlx::test]
+async fn a_covered_picture(db: PgPool) {
+    let Den { server, mut mochi, space, channel, .. } = den(db).await;
+    let covered = |file: File| File { spoiler: true, ..file };
+    let (picture, notes) = (upload(&server, &mochi.token, &png(4, 4, 1)).await, upload(&server, &mochi.token, b"Buy tuna.").await);
+    let id = mochi.live.attach(space, channel, "look", vec![covered(picture.clone()), covered(notes), picture]).await.unwrap();
+    let marks = |message: &Message| message.files.iter().map(|file| file.spoiler).collect::<Vec<_>>();
+    let said = read(&mut mochi, space, channel, id).await.unwrap();
+    assert_eq!((marks(&said), said.marks.nsfw), (vec![true, false, false], false));
+    mochi.ok(Action::MessageEdit { space, channel, message: id, text: "don't".into(), secret: None }).await;
+    assert_eq!(marks(&read(&mut mochi, space, channel, id).await.unwrap()), [true, false, false]);
+}

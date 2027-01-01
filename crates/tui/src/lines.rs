@@ -276,7 +276,7 @@ impl Look<'_> {
         let mut out = said(text, style, picked, width);
         for file in &message.files {
             let name = if file.voice.is_some() { "voice message".into() } else { words::clean(&file.name) };
-            out.push(Line::from(vec![Span::styled(format!("[{}]", words::cut(&name, width.saturating_sub(20))), Style::new().fg(Color::Indexed(75))), Span::styled(format!(" {}", size(file.size)), DIM)]));
+            out.push(Line::from(vec![Span::styled(format!("[{}]", words::cut(&name, width.saturating_sub(20))), Style::new().fg(Color::Indexed(75))), Span::styled(format!(" {}{}", size(file.size), if file.spoiler { ", a spoiler" } else { "" }), DIM)]));
         }
         for embed in message.embeds.iter().filter(|embed| !embed.title.is_empty()) {
             out.push(Line::styled(words::cut(&format!("▎ {}", words::clean(&embed.title)), width), DIM));

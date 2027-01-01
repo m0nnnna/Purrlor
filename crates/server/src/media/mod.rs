@@ -186,7 +186,7 @@ pub async fn keep(app: &App, db: &mut PgConnection, ready: &Ready) -> Result<Fil
         on conflict (hash) do update set type = $2, size = $3, width = $4, height = $5, blur = $6, thumb = $7, animated = $8, here = true where not media.here")
         .bind(hash).bind(ready.kind).bind(ready.size as i64).bind(ready.width as i32).bind(ready.height as i32).bind(&ready.blur).bind(ready.thumb.is_some()).bind(ready.animated)
         .execute(db).await?;
-    Ok(File { media: format!("{}/{hash}", app.config.domain), name: String::new(), kind: ready.kind.into(), size: ready.size, width: ready.width, height: ready.height, blur: ready.blur.clone(), key: None, voice: None, people: Vec::new() })
+    Ok(File { media: format!("{}/{hash}", app.config.domain), name: String::new(), kind: ready.kind.into(), size: ready.size, width: ready.width, height: ready.height, blur: ready.blur.clone(), key: None, voice: None, spoiler: false, people: Vec::new() })
 }
 
 /// What one person can see, looked up once per Space.
@@ -223,7 +223,7 @@ impl Sight {
         if takedown::is_down(&mut *db, hash).await? {
             return Ok(None);
         }
-        let mut file = File { media: format!("{}/{hash}", app.config.domain), name: String::new(), kind, size: size as u64, width: width as u32, height: height as u32, blur, key: None, voice: None, people: Vec::new() };
+        let mut file = File { media: format!("{}/{hash}", app.config.domain), name: String::new(), kind, size: size as u64, width: width as u32, height: height as u32, blur, key: None, voice: None, spoiler: false, people: Vec::new() };
         let own: Option<(i32, i32)> = sqlx::query_as("select width, height from uploads where account = $1 and hash = $2").bind(self.account.0).bind(hash).fetch_optional(&mut *db).await?;
         if let Some((width, height)) = own {
             if file.width == 0 {

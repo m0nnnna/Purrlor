@@ -43,6 +43,10 @@ pub struct File {
     /// It is a voice message: said into the app and not an audio file someone had.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<Voice>,
+    /// Whoever sent this picture or video covers it: apps show it once someone wants to see it. Only in messages, and
+    /// in a DM only inside what is encrypted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spoiler: bool,
     /// Who is in a picture of a post or a comment, and where. Nowhere else.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub people: Vec<Tagged>,
@@ -98,6 +102,12 @@ impl File {
         if let (Some(_), Some(rest)) = (&self.voice, self.kind.strip_prefix("video/")) {
             self.kind = format!("audio/{rest}");
         }
+        self
+    }
+
+    /// Covered, if it is something to look at.
+    pub fn covered(mut self, spoiler: bool) -> Self {
+        self.spoiler = spoiler && matches!(self.shown_as(), Shows::Picture | Shows::Video);
         self
     }
 

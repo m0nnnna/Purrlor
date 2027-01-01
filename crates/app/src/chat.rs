@@ -1300,7 +1300,7 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
             if let Some((begun, found)) = offered {
                 Offers { field: field.clone(), begun, found }
             }
-            Chosen { files }
+            Chosen { files, covers: true }
             // Beside the words there is no room for it on a phone.
             if coverable && (app.narrow)() {
                 div { class: "row cover", Toggle { on: nsfw } }

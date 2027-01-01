@@ -74,6 +74,8 @@ pub fn Forward(message: Message, from: Id) -> Element {
                 let plain = text::without_emotes(&message.text, &emotes_of(app, Some(from)));
                 text::with_emotes(&plain, &emotes_of(app, Some(to.space)))
             };
+            // In a DM only files can be covered.
+            let files = if to.dm && message.marks.nsfw { files.into_iter().map(|file| file.covered(true)).collect() } else { files };
             app.act(Action::MessageSend { space: to.space, channel: to.channel, message: Id::new(), text, reply: None, thread: None, poll: None, files, secret: None, nsfw: message.marks.nsfw && !to.dm });
             went.write().insert(to.channel, Went::Sent);
         }
@@ -145,7 +147,7 @@ fn Carry(files: Vec<File>, dm: bool, ondone: EventHandler<Option<Vec<File>>>) ->
     let addresses = use_context::<Addresses>();
     let id = use_hook(|| format!("carry-{}", Id::new()));
     let sending = use_uploads(id.clone(), MAX_FILES, dm);
-    let many = files.len();
+    let (many, spoilers) = (files.len(), files.iter().map(|file| file.spoiler).collect::<Vec<_>>());
     let mut over = use_signal(|| false);
     let mut done = move |files| if !over.replace(true) {
         ondone.call(files);
@@ -167,7 +169,8 @@ fn Carry(files: Vec<File>, dm: bool, ondone: EventHandler<Option<Vec<File>>>) ->
         if sending.iter().any(|one| one.failed.is_some()) {
             done(None);
         } else if sending.len() == many && sending.iter().all(|one| one.file.is_some()) {
-            done(Some(sending.iter().filter_map(|one| one.file.clone()).collect()));
+            // What was covered stays covered.
+            done(Some(sending.iter().zip(&spoilers).filter_map(|(one, spoiler)| Some(one.file.clone()?.covered(*spoiler))).collect()));
         }
     });
     rsx! { div { id: "{id}", hidden: true, "data-secret": if dm { "true" }, "data-only": "true" } }

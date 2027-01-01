@@ -231,6 +231,9 @@ things you may not know exist), `conflict`, `too_large`, `slow_down` (with `wait
 - A **voice message** is a message with one file that has `voice { length, wave }`: its length in milliseconds, up to
   15 minutes, and how loud it is in up to 100 parts from 0 to 255. Both are the app's word. What is recorded in a
   browser begins like a video, so with `voice` the server calls its type `audio/…`. Without it an audio file is just that.
+- A picture or a video with `spoiler` was **covered** by whoever sent it. Apps show a plate in its place and fetch nothing of it
+  until someone presses to see it, which nobody is told. In a DM the mark is in the encrypted part. An older server drops it, and an
+  older app shows the file. For a whole message there is [NSFW](#not-safe-for-work).
 - **Forwarding** is an app sending the text and files again as a message of the person's own. Between a DM and a channel the app
   opens the files and sends them anew: encrypted for the DM, or not.
 - `<:name:hash>` is a custom emote (see [Emotes](#emotes)). `<https://…>` is a link without an embed.

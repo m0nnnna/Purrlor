@@ -120,7 +120,7 @@ try {
     'My very first post|public|f|f|f|2|2|2||0', 'Content warning: spiders / / Be careful|public|f|f|f|0|0|0||0'.replace(' / / ', '\n\n'),
     '|public|t|t|t|0|0|0||0', 'Look at this|public|t|t|f|0|0|0||0', 'Only for the café|space|f|f|f|0|0|0||0',
   ].join('\n').split('\n'), 'posts and videos');
-  same(`select split_part(text, E'\\n', 1) from posts where nsfw union all select text from messages where position('\\x646e736677f5'::bytea in marks) > 0`, ['Content warning: spiders', 'Look, a sunset'], 'what was covered there is covered here');
+  same(`select split_part(text, E'\\n', 1) from posts where nsfw union all select text from messages where position('spoiler'::bytea in files) > 0`, ['Content warning: spiders', 'Look, a sunset'], 'what was covered there is covered here');
   same(`select c.text, a.name, r.text from comments c join accounts a on a.id = c.account left join comments r on r.id = c.reply order by c.at`, ['So cute|luna|', 'Thanks @luna|mochi|So cute', 'Pretty|luna|'], 'comments');
   same(`select a.name, m.text, s.at from saved s join accounts a on a.id = s.account join messages m on m.id = s.message`, ['luna|Look, a sunset|1700000000000'], 'saved messages');
   same(`select n.text, n.by, s.news = n.at, (select string_agg(a.name, ',') from posts_seen p join accounts a on a.id = p.account where p.news = s.news) from space_news n join spaces s on s.id = n.space`, ['We have **moved**|@mochi:cats.test|t|luna'], 'the news');

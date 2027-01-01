@@ -309,8 +309,29 @@ pub fn Files(files: Vec<File>) -> Element {
     rsx! {
         div { class: "files",
             for (at, file) in files.into_iter().enumerate() {
-                Shown { key: "{at}-{file.media}", file }
+                if file.spoiler {
+                    Covered { key: "{at}-{file.media}", file }
+                } else {
+                    Shown { key: "{at}-{file.media}", file }
+                }
             }
+        }
+    }
+}
+
+/// A picture or a video that whoever sent it covered. Nothing of it is fetched before someone wants to see it, and
+/// nobody is told that they did.
+#[component]
+fn Covered(file: File) -> Element {
+    let mut wanted = use_signal(|| false);
+    if wanted() {
+        return rsx! { Shown { file } };
+    }
+    let (wide, high) = fitted(&file, 420, 320);
+    let under = blurred(&file.blur).map(|blur| format!("background-image:url({blur})")).unwrap_or_default();
+    rsx! {
+        button { class: "picture spoils", r#type: "button", style: "width:{wide}px;aspect-ratio:{wide}/{high};{under}", onclick: move |_| wanted.set(true),
+            span { Icon { name: "eye-off" } b { "Spoiler" } "Show" }
         }
     }
 }
