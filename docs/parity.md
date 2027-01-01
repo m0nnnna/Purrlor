@@ -145,3 +145,5 @@ old app lead to the person's page, since live streams don't come along.
 - [x] Headings, numbered lists and lines across in posts and comments
 - [x] Reposting a comment, also with words of one's own, and taking that back, with its count, here and between servers
 - [x] While writing a post: what its links will show, and sending it without that
+- [x] Notifications: only the mentions, one line for several likes, reposts or new followers ("Ann and 5 others"), also along the bottom, and
+  "quoted your post", which leads to what was said

@@ -492,13 +492,8 @@ async fn about_post(app: &App, account: Id, post: Option<Id>, from: i64, quiet: 
     let (by, count) = (app.stored_name(&newest.by.name), new.len());
     let title = if quiet {
         // Whoever likes it and reposts it is one person.
-        let did = match (newest.what, newest.about) {
-            (Happened::Follow, _) => "followed you",
-            (Happened::Repost, _) => "reposted your post",
-            (_, Some(_)) => "liked your comment",
-            _ => "liked your post",
-        };
-        let others = new.iter().filter(|each| each.what == newest.what && each.about.is_some() == newest.about.is_some() && each.by.account != newest.by.account).map(|each| each.by.account).collect::<BTreeSet<_>>().len();
+        let did = did(newest);
+        let others = new.iter().filter(|each| self::did(each) == did && each.by.account != newest.by.account).map(|each| each.by.account).collect::<BTreeSet<_>>().len();
         match others {
             0 => format!("{by} {did}"),
             1 => format!("{by} and 1 other {did}"),
@@ -520,7 +515,22 @@ async fn about_post(app: &App, account: Id, post: Option<Id>, from: i64, quiet: 
     let text = if newest.text.is_empty() { "A picture or video".into() } else { newest.text.clone() };
     let body = if !quiet && count > 1 { format!("{by}: {text}") } else { text };
     let tag = if quiet { format!("likes-{post}") } else { format!("post-{post}") };
-    Ok(Some(Notice { title, body, url: format!("/p/{post}"), tag, message: Some(newest.id), quiet }))
+    // What somebody says about it is in a post of theirs.
+    let page = newest.about.filter(|_| newest.quote && count == 1).unwrap_or(post);
+    Ok(Some(Notice { title, body, url: format!("/p/{page}"), tag, message: Some(newest.id), quiet }))
+}
+
+/// What makes no sound, in words.
+fn did(what: &Activity) -> &'static str {
+    match (what.what, what.quote, what.remark) {
+        (Happened::Follow, ..) => "followed you",
+        (Happened::Repost, false, false) => "reposted your post",
+        (Happened::Repost, false, true) => "reposted your comment",
+        (Happened::Repost, true, false) => "quoted your post",
+        (Happened::Repost, true, true) => "quoted your comment",
+        _ if what.about.is_some() => "liked your comment",
+        _ => "liked your post",
+    }
 }
 
 fn said(what: &Activity, by: &str) -> String {

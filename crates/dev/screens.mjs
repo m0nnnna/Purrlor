@@ -2411,7 +2411,7 @@ const parts = {
     assert.equal(await mochi.locator('.activity li[data-new]').count(), 0, 'seen is remembered');
 
     // Older ones stay when something new comes, and what is being read doesn't move.
-    sql(`insert into activity (id, account, at, what, by, post, seen) select gen_random_uuid(), a.id, 0, 'like', b.id, '${id}', true from accounts a, accounts b, generate_series(1, 90) where a.name = 'sowthistle' and b.name = 'plantain'`);
+    sql(`insert into activity (id, account, at, what, by, post, seen) select gen_random_uuid(), a.id, 0, 'mention', b.id, '${id}', true from accounts a, accounts b, generate_series(1, 90) where a.name = 'sowthistle' and b.name = 'plantain'`);
     await mochi.reload();
     await button(mochi, 'Show older').click();
     await eventually(async () => (await mochi.locator('.activity li').count()) === 92, 'all of them');
@@ -2428,6 +2428,25 @@ const parts = {
     await mochi.locator('.activity li').first().waitFor();
     await mochi.locator('.activity .happened').first().click();
     await mochi.waitForURL(`${origin}/p/${id}`);
+
+    // Likes of one post are told together, also along the bottom, and what somebody says about it leads to that.
+    sql(`with cats as (insert into accounts (id, name, password) values (gen_random_uuid(), 'okra', ''), (gen_random_uuid(), 'otter', '') returning id) insert into activity (id, account, at, what, by, post, seen) select gen_random_uuid(), a.id, 1, 'like', cats.id, '${id}', true from accounts a, cats where a.name = 'sowthistle'`);
+    await post(pepper, 'A small thistle').getByRole('button', { name: /^Repost/ }).click();
+    await button(pepper, 'Repost with your words').click();
+    await pepper.getByRole('textbox', { name: 'Add your words' }).fill('Mind the prickles');
+    await pepper.getByRole('dialog').getByRole('button', { name: 'Post', exact: true }).click();
+    await eventually(() => sql("select count(*) from posts where text = 'Mind the prickles'") === '1', 'quoted');
+    await mochi.goto(`${origin}/activity`);
+    await mochi.locator('.activity li', { hasText: /(okra|otter) and 2 others liked your post/ }).waitFor();
+    await mochi.locator('.ticker li', { hasText: 'plantain quoted your post' }).first().waitFor();
+    await shot(mochi, 'activity-together');
+    await mochi.locator('.activity').locator('..').getByRole('button', { name: 'Mentions', exact: true }).click();
+    await mochi.locator('.activity li', { hasText: 'mentioned you' }).first().waitFor();
+    assert.equal(await mochi.locator('.activity li', { hasText: /liked|quoted/ }).count(), 0, 'only who speaks to them');
+    await mochi.locator('.activity').locator('..').getByRole('button', { name: 'All', exact: true }).click();
+    await mochi.locator('.activity li', { hasText: 'plantain @plantain quoted your post' }).locator('a').click();
+    await mochi.locator('article.post', { hasText: 'Mind the prickles' }).waitFor();
+    assert.notEqual(mochi.url(), `${origin}/p/${id}`);
   },
 
   /** A post written offline is sent later, a draft is kept, and a refused post says so. */

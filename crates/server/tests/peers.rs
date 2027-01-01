@@ -304,7 +304,7 @@ async fn only_a_peer_is_heard_and_only_about_its_own_people(db: PgPool) {
     let by_luna = |action: Action| PeerAsk::Do { by: by(&luna), session: luna.session, action, known: vec![] };
     refused(meow.ask(&two.purr, &by_luna(Action::SpaceCreate { space: Id::new(), name: "Mine".into() })).await, Code::NotFound);
     refused(meow.ask(&two.purr, &by_luna(make(Id::new(), Audience::Public, "here?"))).await, Code::NotFound);
-    for query in [Query::Keys {}, Query::Members { space, after: None }, Query::Feed { feed: Feed::Home, before: None, files: false, videos: false }, Query::Activity { before: None }] {
+    for query in [Query::Keys {}, Query::Members { space, after: None }, Query::Feed { feed: Feed::Home, before: None, files: false, videos: false }, Query::Activity { before: None, mentions: false }] {
         refused(meow.ask(&two.purr, &PeerAsk::Get { by: by(&luna), session: luna.session, query }).await, Code::NotFound);
     }
     // purr.example has something done to its own Space on meow.example, which only has a copy.

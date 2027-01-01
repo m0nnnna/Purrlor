@@ -987,11 +987,12 @@ where `at` came with the page. The server tells it of newer posts by others with
 A Space's log has `space.posts { last }` when someone posts there, and `posts.seen { space, n }` notes how far one has
 looked, on all devices, so that a Space can show that it has new posts.
 
-**What others did** (`like`, `repost`, `comment`, `reply`, `thread`, `mention`, `tagged`, `follow`, and `open`, [an artist one waits for](#pages)) is `get activity { before? }`, 50 at a
+**What others did** (`like`, `repost`, `comment`, `reply`, `thread`, `mention`, `tagged`, `follow`, and `open`, [an artist one waits for](#pages)) is `get activity { before?, mentions? }`, 50 at a
 time, and kept for 90 days. It is only there while it is so: an unlike or a deletion takes it away. Each thing is
 told once, as what concerns the person most (a reply, then a mention, then `thread`, then a comment). `thread` is an answer in a thread of comments
 that they wrote in: a comment, its answers and theirs. Up to 50 hear of it, those who wrote there last. With `quote`, `about` is a repost that has words
-of its own, which are the `text`; with `remark` it is of a comment of theirs on the `post`. `activity.seen { n }`
+of its own, which are the `text`; with `remark` it is of a comment of theirs on the `post`. `mentions` gives only those where somebody speaks to them: `mention`, `reply`, `thread`,
+`tagged`, and what is said in channels. An app tells of likes and reposts of one thing together, and of who followed on one day. `activity.seen { n }`
 notes how far, and `{ "t": "now", "activity": 4 }` says how many are unseen, on connecting if there are any and when it changes.
 Notices and pushes go by [the same decision](#unread-counts-and-notifications) as a message's: comments, replies
 and mentions like a message, with the post's page as the address. Likes and reposts make no sound, are gathered for

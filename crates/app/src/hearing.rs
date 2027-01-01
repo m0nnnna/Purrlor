@@ -4,7 +4,7 @@ use dioxus::prelude::*;
 use purrlor_core::{Status, protocol::{Action, Activity, Answer, Hearing, MAX_KEYWORD, MAX_KEYWORDS, Notice, Query}};
 use serde_json::json;
 
-use crate::{activity::Row, page, state::{App, At, use_app}, ui::{Pick, Switch}};
+use crate::{activity::{Row, together}, page, state::{App, At, use_app}, ui::{Pick, Switch}};
 
 const STYLES: [(&str, &str); 9] = [
     ("marimba", "Marimba"), ("pop", "Pop"), ("chime", "Chime"), ("drop", "Drop"), ("tick", "Tick"), ("bubble", "Bubble"), ("knock", "Knock"), ("glass", "Glass"), ("hum", "Hum"),
@@ -225,18 +225,16 @@ pub fn Ticker() -> Element {
         spawn(async move {
             // What is on the screen first, and several that come at once are asked for once.
             purrlor_core::sleep(std::time::Duration::from_secs(2)).await;
-            if *asked.peek() == this && let Some(client) = app.now() && let Ok(Answer::Activity { mut activity, .. }) = client.get(Query::Activity { before: None }).await {
-                activity.truncate(NEWEST);
-                if *all.peek() != activity {
-                    all.set(activity);
-                }
+            if *asked.peek() == this && let Some(client) = app.now() && let Ok(Answer::Activity { activity, .. }) = client.get(Query::Activity { before: None, mentions: false }).await && *all.peek() != activity {
+                all.set(activity);
             }
         });
     });
-    if all.read().is_empty() {
+    let groups: Vec<Vec<Activity>> = together(&all.read()).into_iter().take(NEWEST).collect();
+    if groups.is_empty() {
         return rsx! {};
     }
-    let seconds = (all.read().len() * 9).max(30);
+    let seconds = (groups.len() * 9).max(30);
     rsx! {
         aside { class: "ticker", "aria-label": "What's new",
             button { r#type: "button", "aria-label": if unseen() > 0 { "Notifications, {unseen} new" } else { "All notifications" }, onclick: move |_| app.go(At::Activity),
@@ -245,8 +243,8 @@ pub fn Ticker() -> Element {
             }
             div { class: "moving",
                 ul { style: "--long:{seconds}s",
-                    for one in all() {
-                        Row { key: "{one.id}", new: !one.seen, one, small: true }
+                    for group in groups {
+                        Row { key: "{group[0].id}", new: group.iter().any(|one| !one.seen), all: group, small: true }
                     }
                 }
             }

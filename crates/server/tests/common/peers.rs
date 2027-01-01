@@ -111,7 +111,7 @@ impl Cat {
     }
 
     pub async fn activity(&mut self) -> Vec<Activity> {
-        match self.live.get(Query::Activity { before: None }).await.unwrap() {
+        match self.live.get(Query::Activity { before: None, mentions: false }).await.unwrap() {
             Answer::Activity { activity, .. } => activity,
             other => panic!("{other:?}"),
         }

@@ -78,7 +78,7 @@ impl Cat {
     }
 
     async fn activity(&mut self) -> Vec<Activity> {
-        match self.live.get(Query::Activity { before: None }).await.unwrap() {
+        match self.live.get(Query::Activity { before: None, mentions: false }).await.unwrap() {
             Answer::Activity { activity, .. } => activity,
             other => panic!("{other:?}"),
         }
@@ -490,6 +490,8 @@ async fn comments_are_reposted_and_quoted(db: PgPool) {
     let heard: Vec<_> = luna.activity().await.into_iter().map(|one| (one.what, one.post, one.about, one.quote, one.remark, one.text)).collect();
     assert_eq!(heard, [(Happened::Repost, post, Some(quote), true, true, "well said".into()), (Happened::Repost, post, Some(bare), false, true, "An answer".into())]);
     assert_eq!(mochi.activity().await.iter().filter(|one| one.what == Happened::Repost).count(), 0);
+    let Ok(Answer::Activity { activity, .. }) = luna.live.get(Query::Activity { before: None, mentions: true }).await else { panic!() };
+    assert_eq!(activity, [], "nobody spoke to her");
     // Of a post it is said the same way.
     luna.repost(Audience::Public, "mine now", post).await.unwrap();
     luna.repost(Audience::Public, "", post).await.unwrap();

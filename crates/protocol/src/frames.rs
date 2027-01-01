@@ -992,6 +992,9 @@ pub enum Query {
     Activity {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<i64>,
+        /// Only where somebody speaks to them: [`Happened::is_mention`].
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        mentions: bool,
     },
     /// Messages in the channels this person can see, newest first. `before` is the number of the last one seen.
     #[serde(rename = "search")]

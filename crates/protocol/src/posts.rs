@@ -479,6 +479,13 @@ pub enum Happened {
 }
 
 impl Happened {
+    /// Those where somebody speaks to them, and not just likes, comments or follows.
+    pub const MENTIONS: [Self; 7] = [Self::Mention, Self::Reply, Self::Thread, Self::Tagged, Self::Called, Self::Answered, Self::Word];
+
+    pub fn is_mention(self) -> bool {
+        Self::MENTIONS.contains(&self)
+    }
+
     pub const ALL: &[Self] = &[Self::Like, Self::Repost, Self::Comment, Self::Reply, Self::Thread, Self::Mention, Self::Follow, Self::Tagged, Self::Open, Self::Called, Self::Answered, Self::Word];
 
     pub fn name(self) -> &'static str {

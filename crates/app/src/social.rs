@@ -181,6 +181,8 @@ pub struct Social {
     /// missing it.
     made: CopyValue<Vec<Rc<Post>>>,
     pub activity: Signal<Option<(Vec<Activity>, bool)>>,
+    /// The mentions among them.
+    pub mentions: Signal<Option<(Vec<Activity>, bool)>>,
     /// The words videos were looked for by.
     terms: CopyValue<Vec<String>>,
     /// The rows of stories, for Home and for WATCH.
@@ -690,6 +692,7 @@ pub fn provide() {
         follows: use_signal(|| None),
         made: use_hook(|| CopyValue::new(Vec::new())),
         activity: use_signal(|| None),
+        mentions: use_signal(|| None),
         terms: use_hook(|| CopyValue::new(Vec::new())),
         stories: use_signal(Default::default),
         viewing: use_signal(|| None),

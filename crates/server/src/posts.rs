@@ -696,8 +696,8 @@ fn line(app: &App, row: Line) -> Activity {
     Activity { id: Id(row.id), n: row.n, at: row.at, what: Happened::from_name(&row.what), by: row.by.person(app), post: Id(row.post), about: row.about.map(Id), space: row.space.map(Id), channel: row.channel.map(Id), quote: row.quote, remark: row.remark, text, seen: row.seen }
 }
 
-pub async fn activity(app: &App, db: &mut PgConnection, who: &Who, before: Option<i64>) -> Result<Answer> {
-    let mut rows: Vec<Line> = sqlx::query_as(happened!("and x.n < $2 order by x.n desc limit $3")).bind(who.account.0).bind(before.unwrap_or(i64::MAX)).bind(HAPPENED as i64 + 1).fetch_all(db).await?;
+pub async fn activity(app: &App, db: &mut PgConnection, who: &Who, before: Option<i64>, mentions: bool) -> Result<Answer> {
+    let mut rows: Vec<Line> = sqlx::query_as(happened!("and x.n < $2 and (not $4 or x.what = any($5)) order by x.n desc limit $3")).bind(who.account.0).bind(before.unwrap_or(i64::MAX)).bind(HAPPENED as i64 + 1).bind(mentions).bind(Happened::MENTIONS.map(Happened::name)).fetch_all(db).await?;
     let more = rows.len() > HAPPENED;
     rows.truncate(HAPPENED);
     let activity: Vec<Activity> = rows.into_iter().map(|row| line(app, row)).collect();

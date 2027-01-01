@@ -186,7 +186,7 @@ async fn find(app: &App, who: &Who, query: Query) -> Result<Answer> {
         Query::Find { text, .. } => Ok(Answer::Found { people: peers::find_here(app, &mut db, who, &text).await? }),
         Query::Directory { known } => crate::directory::answer(app, &mut db, who, &known).await,
         Query::Follows {} => posts::follows(app, &mut db, who).await,
-        Query::Activity { before } => posts::activity(app, &mut db, who, before).await,
+        Query::Activity { before, mentions } => posts::activity(app, &mut db, who, before, mentions).await,
         Query::Media { media } => {
             if media.len() > ADDRESSES {
                 return Err(Code::TooLarge.into());
