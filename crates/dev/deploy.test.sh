@@ -13,7 +13,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK:?}"' EXIT
 REPO="$WORK/repo" VOLS="$WORK/vols" STUBS="$WORK/stubs" BIN="$WORK/bin"
 mkdir -p "$REPO/deploy" "$STUBS" "$BIN" "$WORK/units" "$WORK/state" "$WORK/backups" "$VOLS"
-cp "$HERE/../deploy/purrlor" "$HERE/../deploy/setup.sh" "$HERE/../deploy/compose.yml" "$HERE/../deploy/env.sh" "$HERE"/../deploy/terms.* "$REPO/deploy/"
+cp -r "$HERE/../deploy/purrlor" "$HERE/../deploy/setup.sh" "$HERE/../deploy/compose.yml" "$HERE/../deploy/env.sh" "$HERE"/../deploy/terms.* "$HERE/../deploy/old" "$REPO/deploy/"
 TERMS="$REPO/deploy/custom/terms.html"
 
 cat > "$STUBS/docker" <<'FAKE'
@@ -45,6 +45,17 @@ if [ "$1" = run ]; then
 fi
 # What is published: a file for each image, with the commit it is of. So are `label`, the image here, `before`, the one kept
 # from before, and `running`, what the server runs.
+# What else is on the machine: `todays`, the Purrlor before this one, `others`, folders of servers like this, `volumes`, and
+# the `ports` and `mounts` of containers.
+case "$*" in
+  "ps -a --filter label=com.docker.compose.service=token-server "*) cat "$STAND/todays" 2>/dev/null; exit 0 ;;
+  "ps -a --filter label=com.docker.compose.service=matrix "*) sed 's/yml .*/yml m1/' "$STAND/todays" 2>/dev/null; exit 0 ;;
+  "ps -a --filter label=com.docker.compose.project="*) cat "$STAND/others" 2>/dev/null; exit 0 ;;
+  "ps -aq") [ ! -f "$STAND/ports" ] || echo c1; exit 0 ;;
+  "volume ls -q") cat "$STAND/volumes" 2>/dev/null; exit 0 ;;
+  "inspect -f "*PortBindings*) cat "$STAND/ports"; exit 0 ;;
+  "inspect -f "*Mounts*) cat "$STAND/mounts" 2>/dev/null; exit 0 ;;
+esac
 case "$1 $2" in
   "manifest inspect") [ -f "$STAND/registry/${3##*:}" ]; exit ;;
   "pull -q") mkdir -p "$STAND/pulled"; cp "$STAND/registry/${3##*:}" "$STAND/pulled/" 2>/dev/null && exit 0; echo "Error response from daemon: manifest unknown" >&2; exit 1 ;;
@@ -198,6 +209,88 @@ check "the proxy's side of it" '[ $code -eq 0 ] && grep -qx PURRLOR_BIND=192.168
 check "and what nginx needs" '[ "$(grep -c "proxy_pass http://192.168.1.20:8080;" "$REPO/deploy/nginx.conf")" = 2 ] && grep -q "proxy_pass http://192.168.1.20:7880;" "$REPO/deploy/nginx.conf" && grep -q "server_name home.example talk.home.example;" "$REPO/deploy/nginx.conf"'
 cp "$REPO/deploy/nginx.conf" "${KEEP_NGINX:-/dev/null}"
 check "streams" 'grep -qx PURRLOR_STREAMS=rtmp://two.example/live "$WORK/env2" && grep -qx PURRLOR_STREAMS_START=on "$WORK/env2" && grep -qx COMPOSE_PROFILES=streams "$WORK/env2"'
+
+# --- beside the Purrlor before this one ----------------------------------------------------------
+
+rm -f "${BIN:?}/purrlor" "$BIN/purrlor-next"
+OLD="$WORK/old purrlor"; mkdir -p "$OLD/deploy" "$WORK/matrix" "$WORK/images"
+echo "PURRLOR_LIVEKIT_URL=wss://livekit.purr.example" > "$OLD/.env"; printf "commit=abc\nfile=x.tar.gz\n" > "$WORK/images/image.txt"
+head -c 3000000 /dev/zero > "$WORK/matrix/db"
+echo "$OLD/deploy/docker-compose.yml 192.168.1.20:3001->3001/tcp" > "$WORK/todays"
+echo "$WORK/matrix" > "$WORK/mounts"
+printf '8180 80/tcp\n7981 7981/tcp\n7982 7982/udp\n1936 1936/udp\n' > "$WORK/ports"
+echo abc > "$WORK/label"
+beside() { rm -f "$WORK/env7"; echo abc > "$WORK/label"; again "$@"; }
+again() {
+  reset_log
+  out="$(env PURRLOR_ENV_FILE="$WORK/env7" MY_IP=192.168.1.20 SETUP_IMAGES="$WORK/images" SETUP_DOMAIN=purr.two.example SETUP_ORIGIN=new.purr.two.example SETUP_HTTPS=front SETUP_CALLS=yes SETUP_STREAMS=no \
+    SETUP_IP=203.0.113.9 SETUP_RELAY=none SETUP_BACKUPS=no SETUP_FIREWALL=no "$@" bash "$REPO/deploy/setup.sh" 2>&1 </dev/null)"; code=$?
+}
+beside SETUP_ROOM=skip
+check "beside today's Purrlor, whose command may be missing" '[ $code -eq 0 ] && grep -q "runs here too, in $OLD" <<<"$out" && [ -L "$BIN/purrlor-next" ] && [ ! -e "$BIN/purrlor" ]'
+at() { grep -qx "$1" "$WORK/env7"; }
+check "it takes none of its ports, nor of anything else that stands still" 'at PURRLOR_PORT=8181 && at PURRLOR_RTC_TCP=7982 && at PURRLOR_RTC_UDP=7983 && at PURRLOR_RTMP_PORT=1936'
+check "it is reached where that one is" 'at PURRLOR_BIND=192.168.1.20'
+check "it is tried at an address of its own, which is the one in nginx.conf" 'at PURRLOR_ORIGIN=https://new.purr.two.example && at PURRLOR_TRIAL=https://new.purr.two.example && grep -q "server_name new.purr.two.example;" "$REPO/deploy/nginx.conf" && ! grep -q "server_name purr.two.example" "$REPO/deploy/nginx.conf"'
+check "calls get a name that the certificate for the others covers" 'at PURRLOR_LIVEKIT=wss://calls-purr.two.example'
+check "no account is made, which could be in the way, and it says how to become an admin" '! grep -q "purrlor-server account" "$LOG" && grep -q "user admin <your name>" <<<"$out" && at PURRLOR_SIGN_UP=off'
+check "nginx for the day, with both machines in it" 'grep -q "server_name purr.two.example;" "$REPO/deploy/switch/new.conf" && grep -q "include purrlor-beside.conf;" "$REPO/deploy/switch/new.conf" && grep -q "return 301 https://purr.two.example" "$REPO/deploy/switch/new.conf" && [ "$(grep -c "http://192.168.1.20:\(8080\|3001\);" "$REPO/deploy/switch/beside.conf")" = 3 ] && cmp -s "$REPO/deploy/switch/trial.conf" "$REPO/deploy/nginx.conf" && sh -n "$REPO/deploy/switch/nginx.sh"'
+check "nothing of today's is touched" '! grep -q "$OLD" "$LOG" && ! grep -Eq "prune|docker (stop|rm|restart)" "$LOG" && [ "$(ls "$OLD")" = deploy ]'
+before="$(sort "$WORK/env7")"; again SETUP_ROOM=skip
+check "again: as it was" '[ $code -eq 0 ] && [ "$(sort "$WORK/env7")" = "$before" ]'
+again SETUP_RTC_TCP=17981 SETUP_RTC_UDP=7982
+check "a port that is taken" '[ $code -ne 0 ] && grep -q "Port 7982 is taken" <<<"$out"'
+again SETUP_RTC_TCP=17981 SETUP_WEBRTC_PORT=18190
+check "ports of one's choice, for a router that has given the usual ones away" '[ $code -eq 0 ] && at PURRLOR_RTC_TCP=17981 && at PURRLOR_WEBRTC_PORT=18190 && grep -q "17981/tcp 7983/udp 1936/tcp 18190/udp" <<<"$out"'
+beside SETUP_ROOM=skip SETUP_CALLS_DOMAIN=livekit.purr.example; check "not today's name for calls" '[ $code -ne 0 ] && grep -q "has its calls" <<<"$out"'
+beside SETUP_ROOM=skip SETUP_ORIGIN=purr.two.example; check "nor its address" '[ $code -ne 0 ] && grep -q "leads to the old one until the switch" <<<"$out"'
+cat > "$STUBS/du" <<'FAKE'
+#!/bin/sh
+echo "${HOLDS:-0}	x"
+FAKE
+chmod +x "$STUBS/du"
+beside HOLDS=900000000000
+check "no room: how much is missing, before anything is fetched" '[ $code -ne 0 ] && grep -Eq "[0-9.]+ GB are missing there. Nothing was changed" <<<"$out" && ! grep -q "docker \(load\|pull\|compose\)  *[^v]" <<<"$(grep -v "compose version" "$LOG")" && ! grep -q PURRLOR_DOMAIN "$WORK/env7" 2>/dev/null'
+rm "$STUBS/du"
+beside SETUP_ROOM=skip SETUP_IMAGES=; check "it isn't built there, unless one says so" '[ $code -ne 0 ] && grep -q "push.sh" <<<"$out" && ! grep -q " build" "$LOG"'
+# The same in the very folder that today's runs from.
+git init -q "$WORK/old-clone"; mkdir -p "$WORK/old-clone/crates" "$WORK/old-clone/deploy"; cp -r "$REPO/deploy" "$WORK/old-clone/crates/"
+echo "$WORK/old-clone/deploy/docker-compose.yml 192.168.1.20:3001->3001/tcp" > "$WORK/todays"
+rm "$BIN/purrlor-next"
+out="$(PURRLOR_ENV_FILE="$WORK/env7b" SETUP_DOMAIN=x.example bash "$WORK/old-clone/crates/deploy/setup.sh" 2>&1 </dev/null)"; code=$?
+check "never from the folder that today's runs from" '[ $code -ne 0 ] && grep -q "a folder of its own: git clone" <<<"$out" && [ ! -e "$WORK/env7b" ]'
+rm "$WORK/todays" "$WORK/ports" "$WORK/mounts"
+
+# The day itself.
+next() { out="$(PURRLOR_ENV_FILE="$WORK/env7" "$REPO/deploy/purrlor" "$@" 2>&1 </dev/null)"; code=$?; }
+beside SETUP_OLD=yes; check "an old one that runs elsewhere" '[ $code -eq 0 ] && at PURRLOR_ORIGIN=https://new.purr.two.example'
+next switch; check "no switch before anything came over" '[ $code -ne 0 ] && grep -q "Nothing was brought over" <<<"$out"'
+echo PURRLOR_OLD_SERVER=http://old:8008 >> "$WORK/env7"
+next switch; check "nor without an admin" '[ $code -ne 0 ] && grep -q "Nobody is an admin" <<<"$out" && at PURRLOR_ORIGIN=https://new.purr.two.example'
+ADMINS=1 next switch; check "the switch" '[ $code -eq 0 ] && at PURRLOR_ORIGIN=https://purr.two.example && at PURRLOR_OLD_APP=on && tail -n 5 "$LOG" | grep -q "up -d"'
+next switch back; check "and back" '[ $code -eq 0 ] && at PURRLOR_ORIGIN=https://new.purr.two.example && at PURRLOR_OLD_APP='
+run switch; check "a server that didn't take over from any has nothing to switch" 'grep -q "nothing to switch" <<<"$out"'
+reset_log; run restart purrlor; check "a restart reads what changed in .env" '[ "$(line_of "up -d --no-deps purrlor")" -lt "$(line_of "restart purrlor")" ]'
+
+next import "$WORK/log"; check "with people on it, nothing is brought over them" 'grep -q "only\|beside it" <<<"$out"'
+# import.sh looks for room before it unpacks anything.
+cp "$HERE/../deploy/import.sh" "$REPO/deploy/"; echo PURRLOR_DOMAIN=x.example > "$REPO/deploy/.env"
+printf '#!/bin/sh\nprintf "Filesystem 1024-blocks Used Available Capacity Mounted\\nx 9 9 2048 9%% /\\n"\n' > "$STUBS/df"; chmod +x "$STUBS/df"
+head -c 3000000 /dev/zero > "$WORK/big.tar.gz"; reset_log
+out="$(sh "$REPO/deploy/import.sh" "$WORK/big.tar.gz" 2>&1)"; code=$?
+check "an import without room says how much is missing, and changes nothing" '[ $code -ne 0 ] && grep -q "GB are missing for unpacking the backup" <<<"$out" && ! grep -q . "$LOG" && [ "$(cat "$REPO/deploy/.env")" = PURRLOR_DOMAIN=x.example ] && [ -z "$(find "$REPO/deploy" -name ".import.*")" ]'
+rm "$STUBS/df" "$REPO/deploy/.env" "$REPO/deploy/import.sh"
+
+# Another server like this on the machine.
+mkdir -p "$WORK/another"; touch "$WORK/another/compose.yml" "$WORK/another/env.sh" "$WORK/another/purrlor"
+echo "$WORK/another" > "$WORK/others"
+beside A=1; check "another server of the rebuild: it stops before it touches anything" '[ $code -ne 0 ] && grep -q "already, in $WORK/another" <<<"$out" && grep -q "Removing a server" <<<"$out" && [ ! -e "$WORK/env7" ]'
+echo "$REPO/deploy" > "$WORK/others"; beside SETUP_OLD=yes; check "its own containers are fine" '[ $code -eq 0 ]'
+rm "$WORK/others"; ln -sfn "$WORK/another/purrlor" "$BIN/purrlor-next"
+beside A=1; check "also if only its command is there" '[ $code -ne 0 ] && grep -q "already, in $WORK/another" <<<"$out"'
+rm "$BIN/purrlor-next"; echo purrlor-next_database > "$WORK/volumes"
+beside A=1; check "or only its data" '[ $code -ne 0 ] && grep -q "volume purrlor-next_database" <<<"$out" && [ ! -e "$WORK/env7" ]'
+rm "$WORK/volumes" "$WORK/label"; rm -f "${BIN:?}"/purrlor*; rm -rf "$REPO/deploy/switch"; ln -s "$REPO/deploy/purrlor" "$BIN/purrlor"
 
 # --- doctor --------------------------------------------------------------------------------------
 

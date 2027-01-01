@@ -32,7 +32,8 @@ makes the secrets, gets the server, starts it, makes your admin account and offe
   (TCP) and 8189 (UDP). If ufw is active, the installer offers to open them.
 - **Beside the Matrix Purrlor** the command is `purrlor-next`, the compose project is `purrlor-next`, and the ports
   are others (8180 and so on). Nothing of the other one is touched. Only one of them can have ports 80 and 443, so
-  the proxy that is there stays in front.
+  the proxy that is there stays in front. To move people over from it, follow [switching.md](switching.md).
+- **Two servers of this kind on one machine** don't go: the installer finds the other one and stops before it touches anything. See "Removing a server".
 
 ## Your Terms of Service
 
@@ -205,8 +206,30 @@ instead of every 5.
 A restore checks the file first, and whether this version can read it: a backup of a newer Purrlor than the one that runs here is refused, and it says which
 version it needs. Then it saves how things are now as `...before-restore...`, and then puts back the
 database, the files, your terms and the settings, except what belongs to this machine (ports, addresses, the database's
-password, alerts). Every app then fetches everything again. On a new machine: install with the same name, and let it
+password, alerts). Every app then fetches everything again.
+
+A server that took over from a Matrix Purrlor keeps a copy of that for first sign-ins. It is large and never changes, so **nightly backups leave it out** and one made by hand has it. Make one
+right after the import and keep it. On a new machine, restore that one first and the newest nightly one then.
+
+On a new machine: install with the same name, and let it
 follow the same as the old one did (`stable` or `edge`), then restore.
+
+## Removing a server
+
+Such as one that was for trying things out, before another gets its place on that machine. **Everything on it is lost**: accounts, messages, posts, files, its keys, and with them its name
+among servers that knew it, unless you keep a backup and restore it under the same name. In the folder it was cloned into (`/opt/purrlor-test` here; `sudo purrlor info` says where its settings are):
+
+```sh
+sudo purrlor backup /root                                  # to keep it
+sudo purrlor backup schedule off; sudo purrlor alerts off  # its nightly jobs
+cd /opt/purrlor-test/crates/deploy
+sudo docker compose --profile '*' down --volumes           # containers, and all it held
+sudo rm "$(command -v purrlor)"                            # the command, if it is this one's: readlink -f says so
+sudo rm -r /var/lib/purrlor-next /opt/purrlor-test         # what it noticed, its settings, terms and backups
+```
+
+Beside a Matrix Purrlor its command is `purrlor-next`, and `purrlor` is the other one's: leave that. `--volumes` only deletes what the `.env` in that folder names. Uploads that
+were moved to another disk stay there. If the folder is gone already, `docker volume ls` shows what is left: `purrlor-next_database`, `_keys`, `_media`, `_recordings`, `_old`, `_caddy` and `_caddy-config`.
 
 ## Moving in from the Matrix Purrlor
 
@@ -215,7 +238,7 @@ some here already.
 
 ## Settings
 
-They are in `crates/deploy/.env`, mode 600. After changing one: `sudo purrlor start`. Those marked * only count until an
+They are in `crates/deploy/.env`, mode 600. After changing one: `sudo purrlor start`, or `sudo purrlor restart`. Those marked * only count until an
 admin sets the same thing in the app.
 
 | Setting | |
@@ -225,6 +248,7 @@ admin sets the same thing in the app.
 | `PURRLOR_STREAMS` * | The address people put into OBS. It has to reach this machine itself, port 1935: a proxy for websites doesn't pass it on |
 | `PURRLOR_MEDIA_DIR` | The folder with the uploads, set by `purrlor media move`. Empty: Docker's storage |
 | `COMPOSE_PROFILES` | `https`, `calls`, `streams`, with commas |
+| `PURRLOR_RTC_TCP`, `PURRLOR_RTC_UDP`, `PURRLOR_RTMP_PORT`, `PURRLOR_WEBRTC_PORT` | The ports that calls and streams come in by (7881, 7882, 1935, 8189). The router forwards each to the same number. If the third changes, so does `PURRLOR_STREAMS` |
 | `PURRLOR_PORT`, `PURRLOR_BIND` | Where the server listens for the proxy (8080, 127.0.0.1) |
 | `PURRLOR_UPLOAD_LIMIT`, `PURRLOR_VIDEO_LIMIT` * | In MB (100, 500) |
 | `PURRLOR_UPLINK_MBPS`, `PURRLOR_STREAMS_MOST`, `PURRLOR_STREAM_KBPS`, `PURRLOR_REPLAY_HOURS`, `PURRLOR_REPLAYS_GB` * | For streams: `compose.yml` says what they do |

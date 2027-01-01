@@ -29,7 +29,7 @@ BACKUP_FORMAT=1
 # Settings that describe this machine rather than the server. A restore keeps this one's own, so that a backup from
 # another machine can't point it at that one's ports, addresses, alerts or backup copies. The database's password is
 # among them: the database here was made with it.
-MACHINE_KEYS=(POSTGRES_PASSWORD COMPOSE_PROJECT_NAME COMPOSE_PROFILES PURRLOR_BIND PURRLOR_PORT PURRLOR_HTTP_PORT PURRLOR_HTTPS_PORT
+MACHINE_KEYS=(POSTGRES_PASSWORD COMPOSE_PROJECT_NAME COMPOSE_PROFILES PURRLOR_TRIAL PURRLOR_BIND PURRLOR_PORT PURRLOR_HTTP_PORT PURRLOR_HTTPS_PORT
   PURRLOR_HTTPS_HERE PURRLOR_SITE PURRLOR_CALLS_SITE PURRLOR_LIVEKIT PURRLOR_LIVEKIT_PORT PURRLOR_LIVEKIT_IP
   PURRLOR_RTC_TCP PURRLOR_RTC_UDP PURRLOR_STREAMS PURRLOR_STREAMS_START PURRLOR_RTMP_PORT PURRLOR_WEBRTC_PORT PURRLOR_MEDIAMTX_IP
   PURRLOR_UPLINK_MBPS PURRLOR_BUILD_JOBS PURRLOR_CHANNEL PURRLOR_IMAGES PURRLOR_IMAGE_REPO PURRLOR_ALERT_URL PURRLOR_BACKUP_COPY_TO PURRLOR_BACKUP_KEEP PURRLOR_MEDIA_DIR)
@@ -146,6 +146,7 @@ purrlor — look after this Purrlor server
   purrlor backup copy-to user@host:/path | off  copy each nightly one to another machine
   purrlor restore <file>     go back to a backup (saves how things are now first)
   purrlor import <backup> [again]  bring over a backup of the Matrix Purrlor (docs/importing.md)
+  purrlor switch [back]      take over the address of that one on the day, or go back to being tried (docs/switching.md)
   purrlor user list          everyone here
   purrlor user add <name> [--admin]      make an account
   purrlor user reset-password <name>     a new password, and signed out everywhere
@@ -512,6 +513,9 @@ cmd_get_image() {
     drop_pulled "$commit"
     echo "  ok   Purrlor $(version_string)"
   else
+    # Beside the Purrlor that people use meanwhile, setup.sh says so: a build takes all there is of the machine.
+    [ -z "${PURRLOR_NO_BUILD:-}" ] || die "So nothing was changed. Right after a change it takes about half an hour until its image is there. If this goes on, the
+images may not be public, or not for this kind of machine: build one elsewhere with crates/deploy/push.sh (docs/server.md)."
     ! downloads || warn "Building it on this machine instead, which needs about 4 GB of memory and swap together."
     say "Building (the first time takes a while)"
     PURRLOR_COMMIT="$commit" compose build || die "Couldn't build it (the error is above). If a server ran here, it goes on running."
@@ -556,7 +560,8 @@ keep_before() {
 }
 drop_before() {
   docker rmi "$(project)-purrlor:before" >/dev/null 2>&1 || true
-  docker image prune -f >/dev/null
+  # Only its own: on a machine with the Purrlor before this one, those of that stay.
+  docker image prune -f --filter label=purrlor.commit >/dev/null
 }
 
 update_failed() {
@@ -662,8 +667,9 @@ backup_make() {
   for volume in "${volumes[@]}"; do
     volume_out "$volume" "$WORK/$volume.tar" || die "Couldn't copy the $volume volume (the error is above), so no backup was saved."
   done
-  # The copy of the old server, while people still sign in against it. It has to stand still to be copied.
-  if has_profile old; then
+  # The copy of the old server, while people still sign in against it. It has to stand still to be copied. What it holds
+  # never changes, and it is large, so the nightly ones leave it out: one made by hand after the import has it.
+  if has_profile old && [ "$label" != auto ]; then
     if [ -n "$(compose ps -q --status running old 2>/dev/null)" ]; then started=1; compose stop old; fi
     volume_out old "$WORK/old.tar" || { [ "$started" -eq 0 ] || compose start old; die "Couldn't copy the old server's copy, so no backup was saved."; }
     [ "$started" -eq 0 ] || compose start old
@@ -938,6 +944,10 @@ offline while it runs. How things are now is backed up first, so you can come ba
     profiles="$(env_get COMPOSE_PROFILES)"
     env_set COMPOSE_PROFILES "${profiles:+$profiles,}old"
   fi
+  if [ ! -f "$UNPACKED/old.tar" ] && [ -n "$(env_get PURRLOR_OLD_SERVER)" ] && ! has_profile old; then
+    warn "This backup was made at night, and those don't have the copy of the old Purrlor in them. Whoever hasn't signed in here yet
+    can't until it is back. On a new machine, restore the backup made by hand right after the import first, and this one then."
+  fi
   # Containers made again from the restored settings, and any volume that wasn't there yet. Nothing starts.
   compose up --no-start || restore_failed "the containers"
   database_up
@@ -967,11 +977,40 @@ cmd_import() {
   { [ $# -ge 1 ] && [ $# -le 2 ]; } || die "Usage: $NAME import <backup of the Matrix Purrlor> [again]"
   [ "$ENV_FILE" = "$DIR/.env" ] || die "import works with the .env beside it only."
   [ -f "$1" ] || die "There is no $1"
+  [ "$(env_get PURRLOR_OLD_APP)" != on ] || die "People use this server now ($(env_get PURRLOR_ORIGIN)), and what they wrote here would be lost. Nothing was changed.
+To go back to trying it out, after the address leads to the old Purrlor again: sudo $NAME switch back"
   local backup
   backup="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
   shift
   COMPOSE_PROJECT_NAME="$(project)" "$DIR/import.sh" "$backup" "$@"
   compose up -d
+}
+
+# switch -> the day has come (docs/switching.md): this server is at the address people know, and shows the way to the old
+# one. `switch back` is how it was while it was tried. What's in front is told separately.
+cmd_switch() {
+  need_root switch
+  local trial domain usage="Usage: $NAME switch [back]"
+  trial="$(env_get PURRLOR_TRIAL)"; domain="$(env_get PURRLOR_DOMAIN)"
+  [ -n "$trial" ] || die "This server wasn't set up to take over from an old Purrlor, so there is nothing to switch."
+  case "$*" in
+    "")
+      [ -n "$(env_get PURRLOR_OLD_SERVER)" ] || die "Nothing was brought over yet: sudo $NAME import <backup of the old Purrlor>"
+      if grep -Eq '^admins +0$' <<<"$(srv status </dev/null)"; then die "Nobody is an admin here yet: sudo $NAME user admin <your name>"; fi
+      # SWITCH_TO is for dev/switch.mjs, which has no https.
+      env_set PURRLOR_ORIGIN "${SWITCH_TO:-https://$domain}"
+      env_set PURRLOR_SITE ""
+      env_set PURRLOR_OLD_APP on ;;
+    back)
+      env_set PURRLOR_ORIGIN "$trial"
+      ! has_profile https || env_set PURRLOR_SITE "${trial#*://}"
+      env_set PURRLOR_OLD_APP "" ;;
+    *) die "$usage" ;;
+  esac
+  compose up -d
+  answers "http://$(here):$(port)/healthz" "$ANSWER_WAIT" || die "It doesn't answer: '$NAME logs purrlor' shows why."
+  if [ "$*" = back ]; then say "This server is to be tried at $trial again."
+  else say "This server is at $(env_get PURRLOR_ORIGIN) from now on. Now let that address lead to it: docs/switching.md"; fi
 }
 
 # ---------------------------------------------------------------------------
@@ -1398,7 +1437,8 @@ main() {
     info) cmd_info ;;
     status) cmd_status ;;
     logs) need_root logs; compose logs -f --tail 200 "$@" ;;
-    restart) need_root restart; compose restart "$@" ;;
+    # A setting that was changed in .env counts from then on: `compose restart` alone keeps the old ones.
+    restart) need_root restart; if [ "$#" -gt 0 ]; then compose up -d --no-deps "$@"; else compose up -d; fi; compose restart "$@" ;;
     start) need_root start; compose up -d ;;
     stop) need_root stop; compose stop ;;
     update) cmd_update "$@" ;;
@@ -1411,6 +1451,7 @@ main() {
     backup) cmd_backup "$@" ;;
     restore) cmd_restore "$@" ;;
     import) cmd_import "$@" ;;
+    switch) cmd_switch "$@" ;;
     user) cmd_user "$@" ;;
     pages) cmd_pages "$@" ;;
     errors) cmd_errors "$@" ;;
