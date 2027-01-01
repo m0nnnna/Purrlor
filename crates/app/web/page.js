@@ -128,6 +128,8 @@ window.purrlor = (() => {
   // Holds the page still while Rust adds and takes away messages above, and asks for more when an end is near.
   // Browsers with scroll anchoring do the first part themselves. WebKit has none, so there we do it.
   const NEAR = 1500;
+  /** Less than this is rounding, as we hear of scrolling: putting it right each time could stop a list that glides. */
+  const ROUNDED = 2;
   const anchors = CSS.supports('overflow-anchor', 'auto') && !/ownanchor/.test(location.search);
   const lists = new Map();
 
@@ -168,6 +170,12 @@ window.purrlor = (() => {
       anchor = all[low] ?? null;
       offset = anchor ? anchor.getBoundingClientRect().top - top : 0;
     };
+    /** Puts that row back where it was, but for what they have scrolled since. */
+    const restore = (theirs, least) => {
+      if (!anchor?.isConnected) return;
+      const moved = anchor.getBoundingClientRect().top - list.getBoundingClientRect().top - offset - theirs;
+      if (Math.abs(moved) > least) list.scrollTop += moved;
+    };
     const look = () => {
       frame = 0;
       if (waiting || !lists.has(id)) return;
@@ -186,10 +194,8 @@ window.purrlor = (() => {
       // The row under the mouse changes with the first turn of the wheel, before we hear of the scrolling.
       if (pinned && (theirs > 2 || performance.now() - wheeled < 100) && end() - list.scrollTop > 2) pin(false);
       if (pinned) list.scrollTop = end();
-      else if (!anchors && anchor?.isConnected) {
-        const moved = anchor.getBoundingClientRect().top - list.getBoundingClientRect().top - offset - theirs;
-        if (Math.abs(moved) > 0.5) list.scrollTop += moved;
-      } else if (anchors && head?.isConnected && list.scrollTop <= 0) {
+      else if (!anchors) restore(theirs, 0.5);
+      else if (head?.isConnected && list.scrollTop <= 0) {
         const moved = place(head) - headAt;
         if (moved > 0.5) list.scrollTop = moved;
       }
@@ -202,7 +208,9 @@ window.purrlor = (() => {
     const scrolled = () => {
       const now = list.scrollTop;
       pin(last() && (now > end() - 2 || (pinned && now >= before)));
-      before = now;
+      // Something above may have changed its size just before, which would count as the row's place from now on.
+      if (!anchors && !pinned) restore(before - now, ROUNDED);
+      before = list.scrollTop;
       remember();
       soon();
     };
@@ -320,10 +328,10 @@ window.purrlor = (() => {
     };
     /** Puts back what moved since then. What they have scrolled meanwhile is theirs, and at the very top no browser holds
      *  the page still: what comes there is to be seen. */
-    const settle = () => {
-      if (!anchors && held?.isConnected && (scrolledTo > 0 || list.scrollTop > 0)) {
+    const settle = (least = 0.5) => {
+      if (!anchors && held?.isConnected && list.scrollTop > 0) {
         const moved = from(held) - heldAt + (list.scrollTop - scrolledTo);
-        if (Math.abs(moved) > 0.5) list.scrollTop += moved;
+        if (Math.abs(moved) > least) list.scrollTop += moved;
       }
       remember();
     };
@@ -365,7 +373,7 @@ window.purrlor = (() => {
       }
       frame ||= requestAnimationFrame(send);
     }, { root: list, rootMargin: sized ? '1200px 0px' : '600px 0px' });
-    const sizes = anchors ? null : new ResizeObserver(settle);
+    const sizes = anchors ? null : new ResizeObserver(() => settle());
     const seen = new Set();
     const gather = () => {
       slots = [...list.getElementsByClassName('slot')];
@@ -412,7 +420,7 @@ window.purrlor = (() => {
       told ||= requestAnimationFrame(() => {
         told = 0;
         // Something may have changed just before this frame, which would count as its place from now on.
-        settle();
+        settle(ROUNDED);
         tell({ top: list.scrollTop, post: anchor?.dataset.post, offset });
       });
     };

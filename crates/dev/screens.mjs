@@ -1010,7 +1010,7 @@ const parts = {
       await shot(pepper, 'feed-new');
       await pepper.getByRole('button', { name: '2 new posts' }).click();
       await post(pepper, `Fresh two${query}`).waitFor();
-      await eventually(async () => (await pepper.locator('.feed').evaluate((feed) => feed.scrollTop)) === 0, 'at the top');
+      await eventually(async () => (await pepper.locator('.feed').evaluate((feed) => feed.scrollTop)) === 0, `at the top ${query}`);
       await post(pepper, `Fresh one${query}`).waitFor();
       await pepper.getByRole('button', { name: /new post/ }).waitFor({ state: 'detached' });
       assert.equal((await pepper.locator('article.post .text').first().textContent()), `Fresh two${query}`);
@@ -1072,6 +1072,22 @@ const parts = {
       await post(page, `Newest${query} 1.`).waitFor();
       await wait(300);
       assert.equal(await page.locator('.feed').evaluate((feed) => feed.scrollTop), 0, `still at the top ${query}`);
+      // Also who goes back there in the very moment it comes.
+      const top = await page.locator('.feed').evaluate(async (feed) => {
+        const frames = async () => {
+          for (let frame = 0; frame < 4; frame++) await new Promise((done) => requestAnimationFrame(done));
+        };
+        const slot = feed.querySelector('.slot');
+        feed.scrollTop = 900;
+        await frames();
+        feed.scrollTop = 0;
+        slot.style.paddingTop = '90px';
+        await frames();
+        slot.style.paddingTop = '';
+        await frames();
+        return feed.scrollTop;
+      });
+      assert.equal(top, 0, `back at the top ${query}`);
 
       // And when they are further down than a page goes.
       await wait(1000);
@@ -3684,6 +3700,16 @@ const parts = {
     });
     assert(Math.abs(was - is) < 40, `at the top: from ${was} to ${is}`);
     await context.close();
+
+    // Their own first page knows nothing of what was seeded behind its back.
+    const other = await browser.newContext({ storageState: await page.context().storageState() });
+    other.setDefaultTimeout(PATIENCE);
+    const author = await other.newPage();
+    listen('nutmeg, writing', author);
+    await author.goto(`${origin}/s/${space}/${channel}`);
+    await seen(author, 'Message 1200.');
+    await standStill(author);
+    await other.close();
   },
 
   /** Direct messages: only the people in one can read them. With files, a second tab, a group, and people checking
@@ -5467,6 +5493,123 @@ async function scrollBack() {
     }
   }
   return { numbers: [...numbers].sort((a, b) => a - b), jumps, most };
+}
+
+/** Reading older messages while things change above them, and the newest while more come: what one reads stays. `author`
+ *  has the channel open, and it has seeded messages of theirs. */
+async function standStill(author) {
+  for (const search of ['', '?ownanchor']) {
+    const context = await browser.newContext({ viewport: { width: 1000, height: 700 }, storageState: await author.context().storageState() });
+    context.setDefaultTimeout(PATIENCE);
+    const reader = await context.newPage();
+    listen('reading on', reader);
+    await reader.goto(author.url() + search);
+    await reader.locator('.line').first().waitFor();
+    await wait(1000);
+    const off = {};
+    const during = async (what, work, end = false) => {
+      await reader.evaluate(watchList, end);
+      await work();
+      await wait(300);
+      off[what] = await reader.evaluate(() => window.looked());
+    };
+    await during('at the end, more come', async () => {
+      for (const n of [1, 2, 3]) await say(author, `More ${n}${search}\nin two lines`);
+      await seen(reader, `More 3${search}`);
+    }, true);
+    await during('at the end, one with a preview', async () => {
+      await say(author, `Look${search} http://cats.test/cat`);
+      await message(reader, `Look${search}`).locator('.embed img').waitFor();
+    }, true);
+
+    // Up, in the middle of what is drawn.
+    await reader.mouse.move(600, 300);
+    for (let n = 0; n < 6; n++) {
+      await reader.mouse.wheel(0, -400);
+      await wait(150);
+    }
+    await button(reader, 'To the newest').waitFor();
+    await wait(300);
+    await during('further up, one comes', async () => {
+      await say(author, `Below${search}`);
+      await message(reader, `Below${search}`).waitFor({ state: 'attached' });
+    });
+    // The message that changes: the last of theirs that is above the screen.
+    const above = await reader.evaluate(() => {
+      const list = document.querySelector('.scroller');
+      const gone = [...list.querySelectorAll('.line')].filter((line) => line.getBoundingClientRect().bottom < list.getBoundingClientRect().top && !line.querySelector('.embed'));
+      return gone.map((line) => Number(line.textContent.match(/Message (\d+)\./)?.[1])).filter((number) => number % 5 < 3).at(-1);
+    });
+    await during('a preview comes above', async () => {
+      await author.mouse.move(5, 5);
+      await author.evaluate(async (text) => {
+        const list = document.querySelector('.scroller');
+        for (let tries = 0; tries < 200; tries++) {
+          const line = [...list.querySelectorAll('.line')].find((line) => line.textContent.includes(text));
+          if (line) return line.scrollIntoView({ block: 'center' });
+          list.scrollTop -= 500;
+          await new Promise((done) => setTimeout(done, 50));
+        }
+      }, `Message ${above}.`);
+      await message(author, `Message ${above}.`).hover();
+      await button(author, 'Edit').click();
+      await field(author, 'Edit the message').fill(`Message ${above}. And http://cats.test/cat`);
+      await field(author, 'Edit the message').press('Enter');
+      await message(reader, `Message ${above}.`).locator('.embed img').waitFor({ state: 'attached' });
+    });
+    // And to the very moment: something above only changes its size, as when a longer text takes the place of one, while
+    // they scroll. The mouse is elsewhere, since what it points at is drawn anew and everything is put right with that.
+    await reader.mouse.move(5, 5);
+    await wait(300);
+    for (const way of [0, 5, -5, -200]) {
+      off[`one above grows as they scroll by ${way}`] = await reader.evaluate(async (way) => {
+        const list = document.querySelector('.scroller');
+        const edge = list.getBoundingClientRect().top;
+        const lines = [...list.querySelectorAll('.line')];
+        const first = lines.findIndex((line) => line.getBoundingClientRect().top > edge);
+        const at = () => lines[first].getBoundingClientRect().top;
+        const frames = async () => {
+          for (let n = 0; n < 4; n++) await new Promise((done) => requestAnimationFrame(() => setTimeout(done)));
+        };
+        const was = at();
+        list.scrollTop += way;
+        const wanted = at();
+        lines[first - 3].style.paddingBottom = '90px';
+        await frames();
+        const now = at();
+        lines[first - 3].style.paddingBottom = '';
+        await frames();
+        return Math.abs(was - wanted - way) > 2 ? 'nothing was scrolled' : Math.round(now - wanted);
+      }, way);
+    }
+    assert.deepEqual(Object.entries(off).filter(([, by]) => !(Math.abs(by) <= 2)), [], `what one reads stays ${search}`);
+    await context.close();
+  }
+}
+
+/** Looks at every frame as it is painted, until `window.looked()`, which says by how much the first message that begins on
+ *  the screen was ever off its place, or with `end` how far the end of the list ever was. Run in the page. */
+function watchList(end) {
+  const list = document.querySelector('.scroller');
+  const edge = () => list.getBoundingClientRect().top;
+  const row = [...list.querySelectorAll('.line')].find((line) => line.getBoundingClientRect().top > edge());
+  const at = () => (end ? list.scrollHeight - list.clientHeight - list.scrollTop : row.getBoundingClientRect().top - edge());
+  const was = end ? 0 : at();
+  let [off, over] = [0, false];
+  const look = () => requestAnimationFrame(() => {
+    const painting = new ResizeObserver(() => {
+      painting.disconnect();
+      const now = at() - was;
+      if (Math.abs(now) > Math.abs(off)) off = now;
+      if (!over) look();
+    });
+    painting.observe(list);
+  });
+  look();
+  window.looked = () => {
+    over = true;
+    return Math.round(off);
+  };
 }
 
 /** In the page: scrolls down to the newest, and notes the same. */
