@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 #[cfg(all(target_os = "linux", feature = "desktop"))]
 use crate::call_linux::{send, use_devices, use_news, use_test};
-use crate::{hotkeys::{KeySettings, Keys}, keys::{Action as Which, label}, people, page::{self, use_page}, state::{use_crowd, App, At, may, use_app}, together::{self, Film, StartParty, StartTogether, Together, Word}, ui::{Avatar, Dialog, Icon, Pick, Switch}, words};
+use crate::{card::Menu, hotkeys::{KeySettings, Keys}, keys::{Action as Which, label}, people, page::{self, use_page}, state::{use_crowd, App, At, may, use_app}, together::{self, Film, StartParty, StartTogether, Together, Word}, ui::{Avatar, Dialog, Icon, Pick, Switch}, words};
 
 /// How often a call that broke off is joined again before giving up, each time after a longer wait.
 const TRIES: u32 = 6;
@@ -94,6 +94,8 @@ pub struct Chosen {
     deafen: String,
     /// All of the computer's sound goes with a shared screen.
     sound: bool,
+    /// A sound when people come and go, and when one is in and out oneself.
+    cues: bool,
     /// What is taken out of the microphone's sound, and whether it is made evenly loud.
     echo: bool,
     noise: bool,
@@ -110,7 +112,7 @@ pub struct Chosen {
 
 impl Default for Chosen {
     fn default() -> Self {
-        Self { mic: true, input: String::new(), output: String::new(), camera: String::new(), talk: false, key: "ControlRight".into(), mute: String::new(), deafen: String::new(), sound: false, echo: true, noise: true, gain: true, loud: 100, film: 100, music: 60, volumes: BTreeMap::new(), screens: BTreeMap::new() }
+        Self { mic: true, input: String::new(), output: String::new(), camera: String::new(), talk: false, key: "ControlRight".into(), mute: String::new(), deafen: String::new(), sound: false, cues: true, echo: true, noise: true, gain: true, loud: 100, film: 100, music: 60, volumes: BTreeMap::new(), screens: BTreeMap::new() }
     }
 }
 
@@ -130,6 +132,8 @@ pub struct Calls {
     air: crate::golive::Air,
     run: CopyValue<u32>,
     tries: CopyValue<u32>,
+    /// They were told by a sound that they are in, and not yet that they are out.
+    inside: CopyValue<bool>,
 }
 
 pub fn use_calls() -> Calls {
@@ -171,6 +175,7 @@ impl Calls {
             sources: use_signal(Vec::new),
             run: use_hook(|| CopyValue::new(0)),
             tries: use_hook(|| CopyValue::new(0)),
+            inside: use_hook(|| CopyValue::new(false)),
         };
         use_context_provider(|| calls);
     }
@@ -201,6 +206,7 @@ impl Calls {
         self.air.drop_preview();
         if !self.now.peek().as_ref().is_some_and(|call| call.channel == channel) {
             self.tries.set(0);
+            self.inside.set(false);
             self.together.forget();
             self.enter(space, channel, Duration::ZERO, Live::default());
         }
@@ -236,7 +242,23 @@ impl Calls {
         });
     }
 
+    /// A short sound, also for who is deafened: that is about what others say.
+    fn cue(&self, what: &str) {
+        let chosen = self.chosen.peek();
+        if chosen.cues {
+            send("cue", json!({ "what": what, "output": chosen.output }));
+        }
+    }
+
+    /// Says by a sound that they are in the call, or out of it, once each.
+    fn told_inside(mut self, inside: bool) {
+        if self.inside.replace(inside) != inside {
+            self.cue(if inside { "on" } else { "off" });
+        }
+    }
+
     pub fn leave(mut self) {
+        self.told_inside(false);
         self.now.set(None);
         self.together.forget();
         self.held.set(false);
@@ -246,6 +268,7 @@ impl Calls {
     /// The call ended, and not because they left it.
     fn over(mut self, why: &str) {
         let Some(call) = self.now.peek().clone() else { return };
+        self.told_inside(false);
         let tried = *self.tries.peek();
         if why == "lost" && tried < TRIES {
             self.tries.set(tried + 1);
@@ -270,8 +293,15 @@ impl Calls {
             let came = live.state == State::On && before.live.state != State::On;
             let me = self.me();
             if live.state == State::On && !came {
-                for person in live.people.iter().filter(|person| Some(person.id) != me && !before.live.people.iter().any(|there| there.id == person.id)) {
-                    self.together.greet(self, person.id);
+                let more = |now: &Live, then: &Live| now.people.iter().map(|person| person.id).filter(|id| Some(*id) != me && !then.people.iter().any(|there| there.id == *id)).collect::<Vec<_>>();
+                let new = more(&live, &before.live);
+                new.iter().for_each(|id| self.together.greet(self, *id));
+                // One sound for however many.
+                if !new.is_empty() {
+                    self.cue("join");
+                }
+                if !more(&before.live, &live).is_empty() {
+                    self.cue("leave");
                 }
             }
             if live != before.live {
@@ -279,6 +309,7 @@ impl Calls {
             }
             if came {
                 self.tries.set(0);
+                self.told_inside(true);
                 // Those who are there tell whoever comes. Whoever was only away for a moment may not seem new to them.
                 self.say(None, &Word::Ask);
                 // With a key to hold, the microphone is made ready before the first word.
@@ -697,6 +728,7 @@ pub fn Stage(space: Id, channel: Id, chat: Signal<bool>) -> Element {
     let across = (1..).find(|across| across * across >= shots.len()).unwrap_or(1);
     let can = |permission| allowed(app, space, channel, permission);
     let joined = live.state == State::On;
+    let all = calls.chosen.read().sound;
     let camera = if live.camera { "Turn the camera off" } else { "Turn the camera on" };
     let screen = if live.screen { "Stop sharing" } else { "Share a screen" };
     // A shared screen goes before what is watched: there is room for one large picture.
@@ -731,6 +763,12 @@ pub fn Stage(space: Id, channel: Id, chat: Signal<bool>) -> Element {
                 }
                 if live.shares && can(Permission::VoiceScreen) {
                     Sends { what: "screen", on: live.screen, ready: joined, label: screen }
+                    // The Linux app can't take the call itself out of that sound, and everyone would hear themselves.
+                    if !live.screen && !cfg!(target_os = "linux") {
+                        Menu { label: "How to share", icon: "up",
+                            button { r#type: "button", role: "switch", "aria-checked": if all { "true" } else { "false" }, onclick: move |_| calls.change(|chosen| chosen.sound = !all), if all { "✓ " } "Share the computer's sound too" }
+                        }
+                    }
                 }
                 if can(Permission::VoiceSpeak) {
                     button { class: "plain", disabled: !joined, title: "Play something together", "aria-label": "Play something together", onclick: move |_| asking.set(true), Icon { name: "play" } }
@@ -787,6 +825,12 @@ fn Tile(shot: Shot, big: bool, shares: bool, onpick: EventHandler<()>) -> Elemen
             // A phone has no other windows, and the desktop app's web view opens none.
             if screen && !me && shares && crate::host::WEB {
                 button { class: "plain apart-window", title: "In a window of its own", "aria-label": "In a window of its own", onclick: move |_| send("apart", json!(person.id)), Icon { name: "forward" } }
+            }
+            if !screen && !me {
+                label { class: "loud person", title: "How loud {label} is for you",
+                    Icon { name: "volume" }
+                    input { r#type: "range", "aria-label": "How loud {label} is for you", min: "0", max: "100", step: "5", initial_value: "{calls.volume(person.id, false)}", oninput: move |event| calls.set_volume(person.id, false, event.value().parse().unwrap_or(100)) }
+                }
             }
             if screen && !me && person.sound {
                 label { class: "loud", title: "How loud this screen is for you",
@@ -969,6 +1013,7 @@ pub fn VoiceSettings() -> Element {
         if found().is_some_and(|found| found.can && !found.hidden) {
             MicTest {}
         }
+        button { class: "wide", r#type: "button", onclick: move |_| send("cue", json!({ "what": "test", "output": calls.chosen.peek().output })), "Play a test sound" }
         label { class: "field inline",
             span { "How loud everyone is" }
             input { r#type: "range", min: "0", max: "100", step: "5", initial_value: "{chosen.loud}", oninput: move |event| tune(calls, |chosen| chosen.loud = event.value().parse().unwrap_or(100)) }
@@ -977,7 +1022,8 @@ pub fn VoiceSettings() -> Element {
         Switch { label: "Take out echo", hint: "So that others don't hear themselves through your speakers. With headphones it isn't needed.", on: chosen.echo, onchange: move |on| tune(calls, |chosen| chosen.echo = on) }
         Switch { label: "Keep my voice evenly loud", on: chosen.gain, onchange: move |on| tune(calls, |chosen| chosen.gain = on) }
         KeySettings {}
-        // The Linux app can't take the call itself out of that sound, and everyone would hear themselves.
+        Switch { label: "A sound when people come and go", hint: "And when you are in a call, or cut off from it.", on: chosen.cues, onchange: move |on| calls.change(|chosen| chosen.cues = on) }
+        // As beside the button that shares.
         if !cfg!(target_os = "linux") {
             Switch { label: "Share the computer's sound with a screen", hint: "Everyone hears whatever plays here, other calls included. Without it, only a shared tab brings its own sound.", on: chosen.sound, onchange: move |on| calls.change(|chosen| chosen.sound = on) }
         }

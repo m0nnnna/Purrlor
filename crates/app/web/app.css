@@ -432,6 +432,12 @@ time { font: 12px/1.4 var(--mono); color: var(--faint); }
 .sound { display: grid; gap: 4px; width: min(360px, 100%); }
 .sound span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--soft); }
 audio { width: min(360px, 100%); height: 40px; }
+.kept { position: relative; max-width: 100%; }
+.keep { position: absolute; inset: 6px 6px auto auto; display: grid; place-items: center; width: 36px; height: 36px; background: rgb(0 0 0 / 0.68); color: #fff; }
+.sound .keep { position: static; width: 32px; height: 32px; background: none; color: var(--soft); }
+.sound.kept { grid-template-columns: minmax(0, 1fr) 32px; align-items: center; }
+.sound.kept audio { grid-row: 2; grid-column: 1 / -1; }
+.later + .keep { inset: auto 8px 8px auto; background: none; color: var(--soft); }
 .download { display: flex; align-items: center; gap: 10px; width: min(360px, 100%); min-height: 52px; padding: 6px 12px; background: var(--panel); border: 1px solid var(--line); text-decoration: none; }
 .download span { flex: 1; min-width: 0; }
 .download b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
@@ -528,11 +534,22 @@ audio { width: min(360px, 100%); height: 40px; }
 .tile > .loud { position: absolute; inset: auto 0 0 auto; display: flex; align-items: center; gap: 6px; padding: 2px 8px; background: rgb(0 0 0 / 0.68); color: #fff; }
 .tile > .loud input { width: 90px; accent-color: #fff; }
 .tiles[data-large] > .tile:not([data-big]) > .loud { display: none; }
+/* How loud someone is stands beside them: for who has a mouse, once it is there. */
+.tile > .loud.person { inset: 6px auto auto 6px; max-width: calc(100% - 12px); }
+.tile:has(> .person) > footer { max-width: 100%; }
+.tile > .person input { min-width: 0; flex: 0 1 90px; }
+@media (hover: hover) {
+  .tile > .person { opacity: 0; }
+  .tile:is(:hover, :focus-within) > .person { opacity: 1; }
+  .tiles[data-large] > .tile:not([data-big]) > .loud.person { display: flex; }
+}
 .tile > .whole { position: absolute; inset: 6px 6px auto auto; background: rgb(0 0 0 / 0.6); color: #fff; }
 .controls { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; padding: 0 10px 10px; }
 .controls .plain { width: 44px; height: 42px; background: var(--raised); color: var(--soft); }
 .controls .plain[data-off] { color: var(--danger); }
 .controls .plain[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+.controls .menu-at { align-self: stretch; margin-inline-start: -6px; }
+.controls .menu { inset-block: auto 100%; inset-inline: auto 0; }
 .controls .leave { display: flex; align-items: center; gap: 8px; min-height: 42px; padding: 0 16px; background: var(--danger); color: var(--bg); font-weight: 600; }
 input[type="range"] { min-height: 0; padding: 0; background: none; border: 0; accent-color: var(--accent); }
 

@@ -202,6 +202,12 @@ impl Carrier {
                 "source" => self.share(about.as_str().and_then(devices::source)),
                 "choose" => self.choose(Chosen::deserialize(&about).unwrap_or_default()).await,
                 "say" => self.say(&about),
+                "cue" => {
+                    let what = about["what"].as_str().unwrap_or_default();
+                    // The last one comes after the call.
+                    let call = self.now.as_ref().filter(|_| what != "off").map(|now| &now.speakers);
+                    sound::cue(what, about["output"].as_str().unwrap_or_default(), call);
+                }
                 "deafen" => {
                     if let Some(now) = &self.now {
                         now.speakers.deafen(about == true);
