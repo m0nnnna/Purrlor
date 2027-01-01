@@ -4621,7 +4621,7 @@ const parts = {
 
   /** Somebody signs in where another's session has ended, without that one having signed out: nothing of theirs is there. */
   async whose() {
-    const other = await signUp('campion');
+    const other = await signUp('hellebore');
     await other.context().close();
     const page = await signUp('speedwell');
     await makeSpace(page, 'Attic of secrets');
@@ -4643,7 +4643,7 @@ const parts = {
       const look = () => window.leaked.push(...['For nobody else to read', 'Attic of secrets'].filter((text) => document.body.innerHTML.includes(text)));
       new MutationObserver(look).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
     });
-    await field(page, 'Name').fill('campion');
+    await field(page, 'Name').fill('hellebore');
     await field(page, 'Password').fill(password);
     await button(page, 'Sign in').last().click();
     await page.locator('.shell .column > .writer').waitFor();
