@@ -45,7 +45,7 @@ The order to do it in on a server that people use, and the way back: [switching.
 | Spaces | name, topic, picture, members with nicknames, bans, blocked words, emotes. Its owner is who made it, or else the highest there |
 | Roles | the levels become Moderator and Admin and the Space's own roles, each allowed what its level was |
 | Channels | order, categories, topics, slowmode, who can see and write. Someone let into a private channel gets a role for it |
-| Messages | with their date, author, edits, replies, threads, reactions, pins, polls with votes, mentions and files |
+| Messages | with their date, author, edits, replies, threads, reactions, pins, polls with votes, mentions, files and voice messages |
 | Posts | with pictures, likes, comments, reposts, and who can see them; private posts; videos with their views |
 | Pages for people who aren't signed in | who switched theirs on, and whom an admin hid. A page that an admin kept off is off, but its owner can switch it on here |
 | Who follows and blocks whom | among the people of this server |

@@ -2,7 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use purrlor_protocol::{
-    Audience, File, Id, LogId, MAX_BIO, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_EMOTES, MAX_FOLLOWS, MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_CAPTION, MAX_FRIENDS, MAX_LINE_LENGTH, MAX_PAGE_SPACES, MAX_PEOPLE, MAX_PINS, MAX_REACTIONS, MAX_SIGNATURE, MAX_TAGS, MAX_TEXT, MAX_TITLE, MAX_WAIT, MAX_WORD, MAX_WORDS,
+    Audience, File, Id, LogId, MAX_BIO, MAX_VOICE, MAX_WAVE, Voice, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_EMOTES, MAX_FOLLOWS, MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_CAPTION, MAX_FRIENDS, MAX_LINE_LENGTH, MAX_PAGE_SPACES, MAX_PEOPLE, MAX_PINS, MAX_REACTIONS, MAX_SIGNATURE, MAX_TAGS, MAX_TEXT, MAX_TITLE, MAX_WAIT, MAX_WORD, MAX_WORDS,
     Album, Background, Border, Effect, Fit, Font, Marks, Mentions, Page, PageBlock, PageLink, PageSpace, PageStyle, Permission, Person, Piece, Poll, Reaction, Record, Replies, Shows, Side, Stroke, Track, encode, is_color, is_page_link, is_reaction, shows,
     text::{self as written, Mention},
 };
@@ -145,6 +145,13 @@ impl<'a> Writer<'a> {
         let side = |name: &str| content["info"][name].as_u64().filter(|side| *side <= 16_384).unwrap_or(0) as u32;
         if file.width == 0 && shows(&file.kind) == Shows::Video {
             (file.width, file.height) = (side("w"), side("h"));
+        }
+        // Its waves go up to 1024 there.
+        if content["org.matrix.msc3245.voice"].is_object() {
+            let about = &content["org.matrix.msc1767.audio"];
+            let length = content["info"]["duration"].as_u64().or(about["duration"].as_u64()).unwrap_or(0).min(u64::from(MAX_VOICE)) as u32;
+            let wave = about["waveform"].as_array().into_iter().flatten().take(MAX_WAVE).map(|loud| (loud.as_u64().unwrap_or(0) / 4).min(255) as u8).collect::<Vec<u8>>();
+            file = file.spoken(Some(Voice { length, wave: wave.into() }));
         }
         (Some(file), true)
     }

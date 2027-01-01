@@ -8,7 +8,7 @@ use serde_json::json;
 use crate::{
     around::{Seen, Standing, Writers, seen, use_around}, call::{CallBar, Stage, use_calls}, dms, embeds::Embeds, emotes::{self, Drawn, Emotes, Picker, Suggestions}, files::{self, Files},
     marks::{self, Picking, Reactions}, mentions::{self, Marks, Offers}, nsfw::{Covers, Plate, Tag, Toggle, use_covers}, page::{self, use_page}, people::{self, use_blocked}, polls::{NewPoll, PollCard}, shell::icon,
-    state::{Ask, At, Found, Open, color, may, use_app, use_crowd}, threads::{ThreadList, ThreadPanel}, ui::{Avatar, Dialog, Icon}, upload::{Chosen, use_uploads}, words,
+    state::{Ask, At, Found, Open, color, may, use_app, use_crowd}, threads::{ThreadList, ThreadPanel}, ui::{Avatar, Dialog, Icon}, upload::{Chosen, use_uploads}, voice::Recorder, words,
 };
 
 /// Drawn before a channel shows. The rest comes once it is on the screen.
@@ -753,6 +753,7 @@ enum Deed {
     Thread,
     Pin,
     Copy,
+    Forward,
     Edit,
     Nsfw,
     /// Covered for this person only.
@@ -769,6 +770,7 @@ impl Deed {
             Self::Thread => "thread",
             Self::Pin => "pin",
             Self::Copy => "copy",
+            Self::Forward => "forward",
             Self::Edit => "pencil",
             Self::Nsfw | Self::NsfwMine => "eye-off",
             Self::Delete => "trash",
@@ -788,6 +790,7 @@ impl Deed {
             Self::Pin if message.marks.pinned => "Unpin",
             Self::Pin => "Pin",
             Self::Copy => "Copy the text",
+            Self::Forward => "Forward",
             Self::Edit => "Edit",
             Self::Delete => "Delete",
             Self::Report => "Report",
@@ -810,6 +813,7 @@ fn deeds(app: crate::state::App, covers: Covers, talk: Talk, message: &Message, 
         (Deed::Thread, send && !talk.dm && talk.thread.is_none() && message.marks.poll.is_none()),
         (Deed::Pin, can(Permission::MessagePin)),
         (Deed::Copy, !message.text.is_empty()),
+        (Deed::Forward, !is_closed(message) && message.marks.poll.is_none()),
         (Deed::Edit, mine && send && !is_closed(message) && message.marks.poll.is_none()),
         (Deed::Nsfw, marks),
         (Deed::NsfwMine, covers.is_mine(message.id) || !(marks || mine || message.marks.nsfw)),
@@ -853,6 +857,7 @@ impl Doing {
                 page::call("copy", &[json!(text::without_emotes(&message.text, &emotes.peek()))]);
                 app.say("Copied.");
             }
+            Deed::Forward => app.show(Open::Forward(Box::new(message.clone()), space)),
             Deed::Edit => editing.set(Some(id)),
             Deed::Nsfw => {
                 covers.close(id);
@@ -1092,6 +1097,7 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
     let form = format!("compose-{}", talk.thread.unwrap_or(channel));
     let mut polling = use_signal(|| false);
     let mut nsfw = use_signal(|| false);
+    let mut recording = use_signal(|| false);
     // What was refused comes back to the box, behind what has been written since.
     use_effect({
         let (field, draft) = (field.clone(), draft.clone());
@@ -1173,7 +1179,10 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
                 Offers { field: field.clone(), begun, found }
             }
             Chosen { files }
-            div { class: "box",
+            if recording() {
+                Recorder { space, channel, thread: talk.thread, reply, dm: talk.dm, onend: move |()| recording.set(false) }
+            }
+            div { class: "box", hidden: recording(),
                 if attach {
                     button { class: "tool", r#type: "button", title: "Attach files", "aria-label": "Attach files", "data-pick": "{form}", Icon { name: "attach" } }
                 }
@@ -1229,6 +1238,9 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
                 Picker { field: field.clone() }
                 if left < 500 {
                     small { class: if left < 0 { "left over" } else { "left" }, "{left}" }
+                }
+                if attach && nothing {
+                    button { class: "tool", r#type: "button", title: "Record a voice message", "aria-label": "Record a voice message", onclick: move |_| recording.set(true), Icon { name: "mic" } }
                 }
                 button { class: "send", "aria-label": "Send", disabled: nothing || waiting || left < 0, Icon { name: "send" } }
             }

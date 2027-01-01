@@ -4,7 +4,7 @@ use purrlor_core::{Badge, Status, now, protocol::{Action, Answer, Channel, Feed,
 use serde_json::json;
 
 use crate::{
-    around, builder::EditProfile, call::{CallBar, ChooseSource, Inside, TalkKey, use_voice}, card::{AudienceWindow, RepostWindow}, chat::Chat, dms::{DmPeople, Dms, KeysWindow, NewDm, NoDm}, feed::SocialScreen, files::Viewer, host, golive::{self, AirBar, EndAsk, GoLive}, home::Home, live, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify}, old::{self, Bringing, OLD_APP, OldList, OldTalkView, use_beside}, page,
+    around, builder::EditProfile, call::{CallBar, ChooseSource, Inside, TalkKey, use_voice}, card::{AudienceWindow, RepostWindow}, chat::Chat, dms::{DmPeople, Dms, KeysWindow, NewDm, NoDm}, forward::Forward, feed::SocialScreen, files::Viewer, host, golive::{self, AirBar, EndAsk, GoLive}, home::Home, live, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify}, old::{self, Bringing, OLD_APP, OldList, OldTalkView, use_beside}, page,
     manage::{Manage, Part}, marks::Pins, nsfw, people, profile::Following, reports::{ReportWindow, Reports}, search::Search, social, space::{ChannelSettings, SpaceSettings},
     state::{Ask, At, Open, Watching, invite_in, may, provide_crowd, use_app}, stories::{NewStory, StoryViewer}, ui::{Avatar, Dialog, Field, Icon, Pick, Spinner, Switch}, video::{Edit as EditVideo, Upload}, words,
 };
@@ -146,6 +146,7 @@ pub fn Shell() -> Element {
             Some(Open::Dm(space)) => rsx! { DmPeople { key: "{space}", space } },
             Some(Open::Keys) => rsx! { KeysWindow {} },
             Some(Open::Ask(ask)) => rsx! { Asked { ask } },
+            Some(Open::Forward(message, from)) => rsx! { Forward { message: *message, from } },
             Some(Open::View(file)) => rsx! { Viewer { key: "{file.media}", file } },
             Some(Open::Search(space, channel)) => rsx! { Search { space, channel } },
             Some(Open::Repost(post)) => rsx! { RepostWindow { key: "{post.id}", post } },

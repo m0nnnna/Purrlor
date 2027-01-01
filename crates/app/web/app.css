@@ -355,6 +355,25 @@ time { font: 12px/1.4 var(--mono); color: var(--faint); }
 .picture { display: block; max-width: 100%; background: var(--raised) center / 100% 100% no-repeat; overflow: hidden; }
 .picture img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .video { display: block; max-width: 100%; height: auto; background: #000; }
+.forward input { margin-bottom: 6px; }
+.forward section { margin-top: 12px; }
+.forward h3 { color: var(--faint); }
+.forward section > button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 42px; padding: 0 8px; text-align: start; }
+.forward section > button:hover:enabled { background: var(--raised); }
+.forward section > button > span { flex: 1; }
+.forward small { color: var(--accent); }
+.box[hidden] { display: none; }
+.recorder { align-items: center; }
+.recorder p { flex: 1; display: flex; align-items: center; gap: 10px; min-width: 0; padding: 0 8px; }
+.recorder b { font: 15px var(--mono); }
+.recorder small { color: var(--faint); }
+.recorder i { width: 10px; height: 10px; border-radius: 50%; background: var(--faint); }
+.recorder i[data-on] { background: var(--danger); animation: writes 1.4s ease-in-out infinite; }
+.spoken { display: flex; align-items: center; gap: 8px; width: min(340px, 100%); padding: 4px 12px 4px 4px; background: var(--raised); border: 1px solid var(--line); }
+.spoken .wave { flex: 1; display: flex; align-items: center; height: 34px; min-width: 0; }
+.wave i { flex: 1; min-width: 0; min-height: 2px; background: var(--faint); background-clip: content-box; padding-inline: 1px; cursor: pointer; }
+.wave i[data-on] { background-color: var(--accent); }
+.spoken small { min-width: 34px; text-align: end; font: 12px var(--mono); color: var(--soft); }
 .sound { display: grid; gap: 4px; width: min(360px, 100%); }
 .sound span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--soft); }
 audio { width: min(360px, 100%); height: 40px; }

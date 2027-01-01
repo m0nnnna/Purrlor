@@ -486,7 +486,7 @@ window.purrlor = (() => {
         picked.set(key, { file, tell });
         if (file.type.startsWith('video/')) videos.set(key, file);
         own.add(key);
-        add.push({ key, name: file.name, size: file.size, type: file.type, ...(await measure(file)) });
+        add.push({ key, name: file.name, size: file.size, type: file.type, voice: file.voice, ...(file.voice ? {} : await measure(file)) });
       }
       if (add.length) tell({ add });
       // In a DM only what is encrypted leaves the page.
@@ -522,7 +522,7 @@ window.purrlor = (() => {
       take([...event.dataTransfer.files]);
     };
     const on = [['paste', paste], ['dragover', over], ['dragleave', leave], ['drop', drop]];
-    for (const [what, then] of on) box.addEventListener(what, then);
+    if (!box.dataset.only) for (const [what, then] of on) box.addEventListener(what, then);
     return () => {
       on.forEach(([what, then]) => box.removeEventListener(what, then));
       own.forEach(unpick);
@@ -554,6 +554,139 @@ window.purrlor = (() => {
       console.info('not encrypted:', error.message);
       item.tell({ key, failed: 'bad_request' });
     }
+  }
+
+  // --- Voice messages -----------------------------------------------------------------------------------------
+  /** The longest one: `MAX_VOICE` in the protocol. */
+  const SPOKEN = 15 * 60 * 1000;
+  const recorders = new Map();
+  /** Records for the element `id`, which takes files (`attach`), with the microphone `input`, from now until `recorded` or until it goes. */
+  function record(about, tell) {
+    const { id, input } = JSON.parse(about);
+    let [stream, recorder, ticking, gone, begun, length] = [null, null, 0, false, 0, 0];
+    const parts = [];
+    const quiet = () => {
+      clearInterval(ticking);
+      stream?.getTracks().forEach((track) => track.stop());
+    };
+    const halt = () => {
+      if (recorder?.state !== 'recording') return;
+      length = Math.min(SPOKEN, performance.now() - begun);
+      recorder.stop();
+    };
+    (async () => {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, ...(input ? { deviceId: { ideal: input } } : {}) } });
+        if (gone) return quiet();
+        const kind = ['audio/ogg;codecs=opus', 'audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find((kind) => MediaRecorder.isTypeSupported(kind));
+        recorder = new MediaRecorder(stream, { ...(kind && { mimeType: kind }), audioBitsPerSecond: 32000 });
+        recorder.ondataavailable = ({ data }) => data.size && parts.push(data);
+        const ended = new Promise((yes) => (recorder.onstop = yes)).then(quiet);
+        recorders.set(id, async () => {
+          halt();
+          await ended;
+          const type = (recorder.mimeType || 'audio/webm').split(';')[0];
+          const file = new File(parts, `Voice message.${{ 'audio/ogg': 'ogg', 'audio/mp4': 'm4a' }[type] ?? 'webm'}`, { type });
+          if (gone) return;
+          if (!file.size) return tell({ failed: 'nothing' });
+          file.voice = { length: Math.round(length), wave: await wave(file) };
+          takers.get(id)?.([file]);
+        });
+        recorder.start();
+        begun = performance.now();
+        tell({ at: 0 });
+        ticking = setInterval(() => {
+          const at = performance.now() - begun;
+          if (at >= SPOKEN) halt();
+          if (recorder.state === 'recording' || at >= SPOKEN) tell({ at: Math.round(Math.min(at, SPOKEN)) });
+        }, 250);
+      } catch (error) {
+        console.info('not recorded:', error.message);
+        quiet();
+        tell({ failed: { NotAllowedError: 'denied', SecurityError: 'denied', NotFoundError: 'missing' }[error.name] ?? 'nothing' });
+      }
+    })();
+    return () => {
+      gone = true;
+      recorders.delete(id);
+      halt();
+      quiet();
+    };
+  }
+  /** Ends a recording and gives it to what takes files there. */
+  const recorded = (id) => recorders.get(id)?.();
+  /** How loud it is in each of 48 parts, up to 255. */
+  async function wave(file) {
+    try {
+      // At a low rate, or a long one would take a lot of memory.
+      const sound = (await new OfflineAudioContext(1, 1, 8000).decodeAudioData(await file.arrayBuffer())).getChannelData(0);
+      const loud = Array.from({ length: 48 }, (_, at) => {
+        let most = 0;
+        for (let n = Math.floor((sound.length * at) / 48); n < Math.floor((sound.length * (at + 1)) / 48); n++) most = Math.max(most, Math.abs(sound[n]));
+        return most;
+      });
+      const top = Math.max(...loud, 0.05);
+      return loud.map((one) => Math.round((one / top) * 255));
+    } catch {
+      return [];
+    }
+  }
+  /** Tells how far the sound in this element is. */
+  function spoken(id, tell) {
+    const sound = by(id);
+    if (!sound) return () => {};
+    const say = () => {
+      if (!sound.dataset.finding) tell({ on: !sound.paused && !sound.ended, at: sound.ended ? 0 : Math.round(sound.currentTime * 1000) });
+    };
+    const on = ['play', 'pause', 'ended', 'timeupdate', 'seeked'];
+    on.forEach((what) => sound.addEventListener(what, say));
+    return () => {
+      on.forEach((what) => sound.removeEventListener(what, say));
+      sound.pause();
+    };
+  }
+  const speak = (id) => {
+    const sound = by(id);
+    if (sound?.paused) sound.play().catch((error) => console.info('not played:', error.message));
+    else sound?.pause();
+  };
+  /** Goes on from a part of it, 0 to 1. A recording doesn't know how long it is until its end was looked for. */
+  async function speakFrom(id, part, length) {
+    const sound = by(id);
+    if (!sound?.src) return;
+    if (sound.readyState < 1) {
+      sound.preload = 'metadata';
+      await new Promise((yes) => sound.addEventListener('loadedmetadata', yes, { once: true }));
+    }
+    if (!Number.isFinite(sound.duration)) {
+      sound.dataset.finding = 'true';
+      await new Promise((yes) => {
+        const late = setTimeout(yes, 3000);
+        sound.addEventListener('durationchange', () => (clearTimeout(late), yes()), { once: true });
+        sound.currentTime = 1e10;
+      });
+      delete sound.dataset.finding;
+    }
+    sound.currentTime = part * (Number.isFinite(sound.duration) ? sound.duration : length / 1000);
+  }
+
+  /** Gives files that are somewhere already to what takes files in the element with this ID. */
+  async function carry(id, files) {
+    try {
+      const all = await Promise.all(files.map(async ({ url, key, kind, name, voice }) => {
+        const blob = key ? await (await secrets()).open(url, key, kind) : await fetch(url).then((answer) => (answer.ok ? answer.blob() : Promise.reject(new Error(answer.status))));
+        return Object.assign(new File([blob], name, { type: kind }), voice && { voice });
+      }));
+      takers.get(id)?.(all);
+    } catch (error) {
+      console.info('not carried over:', error.message);
+      carriers.get(id)?.({ failed: true });
+    }
+  }
+  const carriers = new Map();
+  function carrying(id, tell) {
+    carriers.set(id, tell);
+    return () => carriers.delete(id);
   }
 
   // --- Messages from the old Purrlor --------------------------------------------------------------------------
@@ -1547,7 +1680,7 @@ window.purrlor = (() => {
   }
 
   // --- How Rust listens ------------------------------------------------------------------------------------
-  const listeners = { keep, feed, player, story, backstep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), play: ongoing('play', lives), onair, talk, press, unlock, tabs, bring, crop };
+  const listeners = { keep, feed, player, story, backstep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), play: ongoing('play', lives), onair, talk, press, unlock, tabs, bring, crop, record, spoken, carrying };
   const stops = new Map();
   let next = 0;
   /** Starts one of the above that go on telling. `tell` gets JSON text. The number is for `stop`. */
@@ -1566,5 +1699,5 @@ window.purrlor = (() => {
     stops.delete(number);
   }
 
-  return { listen, stop, unpick, cropped, bringPiece, bringFile, bringMoved, dropMoved, oldSession, oldTaken, isOld, upload, still, source, sound, pauseStory, insert, bottom, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, copy, hold, call, early, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, whole, download, saveText, tellTabs, persist };
+  return { listen, stop, recorded, speak, speakFrom, carry, unpick, cropped, bringPiece, bringFile, bringMoved, dropMoved, oldSession, oldTaken, isOld, upload, still, source, sound, pauseStory, insert, bottom, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, copy, hold, call, early, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, whole, download, saveText, tellTabs, persist };
 })();

@@ -19,7 +19,7 @@ mod voice;
 
 pub use dms::store_keys;
 pub use marks::{keep_marks, marks};
-use purrlor_protocol::{Action, Change, Channel, Code, Embed, File, Id, Kind, LogId, MAX_FILES, MAX_STATUS, MAX_TEXT, MAX_TYPING, Marks, Message, Permission, Poll, Secret, Status, decode, encode, is_hash, text};
+use purrlor_protocol::{Action, Change, Channel, Code, Embed, File, Id, Kind, LogId, MAX_FILES, MAX_STATUS, MAX_TEXT, MAX_TYPING, Marks, Message, Permission, Poll, Secret, Status, Voice, decode, encode, is_hash, text};
 use sqlx::{FromRow, types::Uuid};
 
 use crate::{App, auth::sessions::Who, embed, error::{Error, Result}, log::Write, media, notify::Job, read::{self, FITS, Here}};
@@ -335,7 +335,8 @@ impl Doing<'_> {
         self.allowed(&here, Some(&there), &said).await?;
         if !new.files.is_empty() {
             here.need(Permission::MessageFiles, Some(&there))?;
-            new.files = self.files(std::mem::take(&mut new.files)).await?;
+            let voices: Vec<Option<Voice>> = new.files.iter_mut().map(|file| file.voice.take()).collect();
+            new.files = self.files(std::mem::take(&mut new.files)).await?.into_iter().zip(voices).map(|(file, voice)| file.spoken(voice)).collect();
         }
         self.check_secret(&here, &new.text, new.secret.as_deref()).await?;
         if new.secret.is_some() {

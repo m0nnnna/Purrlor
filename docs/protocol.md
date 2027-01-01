@@ -212,6 +212,11 @@ things you may not know exist), `conflict`, `too_large`, `slow_down` (with `wait
   `message.files`. The server fills in type, size, shape and blur itself; a file's name and a video's width
   and height are the app's word, cut to length (names at 200 characters, sides at 16,384). A message with
   files may have no text.
+- A **voice message** is a message with one file that has `voice { length, wave }`: its length in milliseconds, up to
+  15 minutes, and how loud it is in up to 100 parts from 0 to 255. Both are the app's word. What is recorded in a
+  browser begins like a video, so with `voice` the server calls its type `audio/…`. Without it an audio file is just that.
+- **Forwarding** is an app sending the text and files again as a message of the person's own. Between a DM and a channel the app
+  opens the files and sends them anew: encrypted for the DM, or not.
 - `<:name:hash>` is a custom emote (see [Emotes](#emotes)). `<https://…>` is a link without an embed.
 - Files carry their size and shape, so a list never jumps when a picture loads.
 

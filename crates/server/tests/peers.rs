@@ -361,6 +361,9 @@ async fn files_go_with_what_they_are_in(db: PgPool) {
     soon("it is fetched without anyone looking", || async { sqlx::query_scalar::<_, bool>("select here from media where hash = $1").bind(other.hash()).fetch_optional(&two.purr.db).await.unwrap().filter(|here| *here) }).await;
     let query = mochi.live.address(&other.media).await.expect("an address");
     assert_eq!(two.purr.fetch(&other.media, &query).await.bytes().await.unwrap(), theirs);
+    // Forwarded from there into a Space that lives here.
+    let (own, there) = luna.live.space().await;
+    luna.live.attach(own, there, "look at this", vec![file.clone()]).await.unwrap();
 
     // The Space's own picture, for its people there and for who only has an invite.
     let face = upload(&two.purr, &mochi.token, &png(40, 40, 9)).await;

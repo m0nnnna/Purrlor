@@ -40,9 +40,50 @@ pub struct File {
     /// In a DM the file is encrypted, and this opens it. It is only ever inside what is encrypted itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<ByteBuf>,
+    /// It is a voice message: said into the app and not an audio file someone had.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<Voice>,
+}
+
+/// The longest voice message, in milliseconds.
+pub const MAX_VOICE: u32 = 15 * 60 * 1000;
+/// Into how many parts its loudness is divided at most.
+pub const MAX_WAVE: usize = 100;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Voice {
+    /// In milliseconds, as the app that recorded it says.
+    pub length: u32,
+    /// How loud it is, from its beginning to its end, each part up to 255. Empty if that isn't known.
+    #[serde(default)]
+    pub wave: ByteBuf,
+}
+
+impl Voice {
+    pub fn is_fine(&self) -> bool {
+        self.length <= MAX_VOICE && self.wave.len() <= MAX_WAVE
+    }
+
+    /// Forty-eight bars to draw, in percent.
+    pub fn bars(&self) -> [u8; 48] {
+        std::array::from_fn(|at| {
+            let part = |at: usize| at * self.wave.len() / 48;
+            let loud = self.wave.get(part(at)..part(at + 1).max(part(at) + 1)).and_then(|some| some.iter().max()).copied().unwrap_or(0);
+            (u32::from(loud) * 100 / 255).max(8) as u8
+        })
+    }
 }
 
 impl File {
+    /// A voice message is sound, whatever it is packed in: from its beginning a recording looks like a video.
+    pub fn spoken(mut self, voice: Option<Voice>) -> Self {
+        self.voice = voice.filter(Voice::is_fine).filter(|_| matches!(self.shown_as(), Shows::Audio | Shows::Video));
+        if let (Some(_), Some(rest)) = (&self.voice, self.kind.strip_prefix("video/")) {
+            self.kind = format!("audio/{rest}");
+        }
+        self
+    }
+
     pub fn hash(&self) -> &str {
         hash_of(&self.media)
     }

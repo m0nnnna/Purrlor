@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, rc::Rc};
 
 use dioxus::prelude::*;
 use futures_channel::oneshot;
-use purrlor_core::{Badge, Client, Place, Status, Store, now, protocol::{Account, Action, Channel, Code, Failure, File, Feed, Id, Kind, Member, Permission, Post, Reported}};
+use purrlor_core::{Badge, Client, Place, Status, Store, now, protocol::{Account, Action, Channel, Code, Failure, File, Feed, Id, Kind, Member, Message, Permission, Post, Reported}};
 use serde_json::{Value, json};
 
 use crate::{host, manage::Part, page, words};
@@ -175,6 +175,8 @@ pub enum Open {
     Ask(Ask),
     /// A picture, as large as there is room.
     View(File),
+    /// A message to send on, and the Space it is in.
+    Forward(Box<Message>, Id),
     /// Looking through a Space, starting in one channel or in all.
     Search(Id, Option<Id>),
     /// Reposting a post with words of one's own.

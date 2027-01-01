@@ -167,6 +167,11 @@ impl Calls {
         self.chosen.read().mic && !(self.deaf)()
     }
 
+    /// The microphone they chose, or nothing.
+    pub fn input(&self) -> String {
+        self.chosen.peek().input.clone()
+    }
+
     fn change(mut self, change: impl FnOnce(&mut Chosen)) {
         change(&mut self.chosen.write());
         self.app.set_note("voice", &json!(*self.chosen.peek()).to_string());

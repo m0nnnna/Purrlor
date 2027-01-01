@@ -155,6 +155,7 @@ export async function fill(at) {
   await luna.redact(general, root);
   await mochi.send(general, 'm.room.message', { msgtype: 'm.image', body: 'nap.png', url: green, info: info('image/png', 322, 200) });
   await mochi.send(general, 'm.room.message', { msgtype: 'm.image', body: 'Look, a sunset', filename: 'sunset.png', file: await mochi.hide(png(300, 180, [240, 120, 60])), info: info('image/png', 300, 180), 'page.codeberg.everypizza.msc4193.spoiler': true });
+  await mochi.send(general, 'm.room.message', { msgtype: 'm.audio', body: 'Voice message.ogg', url: await mochi.upload(Buffer.concat([Buffer.from('OggS'), Buffer.alloc(40, 1)]), 'audio/ogg'), info: { mimetype: 'audio/ogg', size: 44, duration: 2500 }, 'org.matrix.msc3245.voice': {}, 'org.matrix.msc1767.audio': { duration: 2500, waveform: [0, 512, 1024] } });
   await mochi.send(general, 'm.room.message', { msgtype: 'm.file', body: 'notes.txt', url: await mochi.upload(Buffer.from('Buy tuna.\n'), 'text/plain'), info: { mimetype: 'text/plain', size: 10 } });
   await mochi.send(general, 'm.room.message', { msgtype: 'm.image', body: 'old.png', url: `mxc://${DOMAIN}/alsolostforever` });
   await luna.send(general, 'm.sticker', { body: 'Purr', url: pink, info: info('image/png', 323, 200) });

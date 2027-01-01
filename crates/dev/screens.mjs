@@ -2099,6 +2099,84 @@ const parts = {
     await mira.locator('.members section[data-out] .member').filter({ hasText: 'nori' }).waitFor({ timeout: 15_000 });
   },
 
+  // Voice messages, and sending messages on: between channels, into a DM and out of one.
+  async spoken() {
+    const on = await chromium.launch({ channel: 'chromium', args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--mute-audio'] });
+    try {
+      const [kiki, lumi] = await Promise.all(['kiki', 'lumi'].map((name) => signUp(name, { on, permissions: ['microphone', 'clipboard-read', 'clipboard-write'] })));
+      await makeSpace(kiki, 'The Radio');
+      await join_(lumi, await invite(kiki));
+      const speakUp = async (page) => {
+        await button(page, 'Record a voice message').click();
+        await page.locator('.recorder b', { hasText: '0:01' }).waitFor();
+      };
+      // Thrown away, nothing is sent.
+      await speakUp(kiki);
+      await button(kiki, 'Throw the recording away').click();
+      await speakUp(kiki);
+      await shot(kiki, 'spoken-recording');
+      await button(kiki, 'Send the recording').click();
+      const heard = lumi.locator('.line .spoken');
+      await heard.waitFor();
+      assert.equal(await heard.count(), 1);
+      assert.match(await heard.locator('small').textContent(), /^0:0[1-4]$/);
+      assert(new Set(await heard.locator('.wave i').evaluateAll((all) => all.map((bar) => bar.style.height))).size > 1, 'the wave shows how loud it is');
+      assert.equal(sql("select count(*) from messages m join accounts a on m.by = '@' || a.name || ':localhost' where a.name = 'kiki' and files is not null"), '1');
+      await button(heard, 'Play the voice message').click();
+      await heard.locator('.wave i[data-on]').first().waitFor();
+      await button(heard, 'Play the voice message').waitFor();
+      // From its middle, though a recording doesn't know how long it is.
+      await heard.locator('.wave i').nth(30).click();
+      await eventually(async () => (await heard.locator('.wave i[data-on]').count()) >= 24, 'it is at its middle');
+      await shot(lumi, 'spoken-played');
+
+      // On to a DM, where everything is encrypted, and back out of it.
+      await lumi.locator('.members, .chat').first().waitFor();
+      await lumi.goto(`${origin}/dms`);
+      await button(lumi, 'Write to someone').click();
+      await lumi.getByRole('searchbox', { name: 'Find someone' }).fill('kiki');
+      await lumi.locator('.found-person', { hasText: 'kiki' }).click();
+      await button(lumi, 'Write to them').click();
+      await lumi.getByPlaceholder('Message kiki').waitFor();
+      await lumi.locator('.rail').getByRole('button', { name: /The Radio/ }).click();
+      await lumi.locator('.line .row').filter({ has: lumi.locator('.spoken') }).hover();
+      await button(lumi, 'Forward').click();
+      const window = lumi.getByRole('dialog', { name: 'Forward to' });
+      await window.getByRole('searchbox').fill('kik');
+      await shot(lumi, 'spoken-forward');
+      await button(window, 'Forward to kiki').click();
+      await window.getByText('Sent', { exact: true }).waitFor();
+      await shot(lumi, 'spoken-forward');
+      await lumi.keyboard.press('Escape');
+      await kiki.goto(`${origin}/dms`);
+      await kiki.locator('.channel.dm button', { hasText: 'lumi' }).click();
+      const secret = kiki.locator('.line .spoken');
+      await secret.waitFor();
+      await button(secret, 'Play the voice message').click();
+      await secret.locator('.wave i[data-on]').first().waitFor();
+      assert.equal(sql("select count(distinct mm.hash) from message_media mm join messages m on m.id = mm.message join accounts a on m.by like '@' || a.name || ':%' where a.name in ('kiki', 'lumi')"), '2', 'the one in the DM is encrypted anew');
+      await kiki.locator('.line .row').filter({ has: kiki.locator('.spoken') }).hover();
+      await button(kiki, 'Forward').click();
+      await kiki.getByRole('button', { name: 'Forward to #general' }).click();
+      await kiki.getByRole('dialog').getByText('Sent', { exact: true }).waitFor();
+      await kiki.keyboard.press('Escape');
+      await kiki.locator('.rail').getByRole('button', { name: /The Radio/ }).click();
+      await eventually(async () => (await kiki.locator('.line .spoken').count()) === 2, 'it is in the channel again');
+      await button(kiki.locator('.line .spoken').last(), 'Play the voice message').click();
+      await kiki.locator('.line .spoken').last().locator('.wave i[data-on]').first().waitFor();
+      // Words, within the Space.
+      await say(kiki, 'Tune in at eight');
+      await seen(kiki, 'Tune in at eight');
+      await message(kiki, 'Tune in at eight').hover();
+      await button(kiki, 'Forward').click();
+      await kiki.getByRole('button', { name: 'Forward to #general' }).click();
+      await kiki.keyboard.press('Escape');
+      await eventually(async () => (await message(kiki, 'Tune in at eight').count()) === 2, 'the words went on');
+    } finally {
+      await on.close();
+    }
+  },
+
   async offline() {
     const page = await signUp('fig');
     await makeSpace(page, 'Orchard');

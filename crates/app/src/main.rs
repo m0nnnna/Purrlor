@@ -20,6 +20,7 @@ mod emotes;
 mod faces;
 mod feed;
 mod files;
+mod forward;
 mod golive;
 mod home;
 mod host;
@@ -57,6 +58,7 @@ mod thread;
 mod threads;
 mod ui;
 mod upload;
+mod voice;
 mod video;
 #[cfg(target_family = "wasm")]
 mod visitor;

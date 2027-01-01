@@ -7,7 +7,7 @@ use dioxus::prelude::*;
 use purrlor_core::{Status, now, protocol::{Answer, File, Query, Shows}};
 use serde_json::json;
 
-use crate::{host, page::{self, use_page}, state::{App, Open, use_app}, ui::{Dialog, Icon}};
+use crate::{host, page::{self, use_page}, state::{App, Open, use_app}, ui::{Dialog, Icon}, voice::Player};
 
 /// The addresses there are, and those being asked for.
 #[derive(Clone, Copy)]
@@ -320,6 +320,12 @@ fn Shown(file: File) -> Element {
     let mut wanted = use_signal(|| false);
     let played = matches!(file.shown_as(), Shows::Video | Shows::Audio);
     let (src, open, failed) = use_file(&file, played && wanted());
+    if let Some(voice) = file.voice.clone().filter(|_| played) {
+        return rsx! {
+            {open}
+            Player { file, voice, src, failed, onwant: move |()| wanted.set(true) }
+        };
+    }
     if file.key.is_some() && ((played && src.is_none()) || file.shown_as() == Shows::Nothing) {
         let shape = if file.shown_as() == Shows::Video { let (wide, high) = fitted(&file, 420, 320); format!("width:{wide}px;aspect-ratio:{wide}/{high}") } else { String::new() };
         return if played {
@@ -404,5 +410,5 @@ pub fn Viewer(file: File) -> Element {
 
 /// What a file is called in a line, such as a search result.
 pub fn list(files: &[File]) -> String {
-    files.iter().map(|file| if file.name.is_empty() { "file" } else { &file.name }).collect::<Vec<_>>().join(", ")
+    files.iter().map(|file| if file.voice.is_some() { "Voice message" } else if file.name.is_empty() { "file" } else { &file.name }).collect::<Vec<_>>().join(", ")
 }

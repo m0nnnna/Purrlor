@@ -311,3 +311,27 @@ async fn emotes(db: PgPool) {
     let done: BTreeSet<&str> = lines.iter().map(|line| line.action.as_str()).filter(|action| action.starts_with("emote")).collect();
     assert_eq!(done, ["emote.add", "emote.delete", "emote.rename"].into());
 }
+
+#[sqlx::test]
+async fn a_voice_message(db: PgPool) {
+    let mut den = den(db).await;
+    // As a browser records it: nothing in its first bytes says that it is only sound.
+    let bytes = [b"\x1a\x45\xdf\xa3\x42\x82\x84webm".as_slice(), &[7; 64]].concat();
+    let recorded = upload(&den.server, &den.mochi.0, &bytes).await;
+    assert_eq!(recorded.kind, "video/webm");
+    let voice = Voice { length: 2500, wave: vec![0, 128, 255].into() };
+    let picture = upload(&den.server, &den.mochi.0, &png(8, 8, 4)).await;
+    let (space, channel) = (den.space, den.channel);
+    let mut send = async |file: File| {
+        let message = den.mochi.1.attach(space, channel, "", vec![file]).await.unwrap();
+        let Ok(Answer::Messages { mut messages, .. }) = den.mochi.1.get(Query::Message { space, channel, message }).await else { panic!() };
+        messages.remove(0).files.remove(0)
+    };
+    let sent = send(File { voice: Some(voice.clone()), ..recorded.clone() }).await;
+    assert_eq!((sent.kind.as_str(), &sent.voice), ("audio/webm", &Some(voice.clone())));
+    // What nobody could have recorded is an ordinary file, and so is a picture that says it speaks.
+    let sent = send(File { voice: Some(Voice { length: MAX_VOICE + 1, ..voice.clone() }), ..recorded.clone() }).await;
+    assert_eq!((sent.kind.as_str(), &sent.voice), ("video/webm", &None));
+    let sent = send(File { voice: Some(voice), ..picture }).await;
+    assert_eq!((sent.kind.as_str(), &sent.voice), ("image/png", &None));
+}

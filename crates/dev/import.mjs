@@ -92,15 +92,17 @@ try {
     '@mochi:cats.test:  (file)',
     '@mochi:cats.test: Look, a sunset (file)',
     '@mochi:cats.test:  (file)',
+    '@mochi:cats.test:  (file)',
     '@mochi:cats.test: [old.png was lost]',
     '@luna:cats.test:  (file)',
     '@felix_cat:cats.test: *yawns*',
     '@mochi:cats.test: Everyone @everyone come here',
     `@mochi:cats.test: ${'A long story. '.repeat(10).slice(0, 60)}`,
-    texts[14],
+    texts[15],
     '@mochi:cats.test: Nap?',
   ]);
-  assert.match(texts[14], /^@mochi:cats\.test: .*story/, 'the rest of the long one');
+  assert.match(texts[15], /^@mochi:cats\.test: .*story/, 'the rest of the long one');
+  same(`select count(*) from messages where position('waveC'::bytea in files) > 0 and position('audio/ogg'::bytea in files) > 0`, ['1'], 'a voice message is still one');
   same(`select c.name, count(*) from messages m join channels c on c.id = m.channel where c.name <> 'general' group by 1 order by 1`, ['announcements|2', 'secret|1', 'staff|1'], 'the other channels');
   same(`select p.text, p.audience, p.repost, p.original is not null, p.bare, p.likes, p.comments, p.reposts, coalesce(p.title, ''), p.views from posts p order by p.n`, [
     'Dear diary|only_me|f|f|f|0|0|0||0',

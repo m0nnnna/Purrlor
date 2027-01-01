@@ -21,6 +21,7 @@ pub fn Icon(name: &'static str) -> Element {
         "down" => "M6 9l6 6 6-6",
         "up" => "M6 15l6-6 6 6",
         "send" => "M4 12 21 4l-6 17-3-7-8-2z",
+        "forward" => "M15 7l5 5-5 5M20 12H10a6 6 0 0 0-6 6",
         "reply" => "M9 7 4 12l5 5M4 12h10a6 6 0 0 1 6 6v1",
         "pencil" => "M4 20l1-5L16 4l4 4L9 19l-5 1z",
         "trash" => "M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14",

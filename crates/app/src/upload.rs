@@ -1,7 +1,7 @@
 //! Files on their way up. The page holds them and sends them (`page.js`, `attach`); this knows how far each
 //! is and asks the server where each may go.
 use dioxus::prelude::*;
-use purrlor_core::protocol::{Answer, ByteBuf, Code, File, Id, MAX_FILES, Query};
+use purrlor_core::protocol::{Answer, ByteBuf, Code, File, Id, MAX_FILES, Query, Voice};
 use serde_json::{Value, json};
 
 use crate::{host, page::{self, use_page}, state::{App, use_app}, ui::{Dialog, Icon}, video::is_playable, words};
@@ -17,6 +17,8 @@ pub struct Sending {
     /// Its type, and for a video its length in seconds: 0 if the page couldn't say.
     pub kind: String,
     pub duration: f64,
+    /// It was recorded here.
+    pub voice: Option<Voice>,
     /// In a DM: what it was before it was encrypted, and what opens it. That goes into the message.
     pub closed: Option<File>,
     pub file: Option<File>,
@@ -31,7 +33,7 @@ impl Sending {
 
     /// One that was sent before, such as the file of a draft.
     pub fn kept(key: u64, file: File) -> Self {
-        Self { key, name: file.name.clone(), size: file.size, sent: file.size, claim: (0, 0), kind: file.kind.clone(), duration: 0.0, closed: None, file: Some(file), failed: None }
+        Self { key, name: file.name.clone(), size: file.size, sent: file.size, claim: (0, 0), kind: file.kind.clone(), duration: 0.0, voice: file.voice.clone(), closed: None, file: Some(file), failed: None }
     }
 }
 
@@ -218,7 +220,7 @@ fn uploads(element: String, most: usize, secret: bool, videos: bool, refuse: imp
                 // It stays in the list, saying why it doesn't go.
                 let large = size > limit(app, videos && is_playable(&kind));
                 let failed = large.then(|| why(Code::TooLarge).to_owned());
-                list.write().push(Sending { key, name, size, sent: 0, claim, kind, duration, closed: None, file: None, failed });
+                list.write().push(Sending { key, name, size, sent: 0, claim, kind, duration, voice: crate::host::from_json(&one["voice"]).ok(), closed: None, file: None, failed });
                 // An encrypted one goes once the page is done with it.
                 if !secret && !large {
                     spawn(start(app, list, key, size, claim));
@@ -247,7 +249,7 @@ fn uploads(element: String, most: usize, secret: bool, videos: bool, refuse: imp
                 one.file = file.map(|file| match one.closed.take() {
                     Some(closed) => File { media: file.media, name: one.name.clone(), ..closed },
                     None => File { name: one.name.clone(), ..file },
-                });
+                }.spoken(one.voice.take()));
             });
         } else if news["failed"].is_string() {
             let code: Code = crate::host::from_json(&news["failed"]).unwrap_or(Code::ServerError);
