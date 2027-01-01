@@ -475,37 +475,78 @@ fn matches(query: &mut QueryBuilder<Postgres>, word: String) {
 
 /// A public post that is offered here, or one that is for fewer and for this person too.
 macro_rules! offered {
-    () => {
-        concat!("not p.shut and not p.bare and (p.audience <> 'public' or p.account = v.id or (", posts::shared!("p.home"), " and ", posts::stays!("p.account"), ") or exists (select from follows f where f.account = v.id and f.person = p.account)) and ",
-            posts::heeds!("v.id", "p.account"), " and ", posts::seen!("p", "v.id"))
+    ($post:literal, $by:literal, $home:literal) => {
+        concat!("not ", $post, ".shut and not ", $post, ".bare and (", $post, ".audience <> 'public' or ", $by, " = v.id or (", posts::shared!($home), " and ", posts::stays!($by), ") or exists (select from follows f where f.account = v.id and f.person = ", $by, ")) and ",
+            posts::heeds!("v.id", $by), " and ", posts::seen!($post, "v.id"))
     };
 }
 
-/// Posts that have each word in their title, their text or their author's names. Or public videos that do.
-async fn posts_with(app: &App, db: &mut PgConnection, who: &Who, words: Vec<String>, before: Option<i64>, videos: bool) -> Result<Answer> {
-    sqlx::query("set local statement_timeout = '3s'").execute(&mut *db).await?;
-    let at: i64 = sqlx::query_scalar("select last from feed_clock").fetch_one(&mut *db).await?;
-    let mut authors = Vec::new();
-    for word in &words {
-        let mut query = QueryBuilder::<Postgres>::new("select a.id from accounts a left join profiles o on o.account = a.id where to_tsvector('simple', search_words(a.name || ' ' || coalesce(o.display, ''))) @@ ");
-        matches(&mut query, word.clone());
-        authors.push(query.build_query_scalar::<Uuid>().fetch_all(&mut *db).await?);
+/// So few posts with a word that it is best to begin with them.
+const FEW: usize = 1000;
+
+/// The posts that have each of these words in their title or text, or are by one of those who are called so. With
+/// `quoting`, those that quote another, and each word is there or in the text or title of that one, which this person
+/// has to be able to find too.
+fn having(query: &mut QueryBuilder<Postgres>, who: Id, which: &'static str, words: &[(String, Vec<Uuid>)], before: Option<i64>, quoting: bool) {
+    query.push("select p.n, p.id, p.account from posts p ").push(if quoting { "join posts q on q.id = p.original " } else { "" }).push("cross join (select ").push_bind(who.0).push("::uuid as id) v where ").push(which);
+    if quoting {
+        query.push(concat!(" and ", offered!("q", "q.account", "q.home")));
     }
-    let mut query = QueryBuilder::<Postgres>::new("select p.n, p.id, p.account from posts p cross join (select ");
-    query.push_bind(who.account.0).push("::uuid as id) v where ").push(if videos {
-        concat!("p.title is not null and p.audience = 'public' and ", posts::shared!("p.home"), " and ", posts::heeds!("v.id", "p.account"), " and ", posts::seen!("p", "v.id"))
-    } else {
-        offered!()
-    });
-    for (word, authors) in words.into_iter().zip(authors) {
+    for (word, authors) in words {
         query.push(" and (p.search @@ ");
-        matches(&mut query, word);
-        query.push(" or p.account = any(").push_bind(authors).push("))");
+        matches(query, word.clone());
+        query.push(" or p.account = any(").push_bind(authors).push(")");
+        if quoting {
+            query.push(" or q.search @@ ");
+            matches(query, word.clone());
+        }
+        query.push(")");
     }
     if let Some(before) = before {
         query.push(" and p.n < ").push_bind(before);
     }
-    query.push(" order by p.n desc limit ").push_bind(purrlor_protocol::POSTS as i64 + 1);
+}
+
+/// Posts that have each word in their title, their text or their author's names, or in a post that they quote. Or public
+/// videos that do, themselves.
+async fn posts_with(app: &App, db: &mut PgConnection, who: &Who, words: Vec<String>, before: Option<i64>, videos: bool) -> Result<Answer> {
+    sqlx::query("set local statement_timeout = '3s'").execute(&mut *db).await?;
+    let at: i64 = sqlx::query_scalar("select last from feed_clock").fetch_one(&mut *db).await?;
+    let most = purrlor_protocol::POSTS as i64 + 1;
+    let mut all = Vec::new();
+    for word in words {
+        let mut query = QueryBuilder::<Postgres>::new("select a.id from accounts a left join profiles o on o.account = a.id where to_tsvector('simple', search_words(a.name || ' ' || coalesce(o.display, ''))) @@ ");
+        matches(&mut query, word.clone());
+        let authors = query.build_query_scalar::<Uuid>().fetch_all(&mut *db).await?;
+        all.push((word, authors));
+    }
+    if videos {
+        let mut query = QueryBuilder::<Postgres>::new("");
+        having(&mut query, who.account, concat!("p.title is not null and p.audience = 'public' and ", posts::shared!("p.home"), " and ", posts::heeds!("v.id", "p.account"), " and ", posts::seen!("p", "v.id")), &all, before, false);
+        query.push(" order by p.n desc limit ").push_bind(most);
+        let places = query.build_query_as().fetch_all(&mut *db).await?;
+        return posts::page(app, db, who, places, at).await;
+    }
+    // Each word can be in either of the two posts, which no index can answer. So the word that the fewest posts have
+    // says where to look. If every one of them is common, the newest quotes soon fill a page.
+    let mut rare: Option<Vec<Uuid>> = None;
+    for (word, authors) in &all {
+        let mut query = QueryBuilder::<Postgres>::new("select id from posts where search @@ ");
+        matches(&mut query, word.clone());
+        query.push(" or account = any(").push_bind(authors).push(") limit ").push_bind(FEW as i64 + 1);
+        let have: Vec<Uuid> = query.build_query_scalar().fetch_all(&mut *db).await?;
+        if have.len() <= rare.as_ref().map_or(FEW, Vec::len) {
+            rare = Some(have);
+        }
+    }
+    let mut query = QueryBuilder::<Postgres>::new("(");
+    having(&mut query, who.account, offered!("p", "p.account", "p.home"), &all, before, false);
+    query.push(" order by p.n desc limit ").push_bind(most).push(") union (");
+    having(&mut query, who.account, offered!("p", "p.account", "p.home"), &all, before, true);
+    if let Some(rare) = &rare {
+        query.push(" and (p.id = any(").push_bind(rare).push(") or p.original = any(").push_bind(rare).push("))");
+    }
+    query.push(" order by p.n desc limit ").push_bind(most).push(") order by n desc limit ").push_bind(most);
     let places = query.build_query_as().fetch_all(&mut *db).await?;
     posts::page(app, db, who, places, at).await
 }
@@ -514,7 +555,7 @@ async fn posts_with(app: &App, db: &mut PgConnection, who: &Who, words: Vec<Stri
 async fn tagged(app: &App, db: &mut PgConnection, who: &Who, tag: &str, before: Option<i64>) -> Result<Answer> {
     sqlx::query("set local statement_timeout = '3s'").execute(&mut *db).await?;
     let at: i64 = sqlx::query_scalar("select last from feed_clock").fetch_one(&mut *db).await?;
-    let places = sqlx::query_as(concat!("select p.n, p.id, p.account from posts p cross join (select $1::uuid as id) v where p.tags @> array[lower($2 collate pg_c_utf8)] and p.n < $3 and ", offered!(), " order by p.n desc limit $4"))
+    let places = sqlx::query_as(concat!("select p.n, p.id, p.account from posts p cross join (select $1::uuid as id) v where p.tags @> array[lower($2 collate pg_c_utf8)] and p.n < $3 and ", offered!("p", "p.account", "p.home"), " order by p.n desc limit $4"))
         .bind(who.account.0).bind(tag).bind(before.unwrap_or(i64::MAX)).bind(purrlor_protocol::POSTS as i64 + 1).fetch_all(&mut *db).await?;
     posts::page(app, db, who, places, at).await
 }

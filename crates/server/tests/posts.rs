@@ -694,6 +694,8 @@ async fn a_hundred_thousand_posts_are_no_slower(db: PgPool) {
         "insert into posts (id, account, n, at, audience, text, title, duration) select gen_random_uuid(), a.id, at, at, case when at % 10 = 0 then 'only_me' when at % 3 = 0 then 'followers' else 'public' end, 'meow ' || at,
          case when at % 20 < 2 then 'nap ' || at end, case when at % 20 < 2 then 9 end
          from generate_series(1, 100000) at join (select id, row_number() over () - 1 as place from accounts where name like 'kitten%') a on a.place = at * 7919 % 2000",
+        // One in ten quotes an older one.
+        "insert into posts (id, account, n, at, audience, text, repost, original) select gen_random_uuid(), q.account, 100000 + q.n, 100000 + q.n, 'public', 'look ' || q.n, true, q.id from posts q where q.n % 10 = 1 and q.audience = 'public' and q.text like 'meow %'",
         "insert into follows (account, person) select l.id, k.id from accounts l, (select id from accounts where name like 'kitten%' limit 500) k where l.name = 'luna'",
         "analyze",
     ] {
@@ -729,6 +731,10 @@ async fn a_hundred_thousand_posts_are_no_slower(db: PgPool) {
     let videos = |feed, before| Query::Feed { feed, before, files: false, videos: matches!(feed, Feed::Person(_)) };
     let mut queries: Vec<Query> = [Feed::Watch, Feed::WatchFollowing, Feed::Person(busy)].into_iter().flat_map(|feed| [videos(feed, None), videos(feed, Some(50_000))]).collect();
     queries.extend(["nap", "nap 5000", "kitten7", "nothing"].map(|text| Query::Videos { text: text.into(), before: None }));
+    // Posts by their own words and by those of one they quote: rare ones, common ones and both.
+    queries.extend(["meow", "nothing", "50021", "look meow", "look 50021", "meow nothing", "kitten7 meow look"].map(|text| Query::Posts { text: text.into(), before: None }));
+    queries.push(Query::Posts { text: "look meow".into(), before: Some(150_000) });
+    assert_eq!(luna.find("meow look 50021").await, ["look 50021"]);
     for query in queries {
         let mut best = Duration::MAX;
         for _ in 0..3 {
@@ -921,6 +927,56 @@ async fn posts_are_found_by_words_and_tags(db: PgPool) {
     assert!(tofu.find("#мяу").await.is_empty());
     tofu.ok(Action::PersonBlock { account: luna.id, blocked: true }).await;
     assert_eq!(tofu.trends().await, [("nap".to_owned(), 1)]);
+}
+
+/// What someone quotes is found by the words there too, by those who could find that one itself.
+#[sqlx::test]
+async fn a_repost_is_found_by_what_it_quotes(db: PgPool) {
+    let Den { server, space, mut mochi, mut luna, mut tofu } = den(db).await;
+    let original = mochi.post(Audience::Public, "A heron by the pond").await;
+    luna.repost(Audience::Public, "", original).await.unwrap();
+    luna.repost(Audience::Public, "look at that", original).await.unwrap();
+    let both = vec!["look at that", "A heron by the pond"];
+    assert_eq!(tofu.find("heron").await, both, "and not the one without words");
+    assert_eq!(tofu.find("look heron").await, ["look at that"], "each word in either");
+    assert_eq!(tofu.find("luna pond").await, ["look at that"]);
+    assert!(tofu.find("heron zebra").await.is_empty() && tofu.find("look zebra").await.is_empty());
+    assert_eq!(tofu.find("look").await, ["look at that"], "once");
+
+    // As the original is now.
+    mochi.ok(Action::PostEdit { post: original, text: "A stork by the pond".into(), video: None }).await;
+    assert!(tofu.find("heron").await.is_empty());
+    assert_eq!(tofu.find("stork").await, ["look at that", "A stork by the pond"]);
+
+    // For fewer people: the repost is still there for everyone, and nothing says what it is of.
+    mochi.ok(Action::PostAudience { post: original, audience: Audience::Followers }).await;
+    assert!(tofu.find("stork").await.is_empty() && tofu.find("look stork").await.is_empty() && luna.find("stork").await.is_empty());
+    assert_eq!(tofu.find("look").await, ["look at that"]);
+    assert_eq!(mochi.find("stork").await.len(), 2);
+    tofu.follow(mochi.id).await;
+    assert_eq!(tofu.find("look stork").await, ["look at that"], "now he may see it");
+
+    // In a Space, for those who are in it.
+    let inside = mochi.post(Audience::Space(space), "A kingfisher").await;
+    luna.repost(Audience::Space(space), "wow", inside).await.unwrap();
+    assert_eq!(mochi.find("kingfisher").await, ["wow", "A kingfisher"]);
+    assert!(tofu.find("kingfisher").await.is_empty() && tofu.find("wow kingfisher").await.is_empty());
+
+    // Of someone who is blocked, or that is hidden or gone.
+    let other = mochi.post(Audience::Public, "An egret").await;
+    luna.repost(Audience::Public, "hm", other).await.unwrap();
+    assert_eq!(tofu.find("egret").await, ["hm", "An egret"]);
+    tofu.ok(Action::PersonBlock { account: mochi.id, blocked: true }).await;
+    assert!(tofu.find("egret").await.is_empty() && tofu.find("hm egret").await.is_empty());
+    tofu.ok(Action::PersonBlock { account: mochi.id, blocked: false }).await;
+    assert_eq!(tofu.find("hm egret").await, ["hm"]);
+    sqlx::query("update posts set hidden = true where id = $1").bind(other.0).execute(&server.db).await.unwrap();
+    for cat in [&mut tofu, &mut luna, &mut mochi] {
+        assert!(cat.find("egret").await.is_empty());
+    }
+    mochi.ok(Action::PostDelete { post: other }).await;
+    assert_eq!(tofu.find("hm").await, ["hm"]);
+    assert!(tofu.find("egret").await.is_empty());
 }
 
 #[sqlx::test]

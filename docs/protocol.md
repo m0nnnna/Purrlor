@@ -923,7 +923,8 @@ its newest 50 comments, and `get comments { post, before }` those before.
 
 **Searching.** `get posts { text, before? }` gives those that have every word in their text, their title or their author's names,
 matched as in [message search](#search), among the public ones offered here and the others this person may see. If `text` is
-one hashtag (`#cats`), it gives those that have it. `get tags` gives up to 6 `{ tag, posts }`: what most public posts of the
+one hashtag (`#cats`), it gives those that have it. A repost with words of its own is found by the text and title of the
+post that it quotes too, each word in either of the two, as long as the person could find that post itself. `get tags` gives up to 6 `{ tag, posts }`: what most public posts of the
 last 24 hours have. A hashtag is `#` and letters, digits or `_`, at most 64 with a letter among them, not within a word or a
 link; capitals don't matter. The server finds them by itself in what is written, also in posts of other servers.
 
