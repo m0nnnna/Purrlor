@@ -445,9 +445,9 @@ mod tests {
         // Like a photo: every dot is another one.
         let noise = image::RgbImage::from_fn(900, 900, |x, y| image::Rgb([(x * 7 + y * 13) as u8 ^ (x * y) as u8, (x * x + y) as u8, (y * 31) as u8]));
         let mut photo = Cursor::new(Vec::new());
-        noise.write_to(&mut photo, ImageFormat::Png).unwrap();
+        noise.write_to(&mut photo, ImageFormat::Png).expect("it can be written");
         for most in [purrlor_protocol::MAX_CARRIED, 18 * 1024] {
-            let (address, width, height) = inline("image/png", photo.get_ref(), most).unwrap();
+            let (address, width, height) = inline("image/png", photo.get_ref(), most).expect("there is a size that fits");
             assert!(address.len() <= most && purrlor_protocol::is_carried(&address), "{} {width} {height}", address.len());
         }
         assert!(inline("image/png", photo.get_ref(), 100).is_none());
