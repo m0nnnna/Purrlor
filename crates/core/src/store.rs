@@ -1224,9 +1224,7 @@ impl Change<'_> {
     pub fn follow(&self, event: &Event, change: &What) -> Result<()> {
         for id in change.touches() {
             let row: Option<(Uuid, Message)> = self.0.prepare_cached("select * from messages where id = ?1")?.query_row([id.0], |row| Ok((row.get("channel")?, message(row)?))).optional()?;
-            // What a server says that is in an encrypted message counts for nothing.
-            let made_up = matches!((change, &row), (What::MessageEmbeds { .. }, Some((_, there))) if there.secret.is_some());
-            if !made_up && let Some((channel, mut there)) = row && event.channel == Some(Id(channel)) && there.follow(event.n, event.at, &event.by, change) {
+            if let Some((channel, mut there)) = row && event.channel == Some(Id(channel)) && there.follow(event.n, event.at, &event.by, change) {
                 self.set_message(Id(channel), &there)?;
             }
         }

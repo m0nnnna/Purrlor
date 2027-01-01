@@ -279,10 +279,51 @@ pub struct Previews {
 /// How long the address of a picture that is carried inside a message may be.
 pub const MAX_CARRIED: usize = 40 * 1024;
 
+/// The longer side of such a picture, at most. A few bytes can unpack into a picture that no device has room for.
+const MAX_CARRIED_SIDE: u32 = 1024;
+
 /// Whether this is a small picture itself and not the name of a file: what the preview of a link in a DM has.
 pub fn is_carried(media: &str) -> bool {
-    let data = media.strip_prefix("data:image/jpeg;base64,").or_else(|| media.strip_prefix("data:image/png;base64,"));
-    media.len() <= MAX_CARRIED && data.is_some_and(|data| !data.is_empty() && data.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=')))
+    carried_size(media).is_some()
+}
+
+/// The width and height of a small picture that is carried inside a message, as the picture itself says. `None` for
+/// anything but a JPEG like those that servers make.
+fn carried_size(media: &str) -> Option<(u32, u32)> {
+    let data = media.strip_prefix("data:image/jpeg;base64,").filter(|_| media.len() <= MAX_CARRIED)?;
+    let bits = |byte: u8| Some(match byte {
+        b'A'..=b'Z' => byte - b'A',
+        b'a'..=b'z' => byte - b'a' + 26,
+        b'0'..=b'9' => byte - b'0' + 52,
+        b'+' => 62,
+        b'/' => 63,
+        _ => return None,
+    });
+    if !data.trim_end_matches('=').bytes().all(|byte| bits(byte).is_some()) {
+        return None;
+    }
+    // Its size is near the beginning.
+    let all: Vec<u8> = data.bytes().take(4096).map_while(bits).collect();
+    let head: Vec<u8> = all.as_chunks::<4>().0.iter().flat_map(|[a, b, c, d]| [(a << 2) | (b >> 4), (b << 4) | (c >> 2), (c << 6) | d]).collect();
+    let (width, height) = jpeg_size(&head)?;
+    ((1..=MAX_CARRIED_SIDE).contains(&width) && (1..=MAX_CARRIED_SIDE).contains(&height)).then_some((width, height))
+}
+
+/// Reads the parts of a JPEG up to the one with its size. Only the plain kind, which is drawn in one go.
+fn jpeg_size(file: &[u8]) -> Option<(u32, u32)> {
+    let mut rest = file.strip_prefix(b"\xff\xd8")?;
+    loop {
+        let [0xff, part, high, low, inside @ ..] = rest else { return None };
+        match part {
+            0xc0 => {
+                let [_, tall, high, wide, wider, ..] = inside else { return None };
+                return Some((u16::from_be_bytes([*wide, *wider]).into(), u16::from_be_bytes([*tall, *high]).into()));
+            }
+            // Tables, notes, and what programs add.
+            0xc4 | 0xdb | 0xdd | 0xe0..=0xef | 0xfe => rest = inside.get(usize::from(u16::from_be_bytes([*high, *low])).checked_sub(2)?..)?,
+            _ => return None,
+        }
+    }
 }
 
 /// What of these can be shown with a message of a DM that says `text`. They come from whoever wrote it and no server
@@ -292,7 +333,7 @@ pub fn carried(embeds: Vec<Embed>, text: &str) -> Vec<Embed> {
     let line = |text: String, most: usize| -> String { text.chars().filter(|each| !each.is_control() || *each == '\n').take(most).collect() };
     embeds.into_iter().filter_map(|embed| {
         let at = links.iter().position(|link| *link == embed.url)?;
-        let image = embed.image.filter(|image| is_carried(&image.media) && (1..=4096).contains(&image.width) && (1..=4096).contains(&image.height));
+        let image = embed.image.and_then(|image| carried_size(&image.media).map(|(width, height)| File { media: image.media, width, height, kind: "image/jpeg".into(), ..File::default() }));
         let player = embed.player.filter(|player| player_address(player, "localhost").is_some());
         let kind = match embed.kind {
             EmbedKind::Image if image.is_some() => EmbedKind::Image,
@@ -303,8 +344,7 @@ pub fn carried(embeds: Vec<Embed>, text: &str) -> Vec<Embed> {
         let made = Embed {
             url: embed.url, kind, site: line(embed.site, 64), color: if crate::is_color(&embed.color) { embed.color } else { String::new() },
             title: line(embed.title, 256), description: line(embed.description, 1000), author: line(embed.author, 100), handle: line(embed.handle, 100),
-            image: image.map(|image| File { media: image.media, width: image.width, height: image.height, kind: "image/jpeg".into(), ..File::default() }),
-            player, published: embed.published, sensitive: embed.sensitive, ..Embed::default()
+            image, player, published: embed.published, sensitive: embed.sensitive, ..Embed::default()
         };
         if made.title.is_empty() && made.description.is_empty() && made.image.is_none() {
             return None;
@@ -429,15 +469,21 @@ mod tests {
 
     #[test]
     fn what_a_dm_carries_is_checked() {
-        let picture = |media: &str| Some(File { media: media.into(), name: "x".into(), width: 40, height: 30, ..File::default() });
-        let good = Embed { url: "https://cats.example/a".into(), title: "A\u{7} cat".into(), image: picture("data:image/jpeg;base64,/9j/4AAQ"), color: "#aabbcc".into(), ..Embed::default() };
+        // What it says of its size counts for nothing. The picture itself says 40 by 30.
+        let picture = |media: &str| Some(File { media: media.into(), name: "x".into(), width: 9999, height: 1, ..File::default() });
+        let good = Embed { url: "https://cats.example/a".into(), title: "A\u{7} cat".into(), image: picture("data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/wAALCAAeACgBAREA/9kA"), color: "#aabbcc".into(), ..Embed::default() };
         let text = "see https://cats.example/a and https://cats.example/b";
         let [shown] = &carried(vec![good.clone(), good.clone()], text)[..] else { panic!("one for each link") };
         assert_eq!((shown.title.as_str(), shown.color.as_str()), ("A cat", "#aabbcc"));
-        assert!(shown.image.as_ref().is_some_and(|image| image.name.is_empty() && image.width == 40));
+        assert!(shown.image.as_ref().is_some_and(|image| image.name.is_empty() && (image.width, image.height) == (40, 30)));
         // For a link that isn't there, and with what would be asked for from somewhere or isn't a picture.
         assert!(carried(vec![Embed { url: "https://dogs.example/".into(), ..good.clone() }], text).is_empty());
-        for bad in ["https://evil.example/seen.png", "purr.example/abc", "data:image/svg+xml;base64,AAAA", "data:image/jpeg;base64,AA\");x", "data:image/jpeg;base64,"] {
+        for bad in [
+            "https://evil.example/seen.png", "purr.example/abc", "data:image/svg+xml;base64,AAAA", "data:image/jpeg;base64,AA\");x", "data:image/jpeg;base64,", "data:image/jpeg;base64,/9j/4AAQ",
+            // 20,000 by 20,000, one that is drawn in many goes, one with something after its end, and a PNG.
+            "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/wAALCE4gTiABAREA/9kA", "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/wgALCAAeACgBAREA/9kA",
+            "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/wAALCAAeACgBAREA/9kA\");x", "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACgAAAAeCAIAAADRv8uK",
+        ] {
             let [shown] = &carried(vec![Embed { image: picture(bad), media: picture(bad), avatar: picture(bad), color: "red".into(), ..good.clone() }], text)[..] else { panic!("{bad}") };
             assert!(shown.files().next().is_none() && shown.color.is_empty(), "{bad}");
         }

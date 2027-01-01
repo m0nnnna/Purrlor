@@ -163,6 +163,8 @@ impl Message {
             }
             Change::MessageEdited(new) => *self = new.clone(),
             _ if self.deleted => return false,
+            // Nobody but its writer knows what is in an encrypted message, so whoever says this made it up.
+            Change::MessageEmbeds { .. } if self.secret.is_some() => return false,
             Change::MessageEmbeds { embeds, .. } => self.embeds.clone_from(embeds),
             Change::MessageReacted { what, on, .. } => self.marks.react(what, by, *on),
             Change::MessagePinned { pinned, .. } => self.marks.pinned = *pinned,

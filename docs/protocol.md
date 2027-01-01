@@ -406,9 +406,12 @@ message never waits for this. Links in code and spoilers, and ones written `<htt
   `previews`: `show` is `all`, `cards` (a player is a picture that leads to the site) or `links` (nothing but the link).
 - **In a DM** the server can't read the links. With `dms`, which is off at first, the writer's app asks its own server
   `get links.look { links }` (3 at most, `forbidden` without `dms`) before it sends the message, and waits up to 6 seconds for
-  `{ "embeds" }`. Pictures are in it, as `data:` addresses of at most 40 KB; the server keeps nothing of it. The app puts
-  them into what it encrypts. So that server learns the link, and nobody else learns anything. Whoever reads the message checks them
-  (`carried` in `crates/protocol/src/media.rs`): only for links that are in the text, and no address that would be asked for.
+  `{ "embeds" }`. Pictures are in it, as `data:` addresses of a JPEG, each of at most 40 KB and together of at most 56; the server
+  keeps nothing of it. What plays and the writer's picture are left out, so a video is a card. The app puts them into what it
+  encrypts, and leaves out pictures, the last first, if it is over 64 KB with them: a message takes no more. So that server learns
+  the link, the linked site is asked by that server as for any embed, and nobody else learns anything. Whoever reads the message checks them
+  (`carried` in `crates/protocol/src/media.rs`): only for links that are in the text, no address that would be asked for, and no
+  picture of more than 1024 by 1024, which is read from the picture itself. A `message.embeds` about an encrypted message counts for nothing.
 
 ### Search
 
@@ -954,7 +957,7 @@ The home server of whoever mutes keeps it, and `muted` on a post says so to nobo
 
 **Profiles.** `get profile { name }` gives anyone's to anyone with an account here: display name, bio, colour,
 avatar, banner and a page of up to 40 blocks (`text`, `links`, `picture`, `gallery`), of which an app skips the
-kinds it doesn't know. `post.pin { post, pinned }` puts one post of one's own on top, in place of any other: it is the profile's `pinned` for those who may see it, and has `pinned` wherever it shows. `profile.change` sets what it names and leaves the rest. Links are only `https:`. `get people { accounts }` gives the names and avatars of up to 100, and the `color` each chose (`#rrggbb`, or empty; elsewhere a person has no `color`). An app shows a name in it, unless a role in that Space has a colour.
+kinds it doesn't know. `post.pin { post, pinned }` puts one post of one's own on top, in place of any other: it is the profile's `pinned` for those who may see it, and has `pinned` wherever it shows. `profile.change` sets what it names and leaves the rest. Links are only `https:`. `get people { accounts }` gives the names and avatars of up to 100, and the `color` each chose (`#rrggbb`, or empty). So do `get faces`, `get find` and the `person` of a profile; whoever wrote a post, a comment and the like comes without a `color`. An app shows a name in it, unless a role in that Space has a colour.
 `get faces { names }` gives the same by full name, and from then on the connection hears in `now { faces }` which of
 them have another name, picture or colour (up to 5000 people; asked again after each connection). Of people of other servers
 it gives what is known here, and asks their server behind it if that was last done over an hour ago. `get find { text, elsewhere? }` finds `people` by a part of
