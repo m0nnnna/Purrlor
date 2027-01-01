@@ -96,10 +96,10 @@ pub async fn find(app: &App, db: &mut PgConnection, here: &Here, channel: &Chann
                 found.mentions.people.push(app.full_name(name));
                 found.to.push(*account);
             }
-        } else if let Some(role) = role.and_then(|at| here.roles.get(at)).filter(|_| may_all) {
+        } else if let Some(role) = role.and_then(|at| here.roles.get(at)) {
             // Member is everyone.
             if role.id == here.space.id {
-                found.mentions.everyone = true;
+                found.mentions.everyone |= may_all;
             } else if found.mentions.roles.len() < MAX_ROLES && taken.insert(role.id) {
                 found.mentions.roles.push(role.id);
                 found.to.push(role.id.0);

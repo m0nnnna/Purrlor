@@ -66,7 +66,7 @@ fn targets(app: App, files: bool) -> Vec<Target> {
     let talk = |space: Id, channel: Id, name: String| Target { at: At::Space(space, Some(channel)), name, form: format!("compose-{channel}"), field: format!("write-{channel}") };
     let mut found = vec![Target { at: At::Feed(purrlor_core::protocol::Feed::Home), name: "A new post".into(), form: "post-new".into(), field: "post-new-text".into() }];
     let dms = app.look(|store| store.dms());
-    found.extend(dms.into_iter().map(|(space, badge)| talk(space.id, badge.channel.id, crate::dms::title(&space, me))));
+    found.extend(dms.into_iter().map(|(space, badge)| talk(space.id, badge.channel.id, crate::dms::title(app, &space, me))));
     for space in app.look(|store| store.spaces()) {
         let Some(place) = app.place(space.id) else { continue };
         for badge in app.channels(space.id) {

@@ -1001,7 +1001,13 @@ pub struct Address {
 tagged! { "got" "data" "Answer"
 pub enum Answer as ReadAnswer {
     #[serde(rename = "members")]
-    Members { members: Vec<Member>, more: bool },
+    Members {
+        members: Vec<Member>,
+        more: bool,
+        /// What those of them like to be called who said so, by account. Not in the log, as `nick` is: it is the same everywhere.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        called: Vec<(Id, String)>,
+    },
     #[serde(rename = "invites")]
     Invites { invites: Vec<Invite> },
     #[serde(rename = "invite")]

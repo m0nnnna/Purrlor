@@ -26,7 +26,7 @@ fn places(app: App, files: bool, blocked: &BTreeSet<String>) -> Places {
         let fits = |channel: &Channel| channel.kind == Kind::Text && may(&place, Permission::MessageSend, Some(channel)) && (!files || may(&place, Permission::MessageFiles, Some(channel)));
         let dm = space.dm.is_some();
         let found = app.channels(space.id).into_iter().map(|badge| badge.channel).filter(fits);
-        let found = found.map(|channel| Place { space: space.id, channel: channel.id, name: if dm { dms::title(&space, me) } else { channel.name }, dm });
+        let found = found.map(|channel| Place { space: space.id, channel: channel.id, name: if dm { dms::title(app, &space, me) } else { channel.name }, dm });
         if !dm {
             all.push((space.name.clone(), found.collect()));
         } else if !dms::shut(&space, blocked) {

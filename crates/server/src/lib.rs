@@ -180,6 +180,14 @@ impl App {
         }
     }
 
+    /// Tells whoever looks at someone that they have another name or picture, by their stored name.
+    async fn faced(&self, name: &str) {
+        let spaces = sqlx::query_scalar::<_, sqlx::types::Uuid>("select m.space from members m join accounts a on a.id = m.account where a.name = $1").bind(name).fetch_all(&self.db).await;
+        let spaces: Vec<Id> = spaces.unwrap_or_default().into_iter().map(Id).collect();
+        self.notifier.renamed(&spaces);
+        self.hub.faced(name, &spaces);
+    }
+
     /// Takes the connection to look with: in the middle of a change that has to be the change's own. Waiting for a
     /// second one while holding the first stops everything once enough do it at once.
     async fn who_is(&self, db: impl sqlx::PgExecutor<'_>, account: Id) -> error::Result<String> {

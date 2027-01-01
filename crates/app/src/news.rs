@@ -57,7 +57,7 @@ pub fn News(space: Id) -> Element {
                         Editor { space, name, had: news.map(|news| news.text).unwrap_or_default(), onclose: move |()| { editing.set(false); again += 1; } }
                     },
                     Some(Ok(Some(SpaceNews { text, at, by }))) => rsx! {
-                        article { class: "card", Text { text, edited: false, marks: None } p { class: "quiet", {format!("Updated {} by {}", when(at), words::short(&by))} } }
+                        article { class: "card", Text { text, edited: false, marks: None } p { class: "quiet", {format!("Updated {} by {}", when(at), app.called(&by))} } }
                         if let Some(next) = next {
                             button { class: "main", r#type: "button", onclick: move |_| app.go(At::Space(space, Some(next.id))), "Continue to #{next.name}" }
                         }

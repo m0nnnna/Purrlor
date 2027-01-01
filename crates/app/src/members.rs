@@ -30,9 +30,16 @@ pub fn Members(space: Id) -> Element {
     let place = use_memo(move || app.place(space));
     let search = use_signal(String::new);
     let (mut search_now, mut open) = (search, app.members);
+    // In the order of what they are called, each with that and their account in small letters to look for.
+    let sorted = use_memo(move || {
+        let crowd = crowd.read();
+        let mut all: Vec<(String, String, Member)> = crowd.0.values().map(|member| (people::called(&crowd, &member.name).to_lowercase(), words::short(&member.name).to_lowercase(), member.clone())).collect();
+        all.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+        all
+    });
     let Some(there) = place() else { return rsx! {} };
     let wanted = search.read().trim().to_lowercase();
-    let found: Vec<Member> = crowd.read().0.values().filter(|member| wanted.is_empty() || words::short(&member.name).contains(&wanted) || member.nick.to_lowercase().contains(&wanted)).cloned().collect();
+    let found: Vec<Member> = sorted.read().iter().filter(|(called, name, _)| wanted.is_empty() || called.contains(&wanted) || name.contains(&wanted)).map(|(.., member)| member.clone()).collect();
     let more = found.len().saturating_sub(MOST);
     // Those who are there come first, also when there are too many to draw.
     let (mut found, out): (Vec<Member>, Vec<Member>) = found.into_iter().partition(|member| !is_out(around, app, &member.name));

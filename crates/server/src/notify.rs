@@ -11,7 +11,7 @@ use std::{
 };
 
 use futures_util::future::join_all;
-use purrlor_protocol::{Activity, Channel, Happened, Hearing, Id, Level, Member, Mentions, Notice, Permission, Role, Space, security_words};
+use purrlor_protocol::{Activity, Channel, Happened, Hearing, Id, Level, Member, Mentions, Notice, Permission, Role, Space, names::{Called, full}, security_words};
 use sqlx::{PgConnection, types::Uuid};
 use tokio::{sync::{Notify, Semaphore, mpsc}, time::{Instant, sleep_until, timeout}};
 
@@ -180,12 +180,18 @@ pub struct Notifier {
     jobs: mpsc::Sender<Job>,
     queue: Mutex<Queue>,
     wake: Notify,
+    /// What people are called in the Spaces that were told of last, and since when.
+    called: Mutex<HashMap<Id, (Instant, Arc<Called>)>>,
 }
+
+/// How many Spaces that is, and how long it may be used: a server may change it that isn't this one.
+const CALLED: usize = 20;
+const CALLED_FOR: Duration = Duration::from_secs(60);
 
 impl Notifier {
     pub fn new() -> (Self, mpsc::Receiver<Job>) {
         let (jobs, rest) = mpsc::channel(JOBS);
-        (Self { jobs, queue: Default::default(), wake: Notify::new() }, rest)
+        (Self { jobs, queue: Default::default(), wake: Notify::new(), called: Default::default() }, rest)
     }
 
     /// Never waits. In a flood some go untold.
@@ -193,6 +199,32 @@ impl Notifier {
         if self.jobs.try_send(job).is_err() {
             tracing::warn!("too much to notify about: one dropped");
         }
+    }
+
+    /// Someone is called something else in these Spaces.
+    pub fn renamed(&self, spaces: &[Id]) {
+        let mut called = self.called.lock().unwrap_or_else(PoisonError::into_inner);
+        spaces.iter().for_each(|space| drop(called.remove(space)));
+    }
+
+    /// What everyone in a Space is called, told apart as apps do it.
+    pub(crate) async fn called(&self, app: &App, db: &mut PgConnection, space: Id) -> Result<Arc<Called>> {
+        let known = || self.called.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, called)) = known().get(&space).filter(|(since, _)| since.elapsed() < CALLED_FOR) {
+            return Ok(called.clone());
+        }
+        let since = Instant::now();
+        let people: Vec<(String, String, String)> = sqlx::query_as("select a.name, m.nick, coalesce(p.display, '') from members m join accounts a on a.id = m.account left join profiles p on p.account = a.id where m.space = $1")
+            .bind(space.0).fetch_all(db).await?;
+        let people: Vec<_> = people.into_iter().map(|(name, nick, display)| (app.full_name(&name), nick, display)).collect();
+        let displays = people.iter().filter(|(_, _, display)| !display.is_empty()).map(|(name, _, display)| (name.clone(), display.clone())).collect();
+        let called = Arc::new(Called::new(people.iter().map(|(name, nick, _)| (name.as_str(), nick.as_str())), Arc::new(displays), &app.config.domain));
+        let mut known = known();
+        known.retain(|_, (since, _)| since.elapsed() < CALLED_FOR);
+        if known.len() < CALLED {
+            known.insert(space, (since, called.clone()));
+        }
+        Ok(called)
     }
 
     fn queue(&self) -> MutexGuard<'_, Queue> {
@@ -318,9 +350,14 @@ fn sees(space: &Space, roles: &[Role], channel: &Channel, account: Uuid, held: &
 }
 
 /// How a notice about `count` new messages reads, the newest being this one.
-fn notice(app: &App, space: &Space, channel: (Id, &str), said: &Said, message: Id, count: i64) -> Notice {
-    // Someone of another server is called by their whole name, or they could pass for someone here.
-    let by = app.stored_name(&said.by);
+async fn notice(app: &App, db: &mut PgConnection, space: &Space, channel: (Id, &str), said: &Said, message: Id, count: i64) -> Result<Notice> {
+    let by = if space.dm.is_some() {
+        // Anyone can write to someone, so it says which account that is.
+        let display: Option<String> = sqlx::query_scalar("select p.display from profiles p join accounts a on a.id = p.account where a.name = $1").bind(app.stored_name(&said.by)).fetch_optional(db).await?;
+        full(&display.unwrap_or_default(), &said.by, &app.config.domain)
+    } else {
+        app.notifier.called(app, db, space.id).await?.name(&app.full_name(&app.stored_name(&said.by))).into_owned()
+    };
     let url = format!("/s/{}/{}", space.id, channel.0);
     if let Some(dm) = &space.dm {
         // The server knows who wrote, and not what.
@@ -330,7 +367,7 @@ fn notice(app: &App, space: &Space, channel: (Id, &str), said: &Said, message: I
             (false, name) => format!("{by} in {name}"),
         };
         let body = if count > 1 { format!("{} new messages", if count >= 100 { "100+".into() } else { count.to_string() }) } else { "Sent you a message".into() };
-        return Notice { title, body, url, tag: channel.0.to_string(), message: Some(message), quiet: false };
+        return Ok(Notice { title, body, url, tag: channel.0.to_string(), message: Some(message), quiet: false });
     }
     let place = format!("#{} · {}", channel.1, space.name);
     let (title, body) = if count > 1 {
@@ -339,7 +376,7 @@ fn notice(app: &App, space: &Space, channel: (Id, &str), said: &Said, message: I
     } else {
         (format!("{by} in {place}"), preview(said))
     };
-    Notice { title, body, url, tag: channel.0.to_string(), message: Some(message), quiet: false }
+    Ok(Notice { title, body, url, tag: channel.0.to_string(), message: Some(message), quiet: false })
 }
 
 /// Someone who may want to hear of a message.
@@ -387,7 +424,10 @@ async fn message_sent(app: &App, space_id: Id, channel_id: Id, message: Id) -> R
     for account in note(app, &mut *app.db.acquire().await?, (&space, &roles, &channel), message, &said).await? {
         wires.get(&Id(account)).into_iter().flatten().for_each(|wire| wire.recount());
     }
-    let ring = notice(app, &space, (channel_id, &channel.name), &said, message, 1);
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    let ring = notice(app, &mut *app.db.acquire().await?, &space, (channel_id, &channel.name), &said, message, 1).await?;
     for (account, held) in candidates {
         if !sees(&space, &roles, &channel, account, &held) {
             continue;
@@ -489,7 +529,7 @@ async fn about_post(app: &App, account: Id, post: Option<Id>, from: i64, quiet: 
     let mut db = app.db.acquire().await?;
     let new = posts::unseen_on(app, &mut db, account, post, from, quiet).await?;
     let Some(newest) = new.first() else { return Ok(None) };
-    let (by, count) = (app.stored_name(&newest.by.name), new.len());
+    let (by, count) = (full(&newest.by.display, &newest.by.name, &app.config.domain), new.len());
     let title = if quiet {
         // Whoever likes it and reposts it is one person.
         let did = match (newest.what, newest.about) {
@@ -514,7 +554,7 @@ async fn about_post(app: &App, account: Id, post: Option<Id>, from: i64, quiet: 
     };
     let Some(post) = post else {
         // To their profile, or to all of them.
-        let url = if count == 1 { format!("/u/{by}") } else { "/activity".into() };
+        let url = if count == 1 { format!("/u/{}", app.stored_name(&newest.by.name)) } else { "/activity".into() };
         return Ok(Some(Notice { title, body: String::new(), url, tag: if quiet { "follows".into() } else { "commissions".into() }, message: Some(newest.id), quiet }));
     };
     let text = if newest.text.is_empty() { "A picture or video".into() } else { newest.text.clone() };
@@ -678,7 +718,7 @@ async fn still_worth_it(app: &App, key: Key, channel_id: Id, space_id: Id, ids: 
     if !level.wants(mentioned) {
         return Ok(None);
     }
-    Ok(Some(notice(app, &space, (channel_id, &channel.name), &Said { by, text: said, files, marks, mentions: None, mentioned: None, reply: None }, Id(id), count.max(1))))
+    notice(app, &mut db, &space, (channel_id, &channel.name), &Said { by, text: said, files, marks, mentions: None, mentioned: None, reply: None }, Id(id), count.max(1)).await.map(Some)
 }
 
 async fn deliver(app: &App, key: Key, waiting: Waiting) -> Result<()> {

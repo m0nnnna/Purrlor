@@ -89,7 +89,7 @@ pub fn Search(space: Id, channel: Option<Id>) -> Element {
                                         app.close();
                                         app.go(At::Space(space, Some(channel)));
                                     },
-                                    span { class: "head", b { {hooks::author(&crowd.read(), &message)} } span { "#{name(channel)}" } time { {words::moment(message.at, purrlor_core::now())} } }
+                                    span { class: "head", b { {hooks::author(&crowd.read().1, &message)} } span { "#{name(channel)}" } time { {words::moment(message.at, purrlor_core::now())} } }
                                     span { class: "preview", if covers.over(message.id, message.marks.nsfw, false) { "NSFW" } else { {text::plain(&message.text).chars().take(200).collect::<String>()} } }
                                     if !message.files.is_empty() {
                                         small { {files::list(&message.files)} }

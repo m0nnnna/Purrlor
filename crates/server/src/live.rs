@@ -701,6 +701,13 @@ impl Live<'_> {
                 self.wire.look_at(names.iter().take(100).map(|name| self.app.stored_name(name)));
                 (id, queries::answer(self.app, &self.who, Query::Faces { names }).await.map(|answer| FromServer::Got { id, answer }))
             }
+            FromApp::Get { id, query: query @ Query::Members { space, .. } } => {
+                let answer = queries::answer(self.app, &self.who, query).await;
+                if answer.is_ok() {
+                    self.wire.look_at_all(space);
+                }
+                (id, answer.map(|answer| FromServer::Got { id, answer }))
+            }
             FromApp::Get { id, query } => match peers::route_query(self.app, &query).await {
                 Ok(Route::There(peer)) => {
                     let Ok(place) = self.away.asked.clone().try_acquire_owned() else {

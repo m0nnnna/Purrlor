@@ -93,7 +93,9 @@ async fn find(app: &App, who: &Who, query: Query) -> Result<Answer> {
         Query::Members { space, after } => {
             Here::find(app, &mut db, who, space, now()).await?;
             let (members, more) = page(read::members(app, &mut db, space, None, after, MEMBERS as i64 + 1).await?, MEMBERS);
-            Ok(Answer::Members { members: members.into_iter().map(|(member, _)| member).collect(), more })
+            let members: Vec<_> = members.into_iter().map(|(member, _)| member).collect();
+            let called = read::called(&mut db, members.iter().map(|member| member.account.0).collect()).await?;
+            Ok(Answer::Members { members, more, called })
         }
         Query::Invites { space } => {
             // Everyone's for someone who runs the Space, and otherwise their own.

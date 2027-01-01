@@ -278,11 +278,11 @@ async fn mentions_are_worked_out_from_the_words(db: PgPool) {
     // Member is everyone.
     assert!(den.said(channel, "@Member").await.mentions.everyone);
 
-    // Without the permission, roles and everyone are only words. People are still mentioned.
-    let (id, n) = den.tofu.live.say(space, channel, "@everyone @Cat Wranglers @luna").await;
-    assert_eq!(den.message(channel, id, n).await.mentions, Mentions { people: vec![luna.clone()], roles: vec![], everyone: false });
+    // Anyone may mention a role and people. Without the permission everyone is only a word.
+    let (id, n) = den.tofu.live.say(space, channel, "@everyone @room @everynyan @Member @Cat Wranglers @luna").await;
+    assert_eq!(den.message(channel, id, n).await.mentions, Mentions { people: vec![luna.clone()], roles: vec![cats], everyone: false });
     den.role("Herald", &[den.tofu.id], &[Permission::MentionEveryone]).await;
-    let (id, n) = den.tofu.live.say(space, channel, "@everyone").await;
+    let (id, n) = den.tofu.live.say(space, channel, "@everynyan").await;
     assert!(den.message(channel, id, n).await.mentions.everyone);
 
     // An edit works them out again, by what the sender may do then.
@@ -1053,4 +1053,42 @@ async fn follows_and_what_one_wants_to_hear(db: PgPool) {
     den.luna.ok(commented(post, "there you are")).await;
     assert_eq!(next_notice(&mut den.mochi.live).await.body, "there you are");
     assert_eq!(den.mochi.live.act(Action::PostMute { post: Id::new(), muted: true }).await, Err(Code::NotFound));
+}
+
+/// What someone likes to be called is in no log, and whoever looks at the Space hears of it at once. Notices go by it too.
+#[sqlx::test]
+async fn people_go_by_what_they_like_to_be_called(db: PgPool) {
+    let mut den = Den::new(db).await;
+    let (space, channel) = (den.space, den.channel);
+    let (luna, mochi) = (den.luna.id, den.mochi.name.clone());
+    let called = async |live: &mut Live| {
+        let Answer::Members { called, .. } = live.get(Query::Members { space, after: None }).await.unwrap() else { panic!() };
+        called
+    };
+    let like = |display: &str| Action::ProfileChange { display: Some(display.into()), bio: None, color: None, avatar: None, banner: None, page: None, style: None, plain: false };
+    using(&mut den.luna.live, true, None).await;
+    assert_eq!(called(&mut den.luna.live).await, []);
+    let last = async |db: &PgPool| sqlx::query_scalar::<_, i64>("select last from logs where id = $1").bind(space.0).fetch_one(db).await.unwrap();
+    let before = last(&den.server.db).await;
+    den.mochi.ok(like("Mochi the Cat")).await;
+    let changed = loop {
+        if let FromServer::Now { faces, .. } = den.luna.live.next().await && !faces.is_empty() {
+            break faces;
+        }
+    };
+    assert_eq!(changed, std::slice::from_ref(&mochi));
+    assert_eq!(called(&mut den.luna.live).await, [(den.mochi.id, "Mochi the Cat".to_owned())]);
+    assert_eq!(last(&den.server.db).await, before, "nothing is written in the Space's log");
+
+    let title = async |den: &mut Den| {
+        den.mochi.live.say(space, channel, "@luna look").await;
+        next_notice(&mut den.luna.live).await.title
+    };
+    assert_eq!(title(&mut den).await, "Mochi the Cat in #general · Cats");
+    den.mochi.ok(Action::MemberNick { space, account: den.mochi.id, nick: "Boss".into() }).await;
+    assert_eq!(title(&mut den).await, "Boss in #general · Cats");
+    // Who is called like someone else is shown with their account.
+    den.mochi.ok(Action::MemberNick { space, account: den.mochi.id, nick: "L\u{200b}una".into() }).await;
+    assert_eq!(title(&mut den).await, "Luna (@mochi) in #general · Cats");
+    assert_ne!(luna, den.mochi.id);
 }

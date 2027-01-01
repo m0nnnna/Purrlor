@@ -1,8 +1,8 @@
 //! Keeps the store in step with the server. It is given frames and gives frames back, and never touches a
 //! network or a clock itself, so everything it does can be tested.
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::{collections::{BTreeMap, BTreeSet, HashMap}, sync::Arc};
 
-use purrlor_protocol::{STORY_LIFE, Account, AccountKeys, Action, Addresses, Answer, Asking, ByteBuf, Change as What, Code, Counts, Device, Event, Feed, File, FromApp, FromServer, Id, Line, LogId, Marks, Embed, Poll, LOW_PACKAGES, MAX_EMBEDS, carried, Member, Message, MyKeys, Notice, PersonKeys, Position, PostsAt, PROTOCOL, Query, Secret, SecurityNote, Snapshot, Starts, StreamPage};
+use purrlor_protocol::{names::{Called, Displays}, STORY_LIFE, Account, AccountKeys, Action, Addresses, Answer, Asking, ByteBuf, Change as What, Code, Counts, Device, Event, Feed, File, FromApp, FromServer, Id, Line, LogId, Marks, Embed, Poll, LOW_PACKAGES, MAX_EMBEDS, carried, Member, Message, MyKeys, Notice, PersonKeys, Position, PostsAt, PROTOCOL, Query, Secret, SecurityNote, Snapshot, Starts, StreamPage};
 type Stored<T> = rusqlite::Result<T>;
 
 #[path = "privacy.rs"]
@@ -85,6 +85,8 @@ enum Asked {
     /// Something that is done now or never.
     Now,
     People { space: Id, after: Option<Id> },
+    /// What some people are called.
+    Faces,
     /// How this account's keys stand.
     Keys,
     /// Something about them, done.
@@ -153,6 +155,12 @@ pub struct Engine {
     out: Vec<FromApp>,
     got: Vec<(u64, Result<Answer, Code>)>,
     people: HashMap<Id, People>,
+    /// What people like to be called, as far as anyone said, and how often that has changed.
+    displays: Displays,
+    named: u64,
+    /// Whose names this connection has asked for, and those it is to ask for.
+    learned: BTreeSet<String>,
+    unlearned: BTreeSet<String>,
     past: Option<Past>,
     thread: Option<Thread>,
     /// Which session this is, once the server has said.
@@ -219,8 +227,12 @@ fn load(store: &Store, second: bool) -> Keys {
 
 impl Engine {
     /// `app` is what the person's list of devices calls this one.
-    pub fn new(store: Store, app: &str) -> Self {
+    pub fn new(mut store: Store, app: &str) -> Self {
         Self {
+            displays: Arc::new(store.displays().unwrap_or_default()),
+            named: 0,
+            learned: BTreeSet::new(),
+            unlearned: BTreeSet::new(),
             keys: load(&store, false),
             mine: None,
             registered: false,
@@ -271,6 +283,8 @@ impl Engine {
         self.asked.clear();
         self.paused.clear();
         self.out.clear();
+        self.learned.clear();
+        self.unlearned.clear();
         self.known.clear();
         (self.mine, self.registered) = (None, false);
         if let Some(past) = &mut self.past {
@@ -285,6 +299,12 @@ impl Engine {
 
     /// Frames to send.
     pub fn outgoing(&mut self) -> Vec<FromApp> {
+        while self.greeted && !self.unlearned.is_empty() {
+            let names: Vec<String> = std::iter::from_fn(|| self.unlearned.pop_first()).take(100).collect();
+            self.learned.extend(names.iter().cloned());
+            let id = self.ask(Asked::Faces);
+            self.out.push(FromApp::Get { id, query: Query::Faces { names } });
+        }
         std::mem::take(&mut self.out)
     }
 
@@ -673,7 +693,81 @@ impl Engine {
         self.out.push(FromApp::Get { id, query: Query::Members { space, after } });
     }
 
-    fn came(&mut self, space: Id, members: Vec<Member>, more: bool) {
+    /// What the people of a Space are called, each once and for all that is drawn until [`Engine::members_changed`] or
+    /// [`Engine::named`] says something else. Until the members are here it goes by what was kept.
+    pub fn called(&self, space: Id) -> Stored<Called> {
+        let home = self.home()?;
+        let people = self.people.get(&space);
+        let (whole, all) = people.map_or((false, None), |people| (people.whole, if people.whole { Some(&people.all) } else { people.coming.as_ref() }));
+        let here: Vec<(&str, &str)> = all.into_iter().flat_map(BTreeMap::values).map(|member| (member.name.as_str(), member.nick.as_str())).collect();
+        if whole {
+            return Ok(Called::new(here.into_iter(), self.displays.clone(), &home));
+        }
+        let mut kept = self.store.names(Some(space))?;
+        here.iter().for_each(|(name, _)| drop(kept.remove(*name)));
+        Ok(Called::new(here.into_iter().chain(kept.iter().map(|(name, called)| (name.as_str(), called.as_str()))), self.displays.clone(), &home))
+    }
+
+    /// The same where no Space is: as people like to be called, told apart from those this person has DMs with.
+    pub fn called_anywhere(&self) -> Stored<Called> {
+        let people: BTreeSet<String> = self.store.dm_people()?.into_iter().map(|person| person.name).collect();
+        Ok(Called::new(people.iter().map(|name| (name.as_str(), "")), self.displays.clone(), &self.home()?))
+    }
+
+    fn home(&self) -> Stored<String> {
+        Ok(self.store.account()?.and_then(|me| me.name.split_once(':').map(|(_, home)| home.to_owned())).unwrap_or_default())
+    }
+
+    /// Goes up when someone likes to be called something else.
+    pub fn named(&self) -> u64 {
+        self.named
+    }
+
+    /// Asks for what these people like to be called, those it hasn't asked for yet on this connection or that `changed`.
+    /// Only accounts have it: old messages also show people who aren't one.
+    pub fn learn<'a>(&mut self, names: impl Iterator<Item = &'a str>, changed: bool) {
+        if self.greeted {
+            self.unlearned.extend(names.filter(|name| name.starts_with('@') && name.contains(':') && (changed || !self.learned.contains(*name))).map(str::to_owned));
+        }
+    }
+
+    /// Takes in what people like to be called, each by full name or with nothing. `keep` for those that screens show.
+    fn learned(&mut self, people: &[(&str, &str)], keep: bool) -> Stored<()> {
+        let new = |(name, called): &&(&str, &str)| self.displays.get(*name).map_or("", String::as_str) != *called;
+        let new: Vec<_> = people.iter().filter(new).copied().collect();
+        if !new.is_empty() {
+            self.named += 1;
+            let displays = Arc::make_mut(&mut self.displays);
+            for (name, called) in new {
+                if called.is_empty() { displays.remove(name) } else { displays.insert(name.to_owned(), called.to_owned()) };
+            }
+        }
+        if keep { self.store.name_people(None, people) } else { Ok(()) }
+    }
+
+    /// How people look says what they are called.
+    fn learn_from(&mut self, answer: &Answer) -> Stored<()> {
+        let Answer::People { people, .. } = answer else { return Ok(()) };
+        let people: Vec<(&str, &str)> = people.iter().map(|person| (person.name.as_str(), person.display.trim())).collect();
+        self.learned(&people, true)
+    }
+
+    fn came(&mut self, space: Id, members: Vec<Member>, more: bool, called: &[(Id, String)]) -> Stored<()> {
+        // An older server says nothing of anyone.
+        if !called.is_empty() {
+            let called: HashMap<Id, &str> = called.iter().map(|(account, called)| (*account, called.trim())).collect();
+            let people: Vec<(&str, &str)> = members.iter().map(|member| (member.name.as_str(), called.get(&member.account).copied().unwrap_or_default())).collect();
+            self.learned(&people, false)?;
+        }
+        self.add_people(space, members, more);
+        if let Some(people) = self.people.get(&space).filter(|people| people.whole) {
+            let nicks: HashMap<&str, &str> = people.all.values().filter(|member| !member.nick.is_empty()).map(|member| (member.name.as_str(), member.nick.as_str())).collect();
+            self.store.set_names(Some(space), &nicks)?;
+        }
+        Ok(())
+    }
+
+    fn add_people(&mut self, space: Id, members: Vec<Member>, more: bool) {
         let Some(people) = self.people.get_mut(&space) else { return };
         let Some(coming) = &mut people.coming else { return };
         let last = members.last().map(|member| member.account);
@@ -686,8 +780,14 @@ impl Engine {
         people.whole = true;
     }
 
-    fn follow_people(&mut self, space: Id, change: &What) {
-        let Some(people) = self.people.get_mut(&space) else { return };
+    fn follow_people(&mut self, space: Id, change: &What) -> Stored<()> {
+        if let What::MemberJoined(member) | What::MemberChanged(member) = change {
+            self.store.name_people(Some(space), &[(&member.name, &member.nick)])?;
+            if matches!(change, What::MemberJoined(_)) && self.people.contains_key(&space) {
+                self.learn(std::iter::once(member.name.as_str()), false);
+            }
+        }
+        let Some(people) = self.people.get_mut(&space) else { return Ok(()) };
         if matches!(change, What::MemberJoined(_) | What::MemberChanged(_) | What::MemberLeft { .. } | What::RoleDeleted { .. }) {
             people.changed += 1;
         }
@@ -699,6 +799,7 @@ impl Engine {
                 _ => {}
             }
         }
+        Ok(())
     }
 
     pub fn answers(&mut self) -> Vec<(u64, Result<Answer, Code>)> {
@@ -827,6 +928,7 @@ impl Engine {
             FromServer::Got { id, answer } => match (self.asked.remove(&id), answer) {
                 (Some(Asked::Get(place)), mut answer) => {
                     self.read_answer(place, &mut answer, now)?;
+                    self.learn_from(&answer)?;
                     self.got.push((id, Ok(answer)));
                 }
                 (Some(Asked::Keys), Answer::Keys(mine)) => self.keys_came(mine, now)?,
@@ -834,7 +936,8 @@ impl Engine {
                 (Some(Asked::Links(seq)), Answer::LinksLook { embeds }) => self.links_came(seq, embeds, now)?,
                 (Some(Asked::Links(seq)), _) => self.links_came(seq, Vec::new(), now)?,
                 (Some(Asked::Thread { before, .. }), Answer::Thread { root, messages, more }) => self.thread_came(*root, before, messages, more, now)?,
-                (Some(Asked::People { space, .. }), Answer::Members { members, more }) => self.came(space, members, more),
+                (Some(Asked::People { space, .. }), Answer::Members { members, more, called }) => self.came(space, members, more, &called)?,
+                (Some(Asked::Faces), answer) => self.learn_from(&answer)?,
                 _ => {}
             },
             FromServer::Done { id, n, .. } => match self.asked.remove(&id) {
@@ -979,7 +1082,7 @@ impl Engine {
             self.hear(space)?;
             for (event, change) in events {
                 let Some(change) = change else { continue };
-                self.follow_people(space, &change);
+                self.follow_people(space, &change)?;
                 self.follow_past(&event, &change);
                 self.follow_thread(&event, &change);
                 match change {

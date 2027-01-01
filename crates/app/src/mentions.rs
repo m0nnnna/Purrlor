@@ -5,7 +5,7 @@ use dioxus::prelude::*;
 use purrlor_core::{Place, protocol::{Channel, Id, Mentions, Permission, text::{self, Mention}}};
 use serde_json::json;
 
-use crate::{page, state::{Crowd, may}, words};
+use crate::{page, state::{App, Crowd, may}, words};
 
 /// As many as are offered at once.
 const OFFERED: usize = 8;
@@ -69,39 +69,59 @@ pub fn Offers(field: String, begun: String, found: Vec<Offer>) -> Element {
     }
 }
 
+/// What is written in a Space, with the account of whoever is mentioned by what they are called.
+pub fn typed(app: App, space: Id, crowd: &Crowd, text: &str) -> String {
+    let roles = app.place(space).map(|place| place.roles).unwrap_or_default();
+    let roles: Vec<&str> = roles.iter().map(|role| role.name.as_str()).collect();
+    purrlor_core::text::with_people(text, crowd.0.values(), &crowd.1, &roles)
+}
+
 /// What a message mentions, to draw its words by.
 #[derive(Debug, PartialEq)]
 pub struct Marks {
     pub mentions: Mentions,
     /// Every role's name, and which of them the message mentions.
     pub roles: Vec<(String, Id)>,
+    /// The people by their full names, and what they are called where it is read.
+    pub called: Vec<(String, String)>,
     /// This person's own name, and the roles they hold.
     pub me: String,
     pub mine: Vec<Id>,
 }
 
+/// A mention as it is drawn.
+#[derive(Debug, PartialEq)]
+pub struct Chip {
+    /// It is of this person.
+    pub mine: bool,
+    /// Whose it is, by full name: what is drawn is what they are called.
+    pub of: Option<String>,
+}
+
 /// A piece of text with its mentions picked out. Only what the server took as one is: the rest stays text.
-pub fn marked(piece: &str, marks: &Rc<Marks>) -> Vec<(String, Option<bool>)> {
+pub fn marked(piece: &str, marks: &Rc<Marks>) -> Vec<(String, Option<Chip>)> {
     let names: Vec<&str> = marks.roles.iter().map(|(name, _)| name.as_str()).collect();
     let server = marks.me.split_once(':').map_or("", |(_, server)| server);
-    // Some(true) if it is of this person.
     let person = |name: &str| {
         let full = if name.contains(':') { format!("@{name}") } else { format!("@{name}:{server}") };
-        marks.mentions.people.contains(&full).then(|| full == marks.me)
+        marks.mentions.people.contains(&full).then(|| {
+            let called = marks.called.iter().find(|(name, _)| *name == full).map_or_else(|| name.to_owned(), |(_, called)| called.clone());
+            (Some(format!("@{called}")), Chip { mine: full == marks.me, of: Some(full) })
+        })
     };
-    let role = |at: usize| marks.roles.get(at).filter(|(_, id)| marks.mentions.roles.contains(id)).map(|(_, id)| marks.mine.contains(id));
+    let role = |at: usize| marks.roles.get(at).filter(|(_, id)| marks.mentions.roles.contains(id)).map(|(_, id)| (None, Chip { mine: marks.mine.contains(id), of: None }));
     let mut out = Vec::new();
     let mut after = 0;
     for (range, mention) in text::mentions_in(piece, &names) {
         let chip = match mention {
-            Mention::Everyone => marks.mentions.everyone.then_some(true),
+            Mention::Everyone => marks.mentions.everyone.then_some((None, Chip { mine: true, of: None })),
             Mention::Role(at) => role(at),
             Mention::Name(name) => person(&name),
             Mention::Either(name, at) => person(&name).or_else(|| role(at)),
         };
-        if let Some(mine) = chip {
+        if let Some((shown, chip)) = chip {
             out.push((piece[after..range.start].to_owned(), None));
-            out.push((piece[range.clone()].to_owned(), Some(mine)));
+            out.push((shown.unwrap_or_else(|| piece[range.clone()].to_owned()), Some(chip)));
             after = range.end;
         }
     }

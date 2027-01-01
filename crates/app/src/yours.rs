@@ -74,7 +74,7 @@ async fn messages(app: App, mut reading: Signal<Option<String>>) -> Result<(Valu
     let dms = client.store(|store| store.dms()).map_err(drop)?;
     let (mut talks, mut read) = (Vec::new(), BTreeSet::new());
     for (space, badge) in dms {
-        let (name, channel) = (dms::title(&space, me.id), badge.channel.id);
+        let (name, channel) = (dms::title(app, &space, me.id), badge.channel.id);
         reading.set(Some(name.clone()));
         client.open(space.id, channel).map_err(drop)?;
         let mut changed = client.changed();
