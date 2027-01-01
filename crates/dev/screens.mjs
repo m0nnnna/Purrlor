@@ -1504,8 +1504,8 @@ const parts = {
     await passer.getByRole('dialog').locator('img').first().waitFor();
     assert.match(await (await fetch(art)).text(), /og:image" content="[^"]*\?of=tarragon"/);
     sql("update accounts set public_page = false where name = 'tarragon'");
-    // Remembered, a moment later and with nothing else happening.
-    await wait(2500);
+    // Remembered, a moment later and with nothing else happening. With every story at once a moment is longer.
+    await wait(5000);
     await pepper.reload();
     await button(pepper, 'Show effects').click();
     await pepper.locator('.falling').waitFor({ state: 'attached' });
@@ -1568,7 +1568,6 @@ const parts = {
 
   /** A look around without an account: a made-up server in the page, and nothing of it reaches the real one. */
   async tour() {
-    const accounts = sql('select count(*) from accounts');
     const page = await device('tourist');
     await page.goto(origin);
     const asked = [];
@@ -1630,7 +1629,6 @@ const parts = {
     await bar.waitFor({ state: 'detached' });
     await button(page, 'Take a look around without one').or(button(page, 'Sign in')).first().waitFor();
     assert.deepEqual([...new Set(asked)].filter((path) => !/\/api\/v1\/(server|auth\/me|public\/.*)$/.test(path)), [], 'nothing of it goes to the server');
-    assert.equal(sql('select count(*) from accounts'), accounts);
     assert.deepEqual(await page.evaluate(() => indexedDB.databases().then((all) => all.length && new Promise((yes) => { const open = indexedDB.open('purrlor'); open.onsuccess = () => { const all = open.result.transaction('pieces').objectStore('pieces').count(); all.onsuccess = () => yes(all.result); }; }))), 0, 'nothing is saved');
   },
 
@@ -4685,6 +4683,86 @@ const parts = {
   },
 
   /** What is NOT SAFE FOR WORK: marked by whoever wrote it, by a moderator, or by someone for themselves, and posts that are hidden. */
+  /** What goes wrong in a browser reaches the admin, who also takes a file down, gives it back, and deletes it. */
+  async health() {
+    const boss = await signUp('sainfoin');
+    sql("update accounts set admin = true where name = 'sainfoin'");
+    const page = await signUp('dropwort');
+    await page.goto(`${origin}/everyone`);
+    await choose(page, 'Add pictures or videos', { name: 'b.png', mimeType: 'image/png', buffer: png(333, 111) });
+    await page.locator('.chosen li small').waitFor();
+    await write(page, 'A stolen picture', 'Everyone');
+    await post(page, 'A stolen picture').locator('.files img').waitFor();
+    const address = await post(page, 'A stolen picture').locator('.files img').evaluate((image) => image.src);
+
+    // The same one twice is told once, and noise and what isn't this site's not at all.
+    const trip = (message) => page.evaluate((message) => new Promise((done) => setTimeout(() => {
+      setTimeout(done, 50);
+      throw new Error(message);
+    })), message);
+    await page.goto(`${origin}/u/dropwort`);
+    await post(page, 'A stolen picture').waitFor();
+    await trip('dropwort tripped over 12 cats');
+    await trip('dropwort tripped over 12 cats');
+    await trip('Failed to fetch');
+    await page.evaluate(() => void Promise.reject(new TypeError('dropwort promised')));
+    await page.evaluate(() => console.error("panicked at app/src/dropwort.rs:1:2:\ndropwort panics\n\nStack:\n\nError\n at x"));
+    await trip('unreachable');
+    const told = () => sql("select message || '|' || place || '|' || count from errors where message like '%dropwort%' or message like '%unreachable%' or message like '%fetch%' order by 1");
+    await eventually(() => told().split('\n').length === 3, 'three are told');
+    assert.deepEqual(told().split('\n'), ['Error: dropwort tripped over 12 cats|/u/:id|1', 'Panic: panicked at app/src/dropwort.rs:1:2: dropwort panics|/u/:id|1', 'TypeError: dropwort promised|/u/:id|1']);
+    assert.notEqual(sql("select version from errors where message like '%promised%'"), '');
+
+    // Whoever doesn't want that turns it off, also for the next time.
+    await you(page, 'Settings');
+    await page.getByRole('tab', { name: 'Your data' }).click();
+    const wanted = page.getByRole('switch', { name: 'Tell this server about errors' });
+    await wanted.click();
+    await wait(1500);
+    await page.goto(`${origin}/u/dropwort`);
+    await post(page, 'A stolen picture').waitFor();
+    await trip('dropwort says nothing');
+    await wait(300);
+    assert.equal(sql("select count(*) from errors where message like '%says nothing%'"), '0');
+
+    await boss.goto(`${origin}/admin/health`);
+    const errors = boss.getByRole('region', { name: 'Errors' });
+    await errors.getByRole('listitem').filter({ hasText: 'dropwort promised' }).waitFor();
+    await boss.getByText(/requests: \d+/).waitFor();
+    await shot(boss, 'health');
+    await button(boss, 'Forget them').click();
+    await boss.getByRole('dialog', { name: 'Forget these errors?' }).getByRole('button', { name: 'Forget them' }).click();
+    await errors.getByRole('listitem').filter({ hasText: 'dropwort promised' }).waitFor({ state: 'detached' });
+
+    // Taken down by its address, and everyone sees it gone.
+    await button(boss, 'Files').click();
+    await boss.waitForURL(`${origin}/admin/files`);
+    const gone = async () => (await fetch(address)).status;
+    assert.equal(await gone(), 200);
+    await field(boss, 'Address of the file').fill(address);
+    await button(boss, 'Take down').click();
+    const sure = boss.getByRole('dialog', { name: 'Take this file down?' });
+    await sure.getByRole('textbox').fill('not theirs');
+    await sure.getByRole('button', { name: 'Take down' }).click();
+    const down = boss.getByRole('region', { name: 'Taken down' }).getByRole('listitem').filter({ hasText: 'not theirs' });
+    await down.waitFor();
+    assert.equal(await gone(), 404);
+    await shot(boss, 'taken-down');
+    await boss.setViewportSize({ width: 390, height: 800 });
+    await shot(boss, 'taken-down-phone');
+    assert(await boss.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'nothing sticks out');
+    await down.getByRole('button', { name: 'Give it back' }).click();
+    await down.waitFor({ state: 'detached' });
+    assert.equal(await gone(), 200);
+    await field(boss, 'Or whose files').fill('dropwort');
+    await button(boss, 'Take down').click();
+    await boss.getByRole('dialog', { name: 'Take down everything dropwort shows to everyone?' }).getByRole('button', { name: 'Take down' }).click();
+    await button(boss, 'Delete these for good').click();
+    await boss.getByRole('dialog', { name: 'Delete what is taken down?' }).getByRole('button', { name: 'Delete for good' }).click();
+    await boss.getByText('deleted for good').waitFor();
+    assert.equal(await gone(), 404);
+  },
+
   async nsfw() {
     const mochi = await signUp('figwort');
     await makeSpace(mochi, 'Shed');

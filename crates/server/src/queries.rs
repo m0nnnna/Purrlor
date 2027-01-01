@@ -1,11 +1,11 @@
 //! What people can look up: lists that aren't kept on every device.
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Instant};
 
 use purrlor_protocol::{Account, AccountKeys, Address, Answer, Asking, Audit, Ban, ByteBuf, Closed, Code, Device, DeviceKeys, FeedPicture, Hit, Id, Invite, MAX_PINS, MAX_SEARCH, Message, MyKeys, Outcome, PAGE, Permission, PersonKeys, Query, Report, Reported, Saved, Space, SpaceNews, Starts, Trend, Webhook, decode, hash_of, is_hash, Version};
 use purrlor_protocol::text::only_tag;
 use sqlx::{FromRow, PgConnection, Postgres, QueryBuilder, types::Uuid};
 
-use crate::{App, actions::Stored, auth::sessions::Who, error::Result, log::now, media, peers, posts::{self, Only}, read::{self, FITS, Here}, stories, streams};
+use crate::{App, actions::Stored, auth::sessions::Who, error::Result, log::now, media, metrics, peers, posts::{self, Only}, read::{self, FITS, Here}, stories, streams};
 
 const MEMBERS: usize = 500;
 const LINES: usize = 100;
@@ -58,6 +58,14 @@ pub async fn open_spaces(app: &App, db: &mut PgConnection, text: &str, viewer: O
 }
 
 pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
+    let (which, from) = (metrics::name(&query), Instant::now());
+    // Apart, because it is large, and every connection would carry it around.
+    let answer = Box::pin(find(app, who, query)).await;
+    app.metrics.took("get", &which, &metrics::how(&answer), from.elapsed());
+    answer
+}
+
+async fn find(app: &App, who: &Who, query: Query) -> Result<Answer> {
     app.buckets.take(format!("read {}", who.account), app.config.limits.reads)?;
     if let Query::DmKeys { space, claim: true } = query {
         app.buckets.take(format!("claim {}", who.account), app.config.limits.claims)?;

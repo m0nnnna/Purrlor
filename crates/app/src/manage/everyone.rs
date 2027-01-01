@@ -4,7 +4,7 @@ use crate::{emotes::Image, everyone::refresh};
 use purrlor_core::protocol::{BADGE, Emote, Id, Used};
 
 /// Asks again each time `again` changes.
-fn use_asked(path: impl Fn() -> String + 'static) -> (Resource<Result<Value, String>>, Signal<u32>) {
+pub(super) fn use_asked(path: impl Fn() -> String + 'static) -> (Resource<Result<Value, String>>, Signal<u32>) {
     let again = use_signal(|| 0_u32);
     let asked = use_resource(move || {
         again.read();

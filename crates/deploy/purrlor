@@ -25,7 +25,7 @@ BACKUP_FORMAT=1
 MACHINE_KEYS=(POSTGRES_PASSWORD COMPOSE_PROJECT_NAME COMPOSE_PROFILES PURRLOR_BIND PURRLOR_PORT PURRLOR_HTTP_PORT PURRLOR_HTTPS_PORT
   PURRLOR_HTTPS_HERE PURRLOR_SITE PURRLOR_CALLS_SITE PURRLOR_LIVEKIT PURRLOR_LIVEKIT_PORT PURRLOR_LIVEKIT_IP
   PURRLOR_RTC_TCP PURRLOR_RTC_UDP PURRLOR_STREAMS PURRLOR_STREAMS_START PURRLOR_RTMP_PORT PURRLOR_WEBRTC_PORT PURRLOR_MEDIAMTX_IP
-  PURRLOR_UPLINK_MBPS PURRLOR_BUILD_JOBS PURRLOR_IMAGES PURRLOR_ALERT_URL PURRLOR_BACKUP_COPY_TO PURRLOR_BACKUP_KEEP)
+  PURRLOR_UPLINK_MBPS PURRLOR_BUILD_JOBS PURRLOR_IMAGES PURRLOR_ALERT_URL PURRLOR_BACKUP_COPY_TO PURRLOR_BACKUP_KEEP PURRLOR_MEDIA_DIR)
 
 say() { printf '\n==> %s\n' "$*"; }
 warn() { printf '!!  %s\n' "$*" >&2; }
@@ -136,6 +136,11 @@ purrlor — look after this Purrlor server
   purrlor doctor             check it from the outside, the way a browser would
   purrlor alerts [url|test|off]  get a message when something's down, a disk is filling up,
                              or a nightly backup failed (an ntfy, Discord or Slack webhook URL)
+  purrlor errors [server|web|clear]  what went wrong in the server and in people's browsers
+  purrlor metrics [prometheus|new-token]   how much it does and how fast, or how Prometheus collects it
+  purrlor media              where uploads are kept, and how much they take
+  purrlor media move <dir> | default     keep them in another folder or disk, or in Docker's storage again
+  purrlor media clean        delete what a move left behind in Docker's storage
   purrlor backup [dir]       save everything to one file (--replays: stream replays too)
   purrlor backup list        the backups here
   purrlor backup schedule daily [keep] | off    a backup every night, keeping the newest 7
@@ -153,6 +158,13 @@ purrlor — look after this Purrlor server
   purrlor signup-code [new|off]          the code they need for it: see it, make a new one, or need none
   purrlor signup-email on|off            whether they confirm an email address first
   purrlor pages list | hide <name> | unhide <name>   who isn't shown to people who aren't signed in
+  purrlor streams            live streams and replays
+  purrlor streams end <id> | delete <id>   end a live one, or delete the replay and chat of one that is over
+  purrlor streams export <id> <dir>      save its replay and its chat into a folder
+  purrlor takedown           files that nobody is given any more
+  purrlor takedown file <address>...     take down a file, whoever shows it
+  purrlor takedown user <name> | album <name> <album>   everything someone shows to everyone, or one album
+  purrlor takedown restore <address>... | run   give them back, or delete what is down for good
   purrlor audit [how many]   what the admins did
   purrlor relay ...          relays, through which servers find each other ('purrlor relay' lists them)
   purrlor peers ...          other Purrlor servers this one knows ('purrlor peers' says who it is)
@@ -372,14 +384,21 @@ cmd_update_apply() {
 # Backups and restoring
 # ---------------------------------------------------------------------------
 
+# volume NAME -> what Docker mounts for it: a volume, or the folder that uploads were moved to.
+volume() {
+  local dir=""
+  [ "$1" != media ] || dir="$(env_get PURRLOR_MEDIA_DIR)"
+  printf '%s' "${dir:-$(project)_$1}"
+}
+
 # volume_out NAME FILE -> a volume of this server as a tar file. Half-finished uploads are left out.
 volume_out() {
-  docker run --rm -v "$(project)_$1:/v:ro" postgres:18-alpine tar -C /v --exclude=./tmp -cf - . > "$2"
+  docker run --rm -v "$(volume "$1"):/v:ro" postgres:18-alpine tar -C /v --exclude=./tmp -cf - . > "$2"
 }
 
 # volume_in NAME FILE -> the volume holds what the file does, and nothing else.
 volume_in() {
-  docker run --rm -i -v "$(project)_$1:/v" postgres:18-alpine sh -c 'find /v -mindepth 1 -delete && tar -C /v -xpf -' < "$2"
+  docker run --rm -i -v "$(volume "$1"):/v" postgres:18-alpine sh -c 'find /v -mindepth 1 -delete && tar -C /v -xpf -' < "$2"
 }
 
 database_up() { compose up -d --wait postgres >/dev/null; }
@@ -718,13 +737,22 @@ alert_send() {
 # One line for each thing wrong right now, nothing when all is well. A service gets a while to answer, so that one
 # that is restarting isn't reported as down.
 alert_problems() {
-  local d use mount seen=" " newest ref host cert https lk wait="${PURRLOR_ALERT_WAIT:-20}"
+  local d use mount seen=" " counts media newest ref host cert https lk wait="${PURRLOR_ALERT_WAIT:-20}"
   answers "http://$(here):$(port)/healthz" "$wait" || echo "the server isn't answering (chat is down)"
   if has_profile calls; then
     lk="$(env_get PURRLOR_LIVEKIT_PORT)"
     answers "http://$(here):${lk:-7880}/" "$wait" || echo "LiveKit isn't answering (voice and video are down)"
   fi
-  for d in "$(docker info -f '{{.DockerRootDir}}' 2>/dev/null || true)" "$BACKUP_DIR"; do
+  # Many at once, not one: that is for whoever looks.
+  counts="$(srv errors recent </dev/null 2>/dev/null || true)"
+  [ "$(printf '%s\n' "$counts" | sed -n 's/^server //p')" -lt "${PURRLOR_ALERT_ERRORS:-5}" ] 2>/dev/null || [ -z "$counts" ] \
+    || echo "the server had many errors in the last 15 minutes ('$NAME errors server' lists them)"
+  [ "$(printf '%s\n' "$counts" | sed -n 's/^web //p')" -lt "${PURRLOR_ALERT_WEB_ERRORS:-30}" ] 2>/dev/null || [ -z "$counts" ] \
+    || echo "many errors in people's browsers in the last 15 minutes ('$NAME errors web' lists them)"
+  media="$(env_get PURRLOR_MEDIA_DIR)"
+  # Docker makes an empty folder where a disk isn't mounted.
+  [ -z "$media" ] || [ -n "$(ls -A "$media" 2>/dev/null)" ] || echo "the folder with the uploads, $media, is empty: is its disk there?"
+  for d in "$(docker info -f '{{.DockerRootDir}}' 2>/dev/null || true)" "$BACKUP_DIR" "$media"; do
     [ -n "$d" ] && [ -e "$d" ] || continue
     mount="$(df -P "$d" | awk 'NR == 2 { print $6 }')"
     case "$seen" in *" $mount "*) continue ;; esac
@@ -907,6 +935,184 @@ cmd_pages() {
   esac
 }
 
+cmd_errors() {
+  need_root errors
+  case "$*" in ""|server|web|clear) srv errors "$@" </dev/null ;; *) die "Usage: $NAME errors [server|web|clear]" ;; esac
+}
+
+cmd_metrics() {
+  need_root metrics
+  case "$*" in ""|prometheus|new-token) srv metrics "$@" </dev/null ;; *) die "Usage: $NAME metrics [prometheus|new-token]" ;; esac
+}
+
+# stream_arg ID -> the ID of a stream, which can't be taken for an option or a path.
+stream_arg() {
+  printf '%s' "${1:-}" | grep -Eqx '[0-9a-f-]{32,36}' || die "'${1:-}' isn't the ID of a stream: that is the first thing in each line of '$NAME streams'."
+  printf '%s' "$1"
+}
+
+cmd_streams() {
+  local usage="Usage: $NAME streams [list] | end <id> | delete <id> | export <id> <folder>   (--reason \"why\"; delete --yes skips the question)"
+  need_root streams
+  local action="${1:-list}" id why=() dir files file name number=0
+  [ "$#" -eq 0 ] || shift
+  parse_opts "$@"
+  [ -z "$REASON" ] || why=(--reason "$REASON")
+  case "$action" in
+    list) srv streams </dev/null ;;
+    end|delete)
+      [ "${#POS[@]}" -eq 1 ] || die "$usage"
+      id="$(stream_arg "${POS[0]}")"
+      [ "$action" = end ] || confirm "Delete the replay and the chat of this stream. That can't be undone."
+      srv streams "$action" "$id" "${why[@]}" </dev/null
+      ;;
+    export)
+      [ "${#POS[@]}" -eq 2 ] || die "$usage"
+      id="$(stream_arg "${POS[0]}")"
+      dir="${POS[1]}"
+      files="$(srv streams files "$id" </dev/null)" || die "Nothing was saved (the error is above)."
+      mkdir -p "$dir"
+      (umask 077; srv streams chat "$id" </dev/null > "$dir/$id-chat.jsonl") || die "Couldn't save the chat (the error is above)."
+      echo "$dir/$id-chat.jsonl"
+      while IFS= read -r file; do
+        # Only what such a file is called, whatever the answer says.
+        printf '%s' "$file" | grep -Eqx 'kept/[0-9a-f]{32}/[A-Za-z0-9_-]+\.[a-z0-9]+' || continue
+        number=$((number + 1))
+        name="$dir/$id-$number.${file##*.}"
+        compose cp "purrlor:/recordings/$file" "$name" </dev/null || die "Couldn't save part $number of the replay (the error is above)."
+        echo "$name"
+      done <<<"$files"
+      [ "$number" -gt 0 ] || echo "It has no replay, so that is all."
+      ;;
+    *) die "$usage" ;;
+  esac
+}
+
+cmd_takedown() {
+  local usage="Usage: $NAME takedown [list] | file <address>... | user <name> | album <name> <album> | restore <address>... | run
+       (add --reason \"why\"; --yes skips the question)"
+  need_root takedown
+  local action="${1:-list}" name one
+  [ "$#" -eq 0 ] || shift
+  parse_opts "$@"
+  # An address is never an option.
+  for one in "${POS[@]}"; do case "$one" in -*) die "$usage" ;; esac; done
+  case "$action" in
+    list) srv takedown </dev/null ;;
+    file)
+      [ "${#POS[@]}" -ge 1 ] || die "$usage"
+      need_reason
+      srv takedown file "${POS[@]}" --reason "$REASON" </dev/null
+      ;;
+    user|album)
+      if [ "$action" = user ]; then [ "${#POS[@]}" -eq 1 ] || die "$usage"; else [ "${#POS[@]}" -eq 2 ] || die "$usage"; fi
+      name="$(user_arg "${POS[0]}")"
+      need_reason
+      if [ "$action" = user ]; then confirm "Take down every file $name shows to everyone: of their page, their public posts and their streams."; fi
+      srv takedown "$action" "$name" "${POS[@]:1}" --reason "$REASON" </dev/null
+      ;;
+    restore)
+      [ "${#POS[@]}" -ge 1 ] || die "$usage"
+      srv takedown restore "${POS[@]}" --reason "$REASON" </dev/null
+      ;;
+    run)
+      [ "${#POS[@]}" -eq 0 ] || die "$usage"
+      confirm "Delete what is taken down for good. It can't be given back after that. Backups from before still hold it."
+      srv takedown run --reason "$REASON" </dev/null
+      ;;
+    *) die "$usage" ;;
+  esac
+}
+
+# media_sh SCRIPT [docker options] -> runs it with the uploads in /from, read only.
+media_sh() {
+  local script="$1"; shift
+  docker run --rm -v "$(volume media):/from:ro" "$@" postgres:18-alpine sh -c "$script"
+}
+
+free_kb() { df -Pk "$1" | awk 'NR == 2 { print $4 }'; }
+
+media_where() { local d; d="$(env_get PURRLOR_MEDIA_DIR)"; printf '%s' "${d:-Docker\'s storage}"; }
+
+media_move() {
+  local target="$1" current dest="" need free tally to="Docker's storage" on
+  current="$(env_get PURRLOR_MEDIA_DIR)"
+  if [ "$target" = default ]; then
+    [ -n "$current" ] || die "Uploads are in Docker's storage already."
+    on="$(project)_media"
+    [ -z "$(docker run --rm -v "$on:/v:ro" postgres:18-alpine ls -A /v)" ] || die "An earlier move left a copy in Docker's storage. Delete it first: sudo $NAME media clean"
+    free="$(free_kb "$(docker info -f '{{.DockerRootDir}}')")"
+  else
+    case "$target" in /*) ;; *) die "Give the full path, starting with /, such as /mnt/storage/purrlor-media" ;; esac
+    case "$target" in *[[:space:]:,\$\"\'\\]*) die "The path can't have spaces, quotes, '\$', ':' or ',' in it." ;; esac
+    case "/$target/" in */./*|*/../*) die "Give the path without . or .. in it." ;; esac
+    dest="$(printf '%s' "$target" | tr -s /)"
+    dest="${dest%/}"
+    [ -n "$dest" ] || die "Not the root folder: pick one for it."
+    [ "$dest" != "$current" ] || die "Uploads are in $dest already."
+    case "$dest/" in "${current:-//}"/*) die "Not inside the folder they are in now." ;; esac
+    if [ -e "$dest" ] && { [ ! -d "$dest" ] || [ -n "$(ls -A "$dest")" ]; }; then
+      die "$dest isn't an empty folder. Pick an empty or a new one, so that nothing gets mixed in."
+    fi
+    [ -d "$(dirname "$dest")" ] || die "There is no folder $(dirname "$dest"). Is its disk mounted?"
+    to="$dest"
+    on="$dest"
+    free="$(free_kb "$(dirname "$dest")")"
+  fi
+  need="$(media_sh 'du -sk /from | cut -f1')" || die "Couldn't look at the uploads (the error is above)."
+  # With some left over: the server goes on writing to that disk.
+  [ "$free" -ge $((need + need / 20 + 102400)) ] || die "Not enough room there: uploads take $((need / 1024)) MB, and $((free / 1024)) MB is free."
+  confirm "Move $((need / 1024)) MB of uploads from $(media_where) to $to.
+Purrlor is offline while it copies. The old copy stays until you delete it."
+
+  [ -z "$dest" ] || mkdir -p "$dest"
+  say "Stopping Purrlor"
+  compose stop purrlor
+  say "Copying"
+  # shellcheck disable=SC2016 # the container's shell reads these
+  if ! tally="$(media_sh 'set -e
+    count() { find "$1" -type f | wc -l | tr -d " "; }
+    size() { find "$1" -type f -exec stat -c %s {} + | awk "{ all += \$1 } END { printf \"%.0f\", all }"; }
+    tar -C /from --exclude=./tmp -cf - . | tar -C /to -xpf -
+    left=0; gone=0
+    if [ -d /from/tmp ]; then left="$(count /from/tmp)"; gone="$(size /from/tmp)"; fi
+    [ "$(count /to)" -eq "$(($(count /from) - left))" ] && [ "$(size /to)" = "$(($(size /from) - gone))" ] || { echo "The copy differs." >&2; exit 1; }
+    sync; echo "$(count /to) $(size /to)"' -v "$on:/to")"; then
+    compose start purrlor
+    die "The copy failed (the error is above), so nothing was switched: Purrlor runs with the uploads where they were. ${dest:+What was copied is in $dest. Delete that before you try again.}"
+  fi
+  echo "   Copied and checked: ${tally% *} files, $((${tally#* } / 1048576)) MB"
+  env_set PURRLOR_MEDIA_DIR "$dest"
+  say "Starting Purrlor"
+  compose up -d purrlor
+  cmd_status 120
+  say "Uploads are in $(media_where) now."
+  if [ -z "$current" ]; then echo "   Once you have seen that pictures open, delete the old copy: sudo $NAME media clean"
+  else echo "   Once you have seen that pictures open, delete the old copy, the folder $current, yourself."; fi
+}
+
+cmd_media() {
+  need_root media
+  local usage="Usage: $NAME media | move <folder> | move default | clean   (--yes skips the question)" action="${1:-status}" dir
+  [ "$#" -eq 0 ] || shift
+  parse_opts "$@"
+  case "$action" in
+    status)
+      dir="$(env_get PURRLOR_MEDIA_DIR)"
+      echo "Uploads are in $(media_where)."
+      echo "They take $(media_sh 'du -sh /from | cut -f1'). Free there: $(df -Ph "${dir:-$(docker info -f '{{.DockerRootDir}}')}" | awk 'NR == 2 { print $4 }')"
+      ;;
+    move) [ "${#POS[@]}" -eq 1 ] || die "$usage"; media_move "${POS[0]}" ;;
+    clean)
+      [ -n "$(env_get PURRLOR_MEDIA_DIR)" ] || die "Uploads are in Docker's storage, so there is no old copy in it."
+      confirm "Delete the old copy of the uploads in Docker's storage. The one in $(media_where) stays."
+      docker run --rm -v "$(project)_media:/v" postgres:18-alpine sh -c 'find /v -mindepth 1 -delete'
+      echo "Deleted."
+      ;;
+    *) die "$usage" ;;
+  esac
+}
+
 cmd_signups() {
   need_root "$1-signups"
   env_set PURRLOR_SIGN_UP "$([ "$1" = open ] && echo on || echo off)"
@@ -946,6 +1152,11 @@ main() {
     import) cmd_import "$@" ;;
     user) cmd_user "$@" ;;
     pages) cmd_pages "$@" ;;
+    errors) cmd_errors "$@" ;;
+    metrics) cmd_metrics "$@" ;;
+    streams) cmd_streams "$@" ;;
+    takedown) cmd_takedown "$@" ;;
+    media) cmd_media "$@" ;;
     audit) need_root audit; srv audit "$@" </dev/null ;;
     peers) need_root peers; srv peers "$@" </dev/null ;;
     relay) need_root relay; srv relay "$@" </dev/null ;;

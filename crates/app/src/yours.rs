@@ -5,7 +5,7 @@ use dioxus::prelude::*;
 use purrlor_core::protocol::{File, Id};
 use serde_json::{Value, json};
 
-use crate::{dms, host, state::{App, At, use_app}, ui::Switch};
+use crate::{dms, host, page, state::{App, At, use_app}, ui::Switch};
 
 /// How long a DM's older messages may take to come before it is given up.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -15,6 +15,7 @@ pub fn YourData() -> Element {
     let app = use_app();
     let mut files = use_signal(|| true);
     let mut making = use_signal(|| false);
+    let mut reports = use_signal(move || app.note("reports").as_deref() != Some("off"));
     let mut reading = use_signal(|| None::<String>);
     let has_dms = use_memo(move || !app.look(|store| store.dms()).is_empty());
     let all = move |_| async move {
@@ -52,6 +53,14 @@ pub fn YourData() -> Element {
             button { class: "wide", r#type: "button", disabled: reading.read().is_some(), onclick: direct,
                 if let Some(who) = reading() { if who.is_empty() { "Reading…" } else { "Reading {who}…" } } else { "Download my direct messages" }
             }
+        }
+        if cfg!(target_family = "wasm") {
+            h3 { "When something breaks" }
+            Switch { label: "Tell this server about errors", hint: "The error, the kind of page and the version, so whoever runs the server can have it fixed. Never who you are or what you wrote. For this device.", on: reports(), onchange: move |on: bool| {
+                reports.set(on);
+                app.set_note("reports", if on { "" } else { "off" });
+                page::call("reports", &[on.into()]);
+            } }
         }
         h3 { "Delete your account" }
         Closing {}

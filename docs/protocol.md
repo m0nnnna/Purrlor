@@ -146,6 +146,10 @@ JSON.
 Before anyone signs in, `GET /api/v1/server` says whose server it is and what signing up takes: `{ "domain", "protocol", "sign_up",
 "sign_up_code", "sign_up_email" }`. Without the last two a name and a password are enough.
 
+**Errors**: an app may tell its server what went wrong in it, signed in or not: `POST /api/v1/errors` `{ "message", "stack"?, "where"?, "version"? }`.
+`where` is the kind of page, with no name or ID in it. The answer is always 204, also when it is more than is kept. `GET /api/v1/metrics` gives
+the server's numbers in Prometheus's format to whoever has the token that `purrlor metrics prometheus` prints (`Authorization: Bearer`), and 404 to everyone else.
+
 **Signing up** is `POST /api/v1/auth/sign-up` `{ "name", "password", "app", "code"?, "email"? }`. `code` is the one the admins give out, if they
 want one (`signed_out` if it is wrong). Where an address has to be confirmed, the answer has no session but `{ "confirm": "<ticket>" }`, and a mail
 with six digits is on its way; `POST /api/v1/auth/sign-up/confirm` `{ "confirm", "code", "app" }` makes the account. The ticket is good for 30 minutes,

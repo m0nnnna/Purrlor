@@ -9,6 +9,7 @@ mod directory;
 mod config;
 mod embed;
 mod error;
+pub mod errors;
 mod guard;
 mod here;
 mod hooks;
@@ -20,6 +21,7 @@ mod log;
 mod manage;
 mod mail;
 mod media;
+pub mod metrics;
 mod mine;
 mod notify;
 mod pages;
@@ -32,6 +34,7 @@ mod read;
 mod settings;
 mod stories;
 mod streams;
+pub mod takedown;
 mod tries;
 mod voice;
 mod web;
@@ -108,6 +111,7 @@ pub struct Inner {
     voice: voice::Voice,
     streams: streams::Streams,
     peers: peers::Peers,
+    metrics: metrics::Metrics,
 }
 
 impl Deref for App {
@@ -128,6 +132,8 @@ impl App {
         peers::start(app.clone());
         here::start(app.clone());
         admin::start(app.clone());
+        errors::start(app.clone());
+        metrics::start(app.clone());
         Ok(app)
     }
 
@@ -149,7 +155,7 @@ impl App {
         let (streams, about) = streams::Streams::new(config.streams.as_ref())?;
         let peers = peers::Peers::new(&config)?;
         let settings = settings::Settings::new(&config, &db).await.map_err(|error| format!("the settings: {error}"))?;
-        let app = Self(Arc::new(Inner { config, settings, db, hub: Default::default(), here: Default::default(), webauthn, tickets: Default::default(), joining: Default::default(), buckets: Default::default(), guesses: Default::default(), nobody, shaping: Default::default(), files, embeds, push, notifier, voice, streams, peers }));
+        let app = Self(Arc::new(Inner { config, settings, db, hub: Default::default(), here: Default::default(), webauthn, tickets: Default::default(), joining: Default::default(), buckets: Default::default(), guesses: Default::default(), nobody, shaping: Default::default(), files, embeds, push, notifier, voice, streams, peers, metrics: Default::default() }));
         Ok((app, (jobs, rooms, about)))
     }
 
@@ -227,6 +233,8 @@ impl App {
             .merge(pages)
             .route("/api/v1/live", get(live::connect))
             .route("/healthz", get(healthy))
+            .route("/api/v1/errors", post(errors::report))
+            .route("/api/v1/metrics", get(metrics::serve))
             .route("/config.json", get(before::config))
             .nest("/api/v1/auth", auth::routes())
             .nest("/api/v1/admin", manage::routes())
@@ -248,6 +256,7 @@ impl App {
             .merge(web.layer(middleware::from_fn_with_state(self.clone(), before::links)))
             .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
             .layer(middleware::from_fn_with_state(self.clone(), auth::sessions::only_our_site))
+            .layer(middleware::from_fn_with_state(self.clone(), metrics::measure))
             .with_state(self)
     }
 

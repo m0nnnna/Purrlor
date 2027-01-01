@@ -35,7 +35,7 @@ use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
 use crate::{auth::sessions::Address, public};
-use crate::{App, auth::sessions::{self, SignedIn}, error::{Error, Result}, log::now, posts::seen, read, stories::live};
+use crate::{App, auth::sessions::{self, SignedIn}, error::{Error, Result}, log::now, posts::seen, read, stories::live, takedown};
 
 /// How many pictures are decoded at once. Each may take a few hundred megabytes for a moment.
 const DECODING: usize = 2;
@@ -207,6 +207,9 @@ impl Sight {
         let Some((kind, size, width, height, blur)) = sqlx::query_as::<_, Row>("select type, size, width, height, blur from media where hash = $1").bind(hash).fetch_optional(&mut *db).await? else {
             return Ok(None);
         };
+        if takedown::is_down(&mut *db, hash).await? {
+            return Ok(None);
+        }
         let mut file = File { media: format!("{}/{hash}", app.config.domain), name: String::new(), kind, size: size as u64, width: width as u32, height: height as u32, blur, key: None, voice: None, people: Vec::new() };
         let own: Option<(i32, i32)> = sqlx::query_as("select width, height from uploads where account = $1 and hash = $2").bind(self.account.0).bind(hash).fetch_optional(&mut *db).await?;
         if let Some((width, height)) = own {
@@ -399,6 +402,9 @@ async fn part(app: &App, account: Id, up: &Up, body: Body) -> Result<Json<serde_
     let ready = prepare(app, whole).await?;
     if up.size > app.settings.now().upload && !matches!(ready.kind, "video/mp4" | "video/webm") {
         return Err(Code::TooLarge.into());
+    }
+    if takedown::is_down(&app.db, &ready.hash).await? {
+        return Err(Code::Forbidden.into());
     }
     let _keeping = app.files.keeping.read().await;
     let mut tx = app.db.begin().await?;

@@ -18,10 +18,24 @@ cp "$HERE/../deploy/purrlor" "$HERE/../deploy/setup.sh" "$HERE/../deploy/compose
 cat > "$STUBS/docker" <<'FAKE'
 #!/usr/bin/env bash
 echo "docker $*" >> "$LOG"
-if [ "$1" = info ]; then echo "$WORK"; exit 0; fi
+if [ "$1" = info ]; then echo "$STAND"; exit 0; fi
 if [ "$1" = run ]; then
+  from="" to="" script="${*: -1}"
+  for arg in "$@"; do
+    case "$arg" in
+      /*:/from:ro) from="${arg%:/from:ro}" ;; *:/from:ro) from="$VOLS/${arg%:/from:ro}" ;;
+      /*:/to) to="${arg%:/to}" ;; *:/to) to="$VOLS/${arg%:/to}" ;;
+    esac
+  done
+  if [ -n "$from" ]; then
+    [ -z "${COPY_FAILS:-}" ] || script="${script/sync;/echo more > \/to\/more; exit 1;}"
+    script="${script//\/from/$from}"
+    exec bash -c "${script//\/to/$to}"
+  fi
+  case " $* " in *" ls -A /v ") ls -A "$VOLS/$(printf '%s' "$*" | sed -E 's/.* ([^ ]+):\/v.*/\1/')"; exit 0 ;; esac
   volume="" 
-  for arg in "$@"; do case "$arg" in *:/v|*:/v:ro) volume="$VOLS/${arg%%:/v*}" ;; esac; done
+  for arg in "$@"; do case "$arg" in /*:/v|/*:/v:ro) volume="${arg%%:/v*}" ;; *:/v|*:/v:ro) volume="$VOLS/${arg%%:/v*}" ;; esac; done
+  case " $* " in *"-mindepth 1 -delete ") find "$volume" -mindepth 1 -delete; exit 0 ;; esac
   mkdir -p "$volume"
   case " $* " in
     *" sh -c "*) find "$volume" -mindepth 1 -delete; exec tar -C "$volume" -xpf - ;;
@@ -48,6 +62,10 @@ case "$*" in
   *"pg_restore "*) [ -z "${RESTORE_FAILS:-}" ] || exit 1; cat > "$VOLS/database" ;;
   *"purrlor-server account"*) cat > "$VOLS/typed" ;;
   *"purrlor-server status"*) echo "admins     ${ADMINS:-0}" ;;
+  *"purrlor-server errors recent") printf 'server %s\nweb %s\n' "${ERRORS:-0}" "${WEB_ERRORS:-0}" ;;
+  *"purrlor-server streams files"*) printf 'kept/%032d/0.mp4\n../../etc/passwd\nkept/%032d/1.mp4\n' 0 0 ;;
+  *"purrlor-server streams chat"*) echo '{"text":"hi"}' ;;
+  "cp purrlor:"*) : > "${*: -1}" ;;
   *"purrlor-server relay") echo "${RELAY:-Nobody has chosen a relay for this server yet.}" ;;
 esac
 exit 0
@@ -358,6 +376,62 @@ run signup-email maybe; code=$?
 check "on or off and nothing else" '[ $code -ne 0 ] && ! grep -q "signups email" "$LOG"'
 run user email pepper pepper@cats.example
 check "an address is changed" 'grep -q "purrlor-server email pepper pepper@cats.example" "$LOG"'
+
+# --- errors, streams and files -------------------------------------------------------------------
+
+run errors web
+check "errors" 'grep -q "purrlor-server errors web" "$LOG"'
+run errors everything; code=$?
+check "but only what there is" '[ $code -ne 0 ]'
+run metrics prometheus
+check "numbers" 'grep -q "purrlor-server metrics prometheus" "$LOG"'
+stream=0193e5a0-0000-7000-8000-000000000001
+run streams delete "$stream"; code=$?
+check "deleting a replay asks first" '[ $code -ne 0 ] && ! grep -q "streams delete" "$LOG"'
+run streams delete --yes ../x; code=$?
+check "and only a stream's ID is one" '[ $code -ne 0 ] && ! grep -q "streams delete" "$LOG"'
+run streams end "$stream" --reason loud
+check "ending one" 'grep -q "purrlor-server streams end $stream --reason loud" "$LOG"'
+run streams export "$stream" "$WORK/saved"; code=$?
+check "a replay is saved, and only its files" '[ $code -eq 0 ] && [ "$(ls "$WORK/saved" | tr "\n" " ")" = "$stream-1.mp4 $stream-2.mp4 $stream-chat.jsonl " ] && ! grep -q "cp purrlor:.*passwd" "$LOG"'
+run takedown file https://chat.example/media/x; code=$?
+check "taking down needs a reason" '[ $code -ne 0 ] && ! grep -q "takedown file" "$LOG"'
+run takedown album pepper "My art" --reason stolen
+check "an album" 'grep -q "purrlor-server takedown album pepper My art --reason stolen" "$LOG"'
+run takedown run; code=$?
+check "deleting for good asks first" '[ $code -ne 0 ] && ! grep -q "takedown run" "$LOG"'
+
+run alerts check
+ERRORS=9 WEB_ERRORS=3 run alerts check
+check "many errors are told" 'grep -q "the server had many errors" <<<"$out" && ! grep -q "browsers" <<<"$out"'
+run alerts check
+check "and that they stopped" 'grep -q "Fine again" <<<"$out"'
+
+MEDIA="$VOLS/$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' "$PURRLOR_ENV_FILE")_media"
+mkdir -p "$MEDIA/ab" "$MEDIA/tmp"; echo meow > "$MEDIA/ab/one"; echo purr > "$MEDIA/ab/two"; echo half > "$MEDIA/tmp/part"
+mkdir "$WORK/full" && touch "$WORK/full/x"
+for bad in relative "$WORK/a b" "$WORK/../x" / "$WORK/full" "$WORK/no/such"; do
+  run media move "$bad" --yes; code=$?
+  check "uploads aren't moved to '$bad'" '[ $code -ne 0 ] && ! grep -q "stop purrlor" "$LOG" && [ -z "$(sed -n "s/^PURRLOR_MEDIA_DIR=//p" "$PURRLOR_ENV_FILE")" ]'
+done
+run media move "$WORK/disk"; code=$?
+check "moving asks first" '[ $code -ne 0 ] && ! grep -q "stop purrlor" "$LOG" && [ ! -e "$WORK/disk" ]'
+COPY_FAILS=1 run media move "$WORK/disk" --yes; code=$?
+check "a copy that fails changes nothing" '[ $code -ne 0 ] && grep -q "start purrlor" "$LOG" && ! grep -q "up -d purrlor" "$LOG" && [ -z "$(sed -n "s/^PURRLOR_MEDIA_DIR=//p" "$PURRLOR_ENV_FILE")" ]'
+rm -rf "${WORK:?}/disk"
+run media move "$WORK/disk" --yes; code=$?
+check "uploads move to a folder" '[ $code -eq 0 ] && env_is PURRLOR_MEDIA_DIR "$WORK/disk" && [ "$(cat "$WORK/disk/ab/one")" = meow ] && [ ! -e "$WORK/disk/tmp/part" ]'
+check "the old copy stays until it is deleted" '[ -f "$MEDIA/ab/one" ]'
+run media move default --yes; code=$?
+check "and is in the way of moving back" '[ $code -ne 0 ] && grep -q "media clean" <<<"$out"'
+run media clean --yes
+check "then it is gone, and the new one isn't" '[ ! -e "$MEDIA/ab" ] && [ -f "$WORK/disk/ab/one" ]'
+echo new > "$WORK/disk/ab/three"
+run backup "$WORK/after-move"; code=$?
+check "a backup has what is in the folder" '[ $code -eq 0 ] && tar -xzOf "$WORK"/after-move/*.tar.gz ./media.tar | tar -t | grep -q ab/three'
+run media move default --yes; code=$?
+check "and back again" '[ $code -eq 0 ] && env_is PURRLOR_MEDIA_DIR "" && [ -f "$MEDIA/ab/three" ]'
+
 run open-signups
 check "sign-ups open" 'env_is PURRLOR_SIGN_UP on'
 if [ "$(id -u)" -ne 0 ]; then

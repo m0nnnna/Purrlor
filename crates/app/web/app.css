@@ -342,6 +342,8 @@ time { font: 12px/1.4 var(--mono); color: var(--faint); }
 .things li { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .things li > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .things small { display: block; }
+.manage pre { padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); overflow-x: auto; font-size: 13px; }
+.errors pre { max-height: 220px; overflow-y: auto; white-space: pre-wrap; }
 .things .hook { flex-wrap: wrap; }
 .things .hook .grow { flex: 1; min-width: 120px; overflow-wrap: anywhere; }
 .made-hook { display: grid; gap: 10px; justify-items: start; margin-block: 12px; padding: 12px; border: 1px solid var(--accent); }

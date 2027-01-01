@@ -1,8 +1,10 @@
 use std::{io::{IsTerminal, Read}, env, process::ExitCode, time::Duration};
 
-use purrlor_server::{App, Ask, Config, Kept, RUNNING, admin, connection, import, relay, restored};
+use purrlor_protocol::Id;
+use purrlor_server::{App, Ask, Config, Kept, RUNNING, admin, connection, errors, import, relay, restored, takedown};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use tokio::{net::TcpListener, signal::unix::{SignalKind, signal}};
+use tracing_subscriber::{filter::LevelFilter, layer::SubscriberExt, util::SubscriberInitExt};
 
 const HELP: &str = "purrlor-server                 run the server
 purrlor-server status          how many people, Spaces, messages and files there are
@@ -14,6 +16,10 @@ purrlor-server signups code [new|off]
 purrlor-server signups email on|off
                                whether they have to confirm an email address (the mail server is set in the app)
 purrlor-server restored        run once after putting back a backup, before starting
+purrlor-server errors [server|web|recent|clear]
+                               what went wrong in the server and in people's browsers, newest first
+purrlor-server metrics [prometheus|new-token]
+                               how much the running server does and how fast, or how Prometheus collects it
 purrlor-server import <people> [<kept>] [again]
                                bring over what the Matrix server before this one holds: docs/importing.md
 
@@ -30,6 +36,20 @@ Pages for people who aren't signed in:
 purrlor-server pages                         who has theirs on, and who is hidden
 purrlor-server pages hide <name>             hide someone, their public posts too
 purrlor-server pages unhide <name>
+
+Live streams and their replays. --reason \"why\" goes in the audit log:
+purrlor-server streams                       which there are
+purrlor-server streams end|delete <id>       end one that is live, or delete the replay and the chat of one that is over
+purrlor-server streams chat|files <id>       what was said in it, one line of JSON each, or where its replay is
+
+Files that nobody is given any more, whoever shows them. --reason \"why\" goes in the audit log:
+purrlor-server takedown                      which those are
+purrlor-server takedown file <address>...    take down a file, by its address or its hash
+purrlor-server takedown user <name>          everything someone shows to everyone
+purrlor-server takedown album <name> <album> the pictures of one album on their page
+purrlor-server takedown restore <address>... let people have it again
+purrlor-server takedown run                  delete what is down for good
+
 Other servers:
 purrlor-server peers                                list them, and say who this one is
 purrlor-server peers add <address>                  ask a server who it is
@@ -49,7 +69,10 @@ purrlor-server relay unban <server>";
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    tracing_subscriber::fmt().with_target(false).with_writer(std::io::stderr).with_ansi(std::io::stderr().is_terminal()).init();
+    let said = tracing_subscriber::fmt::layer().with_target(false).with_writer(std::io::stderr).with_ansi(std::io::stderr().is_terminal());
+    tracing_subscriber::registry().with(LevelFilter::INFO).with(said).with(errors::Ear).init();
+    // So that it is among the errors, and not only in the log.
+    std::panic::set_hook(Box::new(|info| tracing::error!("{info}")));
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
@@ -259,6 +282,117 @@ async fn people(db: &sqlx::PgPool, args: &[&str], reason: &str) -> Result<(), St
     Ok(())
 }
 
+/// How it is going, in the server and in people's browsers.
+async fn health(db: &sqlx::PgPool, args: &[&str]) -> Result<(), String> {
+    let broken = |error: sqlx::Error| format!("the database: {error}");
+    match *args {
+        ["errors", "clear"] => {
+            errors::clear(db).await.map_err(broken)?;
+            println!("All errors are forgotten.");
+        }
+        // For `purrlor alerts`.
+        ["errors", "recent"] => {
+            let (server, web) = errors::lately(db, 15).await.map_err(broken)?;
+            println!("server {server}\nweb {web}");
+        }
+        ["errors", ref which @ ..] => {
+            let all = errors::all(db, which.first().copied()).await.map_err(broken)?;
+            if all.is_empty() {
+                println!("Nothing went wrong.");
+            }
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as i64);
+            let ago = |at: i64| match (now - at) / 60_000 {
+                ..1 => "just now".into(),
+                minutes @ 1..120 => format!("{minutes} min ago"),
+                minutes @ 120..2880 => format!("{} h ago", minutes / 60),
+                minutes => format!("{} days ago", minutes / 1440),
+            };
+            for one in all {
+                let place = [(&one.place, "on"), (&one.version, "version"), (&one.reference, "last reference")].into_iter().filter(|(text, _)| !text.is_empty()).map(|(text, what)| format!(", {what} {text}")).collect::<String>();
+                println!("{} {}\n    {} times, last {}, first {}{place}", if one.source == "web" { "browser:" } else { "server: " }, one.message.replace('\n', "\n    "), one.count, ago(one.last), ago(one.first));
+                for line in one.stack.lines().filter(|line| !line.trim().is_empty() && !one.message.contains(line.trim())).take(6) {
+                    println!("        {}", line.trim());
+                }
+            }
+        }
+        ["metrics"] => print!("{}", admin::numbers(&Config::from_env()?, db).await?),
+        _ => {
+            let config = Config::from_env()?;
+            let new = args.last() == Some(&"new-token");
+            let token = admin::numbers_token(&config, db, new).await?;
+            println!("{}The numbers are at {}api/v1/metrics, for whoever has the token:\n\n    {token}\n\nFor Prometheus, put it into a file and have this in prometheus.yml:\n", if new { "The token from before opens nothing any more. " } else { "" }, config.origin);
+            println!("    scrape_configs:\n      - job_name: purrlor\n        scheme: {}\n        metrics_path: /api/v1/metrics\n        authorization: {{ credentials_file: /etc/prometheus/purrlor-token }}\n        static_configs: [{{ targets: ['{}'] }}]", config.origin.scheme(), config.origin.authority());
+        }
+    }
+    Ok(())
+}
+
+async fn streams(db: &sqlx::PgPool, args: &[&str], reason: &str) -> Result<(), String> {
+    let config = Config::from_env()?;
+    let broken = |error: sqlx::Error| format!("the database: {error}");
+    let [what, id] = *args else {
+        let all = admin::streamed(db, None).await.map_err(broken)?;
+        if all.is_empty() {
+            println!("There are no live streams and no replays.");
+        }
+        for stream in all {
+            let state = if stream.live { "live" } else if !stream.ready { "over" } else if stream.files.is_empty() { "no replay" } else { "replay" };
+            println!("{}  {state:<9}  {}  {:>4} min  {:>7.1} MB  {:>5} lines  {}: {}", stream.id, stream.began, stream.minutes, stream.size as f64 / 1e6, stream.lines, stream.name, stream.title);
+        }
+        return Ok(());
+    };
+    let id: Id = id.parse().map_err(|_| format!("{id} isn't the ID of a stream: that is the first thing in each line of `streams`"))?;
+    match what {
+        "end" | "delete" => {
+            admin::stop_stream(&config, db, id, what == "delete", reason).await?;
+            println!("{}", if what == "end" { "It is over. They can't go live for an hour, unless an app of theirs asks for it sooner and no admin ended it." } else { "Its replay and its chat are deleted." });
+        }
+        _ => {
+            let stream = admin::streamed(db, Some(id)).await.map_err(broken)?.pop().ok_or("there is no such stream. `streams` lists them")?;
+            let lines = if what == "files" { stream.files } else { admin::stream_chat(&config, db, id).await.map_err(broken)? };
+            lines.iter().for_each(|line| println!("{line}"));
+        }
+    }
+    Ok(())
+}
+
+async fn takedowns(db: &sqlx::PgPool, args: &[&str], reason: &str) -> Result<(), String> {
+    let config = Config::from_env()?;
+    let broken = |error: sqlx::Error| format!("the database: {error}");
+    let named = |files: &[&str]| files.iter().map(|file| takedown::named(file).ok_or(format!("{file} isn't the address of a file. In the app, copy the address of the picture, video or sound"))).collect::<Result<Vec<String>, String>>();
+    let taken = |new: usize, all: usize| println!("{new} files are taken down{}. Nobody is given them any more. Their bytes stay until `takedown run`.", if new < all { format!(", {} were already", all - new) } else { String::new() });
+    match *args {
+        ["file", ref files @ ..] => {
+            let files = named(files)?;
+            taken(takedown::take(db, None, &files, None, reason).await.map_err(broken)?, files.len());
+        }
+        ["user", name] | ["album", name, _] => {
+            let (id, files) = admin::files_of(&config, db, name, args.get(2).copied()).await?;
+            taken(takedown::take(db, None, &files, Some(id), reason).await.map_err(broken)?, files.len());
+        }
+        ["restore", ref files @ ..] => {
+            for file in named(files)? {
+                println!("{file}: {}", match takedown::give_back(db, None, &file, reason).await.map_err(broken)? {
+                    takedown::Back::Shown => "people are given it again",
+                    takedown::Back::Deleted => "it may be uploaded again, but it was deleted for good",
+                    takedown::Back::WasntDown => "it wasn't taken down",
+                });
+            }
+        }
+        ["run"] => println!("{} files are deleted for good.", admin::delete_files(&config, db, reason).await?),
+        _ => {
+            let all = takedown::all(db).await.map_err(broken)?;
+            if all.is_empty() {
+                println!("No file is taken down.");
+            }
+            for file in all {
+                println!("{}  {}  by {}{}{}", file.hash, if file.deleted { "deleted" } else { "kept   " }, file.by.as_deref().unwrap_or("the command line"), if file.reason.is_empty() { "" } else { ": " }, file.reason);
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn run() -> Result<(), String> {
     let mut args: Vec<String> = env::args().skip(1).collect();
     // Why, for the audit log.
@@ -274,6 +408,9 @@ async fn run() -> Result<(), String> {
         [] | ["restored"] | ["status"] | ["signups", "on" | "off"] | ["signups", "code"] | ["signups", "code", "new" | "off"] | ["signups", "email", "on" | "off"] | ["email", _] | ["email", _, _] | ["audit"] | ["audit", _] | ["import", _, ..]
             | ["people"] | ["people", "list"] | ["account", _] | ["account", _, "admin"] | ["admin", _] | ["admin", _, "off"]
             | ["password" | "second" | "deactivate", _] | ["pages"] | ["pages", "list"] | ["pages", "hide" | "unhide", _]
+            | ["errors"] | ["errors", "server" | "web" | "recent" | "clear"] | ["metrics"] | ["metrics", "prometheus" | "new-token"]
+            | ["streams"] | ["streams", "end" | "delete" | "chat" | "files", _]
+            | ["takedown"] | ["takedown", "list" | "run"] | ["takedown", "file" | "restore", _, ..] | ["takedown", "user", _] | ["takedown", "album", _, _]
             | ["peers"] | ["peers", "add", _, ..] | ["peers", "everyone", _, "on" | "off"] | ["peers", "remove", _]
             | ["relay"] | ["relay", "none" | "on" | "ask" | "off"] | ["relay", "add" | "leave" | "let" | "ban" | "unban", _]
     );
@@ -325,6 +462,9 @@ async fn run() -> Result<(), String> {
             return Ok(());
         }
         ["import", ref rest @ ..] => return bring(db, rest).await,
+        ["errors" | "metrics", ..] => return health(&db, &args).await,
+        ["streams", ref rest @ ..] => return streams(&db, rest, &reason).await,
+        ["takedown", ref rest @ ..] => return takedowns(&db, rest, &reason).await,
         ["peers", ref rest @ ..] => return peers(&db, rest).await,
         ["relay", ref rest @ ..] => return relays(&db, rest).await,
         ["account" | "admin" | "email" | "password" | "second" | "deactivate" | "people" | "pages", ..] => {

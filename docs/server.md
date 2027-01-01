@@ -37,7 +37,7 @@ makes the secrets, builds, starts, makes your admin account and offers a nightly
 email address and the mail server for it), calls and
 live streams on and off, sets the size limits, the address for OBS and how long replays stay, makes accounts and gives new
 passwords, approves other servers and relays, looks after the emotes people share with everyone, makes and gives badges, reads bug
-reports (`!bug` in a channel), and sees what the admins did. It takes effect at once, without a restart, and
+reports (`!bug` in a channel), takes files down, sees what goes wrong and how fast things are, and what the admins did. It takes effect at once, without a restart, and
 wins over what `.env` says. The rest is done on the server.
 
 `sudo purrlor help` lists everything. The ones you'll want:
@@ -55,6 +55,10 @@ wins over what `.env` says. The rest is done on the server.
 | `purrlor signup-code [new\|off]` | The code they need for it. `new` makes another, and the one before stops working |
 | `purrlor signup-email on\|off` | Whether they confirm an email address first. The mail server is set in the app |
 | `purrlor pages hide <name>` | Takes their page and public posts away from signed-out visitors |
+| `purrlor errors [server\|web\|clear]`, `purrlor metrics` | What went wrong, and how much it does and how fast: see below |
+| `purrlor streams`, `streams end`, `delete`, `export <id> <folder>` | Live streams and replays. `export` saves a replay and its chat |
+| `purrlor takedown file <address>`, `user <name>`, `album <name> <album>` | Files that nobody is given any more: see below |
+| `purrlor media`, `media move <folder>` | Where uploads are, and keeping them on another disk |
 | `purrlor audit` | What admins did, and why (`--reason "why"` on anything about a person) |
 | `purrlor relay` | Through which servers this one finds others, and who finds others through this one |
 | `purrlor peers` | The other servers it knows: approve one yourself, remove one, share everyone's posts or not |
@@ -62,6 +66,26 @@ wins over what `.env` says. The rest is done on the server.
 **Deactivating** can't be undone. The person is signed out, can't sign in, and nobody can have the name. What they
 wrote stays where others can read it, but their posts are no longer public or in the feeds of everyone, and their
 profile is emptied. A Space they own stays theirs, and the command says so.
+
+**Files that may not be here** at all are taken down by their address (in the app, copy the address of the picture), whoever
+posted them: from then on nobody is given the file, here or on other servers that ask this one for it, and the same file can't be uploaded again.
+What another server fetched before, it may still have. `takedown user` does it with everything someone shows to everyone: the files of their page, of
+their public posts and of their streams, but not of messages. `takedown restore` undoes it, until `takedown run` deletes the bytes for
+good. Backups from before still hold them.
+
+**Uploads on another disk**: `sudo purrlor media move /mnt/storage/purrlor-media`. The server stands still while it copies. The copy is checked before
+it is used, and the old one stays until `purrlor media clean`. `media move default` goes back. Backups hold the uploads
+wherever they are. Mount that disk before Docker starts: where it is missing, Docker makes an empty folder, and
+`purrlor alerts` says so.
+
+## Errors and metrics
+
+`purrlor errors` lists what went wrong in the server and in people's browsers, the same thing once, with how often and when. Browsers send the error, the
+kind of page (`/u/:id`, never whose) and the version to `POST /api/v1/errors` of this server and nobody else, and anyone can turn that off under **Your
+data** in their settings. The newest 200 different ones are kept. With alerts on, 5 in the server or 30 in browsers within 15 minutes are told.
+
+`purrlor metrics` says in words how much the running server does and how fast. For Prometheus, `purrlor metrics prometheus` prints the token and
+what goes into `prometheus.yml`. The numbers never have names, IDs or contents in them. `purrlor metrics new-token` makes the old token useless.
 
 ## Building on another machine
 
@@ -147,6 +171,7 @@ admin sets the same thing in the app.
 | `PURRLOR_SIGN_UP` * | `on` or `off` |
 | `PURRLOR_CALLS_START`, `PURRLOR_STREAMS_START` * | `off`: what they need is there, and an admin can switch them on in the app |
 | `PURRLOR_STREAMS` * | The address people put into OBS. It has to reach this machine itself, port 1935: a proxy for websites doesn't pass it on |
+| `PURRLOR_MEDIA_DIR` | The folder with the uploads, set by `purrlor media move`. Empty: Docker's storage |
 | `COMPOSE_PROFILES` | `https`, `calls`, `streams`, with commas |
 | `PURRLOR_PORT`, `PURRLOR_BIND` | Where the server listens for the proxy (8080, 127.0.0.1) |
 | `PURRLOR_UPLOAD_LIMIT`, `PURRLOR_VIDEO_LIMIT` * | In MB (100, 500) |

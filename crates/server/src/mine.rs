@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use sqlx::types::Uuid;
 use tokio::{io::AsyncReadExt, sync::mpsc};
 
-use crate::{App, actions::{Stored, list}, admin, auth::{Ticket, sessions::{self, AnySession}}, error::{Error, Result}, live, peers::{self, Route}};
+use crate::{App, actions::{Stored, list}, admin, auth::{Ticket, sessions::{self, AnySession}}, error::{Error, Result}, live, peers::{self, Route}, takedown};
 
 /// Downloads of one person: one every ten minutes, and three at once.
 const DOWNLOADS: (f64, f64) = (1.0 / 600.0, 3.0);
@@ -134,7 +134,7 @@ async fn write(app: &App, account: Id, with_files: bool, mut zip: Zip) -> Result
     if with_files {
         let mut missing = String::new();
         for (hash, path) in named.0 {
-            if !zip.file(&path, &app.files.path(&hash)).await? {
+            if takedown::is_down(&app.db, &hash).await? || !zip.file(&path, &app.files.path(&hash)).await? {
                 missing += &format!("{path}\n");
             }
         }

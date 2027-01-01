@@ -64,10 +64,10 @@ app keeps data for it, its import (`docs/importing.md`).
 ## Running a server
 - [x] Signing up with a confirmed email address
 - [x] Sign-up codes
-- [ ] `purrlor media move`: uploads on another folder or disk
-- [ ] `purrlor streams`: which there are, ending, deleting and exporting one
-- [ ] `purrlor takedown`: a file that nobody is given any more, whoever uses it
-- [ ] `purrlor errors` and `purrlor metrics`
+- [x] `purrlor media move`: uploads on another folder or disk
+- [x] `purrlor streams`: which there are, ending, deleting and exporting one
+- [x] `purrlor takedown`: a file that nobody is given any more, whoever uses it
+- [x] `purrlor errors` and `purrlor metrics`
 - [x] Bug reports, badges and the server's emotes in Server admin
 
 ## Other programs

@@ -1,6 +1,7 @@
 //! What a server's admins see and set: how things are, what is on, the people, other servers, and what the admins
 //! did. The server checks all of it again, and asks for a confirmation before anything changes.
 mod everyone;
+mod health;
 
 use dioxus::prelude::*;
 use purrlor_core::{now, protocol::Id};
@@ -19,11 +20,13 @@ pub enum Part {
     Emotes,
     Badges,
     Bugs,
+    Files,
+    Health,
     Log,
 }
 
 impl Part {
-    const ALL: [Self; 8] = [Self::Overview, Self::Features, Self::People, Self::Servers, Self::Emotes, Self::Badges, Self::Bugs, Self::Log];
+    const ALL: [Self; 10] = [Self::Overview, Self::Features, Self::People, Self::Servers, Self::Emotes, Self::Badges, Self::Bugs, Self::Files, Self::Health, Self::Log];
 
     pub fn read(text: &str) -> Self {
         Self::ALL.into_iter().find(|part| part.address() == text).unwrap_or_default()
@@ -38,6 +41,8 @@ impl Part {
             Self::Emotes => "emotes",
             Self::Badges => "badges",
             Self::Bugs => "bugs",
+            Self::Files => "files",
+            Self::Health => "health",
             Self::Log => "log",
         }
     }
@@ -51,6 +56,8 @@ impl Part {
             Self::Emotes => "Emotes",
             Self::Badges => "Badges",
             Self::Bugs => "Bug reports",
+            Self::Files => "Files",
+            Self::Health => "Errors",
             Self::Log => "Log",
         }
     }
@@ -173,6 +180,8 @@ pub fn Manage(part: Part) -> Element {
                         Part::Emotes => rsx! { everyone::Emotes {} },
                         Part::Badges => rsx! { everyone::Badges {} },
                         Part::Bugs => rsx! { everyone::Bugs {} },
+                        Part::Files => rsx! { health::Files {} },
+                        Part::Health => rsx! { health::Health {} },
                         Part::Log => rsx! { Log {} },
                     }
                 }

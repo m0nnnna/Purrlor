@@ -12,7 +12,7 @@ use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
 use super::{Peer, malformed, sign};
-use crate::{App, auth::sessions::Who, error::{Error, Result}, log::now, media::{Sight, picture}, read};
+use crate::{App, auth::sessions::Who, error::{Error, Result}, log::now, media::{Sight, picture}, read, takedown};
 
 /// Larger ones are passed on piece by piece while they are fetched.
 const AT_ONCE: i64 = 20 * 1024 * 1024;
@@ -216,6 +216,7 @@ async fn lent(app: &App, hash: &str, who: Option<Id>, request: Request) -> Resul
         }
         None => sqlx::query_scalar("select exists (select from lent where hash = $1 and server = $2)").bind(hash).bind(&peer.domain).fetch_one(&mut *db).await?,
     };
+    let may = may && !takedown::is_down(&mut *db, hash).await?;
     drop(db);
     if !may {
         return Err(Code::NotFound.into());

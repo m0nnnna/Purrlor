@@ -20,8 +20,7 @@ use crate::{
     auth::sessions::{Address, SignedIn},
     error::Result,
     pages, posts::{self, Someone, shared, stays},
-    read, streams,
-};
+    read, streams, takedown};
 
 /// The one rule about which post anyone on the web may see, of posts `p`.
 macro_rules! public {
@@ -252,6 +251,9 @@ pub enum By {
 pub(crate) async fn file(app: &App, address: &str, hash: &str, by: &By) -> Result<(String, bool)> {
     app.buckets.take(format!("public-file {address}"), app.config.limits.public_files)?;
     if !is_hash(hash) {
+        return Err(Code::NotFound.into());
+    }
+    if takedown::is_down(&app.db, hash).await? {
         return Err(Code::NotFound.into());
     }
     let found: Option<(String, bool)> = match by {

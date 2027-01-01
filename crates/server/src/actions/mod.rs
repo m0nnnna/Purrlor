@@ -23,10 +23,13 @@ mod voice;
 
 pub use dms::store_keys;
 pub use marks::{keep_marks, marks};
+pub(crate) use streams::by_order as stream_by_order;
+use std::time::Instant;
+
 use purrlor_protocol::{Action, Change, Channel, Code, Embed, File, Id, Kind, LogId, MAX_FILES, MAX_NEWS, MAX_STATUS, MAX_TEXT, MAX_TYPING, Marks, Message, Permission, Poll, Secret, Status, Voice, decode, encode, is_hash, text};
 use sqlx::{FromRow, types::Uuid};
 
-use crate::{App, auth::sessions::Who, embed, error::{Error, Result}, log::Write, media, notify::Job, read::{self, FITS, Here}};
+use crate::{App, auth::sessions::Who, embed, error::{Error, Result}, log::Write, media, metrics, notify::Job, read::{self, FITS, Here}};
 
 /// A message as it is stored.
 #[derive(FromRow)]
@@ -82,6 +85,14 @@ fn message(text: &str, files: bool) -> Result<()> {
 
 /// Does it, and says where it was written.
 pub async fn act(app: &App, who: &Who, action: Action) -> Result<(LogId, i64)> {
+    let (which, from) = (metrics::name(&action), Instant::now());
+    let done = hurried(app, who, action).await;
+    app.metrics.took("do", &which, &metrics::how(&done), from.elapsed());
+    done
+}
+
+/// As often as they may.
+async fn hurried(app: &App, who: &Who, action: Action) -> Result<(LogId, i64)> {
     app.buckets.take(format!("act {}", who.account), app.config.limits.actions)?;
     if let Action::MessageSend { channel, .. } = &action {
         app.buckets.take(format!("say {} {channel}", who.account), app.config.limits.messages)?;

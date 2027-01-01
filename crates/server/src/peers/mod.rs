@@ -219,6 +219,11 @@ impl Peers {
         self.all.read().unwrap_or_else(PoisonError::into_inner).values().cloned().collect()
     }
 
+    /// How many of them can be heard now.
+    pub fn up(&self) -> usize {
+        self.list().iter().filter(|peer| peer.is_up()).count()
+    }
+
     pub fn none(&self) -> bool {
         self.all.read().unwrap_or_else(PoisonError::into_inner).is_empty()
     }

@@ -13,6 +13,37 @@ struct There {
     last: i64,
 }
 
+/// It is over, and nobody goes live on that account for a while: OBS would try at once.
+async fn end(write: &mut Write, id: Id, account: Uuid, admin: bool) -> Result<()> {
+    let at = write.at;
+    sqlx::query("update streams set ended = $2 where id = $1").bind(id.0).bind(at).execute(write.db()).await?;
+    sqlx::query("insert into stream_setups (account, key, rest, rest_by_admin) values ($1, $1, $2, $3) on conflict (account) do update set rest = $2, rest_by_admin = $3")
+        .bind(account).bind(at + REST).bind(admin).execute(write.db()).await?;
+    write.streams.push(About::Changed(id));
+    Ok(())
+}
+
+/// Ends or deletes one from the command line.
+pub(crate) async fn by_order(app: &App, id: Id, delete: bool, reason: &str) -> Result<()> {
+    let mut write = Write::begin(&app.db).await?;
+    let there: Option<There> = sqlx::query_as("select account, ended, ready, last from streams where id = $1 for update").bind(id.0).fetch_optional(write.db()).await?;
+    let there = there.ok_or(Code::NotFound)?;
+    // The other way round than what is there to do: nothing to end, or not over yet.
+    if if delete { there.ended.is_none() || !there.ready } else { there.ended.is_some() } {
+        return Err(Code::Conflict.into());
+    }
+    let mut freed = None;
+    if delete {
+        freed = sqlx::query_scalar("delete from streams where id = $1 returning cover_hash").bind(id.0).fetch_one(write.db()).await?;
+        write.streams.push(About::Changed(id));
+    } else {
+        end(&mut write, id, there.account, true).await?;
+    }
+    sqlx::query("insert into server_audit (action, about, reason) values ($1, $2, $3)").bind(if delete { "stream.delete" } else { "stream.end" }).bind(there.account).bind(reason).execute(write.db()).await?;
+    write.commit(app).await?;
+    media::sweep(app, freed.as_slice()).await
+}
+
 impl Doing<'_> {
     /// Holds a stream until this is done.
     async fn stream(&mut self, id: Id) -> Result<Option<There>> {
@@ -121,11 +152,7 @@ impl Doing<'_> {
             return self.done().await;
         }
         self.runs(&there, "stream.end").await?;
-        let (at, admin) = (self.write.at, there.account != self.who.account.0);
-        sqlx::query("update streams set ended = $2 where id = $1").bind(id.0).bind(at).execute(self.write.db()).await?;
-        sqlx::query("insert into stream_setups (account, key, rest, rest_by_admin) values ($1, $1, $2, $3) on conflict (account) do update set rest = $2, rest_by_admin = $3")
-            .bind(there.account).bind(at + REST).bind(admin).execute(self.write.db()).await?;
-        self.write.streams.push(About::Changed(id));
+        end(self.write, id, there.account, there.account != self.who.account.0).await?;
         self.done().await
     }
 

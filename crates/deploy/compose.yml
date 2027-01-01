@@ -32,7 +32,7 @@
 # To bring over what the Purrlor before this one held, run ./import.sh: docs/importing.md.
 #
 # `purrlor backup` saves what matters. By hand: the first three volumes. Without `keys`, nobody's authenticator or recovery codes work; `media` holds the
-# uploaded files. PURRLOR_UPLOAD_LIMIT in .env is the largest one, in MB (100 without it), and PURRLOR_VIDEO_LIMIT the
+# uploaded files, unless `purrlor media move` put them into a folder (PURRLOR_MEDIA_DIR). PURRLOR_UPLOAD_LIMIT in .env is the largest one, in MB (100 without it), and PURRLOR_VIDEO_LIMIT the
 # largest video of WATCH (500 without it). A proxy in front has to
 # let requests of 9 MB through: files come in parts of 8.
 name: purrlor-next
@@ -75,7 +75,7 @@ services:
       PURRLOR_OLD_APP: ${PURRLOR_OLD_APP:-}
     networks: [default, old]
     ports: ["${PURRLOR_BIND:-127.0.0.1}:${PURRLOR_PORT:-8080}:8080"]
-    volumes: ["keys:/data", "media:/media", "recordings:/recordings"]
+    volumes: ["keys:/data", "${PURRLOR_MEDIA_DIR:-media}:/media", "recordings:/recordings"]
   # HTTPS, for a server with nothing in front of it.
   caddy:
     profiles: [https]

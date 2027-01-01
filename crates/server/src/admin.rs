@@ -17,7 +17,7 @@ use crate::{
     error::{Error, Result},
     hub::Stop,
     log::{Write, now},
-    streams,
+    metrics, streams, takedown,
 };
 
 /// How long the command waits for the running server.
@@ -49,9 +49,9 @@ pub async fn running(db: &PgPool) -> sqlx::Result<bool> {
 }
 
 /// Has something done, and waits until it is. What it says is what couldn't be done with it.
-async fn order(config: &Config, db: &PgPool, what: &str, account: Id, secret: &str, reason: &str) -> Told<String> {
+async fn order(config: &Config, db: &PgPool, what: &str, account: impl Into<Option<Id>>, secret: &str, reason: &str) -> Told<String> {
     let id: i64 = sqlx::query_scalar("insert into orders (what, account, secret, reason) values ($1, $2, $3, $4) returning id")
-        .bind(what).bind(account.0).bind(secret).bind(reason).fetch_one(db).await.map_err(broken)?;
+        .bind(what).bind(account.into().map(|account| account.0)).bind(secret).bind(reason).fetch_one(db).await.map_err(broken)?;
     if !running(db).await.map_err(broken)? {
         let app = App::idle(config.clone(), db.clone()).await?;
         carry_out(&app).await.map_err(|error| format!("{error:?}"))?;
@@ -216,6 +216,83 @@ pub async fn audit(db: &PgPool, most: i64) -> sqlx::Result<Vec<(String, String, 
     ).bind(most).fetch_all(db).await
 }
 
+/// How much the running server does, in words.
+pub async fn numbers(config: &Config, db: &PgPool) -> Told<String> {
+    if !running(db).await.map_err(broken)? {
+        return Err("the server isn't running, and it counts only while it does".into());
+    }
+    let said = order(config, db, "metrics", None, "", "").await?;
+    sqlx::query("delete from orders where what = 'metrics' and done").execute(db).await.map_err(broken)?;
+    Ok(said)
+}
+
+/// What opens the numbers for Prometheus, or a new one, after which the one before opens nothing.
+pub async fn numbers_token(config: &Config, db: &PgPool, new: bool) -> Told<String> {
+    let app = App::idle(config.clone(), db.clone()).await?;
+    if new { metrics::new_token(&app).await } else { metrics::token(&app).await }.map_err(broken)
+}
+
+/// A live stream or one that is over, as the command line lists them.
+#[derive(sqlx::FromRow)]
+pub struct Streamed {
+    pub id: Uuid,
+    pub name: String,
+    pub title: String,
+    pub began: String,
+    pub live: bool,
+    pub ready: bool,
+    pub minutes: i64,
+    pub lines: i64,
+    pub size: i64,
+    /// The replay's files, in the folder PURRLOR_RECORDINGS says.
+    pub files: Vec<String>,
+}
+
+pub async fn streamed(db: &PgPool, one: Option<Id>) -> sqlx::Result<Vec<Streamed>> {
+    sqlx::query_as(
+        "select s.id, a.name, s.title, to_char(to_timestamp(s.at / 1000.0) at time zone 'utc', 'YYYY-MM-DD HH24:MI') as began, s.ended is null as live, s.ready,
+            (coalesce(s.ended, (extract(epoch from now()) * 1000)::bigint) - s.at) / 60000 as minutes, (select count(*) from stream_lines where stream = s.id and not deleted) as lines,
+            (select coalesce(sum(size), 0)::bigint from stream_parts where stream = s.id) as size, array(select 'kept/' || replace(s.id::text, '-', '') || '/' || file from stream_parts where stream = s.id order by part) as files
+         from streams s join accounts a on a.id = s.account where $1::uuid is null or s.id = $1 order by s.ended is not null, s.n desc",
+    ).bind(one.map(|one| one.0)).fetch_all(db).await
+}
+
+/// Its chat, one line of JSON for each thing someone said.
+pub async fn stream_chat(config: &Config, db: &PgPool, id: Id) -> sqlx::Result<Vec<String>> {
+    let lines: Vec<(i64, String, String)> = sqlx::query_as("select l.at, a.name, l.text from stream_lines l join accounts a on a.id = l.account where l.stream = $1 and not l.deleted order by l.n").bind(id.0).fetch_all(db).await?;
+    Ok(lines.into_iter().map(|(at, name, text)| serde_json::json!({ "at": at, "by": if name.contains(':') { name } else { format!("{name}:{}", config.domain) }, "text": text }).to_string()).collect())
+}
+
+pub async fn stop_stream(config: &Config, db: &PgPool, id: Id, delete: bool, reason: &str) -> Told<()> {
+    let found = streamed(db, Some(id)).await.map_err(broken)?;
+    let stream = found.first().ok_or("there is no such stream. `streams` lists them")?;
+    match (delete, stream.live, stream.ready) {
+        (false, false, _) => return Err("it is over already".into()),
+        (true, true, _) => return Err("it is live. End it first".into()),
+        (true, _, false) => return Err("its replay is still being put away. Try again in a minute".into()),
+        _ => {}
+    }
+    order(config, db, if delete { "stream.delete" } else { "stream.end" }, None, &id.to_string(), reason).await.map(drop)
+}
+
+/// Whose files, or those of one album, to take down. And who that is.
+pub async fn files_of(config: &Config, db: &PgPool, name: &str, album: Option<&str>) -> Told<(Id, Vec<String>)> {
+    let (id, name) = account(config, db, name).await?;
+    let all = match album {
+        Some(album) => takedown::album(db, id, album).await.map_err(|error| format!("{error:?}"))?,
+        None => takedown::of(db, id).await.map_err(broken)?,
+    };
+    if all.is_empty() {
+        return Err(match album { Some(album) => format!("{name} has no album called {album} with pictures in it"), None => format!("{name} shows no files to everyone") });
+    }
+    Ok((id, all))
+}
+
+pub async fn delete_files(config: &Config, db: &PgPool, reason: &str) -> Told<usize> {
+    let app = App::idle(config.clone(), db.clone()).await?;
+    takedown::delete(&app, None, reason).await.map_err(|error| format!("{error:?}"))
+}
+
 /// How much there is. Sizes are in bytes.
 #[derive(sqlx::FromRow, serde::Serialize)]
 pub struct Counts {
@@ -270,11 +347,14 @@ pub(crate) fn start(app: App) {
 }
 
 async fn carry_out(app: &App) -> Result<()> {
-    let due: Vec<(i64, String, Uuid, String, String)> = sqlx::query_as(
+    let due: Vec<(i64, String, Option<Uuid>, String, String)> = sqlx::query_as(
         "update orders set taken = true where id in (select id from orders where not taken order by id for update skip locked) returning id, what, account, secret, reason",
     ).fetch_all(&app.db).await?;
     for (id, what, account, secret, reason) in due {
-        let done = one(app, None, &what, Id(account), &secret, &reason).await;
+        let done = match account {
+            Some(account) => one(app, None, &what, Id(account), &secret, &reason).await,
+            None => about_nobody(app, &what, &secret, &reason).await,
+        };
         let (said, failed) = match done {
             Ok(said) => (said, None),
             Err(error) => (String::new(), Some(error.0.reference.map_or_else(|| format!("{:?}", error.0.code), |reference| format!("see the server's log, {reference}")))),
@@ -286,6 +366,15 @@ async fn carry_out(app: &App) -> Result<()> {
     let connected = app.connected() as i32;
     sqlx::query("update settings set connected = $1 where connected <> $1").bind(connected).execute(&app.db).await?;
     Ok(())
+}
+
+async fn about_nobody(app: &App, what: &str, secret: &str, reason: &str) -> Result<String> {
+    match what {
+        "metrics" => return Ok(metrics::words(app)),
+        "stream.end" | "stream.delete" => actions::stream_by_order(app, secret.parse().map_err(|_| Code::BadRequest)?, what == "stream.delete", reason).await?,
+        other => return Err(Error::ours(format!("an order to {other}"))),
+    }
+    Ok(String::new())
 }
 
 /// Without `by` it comes from the command line.

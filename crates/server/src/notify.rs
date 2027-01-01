@@ -15,7 +15,7 @@ use purrlor_protocol::{Activity, Channel, Happened, Hearing, Id, Level, Member, 
 use sqlx::{PgConnection, types::Uuid};
 use tokio::{sync::{Notify, Semaphore, mpsc}, time::{Instant, sleep_until, timeout}};
 
-use crate::{App, error::Result, hub::Wire, posts, push::{Sent, Subscription}, read};
+use crate::{App, error::Result, hub::Wire, metrics, posts, push::{Sent, Subscription}, read};
 
 /// Messages and changes waiting to be looked at.
 const JOBS: usize = 10_000;
@@ -728,6 +728,7 @@ async fn deliver(app: &App, key: Key, waiting: Waiting) -> Result<()> {
         }
         sending.push(async {
             let sent = app.push.send(&to, &topic, &body).await;
+            app.metrics.count("push", &metrics::name(&sent), "");
             (to, sent)
         });
     }

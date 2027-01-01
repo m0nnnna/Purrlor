@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::{FromRow, types::Uuid};
 
-use crate::{App, admin, directory, auth::sessions::{Admin, Overseer}, error::{Error, Result}, hub::Stop, mail, peers::{self, relay}, settings, streams, voice};
+use crate::{App, admin, directory, auth::sessions::{Admin, Overseer}, error::{Error, Result}, errors, hub::Stop, mail, metrics, takedown, peers::{self, relay}, settings, streams, voice};
 
 /// So many people or lines of the log at once.
 const PAGE: i64 = 50;
@@ -27,6 +27,10 @@ pub fn routes() -> Router<App> {
         .route("/relay", put(be_relay))
         .route("/relay/{domain}", put(let_in))
         .route("/audit", get(audit))
+        .route("/health", get(health))
+        .route("/errors", axum::routing::delete(forget_errors))
+        .route("/files", get(takedown::list).post(takedown::add).delete(takedown::drop_all))
+        .route("/files/{hash}", axum::routing::delete(takedown::back))
         .route("/emotes", get(directory::emotes))
         .route("/emotes/{emote}", put(directory::hide))
         .route("/sharing/{name}", put(directory::let_share))
@@ -334,6 +338,17 @@ async fn let_in(State(app): State<App>, Admin(who): Admin, Path(domain): Path<St
         return Err(Code::Conflict.into());
     }
     admin::note(&app.db, Some(who.account), &format!("{action}: {domain}"), None, "").await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// How it runs.
+
+async fn health(State(app): State<App>, _: Overseer) -> Result<Json<Value>> {
+    Ok(Json(json!({ "numbers": metrics::words(&app), "errors": errors::all(&app.db, None).await? })))
+}
+
+async fn forget_errors(State(app): State<App>, Admin(_): Admin) -> Result<StatusCode> {
+    errors::clear(&app.db).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

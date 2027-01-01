@@ -796,3 +796,36 @@ async fn without_mediamtx_there_are_none(db: PgPool) {
     mochi.live.quiet().await;
     assert_eq!(server.http.post(format!("http://{}/api/v1/streams/door?secret=", server.address)).json(&json!({ "action": "api" })).send().await.unwrap().status(), 404);
 }
+
+#[sqlx::test]
+async fn the_command_line_ends_and_deletes_them(db: PgPool) {
+    use purrlor_server::admin;
+    let mut den = Den::new(db.clone(), |_| {}).await;
+    let set = common::config(&tempfile::tempdir().unwrap());
+    let mochi = den.mochi.id;
+    let key = den.mochi.setup().await.key;
+    den.start(mochi, &key, "one").await;
+    let id = den.luna.live(1).await[0].id;
+    den.luna.ok(Action::StreamSay { stream: id, line: Id::new(), text: "hi \"all\"".into() }).await;
+    let listed = admin::streamed(&db, None).await.unwrap().remove(0);
+    assert_eq!((Id(listed.id), listed.name.as_str(), listed.live, listed.lines), (id, "mochi", true, 1));
+    assert!(admin::stop_stream(&set, &db, id, true, "").await.unwrap_err().contains("live"));
+    assert!(admin::stop_stream(&set, &db, Id::new(), false, "").await.unwrap_err().contains("no such"));
+
+    den.record(mochi, 50);
+    admin::stop_stream(&set, &db, id, false, "too loud").await.unwrap();
+    until("it is cut off", async || den.kicked() == ["one"]).await;
+    den.stops(mochi);
+    assert!(admin::stop_stream(&set, &db, id, false, "").await.is_err(), "it is over");
+    assert_eq!(den.mochi.live.act(Action::StreamReady {}).await.unwrap_err(), Code::Forbidden, "an admin ended it");
+    until("a replay", async || admin::streamed(&db, Some(id)).await.unwrap()[0].ready).await;
+    let over = admin::streamed(&db, Some(id)).await.unwrap().remove(0);
+    assert!(over.size > 0 && den.folder.path().join(&over.files[0]).is_file(), "{:?}", over.files);
+    let chat = admin::stream_chat(&set, &db, id).await.unwrap();
+    assert!(chat.len() == 1 && chat[0].contains(r#""by":"luna:"#) && chat[0].contains(r#""text":"hi \"all\"""#), "{chat:?}");
+
+    admin::stop_stream(&set, &db, id, true, "").await.unwrap();
+    assert!(admin::streamed(&db, None).await.unwrap().is_empty());
+    let log: Vec<String> = admin::audit(&db, 9).await.unwrap().into_iter().map(|(_, by, what, about, why)| format!("{by}, {what}, {about}, {why}")).collect();
+    assert_eq!(log, ["command line, stream.delete, mochi, ", "command line, stream.end, mochi, too loud"]);
+}

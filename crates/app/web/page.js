@@ -4,6 +4,40 @@ window.purrlor = (() => {
   const by = (id) => document.getElementById(id);
   const from = document.currentScript?.src;
 
+  // --- What goes wrong here, told to this server and nobody else: the error, the kind of page, and the version.
+  // Nothing about whose it is. `purrlor errors` and Server admin show it, and anyone can turn it off in their
+  // settings. The installed apps load this file without an address, and say nothing.
+  const told = new Set();
+  let panicked = false;
+  const kind = (path) => path.split('/').map((part, at) => !part || (at === 1 && /^[a-z-]{1,20}$/.test(part)) || /^(posts|events|news|reports|search|following|live|files|health|features|people)$/.test(part) ? part : part.startsWith('@') ? ':name' : ':id').join('/');
+  const noise = /^Script error|ResizeObserver loop|AbortError|aborted|Failed to fetch|NetworkError|Load failed|connection was lost|request failed|play\(\) request/i;
+  function trouble(error) {
+    try {
+      const message = error?.message ? `${error.name}: ${error.message}` : String(error);
+      const stack = String(error?.stack ?? '');
+      if (!from || stored('reports') === 'off' || touring || told.size >= 10 || told.has(message) || noise.test(message) || /-extension:/.test(stack)) return;
+      if (panicked && /unreachable/.test(message)) return;
+      told.add(message);
+      const body = JSON.stringify({ message: message.slice(0, 500), stack: stack.slice(0, 4000), where: kind(location.pathname), version: new URL(from).pathname.split('/').at(-2) });
+      fetch('/api/v1/errors', { method: 'POST', headers: { 'content-type': 'application/json' }, body, keepalive: true, credentials: 'omit' }).catch(() => {});
+    } catch {}
+  }
+  addEventListener('error', (event) => {
+    if (event.filename && !event.filename.startsWith(location.origin)) return;
+    if (event.error || event.message) trouble(event.error ?? event.message);
+  });
+  addEventListener('unhandledrejection', (event) => trouble(event.reason));
+  // The app's own code says it here when it breaks, and then only "unreachable" as an error.
+  const complain = console.error.bind(console);
+  console.error = (...all) => {
+    complain(...all);
+    const text = String(all[0]);
+    if (!text.includes('panicked at')) return;
+    const [message, ...stack] = text.split(/\n\s*Stack:/);
+    trouble({ name: 'Panic', message: message.replace(/\s+/g, ' ').trim(), stack: stack.join('\n') });
+    panicked = true;
+  };
+
   // React to changes, not the initial state of a post mounted during scrolling.
   const motion = matchMedia('(prefers-reduced-motion: no-preference)');
   function sparkle(element) {
@@ -1499,6 +1533,7 @@ window.purrlor = (() => {
       value === null ? localStorage.removeItem(what) : localStorage.setItem(what, value);
     } catch {}
   };
+  const reports = (on) => putBy('reports', on ? null : 'off');
   const looks = { theme: '', accent: '', drawing: null, density: null };
   /** A look of one's own (themes.js), as a style sheet after all others. */
   let worn = null;
@@ -2007,5 +2042,5 @@ window.purrlor = (() => {
     stops.delete(number);
   }
 
-  return { listen, stop, recorded, speak, speakFrom, carry, unpick, cropped, bringPiece, bringFile, bringMoved, dropMoved, oldSession, oldTaken, isOld, upload, still, source, sound, ring, pauseStory, insert, bottom, reach, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, wear, undress, copy, hold, call, lookAround, early, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, together, whole, download, saveText, tellTabs, persist };
+  return { listen, stop, reports, recorded, speak, speakFrom, carry, unpick, cropped, bringPiece, bringFile, bringMoved, dropMoved, oldSession, oldTaken, isOld, upload, still, source, sound, ring, pauseStory, insert, bottom, reach, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, wear, undress, copy, hold, call, lookAround, early, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, together, whole, download, saveText, tellTabs, persist };
 })();
