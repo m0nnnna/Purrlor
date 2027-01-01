@@ -14,6 +14,7 @@ import { availableParallelism, tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { createContext, runInContext } from 'node:vm';
 import { crc32, deflateSync } from 'node:zlib';
 import { everything, chromium, passkeyDevice, seed, mailbox, start } from './server.mjs';
 
@@ -4313,6 +4314,50 @@ const parts = {
     await shot(kelp, 'embed-dm');
     await kelp.reload();
     await inside.locator('.title').waitFor();
+  },
+
+  /** The service worker in browsers that other stories don't have: it has to start in each, and take what is shared. */
+  async worker() {
+    const source = readFileSync(join(web, 'sw.js'), 'utf8');
+    /** What it listens to, in a browser with only this. */
+    const begin = (more) => {
+      const [heard, kept, shown] = [new Map(), new Map(), []];
+      class Answer extends Response {
+        static redirect = (to, status) => ({ to, status });
+      }
+      const cache = { put: async (path, answer) => void kept.set(path, answer) };
+      const scope = createContext({
+        URL, File, Response: Answer, console, location: { origin: 'https://purr.example' }, skipWaiting() {}, clients: {},
+        registration: { showNotification: async (title, options) => void shown.push([title, options.data.url]) },
+        caches: { open: async () => cache, delete: async () => kept.clear() },
+        addEventListener: (what, then) => heard.set(what, then), ...more,
+      });
+      scope.self = scope;
+      runInContext(source, scope);
+      return { heard, kept, shown };
+    };
+    // Firefox, and Safari before 27. An error at the start would be the end of all notifications.
+    const fire = begin({});
+    await new Promise((done) => fire.heard.get('push')({ data: { json: () => ({ title: 'mochi', url: '/s/1/2' }) }, waitUntil: (shown) => done(shown) }));
+    assert.deepEqual(fire.shown, [['mochi', '/s/1/2']]);
+    fire.heard.get('install')({ waitUntil() {} });
+    assert.equal(fire.heard.has('fetch'), false, 'no request waits for it');
+    // Chromium.
+    class InstallEvent {
+      addRoutes() {}
+    }
+    const chrome = begin({ InstallEvent });
+    for (const [path, prefix, files] of [['/share', '', 'files'], ['/share-target', 'share_', 'share_media']]) {
+      const form = new FormData();
+      for (const [name, value] of [['title', 'A pond'], ['text', 'Look'], ['url', 'https://pond.example/']]) form.append(prefix + name, value);
+      form.append(files, new File(['x'], 'pond.png', { type: 'image/png' }));
+      form.append(files, new File(['x'], 'pond.html', { type: 'text/html' }));
+      const answer = await new Promise((done) => chrome.heard.get('fetch')({ request: { method: 'POST', url: `https://purr.example${path}`, formData: async () => form }, respondWith: done }));
+      assert.deepEqual(answer, { to: '/', status: 303 });
+      const { subject, text, files: pictures } = await chrome.kept.get('/share/words').json();
+      assert.deepEqual([subject, text, pictures.map(({ name }) => name)], ['A pond', 'Look\nhttps://pond.example/', ['pond.png']], path);
+    }
+    chrome.heard.get('fetch')({ request: { method: 'POST', url: 'https://purr.example/api/v1/auth/login' }, respondWith: () => assert.fail('not its business') });
   },
 
   /** Installed from the browser: the button for it, the number on its icon, and what other apps share into it. */

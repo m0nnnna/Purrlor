@@ -320,6 +320,11 @@ async fn the_web_app_is_served_with_care(db: PgPool) {
     assert_eq!(get("/app/a-0.js").await.0, 404);
     assert_eq!(get("/api/v1/nothing").await.0, 404);
     assert!(!get("/..%2foutside").await.3.contains("secret"));
+    // What is shared into an installed app while its service worker is gone, by this version and by the app before it.
+    for path in ["/share", "/share-target"] {
+        let answer = server.http.post(format!("http://{}{path}", server.address)).body("title=x").send().await.unwrap();
+        assert_eq!((answer.status().as_u16(), answer.text().await.unwrap().as_str()), (200, "<p>the app"), "{path}");
+    }
     let about: serde_json::Value = serde_json::from_str(&get("/api/v1/server").await.3).unwrap();
     assert_eq!(about, serde_json::json!({ "domain": "purr.example", "protocol": 1, "sign_up": true, "sign_up_code": false, "sign_up_email": false, "old_app": false }));
     // A browser may still have the page of the app that had this address before, from after ours was made.
