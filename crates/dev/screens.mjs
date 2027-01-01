@@ -4476,17 +4476,19 @@ const parts = {
       await rush.goto(`${origin}/other-app`);
       await post(...what);
     };
-    const post = (title, text, url, picture) => rush.evaluate(({ title, text, url, picture }) => {
-      const form = Object.assign(document.createElement('form'), { method: 'POST', action: '/share', enctype: 'multipart/form-data' });
-      for (const [name, value] of Object.entries({ title, text, url })) form.append(Object.assign(document.createElement('input'), { name, value }));
-      const files = Object.assign(document.createElement('input'), { type: 'file', name: 'files' });
+    // To where the Purrlor before this one had it, too, with its names.
+    let old = false;
+    const post = (title, text, url, picture) => rush.evaluate(({ title, text, url, picture, old }) => {
+      const form = Object.assign(document.createElement('form'), { method: 'POST', action: old ? '/share-target' : '/share', enctype: 'multipart/form-data' });
+      for (const [name, value] of Object.entries({ title, text, url })) form.append(Object.assign(document.createElement('input'), { name: old ? `share_${name}` : name, value }));
+      const files = Object.assign(document.createElement('input'), { type: 'file', name: old ? 'share_media' : 'files' });
       const data = new DataTransfer();
       if (picture) data.items.add(new File([Uint8Array.from(atob(picture), (letter) => letter.charCodeAt(0))], 'pond.png', { type: 'image/png' }));
       files.files = data.files;
       form.append(files);
       document.body.append(form);
       form.submit();
-    }, { title, text, url, picture });
+    }, { title, text, url, picture, old });
     await share('A pond', 'Look at this', 'https://pond.example/1', png(60, 40).toString('base64'));
     const to = rush.getByRole('dialog', { name: 'Share to' });
     await to.getByText('https://pond.example/1').waitFor();
@@ -4505,7 +4507,34 @@ const parts = {
     await to.getByText('Never mind').waitFor();
     await rush.keyboard.press('Escape');
     await to.waitFor({ state: 'detached' });
-    await eventually(() => rush.evaluate(async () => !(await caches.has('purrlor-shared'))), 'nothing is left of it');
+    // Signing out may open the page again, just then.
+    const empty = () => eventually(() => rush.evaluate(async () => !(await caches.has('purrlor-shared'))).catch(() => false), 'nothing is left of it');
+    await empty();
+    old = true;
+    await share('', 'From the old one', 'https://pond.example/2', png(60, 40).toString('base64'));
+    await to.getByText('https://pond.example/2').waitFor();
+    await to.getByText('1 file').waitFor();
+
+    // Files are offered no channel that wouldn't take them from her. Words are.
+    await button(to, '#general · Marsh').waitFor();
+    await reed.locator('.channels .title').click();
+    await reed.getByRole('tab', { name: 'Roles' }).click();
+    await reed.getByRole('switch', { name: 'Send files' }).uncheck();
+    await button(to, '#general · Marsh').waitFor({ state: 'detached' });
+    await button(to, 'A new post').waitFor();
+    await share('', 'Only words', '');
+    await button(to, '#general · Marsh').waitFor();
+
+    // Nothing of it waits for whoever signs in after her.
+    await rush.evaluate(() => caches.open('purrlor-shared').then((cache) => cache.put('/share/0', new Response('a picture'))));
+    await rush.keyboard.press('Escape');
+    await to.waitFor({ state: 'detached' });
+    await empty();
+    await rush.evaluate(() => caches.open('purrlor-shared').then((cache) => cache.put('/share/words', Response.json({ at: Date.now(), subject: '', text: 'Hers alone', files: [] }))));
+    await you(rush, 'Settings');
+    await button(rush, 'Sign out').click();
+    await button(rush, 'Sign in').waitFor();
+    await empty();
   },
 
   /** Music from a page: one song after the other, in any order, again, and by the keys of the device. */

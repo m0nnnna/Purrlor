@@ -1852,6 +1852,8 @@ window.purrlor = (() => {
     if (touring) return;
     const change = (await files()).transaction(PIECES, 'readwrite');
     change.objectStore(PIECES).clear();
+    // Nor is the next one asked where to put what this one shared.
+    unshare();
     await new Promise((yes) => (change.oncomplete = change.onabort = yes));
   }
 
