@@ -324,7 +324,9 @@ fn someone_else_signing_in_finds_nothing() {
     test.open(10, true, vec![message(10, "private")]);
     let account = Account { id: Id::new(), name: "@luna:purr.example".into() };
     assert!(test.engine.store.place(test.space).unwrap().is_some());
-    test.take(FromServer::Snapshot { log: LogId::Account(account.id), at: Position { epoch: 1, n: 1 }, state: Snapshot::Account { account, spaces: vec![], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![], order: vec![], previews: Previews::default() } });
+    let previews = Previews { show: LinksAs::Links, dms: true };
+    test.take(FromServer::Snapshot { log: LogId::Account(account.id), at: Position { epoch: 1, n: 1 }, state: Snapshot::Account { account, spaces: vec![], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![], order: vec![], previews } });
+    assert_eq!(test.engine.store.previews().unwrap(), previews, "but what they chose themselves");
     assert!(test.engine.store.spaces().unwrap().is_empty() && test.shown().is_empty());
     assert!(test.engine.store.place(test.space).unwrap().is_none());
     assert_eq!(test.engine.store.logs().unwrap().len(), 1);
