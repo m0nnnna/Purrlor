@@ -119,7 +119,7 @@ impl Cat {
 }
 
 pub fn make(post: Id, audience: Audience, text: &str) -> Action {
-    Action::PostCreate { post, audience, text: text.into(), files: vec![], repost: None, video: None, nsfw: false }
+    Action::PostCreate { post, audience, text: text.into(), files: vec![], repost: None, video: None, nsfw: false, warning: String::new() }
 }
 
 pub struct Forger {

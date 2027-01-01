@@ -33,6 +33,10 @@ pub struct Config {
     pub old: Option<Url>,
     /// What everyone's name ended in there, if that was something else than `domain`. Links they shared have it.
     pub old_name: Option<String>,
+    /// The proxy through which this server reaches others, if it can't by itself, and whether that is told names instead
+    /// of addresses. `outgoing.rs`.
+    pub proxy: Option<Url>,
+    pub proxy_names: bool,
     /// Whether that Purrlor's own app can still be read in, at `/old/` of this address. What stands in front serves it.
     pub old_app: bool,
 }
@@ -230,6 +234,9 @@ impl Config {
             old: get("PURRLOR_OLD_SERVER").map(|_| address("PURRLOR_OLD_SERVER", ["http", "https"])).transpose()?,
             old_name: get("PURRLOR_OLD_NAME").map(|name| name.to_lowercase()),
             old_app: on("PURRLOR_OLD_APP")?,
+            // Not the `http_proxy` that other programs go by: this is said to Purrlor or not at all. It can have a password in it.
+            proxy: get("PURRLOR_PROXY").map(|said| Url::parse(&said).ok().filter(|url| url.scheme() == "http" && url.has_host()).ok_or("PURRLOR_PROXY is not an address like http://proxy.example:3128")).transpose()?,
+            proxy_names: on("PURRLOR_PROXY_NAMES")?,
             voice,
             streams,
             calls_on: !off("PURRLOR_CALLS_START")?,

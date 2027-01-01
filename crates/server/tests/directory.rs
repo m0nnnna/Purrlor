@@ -84,6 +84,46 @@ async fn emotes_for_everyone(db: PgPool) {
     assert!(!directory(&mut mochi).await.2);
 }
 
+/// Someone who looks after the emotes hides and removes them, and does nothing else that admins do.
+#[sqlx::test]
+async fn emotes_are_looked_after(db: PgPool) {
+    let server = server(db).await;
+    let (boss, mut mochi, mut tofu) = three(&server).await;
+    let mut all = Vec::new();
+    for (number, name) in ["one", "two", "three"].into_iter().enumerate() {
+        let media = upload(&server, &mochi.token, &png(64, 64, number as u8 + 1)).await.media;
+        let emote = Id::new();
+        mochi.ok(share(emote, name, &media)).await;
+        all.push((emote, media));
+    }
+    let keeps = |cat: &Cat, on: bool| { let token = cat.token.clone(); let server = &server; async move { ask(server, &token, Method::PUT, "emotes/keepers/tofu", json!({ "keeps": on })).await.0 } };
+    assert_eq!(keeps(&mochi, true).await, StatusCode::FORBIDDEN);
+    assert_eq!(ask(&server, &tofu.token, Method::GET, "emotes", Value::Null).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(keeps(&boss, true).await, StatusCode::NO_CONTENT);
+    assert!(matches!(tofu.live.get(Query::Directory { known: String::new() }).await, Ok(Answer::Directory { keeps: true, .. })));
+    assert!(matches!(mochi.live.get(Query::Directory { known: String::new() }).await, Ok(Answer::Directory { keeps: false, .. })));
+    let (status, seen) = ask(&server, &tofu.token, Method::GET, "emotes", Value::Null).await;
+    assert_eq!((status, &seen["keepers"], &seen["admin"]), (StatusCode::OK, &json!(["tofu"]), &json!(false)));
+    assert_eq!(keeps(&tofu, true).await, StatusCode::FORBIDDEN, "only admins say who");
+    assert!(!ask(&server, &tofu.token, Method::PATCH, "settings", json!({ "sign_up": false })).await.0.is_success());
+    let stop = |name: &str, share: bool| { let (path, token, server) = (format!("sharing/{name}"), tofu.token.clone(), &server); async move { ask(server, &token, Method::PUT, &path, json!({ "share": share })).await.0 } };
+    assert_eq!((stop("mochi", false).await, stop("mochi", true).await), (StatusCode::NO_CONTENT, StatusCode::NO_CONTENT));
+    assert_eq!((stop("boss", false).await, stop("tofu", false).await), (StatusCode::FORBIDDEN, StatusCode::FORBIDDEN));
+    assert_eq!(ask(&server, &tofu.token, Method::GET, "people", Value::Null).await.0, StatusCode::FORBIDDEN);
+
+    // One hidden, and then all: what was hidden can't be shared again, the others can.
+    assert_eq!(ask(&server, &tofu.token, Method::PUT, &format!("emotes/{}", all[0].0), json!({ "hidden": true })).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(ask(&server, &mochi.token, Method::DELETE, "emotes/of/mochi", Value::Null).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(ask(&server, &tofu.token, Method::DELETE, "emotes/of/mochi", Value::Null).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(ask(&server, &tofu.token, Method::DELETE, "emotes/of/mochi", Value::Null).await.0, StatusCode::NOT_FOUND);
+    assert!(directory(&mut mochi).await.0.emotes.is_empty());
+    mochi.no(share(Id::new(), "again", &all[0].1), Code::Forbidden).await;
+    mochi.ok(share(Id::new(), "again", &all[1].1)).await;
+
+    assert_eq!(keeps(&boss, false).await, StatusCode::NO_CONTENT);
+    assert_eq!(ask(&server, &tofu.token, Method::DELETE, "emotes/of/mochi", Value::Null).await.0, StatusCode::FORBIDDEN);
+}
+
 #[sqlx::test]
 async fn badges(db: PgPool) {
     let server = server(db).await;

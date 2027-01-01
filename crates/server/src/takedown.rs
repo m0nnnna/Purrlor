@@ -63,11 +63,11 @@ pub async fn give_back(db: &PgPool, by: Option<Id>, hash: &str, reason: &str) ->
     Ok(if deleted { Back::Deleted } else { Back::Shown })
 }
 
-/// What someone shows to everyone: on their page, in posts that anyone may see, and on their streams.
+/// What someone shows to everyone: on their page, in posts for everyone, and on their streams.
 pub async fn of(db: &PgPool, account: Id) -> sqlx::Result<Vec<String>> {
     sqlx::query_scalar(
         "select hash from profile_media where account = $1 and not members
-         union select m.hash from post_media m join posts p on p.id = m.post where p.account = $1 and m.comment is null and p.audience = 'public'
+         union select m.hash from post_media m join posts p on p.id = m.post where p.account = $1 and m.comment is null and p.audience in ('public', 'signed_in')
          union select cover_hash from streams where account = $1 and cover_hash is not null",
     ).bind(account.0).fetch_all(db).await
 }

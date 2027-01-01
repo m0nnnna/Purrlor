@@ -6,7 +6,7 @@ use purrlor_protocol::{
     Badge, Level, MAX_DIM, MAX_GIVEN, MAX_KEYWORD, MAX_KEYWORDS, Used, is_project,
     CalendarEvent, Coming, MAX_EVENT_PLACE, MAX_EVENT_TEXT, MAX_EVENT_TITLE, MAX_NEWS, Party, Plan, playable,
     Account, MAX_REASON, MAX_STATUS, MAX_TYPING, Outcome, Reported,
-    Addresses, Audience, File, Id, LogId, MAX_BIO, MAX_VOICE, MAX_WAVE, Voice, Hook, MAX_HOOK_NAME, hash_of, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_EMOTES, MAX_FOLLOWS, MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_CAPTION, MAX_FRIENDS, MAX_LINE_LENGTH, MAX_PAGE_SPACES, MAX_PEOPLE, MAX_PINS, MAX_REACTIONS, MAX_SIGNATURE, MAX_TAGS, MAX_TEXT, MAX_TITLE, MAX_WAIT, MAX_WORD, MAX_WORDS,
+    Addresses, Audience, File, Id, LogId, MAX_BIO, MAX_VOICE, MAX_WAVE, Voice, Hook, MAX_HOOK_NAME, hash_of, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_EMOTES, MAX_FOLLOWS, MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_CAPTION, MAX_FRIENDS, MAX_LINE_LENGTH, MAX_PAGE_SPACES, MAX_PEOPLE, MAX_PINS, MAX_REACTIONS, MAX_SIGNATURE, MAX_TAGS, MAX_TEXT, MAX_TITLE, MAX_WAIT, MAX_WARNING, MAX_WORD, MAX_WORDS,
     Album, Background, Border, Effect, Fit, Font, Marks, Mentions, Page, PageBlock, PageDraft, PageLink, PageSpace, PageStyle, Permission, Person, Piece, Poll, Reaction, Record, Replies, Shows, Side, Stroke, Track, encode, is_color, is_page_link, is_reaction, shows,
     text::{self as written, Mention},
 };
@@ -286,8 +286,8 @@ impl<'a> Writer<'a> {
         self.spaces.insert(room.id.clone(), space);
         let named = |text: &str, unnamed: &str| Some(say::cut(text, 100)).filter(|name| !name.is_empty()).unwrap_or(unnamed.into());
         let words: Vec<String> = room.set("xyz.nekous.moderation")["blocked_words"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|word| say::cut(word, MAX_WORD)).filter(|word| !word.is_empty()).take(MAX_WORDS).collect();
-        sqlx::query("insert into spaces (id, name, owner, description, public, words, icon) values ($1, $2, $3, $4, $5, $6, $7)")
-            .bind(space.0).bind(named(text(room.set("m.room.name"), &["name"]), "Space")).bind(owner).bind(say::cut(text(room.set("m.room.topic"), &["topic"]), 1000)).bind(room.public).bind(words).bind(self.picture(&room.set("m.room.avatar")["url"]).as_ref().map(File::hash)).execute(&mut *self.db).await?;
+        sqlx::query("insert into spaces (id, name, owner, description, public, words, icon, open_posts) values ($1, $2, $3, $4, $5, $6, $7, $8)")
+            .bind(space.0).bind(named(text(room.set("m.room.name"), &["name"]), "Space")).bind(owner).bind(say::cut(text(room.set("m.room.topic"), &["topic"]), 1000)).bind(room.public).bind(words).bind(self.picture(&room.set("m.room.avatar")["url"]).as_ref().map(File::hash)).bind(open_since(room).is_some_and(|_| room.public)).execute(&mut *self.db).await?;
         self.log(LogId::Space(space), 0).await?;
 
         let roles = self.roles(space, room).await?;
@@ -541,6 +541,10 @@ impl<'a> Writer<'a> {
         for (who, level) in room.set("m.room.power_levels")["users"].as_object().into_iter().flatten() {
             if level.as_i64().is_some_and(|level| level < 0) && let Some(account) = self.local(who) {
                 sqlx::query("update accounts set may_share = false where id = $1").bind(account).execute(&mut *self.db).await?;
+            }
+            // Who looked after it goes on doing that.
+            if level.as_i64().is_some_and(|level| level >= room.takes_to_set("xyz.nekous.emote_moderation")) && let Some(account) = self.local(who) {
+                sqlx::query("update accounts set keeps_emotes = true where id = $1").bind(account).execute(&mut *self.db).await?;
             }
         }
         let hidden: HashSet<&str> = room.set("xyz.nekous.emote_moderation")["hidden"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
@@ -927,7 +931,7 @@ impl<'a> Writer<'a> {
             }
             for space in listed("spaces") {
                 if let Some(space) = self.spaces.get(space) {
-                    sqlx::query("insert into space_follows (space, account) select space, account from members where space = $1 and account = $2").bind(space.0).bind(me).execute(&mut *self.db).await?;
+                    sqlx::query("insert into space_follows (space, account) select id, $2 from spaces where id = $1 and (open_posts or exists (select from members where space = $1 and account = $2))").bind(space.0).bind(me).execute(&mut *self.db).await?;
                 }
             }
             let artists: Vec<Uuid> = all(&person.kept["xyz.nekous.commission_alerts"], "users").iter().filter_map(|who| self.local(who.as_str()?)).take(MAX_FOLLOWS as usize).collect();
@@ -1414,6 +1418,8 @@ impl<'a> Writer<'a> {
             let Some(me) = self.local(owner) else { continue };
             let there = text(room.set("xyz.nekous.feed"), &["spaceId"]);
             let to = if there.is_empty() { Some(Audience::Public) } else { self.spaces.get(there).map(|space| Audience::Space(*space)) };
+            // Of a public Space everyone saw them, apart from those that were written while it wasn't.
+            let open = world.rooms.get(there).filter(|space| space.public && open_since(space).is_some()).and_then(|_| open_since(room));
             for said in latest(&room.history).into_iter().filter(|said| said.event.kind == POST && said.event.by == **owner) {
                 self.tally.found("posts", 1);
                 let Some(to) = to else {
@@ -1423,6 +1429,7 @@ impl<'a> Writer<'a> {
                 let copy = &said.content["xyz.nekous.repost_of"];
                 let mut post = self.post(said.content, id(&said.event.id), me, said.event.at, to);
                 post.edited = said.edited;
+                post.open = matches!(to, Audience::Space(_)) && open.is_some_and(|since| said.event.at >= since);
                 if copy.is_object() {
                     // What was under someone's post can't be reposted here.
                     post.of_comment = copy["commentOn"].is_object();
@@ -1445,7 +1452,7 @@ impl<'a> Writer<'a> {
                 let title = Some(crate::embed::html::line(text_of(video, "title"), MAX_TITLE)).filter(|title| !title.is_empty()).unwrap_or("Video".into());
                 file.name = title.clone();
                 let duration = (video["duration"].as_f64().unwrap_or(0.0).round() as i64).clamp(1, i64::from(MAX_DURATION)) as i32;
-                let mut post = Post::new(video_id(room, key), me, video["uploaded_at"].as_i64().filter(|at| *at > 0 && *at <= event.at).unwrap_or(event.at), if video["visibility"] == "private" { Audience::OnlyMe } else { Audience::Public });
+                let mut post = Post::new(video_id(room, key), me, video["uploaded_at"].as_i64().filter(|at| *at > 0 && *at <= event.at).unwrap_or(event.at), if video["visibility"] == "private" { Audience::SignedIn } else { Audience::Public });
                 post.text = say::cut(text_of(video, "description"), MAX_TEXT);
                 post.files = vec![file];
                 post.video = Some((title, duration, self.picture(&video["thumbnail"]), views.get(&format!("{owner}|{key}")).copied().unwrap_or(0).max(0)));
@@ -1473,7 +1480,11 @@ impl<'a> Writer<'a> {
             if let Some(there) = original.filter(|there| all[*there].is_bare()) {
                 original = all[there].of.as_ref().and_then(|of| known.get(of)).copied().filter(|there| !all[*there].is_bare());
             }
-            let may = original.filter(|there| all[at].to.may_repost(all[*there].to) && *there != at);
+            // A video for people who are signed in stays so when it is reposted, and so does what an open Space shows them.
+            if all[at].to == Audience::Public && original.is_some_and(|there| all[there].to == Audience::SignedIn || all[there].open) {
+                all[at].to = Audience::SignedIn;
+            }
+            let may = original.filter(|there| all[at].to.may_repost_open(all[*there].to, all[*there].open) && *there != at);
             all[at].original = may.map(|there| all[there].id);
             if all[at].is_bare() {
                 leave[at] = match all[at].original {
@@ -1523,13 +1534,9 @@ impl<'a> Writer<'a> {
     fn post(&self, content: &Value, post: Id, by: Uuid, at: i64, to: Audience) -> Post {
         let mut post = Post::new(post, by, at, to);
         post.text = self.said(content);
-        let warning = say::cut(text_of(content, "xyz.nekous.content_warning"), 200);
-        let warned = if !warning.is_empty() { format!("Content warning: {warning}") } else { String::new() };
+        post.warning = crate::embed::html::line(text_of(content, "xyz.nekous.content_warning"), MAX_WARNING);
         // It was covered there, so it stays covered here.
-        post.nsfw = !warned.is_empty() || content["xyz.nekous.sensitive"] == true;
-        if !warned.is_empty() {
-            post.text = format!("{warned}\n\n{}", post.text).trim_end().to_owned();
-        }
+        post.nsfw = !post.warning.is_empty() || content["xyz.nekous.sensitive"] == true;
         self.attached(content, &mut post.text, &mut post.files);
         post.emotes = say::emotes(text_of(content, "formatted_body")).into_iter().filter_map(|(_, address)| self.file(&address)).map(|file| file.hash().to_owned()).collect();
         post
@@ -1561,13 +1568,14 @@ impl<'a> Writer<'a> {
         let (name, space) = match post.to {
             Audience::Space(space) => ("space", Some(space.0)),
             Audience::OnlyMe => ("only_me", None),
+            Audience::SignedIn => ("signed_in", None),
             _ => ("public", None),
         };
         let mut files = post.files.clone();
         let video = post.video.as_ref().map(|(title, duration, thumbnail, views)| (title, duration, thumbnail.clone().unwrap_or(blank.clone()), views));
-        sqlx::query("insert into posts (id, account, n, at, audience, space, text, edited, files, mentions, repost, title, duration, thumbnail, views, nsfw) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)")
+        sqlx::query("insert into posts (id, account, n, at, audience, space, text, edited, files, mentions, repost, title, duration, thumbnail, views, nsfw, warning, open) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)")
             .bind(post.id.0).bind(post.by).bind(n).bind(post.at).bind(name).bind(space).bind(say::cut(&post.text, MAX_TEXT)).bind(post.edited).bind((!files.is_empty()).then(|| encode(&files))).bind(self.named(&post.text)).bind(post.of.is_some())
-            .bind(video.as_ref().map(|video| video.0)).bind(video.as_ref().map(|video| video.1)).bind(video.as_ref().map(|video| encode(&video.2))).bind(video.as_ref().map_or(0, |video| *video.3)).bind(post.nsfw).execute(&mut *self.db).await?;
+            .bind(video.as_ref().map(|video| video.0)).bind(video.as_ref().map(|video| video.1)).bind(video.as_ref().map(|video| encode(&video.2))).bind(video.as_ref().map_or(0, |video| *video.3)).bind(post.nsfw).bind(&post.warning).bind(post.open).execute(&mut *self.db).await?;
         files.extend(video.map(|video| video.2));
         let shown: BTreeSet<&str> = files.iter().map(File::hash).chain(post.emotes.iter().map(String::as_str)).collect();
         sqlx::query("insert into post_media (post, hash, embed) select $1, unnest($2::text[]), false").bind(post.id.0).bind(shown.into_iter().collect::<Vec<_>>()).execute(&mut *self.db).await?;
@@ -1722,17 +1730,25 @@ struct Post {
     /// Title, seconds, picture and views.
     video: Option<(String, i32, Option<File>, i64)>,
     nsfw: bool,
+    warning: String,
+    /// Of a Space, and for people who aren't in it too.
+    open: bool,
 }
 
 impl Post {
     fn new(id: Id, by: Uuid, at: i64, to: Audience) -> Self {
-        Self { id, by, at, to, text: String::new(), files: vec![], emotes: vec![], edited: false, of: None, of_comment: false, original: None, video: None, nsfw: false }
+        Self { id, by, at, to, text: String::new(), files: vec![], emotes: vec![], edited: false, of: None, of_comment: false, original: None, video: None, nsfw: false, warning: String::new(), open: false }
     }
 
     /// A repost without a word.
     fn is_bare(&self) -> bool {
         self.of.is_some() && self.text.trim().is_empty() && self.files.is_empty()
     }
+}
+
+/// From when on everyone can read what is said in a room, if they can.
+fn open_since(room: &Room) -> Option<i64> {
+    room.all("m.room.history_visibility").into_iter().find(|event| event.key.as_deref() == Some("") && event.content["history_visibility"] == "world_readable").map(|event| event.at)
 }
 
 fn text_of<'a>(value: &'a Value, key: &str) -> &'a str {

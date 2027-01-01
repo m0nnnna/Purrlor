@@ -68,11 +68,11 @@ server already, and it can only be brought to an empty one.
 | | |
 |---|---|
 | Accounts | name, display name, bio, colour, their own words for “typing”, picture, banner and page, with its look, song, music, galleries, lists of videos, friends, Spaces, guestbook and commissions with their prices, queue, who agreed to be named and who waits for them, and the draft of a page that they were still building. The owner is asked to look it over in the new editor. A name with characters that names can't have here gets others, which the importer lists; both work for signing in. Closed accounts keep their name, and nobody can sign in to them |
-| Spaces | name, topic, picture, members with nicknames, bans, blocked words, emotes and stickers, the news and who has seen it, and the order each person had them in. Its owner is who made it, or else the highest there |
+| Spaces | name, topic, picture, members with nicknames, bans, blocked words, emotes and stickers, the news and who has seen it, and the order each person had them in. Its owner is who made it, or else the highest there. What a public Space's feed showed to people who weren't in it, it goes on showing to people who are signed in, and who followed it follows it |
 | Roles | the levels become Moderator and Admin and the Space's own roles, each allowed what its level was |
 | Channels | order, categories, topics, pictures, slowmode, NSFW, no players, who can see and write. Someone let into a private channel gets a role for it |
 | Messages | with their date, author, edits and what they said before, replies, threads, reactions, pins, polls with votes, mentions, files and voice messages |
-| Posts | with pictures, likes, who is in them, comments and their likes, reposts, and who can see them; the one pinned to a profile; private posts; videos with their views. What was written with a repost of a comment, or with one of a Space's post outside of it, comes without what it was about |
+| Posts | with pictures, likes, content warnings, who is in them, comments and their likes, reposts, and who can see them; the one pinned to a profile; private posts; videos with their views, those only for people who are signed in too. What was written with a repost of a comment, or with one of a Space's post outside of it, comes without what it was about |
 | Reports to a Space's moderators | open ones as open, and settled ones with who did what and when. Not those by people of other servers |
 | The status text | beside one's name |
 | Pages for people who aren't signed in | who switched theirs on, and whom an admin hid. A page that an admin kept off is off, but its owner can switch it on here |

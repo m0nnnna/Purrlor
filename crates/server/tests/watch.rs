@@ -92,7 +92,7 @@ async fn clip(server: &Server, cat: &Cat, number: u8) -> Clip {
 
 fn video(post: Id, audience: Audience, title: &str, clip: &Clip) -> Action {
     let video = Video { title: title.into(), duration: 10, thumbnail: clip.thumbnail.clone(), views: 999 };
-    Action::PostCreate { post, audience, text: format!("about {title}"), files: vec![clip.video.clone()], repost: None, video: Some(Box::new(video)), nsfw: false }
+    Action::PostCreate { post, audience, text: format!("about {title}"), files: vec![clip.video.clone()], repost: None, video: Some(Box::new(video)), nsfw: false, warning: String::new() }
 }
 
 async fn publish(server: &Server, cat: &mut Cat, audience: Audience, title: &str, number: u8) -> (Id, Clip) {
@@ -127,7 +127,7 @@ async fn den(db: PgPool) -> Den {
 #[sqlx::test]
 async fn each_audience_sees_its_videos_and_no_others(db: PgPool) {
     let Den { server, space, mut mochi, mut luna, mut tofu } = den(db).await;
-    luna.ok(Action::FollowSpace { space, following: true }).await;
+    luna.ok(Action::FollowSpace { space, following: true, server: None }).await;
     let author = mochi.id;
     // Who sees it: the author, a member who follows the Space, a follower who isn't a member.
     let audiences = [(Audience::Public, [true, true, true]), (Audience::Followers, [true, false, true]), (Audience::Space(space), [true, true, false]), (Audience::OnlyMe, [true, false, false])];
@@ -161,7 +161,7 @@ async fn each_audience_sees_its_videos_and_no_others(db: PgPool) {
     assert_eq!(server.fetch(&clip.video.media, &video).await.status(), StatusCode::NOT_FOUND);
     assert_eq!(server.fetch(&clip.thumbnail.media, &picture).await.status(), StatusCode::NOT_FOUND);
     // And an ordinary post is in none of the lists of videos.
-    let plain = Action::PostCreate { post: Id::new(), audience: Audience::Public, text: "kitten words".into(), files: vec![], repost: None, video: None, nsfw: false };
+    let plain = Action::PostCreate { post: Id::new(), audience: Audience::Public, text: "kitten words".into(), files: vec![], repost: None, video: None, nsfw: false, warning: String::new() };
     mochi.ok(plain).await;
     for query in [feed(Feed::Watch), feed(Feed::WatchFollowing), videos_of(author), search("kitten")] {
         assert!(mochi.page(query).await.0.iter().all(|post| post.video.is_some()));
@@ -190,13 +190,13 @@ async fn a_video_is_checked(db: PgPool) {
     let Den { server, mut mochi, mut luna, .. } = den(db).await;
     let good = clip(&server, &mochi, 1).await;
     let part = |title: &str, duration, thumbnail: &File| Some(Box::new(Video { title: title.into(), duration, thumbnail: thumbnail.clone(), views: 0 }));
-    let make = |files: Vec<File>, repost, video| Action::PostCreate { post: Id::new(), audience: Audience::Public, text: String::new(), files, repost, video, nsfw: false };
+    let make = |files: Vec<File>, repost, video| Action::PostCreate { post: Id::new(), audience: Audience::Public, text: String::new(), files, repost, video, nsfw: false, warning: String::new() };
     let fine = || part("Naps", 10, &good.thumbnail);
     let picture = upload(&server, &mochi.token, &png(30, 30, 7)).await;
     let words = upload(&server, &mochi.token, b"only words").await;
     let second = upload(&server, &mochi.token, &webm(2, 100)).await;
     let original = Id::new();
-    mochi.ok(Action::PostCreate { post: original, audience: Audience::Public, text: "hi".into(), files: vec![], repost: None, video: None, nsfw: false }).await;
+    mochi.ok(Action::PostCreate { post: original, audience: Audience::Public, text: "hi".into(), files: vec![], repost: None, video: None, nsfw: false, warning: String::new() }).await;
     let one = || vec![good.video.clone()];
     for (what, action, code) in [
         ("no file", make(vec![], None, fine()), Code::BadRequest),
@@ -229,7 +229,7 @@ async fn a_video_is_checked(db: PgPool) {
     sqlx::query("insert into posts (id, account, n, at, audience, text, title, duration) select gen_random_uuid(), $1, -at, at, 'only_me', '', 'old', 1 from generate_series(1, $2) at")
         .bind(mochi.id.0).bind(MAX_VIDEOS - 2).execute(&server.db).await.unwrap();
     assert_eq!(mochi.no(make(one(), None, fine())).await, Code::TooLarge);
-    let comment = Action::PostCreate { post: Id::new(), audience: Audience::Public, text: "posts still go".into(), files: vec![], repost: None, video: None, nsfw: false };
+    let comment = Action::PostCreate { post: Id::new(), audience: Audience::Public, text: "posts still go".into(), files: vec![], repost: None, video: None, nsfw: false, warning: String::new() };
     mochi.ok(comment).await;
     luna.ok(make(vec![theirs.video.clone()], None, part("Luna's", 10, &theirs.thumbnail))).await;
 }
@@ -254,7 +254,7 @@ async fn only_a_video_post_may_be_large(db: PgPool) {
     let thumbnail = upload(&server, &mochi.token, &png(30, 30, 2)).await;
     // It is a video's file and nothing else's.
     let (_, channel) = mochi.live.space().await;
-    let as_post = Action::PostCreate { post: Id::new(), audience: Audience::Public, text: String::new(), files: vec![file.clone()], repost: None, video: None, nsfw: false };
+    let as_post = Action::PostCreate { post: Id::new(), audience: Audience::Public, text: String::new(), files: vec![file.clone()], repost: None, video: None, nsfw: false, warning: String::new() };
     assert_eq!(mochi.no(as_post).await, Code::TooLarge);
     assert_eq!(mochi.no(Action::StoryCreate { story: Id::new(), text: String::new(), file: Some(Box::new(file.clone())) }).await, Code::TooLarge);
     let post = Id::new();
@@ -290,7 +290,7 @@ async fn a_video_is_changed_by_its_author_alone(db: PgPool) {
     assert!(mochi.titles(search("before words")).await.is_empty() && !mochi.titles(search("before")).await.is_empty(), "found by what it says now");
     // Something that isn't a video has no title to change.
     let plain = Id::new();
-    mochi.ok(Action::PostCreate { post: plain, audience: Audience::Public, text: "hi".into(), files: vec![], repost: None, video: None, nsfw: false }).await;
+    mochi.ok(Action::PostCreate { post: plain, audience: Audience::Public, text: "hi".into(), files: vec![], repost: None, video: None, nsfw: false, warning: String::new() }).await;
     assert_eq!(mochi.no(Action::PostEdit { post: plain, text: "hi".into(), video: Some(Box::new(VideoChange { title: Some("A video".into()), thumbnail: None })) }).await, Code::BadRequest);
     mochi.ok(Action::PostDelete { post }).await;
     assert_eq!(server.stored().await, 0, "the video and its picture went with it");
@@ -332,7 +332,7 @@ async fn a_view_is_counted_once_a_day_and_none_is_lost(db: PgPool) {
     }
     assert_eq!(views(&mut luna).await, 8);
     let plain = Id::new();
-    mochi.ok(Action::PostCreate { post: plain, audience: Audience::Public, text: "hi".into(), files: vec![], repost: None, video: None, nsfw: false }).await;
+    mochi.ok(Action::PostCreate { post: plain, audience: Audience::Public, text: "hi".into(), files: vec![], repost: None, video: None, nsfw: false, warning: String::new() }).await;
     assert_eq!(luna.no(Action::PostView { post: plain }).await, Code::BadRequest);
     assert_eq!(luna.no(Action::PostView { post: Id::new() }).await, Code::NotFound);
 }
@@ -354,7 +354,7 @@ async fn new_videos_are_told_to_who_watches(db: PgPool) {
         cat.live.send(FromApp::Ping).await;
         while !matches!(cat.live.next().await, FromServer::Pong) {}
     }
-    mochi.ok(Action::PostCreate { post: Id::new(), audience: Audience::Public, text: "words".into(), files: vec![], repost: None, video: None, nsfw: false }).await;
+    mochi.ok(Action::PostCreate { post: Id::new(), audience: Audience::Public, text: "words".into(), files: vec![], repost: None, video: None, nsfw: false, warning: String::new() }).await;
     luna.live.quiet().await;
     tofu.live.quiet().await;
     publish(&server, &mut mochi, Audience::Followers, "for followers", 1).await;
@@ -541,7 +541,7 @@ async fn a_page_has_lists_of_videos(db: PgPool) {
     let (second, _) = publish(&server, &mut mochi, Audience::OnlyMe, "Second", 2).await;
     let (theirs, _) = publish(&server, &mut luna, Audience::Public, "Theirs", 3).await;
     let plain = Id::new();
-    mochi.ok(Action::PostCreate { post: plain, audience: Audience::Space(space), text: "no video".into(), files: vec![], repost: None, video: None, nsfw: false }).await;
+    mochi.ok(Action::PostCreate { post: plain, audience: Audience::Space(space), text: "no video".into(), files: vec![], repost: None, video: None, nsfw: false, warning: String::new() }).await;
     let page = |lists| Action::ProfileChange { display: None, bio: None, color: None, avatar: None, banner: None, page: Some(Page(vec![PageBlock::Videos { title: "Films".into(), side: Side::Right, lists }])), style: None, plain: false };
     let all = vec![first, second, theirs, plain, Id::new()];
     mochi.ok(page(vec![VideoList { title: "Naps".into(), posts: all.clone() }])).await;

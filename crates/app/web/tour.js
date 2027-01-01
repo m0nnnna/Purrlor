@@ -260,7 +260,7 @@ window.purrlorTour = (leave) => {
       const [kind, whose] = which.split(':');
       const fits = {
         home: (one) => one.by.account === me.account || of(one.by.account).following,
-        everyone: (one) => one.audience === 'public',
+        everyone: (one) => ['public', 'signed_in'].includes(one.audience),
         person: (one) => one.by.account === whose,
         space: (one) => one.audience === which,
         liked: (one) => one.liked,

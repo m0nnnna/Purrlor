@@ -6,7 +6,7 @@ use purrlor_core::{Pending, Status, now, protocol::{Action, Answer, Audience, Id
 use serde_json::json;
 
 use crate::{
-    chat::Text, people::FollowButton, embeds::Embeds, files::Files, host, mentions::Marks, page, social::{Face, To, Who, allowed, audience_name, audiences, home, is_bare, profile_of, use_social, visiting, with_waiting},
+    chat::Text, people::FollowButton, embeds::Embeds, files::Files, host, mentions::Marks, page, social::{Face, FollowSpace, To, Who, allowed, answered_in, audience_name, audiences, home, is_bare, profile_of, use_social, visiting, who_sees, with_waiting},
     state::{App, Ask, At, Open, use_app}, ui::{Dialog, Icon, Spinner}, video::{InPost, Player, views}, words, write::{Compose, Edit}, nsfw::{self, Plate, Tag, use_covers},
 };
 
@@ -77,7 +77,7 @@ pub fn Card(post: Rc<Post>, #[props(default)] full: bool) -> Element {
     let waiting = (social.queue)();
     let refused: Vec<Pending> = waiting.waiting.iter().filter(|pending| {
         pending.failed.is_some() && crate::social::about(&pending.action) == Some(post.id)
-            && matches!(pending.action, Action::PostEdit { .. } | Action::PostAudience { .. } | Action::PostDelete { .. } | Action::PostUnembed { .. } | Action::PostHide { .. } | Action::NsfwMark { about: Reported::Post { .. }, .. })
+            && matches!(pending.action, Action::PostEdit { .. } | Action::PostWarning { .. } | Action::PostAudience { .. } | Action::PostDelete { .. } | Action::PostUnembed { .. } | Action::PostHide { .. } | Action::NsfwMark { about: Reported::Post { .. }, .. })
     }).cloned().collect();
     let visiting = visiting();
     let Some(post) = with_waiting(&post, &waiting.waiting) else { return rsx! {} };
@@ -132,11 +132,11 @@ fn Head(post: Rc<Post>, #[props(default)] follow: bool) -> Element {
                 Who { person: post.by.clone() }
                 p { class: "about",
                     To { at, class: "when", time { "{words::moment(post.at, now())}" } }
-                    span { "{audience_name(app, post.audience)}" }
+                    span { "{who_sees(app, &post)}" }
                     if post.edited {
                         span { "edited" }
                     }
-                    Tag { id: post.id, marked: post.nsfw, own }
+                    Tag { id: post.id, marked: post.nsfw, own, warned: !post.warning.is_empty() && !post.nsfw_forced }
                 }
             }
             if follow {
@@ -170,7 +170,7 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
     let mine = app.account().is_some_and(|account| account.id == post.by.account);
     let space = matches!(post.audience, Audience::Space(_));
     let addresses = use_context::<crate::files::Addresses>();
-    let may_edit = mine && allowed(app, post.audience, Permission::PostCreate);
+    let may_edit = mine && allowed(app, answered_in(&post), Permission::PostCreate);
     let covers = use_covers();
     let moderates = !visiting && nsfw::keeps_order(app, covers, &post);
     // What another server has is deleted there. Here its admin can only hide it.
@@ -181,19 +181,22 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
     let may_mark = if marked { (moderates && (mine || space || ours || post.nsfw_forced)) || (mine && !post.nsfw_forced) } else { mine || moderates };
     let says = Nsfw::of(post.nsfw, post.nsfw_forced, post.nsfw_own);
     let mut mark = use_signal(|| false);
+    let mut warning = use_signal(|| None::<String>);
     let (hidden, post_muted) = (post.hidden, post.muted);
-    let may_like = post.liked || allowed(app, post.audience, Permission::MessageReact);
-    // Only what is public anyway, or within the same Space.
-    let may_repost = post.audience == Audience::Public || (space && allowed(app, post.audience, Permission::PostCreate));
+    let may_like = post.liked || allowed(app, answered_in(&post), Permission::MessageReact);
+    // Only what is for everyone anyway, or within the same Space.
+    let inside = space && allowed(app, post.audience, Permission::PostCreate);
+    let may_repost = post.audience.is_wide() || post.open.is_some() || inside;
     let ask = Ask { title: "Delete this post?".into(), text: "It is gone for everyone, with its comments, and can't be brought back.".into(), yes: "Delete it".into(), action: Action::PostDelete { post: id } };
     let (liked, likes, reposted) = (post.liked, post.likes, post.reposted);
     let original = post.original.clone();
-    let (audience, shared) = (post.audience, post.clone());
+    let (audience, shared) = (if space && !inside { Audience::SignedIn } else { post.audience }, post.clone());
+    let follows = post.open.clone().filter(|open| app.place(open.id).is_none());
     let (again, edited) = (post.clone(), post.clone());
     rsx! {
         if let (Some(video), Some(file), true) = (post.video.as_deref(), post.files.first(), full) {
             if covered {
-                Plate { id }
+                Plate { id, warning: post.warning.clone() }
             } else {
                 Player { key: "{file.media}", post: id, video: video.clone(), file: file.clone() }
             }
@@ -204,17 +207,23 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
         if hidden {
             p { class: "hidden-post", Icon { name: "eye-off" } if mine { "Hidden by a moderator. Only you and they can see it." } else { "Hidden. Only whoever wrote it and the moderators can see it." } }
         }
+        if !covered && !post.warning.is_empty() && !editing() {
+            p { class: "quiet warned", "Content warning: {post.warning}" }
+        }
         if editing() {
             Edit {
-                id: "edit-{id}", text: post.text.clone(), most: MAX_TEXT, empty: !post.files.is_empty(), mark: may_mark.then_some(mark),
+                id: "edit-{id}", text: post.text.clone(), most: MAX_TEXT, empty: !post.files.is_empty(), mark: may_mark.then_some(mark), warning: mine.then_some(warning),
                 onsave: {
-                    let old = post.text.clone();
+                    let old = post.clone();
                     move |text: String| {
-                        if text != old {
-                            social.act(app, Action::PostEdit { post: id, text, video: None });
+                        if nsfw::lacks(app, warning.peek().as_deref()) {
+                            return;
                         }
-                        if may_mark && *mark.peek() != marked {
-                            social.act(app, Action::NsfwMark { about: Reported::Post { post: id }, nsfw: !marked });
+                        // Covered first, and uncovered last.
+                        let changes = nsfw::recover(&old, *mark.peek(), warning.peek().as_deref());
+                        changes.into_iter().for_each(|change| social.act(app, change));
+                        if text != old.text {
+                            social.act(app, Action::PostEdit { post: id, text, video: None });
                         }
                         editing.set(false);
                     }
@@ -225,9 +234,9 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
             Text { text: post.text.clone(), edited: false, marks: marks(app, &post.mentions), tags: true }
         }
         match post.video.as_deref() {
-            Some(video) if !full => rsx! { InPost { id, video: video.clone(), covered } },
+            Some(video) if !full => rsx! { InPost { id, video: video.clone(), covered, warning: post.warning.clone() } },
             Some(_) => rsx! {},
-            None if covered => rsx! { Plate { id } },
+            None if covered => rsx! { Plate { id, warning: post.warning.clone() } },
             None if !post.files.is_empty() => rsx! { Files { files: post.files.clone() } },
             None => rsx! {},
         }
@@ -250,7 +259,7 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
             footer {
                 button {
                     class: "act like", r#type: "button", disabled: !may_like, "data-on": if liked { "true" },
-                    title: if liked { "Take back your like" } else { "Like" },
+                    title: if liked { "Take back your like" } else if follows.is_some() { "Only people who are in the Space can like it" } else { "Like" },
                     "aria-label": if likes > 0 { "Like, {likes}" } else { "Like" },
                     "aria-pressed": if liked { "true" } else { "false" },
                     onclick: move |_| social.act(app, Action::PostLike { post: id, liked: !liked }),
@@ -276,7 +285,7 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
                         if let Some(repost) = reposted {
                             button { r#type: "button", onclick: move |_| social.act(app, Action::PostDelete { post: repost }), "Take back your repost" }
                         } else {
-                            button { r#type: "button", onclick: move |_| social.act(app, Action::PostCreate { post: Id::new(), audience, text: String::new(), files: vec![], repost: Some(id), video: None, nsfw: false }), "Repost now" }
+                            button { r#type: "button", onclick: move |_| social.act(app, Action::PostCreate { post: Id::new(), audience, text: String::new(), files: vec![], repost: Some(id), video: None, nsfw: false, warning: String::new() }), "Repost now" }
                         }
                         button { r#type: "button", onclick: move |_| app.show(Open::Repost(shared.clone())), "Repost with your words" }
                     }
@@ -288,10 +297,13 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
                         button { r#type: "button", onclick: move |_| app.show(Open::Likes(id, None)), "See who likes it" }
                     }
                     button { r#type: "button", onclick: move |_| { page::call("copy", &[json!(format!("{}{}", host::origin(), At::Post(id).path()))]); app.say("Copied."); }, "Copy the link" }
+                    if let Some(space) = follows.as_deref() {
+                        FollowSpace { space: space.clone(), server: post.by.name.split_once(':').map(|(_, server)| server.to_owned()), named: true }
+                    }
                     if may_edit {
                         button {
                             r#type: "button",
-                            onclick: move |_| if edited.video.is_some() { app.show(Open::EditVideo(edited.clone())) } else { mark.set(marked); editing.set(true) },
+                            onclick: move |_| if edited.video.is_some() { app.show(Open::EditVideo(edited.clone())) } else { let (marked, warned) = nsfw::cover_of(&edited); mark.set(marked); warning.set(warned); editing.set(true) },
                             "Edit"
                         }
                     }
@@ -348,8 +360,8 @@ fn Quote(post: Rc<Post>) -> Element {
                 Text { text: post.text.clone(), edited: false, marks: marks(app, &post.mentions), tags: true }
             }
             match post.video.as_deref() {
-                Some(video) => rsx! { InPost { id: post.id, video: video.clone(), covered } },
-                None if covered => rsx! { Plate { id: post.id } },
+                Some(video) => rsx! { InPost { id: post.id, video: video.clone(), covered, warning: post.warning.clone() } },
+                None if covered => rsx! { Plate { id: post.id, warning: post.warning.clone() } },
                 None if !post.files.is_empty() => rsx! { Files { files: post.files.clone() } },
                 None => rsx! {},
             }
@@ -367,7 +379,7 @@ fn Quote(post: Rc<Post>) -> Element {
 #[component]
 pub fn Unsent(pending: Pending) -> Element {
     let app = use_app();
-    let Action::PostCreate { audience, text, files, repost, video, .. } = pending.action.clone() else { return rsx! {} };
+    let Action::PostCreate { audience, text, files, repost, video, warning, .. } = pending.action.clone() else { return rsx! {} };
     // A repost without a word shows on the post it reposts.
     if pending.failed.is_none() && text.is_empty() && files.is_empty() {
         return rsx! {};
@@ -376,6 +388,9 @@ pub fn Unsent(pending: Pending) -> Element {
     rsx! {
         article { class: "post unsent", "aria-label": "Your post that isn't sent yet", "data-failed": if refused { "true" },
             p { class: "about", span { "{audience_name(app, audience)}" } if repost.is_some() { span { "with a repost" } } }
+            if !warning.is_empty() {
+                p { class: "quiet warned", "Content warning: {warning}" }
+            }
             if let Some(video) = &video {
                 b { "{video.title}" }
             }
@@ -413,7 +428,7 @@ pub fn RepostWindow(post: Rc<Post>) -> Element {
 pub fn AudienceWindow(post: Rc<Post>) -> Element {
     let app = use_app();
     let (id, now, comments, me) = (post.id, post.audience, post.comments, post.by.account);
-    let original = post.original.clone().map(|original| original.audience);
+    let original = post.original.clone();
     // Whether anyone else has commented: then it can only go to fewer people.
     let others = use_resource(move || async move {
         if comments == 0 {
@@ -444,7 +459,7 @@ pub fn AudienceWindow(post: Rc<Post>) -> Element {
                             p { class: "quiet", "Others have commented, so it can only go to fewer people." }
                         }
                         div { class: "choices",
-                            for to in audiences(app).into_iter().filter(|to| (!others || now.may_become(*to)) && (!repost || *to == Audience::OnlyMe || original.is_some_and(|original| to.may_repost(original)))) {
+                            for to in audiences(app).into_iter().filter(|to| (!others || now.may_become(*to)) && (!repost || *to == Audience::OnlyMe || original.as_ref().is_some_and(|original| original.may_go_to(*to)))) {
                                 button { key: "{to}", class: "wide", r#type: "button", "aria-pressed": if to == now { "true" } else { "false" }, onclick: move |_| choose(to), "{audience_name(app, to)}" }
                             }
                         }

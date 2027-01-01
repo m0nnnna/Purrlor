@@ -82,7 +82,7 @@ async fn run(app: App, peer: Arc<Peer>, mut socket: Socket) -> Going {
         Ok(Some(Ok(Frame::Binary(bytes)))) => decode(&bytes).unwrap_or(FromPeer::Unknown),
         _ => return Err(None),
     };
-    let FromPeer::Hello { protocol, everyone, calls, spaces, news } = first else { return Err(None) };
+    let FromPeer::Hello { protocol, everyone, calls, spaces, news, knows } = first else { return Err(None) };
     if protocol != PEER_PROTOCOL {
         // It is told which one is spoken here, so that it can say why there is no connection.
         tracing::warn!("{} speaks version {protocol} to other servers, and this one {PEER_PROTOCOL}: update the older of the two", peer.domain);
@@ -90,6 +90,7 @@ async fn run(app: App, peer: Arc<Peer>, mut socket: Socket) -> Going {
         return Err(None);
     }
     told(&app, &peer, everyone, calls).await?;
+    *super::lock(&peer.knows) = knows;
     // One at a time: a new connection means that the old one is lost.
     app.hub.stop(Stop::Going, |account, _| account == peer.id);
     let wire = app.hub.connect(peer.id, peer.id);
@@ -416,8 +417,8 @@ async fn answered(app: &App, peer: &Arc<Peer>, ask: PeerAsk) -> Result<FromServe
             if !send::may_ask(&query) || !matches!(send::route_query(app, &query).await?, send::Route::Here) {
                 return Err(Code::NotFound.into());
             }
-            let answer = queries::answer(app, &who, query).await?;
-            news::lent(app, peer, &answer).await?;
+            let mut answer = queries::answer(app, &who, query).await?;
+            news::lent(app, peer, &mut answer).await?;
             Ok(FromServer::Got { id: 0, answer })
         }
         PeerAsk::Before { space, channel, before } => before_that(app, peer, space, channel, before).await,

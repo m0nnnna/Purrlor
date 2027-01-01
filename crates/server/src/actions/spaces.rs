@@ -14,7 +14,7 @@ impl Doing<'_> {
             let same = there.is_some_and(|there| there.owner == owner && there.name == name);
             return if same { Ok((log, 1)) } else { Err(Code::Conflict.into()) };
         }
-        let space = Space { id, name: name.into(), description: String::new(), owner, public: false, dm: None, server: None, icon: None, news: 0 };
+        let space = Space { id, name: name.into(), description: String::new(), owner, public: false, open: false, dm: None, server: None, icon: None, news: 0 };
         let role = Role { id, name: "Member".into(), color: String::new(), position: 0, can: Permission::EVERYONE.iter().copied().collect() };
         sqlx::query("insert into spaces (id, name, owner) values ($1, $2, $3)").bind(id.0).bind(name).bind(owner.0).execute(self.write.db()).await?;
         self.store_role(id, &role).await?;
@@ -57,15 +57,44 @@ impl Doing<'_> {
             space.icon = self.picture(icon).await?.map(|file| self.app.media_name(file.hash()));
             what.push(if space.icon.is_some() { "picture" } else { "no picture" });
         }
+        space.open &= space.public;
         if space == here.space {
             return Ok((LogId::Space(id), last));
         }
-        sqlx::query("update spaces set name = $2, description = $3, public = $4, icon = $5 where id = $1").bind(id.0).bind(&space.name).bind(&space.description).bind(space.public).bind(space.icon.as_deref().map(purrlor_protocol::hash_of)).execute(self.write.db()).await?;
+        sqlx::query("update spaces set name = $2, description = $3, public = $4, icon = $5, open_posts = $6 where id = $1").bind(id.0).bind(&space.name).bind(&space.description).bind(space.public).bind(space.icon.as_deref().map(purrlor_protocol::hash_of)).bind(space.open).execute(self.write.db()).await?;
+        if here.space.open && !space.open {
+            self.close_posts(id).await?;
+        }
         if space.icon != here.space.icon {
             self.freed.extend(before);
         }
         self.note(id, "space.change", &space.name, &what.join(", ")).await?;
         self.tell(id, Change::SpaceChanged(space)).await
+    }
+
+    /// Whether its posts are for people who aren't in it too. Those that are there were written for members, and stay theirs.
+    pub(super) async fn space_open(&mut self, id: Id, open: bool) -> Done {
+        let (here, last) = self.enter(id).await?;
+        here.need(Permission::SpaceManage, None)?;
+        if open && !here.space.public {
+            return Err(Code::BadRequest.into());
+        }
+        if here.space.open == open {
+            return Ok((LogId::Space(id), last));
+        }
+        sqlx::query("update spaces set open_posts = $2 where id = $1").bind(id.0).bind(open).execute(self.write.db()).await?;
+        if !open {
+            self.close_posts(id).await?;
+        }
+        self.note(id, "space.change", &here.space.name, if open { "posts for everyone" } else { "posts for members only" }).await?;
+        self.tell(id, Change::SpaceChanged(Space { open, ..here.space })).await
+    }
+
+    /// From now on they are for members, for good: what members write on one after this isn't shown to others when the
+    /// Space shows its posts again.
+    async fn close_posts(&mut self, space: Id) -> Result<()> {
+        sqlx::query("update posts set open = false where space = $1 and open").bind(space.0).execute(self.write.db()).await?;
+        Ok(())
     }
 
     pub(super) async fn news_write(&mut self, id: Id, text: &str, tell: bool) -> Done {

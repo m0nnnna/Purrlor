@@ -163,7 +163,7 @@ async fn find(app: &App, who: &Who, query: Query) -> Result<Answer> {
             let since = now() - 24 * 60 * 60 * 1000;
             let tags: Vec<(String, i64)> = sqlx::query_as(concat!(
                 "select tag, count(*) from posts p cross join unnest(p.tags) tag
-                 where p.audience = 'public' and not p.shut and p.n > $2 and p.at > $2 and ", posts::shared!("p.home"), " and ", posts::stays!("p.account"), " and ", posts::heeds!("$1", "p.account"), "
+                 where ", posts::wide!("p"), " and not p.shut and p.n > $2 and p.at > $2 and ", posts::shared!("p.home"), " and ", posts::stays!("p.account"), " and ", posts::heeds!("$1", "p.account"), "
                  group by tag order by count(*) desc, tag limit $3"
             )).bind(who.account.0).bind(since).bind(TRENDS).fetch_all(&mut *db).await?;
             Ok(Answer::Tags { tags: tags.into_iter().map(|(tag, posts)| Trend { tag, posts }).collect() })
@@ -485,10 +485,10 @@ fn matches(query: &mut QueryBuilder<Postgres>, word: String) {
     query.push(")::tsquery");
 }
 
-/// A public post that is offered here, or one that is for fewer and for this person too.
+/// A post for everyone that is offered here, or one that is for fewer and for this person too.
 macro_rules! offered {
     ($post:literal, $by:literal, $home:literal) => {
-        concat!("not ", $post, ".shut and not ", $post, ".bare and (", $post, ".audience <> 'public' or ", $by, " = v.id or (", posts::shared!($home), " and ", posts::stays!($by), ") or exists (select from follows f where f.account = v.id and f.person = ", $by, ")) and ",
+        concat!("not ", $post, ".shut and not ", $post, ".bare and (", $post, ".audience not in ('public', 'signed_in') or ", $by, " = v.id or (", posts::shared!($home), " and ", posts::stays!($by), ") or exists (select from follows f where f.account = v.id and f.person = ", $by, ")) and ",
             posts::heeds!("v.id", $by), " and ", posts::seen!($post, "v.id"))
     };
 }
@@ -534,7 +534,7 @@ async fn posts_with(app: &App, db: &mut PgConnection, who: &Who, words: Vec<Stri
     }
     if videos {
         let mut query = QueryBuilder::<Postgres>::new("");
-        having(&mut query, who.account, concat!("p.title is not null and p.audience = 'public' and ", posts::shared!("p.home"), " and ", posts::heeds!("v.id", "p.account"), " and ", posts::seen!("p", "v.id")), &all, before, false);
+        having(&mut query, who.account, concat!("p.title is not null and ", posts::wide!("p"), " and ", posts::shared!("p.home"), " and ", posts::heeds!("v.id", "p.account"), " and ", posts::seen!("p", "v.id")), &all, before, false);
         query.push(" order by p.n desc limit ").push_bind(most);
         let places = query.build_query_as().fetch_all(&mut *db).await?;
         return posts::page(app, db, who, places, at).await;

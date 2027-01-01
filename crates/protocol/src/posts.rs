@@ -27,6 +27,8 @@ pub const MAX_DURATION: u32 = 7 * 24 * 60 * 60;
 /// A story's words, in characters, and how many one person can have at a time.
 pub const MAX_STORY: usize = 200;
 pub const MAX_STORIES: i64 = 30;
+/// What a post is warned of, in characters.
+pub const MAX_WARNING: usize = 200;
 /// Posts, comments and messages one person can have covered for themselves.
 pub const MAX_NSFW: i64 = 5000;
 /// How long a story lives, in milliseconds from when the server got it.
@@ -35,8 +37,10 @@ pub const STORY_LIFE: i64 = 24 * 60 * 60 * 1000;
 /// Who may see a post, its comments and its files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Audience {
-    /// Everyone with an account, and one day everyone.
+    /// Everyone, also people who aren't signed in.
     Public,
+    /// Everyone with an account, here or on a server that shares its posts with this one. Nobody else.
+    SignedIn,
     /// Whoever follows the author. Anyone can, without asking.
     Followers,
     /// The members of a Space. Someone who leaves it doesn't see it any more, the author included.
@@ -49,13 +53,28 @@ pub enum Audience {
 impl Audience {
     /// Whether everyone who sees a post with this audience also sees one with that.
     fn within(self, wider: Self) -> bool {
-        self == wider || wider == Self::Public || self == Self::OnlyMe
+        self == wider || wider == Self::Public || (wider == Self::SignedIn && self != Self::Public) || self == Self::OnlyMe
     }
 
-    /// Whether a post for these may repost one that is for `original`: only what is public anyway, or within
-    /// the same Space.
+    /// Whether a post for these may repost one that is for `original`: only what is for everyone anyway, or for
+    /// everyone who is signed in, which doesn't go on the web that way, or within the same Space.
     pub fn may_repost(self, original: Self) -> bool {
-        self != Self::Unknown && (original == Self::Public || (matches!(original, Self::Space(_)) && self == original))
+        self != Self::Unknown && match original {
+            Self::Public => true,
+            Self::SignedIn => self != Self::Public,
+            Self::Space(_) => self == original,
+            _ => false,
+        }
+    }
+
+    /// The same for a post of a Space: an open one goes wherever one for everyone who is signed in does.
+    pub fn may_repost_open(self, original: Self, open: bool) -> bool {
+        self.may_repost(original) || (open && self.may_repost(Self::SignedIn))
+    }
+
+    /// For everyone with an account, whoever else sees it.
+    pub fn is_wide(self) -> bool {
+        matches!(self, Self::Public | Self::SignedIn)
     }
 
     /// Whether a post others have commented on can go from this to that. What they wrote for a few is never
@@ -69,6 +88,7 @@ impl fmt::Display for Audience {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Public => f.write_str("public"),
+            Self::SignedIn => f.write_str("signed_in"),
             Self::Followers => f.write_str("followers"),
             Self::Space(id) => write!(f, "space:{id}"),
             Self::OnlyMe => f.write_str("only_me"),
@@ -82,6 +102,7 @@ impl FromStr for Audience {
     fn from_str(text: &str) -> Result<Self, Infallible> {
         Ok(match (text, text.strip_prefix("space:").map(str::parse)) {
             ("public", _) => Self::Public,
+            ("signed_in", _) => Self::SignedIn,
             ("followers", _) => Self::Followers,
             ("only_me", _) => Self::OnlyMe,
             (_, Some(Ok(id))) => Self::Space(id),
@@ -96,14 +117,14 @@ as_text!(Audience);
 pub enum Feed {
     /// Their own posts, and those of the people and Spaces they follow.
     Home,
-    /// Every public post.
+    /// Every post that is for everyone, or for everyone who is signed in.
     Everyone,
     Space(Id),
     /// One person's posts, by account.
     Person(Id),
     /// What moderators have hidden, for those who may show it again.
     Hidden,
-    /// Every public video.
+    /// Every such video.
     Watch,
     /// The videos of the people and Spaces they follow, and their own.
     WatchFollowing,
@@ -164,6 +185,15 @@ pub struct Person {
     pub color: Option<String>,
 }
 
+/// A Space, as it is named to people who aren't in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InSpace {
+    pub id: Id,
+    /// Empty when it isn't known here.
+    #[serde(default)]
+    pub name: String,
+}
+
 /// A post as it is now, for the person who asked.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Post {
@@ -173,6 +203,10 @@ pub struct Post {
     pub at: i64,
     pub by: Person,
     pub audience: Audience,
+    /// It is of this Space, which shows its posts to everyone with an account. Only members answer and like it. With an
+    /// `audience` of `signed_in` the Space is another server's, and nobody here is in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<Box<InSpace>>,
     #[serde(default)]
     pub text: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -213,6 +247,10 @@ pub struct Post {
     /// Its author says so too, which stays when a moderator takes back theirs. Only said beside `nsfw_forced`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nsfw_own: bool,
+    /// What its author warns of, in their own words: shown in the place of the post until someone opens it. Such a post
+    /// is always `nsfw` too, so that an app or server that doesn't know of this covers it as well.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub warning: String,
     /// A moderator has hidden it. Only the author and moderators still get it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
@@ -271,11 +309,24 @@ pub struct StoriesOf {
 }
 
 impl Post {
+    /// The Space it is of, whoever can see it.
+    pub fn space(&self) -> Option<Id> {
+        match self.audience {
+            Audience::Space(space) => Some(space),
+            _ => self.open.as_ref().map(|open| open.id),
+        }
+    }
+
+    /// Whether a post for these may repost it.
+    pub fn may_go_to(&self, to: Audience) -> bool {
+        to.may_repost_open(self.audience, self.open.is_some())
+    }
+
     /// About how many bytes it takes in a frame.
     pub fn weight(&self) -> usize {
         let embed = |embed: &Embed| [&embed.url, &embed.title, &embed.description, &embed.author, &embed.author_url].iter().map(|text| text.len()).sum::<usize>() + 400 + embed.files().count() * 500;
         // Each file comes with its address.
-        900 + self.text.len() + self.files.iter().map(|file| 500 + file.name.len()).sum::<usize>() + self.embeds.iter().map(embed).sum::<usize>()
+        900 + self.open.as_ref().map_or(0, |open| 60 + open.name.len()) + self.text.len() + self.warning.len() + self.files.iter().map(|file| 500 + file.name.len()).sum::<usize>() + self.embeds.iter().map(embed).sum::<usize>()
             + self.mentions.iter().map(|name| name.len() + 4).sum::<usize>() + self.video.as_ref().map_or(0, |video| 600 + video.title.len()) + self.original.as_ref().map_or(0, |original| original.weight())
     }
 }
@@ -385,6 +436,8 @@ pub enum Happened {
     Comment,
     /// To a comment of theirs.
     Reply,
+    /// To someone else's comment, in a thread of comments that they wrote in.
+    Thread,
     /// In a post or a comment.
     Mention,
     /// Someone follows them now.
@@ -404,7 +457,7 @@ pub enum Happened {
 }
 
 impl Happened {
-    pub const ALL: &[Self] = &[Self::Like, Self::Repost, Self::Comment, Self::Reply, Self::Mention, Self::Follow, Self::Tagged, Self::Open, Self::Called, Self::Answered, Self::Word];
+    pub const ALL: &[Self] = &[Self::Like, Self::Repost, Self::Comment, Self::Reply, Self::Thread, Self::Mention, Self::Follow, Self::Tagged, Self::Open, Self::Called, Self::Answered, Self::Word];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -412,6 +465,7 @@ impl Happened {
             Self::Repost => "repost",
             Self::Comment => "comment",
             Self::Reply => "reply",
+            Self::Thread => "thread",
             Self::Mention => "mention",
             Self::Follow => "follow",
             Self::Tagged => "tagged",
@@ -522,11 +576,11 @@ mod tests {
     fn a_post_never_reaches_more_through_a_repost_or_after_a_comment() {
         use Audience::*;
         let (a, b) = (Space(Id::new()), Space(Id::new()));
-        let all = [Public, Followers, a, b, OnlyMe];
+        let all = [Public, SignedIn, Followers, a, b, OnlyMe];
         for original in all {
             for by in all {
-                assert_eq!(by.may_repost(original), original == Public || (original == by && matches!(by, Space(_))), "{by} of {original}");
-                let narrower = original == by || original == Public || by == OnlyMe;
+                assert_eq!(by.may_repost(original), original == Public || (original == SignedIn && by != Public) || (original == by && matches!(by, Space(_))), "{by} of {original}");
+                let narrower = original == by || original == Public || (original == SignedIn && by != Public) || by == OnlyMe;
                 assert_eq!(original.may_become(by), narrower, "{original} to {by}");
             }
             assert!(!Unknown.may_repost(original) && !original.may_become(Unknown));
@@ -539,7 +593,7 @@ mod tests {
         for feed in [Feed::Home, Feed::Everyone, Feed::Space(id), Feed::Person(id), Feed::Watch, Feed::WatchFollowing, Feed::Unknown] {
             assert_eq!(feed.to_string().parse(), Ok(feed));
         }
-        for audience in [Audience::Public, Audience::Followers, Audience::Space(id), Audience::OnlyMe, Audience::Unknown] {
+        for audience in [Audience::Public, Audience::SignedIn, Audience::Followers, Audience::Space(id), Audience::OnlyMe, Audience::Unknown] {
             assert_eq!(audience.to_string().parse(), Ok(audience));
         }
         assert_eq!(("home:x".parse(), "space:cats".parse()), (Ok(Feed::Unknown), Ok(Audience::Unknown)));

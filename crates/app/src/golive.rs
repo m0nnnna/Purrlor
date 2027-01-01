@@ -728,7 +728,7 @@ pub fn TellOthers(stream: Id, title: String) -> Element {
             let text = text.clone();
             async move {
                 busy.set(true);
-                if app.settle(Action::PostCreate { post: Id::new(), audience: Audience::Public, text, files: vec![], repost: None, video: None, nsfw: false }).await {
+                if app.settle(Action::PostCreate { post: Id::new(), audience: Audience::Public, text, files: vec![], repost: None, video: None, warning: String::new(), nsfw: false }).await {
                     told.set(Some(stream));
                 }
                 busy.set(false);
