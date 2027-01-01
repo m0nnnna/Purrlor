@@ -1070,7 +1070,7 @@ const parts = {
     const row = (page, text) => page.locator('.comment', { hasText: text });
     await row(pepper, 'Seeded 60').waitFor();
     assert.equal(await pepper.locator('.comment').count(), 50);
-    assert.equal(await pepper.evaluate(() => document.activeElement.id.startsWith('comment-')), true, 'the cursor is in the box');
+    await eventually(() => pepper.evaluate(() => document.activeElement.id.startsWith('comment-')), 'the cursor is in the box');
     await button(pepper, 'Earlier comments').click();
     await eventually(async () => (await pepper.locator('.comment').count()) === 60, 'all sixty');
     assert.equal(await pepper.locator('.comment .text').first().textContent(), 'Seeded 1');
@@ -2188,7 +2188,8 @@ const parts = {
     await mochi.locator('.embed').waitFor({ state: 'detached' });
     await pepper.reload();
     await post(pepper, 'Hello').waitFor();
-    assert.equal(await pepper.locator('.embed').count(), 0);
+    // What was kept of the feed is there first, and then the server's.
+    await pepper.locator('.embed').waitFor({ state: 'detached' });
 
     // Before others have commented it can go to anyone, and after that only to fewer.
     const choices = async () => {
