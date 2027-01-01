@@ -1181,7 +1181,7 @@ impl<'a> Writer<'a> {
             }
             "friends" => {
                 let people: Vec<Person> = all(block, "users").iter().filter_map(|who| self.local(who.as_str()?)).take(MAX_FRIENDS)
-                    .map(|account| Person { account: Id(account), name: String::new(), display: String::new(), avatar: None }).collect();
+                    .map(|account| Person { account: Id(account), name: String::new(), display: String::new(), avatar: None, color: None }).collect();
                 if people.is_empty() {
                     return None;
                 }
@@ -1225,7 +1225,7 @@ impl<'a> Writer<'a> {
                 let jobs = all(queue, "slots").iter().filter_map(|slot| Some(Commission {
                     id: commission_id(room, slot["id"].as_str().filter(|id| seen.insert(*id))?), title: Some(line(slot, "title", MAX_LINE_LENGTH)).filter(|title| !title.is_empty())?,
                     stage: count(&slot["stage"]).min(stages.len() as u8 - 1), agreed: false,
-                    client: slot["client"].as_str().and_then(|who| self.local(who)).map(|account| Person { account: Id(account), name: String::new(), display: String::new(), avatar: None }),
+                    client: slot["client"].as_str().and_then(|who| self.local(who)).map(|account| Person { account: Id(account), name: String::new(), display: String::new(), avatar: None, color: None }),
                 })).take(MAX_JOBS).collect();
                 let taking = match text_of(status, "status") { "open" => Taking::Open, "waitlist" => Taking::Waitlist, _ => Taking::Closed };
                 PageBlock::Commissions { title, side, taking, note: line(status, "note", MAX_CAPTION), offers, stages, jobs }

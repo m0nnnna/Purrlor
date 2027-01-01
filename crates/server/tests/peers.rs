@@ -392,7 +392,7 @@ async fn pages_and_guestbooks_work_between_servers(db: PgPool) {
     let mut tofu = Cat::new(&two.purr, "tofu").await;
     let (wall, art) = (upload(&two.purr, &mochi.token, &png(20, 20, 1)).await, upload(&two.purr, &mochi.token, &png(20, 20, 2)).await);
     let style = PageStyle { background: Background::Picture { file: wall.clone(), fit: Fit::Tile }, heading: Font::Comic, ..PageStyle::default() };
-    let friend = |account| Person { account, name: String::new(), display: String::new(), avatar: None };
+    let friend = |account| Person { account, name: String::new(), display: String::new(), avatar: None, color: None };
     let page = Page(vec![
         PageBlock::Gallery { title: "Art".into(), side: Side::Left, albums: vec![Album { pieces: vec![Piece { file: art.clone(), mature: true, ..Piece::default() }], ..Album::default() }] },
         PageBlock::Friends { title: String::new(), side: Side::Right, people: vec![friend(tofu.id)] },
@@ -444,7 +444,7 @@ async fn circles_tags_and_commissions_work_between_servers(db: PgPool) {
     let mut nori = Cat::new(&two.meow, "nori").await;
     assert!(luna.live.get(Query::Profile { name: "@mochi:purr.example".into() }).await.is_ok());
     luna.ok(Action::FollowPerson { account: mochi.id, following: true }).await;
-    let person = |account| Some(Person { account, name: String::new(), display: String::new(), avatar: None });
+    let person = |account| Some(Person { account, name: String::new(), display: String::new(), avatar: None, color: None });
     let (job, buyer) = (Id::new(), luna.id);
     let page = |taking| Action::ProfileChange { display: None, bio: None, color: None, avatar: None, banner: None, style: None, plain: false, page: Some(Page(vec![PageBlock::Commissions {
         title: String::new(), side: Side::Right, taking, note: String::new(), stages: vec!["Done".into()], offers: vec![], jobs: vec![Commission { id: job, title: "A cat".into(), stage: 0, client: person(buyer), agreed: false }],
@@ -1245,6 +1245,7 @@ async fn people_are_found_as_their_name_is_typed(db: PgPool) {
 #[sqlx::test]
 async fn a_picture_of_someone_elsewhere_comes_and_changes(db: PgPool) {
     let two = Two::new(db).await;
+    two.share().await;
     let mut mochi = Cat::new(&two.purr, "mochi").await;
     let mut luna = Cat::new(&two.meow, "luna").await;
     let name = format!("@luna:{MEOW}");
@@ -1254,11 +1255,11 @@ async fn a_picture_of_someone_elsewhere_comes_and_changes(db: PgPool) {
     mochi.ok(Action::InviteCreate { space, invite, uses: None, hours: None }).await;
     luna.ok(Action::SpaceJoin { space, invite: Some(invite), server: Some(PURR.into()) }).await;
     let face = upload(&two.meow, &luna.token, &png(64, 64, 9)).await;
-    luna.ok(Action::ProfileChange { display: None, bio: None, color: None, avatar: Some(face.media.clone()), banner: None, page: None, style: None, plain: false }).await;
+    luna.ok(Action::ProfileChange { display: None, bio: None, color: Some("#ff8fab".into()), avatar: Some(face.media.clone()), banner: None, page: None, style: None, plain: false }).await;
     let mut there = None;
     for _ in 0..100 {
         let Ok(Answer::People { people, .. }) = mochi.live.get(Query::Faces { names: vec![name.clone()] }).await else { panic!() };
-        there = people.into_iter().next().and_then(|person| person.avatar);
+        there = people.into_iter().next().and_then(|person| Some((person.avatar?, person.color?)));
         if there.is_some() {
             break;
         }
@@ -1266,7 +1267,12 @@ async fn a_picture_of_someone_elsewhere_comes_and_changes(db: PgPool) {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     // It is fetched from here, like all files.
-    assert_eq!(there, Some(format!("{PURR}/{}", face.hash())));
+    assert_eq!(there, Some((format!("{PURR}/{}", face.hash()), "#ff8fab".to_owned())));
+    // A post of theirs says nothing of the colour, which doesn't take it away.
+    luna.post(Audience::Public, "A nap").await;
+    soon("the post is there", || async { anywhere(&two.purr, "A nap").await.then_some(()) }).await;
+    let Ok(Answer::People { people, .. }) = mochi.live.get(Query::Faces { names: vec![name.clone()] }).await else { panic!() };
+    assert_eq!(people[0].color.as_deref(), Some("#ff8fab"));
 }
 
 /// What a moderator marks and hides, on the other server too, and what an admin decides for their own server only.

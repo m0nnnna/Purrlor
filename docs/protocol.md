@@ -684,7 +684,7 @@ listed in Settings with a button to end each. They last 90 days from last use.
 | From the Purrlor before this one | `POST moved` with the token of a session there. Only while nobody has used that account's password here |
 | Confirm it's you again | `POST step-up`, or `POST step-up/passkey` first for a passkey |
 | Desktop and Android | system browser, back to the app with a one-time code (OAuth 2.1's code flow with PKCE): `POST app/code` in the browser, `POST app/token` in the app |
-| Your account | `GET me`, `POST password`, `GET sessions`, `DELETE sessions/{id}`, `POST logout` |
+| Your account | `GET me`, `POST password`, `GET sessions`, `DELETE sessions/{id}`, `PUT sessions/{id}` with the `name` one gives a device (60 characters, empty for what its app says it is), `POST logout` |
 | One's own data | `POST data` for an address to download it from, `POST close` to end the account |
 | Second steps | `POST passkeys/start` and `/finish`, `DELETE passkeys/{id}`, `POST authenticator/start` and `/finish`, `DELETE authenticator`, `POST recovery-codes` |
 | Admin | `GET` and `PUT admin/settings`, `POST admin/accounts/{name}/remove-second-steps` |
@@ -946,9 +946,9 @@ The home server of whoever mutes keeps it, and `muted` on a post says so to nobo
 
 **Profiles.** `get profile { name }` gives anyone's to anyone with an account here: display name, bio, colour,
 avatar, banner and a page of up to 40 blocks (`text`, `links`, `picture`, `gallery`), of which an app skips the
-kinds it doesn't know. `post.pin { post, pinned }` puts one post of one's own on top, in place of any other: it is the profile's `pinned` for those who may see it, and has `pinned` wherever it shows. `profile.change` sets what it names and leaves the rest. Links are only `https:`. `get people { accounts }` gives the names and avatars of up to 100.
+kinds it doesn't know. `post.pin { post, pinned }` puts one post of one's own on top, in place of any other: it is the profile's `pinned` for those who may see it, and has `pinned` wherever it shows. `profile.change` sets what it names and leaves the rest. Links are only `https:`. `get people { accounts }` gives the names and avatars of up to 100, and the `color` each chose (`#rrggbb`, or empty; elsewhere a person has no `color`). An app shows a name in it, unless a role in that Space has a colour.
 `get faces { names }` gives the same by full name, and from then on the connection hears in `now { faces }` which of
-them have another name or picture (up to 5000 people; asked again after each connection). Of people of other servers
+them have another name, picture or colour (up to 5000 people; asked again after each connection). Of people of other servers
 it gives what is known here, and asks their server behind it if that was last done over an hour ago. `get find { text, elsewhere? }` finds `people` by a part of
 their name or of what they like to be called, the best first, to be asked with each letter typed: 20 of this server and those it knows, or
 with `elsewhere` those that the servers it knows find among their own (10 of each, 50 in all, within 2.5 seconds, from two letters on).

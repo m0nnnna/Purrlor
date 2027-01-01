@@ -24,6 +24,7 @@ fn groups(place: &Place, members: Vec<Member>) -> Vec<(Id, String, Vec<Member>)>
 #[component]
 pub fn Members(space: Id) -> Element {
     let app = use_app();
+    let faces = use_context::<crate::faces::Faces>();
     let around = use_around();
     let crowd = use_crowd();
     let place = use_memo(move || app.place(space));
@@ -60,7 +61,7 @@ pub fn Members(space: Id) -> Element {
                         for member in members {
                             button { key: "{member.account}", class: "member", title: "{member.name}", "data-timeout": if member.timeout > now() { "true" }, onclick: move |_| app.show(Open::Member(space, member.account)),
                                 There { name: member.name.clone(), small: true }
-                                span { class: "name", style: color(&there, &member).map(|color| format!("--name:{color}")), {people::called(&crowd.read(), &member.name)} {crate::everyone::badges(app, &member.name)} Words { name: member.name.clone() } }
+                                span { class: "name", style: color(&there, &member).map_or_else(|| faces.color(app, &member.name), |color| format!("--name:{color}")), {people::called(&crowd.read(), &member.name)} {crate::everyone::badges(app, &member.name)} Words { name: member.name.clone() } }
                                 if member.account == owner {
                                     small { "Owner" }
                                 }

@@ -3,14 +3,23 @@
 use std::collections::{BTreeSet, HashMap};
 
 use dioxus::prelude::*;
-use purrlor_core::{Status, protocol::{Answer, Query}};
+use purrlor_core::{Status, protocol::{Answer, Query, is_color}};
 
 use crate::{files, state::{App, use_app}};
 
+/// How someone looks beside what they write.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Face {
+    /// Their picture, if there is one.
+    avatar: Option<String>,
+    /// The colour they chose for their name, or empty.
+    color: String,
+}
+
 #[derive(Clone, Copy)]
 pub struct Faces {
-    /// By full name: the picture, if there is one. Nobody who hasn't been asked for is in here.
-    got: Signal<HashMap<String, Option<String>>>,
+    /// By full name. Nobody who hasn't been asked for is in here.
+    got: Signal<HashMap<String, Face>>,
     wanted: CopyValue<BTreeSet<String>>,
     asking: CopyValue<bool>,
 }
@@ -18,6 +27,11 @@ pub struct Faces {
 /// A full name, as accounts have. Old messages also show people who aren't one.
 fn is_account(name: &str) -> bool {
     name.starts_with('@') && name.contains(':')
+}
+
+/// A colour someone chose for their name, as light or dark as it takes to be read on what is behind it.
+pub fn name_color(color: &str) -> String {
+    if is_color(color) { format!("--name:oklch(from {color} var(--read) c h)") } else { String::new() }
 }
 
 pub fn provide_faces() {
@@ -42,6 +56,19 @@ pub fn provide_faces() {
 }
 
 impl Faces {
+    fn of(self, app: App, name: &str) -> Option<Face> {
+        let known = self.got.read().get(name).cloned();
+        if known.is_none() && is_account(name) {
+            self.want(app, vec![name.to_owned()]);
+        }
+        known
+    }
+
+    /// See [`use_own_color`].
+    pub fn color(self, app: App, name: &str) -> String {
+        self.of(app, name).map(|face| name_color(&face.color)).unwrap_or_default()
+    }
+
     fn want(mut self, app: App, names: Vec<String>) {
         self.wanted.write().extend(names);
         // Those that can't be asked for now are when the connection is back.
@@ -66,9 +93,9 @@ impl Faces {
                     break;
                 };
                 addresses.take(files);
-                let mut found: HashMap<String, Option<String>> = some.into_iter().map(|name| (name, None)).collect();
+                let mut found: HashMap<String, Face> = some.into_iter().map(|name| (name, Face::default())).collect();
                 for person in people {
-                    found.insert(person.name, person.avatar);
+                    found.insert(person.name, Face { avatar: person.avatar, color: person.color.filter(|color| is_color(color)).unwrap_or_default() });
                 }
                 let new = found.iter().any(|(name, face)| self.got.peek().get(name) != Some(face));
                 if new {
@@ -85,16 +112,26 @@ impl Faces {
 pub fn use_face(name: &str) -> Option<Option<String>> {
     let app = use_app();
     let faces = use_hook(try_consume_context::<Faces>)?;
-    let known = faces.got.read().get(name).cloned();
-    if known.is_none() && is_account(name) {
-        faces.want(app, vec![name.to_owned()]);
-    }
-    known
+    faces.of(app, name).map(|face| face.avatar)
+}
+
+/// The colour of someone's name as they chose it, ready for a `style`. Empty if they chose none.
+pub fn use_own_color(name: &str) -> String {
+    let app = use_app();
+    use_hook(try_consume_context::<Faces>).map(|faces| faces.color(app, name)).unwrap_or_default()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_colour_is_nothing_but_a_colour() {
+        assert_eq!(name_color("#ff8fab"), "--name:oklch(from #ff8fab var(--read) c h)");
+        for bad in ["", "red", "#ff8fab;position:fixed", "#fff"] {
+            assert_eq!(name_color(bad), "");
+        }
+    }
 
     #[test]
     fn only_accounts_are_asked_for() {

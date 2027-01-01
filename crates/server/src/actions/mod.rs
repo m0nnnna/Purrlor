@@ -109,7 +109,7 @@ async fn hurried(app: &App, who: &Who, action: Action) -> Result<(LogId, i64)> {
 
 /// The same however often: for what the server does in someone's name.
 pub(crate) async fn unhurried(app: &App, who: &Who, action: Action) -> Result<(LogId, i64)> {
-    let faced = matches!(&action, Action::ProfileChange { display, avatar, .. } if display.is_some() || avatar.is_some());
+    let faced = matches!(&action, Action::ProfileChange { display, avatar, color, .. } if display.is_some() || avatar.is_some() || color.is_some());
     let chose = matches!(action, Action::StatusSet { .. });
     let mut tries = 1;
     let (done, links, freed) = loop {

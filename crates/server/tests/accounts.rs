@@ -202,6 +202,14 @@ async fn devices_are_listed_and_can_be_ended(db: PgPool) {
     assert_eq!(devices.as_array().unwrap().len(), 2);
     let path = format!("sessions/{}", second["id"].as_str().unwrap());
     assert_eq!(server.call(Method::DELETE, &path, &luna, Value::Null).await.0, StatusCode::NOT_FOUND, "not someone else's");
+    // Called something by whoever it is of.
+    let name = async |token: &str, name: &str| server.call(Method::PUT, &path, token, json!({ "name": name })).await.0;
+    assert_eq!(name(&luna, "Mine now").await, StatusCode::NOT_FOUND);
+    assert_eq!(name(&first, &"x".repeat(61)).await, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(name(&first, " The  kitchen\ntablet ").await, StatusCode::NO_CONTENT);
+    let (_, devices) = server.call(Method::GET, "sessions", &first, Value::Null).await;
+    let names: Vec<&str> = devices.as_array().unwrap().iter().map(|one| one["name"].as_str().unwrap()).collect();
+    assert!(names.contains(&"The kitchen tablet") && names.contains(&""), "{names:?}");
     assert_eq!(server.call(Method::DELETE, &path, &first, Value::Null).await.0, StatusCode::NO_CONTENT);
     assert_eq!(server.call(Method::GET, "me", second["session"].as_str().unwrap(), Value::Null).await.0, StatusCode::UNAUTHORIZED);
     server.ok("logout", &first, Value::Null).await;

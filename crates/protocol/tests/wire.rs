@@ -66,7 +66,7 @@ fn a_member() -> Member {
 }
 
 fn a_person() -> Person {
-    Person { account: id(4), name: "@mochi:purr.example".into(), display: "Mochi".into(), avatar: Some(a_file().media) }
+    Person { account: id(4), name: "@mochi:purr.example".into(), display: "Mochi".into(), avatar: Some(a_file().media), color: Some("#ff8fab".into()) }
 }
 
 fn a_video() -> Video {

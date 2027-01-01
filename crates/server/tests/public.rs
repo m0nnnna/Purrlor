@@ -225,7 +225,7 @@ async fn visitors_see_a_page_as_it_looks_but_not_what_is_for_members(db: PgPool)
     let server = server(db).await;
     let (mut mochi, mut luna, mut tofu) = (cat(&server, "mochi").await, cat(&server, "luna").await, cat(&server, "tofu").await);
     let (wall, art, spicy) = (upload(&server, &mochi.token, &png(8, 8, 1)).await, upload(&server, &mochi.token, &png(8, 8, 2)).await, upload(&server, &mochi.token, &png(8, 8, 3)).await);
-    let friend = |account| Person { account, name: String::new(), display: String::new(), avatar: None };
+    let friend = |account| Person { account, name: String::new(), display: String::new(), avatar: None, color: None };
     let page = Page(vec![
         PageBlock::Gallery { title: "Art".into(), side: Side::Right, albums: vec![Album { pieces: vec![Piece { file: art.clone(), ..Piece::default() }, Piece { file: spicy.clone(), mature: true, ..Piece::default() }], ..Album::default() }] },
         PageBlock::Friends { title: String::new(), side: Side::Right, people: vec![friend(luna.id), friend(tofu.id)] },

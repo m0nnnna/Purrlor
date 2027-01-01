@@ -540,9 +540,11 @@ pub fn Row(line: Line) -> Element {
     let id = message.id;
     let closed = is_closed(&message);
     let by = use_hook(|| message.by.clone());
+    let faces = use_context::<crate::faces::Faces>();
+    // That of a role goes before one's own.
     let color = use_memo({
         let by = by.clone();
-        move || crowd.read().0.get(&by).and_then(|member| color(&app.place(talk.space)?, member))
+        move || crowd.read().0.get(&by).and_then(|member| color(&app.place(talk.space)?, member)).map_or_else(|| faces.color(app, &by), |color| format!("--name:{color}"))
     });
     let hidden = use_memo(move || blocked.read().contains(&by));
     // Seen all the same, until the row goes.
@@ -617,7 +619,7 @@ pub fn Row(line: Line) -> Element {
                 if !follows {
                     span { class: "face", hooks::From { by: message.by.clone(), hook: message.hook.clone() } }
                     div { class: "head",
-                        button { class: "name", title: "{message.by}", style: color().map(|color| format!("--name:{color}")), disabled: account.is_none(), onclick: move |_| if let Some(account) = account { app.show(if talk.dm { Open::Dm(talk.space) } else { Open::Member(talk.space, account) }) }, "{called}" }
+                        button { class: "name", title: "{message.by}", style: "{color}", disabled: account.is_none(), onclick: move |_| if let Some(account) = account { app.show(if talk.dm { Open::Dm(talk.space) } else { Open::Member(talk.space, account) }) }, "{called}" }
                         {everyone::badges(app, &message.by)}
                         if message.hook.is_some() { span { class: "app-tag", "APP" } }
                         time { {words::clock(message.at)} }

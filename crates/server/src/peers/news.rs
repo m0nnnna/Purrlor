@@ -2,7 +2,7 @@
 //! tell. Posts of other servers are stored as they come, so that reading a feed waits for nobody.
 use std::{collections::BTreeSet, time::Duration};
 
-use purrlor_protocol::{Account, Answer, Audience, Code, Embed, File, Id, MAX_BIO, MAX_BLOCKS, MAX_DISPLAY, MAX_POST_FILES, MAX_STORY, MAX_TEXT, MAX_TITLE, News, Page, PageBlock, PageStyle, Person, Post, Profile, STORY_LIFE, Shows, encode, hash_of, is_hash};
+use purrlor_protocol::{Account, Answer, Audience, Code, Embed, File, Id, MAX_BIO, MAX_BLOCKS, MAX_DISPLAY, MAX_POST_FILES, MAX_STORY, MAX_TEXT, MAX_TITLE, News, Page, PageBlock, PageStyle, Person, Post, Profile, STORY_LIFE, Shows, encode, hash_of, is_color, is_hash};
 use sqlx::{PgConnection, types::Uuid};
 use tokio::time::timeout;
 
@@ -236,8 +236,10 @@ pub async fn store_person(app: &App, db: &mut PgConnection, peer: &Peer, person:
         _ => None,
     };
     sqlx::query("with old as (select avatar from profiles where account = $1) delete from profile_media x using old where x.account = $1 and x.hash = old.avatar and old.avatar is distinct from $2").bind(person.account.0).bind(avatar).execute(&mut *db).await?;
-    let changed = sqlx::query("insert into profiles (account, display, avatar) values ($1, $2, $3) on conflict (account) do update set display = $2, avatar = $3 where (profiles.display, profiles.avatar) is distinct from ($2, $3)")
-        .bind(person.account.0).bind(display).bind(avatar).execute(&mut *db).await?.rows_affected() > 0;
+    // Most of what comes doesn't say it, and then it stays as it was.
+    let color = person.color.as_deref().map(|color| if is_color(color) { color } else { "" });
+    let changed = sqlx::query("insert into profiles (account, display, avatar, color) values ($1, $2, $3, coalesce($4, '')) on conflict (account) do update set display = $2, avatar = $3, color = coalesce($4, profiles.color) where (profiles.display, profiles.avatar, profiles.color) is distinct from ($2, $3, coalesce($4, profiles.color))")
+        .bind(person.account.0).bind(display).bind(avatar).bind(color).execute(&mut *db).await?.rows_affected() > 0;
     if changed {
         // This isn't in the database yet for others. Whoever asks too early keeps the old one until they ask again.
         let (app, name) = (app.clone(), app.stored_name(&person.name));

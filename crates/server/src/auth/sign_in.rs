@@ -309,11 +309,28 @@ pub async fn password(State(app): State<App>, AnySession(who): AnySession, Json(
 }
 
 pub async fn sessions(State(app): State<App>, AnySession(who): AnySession) -> Result<Response> {
-    let rows: Vec<(Uuid, String, i64, i64)> = sqlx::query_as(
-        "select id, app, (extract(epoch from created_at) * 1000)::bigint, (extract(epoch from used_at) * 1000)::bigint from sessions where account = $1 order by used_at desc",
+    let rows: Vec<(Uuid, String, String, i64, i64)> = sqlx::query_as(
+        "select id, app, name, (extract(epoch from created_at) * 1000)::bigint, (extract(epoch from used_at) * 1000)::bigint from sessions where account = $1 order by used_at desc",
     ).bind(who.account.0).fetch_all(&app.db).await?;
-    let rows: Vec<_> = rows.into_iter().map(|(id, name, made, used)| json!({ "id": Id(id), "app": name, "made": made, "used": used, "this": Id(id) == who.session })).collect();
+    let rows: Vec<_> = rows.into_iter().map(|(id, by, name, made, used)| json!({ "id": Id(id), "app": by, "name": name, "made": made, "used": used, "this": Id(id) == who.session })).collect();
     Ok(Json(rows).into_response())
+}
+
+/// Characters in what someone calls one of their devices.
+const MAX_DEVICE: usize = 60;
+
+#[derive(Deserialize)]
+pub struct Called {
+    name: String,
+}
+
+/// What they call it is for them alone. Empty for what its app says it is.
+pub async fn name_session(State(app): State<App>, AnySession(who): AnySession, Path(id): Path<Id>, Json(asked): Json<Called>) -> Result<StatusCode> {
+    if asked.name.chars().count() > MAX_DEVICE {
+        return Err(Code::TooLarge.into());
+    }
+    let named = sqlx::query("update sessions set name = $3 where id = $1 and account = $2").bind(id.0).bind(who.account.0).bind(crate::embed::html::line(&asked.name, MAX_DEVICE)).execute(&app.db).await?;
+    if named.rows_affected() == 0 { Err(Code::NotFound.into()) } else { Ok(StatusCode::NO_CONTENT) }
 }
 
 pub async fn end_session(State(app): State<App>, AnySession(who): AnySession, Path(id): Path<Id>) -> Result<StatusCode> {

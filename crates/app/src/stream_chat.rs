@@ -163,13 +163,15 @@ fn Said(line: Line, mine: bool, streamers: bool, stream: Id, moderator: bool, ag
     // The streamer can't be muted, and nobody mutes themselves.
     let mutable = moderator && !mine && !streamers;
     let mute = move |minutes: Option<u32>| now_or_never(app, Action::StreamMute { stream, account, minutes });
+    let own = crate::faces::use_own_color(&person.name);
+    let color = if own.is_empty() { format!("--name:hsl({} 65% var(--shade))", words::hue(&person.name)) } else { own };
     if blocked.read().contains(&line.by.name) {
         return rsx! {};
     }
     rsx! {
         div { class: "said", "data-n": "{line.n}",
             p {
-                To { at: profile_of(app, &person), class: "name", b { style: "--name:hsl({words::hue(&person.name)} 65% var(--shade))", {called(&person)} } }
+                To { at: profile_of(app, &person), class: "name", b { style: "{color}", {called(&person)} } }
                 " "
                 {crate::everyone::badges(app, &person.name)}
                 if line.deleted {

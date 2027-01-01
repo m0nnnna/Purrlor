@@ -426,7 +426,7 @@ mod tests {
     use super::*;
 
     fn stream(n: i64, live: bool) -> Stream {
-        let by = Person { account: Id::new(), name: "@mochi:x".into(), display: "Mochi".into(), avatar: None };
+        let by = Person { account: Id::new(), name: "@mochi:x".into(), display: "Mochi".into(), avatar: None, color: None };
         Stream { id: Id::new(), n, at: 0, by, title: String::new(), cover: None, now: StreamNow { live, away: false, viewers: 0 }, replay: (!live).then_some(90), seconds: (!live).then_some(3 * 24 * 3600) }
     }
 

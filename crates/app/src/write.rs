@@ -161,7 +161,7 @@ pub fn Writer(
     rsx! {
         form { id: "{id}", class: "writer", onsubmit: move |event| { event.prevent_default(); send.call(()); },
             div { class: "box",
-                textarea { id: "{field}", rows: 1, placeholder: "{label}", "aria-label": "{label}", autocomplete: "off", initial_value: "{first}",
+                textarea { id: "{field}", rows: 1, placeholder: "{label}", "aria-label": "{label}", "aria-keyshortcuts": if field.starts_with("post-") { "N" }, autocomplete: "off", initial_value: "{first}",
                     oninput: {
                         let field = field.clone();
                         move |event: FormEvent| {

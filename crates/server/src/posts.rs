@@ -78,11 +78,14 @@ pub(crate) struct Someone {
     name: String,
     display: Option<String>,
     avatar: Option<String>,
+    /// Only asked for where the answer is for how people look.
+    #[sqlx(default)]
+    color: Option<String>,
 }
 
 impl Someone {
     pub(crate) fn person(self, app: &App) -> Person {
-        Person { account: Id(self.account), name: app.full_name(&self.name), display: self.display.unwrap_or_default(), avatar: self.avatar.map(|hash| app.media_name(&hash)) }
+        Person { account: Id(self.account), name: app.full_name(&self.name), display: self.display.unwrap_or_default(), avatar: self.avatar.map(|hash| app.media_name(&hash)), color: self.color }
     }
 }
 
@@ -145,7 +148,7 @@ pub(crate) async fn plain(app: &App, db: &mut PgConnection, ids: &[Uuid]) -> Res
 
 /// These people as they are shown.
 pub(crate) async fn persons(app: &App, db: &mut PgConnection, ids: &[Uuid]) -> Result<Vec<Person>> {
-    let rows: Vec<Someone> = sqlx::query_as("select a.id as account, a.name, o.display, o.avatar from accounts a left join profiles o on o.account = a.id where a.id = any($1)").bind(ids).fetch_all(db).await?;
+    let rows: Vec<Someone> = sqlx::query_as("select a.id as account, a.name, o.display, o.avatar, coalesce(o.color, '') as color from accounts a left join profiles o on o.account = a.id where a.id = any($1)").bind(ids).fetch_all(db).await?;
     Ok(rows.into_iter().map(|row| row.person(app)).collect())
 }
 
@@ -352,7 +355,7 @@ async fn some_comments(app: &App, db: &mut PgConnection, viewer: Id, post: Id, b
     let more = rows.len() > COMMENTS;
     rows.truncate(COMMENTS);
     let comment = |row: CommentRow| {
-        let to = row.to_account.zip(row.to_name).map(|(account, name)| Someone { account, name, display: row.to_display, avatar: row.to_avatar });
+        let to = row.to_account.zip(row.to_name).map(|(account, name)| Someone { account, name, display: row.to_display, avatar: row.to_avatar, color: None });
         let reply = row.reply.zip(to).map(|(comment, to)| Answered { comment: Id(comment), by: to.person(app) });
         Comment { id: Id(row.id), n: row.n, at: row.at, by: row.by.person(app), text: row.text, edited: row.edited, reply, files: list(row.files), mentions: list(row.mentions), likes: row.likes, liked: row.liked, nsfw: row.nsfw || row.nsfw_forced, nsfw_forced: row.nsfw_forced }
     };
@@ -501,7 +504,7 @@ pub async fn people(app: &App, db: &mut PgConnection, who: &Who, accounts: &[Id]
     if accounts.len() > PEOPLE {
         return Err(Code::TooLarge.into());
     }
-    let rows = sqlx::query_as("select a.id as account, a.name, o.display, o.avatar from accounts a left join profiles o on o.account = a.id where a.id = any($1) order by a.name")
+    let rows = sqlx::query_as("select a.id as account, a.name, o.display, o.avatar, coalesce(o.color, '') as color from accounts a left join profiles o on o.account = a.id where a.id = any($1) order by a.name")
         .bind(accounts.iter().map(|id| id.0).collect::<Vec<_>>()).fetch_all(db).await?;
     let (people, files) = shown(app, who.account, rows);
     Ok(Answer::People { people, files })
@@ -514,7 +517,7 @@ pub async fn faces(app: &App, db: &mut PgConnection, who: &Who, names: &[String]
         return Err(Code::TooLarge.into());
     }
     let names: Vec<String> = names.iter().map(|name| app.stored_name(name)).collect();
-    let rows: Vec<Someone> = sqlx::query_as("select a.id as account, a.name, o.display, o.avatar from accounts a left join profiles o on o.account = a.id where a.name = any($1) and a.vouched")
+    let rows: Vec<Someone> = sqlx::query_as("select a.id as account, a.name, o.display, o.avatar, coalesce(o.color, '') as color from accounts a left join profiles o on o.account = a.id where a.name = any($1) and a.vouched")
         .bind(&names).fetch_all(db).await?;
     crate::peers::look_again(app, rows.iter().map(|row| row.name.as_str()));
     let (people, files) = shown(app, who.account, rows);

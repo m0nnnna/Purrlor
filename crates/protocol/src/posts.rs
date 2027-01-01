@@ -159,6 +159,9 @@ pub struct Person {
     /// `purr.example/<hash>`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
+    /// The colour they chose for their name, `#rrggbb`, or empty for none. Only said where it is asked how people look.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 /// A post as it is now, for the person who asked.

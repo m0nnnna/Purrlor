@@ -155,7 +155,7 @@ async fn about(app: &App, me: Uuid, name: &str, named: &mut Named) -> Result<Val
         "display": display, "bio": bio, "color": color, "picture": avatar.and_then(|hash| pictures.get(&hash)), "banner": read::<File>(banner),
         "page": read::<Page>(page), "style": read::<PageStyle>(style), "files": pictures,
     }));
-    let devices: Vec<(String, i64, i64)> = sqlx::query_as("select app, (extract(epoch from created_at) * 1000)::bigint, (extract(epoch from used_at) * 1000)::bigint from sessions where account = $1 order by created_at").bind(me).fetch_all(&app.db).await?;
+    let devices: Vec<(String, i64, i64)> = sqlx::query_as("select case when name = '' then app else name || ' (' || app || ')' end, (extract(epoch from created_at) * 1000)::bigint, (extract(epoch from used_at) * 1000)::bigint from sessions where account = $1 order by created_at").bind(me).fetch_all(&app.db).await?;
     let names = async |sql: &'static str| -> Result<Vec<String>> {
         let found: Vec<String> = sqlx::query_scalar(sql).bind(me).fetch_all(&app.db).await?;
         Ok(found.into_iter().map(|name| app.full_name(&name)).collect())

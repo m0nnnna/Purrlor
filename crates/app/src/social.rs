@@ -714,9 +714,10 @@ pub fn profile_of(app: App, person: &Person) -> At {
 #[component]
 pub fn Who(person: Person) -> Element {
     let app = use_app();
+    let color = faces::use_own_color(&person.name);
     rsx! {
         To { at: profile_of(app, &person), class: "who-wrote",
-            b { {called(&person)} }
+            b { style: "{color}", {called(&person)} }
             {crate::everyone::badges(app, &person.name)}
             span { "@{handle(&person.name, &home(app))}" }
         }
@@ -764,7 +765,7 @@ mod tests {
     use super::*;
 
     fn post() -> Post {
-        let by = Person { account: Id::new(), name: "@mochi:x".into(), display: String::new(), avatar: None };
+        let by = Person { account: Id::new(), name: "@mochi:x".into(), display: String::new(), avatar: None, color: None };
         Post { pinned: false, muted: false, id: Id::new(), n: 5, at: 0, by, audience: Audience::Public, video: None, text: "hi".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 2, comments: 1, reposts: 0, liked: false, reposted: None, repost: false, original: None, nsfw: false, nsfw_forced: false, hidden: false }
     }
 

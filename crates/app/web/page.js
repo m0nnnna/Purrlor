@@ -1576,6 +1576,23 @@ window.purrlor = (() => {
       if (idle) tell({ idle: (idle = false) });
     };
     const still = setInterval(() => !idle && Date.now() - last > IDLE && tell({ idle: (idle = true) }), 30000);
+    // N writes a post: where one is written on the screen, or else in one's feed.
+    const post = () => [...document.querySelectorAll('textarea[id^="post-"][id$="-text"]')].find((field) => field.offsetParent);
+    const write = (event) => {
+      if (event.key.toLowerCase() !== 'n' || event.ctrlKey || event.metaKey || event.altKey || event.repeat || event.defaultPrevented || event.isComposing) return;
+      if (event.target.closest?.('input, textarea, select, [contenteditable]') || document.querySelector('dialog[open], [role="menu"]')) return;
+      event.preventDefault();
+      if (!post()) tell({ write: true });
+      const until = Date.now() + 3000;
+      const look = () => {
+        const field = post();
+        if (!field) return Date.now() < until && requestAnimationFrame(look);
+        field.scrollIntoView({ block: 'center' });
+        field.focus();
+      };
+      look();
+    };
+    addEventListener('keydown', write);
     const touches = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart'];
     for (const what of touches) addEventListener(what, stir, { capture: true, passive: true });
     seen();
@@ -1585,6 +1602,7 @@ window.purrlor = (() => {
     tell({ dense: document.documentElement.dataset.density === 'irc' });
     return () => {
       clearInterval(still);
+      removeEventListener('keydown', write);
       touches.forEach((what) => removeEventListener(what, stir, { capture: true }));
       on.forEach(([where, what, then]) => where.removeEventListener(what, then));
     };

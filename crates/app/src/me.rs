@@ -248,6 +248,39 @@ fn Code(text: String) -> Element {
     }
 }
 
+/// What one of one's devices is called, and a form to call it something else.
+#[component]
+fn DeviceName(id: String, by: String, name: String, when: String, onnamed: EventHandler<()>) -> Element {
+    let app = use_app();
+    let mut new = use_signal(|| None::<String>);
+    let about = if name.is_empty() { when } else { format!("{by}. {when}") };
+    let shown = if name.is_empty() { by.clone() } else { name.clone() };
+    let field = format!("device-{id}");
+    let Some(now) = new() else {
+        return rsx! {
+            div { b { "{shown}" } small { "{about}" } }
+            button { class: "link", r#type: "button", "aria-label": "Rename {shown}", onclick: move |_| { new.set(Some(name.clone())); page::opened(&field); }, "Rename" }
+        };
+    };
+    let save = move |event: FormEvent| {
+        event.prevent_default();
+        let (path, name) = (format!("auth/sessions/{id}"), new.peek().clone().unwrap_or_default());
+        async move {
+            if app.ask("PUT", &path, Some(json!({ "name": name.trim() }))).await.is_some() {
+                new.set(None);
+                onnamed.call(());
+            }
+        }
+    };
+    rsx! {
+        form { class: "renaming", onsubmit: save,
+            input { id: "{field}", maxlength: "60", placeholder: "{by}", "aria-label": "Name of this device", value: "{now}", oninput: move |event| new.set(Some(event.value())) }
+            button { class: "wide", "Save" }
+            button { class: "link", r#type: "button", onclick: move |_| new.set(None), "Cancel" }
+        }
+    }
+}
+
 #[component]
 fn Devices() -> Element {
     let app = use_app();
@@ -262,9 +295,9 @@ fn Devices() -> Element {
         ul { class: "things",
             for device in all {
                 li { key: "{device[\"id\"]}",
-                    div {
-                        b { {device["app"].as_str().unwrap_or("Unknown")} }
-                        small { if device["this"] == true { "This device" } else { "Last used: {words::moment(device[\"used\"].as_i64().unwrap_or(0), now())}" } }
+                    DeviceName { id: device["id"].as_str().unwrap_or_default().to_owned(), by: device["app"].as_str().unwrap_or("Unknown").to_owned(), name: device["name"].as_str().unwrap_or_default().to_owned(),
+                        when: if device["this"] == true { "This device".to_owned() } else { format!("Last used: {}", words::moment(device["used"].as_i64().unwrap_or(0), now())) },
+                        onnamed: move |()| again += 1,
                     }
                     if device["this"] != true {
                         button { class: "link danger", onclick: move |_| {

@@ -218,7 +218,7 @@ async fn a_server_from_the_future_is_understood(db: PgPool) {
     field(&mut batch, "events").as_array_mut().unwrap().insert(1, map(vec![("n", 7.into()), ("at", (now() * 1000).into()), ("by", text(&eve.name)), ("in", value(&lair)), ("kind", text("confetti.thrown")), ("data", map(vec![("how_much", 9.into())]))]));
     other.put(&batch);
     // News of a kind that doesn't exist, a post for people who don't, and then someone.
-    let person = Person { account: eve.id, name: eve.name.clone(), display: "Eve of later".into(), avatar: None };
+    let person = Person { account: eve.id, name: eve.name.clone(), display: "Eve of later".into(), avatar: None, color: None };
     let post = |id: Id, audience: &str| {
         later(map(vec![("news", text("post")), ("data", map(vec![("id", value(&id)), ("n", 1.into()), ("at", (now() * 1000).into()), ("by", value(&person)), ("audience", text(audience)), ("text", text(audience))]))]))
     };

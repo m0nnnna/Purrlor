@@ -45,7 +45,7 @@ pub fn routes() -> Router<App> {
         .route("/data/{ticket}", get(crate::mine::give))
         .route("/close", post(crate::mine::close))
         .route("/sessions", get(sign_in::sessions))
-        .route("/sessions/{id}", delete(sign_in::end_session))
+        .route("/sessions/{id}", delete(sign_in::end_session).put(sign_in::name_session))
         .route("/passkeys/start", post(passkeys::add_start))
         .route("/passkeys/finish", post(passkeys::add_finish))
         .route("/passkeys/{id}", delete(passkeys::remove))

@@ -951,7 +951,7 @@ impl Doing<'_> {
                     for job in jobs {
                         job.agreed = false;
                         if let Some(client) = &mut job.client {
-                            *client = Person { account: client.account, name: String::new(), display: String::new(), avatar: None };
+                            *client = Person { account: client.account, name: String::new(), display: String::new(), avatar: None, color: None };
                         }
                     }
                 }
@@ -959,7 +959,7 @@ impl Doing<'_> {
                 PageBlock::Friends { people, .. } => {
                     // Who they are is looked up each time.
                     for person in people.iter_mut() {
-                        *person = Person { account: person.account, name: String::new(), display: String::new(), avatar: None };
+                        *person = Person { account: person.account, name: String::new(), display: String::new(), avatar: None, color: None };
                     }
                 }
                 PageBlock::Spaces { spaces, .. } => {

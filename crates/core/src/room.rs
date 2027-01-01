@@ -83,7 +83,7 @@ mod tests {
     use super::*;
 
     fn line(n: i64, changed: i64) -> Line {
-        Line { id: Id::new(), n, changed, at: n, by: Person { account: Id::new(), name: "@mochi:purr.example".into(), display: String::new(), avatar: None }, text: if changed > n { String::new() } else { n.to_string() }, deleted: changed > n }
+        Line { id: Id::new(), n, changed, at: n, by: Person { account: Id::new(), name: "@mochi:purr.example".into(), display: String::new(), avatar: None, color: None }, text: if changed > n { String::new() } else { n.to_string() }, deleted: changed > n }
     }
 
     fn room(lines: std::ops::Range<i64>, more: bool) -> Room {

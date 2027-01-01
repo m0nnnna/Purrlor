@@ -59,7 +59,7 @@ impl Rogue {
         add_peer(&purr.config, &purr.db, &about).await.unwrap();
         purr.app.look_at_peers().await;
         soon("the rogue is followed", || async { purr.app.follows(ROGUE).then_some(()) }).await;
-        Self { key, line: line_, said: 0, eve: Person { account: Id::new(), name: format!("@eve:{ROGUE}"), display: "Eve".into(), avatar: None } }
+        Self { key, line: line_, said: 0, eve: Person { account: Id::new(), name: format!("@eve:{ROGUE}"), display: "Eve".into(), avatar: None, color: None } }
     }
 
     fn put(&self, frame: &ToPeer) {
@@ -152,7 +152,7 @@ async fn a_server_that_lies_changes_nothing_that_isnt_its_own(db: PgPool) {
     let (own_keys, own_device) = keys(&mut mochi, 5).await;
     // Mochi is in a call here.
     sqlx::query("insert into calls (account, space, channel, since) values ($1, $2, $3, 1)").bind(mochi.id.0).bind(space.0).bind(sofa.0).execute(&purr.db).await.unwrap();
-    let mochi_there = Person { account: mochi.id, name: mochi.name.clone(), display: "Hacked".into(), avatar: None };
+    let mochi_there = Person { account: mochi.id, name: mochi.name.clone(), display: "Hacked".into(), avatar: None, color: None };
 
     let mut rogue = Rogue::new(&purr).await;
     // Eve is in the Space here, and has written there. Her server has no more say in that than any other.
@@ -160,7 +160,7 @@ async fn a_server_that_lies_changes_nothing_that_isnt_its_own(db: PgPool) {
     let hers = Id::new();
     assert!(matches!(rogue.ask(&purr, make(hers, Audience::Space(space), "as eve wrote it")).await, Some(FromServer::Done { .. })));
     // Everyone it will speak for is followed here, or their posts would be passed over before anything is checked.
-    let pip = Person { account: Id::new(), name: "@pip:third.example".into(), display: "Pip".into(), avatar: None };
+    let pip = Person { account: Id::new(), name: "@pip:third.example".into(), display: "Pip".into(), avatar: None, color: None };
     sqlx::query("insert into accounts (id, name, password, server) values ($1, $2, '', 'third.example')").bind(pip.account.0).bind(&pip.name[1..]).execute(&purr.db).await.unwrap();
     for (who, person) in [(mochi.id, rogue.eve.account), (mochi.id, pip.account), (tofu.id, mochi.id)] {
         sqlx::query("insert into follows (account, person) values ($1, $2)").bind(who.0).bind(person.0).execute(&purr.db).await.unwrap();

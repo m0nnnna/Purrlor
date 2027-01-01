@@ -183,7 +183,7 @@ pub fn Stories(#[props(default)] home: bool) -> Element {
             spawn(async move { drop(crate::profile::ask(app, social, addresses, name).await) });
         }
     });
-    let own = Person { account: me.unwrap_or(Id(Default::default())), name, display: String::new(), avatar: None };
+    let own = Person { account: me.unwrap_or(Id(Default::default())), name, display: String::new(), avatar: None, color: None };
     let own = mine.map(|at| people[at].by.clone()).or(known).unwrap_or(own);
     let unsent: Vec<Pending> = waiting().into_iter().filter(|pending| matches!(pending.action, Action::StoryCreate { .. })).collect();
     let sending = unsent.iter().any(|pending| pending.failed.is_none());
@@ -540,7 +540,7 @@ mod tests {
 
     fn people(counts: &[usize], seen: usize) -> Vec<StoriesOf> {
         counts.iter().map(|&count| StoriesOf {
-            by: Person { account: Id::new(), name: "@a:x".into(), display: String::new(), avatar: None },
+            by: Person { account: Id::new(), name: "@a:x".into(), display: String::new(), avatar: None, color: None },
             stories: (0..count).map(|at| Story { id: Id::new(), at: 0, text: "a".into(), file: None, seen: at < seen, seconds: 100 }).collect(),
         }).collect()
     }

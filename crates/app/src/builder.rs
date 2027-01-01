@@ -211,6 +211,12 @@ fn PublicSwitch() -> Element {
     }
 }
 
+/// Ready colours for a name. All of them read well on dark and on light.
+const COLORS: &[(&str, &str)] = &[
+    ("Pink", "#ff8fab"), ("Peach", "#ff9e7a"), ("Yellow", "#ffd166"), ("Lime", "#b9f18c"), ("Mint", "#6ee7b7"),
+    ("Sky", "#7dd3fc"), ("Blue", "#a5b4fc"), ("Lilac", "#d8b4fe"), ("Orchid", "#f0abfc"), ("Silver", "#e5e7eb"),
+];
+
 #[component]
 fn Editor(profile: Rc<Theirs>, changed: Signal<bool>, leave: EventHandler<()>, page: bool) -> Element {
     let app = use_app();
@@ -310,6 +316,13 @@ fn Editor(profile: Rc<Theirs>, changed: Signal<bool>, leave: EventHandler<()>, p
                             small { class: "quiet", "None" }
                         } else {
                             button { class: "link", r#type: "button", onclick: move |_| color.set(String::new()), "No colour" }
+                            b { class: "in-color", style: crate::faces::name_color(&color()), "aria-hidden": "true", {if display.read().trim().is_empty() { crate::words::short(&profile.person.name).to_owned() } else { display.read().trim().to_owned() }} }
+                        }
+                        small { class: "quiet", "For your name and your profile. In a Space the colour of a role goes first." }
+                    }
+                    div { class: "swatches", role: "group", "aria-label": "Colours to choose from",
+                        for (called, one) in COLORS {
+                            button { key: "{one}", r#type: "button", style: "background:{one}", "aria-label": "{called}", title: "{called}", "aria-pressed": if color() == *one { "true" } else { "false" }, onclick: move |_| color.set((*one).into()) }
                         }
                     }
                     div { class: "row",
@@ -808,7 +821,7 @@ fn Friends(id: u32, parts: Parts, people: Vec<Person>) -> Element {
     let chosen = use_signal(|| people.iter().map(|person| Account { id: person.account, name: person.name.clone() }).collect::<Vec<_>>());
     use_effect(move || {
         let now = chosen.read().iter().map(|account| {
-            known.iter().find(|person| person.account == account.id).cloned().unwrap_or_else(|| Person { account: account.id, name: account.name.clone(), display: String::new(), avatar: None })
+            known.iter().find(|person| person.account == account.id).cloned().unwrap_or_else(|| Person { account: account.id, name: account.name.clone(), display: String::new(), avatar: None, color: None })
         }).collect();
         change(parts, id, |block| if let PageBlock::Friends { people, .. } = block && *people != now { *people = now });
     });

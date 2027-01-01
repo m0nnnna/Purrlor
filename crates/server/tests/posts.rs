@@ -591,7 +591,7 @@ async fn a_page_has_its_own_look_and_parts(db: PgPool) {
     let (wall, art, spicy) = (upload(&server, &mochi.token, &png(64, 64, 1)).await, upload(&server, &mochi.token, &png(64, 64, 2)).await, upload(&server, &mochi.token, &png(64, 64, 3)).await);
     let style = PageStyle { back: "#101010".into(), background: Background::Picture { file: wall.clone(), fit: Fit::Tile }, heading: Font::Pixel, effect: Effect::Hearts, ..PageStyle::default() };
     mochi.ok(look(Some(style.clone()))).await;
-    let someone = |account| Person { account, name: "@somebody:else.example".into(), display: "Not them".into(), avatar: None };
+    let someone = |account| Person { account, name: "@somebody:else.example".into(), display: "Not them".into(), avatar: None, color: None };
     let song = |url: &str| PageBlock::Song { title: String::new(), side: Side::Left, url: url.into(), player: Some(Player { provider: "evil".into(), id: "1".into() }) };
     mochi.ok(page_of(vec![
         PageBlock::Gallery { title: "Art".into(), side: Side::Right, albums: vec![Album { title: "Paws".into(), pieces: vec![Piece { file: art.clone(), ..Piece::default() }, Piece { file: spicy.clone(), mature: true, ..Piece::default() }], ..Album::default() }] },
@@ -847,6 +847,20 @@ async fn a_new_picture_is_heard_of_by_whoever_shows_the_old_one(db: PgPool) {
     assert_eq!(faced(&mut den.tofu.live).await, std::slice::from_ref(&mochi));
     assert_eq!(faced(&mut den.mochi.live).await, std::slice::from_ref(&mochi));
     assert_eq!(faces(&mut den.tofu, &[&mochi]).await, [(mochi.clone(), Some(face.media))]);
+    // The colour of their name is heard of the same way.
+    let paint = |color: &str| Action::ProfileChange { display: None, bio: None, color: Some(color.into()), avatar: None, banner: None, page: None, style: None, plain: false };
+    let painted = async |cat: &mut Cat| match cat.live.get(Query::Faces { names: vec![mochi.clone()] }).await.unwrap() {
+        Answer::People { mut people, .. } => people.remove(0).color,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(painted(&mut den.tofu).await.as_deref(), Some(""));
+    assert_eq!(den.mochi.no(paint("red;position:fixed")).await, Code::BadRequest);
+    for color in ["#ff8fab", ""] {
+        den.mochi.ok(paint(color)).await;
+        assert_eq!(faced(&mut den.tofu.live).await, std::slice::from_ref(&mochi));
+        assert_eq!(faced(&mut den.mochi.live).await, std::slice::from_ref(&mochi));
+        assert_eq!(painted(&mut den.tofu).await.as_deref(), Some(color));
+    }
     // Not whoever doesn't show them, and not for what isn't seen beside a name.
     den.mochi.ok(Action::ProfileChange { display: None, bio: Some("Naps".into()), color: None, avatar: None, banner: None, page: None, style: None, plain: false }).await;
     for live in [&mut den.luna.live, &mut den.tofu.live] {
@@ -1041,7 +1055,7 @@ async fn artists_take_commissions(db: PgPool) {
     let Den { server, mut mochi, mut luna, mut tofu, .. } = den(db).await;
     let example = upload(&server, &mochi.token, &png(20, 20, 1)).await;
     let (artist, buyer) = (mochi.id, luna.id);
-    let client = |account| Some(Person { account, name: String::new(), display: String::new(), avatar: None });
+    let client = |account| Some(Person { account, name: String::new(), display: String::new(), avatar: None, color: None });
     let job = Id::new();
     let block = |taking, title: &str, stage| PageBlock::Commissions {
         title: "Art".into(), side: Side::Right, taking, note: "Two at\na time".into(), stages: vec!["Waiting".into(), "Done".into()],

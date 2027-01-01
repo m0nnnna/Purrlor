@@ -171,6 +171,9 @@ fn Root() -> Element {
         if let (true, Some(client)) = (news["online"] == true, app.now()) {
             client.hurry();
         }
+        if news["write"] == true && app.now().is_some() {
+            app.go(At::Feed(purrlor_core::protocol::Feed::Home));
+        }
     });
     let start = use_callback(move |store: Store| {
         let note = |name| store.note(name).ok().flatten();

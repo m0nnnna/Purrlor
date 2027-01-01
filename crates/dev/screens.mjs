@@ -1287,6 +1287,10 @@ const parts = {
     await field(mochi, 'Name').fill('Comfrey <b>Green</b>');
     await field(mochi, 'About you').fill('I keep a hedge.\nAnd bees.');
     await mochi.locator('#profile-color').fill('#2e7d32');
+    await dialog.getByRole('button', { name: 'Sky', exact: true }).click();
+    await dialog.locator('.in-color', { hasText: 'Comfrey <b>Green</b>' }).waitFor();
+    assert.equal(await mochi.locator('#profile-color').inputValue(), '#7dd3fc');
+    await shot(mochi, 'name-color');
     const pick = async (name, width = 900, height = 300) => {
       const chooser = mochi.waitForEvent('filechooser');
       await dialog.getByRole('button', { name, exact: true }).click();
@@ -1325,12 +1329,33 @@ const parts = {
     await mochi.locator('.profile h3', { hasText: 'Comfrey <b>Green</b>' }).waitFor();
     await mochi.locator('.profile .banner img').waitFor();
     await mochi.locator('.profile > .avatar img').waitFor();
+    // Their name has its colour for others, in a chat and in the list of members.
+    await mochi.locator('.rail').getByRole('button', { name: 'Hedge' }).click();
+    await mochi.getByPlaceholder('Message #general').waitFor();
+    await say(mochi, 'Blue, if you look');
+    const inBlue = (name) => name.evaluate((name) => getComputedStyle(name).color.startsWith('oklch'));
+    const said = pepper.locator('.line', { hasText: 'Blue, if you look' }).locator('.name');
+    await eventually(() => inBlue(said), 'their name is blue');
+    assert.ok(await inBlue(pepper.locator('.member .name', { hasText: 'comfrey' })));
+    assert.ok(!(await inBlue(pepper.locator('.member .name', { hasText: 'mallow' }))));
+    // N is a letter where one writes, and a new post anywhere else.
+    const box = pepper.getByPlaceholder('Message #general');
+    await box.click();
+    await pepper.keyboard.press('n');
+    assert.equal(await box.inputValue(), 'n');
+    await box.fill('');
+    await box.blur();
+    await pepper.keyboard.press('n');
+    await pepper.waitForURL(`${origin}/following`);
+    await pepper.locator('#post-new-text:focus').waitFor();
+    assert.equal(await pepper.locator('#post-new-text').inputValue(), '');
+    await pepper.locator('.rail').getByRole('button', { name: 'Hedge' }).click();
     // Their own face is in the row of stories, also without a story.
     await mochi.goto(`${origin}/following`);
     await mochi.locator('.story.own .avatar img').waitFor();
     await mochi.getByRole('link', { name: 'You', exact: true }).click();
     await mochi.locator('.profile > .avatar img').waitFor();
-    assert.equal(await mochi.locator('.profile').evaluate((profile) => profile.style.getPropertyValue('--tint')), '#2e7d32');
+    assert.equal(await mochi.locator('.profile').evaluate((profile) => profile.style.getPropertyValue('--tint')), '#7dd3fc');
     // With nothing changed it just closes.
     await button(mochi, 'Edit profile').click();
     await field(mochi, 'About you').waitFor();
@@ -3440,6 +3465,11 @@ const parts = {
     await shot(page, 'security');
     await page.getByRole('tab', { name: 'Devices' }).click();
     await page.getByText('This device').waitFor();
+    await page.getByRole('button', { name: /^Rename / }).click();
+    await page.getByLabel('Name of this device').fill('The kitchen one');
+    await page.keyboard.press('Enter');
+    await page.locator('.things b', { hasText: 'The kitchen one' }).waitFor();
+    await page.getByText(/^Chrom.*This device/).waitFor();
     await page.getByRole('tab', { name: 'Look' }).click();
     await button(page, 'Light').click();
     await shot(page, 'light');

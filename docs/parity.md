@@ -79,3 +79,18 @@ app keeps data for it, its import (`docs/importing.md`).
 
 ## In neither
 Searching in DMs (the old app's search asks the server, which can't read them), calls in DMs, and approving followers.
+
+## Found when checking again (2027-01-01)
+
+The old app's code was gone through once more, screen by screen. What the list above had missed:
+
+- [x] A colour for one's name, in chats and beside posts, here and on other servers
+- [x] Naming one's devices
+- [x] N writes a new post from anywhere
+- [ ] How link previews show for oneself: with players, cards only, or plain links
+- [ ] Previews of links in DMs, for whoever turns them on
+- [ ] Music: repeat, shuffle, what is next, volume, and the keys and lock screen of the device
+- [ ] The installed web app: a count on its icon, sharing things into it, and a button that installs it
+- [ ] The feed without a connection
+- [ ] The desktop app: zoom, spelling, a menu on right click, media keys, and being away by the computer's own clock
+- [ ] Servers that follow releases or the newest version, and download images that are already built
