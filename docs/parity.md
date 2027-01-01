@@ -1,0 +1,70 @@
+# What the old Purrlor has and the new one doesn't yet
+
+The new Purrlor (`crates/`) doesn't replace the old one while anything is left open here (decided 2026-12-31).
+Tick a line in the commit that builds it. Each needs its tests, its place in `docs/protocol.md`, and, where the old
+app keeps data for it, its import (`docs/importing.md`).
+
+## Spaces
+- [ ] Calendar: events, who is going, month view, `.ics` files, announcing in a channel, a reminder 15 minutes before
+- [ ] Watch parties: an event with something to play, its start reminder, countdown and "Join now"
+- [ ] News page, shown once to everyone after it changes, with its own permission
+- [ ] NSFW channels: a tag in the list, and a warning the first time
+- [ ] Dragging channels and categories, and one's own order of Spaces on the rail
+- [ ] Finding public Spaces on other servers
+- [ ] Welcome guide for a new account, and opening it again
+
+## Chat
+- [ ] Reminders for messages, and a page that lists them
+- [ ] Edit history
+- [ ] Colours in code blocks
+- [ ] Swipe to reply on a phone
+- [ ] Slash commands: `/me`, `/shrug`, `/nick`, `/topic`, `/invite`, `/kick`, `/ban`, `/unban`, `/leave`, `/spoiler`
+- [ ] Stickers
+- [ ] Emotes for the whole server, which its moderators can hide, and the ones used lately
+- [ ] `!bug` reports to the admins, by project, open or resolved
+- [ ] One's own word for "typing"
+
+## Notifications
+- [ ] Keywords
+- [ ] Separate switches for likes, comments and follows
+- [ ] Telling someone they were followed
+- [ ] Message sounds: nine styles, for sent and incoming, with their own volume
+- [ ] The ticker along the bottom
+
+## People and pages
+- [ ] Followers, and whom someone follows
+- [ ] Posts one has liked
+- [ ] Badges: coloured pills that admins give and people arrange
+- [ ] Commissions on a page: offers, requests, and hearing of them
+- [ ] Lists of videos on a page
+- [ ] Tagging people in pictures
+
+## Calls
+- [ ] Watch Together and Listen Together
+- [ ] Mic test
+- [ ] Switches for noise suppression, echo cancellation and automatic volume, and one volume for everyone
+- [ ] Keys for mute and deafen in the browser
+- [ ] A shared screen in a window of its own
+
+## Look
+- [ ] One's own CSS, with the old themes to start from
+- [ ] Less drawing for weak machines
+- [ ] IRC mode
+- [ ] A background for the feed
+- [ ] The clock above the members
+
+## Visitors and new people
+- [ ] Pages of streams and videos for people who aren't signed in, and how many are online
+- [ ] Trying it without an account (the tour with made-up data)
+
+## Running a server
+- [ ] Signing up with a confirmed email address
+- [ ] `purrlor errors` and `purrlor metrics`
+- [ ] Bug reports, badges and the server's emotes in Server admin
+
+## Other programs
+- [ ] The terminal app
+
+## Different on purpose
+- Checking devices with emoji: DMs use MLS, with a recovery key (`docs/protocol.md`).
+- Encrypted channels: only DMs are end-to-end encrypted.
