@@ -455,6 +455,93 @@ async fn an_open_space_shows_its_posts_to_others(db: PgPool) {
     tofu.ok(Action::FollowSpace { space, following: false, server: None }).await;
 }
 
+#[sqlx::test]
+async fn comments_are_reposted_and_quoted(db: PgPool) {
+    let Den { server, space, mut mochi, mut luna, mut tofu } = den(db).await;
+    let show = |of: Id, comment: Id, audience: Audience, text: &str| { let post = Id::new(); (post, Action::CommentRepost { post, of, comment, audience, text: text.into(), files: vec![], nsfw: false, warning: String::new() }) };
+    let post = mochi.post(Audience::Public, "a question").await;
+    let comment = luna.comment(post, "# An answer", None).await;
+    let other = luna.comment(post, "another", None).await;
+    let (bare, share) = show(post, comment, Audience::Public, "");
+    tofu.ok(share.clone()).await;
+    // Sent again after a lost answer it is the same one, and there is one of them at most.
+    tofu.ok(share).await;
+    assert_eq!(tofu.no(show(post, comment, Audience::Public, " ").1).await, Code::Conflict);
+    let (quote, say) = show(post, comment, Audience::SignedIn, "well said");
+    tofu.ok(say).await;
+    // Each with the comment, who it answers, and its counts.
+    for id in [bare, quote] {
+        let (there, _) = mochi.one(id).await.unwrap();
+        let remark = there.remark.unwrap();
+        assert!(there.repost && there.original.is_none());
+        assert_eq!((remark.comment.text.as_str(), remark.comment.by.name.as_str(), remark.to.name.as_str(), remark.post, remark.audience), ("# An answer", "@luna:purr.example", "@mochi:purr.example", post, Audience::Public));
+        assert_eq!((remark.comment.reposts, remark.comment.reposted), (2, None));
+    }
+    let comments = tofu.one(post).await.unwrap().1;
+    assert_eq!(comments.iter().map(|comment| (comment.reposts, comment.reposted)).collect::<Vec<_>>(), [(2, Some(bare)), (0, None)]);
+    assert_eq!(mochi.one(post).await.unwrap().0.reposts, 0, "the post itself wasn't");
+    // A quote of the quote shows both, and a feed has them too.
+    let over = mochi.repost(Audience::SignedIn, "look", quote).await.unwrap();
+    let feed = luna.page(Feed::Everyone, None).await.0;
+    let of = |id: Id| feed.iter().find(|post| post.id == id).unwrap();
+    assert_eq!(of(over).original.as_ref().unwrap().remark.as_ref().unwrap().comment.id, comment);
+    assert_eq!(of(bare).remark.as_ref().unwrap().comment.id, comment);
+    // Its author hears of it, and not the one whose post it is on.
+    let heard: Vec<_> = luna.activity().await.into_iter().map(|one| (one.what, one.post, one.about, one.quote, one.remark, one.text)).collect();
+    assert_eq!(heard, [(Happened::Repost, post, Some(quote), true, true, "well said".into()), (Happened::Repost, post, Some(bare), false, true, "An answer".into())]);
+    assert_eq!(mochi.activity().await.iter().filter(|one| one.what == Happened::Repost).count(), 0);
+    // Of a post it is said the same way.
+    luna.repost(Audience::Public, "mine now", post).await.unwrap();
+    luna.repost(Audience::Public, "", post).await.unwrap();
+    assert_eq!(mochi.activity().await.into_iter().filter(|one| one.what == Happened::Repost).map(|one| (one.quote, one.remark, one.text)).collect::<Vec<_>>(), [(false, false, "a question".into()), (true, false, "mine now".into())]);
+    // Visitors aren't shown comments.
+    let public = server.http.get(format!("http://{}/api/v1/public/feed", server.address)).send().await.unwrap().text().await.unwrap();
+    assert!(public.contains("a question") && !public.contains("An answer") && !public.contains(&bare.to_string()), "{public}");
+
+    // It goes no further than the post it is on.
+    let few = mochi.post(Audience::Followers, "for friends").await;
+    let word = mochi.comment(few, "psst", None).await;
+    assert_eq!(tofu.no(show(few, word, Audience::Public, "").1).await, Code::NotFound);
+    assert_eq!(mochi.no(show(few, word, Audience::Public, "").1).await, Code::Forbidden);
+    let inside = mochi.post(Audience::Space(space), "for the den").await;
+    let word = luna.comment(inside, "ours", None).await;
+    assert_eq!(luna.no(show(inside, word, Audience::Public, "").1).await, Code::Forbidden);
+    let (ours, share) = show(inside, word, Audience::Space(space), "");
+    luna.ok(share).await;
+    assert_eq!(mochi.one(ours).await.unwrap().0.remark.unwrap().comment.text, "ours");
+    assert!(!tofu.sees(ours).await);
+    assert_eq!(tofu.no(show(post, Id::new(), Audience::Public, "").1).await, Code::NotFound);
+    assert_eq!(tofu.no(show(inside, comment, Audience::Public, "").1).await, Code::NotFound);
+    assert_eq!(luna.no(Action::PostAudience { post: ours, audience: Audience::Public }).await, Code::Forbidden);
+    tofu.ok(Action::PostAudience { post: quote, audience: Audience::Public }).await;
+    mochi.ok(Action::PostAudience { post: inside, audience: Audience::Space(space) }).await;
+
+    // Taken back, edited, gone.
+    tofu.ok(Action::PostDelete { post: bare }).await;
+    assert_eq!(tofu.one(post).await.unwrap().1.iter().map(|comment| (comment.reposts, comment.reposted)).collect::<Vec<_>>(), [(1, None), (0, None)]);
+    let (again, share) = show(post, comment, Audience::Public, "");
+    tofu.ok(share).await;
+    luna.ok(Action::CommentEdit { post, comment, text: "better".into() }).await;
+    assert_eq!(mochi.one(again).await.unwrap().0.remark.unwrap().comment.text, "better");
+    luna.ok(Action::CommentDelete { post, comment }).await;
+    assert!(!mochi.sees(again).await && !tofu.sees(again).await);
+    let (left, _) = mochi.one(quote).await.unwrap();
+    assert!(left.repost && left.remark.is_none() && left.text == "well said");
+    assert_eq!(luna.activity().await.iter().filter(|one| one.what == Happened::Repost).count(), 0);
+    // With the post the comment goes too.
+    let (last, share) = show(post, other, Audience::Public, "");
+    tofu.ok(share).await;
+    mochi.ok(Action::PostDelete { post }).await;
+    assert!(!tofu.sees(last).await);
+    // A Space goes with what was shared in it.
+    let wide = mochi.post(Audience::Public, "wide").await;
+    let word = mochi.comment(wide, "hear", None).await;
+    luna.ok(show(wide, word, Audience::Space(space), "").1).await;
+    assert_eq!(mochi.one(wide).await.unwrap().1[0].reposts, 1);
+    mochi.ok(Action::SpaceDelete { space }).await;
+    assert_eq!(mochi.one(wide).await.unwrap().1[0].reposts, 0);
+}
+
 /// Everything posted while others read turns up exactly once, in order, whichever way it is read.
 #[sqlx::test]
 async fn pages_miss_and_repeat_nothing_while_people_post(db: PgPool) {

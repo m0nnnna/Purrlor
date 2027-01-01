@@ -62,12 +62,12 @@ pub fn LinksInDms() -> Element {
 const THOUGHT: Duration = Duration::from_millis(2500);
 
 /// Above the box, what the links in it will show. One that is taken out goes to `bare`, until the message is sent.
-/// `space` is where it is written, unless that is a DM: there the server only looks for whoever allowed it.
+/// `space` is where it is written, unless that is a `post` or a DM: there the server only looks for whoever allowed it.
 #[component]
-pub fn Ahead(space: Option<Id>, text: Signal<String>, bare: Signal<Vec<String>>) -> Element {
+pub fn Ahead(space: Option<Id>, #[props(default)] post: bool, text: Signal<String>, bare: Signal<Vec<String>>) -> Element {
     let app = use_app();
     let previews = use_previews();
-    let wanted = previews.show != LinksAs::Links && (space.is_some() || previews.dms);
+    let wanted = previews.show != LinksAs::Links && (space.is_some() || post || previews.dms);
     let mut links = use_signal(Vec::<String>::new);
     // None while the server looks, and then what it found, if anything.
     let looked = use_signal(BTreeMap::<String, Option<Option<Embed>>>::new);
@@ -90,14 +90,14 @@ pub fn Ahead(space: Option<Id>, text: Signal<String>, bare: Signal<Vec<String>>)
             if all.iter().any(unsure) {
                 let sure: Vec<String> = all.iter().filter(|link| !unsure(link)).cloned().collect();
                 links.set(sure.clone());
-                look(app, space, sure, looked).await;
+                look(app, (space, post), sure, looked).await;
                 sleep(THOUGHT).await;
                 if turn() != now {
                     return;
                 }
             }
             links.set(all.clone());
-            look(app, space, all, looked).await;
+            look(app, (space, post), all, looked).await;
         });
     });
     let shown: Vec<(String, Option<Embed>)> = if wanted {
@@ -132,12 +132,12 @@ pub fn Ahead(space: Option<Id>, text: Signal<String>, bare: Signal<Vec<String>>)
 }
 
 /// Asks the server what these links say, each once.
-async fn look(app: App, space: Option<Id>, mut links: Vec<String>, mut looked: Signal<BTreeMap<String, Option<Option<Embed>>>>) {
+async fn look(app: App, (space, post): (Option<Id>, bool), mut links: Vec<String>, mut looked: Signal<BTreeMap<String, Option<Option<Embed>>>>) {
     let previews = app.look(|store| store.previews());
     links.retain(|link| !looked.peek().contains_key(link));
-    let Some(client) = app.now().filter(|_| !links.is_empty() && previews.show != LinksAs::Links && (space.is_some() || previews.dms)) else { return };
+    let Some(client) = app.now().filter(|_| !links.is_empty() && previews.show != LinksAs::Links && (space.is_some() || post || previews.dms)) else { return };
     looked.write().extend(links.iter().map(|link| (link.clone(), None)));
-    let embeds = match client.get(Query::LinksLook { links: links.clone(), space }).await {
+    let embeds = match client.get(Query::LinksLook { links: links.clone(), space, post }).await {
         Ok(Answer::LinksLook { embeds }) => embeds,
         _ => Vec::new(),
     };

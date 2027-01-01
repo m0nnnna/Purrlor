@@ -1,8 +1,8 @@
 //! Posts, stories, profiles and keys: what changed here, told to every server that may know it, and what others
 //! tell. Posts of other servers are stored as they come, so that reading a feed waits for nobody.
-use std::{collections::BTreeSet, time::Duration};
+use std::{collections::{BTreeSet, HashMap}, time::Duration};
 
-use purrlor_protocol::{Account, Answer, Audience, Code, Embed, File, Id, MAX_BIO, MAX_BLOCKS, MAX_DISPLAY, MAX_POST_FILES, MAX_STORY, MAX_TEXT, MAX_TITLE, MAX_WARNING, News, Page, PageBlock, PageStyle, Person, Post, Profile, SIGNED_IN, STORY_LIFE, Shows, encode, hash_of, is_color, is_hash};
+use purrlor_protocol::{Account, Answer, Audience, Code, Embed, File, Id, MAX_BIO, MAX_BLOCKS, MAX_COMMENT, MAX_DISPLAY, MAX_POST_FILES, MAX_STORY, MAX_TEXT, MAX_TITLE, MAX_WARNING, News, Page, PageBlock, PageStyle, Person, Post, Profile, Remark, SIGNED_IN, STORY_LIFE, Shows, encode, hash_of, is_color, is_hash};
 use sqlx::{PgConnection, types::Uuid};
 use tokio::time::timeout;
 
@@ -122,6 +122,13 @@ pub async fn items(app: &App, peer: &Peer, part: &[(String, Id)]) -> Result<Vec<
     news.extend(there.into_iter().rev().map(|post| News::Post(Box::new(post))));
     news.extend(gone);
 
+    let asked = of("comment");
+    if !asked.is_empty() {
+        let held: Vec<Uuid> = sqlx::query_scalar("select comment from comments_lent where server = $1 and comment = any($2)").bind(&peer.domain).bind(&asked).fetch_all(&mut *db).await?;
+        let mut there = comments(app, &mut db, &held).await?;
+        news.extend(asked.into_iter().map(|id| there.remove(&id).map_or(News::CommentGone { id: Id(id) }, |remark| News::Comment(Box::new(remark)))));
+    }
+
     let asked = of("story");
     type Row = (Uuid, Uuid, i64, String, Option<Vec<u8>>);
     let rows: Vec<Row> = sqlx::query_as(concat!("select s.id, s.account, s.at, s.text, s.file from stories s join accounts a on a.id = s.account where s.id = any($2) and a.server is null and ", live!("s"), " and ($3 or ", followed!("s.account"), ") order by s.at"))
@@ -155,9 +162,41 @@ async fn outside(app: &App, db: &mut PgConnection, peer: &Peer, posts: &mut Vec<
         if post.original.as_deref_mut().is_some_and(|shown| !goes(shown)) {
             post.original = None;
         }
+        // The post it is on is only named.
+        if let Some(remark) = post.remark.as_deref_mut().filter(|remark| matches!(remark.audience, Audience::Space(space) if !inside.contains(&space.0))) {
+            remark.audience = Audience::SignedIn;
+        }
         goes(post)
     });
     Ok(())
+}
+
+/// Comments on posts here as any server may hold them, without anything about one person.
+async fn comments(app: &App, db: &mut PgConnection, ids: &[Uuid]) -> Result<HashMap<Uuid, Remark>> {
+    let ours: Vec<Uuid> = sqlx::query_scalar("select c.id from comments c join posts p on p.id = c.post where c.id = any($1) and p.home is null").bind(ids).fetch_all(&mut *db).await?;
+    let mut there = posts::remarks(app, db, None, &ours).await?;
+    there.retain(|_, remark| {
+        // Nobody there has to be in the Space.
+        if remark.open {
+            (remark.audience, remark.open) = (Audience::SignedIn, false);
+        }
+        remark.audience.is_wide()
+    });
+    Ok(there)
+}
+
+/// A comment another server asks for, to show it in a post there. It hears when that changes.
+pub async fn lend_comment(app: &App, peer: &Peer, post: Id, comment: Id) -> Result<Answer> {
+    let mut tx = app.db.begin().await?;
+    // Held, or what changes now would be told to nobody.
+    sqlx::query("select from comments where id = $1 for share").bind(comment.0).execute(&mut *tx).await?;
+    let remark = comments(app, &mut tx, &[comment.0]).await?.remove(&comment.0).filter(|remark| remark.post == post && (remark.audience != Audience::SignedIn || peer.knows(SIGNED_IN))).ok_or(Code::NotFound)?;
+    let mut on = posts::plain(app, &mut tx, &[post.0]).await?;
+    outside(app, &mut tx, peer, &mut on).await?;
+    sqlx::query("insert into comments_lent (comment, server) values ($1, $2) on conflict do nothing").bind(comment.0).bind(&peer.domain).execute(&mut *tx).await?;
+    tx.commit().await?;
+    let post = on.pop().ok_or(Code::NotFound)?;
+    Ok(Answer::Post { post: Box::new(post), comments: vec![remark.comment], more: false, files: Default::default() })
 }
 
 /// An answer for someone of another server, as that can take it. It is remembered which posts were in it, so that the
@@ -246,6 +285,16 @@ async fn one(app: &App, peer: &Peer, item: News) -> Result<()> {
                 sqlx::query("insert into stories (id, account, at, text, file, hash) values ($1, $2, $3, $4, $5, $6) on conflict do nothing").bind(id.0).bind(by.account.0).bind(at.min(now())).bind(text).bind(file.map(|file| encode(&*file))).bind(hash).execute(&mut *tx).await?;
                 tx.commit().await?;
             }
+        }
+        News::Comment(remark) => {
+            let held: bool = sqlx::query_scalar("select exists (select from comments_away where comment = $1 and home = $2)").bind(remark.comment.id.0).bind(&peer.domain).fetch_one(&mut *tx).await?;
+            if held {
+                store_remark(app, &mut tx, peer, &remark).await?;
+                tx.commit().await?;
+            }
+        }
+        News::CommentGone { id } => {
+            drop_remarks(app, peer, vec![id.0], tx).await?;
         }
         News::StoryGone { id } => {
             sqlx::query("delete from stories s using accounts a where s.id = $1 and a.id = s.account and a.server = $2").bind(id.0).bind(&peer.domain).execute(&mut *tx).await?;
@@ -350,6 +399,63 @@ fn sane(post: &Post) -> bool {
         && post.video.as_ref().is_none_or(|video| video.title.chars().count() <= MAX_TITLE && !video.title.trim().is_empty())
 }
 
+/// Stores a comment on a post of a peer, to show it in posts here. False if it isn't that server's to say.
+pub async fn store_remark(app: &App, db: &mut PgConnection, peer: &Peer, remark: &Remark) -> Result<bool> {
+    let comment = &remark.comment;
+    let fine = comment.text.chars().count() <= MAX_COMMENT && comment.files.len() <= MAX_POST_FILES && comment.files.iter().all(File::has_sane_people) && comment.mentions.len() <= 100;
+    let space = match remark.audience {
+        Audience::Public | Audience::SignedIn => None,
+        Audience::Space(space) => Some(space.0),
+        _ => return Ok(false),
+    };
+    // Of a post that is known to be somewhere else, or here, it has nothing to say.
+    let may = match space {
+        Some(space) => sqlx::query_scalar("select exists (select from spaces where id = $1 and home = $2)").bind(space).bind(&peer.domain).fetch_one(&mut *db).await?,
+        None => peer.owns(&remark.to.name) || sqlx::query_scalar("select exists (select from posts where id = $1 and home = $2)").bind(remark.post.0).bind(&peer.domain).fetch_one(&mut *db).await?,
+    };
+    let elsewhere: bool = sqlx::query_scalar("select exists (select from posts where id = $1 and home is distinct from $2) or exists (select from comments where id = $3) or exists (select from comments_away where comment = $3 and (home <> $2 or post <> $1))")
+        .bind(remark.post.0).bind(&peer.domain).bind(comment.id.0).fetch_one(&mut *db).await?;
+    if !may || elsewhere || !fine || !store_person(app, db, peer, &remark.to).await? || !store_person(app, db, peer, &comment.by).await? {
+        return Ok(false);
+    }
+    for file in &comment.files {
+        if !files::note(app, db, &peer.domain, file).await? {
+            return Ok(false);
+        }
+    }
+    let mut kept = remark.clone();
+    (kept.comment.liked, kept.comment.reposted, kept.comment.reply) = (false, None, None);
+    (kept.comment.likes, kept.comment.reposts) = (kept.comment.likes.max(0), kept.comment.reposts.max(0));
+    sqlx::query("insert into comments_away (comment, post, home, space, remark) values ($1, $2, $3, $4, $5) on conflict (comment) do update set space = $4, remark = $5")
+        .bind(comment.id.0).bind(remark.post.0).bind(&peer.domain).bind(space.filter(|_| !remark.open)).bind(encode(&kept)).execute(&mut *db).await?;
+    sqlx::query("insert into posts_away (post, home) values ($1, $2) on conflict do nothing").bind(remark.post.0).bind(&peer.domain).execute(db).await?;
+    Ok(true)
+}
+
+/// Lets go of comments that aren't there any more, and of the posts that show nothing without them.
+async fn drop_remarks(app: &App, peer: &Peer, gone: Vec<Uuid>, mut tx: sqlx::Transaction<'_, sqlx::Postgres>) -> Result<()> {
+    let bare: Vec<Uuid> = sqlx::query_scalar("select p.id from posts p join comments_away w on w.comment = p.of_comment where w.comment = any($1) and w.home = $2 and p.bare").bind(&gone).bind(&peer.domain).fetch_all(&mut *tx).await?;
+    sqlx::query("delete from comments_away where comment = any($1) and home = $2").bind(&gone).bind(&peer.domain).execute(&mut *tx).await?;
+    tx.commit().await?;
+    for id in bare {
+        app.notifier.tell(Job::PostGone(Id(id)));
+    }
+    app.peers.touched();
+    Ok(())
+}
+
+/// The comment a post of a peer shows, and the post that is on: if it is here, or that peer's to say.
+async fn remark_of(app: &App, db: &mut PgConnection, peer: &Peer, remark: &Remark) -> Result<Option<(Uuid, Uuid)>> {
+    let pair = (remark.comment.id.0, remark.post.0);
+    let here: bool = sqlx::query_scalar("select exists (select from comments c join posts p on p.id = c.post where c.id = $1 and c.post = $2 and p.home is null)").bind(pair.0).bind(pair.1).fetch_one(&mut *db).await?;
+    if here || store_remark(app, db, peer, remark).await? {
+        return Ok(Some(pair));
+    }
+    // Of a third server's only what is here already.
+    let known: bool = sqlx::query_scalar("select exists (select from comments_away where comment = $1 and post = $2)").bind(pair.0).bind(pair.1).fetch_one(db).await?;
+    Ok(known.then_some(pair))
+}
+
 /// Stores a post of a peer, or how it is now. True if it is new here.
 pub async fn store_post(app: &App, db: &mut PgConnection, peer: &Peer, post: &Post) -> Result<bool> {
     let (name, space) = match post.audience {
@@ -390,6 +496,10 @@ pub async fn store_post(app: &App, db: &mut PgConnection, peer: &Peer, post: &Po
         let now: bool = here || sqlx::query_scalar("select exists (select from posts where id = $1)").bind(shown.id.0).fetch_one(&mut *db).await?;
         original = now.then_some(shown.id.0);
     }
+    let remark = match &post.remark {
+        Some(remark) if post.repost && original.is_none() => remark_of(app, db, peer, remark).await?,
+        _ => None,
+    };
     let (kept, embeds, mentions) = ((!post.files.is_empty()).then(|| encode(&post.files)), (!post.embeds.is_empty()).then(|| encode(&post.embeds)), (!post.mentions.is_empty()).then(|| encode(&post.mentions)));
     let (title, duration, thumbnail, views) = post.video.as_ref().map_or((None, None, None, 0), |video| (Some(video.title.trim()), Some(video.duration.min(i32::MAX as u32) as i32), Some(encode(&video.thumbnail)), video.views.max(0)));
     let (likes, comments, reposts) = (post.likes.max(0), post.comments.max(0), post.reposts.max(0));
@@ -402,10 +512,10 @@ pub async fn store_post(app: &App, db: &mut PgConnection, peer: &Peer, post: &Po
         sqlx::query("insert into posts (id, account, n, at, audience, space, text, repost, bare, home) values ($1, $2, $3, $4, $5, $6, '', $7, $8, $9)")
             .bind(post.id.0).bind(post.by.account.0).bind(n).bind(post.at.min(now())).bind(name).bind(space).bind(post.repost).bind(post.repost && post.text.trim().is_empty() && post.files.is_empty()).bind(&peer.domain).execute(&mut *db).await?;
     }
-    sqlx::query("update posts set audience = $2, space = $3, text = $4, edited = $5, files = $6, embeds = $7, mentions = $8, original = coalesce($9, original), likes = $10, comments = $11, reposts = $12, title = $13, duration = $14, thumbnail = $15, views = $16, nsfw = $18, hidden_there = $19, warning = $20, open = $21, of_space = $22, place = $23 where id = $1 and account = $17")
+    sqlx::query("update posts set audience = $2, space = $3, text = $4, edited = $5, files = $6, embeds = $7, mentions = $8, original = coalesce($9, original), likes = $10, comments = $11, reposts = $12, title = $13, duration = $14, thumbnail = $15, views = $16, nsfw = $18, hidden_there = $19, warning = $20, open = $21, of_space = $22, place = $23, of_comment = $24, of_post = $25 where id = $1 and account = $17")
         .bind(post.id.0).bind(name).bind(space).bind(&post.text).bind(post.edited).bind(kept).bind(embeds).bind(mentions).bind(original.filter(|_| post.repost)).bind(likes).bind(comments).bind(reposts)
-        .bind(title).bind(duration).bind(thumbnail).bind(views).bind(post.by.account.0).bind(post.nsfw || !post.warning.is_empty()).bind(post.hidden).bind(post.warning.trim()).bind(space.is_some() && post.open.is_some()).bind(from.map(|from| from.id.0)).bind(place).execute(&mut *db).await?;
-    let shown: Vec<&File> = post.files.iter().chain(post.video.iter().map(|video| &video.thumbnail)).chain(post.embeds.iter().flat_map(Embed::files)).collect();
+        .bind(title).bind(duration).bind(thumbnail).bind(views).bind(post.by.account.0).bind(post.nsfw || !post.warning.is_empty()).bind(post.hidden).bind(post.warning.trim()).bind(space.is_some() && post.open.is_some()).bind(from.map(|from| from.id.0)).bind(place).bind(remark.map(|(id, _)| id)).bind(remark.map(|(_, post)| post)).execute(&mut *db).await?;
+    let shown: Vec<&File> = post.files.iter().chain(post.remark.iter().filter(|_| remark.is_some()).flat_map(|remark| &remark.comment.files)).chain(post.video.iter().map(|video| &video.thumbnail)).chain(post.embeds.iter().flat_map(Embed::files)).collect();
     files::show(app, db, &peer.domain, post.id.0, &shown, false).await?;
     Ok(there.is_none())
 }
@@ -437,9 +547,10 @@ pub async fn tidy(app: &App) -> Result<()> {
             and not exists (select from follows f join accounts a on a.id = f.account where f.person = p.account and a.server is null)
             and not exists (select from space_follows where space = p.of_space)
             and not exists (select from peers where domain = p.home and everyone and theirs)
-            and not exists (select from posts r where r.original = p.id)
+            and not exists (select from posts r where r.original = p.id or r.of_post = p.id)
             and not exists (select from activity x where x.post = p.id and x.at > $1)",
     ).bind(now() - RECENT).execute(&app.db).await?;
+    sqlx::query("delete from comments_away w where not exists (select from posts where of_comment = w.comment)").execute(&app.db).await?;
     sqlx::query("delete from posts_lent where at < now() - interval '60 days'").execute(&app.db).await?;
     Ok(())
 }
@@ -451,6 +562,8 @@ pub async fn forget_server(app: &App, domain: &str) -> Result<()> {
     for query in [
         "delete from posts where home = $1",
         "delete from posts_lent where server = $1",
+        "delete from comments_away where home = $1",
+        "delete from comments_lent where server = $1",
         "delete from posts_away where home = $1",
         "delete from lent where server = $1",
         "delete from stories s using accounts a where a.id = s.account and a.server = $1",

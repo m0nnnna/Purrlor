@@ -426,6 +426,7 @@ async fn answered(app: &App, peer: &Arc<Peer>, ask: PeerAsk) -> Result<FromServe
         PeerAsk::Find { text } => Ok(FromServer::Got { id: 0, answer: people::find_for(app, peer, &text).await? }),
         PeerAsk::Spaces { text } => Ok(FromServer::Got { id: 0, answer: people::spaces_for(app, peer, &text).await? }),
         PeerAsk::Faces { names } => Ok(FromServer::Got { id: 0, answer: people::faces_for(app, peer, &names).await? }),
+        PeerAsk::Comment { post, comment } => Ok(FromServer::Got { id: 0, answer: news::lend_comment(app, peer, post, comment).await? }),
         PeerAsk::Directory { known } => Ok(FromServer::Got { id: 0, answer: crate::directory::answer_for(app, &known).await? }),
         PeerAsk::Tell { told } => {
             send::heard(app, peer, told).await?;

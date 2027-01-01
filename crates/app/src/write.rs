@@ -2,11 +2,11 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use purrlor_core::{protocol::{Action, Audience, File, Id, MAX_POST_FILES, MAX_TEXT, MAX_TITLE, Permission, Post, Shows, Tagged}, text};
+use purrlor_core::{protocol::{Action, Audience, File, Id, MAX_POST_FILES, MAX_TEXT, MAX_TITLE, Permission, Post, Remark, Shows, Tagged}, text};
 use serde_json::{Value, json};
 
 use crate::{
-    chat::done, emotes::{self, Emotes, Picker, Suggestions}, mentions::{self, Offer, Offers}, nsfw::{self, Toggle, Warn}, page, social::{allowed, audience_name, audiences, handle, home, timed_out, use_social},
+    chat::done, emotes::{self, Emotes, Picker, Suggestions}, later::{Later, What}, mentions::{self, Offer, Offers}, nsfw::{self, Toggle, Warn}, page, social::{allowed, audience_name, audiences, handle, home, timed_out, use_social},
     state::{App, use_app}, tags::Tagger, ui::{Field, Icon, Pick}, upload::{Chosen, Sending, limit, use_uploads_checked},
     video::{ThumbChoice, is_playable, part, use_thumbnail},
 };
@@ -68,6 +68,9 @@ pub fn Writer(
     /// A video of the post may be as large as a video of WATCH.
     #[props(default)]
     videos: bool,
+    /// Links in it will show what they lead to.
+    #[props(default)]
+    links: bool,
     /// Told what is attached.
     onfiles: Option<EventHandler<Vec<Sending>>>,
     children: Element,
@@ -77,6 +80,7 @@ pub fn Writer(
     let kept: Value = use_hook(|| app.note(&draft).and_then(|note| serde_json::from_str(&note).ok()).unwrap_or_default());
     let first = use_hook(|| kept["text"].as_str().unwrap_or_default().to_owned());
     let mut text = use_signal(|| first.clone());
+    let mut bare = use_signal(Vec::<String>::new);
     let field = format!("{id}-text");
     let emotes = use_memo(use_reactive!(|space| emotes_of(app, space)));
     use_context_provider(|| Emotes(emotes));
@@ -115,12 +119,13 @@ pub fn Writer(
             if files.peek().iter().any(|one| one.file.is_none()) {
                 return app.say("Wait for the files, or remove them.");
             }
-            let now = text::with_emotes(text.peek().trim(), &emotes.peek());
+            let now = text::without_embeds(&text::with_emotes(text.peek().trim(), &emotes.peek()), &bare.peek());
             let sent: Vec<File> = files.peek().iter().filter_map(|one| one.file.clone()).collect();
             if (now.is_empty() && sent.is_empty() && !empty) || now.chars().count() > most || !onsend.call((now, sent)) {
                 return;
             }
             files.write().clear();
+            bare.write().clear();
             text.set(String::new());
             keep.call(());
             page::call("put", &[json!(field), json!("")]);
@@ -200,6 +205,9 @@ pub fn Writer(
             if let Some((begun, found)) = offered {
                 Offers { field: field.clone(), begun, found }
             }
+            if links && text.read().contains("://") {
+                Later { what: What::InPost(text, bare) }
+            }
             Chosen { files, ontag: move |key| { social.load_follows(app, addresses); tagging.set(Some(key)); } }
             div { class: "under",
                 if attach {
@@ -222,13 +230,14 @@ pub fn Writer(
     }
 }
 
-/// The box for a new post. In a Space's feed it posts there, and `repost` is shown inside it.
+/// The box for a new post. In a Space's feed it posts there, and `repost` or `remark` is shown inside it.
 #[component]
-pub fn Compose(#[props(default)] space: Option<Id>, repost: Option<Rc<Post>>, onsent: Option<EventHandler<()>>) -> Element {
+pub fn Compose(#[props(default)] space: Option<Id>, repost: Option<Rc<Post>>, remark: Option<Rc<Remark>>, onsent: Option<EventHandler<()>>) -> Element {
     let app = use_app();
     let social = use_social();
-    let original = repost.as_ref().map(|post| (post.id, post.audience));
-    let open = repost.as_ref().is_some_and(|post| post.open.is_some());
+    let of = remark.as_ref().map(|remark| (remark.post, remark.comment.id));
+    let original = repost.as_ref().map(|post| (post.id, post.audience)).or(remark.as_ref().map(|remark| (remark.comment.id, remark.audience)));
+    let open = repost.as_ref().is_some_and(|post| post.open.is_some()) || remark.as_ref().is_some_and(|remark| remark.open);
     let mut options = audiences(app);
     if let Some((_, audience)) = original {
         options.retain(|to| to.may_repost_open(audience, open));
@@ -264,7 +273,7 @@ pub fn Compose(#[props(default)] space: Option<Id>, repost: Option<Rc<Post>>, on
     let mut title = use_signal(String::new);
     let thumb = use_hook(|| format!("watch-thumb-{}", Id::new()));
     let mut thumbnail = use_thumbnail(thumb.clone());
-    let one = repost.is_none().then(|| watchable(&attached.read())).flatten();
+    let one = original.is_none().then(|| watchable(&attached.read())).flatten();
     let mut stilled = use_hook(|| CopyValue::new(None::<u64>));
     use_effect({
         let thumb = thumb.clone();
@@ -312,7 +321,11 @@ pub fn Compose(#[props(default)] space: Option<Id>, repost: Option<Rc<Post>>, on
             }
             None => None,
         };
-        social.act(app, Action::PostCreate { post: Id::new(), audience, text, files, repost: original.map(|(post, _)| post), video, nsfw: marked.replace(false), warning: nsfw::warned(warning.replace(None).as_deref()) });
+        let (post, nsfw, warning) = (Id::new(), marked.replace(false), nsfw::warned(warning.replace(None).as_deref()));
+        social.act(app, match of {
+            Some((of, comment)) => Action::CommentRepost { post, of, comment, audience, text, files, nsfw, warning },
+            None => Action::PostCreate { post, audience, text, files, repost: original.map(|(post, _)| post), video, nsfw, warning },
+        });
         watched.set(false);
         title.set(String::new());
         if let Some(onsent) = onsent {
@@ -336,8 +349,8 @@ pub fn Compose(#[props(default)] space: Option<Id>, repost: Option<Rc<Post>>, on
     };
     rsx! {
         Writer {
-            id: id.clone(), draft: format!("draft {id}"), label: if repost.is_some() { "Add your words" } else { "Write a post" }, most: MAX_TEXT, attach, space: inside,
-            focus: repost.is_some(), button: "Post", onsend: send, videos: repost.is_none(),
+            id: id.clone(), draft: format!("draft {id}"), label: if original.is_some() { "Add your words" } else { "Write a post" }, most: MAX_TEXT, attach, space: inside,
+            focus: original.is_some(), button: "Post", onsend: send, videos: original.is_none(), links: true,
             onfiles: move |now: Vec<Sending>| {
                 if *attached.peek() != now {
                     if watchable(&now).is_none() {
@@ -348,10 +361,10 @@ pub fn Compose(#[props(default)] space: Option<Id>, repost: Option<Rc<Post>>, on
             },
             Toggle { on: marked }
             Warn { text: warning }
-            if audience == Audience::Public && repost.is_none() {
+            if audience == Audience::Public && original.is_none() {
                 p { class: "quiet reach", "Anyone on the web can see this, even without signing in." }
             }
-            if audience == Audience::SignedIn && repost.is_none() {
+            if audience == Audience::SignedIn && original.is_none() {
                 p { class: "quiet reach", "For everyone with an account, here or on another Purrlor server. Not for the rest of the web." }
             }
             if inside.is_some_and(|space| app.place(space).is_some_and(|there| there.space.open)) {

@@ -602,6 +602,23 @@ pub enum Action as ReadAction {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         files: Vec<File>,
     },
+    /// Shows a comment in a new `post`. `of` is the post it is on. The rest is as in making a post, and without text and
+    /// files it is a bare repost of it, at most one by a person. Deleting that post takes it back.
+    #[serde(rename = "comment.repost")]
+    CommentRepost {
+        post: Id,
+        of: Id,
+        comment: Id,
+        audience: Audience,
+        #[serde(default)]
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<File>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        nsfw: bool,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        warning: String,
+    },
     #[serde(rename = "comment.edit")]
     CommentEdit { post: Id, comment: Id, text: String },
     #[serde(rename = "comment.delete")]
@@ -713,7 +730,7 @@ impl Action {
             | Self::EmoteAdd { space, .. } | Self::EmoteRename { space, .. } | Self::EmoteDelete { space, .. } | Self::DmAdd { space, .. }
             | Self::WebhookCreate { space, .. } | Self::WebhookChange { space, .. } | Self::WebhookDelete { space, .. }
             | Self::EventCreate { space, .. } | Self::EventChange { space, .. } | Self::EventDelete { space, .. } | Self::EventAnswer { space, .. } | Self::BugReport { space: Some(space), .. }
-            | Self::NsfwMark { about: Reported::Message { space, .. }, .. } | Self::PostCreate { audience: Audience::Space(space), .. } => Some(space),
+            | Self::NsfwMark { about: Reported::Message { space, .. }, .. } | Self::PostCreate { audience: Audience::Space(space), .. } | Self::CommentRepost { audience: Audience::Space(space), .. } => Some(space),
             _ => None,
         }
     }
@@ -731,7 +748,7 @@ impl Action {
     /// The files it names, as `purr.example/<hash>`.
     pub fn media(&self) -> Vec<&str> {
         match self {
-            Self::MessageSend { files, .. } | Self::CommentCreate { files, .. } => files.iter().map(|file| file.media.as_str()).collect(),
+            Self::MessageSend { files, .. } | Self::CommentCreate { files, .. } | Self::CommentRepost { files, .. } => files.iter().map(|file| file.media.as_str()).collect(),
             Self::PostCreate { files, video, .. } => files.iter().chain(video.iter().map(|video| &video.thumbnail)).map(|file| file.media.as_str()).collect(),
             Self::PostEdit { video: Some(video), .. } => video.thumbnail.iter().map(|file| file.media.as_str()).collect(),
             Self::EmoteAdd { media, .. } | Self::EmoteShare { media, .. } | Self::SpaceChange { icon: Some(media), .. } | Self::ChannelChange { icon: Some(media), .. } | Self::WebhookCreate { icon: Some(media), .. } | Self::WebhookChange { icon: Some(media), .. } => vec![media],
@@ -932,12 +949,14 @@ pub enum Query {
     Find { text: String, #[serde(default)] elsewhere: bool },
     /// What these links say of themselves, at most 3, for a message in a DM that the server can't read. Only with
     /// [`Previews::dms`]. Pictures come inside, small, and nothing of it is kept. With `space` they are for a message being
-    /// written there, where the server reads what is said anyway.
+    /// written there, where the server reads what is said anyway, and with `post` for a post.
     #[serde(rename = "links.look")]
     LinksLook {
         links: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         space: Option<Id>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        post: bool,
     },
     /// The emotes and badges for everyone, of this server and those it knows. With the mark of an answer that is here
     /// already, the same isn't sent again.

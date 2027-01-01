@@ -87,12 +87,12 @@ fn a_story() -> Story {
 }
 
 fn a_post() -> Post {
-    let original = Post { pinned: true, muted: true, id: id(20), n: 4, at: 7, by: a_person(), audience: Audience::Public, open: None, text: "meow".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 0, comments: 0, reposts: 1, liked: false, reposted: None, repost: false, original: None, video: None, nsfw: false, nsfw_forced: false, nsfw_own: false, warning: String::new(), hidden: false };
+    let original = Post { pinned: true, muted: true, id: id(20), n: 4, at: 7, by: a_person(), audience: Audience::Public, open: None, text: "meow".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 0, comments: 0, reposts: 1, liked: false, reposted: None, repost: false, original: None, remark: Some(Box::new(Remark { post: id(20), to: a_person(), audience: Audience::Public, open: true, comment: a_comment() })), video: None, nsfw: false, nsfw_forced: false, nsfw_own: false, warning: String::new(), hidden: false };
     Post { id: id(21), n: 5, audience: Audience::Space(id(1)), open: Some(Box::new(InSpace { id: id(1), name: "Cats".into() })), edited: true, files: vec![a_file()], embeds: vec![an_embed()], mentions: vec!["@tom:purr.example".into()], likes: 3, comments: 2, liked: true, reposted: Some(id(22)), repost: true, original: Some(Box::new(original.clone())), video: Some(Box::new(a_video())), nsfw: true, nsfw_forced: true, nsfw_own: true, warning: "spiders".into(), hidden: true, ..original }
 }
 
 fn a_comment() -> Comment {
-    Comment { likes: 2, liked: true, id: id(23), n: 2, at: 7, by: a_person(), text: "purr".into(), edited: true, reply: Some(Answered { comment: id(24), by: a_person() }), files: vec![a_file()], mentions: vec!["@tom:purr.example".into()], nsfw: true, nsfw_forced: true, nsfw_own: true }
+    Comment { likes: 2, liked: true, reposts: 1, reposted: Some(id(25)), id: id(23), n: 2, at: 7, by: a_person(), text: "purr".into(), edited: true, reply: Some(Answered { comment: id(24), by: a_person() }), files: vec![a_file()], mentions: vec!["@tom:purr.example".into()], nsfw: true, nsfw_forced: true, nsfw_own: true }
 }
 
 fn a_style() -> PageStyle {
@@ -196,6 +196,7 @@ fn every_frame_reads_back() {
         Action::OldKeep { id: id(3), sealed: bytes(), files: vec!["purr.example/abc".into()] },
         Action::OldDrop {},
         Action::VoiceMute { space, account: id(4), muted: true },
+        Action::CommentRepost { post: id(21), of: id(20), comment: id(22), audience: Audience::Space(space), text: "meow".into(), files: vec![a_file()], nsfw: false, warning: String::new() },
         Action::PostCreate { post: id(21), audience: Audience::Space(space), text: "meow".into(), files: vec![a_file()], repost: Some(id(20)), video: None, nsfw: false, warning: String::new() },
         Action::PostCreate { post: id(21), audience: Audience::Public, text: String::new(), files: vec![a_file()], repost: None, video: Some(Box::new(a_video())), nsfw: false, warning: String::new() },
         Action::PostEdit { post: id(21), text: "mew".into(), video: None },
@@ -266,7 +267,7 @@ fn every_frame_reads_back() {
         Answer::People { people: vec![a_person()], files: files() },
         Answer::Tags { tags: vec![Trend { tag: "cats".into(), posts: 3 }] },
         Answer::Follows { people: vec![a_person()], spaces: vec![space], open: vec![InSpace { id: space, name: "Cats".into() }], files: files() },
-        Answer::Activity { activity: vec![Activity { id: id(25), n: 1, at, what: Happened::Reply, by: a_person(), space: None, channel: None, post: id(21), about: Some(id(23)), text: "purr".into(), seen: true }], more: false, files: files() },
+        Answer::Activity { activity: vec![Activity { id: id(25), n: 1, at, what: Happened::Reply, by: a_person(), space: None, channel: None, post: id(21), about: Some(id(23)), quote: true, remark: true, text: "purr".into(), seen: true }], more: false, files: files() },
         Answer::Stories { people: vec![StoriesOf { by: a_person(), stories: vec![a_story()] }], more: true, files: files() },
         Answer::Streams { live: vec![a_stream(true)], ended: vec![a_stream(false)], more: true, files: files() },
         Answer::Stream(Box::new(StreamPage { stream: a_stream(true), watch: Some("/api/v1/streams/watch/t/index.m3u8".into()), full: true, replay: vec![], lines: vec![a_line()], more: true, at: 5, moderator: false, muted: Some(0), worn: vec![("@mochi:purr.example".into(), vec![Badge { id: id(1), text: "STAR".into(), color: "#aa66ff".into() }])], files: files() })),
@@ -390,9 +391,10 @@ fn everything_between_servers() -> (Vec<FromPeer>, Vec<ToPeer>, Vec<PeerAsk>) {
     let event = Event { n: 7, at: 1, by: by.name.clone(), channel: Some(id(2)), kind: "message.deleted".into(), data: cbor!({ "message" => "00000000-0000-0000-0000-000000000003" }).expect("a value") };
     let news = vec![
         News::Post(Box::new(a_post())), News::PostGone { id: id(8) }, News::Story { id: id(9), by: a_person(), at: 5, text: "a nap".into(), file: Some(Box::new(a_file())) }, News::StoryGone { id: id(9) },
+        News::Comment(a_post().remark.expect("a comment")), News::CommentGone { id: id(10) },
         News::Person(a_person()), News::Keys(Box::new(PersonKeys { keys: keys(), name: by.name.clone(), devices: vec![DeviceKeys { device: device(), package: None }] })),
     ];
-    let told = Told::Happened { id: id(11), account: id(4), what: Happened::Comment, by: a_person(), at: 6, post: id(8), about: Some(id(10)), text: "purr".into() };
+    let told = Told::Happened { id: id(11), account: id(4), what: Happened::Comment, by: a_person(), at: 6, post: id(8), about: Some(id(10)), quote: true, remark: true, text: "purr".into() };
     (
         vec![FromPeer::Hello { protocol: 1, everyone: true, calls: Some("wss://calls.other.example".into()), spaces: [(id(1), at)].into(), news: at, knows: vec!["signed_in".into()] }],
         vec![
@@ -402,7 +404,7 @@ fn everything_between_servers() -> (Vec<FromPeer>, Vec<ToPeer>, Vec<PeerAsk>) {
         ],
         vec![
             PeerAsk::Do { by: by.clone(), session: id(6), action: Action::MessageSend { space: id(1), channel: id(2), message: id(3), text: "hi".into(), reply: None, thread: None, poll: None, files: vec![a_file()], secret: None, nsfw: false }, known: vec![a_file()] },
-            PeerAsk::Get { by, session: id(6), query: Query::Post { post: id(8) } }, PeerAsk::Before { space: id(1), channel: id(2), before: 40 }, PeerAsk::Keys { accounts: vec![id(4)], claim: true }, PeerAsk::Directory { known: "ab".into() },
+            PeerAsk::Get { by, session: id(6), query: Query::Post { post: id(8) } }, PeerAsk::Before { space: id(1), channel: id(2), before: 40 }, PeerAsk::Keys { accounts: vec![id(4)], claim: true }, PeerAsk::Directory { known: "ab".into() }, PeerAsk::Comment { post: id(8), comment: id(10) },
             PeerAsk::Tell { told }, PeerAsk::Tell { told: Told::Here { people: vec![] } }, PeerAsk::Tell { told: Told::Typing { space: id(1), channel: id(2), name: "@mochi:purr.example".into(), words: String::new(), on: false } }, PeerAsk::Tell { told: Told::Reads { space: id(1), channel: id(2), reads: vec![("@mochi:purr.example".into(), 3)] } }, PeerAsk::Tell { told: Told::Open { account: id(5), by: a_person(), at: 6 } }, PeerAsk::Tell { told: Told::Move { account: id(5), space: id(1), channel: id(2) } },
         ],
     )

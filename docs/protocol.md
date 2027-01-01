@@ -436,7 +436,7 @@ message never waits for this. Links in code and spoilers, and ones written `<htt
   (`carried` in `crates/protocol/src/media.rs`): only for links that are in the text, no address that would be asked for, and no
   picture of more than 1024 by 1024, which is read from the picture itself. A `message.embeds` about an encrypted message counts for nothing.
 - **Before sending**, an app may show what the links will show, with the same question. For a message in a Space it says which
-  (`get links.look { links, space }`): that needs no `dms`, only that the person is in that Space and that it isn't a DM. An
+  (`get links.look { links, space }`): that needs no `dms`, only that the person is in that Space and that it isn't a DM, and nothing is needed for a post (`post: true`). An
   older server says `forbidden`, and then there is nothing to show. An app doesn't ask about an address that someone is still typing.
 
 ### Search
@@ -934,7 +934,12 @@ manager turns it off or the Space is no longer `public`. Whoever isn't in an ope
   told to its author: `like` with the comment as `about`.
 - `comment.create { post, comment, text, reply?, files }`, `comment.edit`, `comment.delete`: up to 2,000
   characters. A post's author may delete any comment on it.
-- The text of a post or a comment knows what that of a [message](#chat) does, and also `# Headings` of six sizes, `1. numbered lists`, which begin
+- `comment.repost { post, of, comment, audience, text, files }` makes a post that shows a comment: `of` is the post that is on. It goes no
+  further than a repost of that post would, and without text and files there is one per person and comment. The post has `repost` and
+  `remark: { post, to, audience, open, comment }`, with who wrote the post that the comment is on as `to`. Everything else is as for any post:
+  `post.delete` takes it back, and a comment has `reposts` and `reposted` as a post does. When the comment is deleted, bare reposts of it go too, and others
+  have no `remark`. Apps older than this show such a post as one whose original is gone.
+- The text of a post or a comment knows what that of a [message](#messages) does, and also `# Headings` of six sizes, `1. numbered lists`, which begin
   where the first number says, a line across (`---`, `***`, `___`), and these inside `> quotes`. Without the space it is words: `#tag`, `1.5 cats`.
   `parse_post` in the shared crate reads it. In previews the signs are left out.
 - `follow.person { account, following }` and `follow.space { space, following, server? }`, of a Space one is in, or of an open one: `server` is where
@@ -985,7 +990,8 @@ looked, on all devices, so that a Space can show that it has new posts.
 **What others did** (`like`, `repost`, `comment`, `reply`, `thread`, `mention`, `tagged`, `follow`, and `open`, [an artist one waits for](#pages)) is `get activity { before? }`, 50 at a
 time, and kept for 90 days. It is only there while it is so: an unlike or a deletion takes it away. Each thing is
 told once, as what concerns the person most (a reply, then a mention, then `thread`, then a comment). `thread` is an answer in a thread of comments
-that they wrote in: a comment, its answers and theirs. Up to 50 hear of it, those who wrote there last. `activity.seen { n }`
+that they wrote in: a comment, its answers and theirs. Up to 50 hear of it, those who wrote there last. With `quote`, `about` is a repost that has words
+of its own, which are the `text`; with `remark` it is of a comment of theirs on the `post`. `activity.seen { n }`
 notes how far, and `{ "t": "now", "activity": 4 }` says how many are unseen, on connecting if there are any and when it changes.
 Notices and pushes go by [the same decision](#unread-counts-and-notifications) as a message's: comments, replies
 and mentions like a message, with the post's page as the address. Likes and reposts make no sound, are gathered for
@@ -1077,7 +1083,7 @@ off act at once. The app uses the same addresses signed in and out: `/everyone` 
 
 **What is shown.** A post whose audience is `public`, of someone who isn't deactivated or hidden by an admin.
 Never anything for people who are signed in, of a Space, for followers or oneself, a story or a DM. A repost carries the original only if that is
-shown too; otherwise all there is to see is that something was shared. Likes, reposts and comments are numbers;
+shown too; otherwise all there is to see is that something was shared. Bare reposts of comments are left out. Likes, reposts and comments are numbers;
 nobody is listed, and nothing says who was mentioned. Comments aren't shown. A video is a post, and plays on its page.
 
 **Names** look as they do to everyone else, also of someone whose page is off: whoever wrote a post, streams or writes in a
@@ -1499,9 +1505,10 @@ come back in the copy, so what it did is there when it looks (after ten seconds 
 the same). The other requests are `get` (a query, for one
 person), `before { space, channel, before }`, `keys { accounts, claim }`, `find { text }` (its own people whose name
 has this in it, without saying who looks; a server that doesn't know it answers `bad_request`),
-`spaces { text }` (its public Spaces, likewise), `faces { names }` (how to show up to 100 of its own people, answered like `find`) and `tell`:
+`spaces { text }` (its public Spaces, likewise), `comment { post, comment }` (one that everyone with an account may see, with the post it is on, to
+show it in a post here: from then on that server hears `comment { … }` when it changes and `comment_gone { id }` once it isn't for everyone any more), `faces { names }` (how to show up to 100 of its own people, answered like `find`) and `tell`:
 
-- `happened { id, account, what, by, at, post, about?, text }`: someone commented on, answered, liked, reposted or
+- `happened { id, account, what, by, at, post, about?, quote?, remark?, text }`: someone commented on, answered, liked, reposted or
   mentioned one of yours. The `id` counts once, however often it is told.
 - `open { account, by, at }`: an artist one of yours waits for takes commissions again.
 - `move { account, space, channel }`: a moderator moves someone in a call.
@@ -1538,7 +1545,7 @@ and deletes what was copied from it.
 ### What isn't there
 
 - Moving a Space or an account to another server.
-- Live streams of peers. Reposts of something elsewhere aren't counted there.
+- Live streams of peers. Reposts of something elsewhere, a post or a comment, aren't counted there.
 - Starting a group DM needs every server of the people in it to answer.
 - Someone could be in two calls at once, on two servers.
 - A message deleted before a server first heard of it leaves nothing there, not even that it was deleted.

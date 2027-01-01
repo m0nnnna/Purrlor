@@ -1,7 +1,7 @@
 //! Passing on what people here do and ask to the servers where those things live.
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
-use purrlor_protocol::{Account, Action, Answer, Code, Feed, File, FromServer, Happened, Id, LogId, PeerAsk, Post, Query, Reported, Told, decode, encode};
+use purrlor_protocol::{Account, Action, Answer, Code, Feed, File, FromServer, Happened, Id, LogId, PeerAsk, Post, Query, Remark, Reported, Told, decode, encode};
 use reqwest::Url;
 use sqlx::{PgConnection, types::Uuid};
 use tokio::time::{Instant, sleep, timeout, timeout_at};
@@ -156,8 +156,11 @@ pub fn may_ask(query: &Query) -> bool {
         | Query::Feed { feed: Feed::Space(_) | Feed::Person(_), .. })
 }
 
-/// Before something is done here with the keys of people elsewhere, asks for those that aren't here.
+/// Before something is done here with the keys of people elsewhere or with a comment there, asks for those that aren't here.
 pub async fn ready(app: &App, who: &Who, action: &Action) -> Result<()> {
+    if let Action::CommentRepost { of, comment, .. } = action && let Route::There(peer) = of_post(app, *of).await? {
+        fetch_comment(app, &peer, *of, *comment).await?;
+    }
     let missing = missing_keys(app, who, action).await?;
     if !missing.is_empty() {
         people::keys_of(app, &missing, false).await?;
@@ -165,8 +168,41 @@ pub async fn ready(app: &App, who: &Who, action: &Action) -> Result<()> {
     Ok(())
 }
 
+/// Asks for a comment on a post of another server, to show it in one here. Away, what is known of it still counts.
+async fn fetch_comment(app: &App, peer: &Arc<Peer>, post: Id, comment: Id) -> Result<()> {
+    let answer = match ask(app, peer, &PeerAsk::Comment { post, comment }, PATIENCE).await {
+        Ok(FromServer::Got { answer: Answer::Post { post, mut comments, .. }, .. }) => comments.pop().map(|comment| (post, comment)),
+        Ok(_) => None,
+        Err(error) => {
+            let known: bool = sqlx::query_scalar("select exists (select from comments_away where comment = $1)").bind(comment.0).fetch_one(&app.db).await?;
+            return if known && error.0.code == Code::HomeOffline { Ok(()) } else { Err(error) };
+        }
+    };
+    let (on, there) = answer.filter(|(on, there)| on.id == post && there.id == comment).ok_or_else(|| malformed(peer, "another comment"))?;
+    let _turn = peer.turn("news".into()).await;
+    let mut tx = app.db.begin().await?;
+    // So that it can be opened, and is known to be that server's.
+    if let Err(error) = news::store_post(app, &mut tx, peer, &on).await && error.0.code == Code::ServerError {
+        return Err(error);
+    }
+    let remark = Remark { post, to: on.by, audience: on.audience, open: on.open.is_some(), comment: there };
+    if !news::store_remark(app, &mut tx, peer, &remark).await? {
+        return Err(malformed(peer, "a comment that isn't its own"));
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Whether something that is done here takes something from another server first.
+pub async fn takes_more(app: &App, who: &Who, action: &Action) -> Result<bool> {
+    if let Action::CommentRepost { of, .. } = action {
+        return Ok(!app.peers.none() && matches!(of_post(app, *of).await?, Route::There(_)));
+    }
+    Ok(!missing_keys(app, who, action).await?.is_empty())
+}
+
 /// Whose keys it needs, that are on another server and not here.
-pub async fn missing_keys(app: &App, who: &Who, action: &Action) -> Result<Vec<Id>> {
+async fn missing_keys(app: &App, who: &Who, action: &Action) -> Result<Vec<Id>> {
     if app.peers.none() {
         return Ok(Vec::new());
     }
@@ -232,7 +268,7 @@ pub async fn forward(app: &App, peer: &Arc<Peer>, who: &Who, action: Action) -> 
         // First, or the copy could be here before it is known that they want it.
         sqlx::query("insert into joins (space, account) values ($1, $2) on conflict (space, account) do update set since = default").bind(space.0).bind(who.account.0).execute(&app.db).await?;
     }
-    if let Action::PostCreate { post, .. } | Action::PostLike { post, .. } | Action::CommentCreate { post, .. } = &action {
+    if let Action::PostCreate { post, .. } | Action::CommentRepost { post, .. } | Action::PostLike { post, .. } | Action::CommentCreate { post, .. } = &action {
         // Before it is asked: it may be done and the answer lost.
         sqlx::query("insert into posts_away (post, home) values ($1, $2) on conflict do nothing").bind(post.0).bind(&peer.domain).execute(&app.db).await?;
     }
@@ -312,7 +348,7 @@ async fn after(app: &App, peer: &Arc<Peer>, who: &Who, action: &Action) -> Resul
             sqlx::query(query).bind(who.account.0).bind(account.0).execute(&app.db).await?;
         }
         Action::SpaceJoin { space, .. } => later(app, who, Query::Feed { feed: Feed::Space(*space), before: None, files: false, videos: false }),
-        Action::PostCreate { post, .. } => {
+        Action::PostCreate { post, .. } | Action::CommentRepost { post, .. } => {
             // So that it is there when they look.
             let _ = answer(app, peer, who, Query::Post { post: *post }).await;
         }
@@ -396,13 +432,13 @@ async fn localised(app: &App, peer: &Peer, who: &Who, about: Option<Id>, answer:
         Answer::Post { post, mut comments, more, .. } => {
             let post = kept(app, &mut tx, peer, who, vec![*post], stale).await?.pop().ok_or(Code::NotFound)?;
             opens.post(&post);
-            own_comments(app, &mut tx, peer, post.id, &mut comments).await?;
+            own_comments(app, &mut tx, (peer, who), post.id, &mut comments).await?;
             comments.iter().for_each(|comment| opens.comment(comment));
             Answer::Post { post: Box::new(post), comments, more, files: opens.done() }
         }
         Answer::Comments { mut comments, more, .. } => {
             let post = about.ok_or_else(|| malformed(peer, "comments nobody asked for"))?;
-            own_comments(app, &mut tx, peer, post, &mut comments).await?;
+            own_comments(app, &mut tx, (peer, who), post, &mut comments).await?;
             comments.iter().for_each(|comment| opens.comment(comment));
             Answer::Comments { comments, more, files: opens.done() }
         }
@@ -504,7 +540,7 @@ async fn kept(app: &App, db: &mut PgConnection, peer: &Peer, who: &Who, posts: V
     }).collect())
 }
 
-async fn own_comments(app: &App, db: &mut PgConnection, peer: &Peer, post: Id, comments: &mut Vec<purrlor_protocol::Comment>) -> Result<()> {
+async fn own_comments(app: &App, db: &mut PgConnection, (peer, who): (&Peer, &Who), post: Id, comments: &mut Vec<purrlor_protocol::Comment>) -> Result<()> {
     comments.truncate(purrlor_protocol::COMMENTS);
     let there: bool = sqlx::query_scalar("select exists (select from posts where id = $1 and home = $2)").bind(post.0).bind(&peer.domain).fetch_one(&mut *db).await?;
     if !there {
@@ -515,6 +551,14 @@ async fn own_comments(app: &App, db: &mut PgConnection, peer: &Peer, post: Id, c
         for file in comment.files.iter_mut().filter(|file| !file.has_sane_people()) {
             file.people.clear();
         }
+    }
+    // Their server doesn't count what people here do, so that comes on top.
+    type Ours = (Uuid, i64, Option<Uuid>);
+    let ours: Vec<Ours> = sqlx::query_as("select of_comment, count(*), (array_agg(id) filter (where bare and account = $2))[1] from posts where of_comment = any($1) and home is null group by of_comment")
+        .bind(comments.iter().map(|comment| comment.id.0).collect::<Vec<_>>()).bind(who.account.0).fetch_all(&mut *db).await?;
+    for comment in comments.iter_mut() {
+        let ours = ours.iter().find(|ours| ours.0 == comment.id.0);
+        (comment.reposts, comment.reposted) = (comment.reposts.max(0) + ours.map_or(0, |ours| ours.1), ours.and_then(|ours| ours.2).map(Id));
     }
     let shown: Vec<&File> = comments.iter().flat_map(|comment| &comment.files).collect();
     files::show(app, db, &peer.domain, post.0, &shown, true).await
@@ -556,7 +600,7 @@ pub async fn outbox(app: App, peer: Arc<Peer>) {
 /// Something another server tells of one of our people.
 pub async fn heard(app: &App, peer: &Arc<Peer>, told: Told) -> Result<()> {
     match told {
-        Told::Happened { id, account, what, by, at, post, about, text } => {
+        Told::Happened { id, account, what, by, at, post, about, quote, remark, text } => {
             let name: Option<String> = sqlx::query_scalar("select name from accounts where id = $1 and server is null").bind(account.0).fetch_optional(&app.db).await?;
             let name = app.full_name(&name.ok_or(Code::NotFound)?);
             // The rest happens on no post of theirs, and is noted here.
@@ -573,8 +617,8 @@ pub async fn heard(app: &App, peer: &Arc<Peer>, told: Told) -> Result<()> {
             if !news::store_person(app, &mut tx, peer, &by).await? {
                 return Err(Code::Conflict.into());
             }
-            let made: Option<i64> = sqlx::query_scalar("insert into activity (id, account, at, what, by, post, about, said) select $1, $2, $3, $4, $5, id, $7, $8 from posts where id = $6 and home = $9 and not exists (select from blocks where account = $2 and blocked = $5) and not exists (select from post_mutes where account = $2 and post = $6) on conflict (id) where said is not null do nothing returning n")
-                .bind(id.0).bind(account.0).bind(at.min(now())).bind(what.name()).bind(by.account.0).bind(post.0).bind(about.map(|id| id.0)).bind(posts::preview(&text)).bind(&peer.domain).fetch_optional(&mut *tx).await?;
+            let made: Option<i64> = sqlx::query_scalar("insert into activity (id, account, at, what, by, post, about, said, quote, remark) select $1, $2, $3, $4, $5, id, $7, $8, $10, $11 from posts where id = $6 and home = $9 and not exists (select from blocks where account = $2 and blocked = $5) and not exists (select from post_mutes where account = $2 and post = $6) on conflict (id) where said is not null do nothing returning n")
+                .bind(id.0).bind(account.0).bind(at.min(now())).bind(what.name()).bind(by.account.0).bind(post.0).bind(about.map(|id| id.0)).bind(posts::preview(&text)).bind(&peer.domain).bind(quote).bind(remark).fetch_optional(&mut *tx).await?;
             tx.commit().await?;
             if let Some(n) = made {
                 app.notifier.tell(Job::Activity { account, post: Some(post), n, what });

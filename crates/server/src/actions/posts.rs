@@ -17,6 +17,7 @@ struct There {
     embeds: Option<Vec<u8>>,
     unembed: Vec<String>,
     original: Option<Uuid>,
+    of_post: Option<Uuid>,
     bare: bool,
     title: Option<String>,
     thumbnail: Option<Vec<u8>>,
@@ -69,6 +70,26 @@ pub(super) struct Cover {
 /// The most people who hear of an answer because they wrote in the same thread.
 const MAX_THREAD: i64 = 50;
 
+/// What a new post shows inside it.
+#[derive(Clone, Copy)]
+pub(super) enum Shown {
+    Nothing,
+    Post(Id),
+    /// A comment, on the post that comes first.
+    Comment(Id, Id),
+}
+
+/// The same once it is known to be there and held.
+struct Held {
+    post: Option<Id>,
+    /// The comment and its post.
+    comment: Option<(Id, Id)>,
+    /// Who wrote it, if that is for this server to tell.
+    by: Option<Uuid>,
+    /// Files of a comment from another server.
+    files: Vec<File>,
+}
+
 /// People by account and name.
 type People = Vec<(Uuid, String)>;
 
@@ -81,10 +102,10 @@ impl Doing<'_> {
     }
 
     /// Holds a post until this is done, and says where they stand in its Space. Always in this order: the Space's
-    /// log, the post it reposts (if `both`), the post, and last the feed clock.
+    /// log, the post it reposts or whose comment it does (if `both`), the post, and last the feed clock.
     async fn post(&mut self, id: Id, both: bool) -> Result<Option<(There, Option<Here>)>> {
         type Before = (Option<Uuid>, Option<Uuid>);
-        let before: Option<Before> = sqlx::query_as("select space, original from posts where id = $1").bind(id.0).fetch_optional(self.write.db()).await?;
+        let before: Option<Before> = sqlx::query_as("select space, coalesce(original, of_post) from posts where id = $1").bind(id.0).fetch_optional(self.write.db()).await?;
         let Some((space, original)) = before else { return Ok(None) };
         let here = match space {
             // Whoever isn't in it stands nowhere.
@@ -98,7 +119,7 @@ impl Doing<'_> {
         if both && let Some(original) = original {
             sqlx::query("select from posts where id = $1 for update").bind(original).execute(self.write.db()).await?;
         }
-        let there: Option<There> = sqlx::query_as("select account, audience, space, text, files, embeds, unembed, original, bare, title, thumbnail from posts where id = $1 for update").bind(id.0).fetch_optional(self.write.db()).await?;
+        let there: Option<There> = sqlx::query_as("select account, audience, space, text, files, embeds, unembed, original, of_post, bare, title, thumbnail from posts where id = $1 for update").bind(id.0).fetch_optional(self.write.db()).await?;
         match there {
             // It went to other people in between.
             Some(there) if there.space != space => Err(Error::wait(100)),
@@ -187,18 +208,20 @@ impl Doing<'_> {
     }
 
     /// Has the servers of these people tell them of something on a post of ours. Gives those who are of this server.
-    async fn told_away(&mut self, what: Happened, to: Vec<Uuid>, post: Id, about: Option<Id>, repost: bool) -> Result<Vec<Uuid>> {
+    async fn told_away(&mut self, what: Happened, to: Vec<Uuid>, post: Id, comment: Option<Id>, repost: Option<Id>) -> Result<Vec<Uuid>> {
         type Row = (Uuid, String, String);
         let away: Vec<Row> = sqlx::query_as(concat!(
             "select a.id, a.server, case when $3 is null and p.account <> a.id and p.warning <> '' then 'Content warning: ' || p.warning when $3 is null and p.account <> a.id and (p.nsfw or p.nsfw_forced) then 'Marked NSFW'
-                else coalesce(nullif((select c.text from comments c where c.id = $3), ''), nullif(p.text, ''), p.title, '') end
+                else coalesce(nullif((select r.text from posts r where r.id = $4), ''), nullif((select c.text from comments c where c.id = $3), ''), nullif(p.text, ''), p.title, '') end
              from posts p join accounts a on a.id = any($2) where p.id = $1 and p.home is null and a.server is not null and ", seen!("p", "a.id")
-        )).bind(post.0).bind(&to).bind(about.filter(|_| !repost).map(|id| id.0)).fetch_all(self.write.db()).await?;
+        )).bind(post.0).bind(&to).bind(comment.map(|id| id.0)).bind(repost.map(|id| id.0)).fetch_all(self.write.db()).await?;
+        let quote: bool = !away.is_empty() && sqlx::query_scalar("select exists (select from posts where id = $1 and not bare)").bind(repost.map(|id| id.0)).fetch_one(self.write.db()).await?;
+        let (about, remark) = (repost.or(comment), repost.is_some() && comment.is_some());
         if let (false, Some(by)) = (away.is_empty(), crate::peers::person(self.app, self.write.db(), self.who.account).await?) {
             for (account, server, text) in away {
                 // One from before there were threads says it in the nearest words it has.
                 let what = if what == Happened::Thread && !self.app.peers.find(&server).is_some_and(|peer| peer.knows(THREAD)) { Happened::Reply } else { what };
-                let told = Told::Happened { id: Id::new(), account: Id(account), what, by: by.clone(), at: self.write.at, post, about, text: crate::posts::preview_post(&text) };
+                let told = Told::Happened { id: Id::new(), account: Id(account), what, by: by.clone(), at: self.write.at, post, about, quote, remark, text: crate::posts::preview_post(&text) };
                 crate::peers::tell(self.app, self.write.db(), &server, &told).await?;
             }
         }
@@ -209,15 +232,15 @@ impl Doing<'_> {
     async fn happened(&mut self, what: Happened, to: &[Uuid], post: Id, comment: Option<Id>, repost: Option<Id>) -> Result<()> {
         let mut to: Vec<Uuid> = to.iter().copied().filter(|account| *account != self.who.account.0).collect();
         if !to.is_empty() && !self.app.peers.none() {
-            to = self.told_away(what, to, post, comment.or(repost), repost.is_some()).await?;
+            to = self.told_away(what, to, post, comment, repost).await?;
         }
         if to.is_empty() {
             return Ok(());
         }
         let at = self.write.at;
         let made: Vec<(i64, Uuid)> = sqlx::query_as(concat!(
-            "insert into activity (id, account, at, what, by, post, comment, repost)
-             select gen_random_uuid(), v.id, $3, $4, $5, p.id, $6, r.id from posts p cross join unnest($2::uuid[]) v(id) left join posts r on r.id = $7
+            "insert into activity (id, account, at, what, by, post, comment, repost, quote, remark)
+             select gen_random_uuid(), v.id, $3, $4, $5, p.id, $6, r.id, coalesce(not r.bare, false), r.of_comment is not null from posts p cross join unnest($2::uuid[]) v(id) left join posts r on r.id = $7
              where p.id = $1 and ", heeds!("v.id", "$5"), " and ", seen!("p", "v.id"), " and (r.id is null or ", seen!("r", "v.id"), ")
                 and not exists (select from post_mutes u where u.account = v.id and u.post = p.id) returning n, account"
         )).bind(post.0).bind(&to).bind(at).bind(what.name()).bind(self.who.account.0).bind(comment.map(|id| id.0)).bind(repost.map(|id| id.0)).fetch_all(self.write.db()).await?;
@@ -237,12 +260,13 @@ impl Doing<'_> {
         if file.shown_as() == Shows::Picture { Ok(file) } else { Err(Code::BadRequest.into()) }
     }
 
-    pub(super) async fn post_create(&mut self, id: Id, to: Audience, (said, mut files, cover): (String, Vec<File>, Cover), repost: Option<Id>, video: Option<Box<Video>>) -> Done {
+    pub(super) async fn post_create(&mut self, id: Id, to: Audience, (said, mut files, cover): (String, Vec<File>, Cover), shown: Shown, video: Option<Box<Video>>) -> Done {
         if said.chars().count() > MAX_TEXT {
             return Err(Code::TooLarge.into());
         }
         let ((name, space), bare) = (columns(to)?, said.trim().is_empty() && files.is_empty());
-        if bare && repost.is_none() {
+        let repost = !matches!(shown, Shown::Nothing);
+        if bare && !repost {
             return Err(Code::BadRequest.into());
         }
         // There is nothing to cover on a repost without a word.
@@ -266,19 +290,23 @@ impl Doing<'_> {
         if self.gone(id).await? {
             return self.done().await;
         }
-        let original = match repost {
-            Some(repost) => Some(self.original(repost, to).await?),
-            None => None,
+        let shown = match shown {
+            Shown::Nothing => Held { post: None, comment: None, by: None, files: Vec::new() },
+            Shown::Post(post) => {
+                let (post, by) = self.original(post, to).await?;
+                Held { post: Some(post), comment: None, by: Some(by), files: Vec::new() }
+            }
+            Shown::Comment(post, comment) => self.remark(post, comment, to).await?,
         };
         if bare {
-            let again: bool = sqlx::query_scalar("select exists (select from posts where account = $1 and original = $2 and bare)").bind(me).bind(original.map(|(id, _)| id.0)).fetch_one(self.write.db()).await?;
+            let again: bool = sqlx::query_scalar("select exists (select from posts where account = $1 and (original = $2 or of_comment = $3) and bare)").bind(me).bind(shown.post.map(|id| id.0)).bind(shown.comment.map(|(id, _)| id.0)).fetch_one(self.write.db()).await?;
             if again {
                 return Err(Code::Conflict.into());
             }
         }
         let video = match video {
             Some(video) => {
-                if repost.is_some() || files.len() != 1 || video.duration == 0 || video.duration > MAX_DURATION {
+                if repost || files.len() != 1 || video.duration == 0 || video.duration > MAX_DURATION {
                     return Err(Code::BadRequest.into());
                 }
                 let named = title(&video.title)?.to_owned();
@@ -300,7 +328,7 @@ impl Doing<'_> {
         }
         let (at, kept) = (self.write.at, (!files.is_empty()).then(|| encode(&files)));
         let open = here.as_ref().is_some_and(|here| here.space.open);
-        if let Some((original, _)) = original {
+        if let Some(original) = shown.post {
             sqlx::query("update posts set reposts = reposts + 1 where id = $1 and home is null").bind(original.0).execute(self.write.db()).await?;
         }
         // From here on nobody else can post, so nothing after this waits for anyone.
@@ -309,9 +337,9 @@ impl Doing<'_> {
             Some((heading, duration, thumbnail)) => (Some(heading), Some(*duration), Some(thumbnail)),
             None => (None, None, None),
         };
-        let made = sqlx::query("insert into posts (id, account, n, at, audience, space, text, files, repost, original, bare, title, duration, thumbnail, nsfw, warning, open) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) on conflict (id) do nothing")
-            .bind(id.0).bind(me).bind(n).bind(at).bind(name).bind(space).bind(&said).bind(kept).bind(original.is_some()).bind(original.map(|(id, _)| id.0)).bind(bare)
-            .bind(heading).bind(duration).bind(thumbnail.map(encode)).bind(cover.nsfw || !warned.is_empty()).bind(warned).bind(open).execute(self.write.db()).await?;
+        let made = sqlx::query("insert into posts (id, account, n, at, audience, space, text, files, repost, original, bare, title, duration, thumbnail, nsfw, warning, open, of_comment, of_post) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19) on conflict (id) do nothing")
+            .bind(id.0).bind(me).bind(n).bind(at).bind(name).bind(space).bind(&said).bind(kept).bind(repost).bind(shown.post.map(|id| id.0)).bind(bare)
+            .bind(heading).bind(duration).bind(thumbnail.map(encode)).bind(cover.nsfw || !warned.is_empty()).bind(warned).bind(open).bind(shown.comment.map(|(id, _)| id.0)).bind(shown.comment.map(|(_, post)| post.0)).execute(self.write.db()).await?;
         if made.rows_affected() == 0 {
             return Err(Code::Conflict.into());
         }
@@ -319,6 +347,7 @@ impl Doing<'_> {
         if let Some(thumbnail) = thumbnail {
             self.show(id, None, std::slice::from_ref(thumbnail)).await?;
         }
+        self.show(id, None, &shown.files).await?;
         let people = self.named(id, &said).await?;
         if let Some(mentions) = self.mentioned(&people) {
             sqlx::query("update posts set mentions = $2 where id = $1").bind(id.0).bind(mentions).execute(self.write.db()).await?;
@@ -331,10 +360,10 @@ impl Doing<'_> {
         self.happened(Happened::Mention, &people, id, None, None).await?;
         let only: Vec<Uuid> = pictured.into_iter().filter(|account| !people.contains(account)).collect();
         self.happened(Happened::Tagged, &only, id, None, None).await?;
-        if let Some((original, by)) = original
+        if let (Some(on), Some(by)) = (shown.post.or(shown.comment.map(|(_, post)| post)), shown.by)
             && !people.contains(&by) && !only.contains(&by)
         {
-            self.happened(Happened::Repost, &[by], original, None, Some(id)).await?;
+            self.happened(Happened::Repost, &[by], on, shown.comment.map(|(id, _)| id), Some(id)).await?;
         }
         if !embed::wanted(&said, &[]).is_empty() {
             *self.links = Some(embed::On::Post(id));
@@ -358,6 +387,24 @@ impl Doing<'_> {
             return Err(Code::NotFound.into());
         }
         if to.may_repost_open(audience(&name, space), open) { Ok((id, by)) } else { Err(Code::Forbidden.into()) }
+    }
+
+    /// The comment that a new post shows, with the post it is on held. One of another server's was asked for just before.
+    async fn remark(&mut self, post: Id, comment: Id, to: Audience) -> Result<Held> {
+        type Row = (String, Option<Uuid>, bool);
+        let there: Option<Row> = sqlx::query_as("select audience, space, open from posts where id = $1 and home is null for update").bind(post.0).fetch_optional(self.write.db()).await?;
+        if let Some((name, space, open)) = there {
+            let by: Option<Uuid> = sqlx::query_scalar("select account from comments where id = $1 and post = $2").bind(comment.0).bind(post.0).fetch_optional(self.write.db()).await?;
+            let by = by.ok_or(Code::NotFound)?;
+            if !sees(self.write.db(), self.who.account, post).await? {
+                return Err(Code::NotFound.into());
+            }
+            return if to.may_repost_open(audience(&name, space), open) { Ok(Held { post: None, comment: Some((comment, post)), by: Some(by), files: Vec::new() }) } else { Err(Code::Forbidden.into()) };
+        }
+        let shown = crate::posts::remarks(self.app, self.write.db(), Some(self.who.account), &[comment.0]).await?.remove(&comment.0).filter(|shown| shown.post == post).ok_or(Code::NotFound)?;
+        // Held, so that it isn't let go of meanwhile.
+        sqlx::query("select from comments_away where comment = $1 for share").bind(comment.0).execute(self.write.db()).await?;
+        if to.may_repost_open(shown.audience, shown.open) { Ok(Held { post: None, comment: Some((comment, post)), by: None, files: shown.comment.files }) } else { Err(Code::Forbidden.into()) }
     }
 
     pub(super) async fn post_edit(&mut self, id: Id, said: String, video: Option<Box<VideoChange>>) -> Done {
@@ -460,6 +507,13 @@ impl Doing<'_> {
                 return Err(Code::Forbidden.into());
             }
         }
+        let of_comment: Option<Uuid> = if there.of_post.is_some() && new != Audience::OnlyMe { sqlx::query_scalar("select of_comment from posts where id = $1").bind(id.0).fetch_one(self.write.db()).await? } else { None };
+        if let Some(comment) = of_comment {
+            let shown = crate::posts::remarks(self.app, self.write.db(), Some(self.who.account), &[comment]).await?.remove(&comment);
+            if shown.is_some_and(|shown| !new.may_repost_open(shown.audience, shown.open)) {
+                return Err(Code::Forbidden.into());
+            }
+        }
         sqlx::query("update posts set audience = $2, space = $3, open = $4 where id = $1").bind(id.0).bind(name).bind(space).bind(open).execute(self.write.db()).await?;
         // Whoever it was new for may not see it any more. Nobody hears of it twice.
         self.write.jobs.push(Job::PostGone(id));
@@ -504,7 +558,7 @@ impl Doing<'_> {
         }
         let files: Vec<String> = sqlx::query_scalar("select hash from post_media where post = $1").bind(id.0).fetch_all(self.write.db()).await?;
         // A bare repost of nothing is nothing.
-        let mut all: Vec<Uuid> = sqlx::query_scalar("select id from posts where original = $1 and bare").bind(id.0).fetch_all(self.write.db()).await?;
+        let mut all: Vec<Uuid> = sqlx::query_scalar("select id from posts where (original = $1 or of_post = $1) and bare").bind(id.0).fetch_all(self.write.db()).await?;
         all.push(id.0);
         sqlx::query("insert into posts_gone (id) select unnest($1::uuid[]) on conflict do nothing").bind(&all).execute(self.write.db()).await?;
         sqlx::query("delete from posts where id = any($1)").bind(&all).execute(self.write.db()).await?;
@@ -780,11 +834,13 @@ impl Doing<'_> {
         }
         let files: Vec<String> = sqlx::query_scalar("select hash from post_media where comment = $1").bind(id.0).fetch_all(self.write.db()).await?;
         let told: Vec<Uuid> = sqlx::query_scalar("select account from activity where comment = $1 and not seen").bind(id.0).fetch_all(self.write.db()).await?;
+        let bare: Vec<Uuid> = sqlx::query_scalar("select id from posts where of_comment = $1 and bare").bind(id.0).fetch_all(self.write.db()).await?;
         sqlx::query("insert into posts_gone (id) values ($1) on conflict do nothing").bind(id.0).execute(self.write.db()).await?;
         sqlx::query("delete from comments where id = $1").bind(id.0).execute(self.write.db()).await?;
         sqlx::query("update posts set comments = comments - 1 where id = $1").bind(post.0).execute(self.write.db()).await?;
         self.free(files, by).await?;
         self.write.jobs.extend(told.into_iter().map(|account| Job::Unseen(Id(account))));
+        self.write.jobs.extend(bare.into_iter().map(|id| Job::PostGone(Id(id))));
         self.done().await
     }
 

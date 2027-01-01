@@ -98,7 +98,7 @@ async fn hurried(app: &App, who: &Who, action: Action) -> Result<(LogId, i64)> {
         app.buckets.take(format!("say {} {channel}", who.account), app.config.limits.messages)?;
     }
     match action {
-        Action::PostCreate { .. } => app.buckets.take(format!("post {}", who.account), app.config.limits.posts)?,
+        Action::PostCreate { .. } | Action::CommentRepost { .. } => app.buckets.take(format!("post {}", who.account), app.config.limits.posts)?,
         Action::CommentCreate { .. } | Action::GuestbookSign { .. } => app.buckets.take(format!("comment {}", who.account), app.config.limits.comments)?,
         Action::StreamSay { stream, .. } => app.buckets.take(format!("say {} {stream}", who.account), app.config.limits.messages)?,
         Action::StoryCreate { .. } => app.buckets.take(format!("story {}", who.account), app.config.limits.stories)?,
@@ -257,7 +257,11 @@ impl Doing<'_> {
             Action::OldDrop {} => self.old_drop().await,
             Action::PostCreate { post, audience, text, files, repost, video, nsfw, warning } => {
                 let cover = posts::Cover { nsfw, warning };
-                self.post_create(post, audience, (text, files, cover), repost, video).await
+                self.post_create(post, audience, (text, files, cover), repost.map_or(posts::Shown::Nothing, posts::Shown::Post), video).await
+            }
+            Action::CommentRepost { post, of, comment, audience, text, files, nsfw, warning } => {
+                let cover = posts::Cover { nsfw, warning };
+                self.post_create(post, audience, (text, files, cover), posts::Shown::Comment(of, comment), None).await
             }
             Action::PostWarning { post, text } => self.post_warning(post, &text).await,
             Action::PostEdit { post, text, video } => self.post_edit(post, text, video).await,

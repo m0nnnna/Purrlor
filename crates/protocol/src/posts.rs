@@ -235,6 +235,9 @@ pub struct Post {
     pub repost: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original: Option<Box<Post>>,
+    /// The comment it shows, in the place of an `original`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remark: Option<Box<Remark>>,
     /// It is a video: its one file is what plays, and its text describes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video: Option<Box<Video>>,
@@ -328,7 +331,21 @@ impl Post {
         // Each file comes with its address.
         900 + self.open.as_ref().map_or(0, |open| 60 + open.name.len()) + self.text.len() + self.warning.len() + self.files.iter().map(|file| 500 + file.name.len()).sum::<usize>() + self.embeds.iter().map(embed).sum::<usize>()
             + self.mentions.iter().map(|name| name.len() + 4).sum::<usize>() + self.video.as_ref().map_or(0, |video| 600 + video.title.len()) + self.original.as_ref().map_or(0, |original| original.weight())
+            + self.remark.as_ref().map_or(0, |remark| 800 + remark.comment.text.len() + remark.comment.files.len() * 500)
     }
+}
+
+/// A comment that a post shows, and where it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Remark {
+    /// The post it is on, who wrote that, and who sees it.
+    pub post: Id,
+    pub to: Person,
+    pub audience: Audience,
+    /// That post is of an open Space.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
+    pub comment: Comment,
 }
 
 /// The comment another one answers.
@@ -361,6 +378,11 @@ pub struct Comment {
     /// This person likes it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub liked: bool,
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub reposts: i64,
+    /// Their own repost of it without a word, to take back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reposted: Option<Id>,
     /// As of a post.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nsfw: bool,
@@ -506,6 +528,12 @@ pub struct Activity {
     pub space: Option<Id>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<Id>,
+    /// It was quoted, and not just reposted: `about` has words of its own, and `text` is how they begin.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quote: bool,
+    /// What was reposted is a comment of theirs on `post`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remark: bool,
     /// How that begins, or the post itself for a like. Plain text.
     #[serde(default)]
     pub text: String,

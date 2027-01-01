@@ -5,7 +5,7 @@ use dioxus::prelude::*;
 use purrlor_core::protocol::Id;
 
 use crate::{
-    around, builder::EditProfile, calendar::{EventWindow, Events, RemindWindow}, card::{AudienceWindow, RepostWindow}, circle::Circle, dms::{DmPeople, KeysWindow, NewDm}, embeds::Ahead, files::Viewer, forward::Forward,
+    around, builder::EditProfile, calendar::{EventWindow, Events, RemindWindow}, card::{AudienceWindow, QuoteWindow, RepostWindow}, circle::Circle, dms::{DmPeople, KeysWindow, NewDm}, embeds::Ahead, files::Viewer, forward::Forward,
     golive::{GoLive, ShareStream}, likes::LikedBy, manage::{Manage, Part}, marks::{Pins, Versions}, me::{Me, SetUp}, members::MemberCard, music::NowPlaying, news::News, notify::ChannelNotify, old::{OldList, OldTalkView}, profile::Following, reports::{ReportWindow, Reports},
     saved::SavedMessages, search::Search, shell::{Asked, Invited, NewChannel, NewSpace}, sign_in::Connect, space::{ChannelSettings, SpaceSettings}, state::Open, stories::NewStory, terms::Terms, video::{Edit as EditVideo, Upload}, welcome::Welcome,
 };
@@ -23,6 +23,8 @@ pub enum What {
     Connect,
     /// What the links in the box will show: `embeds::Ahead`.
     Ahead(Option<Id>, Signal<String>, Signal<Vec<String>>),
+    /// The same in a post.
+    InPost(Signal<String>, Signal<Vec<String>>),
     /// Setting up the second step that the server asks for.
     SetUp(EventHandler<()>),
     /// What a browser shows to someone who isn't signed in.
@@ -51,7 +53,7 @@ pub fn Later(what: What) -> Element {
                 rsx! { crate::ui::Dialog { title: "Not here", onclose: move |()| open.set(None), {words} } }
             }
             // It takes a moment, and only once.
-            What::Window(_) | What::Ahead(..) => rsx! {},
+            What::Window(_) | What::Ahead(..) | What::InPost(..) => rsx! {},
             _ if missing => rsx! { crate::sign_in::Gate { title: "Not here", {words} } },
             _ => rsx! { crate::ui::Spinner {} },
         }
@@ -84,6 +86,7 @@ fn show(what: What) -> Element {
         What::Invited(invite, server) => rsx! { Invited { invite, server } },
         What::Connect => rsx! { Connect {} },
         What::Ahead(space, text, bare) => rsx! { Ahead { space, text, bare } },
+        What::InPost(text, bare) => rsx! { Ahead { post: true, text, bare } },
         What::SetUp(ondone) => rsx! { SetUp { ondone } },
         #[cfg(target_family = "wasm")]
         What::Visitor(onin) => rsx! { crate::visitor::Public { onin } },
@@ -116,6 +119,7 @@ fn window(open: Open) -> Element {
         Open::View(file) => rsx! { Viewer { key: "{file.media}", file } },
         Open::Search(space, channel) => rsx! { Search { space, channel } },
         Open::Repost(post) => rsx! { RepostWindow { key: "{post.id}", post } },
+        Open::Quote(remark) => rsx! { QuoteWindow { key: "{remark.comment.id}", remark } },
         Open::Audience(post) => rsx! { AudienceWindow { key: "{post.id}", post } },
         Open::EditProfile => rsx! { EditProfile {} },
         Open::EditPage => rsx! { EditProfile { page: true } },

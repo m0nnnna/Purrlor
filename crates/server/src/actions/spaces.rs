@@ -212,7 +212,7 @@ impl Doing<'_> {
             self.write.rooms.push(Job::Room { channel: call.channel, gone: None });
         }
         // Its posts go with it, and don't count any more where they reposted something.
-        sqlx::query("select from posts where id in (select original from posts where space = $1) order by id for update").bind(id.0).execute(self.write.db()).await?;
+        sqlx::query("select from posts where id in (select original from posts where space = $1 union select of_post from posts where space = $1) order by id for update").bind(id.0).execute(self.write.db()).await?;
         sqlx::query("update posts o set reposts = o.reposts - p.gone from (select original, count(*) as gone from posts where space = $1 and original is not null group by original) p where o.id = p.original").bind(id.0).execute(self.write.db()).await?;
         sqlx::query("delete from spaces where id = $1").bind(id.0).execute(self.write.db()).await?;
         sqlx::query("delete from logs where id = $1").bind(LogId::Space(id).to_string()).execute(self.write.db()).await?;

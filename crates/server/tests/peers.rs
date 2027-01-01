@@ -1508,6 +1508,77 @@ async fn comments_elsewhere_are_liked(db: PgPool) {
 }
 
 #[sqlx::test]
+async fn comments_elsewhere_are_reposted(db: PgPool) {
+    let two = Two::new(db).await;
+    let (mut mochi, mut luna) = (Cat::new(&two.purr, "mochi").await, Cat::new(&two.meow, "luna").await);
+    let mut tofu = Cat::new(&two.meow, "tofu").await;
+    let post = mochi.post(Audience::Public, "a question").await;
+    let comment = Id::new();
+    let bytes = png(41, 31, 9);
+    let file = upload(&two.purr, &mochi.token, &bytes).await;
+    mochi.ok(Action::CommentCreate { post, comment, text: "an answer".into(), reply: None, files: vec![file.clone()] }).await;
+    let Ok(Answer::Profile { .. }) = luna.live.get(Query::Profile { name: "@mochi:purr.example".into() }).await else { panic!() };
+    assert_eq!(luna.page(Feed::Person(mochi.id), None).await.len(), 1);
+    // Mochi hears of what Luna posts, and has it there.
+    mochi.live.get(Query::Profile { name: "@luna:meow.example".into() }).await.unwrap();
+    mochi.ok(Action::FollowPerson { account: luna.id, following: true }).await;
+
+    let show = |audience, text: &str| { let post_ = Id::new(); (post_, Action::CommentRepost { post: post_, of: post, comment, audience, text: text.into(), files: vec![], nsfw: false, warning: String::new() }) };
+    let (bare, share) = show(Audience::Public, "");
+    luna.ok(share).await;
+    let (quote, share) = show(Audience::Public, "hear hear");
+    luna.ok(share).await;
+    // There, for someone who has never seen that post.
+    for id in [bare, quote] {
+        let remark = tofu.one(id).await.unwrap().0.remark.unwrap();
+        assert_eq!((remark.comment.text.as_str(), remark.comment.by.name.as_str(), remark.post, remark.comment.reposts), ("an answer", "@mochi:purr.example", post, 2));
+    }
+    let query = tofu.live.address(&file.media).await.expect("an address");
+    assert_eq!(two.meow.fetch(&file.media, &query).await.bytes().await.unwrap(), bytes);
+    // Under the post, where its own server counts only what is its own.
+    let shown = luna.one(post).await.unwrap().1;
+    assert_eq!((shown[0].reposts, shown[0].reposted), (2, Some(bare)));
+    assert_eq!(mochi.one(post).await.unwrap().1[0].reposts, 0);
+    // And where the comment is.
+    let there = soon("the quote", || async { sqlx::query_scalar::<_, bool>("select true from posts where id = $1 and of_comment is not null").bind(quote.0).fetch_optional(&two.purr.db).await.unwrap() }).await;
+    assert!(there);
+    assert_eq!(mochi.one(quote).await.unwrap().0.remark.unwrap().comment.text, "an answer");
+
+    // Someone there quotes one for people of meow.example, which has it with the post.
+    let (back, answer) = (Id::new(), Id::new());
+    luna.ok(Action::CommentCreate { post, comment: answer, text: "a second one".into(), reply: None, files: vec![] }).await;
+    luna.ok(Action::FollowPerson { account: mochi.id, following: true }).await;
+    mochi.ok(Action::CommentRepost { post: back, of: post, comment: answer, audience: Audience::Public, text: String::new(), files: vec![], nsfw: false, warning: String::new() }).await;
+    soon("the repost", || async { sqlx::query_scalar::<_, bool>("select true from posts where id = $1 and of_comment is not null").bind(back.0).fetch_optional(&two.meow.db).await.unwrap() }).await;
+    assert_eq!(luna.one(back).await.unwrap().0.remark.unwrap().comment.text, "a second one");
+    // Who wrote it is told at home.
+    let heard = soon("luna hears", || async { sqlx::query_as::<_, (String, bool, bool)>("select what, quote, remark from activity where account = $1 and what = 'repost'").bind(luna.id.0).fetch_optional(&two.meow.db).await.unwrap() }).await;
+    assert_eq!(heard, ("repost".into(), false, true));
+
+    // What changes there changes here, and what goes takes the bare one along.
+    mochi.ok(Action::CommentEdit { post, comment, text: "a better one".into() }).await;
+    soon("the edit", || async { anywhere(&two.meow, "a better one").await.then_some(()) }).await;
+    assert_eq!(tofu.one(quote).await.unwrap().0.remark.unwrap().comment.text, "a better one");
+    mochi.ok(Action::CommentDelete { post, comment }).await;
+    soon("it goes", || async { (!anywhere(&two.meow, "a better one").await).then_some(()) }).await;
+    assert_eq!(tofu.one(bare).await.err(), Some(Code::NotFound));
+    let left = tofu.one(quote).await.unwrap().0;
+    assert!(left.repost && left.remark.is_none() && left.text == "hear hear");
+    // So does one on a post that is for fewer now.
+    let word = Id::new();
+    mochi.ok(Action::CommentCreate { post, comment: word, text: "third".into(), reply: None, files: vec![] }).await;
+    let last = Id::new();
+    luna.ok(Action::CommentRepost { post: last, of: post, comment: word, audience: Audience::Public, text: String::new(), files: vec![], nsfw: false, warning: String::new() }).await;
+    let (only, name) = (Id::new(), Id::new());
+    mochi.ok(make(only, Audience::Followers, "for a few")).await;
+    mochi.ok(Action::CommentCreate { post: only, comment: name, text: "quietly".into(), reply: None, files: vec![] }).await;
+    luna.no(Action::CommentRepost { post: Id::new(), of: only, comment: name, audience: Audience::Public, text: String::new(), files: vec![], nsfw: false, warning: String::new() }, Code::NotFound).await;
+    mochi.ok(Action::PostDelete { post }).await;
+    soon("the post goes", || async { (!anywhere(&two.meow, "third").await).then_some(()) }).await;
+    assert_eq!(luna.one(last).await.err(), Some(Code::NotFound));
+}
+
+#[sqlx::test]
 async fn a_calendar_elsewhere(db: PgPool) {
     let two = Two::new(db).await;
     let mut mochi = Cat::new(&two.purr, "mochi").await;

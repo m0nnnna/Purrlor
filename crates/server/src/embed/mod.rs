@@ -164,12 +164,12 @@ const SOON: Duration = Duration::from_secs(5);
 const CARRIED: usize = 56 * 1024;
 
 /// What links say, for a message that this server can't read and its writer wants them shown in, or for one that is
-/// being written in a Space. Nothing of it is kept.
-pub async fn look(app: &App, account: Id, mut links: Vec<String>, space: Option<Id>) -> Result<Vec<Embed>> {
+/// being written in a Space or a `post`. Nothing of it is kept.
+pub async fn look(app: &App, account: Id, mut links: Vec<String>, space: Option<Id>, post: bool) -> Result<Vec<Embed>> {
     let mut db = app.db.acquire().await?;
     let may = match space {
         Some(space) => sqlx::query_scalar("select exists (select from members m join spaces s on s.id = m.space where m.space = $1 and m.account = $2 and s.dm is null)").bind(space.0).bind(account.0).fetch_one(&mut *db).await?,
-        None => chosen(&mut db, account).await?.dms,
+        None => post || chosen(&mut db, account).await?.dms,
     };
     drop(db);
     if !may {

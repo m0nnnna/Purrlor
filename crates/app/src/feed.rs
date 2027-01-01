@@ -243,8 +243,12 @@ fn Find(words: String, videos: bool) -> Element {
 
 /// Whether a post of one's own that isn't there yet will be one of this feed's.
 fn will_be_in((feed, show): Which, action: &Action, me: Id) -> bool {
-    let Action::PostCreate { audience, video, files, .. } = action else { return false };
-    if matches!(show, Show::Words(_)) || (show == Show::Videos && video.is_none()) || (show == Show::Files && files.is_empty()) {
+    let (audience, video, files) = match action {
+        Action::PostCreate { audience, video, files, .. } => (audience, video.is_some(), files),
+        Action::CommentRepost { audience, files, .. } => (audience, false, files),
+        _ => return false,
+    };
+    if matches!(show, Show::Words(_)) || (show == Show::Videos && !video) || (show == Show::Files && files.is_empty()) {
         return false;
     }
     match feed {
@@ -252,8 +256,8 @@ fn will_be_in((feed, show): Which, action: &Action, me: Id) -> bool {
         Feed::Everyone => audience.is_wide(),
         Feed::Space(space) => *audience == Audience::Space(space),
         Feed::Person(person) => person == me,
-        Feed::Watch => video.is_some() && audience.is_wide(),
-        Feed::WatchFollowing => video.is_some(),
+        Feed::Watch => video && audience.is_wide(),
+        Feed::WatchFollowing => video,
         Feed::Hidden | Feed::Liked | Feed::Unknown => false,
     }
 }
@@ -441,7 +445,7 @@ pub fn FeedList(feed: Feed, #[props(default)] show: Show, #[props(default)] grid
     let me = app.account().map(|account| account.id).unwrap_or(Id(Default::default()));
     let queue = (social.queue)();
     // A page can have one before the server's answer to sending it is here.
-    let there = |action: &Action| matches!(action, Action::PostCreate { post, .. } if kept.read().as_ref().is_some_and(|kept| kept.posts.iter().any(|there| there.id == *post)));
+    let there = |action: &Action| matches!(action, Action::PostCreate { post, .. } | Action::CommentRepost { post, .. } if kept.read().as_ref().is_some_and(|kept| kept.posts.iter().any(|there| there.id == *post)));
     let unsent: Vec<Pending> = queue.waiting.iter().chain(&queue.going).filter(|pending| will_be_in(which, &pending.action, me) && !there(&pending.action)).rev().cloned().collect();
     let online = (app.status)() == Status::Online;
     let top = id.clone();
@@ -549,7 +553,7 @@ mod tests {
 
     fn kept(numbers: &[i64], ids: &[Id]) -> Kept {
         let by = Person { account: Id::new(), name: "@a:x".into(), display: String::new(), avatar: None, color: None };
-        let posts = numbers.iter().map(|&n| Rc::new(Post { pinned: false, muted: false, id: ids[n as usize], n, at: 0, by: by.clone(), audience: Audience::Public, open: None, video: None, text: String::new(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 0, comments: 0, reposts: 0, liked: false, reposted: None, repost: false, original: None, nsfw: false, nsfw_forced: false, nsfw_own: false, warning: String::new(), hidden: false })).collect();
+        let posts = numbers.iter().map(|&n| Rc::new(Post { pinned: false, muted: false, id: ids[n as usize], n, at: 0, by: by.clone(), audience: Audience::Public, open: None, video: None, text: String::new(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 0, comments: 0, reposts: 0, liked: false, reposted: None, repost: false, original: None, remark: None, nsfw: false, nsfw_forced: false, nsfw_own: false, warning: String::new(), hidden: false })).collect();
         Kept { posts, more: true, at: numbers.first().copied().unwrap_or(0) }
     }
 

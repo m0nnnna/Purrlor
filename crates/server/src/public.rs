@@ -58,6 +58,8 @@ async fn open(app: &App, db: &mut PgConnection, ids: &[Uuid]) -> Result<Vec<Post
     let allowed = |ids| sqlx::query_scalar::<_, Uuid>(concat!("select p.id from posts p where p.id = any($1) and ", public!())).bind(ids);
     let ids: Vec<Uuid> = allowed(ids.to_vec()).fetch_all(&mut *db).await?;
     let mut posts = posts::plain(app, db, &ids).await?;
+    // Comments are for people who are signed in, whoever shows them.
+    posts.retain(|post| post.remark.is_none() || !post.text.trim().is_empty() || !post.files.is_empty());
     let originals: Vec<Uuid> = posts.iter().filter_map(|post| Some(post.original.as_ref()?.id.0)).collect();
     let originals: HashSet<Uuid> = allowed(originals).fetch_all(db).await?.into_iter().collect();
     for post in &mut posts {
@@ -73,7 +75,7 @@ async fn open(app: &App, db: &mut PgConnection, ids: &[Uuid]) -> Result<Vec<Post
 /// Takes out what is for people who are signed in: who was mentioned and is in the pictures, and what someone did themselves.
 /// That it is on top of a profile only the profile says, since that may be off.
 fn bare(post: &mut Post) {
-    (post.liked, post.reposted, post.pinned) = (false, None, false);
+    (post.liked, post.reposted, post.pinned, post.remark) = (false, None, false, None);
     post.mentions.clear();
     post.files.iter_mut().for_each(|file| file.people.clear());
 }

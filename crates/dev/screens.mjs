@@ -919,7 +919,7 @@ const parts = {
     await eventually(async () => !(await post(mochi, 'Words for everyone').count()), 'gone from the screen');
     await eventually(() => sql("select count(*) from posts where text = 'Words for **everyone**'") === '0', 'deleted');
     await stranger.goto(`${origin}/u/nettle`);
-    await post(stranger, 'Look at this').getByText("The original post isn't there any more").waitFor();
+    await post(stranger, 'Look at this').getByText("What it shared isn't there any more").waitFor();
   },
 
   /** The pages for people who aren't signed in: what is there for them, what isn't, and getting in from there. */
@@ -5948,6 +5948,62 @@ const parts = {
 
   /** Who sees a post: people who are signed in and nobody else, and what a Space shows to people who aren't in it. A warning
    *  in one's own words, threads that tell whoever wrote in them, and someone who looks after the shared emotes. */
+  async remarks() {
+    const mochi = await signUp('orchid');
+    const pepper = await signUp('oregano');
+    await mochi.goto(`${origin}/everyone`);
+    await write(mochi, 'Which hat is best?');
+    await post(mochi, 'Which hat is best?').waitFor();
+    await eventually(() => sql("select count(*) from posts where text = 'Which hat is best?'") === '1', 'posted');
+    const path = `/p/${sql("select id from posts where text = 'Which hat is best?'")}`;
+    await pepper.goto(`${origin}${path}`);
+    await pepper.getByPlaceholder('Write a comment').fill('The **green** one');
+    await pepper.getByPlaceholder('Write a comment').press('Enter');
+    const comment = (page) => page.locator('.comment', { hasText: 'The green one' });
+    await eventually(() => sql("select count(*) from comments where text = 'The **green** one'") === '1', 'commented');
+
+    // A comment is reposted like a post is.
+    await mochi.goto(`${origin}${path}`);
+    await comment(mochi).getByRole('button', { name: 'Repost the comment' }).click();
+    await button(mochi, 'Repost now').click();
+    await comment(mochi).getByRole('button', { name: 'Repost the comment, 1' }).waitFor();
+    await eventually(() => sql("select reposts from comments where text = 'The **green** one'") === '1', 'counted');
+    await mochi.goto(`${origin}/u/orchid`);
+    const shared = mochi.getByRole('article', { name: 'Repost by orchid' });
+    await shared.getByText('The green one').waitFor();
+    await shared.getByRole('link', { name: 'Comment on a post by orchid' }).waitFor();
+    await shot(mochi, 'remark-bare');
+    await shared.getByRole('button', { name: 'Like', exact: true }).click();
+    await eventually(() => sql("select likes from comments where text = 'The **green** one'") === '1', 'liked from there');
+    await shared.getByRole('button', { name: 'Like, 1' }).waitFor();
+
+    // With words of one's own, and from where it is shared.
+    await shared.getByRole('button', { name: 'Repost the comment, 1' }).click();
+    await button(mochi, 'Repost with your words').click();
+    await mochi.getByRole('dialog').locator('.quoted-post', { hasText: 'The green one' }).waitFor();
+    await mochi.getByRole('textbox', { name: 'Add your words' }).fill('Green it is');
+    await mochi.getByRole('dialog').getByRole('button', { name: 'Post', exact: true }).click();
+    await post(mochi, 'Green it is').locator('.quoted-post', { hasText: 'The green one' }).waitFor();
+    await shot(mochi, 'remark-quote');
+
+    // Taken back, with what it counted, without loading anything again.
+    await shared.getByRole('button', { name: 'Repost the comment, 2' }).click();
+    await button(mochi, 'Take back your repost').click();
+    await shared.waitFor({ state: 'detached' });
+    await eventually(() => sql("select reposts from comments where text = 'The **green** one'") === '1', 'taken back');
+    await post(mochi, 'Green it is').getByRole('link', { name: 'Comment on a post by orchid' }).click();
+    await mochi.waitForURL(`${origin}${path}`);
+    await comment(mochi).getByRole('button', { name: 'Repost the comment, 1' }).waitFor();
+
+    // The comment goes, and what was said about it stays.
+    await comment(pepper).getByRole('button', { name: 'Comment', exact: true }).click();
+    await button(pepper, 'Delete').click();
+    await button(pepper, 'Delete it').click();
+    await eventually(() => sql("select count(*) from comments where text = 'The **green** one'") === '0', 'deleted');
+    await mochi.goto(`${origin}/u/orchid`);
+    await mochi.reload();
+    await post(mochi, 'Green it is').getByText("What it shared isn't there any more").waitFor();
+  },
   async audiences() {
     const quill = await signUp('quillwort');
     await makeSpace(quill, 'Quay');

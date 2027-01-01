@@ -143,3 +143,5 @@ old app lead to the person's page, since live streams don't come along.
 ### Posts, comments and notifications
 
 - [x] Headings, numbered lists and lines across in posts and comments
+- [x] Reposting a comment, also with words of one's own, and taking that back, with its count, here and between servers
+- [x] While writing a post: what its links will show, and sending it without that
