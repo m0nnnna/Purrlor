@@ -293,6 +293,7 @@ try {
   await open();
   let app = await appPage();
   await app.wait('h1', 'Which server?');
+  await wait(2500);
   shot('01-which-server');
   await app.fill('Server address', origin);
   await app.click('Open the browser');
@@ -347,7 +348,12 @@ try {
   await says('Read https://example.invalid/page');
   await app.click('https://example.invalid/page');
   await eventually(() => /(topResumedActivity|mResumedActivity)[^\n]*com\.android\.chrome/.test(shell('dumpsys activity activities')), 'the link opens in the browser');
-  await open();
+  // On a slow machine the browser may come back in front once more.
+  await eventually(async () => {
+    if (!inFront()) await open();
+    await wait(1000);
+    return inFront();
+  }, 'the app is in front again');
   // A name of its own each run: the phone's downloader remembers the old ones and numbers the next.
   const note = `purrlor-note-${process.pid}`;
   const chooser = friend.waitForEvent('filechooser');
@@ -442,6 +448,7 @@ try {
   await eventually(inFront, 'the tap opens the app');
   app = await appPage();
   await app.wait('.line .text', 'Are you there');
+  await wait(2500);
   shot('07-from-the-notification');
   await eventually(() => !notifications().some((one) => one.includes('Are you there')), 'the notification goes away once it is read');
   step('a tap opened the channel it was about');
@@ -466,6 +473,7 @@ try {
   await app.wait('dialog[open]', '1 file');
   await app.click('#general · Cats', 'dialog[open]');
   await app.wait('.composer', 'purrlor-shared.png').catch(() => app.wait('.composer img'));
+  await wait(2500);
   shot('09-shared-picture');
   await app.click('Send');
   await friend.locator('.line img[alt*="purrlor-shared"]').first().waitFor({ timeout: 20000 });
@@ -524,6 +532,7 @@ try {
   shell('input keyevent 224; wm dismiss-keyguard');
   shell('cmd statusbar expand-notifications');
   await wait(1000);
+  await wait(3000);
   shot('11-call-notification');
   // Silent notifications come folded.
   await unfold('In a voice call');
@@ -555,8 +564,14 @@ try {
   await open();
   app = await appPage();
   await eventually(() => sql("select count(*) from messages where text = 'Written with no server'") === '1', 'it is sent the next time', 40);
-  // It opens where it was left.
-  await app.wait('.composer textarea');
+  // It opens on the home page, as in a browser.
+  const reenter = async () => {
+    await app.wait('h1, h2', 'Home');
+    await app.click('Cats', '.rail');
+    // Its list of channels, or right after the start, before the page has said how wide it is, the last channel.
+    await eventually(async () => await app.has('.composer textarea') || (await app.run(() => void [...document.querySelectorAll('.channel > button')].find((one) => one.getClientRects().length && one.textContent.includes('general'))?.click()), false), 'the channel general');
+  };
+  await reenter();
   step('what was written and not sent survived the app being ended');
 
   // --- Turning the phone, unfolding it, and light ------------------------------------------------------------------------
@@ -570,7 +585,7 @@ try {
     shell(`am force-stop ${APP}`);
     await open();
     app = await appPage();
-    await app.wait('.composer textarea');
+    await reenter();
     await app.run(() => {
       const field = document.querySelector('.composer textarea');
       field.focus();
