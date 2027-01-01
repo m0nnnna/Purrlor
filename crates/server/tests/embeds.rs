@@ -256,9 +256,19 @@ async fn links_in_posts_have_embeds_too(db: PgPool) {
 #[sqlx::test]
 async fn links_for_a_dm_are_looked_up_and_not_kept(db: PgPool) {
     let mut den = den(db).await;
-    let look = |links: &[&str]| Query::LinksLook { links: links.iter().map(|link| (*link).into()).collect() };
+    let look = |links: &[&str]| Query::LinksLook { links: links.iter().map(|link| (*link).into()).collect(), space: None };
     assert_eq!(den.mochi.get(look(&["http://cats.test/page"])).await.unwrap_err(), Code::Forbidden);
     assert!(asked(&den.seen).is_empty());
+    // For what is being written in a Space nobody has to allow it, but only in one they are in, and no DM is one.
+    let luna = den.server.sign_up("luna").await;
+    let (mut luna, _) = den.server.hello(&luna, &[], 0).await;
+    let (space, _) = den.mochi.space().await;
+    let ahead = |space| Query::LinksLook { links: vec!["http://cats.test/page".into()], space: Some(space) };
+    let Ok(Answer::LinksLook { embeds }) = den.mochi.get(ahead(space)).await else { panic!() };
+    assert_eq!(embeds.iter().map(|embed| embed.title.as_str()).collect::<Vec<_>>(), ["A cat"]);
+    assert_eq!(luna.get(ahead(space)).await.unwrap_err(), Code::Forbidden);
+    sqlx::query("update spaces set dm = 'pair' where id = $1").bind(space.0).execute(&den.server.db).await.expect("as if it were one");
+    assert_eq!(den.mochi.get(ahead(space)).await.unwrap_err(), Code::Forbidden);
     den.mochi.act(Action::PreviewsSet(Previews { show: LinksAs::Cards, dms: true })).await.unwrap();
     let Ok(Answer::LinksLook { embeds }) = den.mochi.get(look(&["http://cats.test/page", "http://cats.test/direct.png", "http://cats.test/to-loopback", "http://cats.test/other"])).await else { panic!() };
     let [page, picture] = &embeds[..] else { panic!("{embeds:?}") };
@@ -293,12 +303,12 @@ async fn one_persons_slow_links_hold_up_nobody_else(db: PgPool) {
     }
     devices[0].act(wants.clone()).await.unwrap();
     luna.act(wants).await.unwrap();
-    let slow = Query::LinksLook { links: (0..3).map(|n| format!("http://cats.test/slow?{n}")).collect() };
+    let slow = Query::LinksLook { links: (0..3).map(|n| format!("http://cats.test/slow?{n}")).collect(), space: None };
     let all = futures_util::future::join_all(devices.iter_mut().map(|device| device.get(slow.clone())));
     let hers = async {
         tokio::time::sleep(Duration::from_millis(500)).await;
         let from = Instant::now();
-        let Ok(Answer::LinksLook { embeds }) = luna.get(Query::LinksLook { links: vec!["http://cats.test/page".into()] }).await else { panic!() };
+        let Ok(Answer::LinksLook { embeds }) = luna.get(Query::LinksLook { links: vec!["http://cats.test/page".into()], space: None }).await else { panic!() };
         assert!(embeds.len() == 1 && from.elapsed() < Duration::from_secs(3), "{} after {:?}", embeds.len(), from.elapsed());
     };
     let (answers, ()) = tokio::join!(all, hers);

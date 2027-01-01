@@ -232,6 +232,41 @@ pub fn links(text: &str) -> Vec<String> {
     found
 }
 
+/// The text with these links written so that they get no embed: `<https://…>`, also as `[name](<https://…>)`.
+pub fn without_embeds(text: &str, links: &[String]) -> String {
+    /// How many links in it are to get one.
+    fn open(text: &str, to: &str) -> usize {
+        fn count(spans: &[Span], to: &str) -> usize {
+            spans.iter().map(|span| match span {
+                Span::Link { to: link, embed: true, .. } => usize::from(link == to),
+                Span::Bold(spans) | Span::Italic(spans) | Span::Strike(spans) => count(spans, to),
+                _ => 0,
+            }).sum()
+        }
+        parse(text).iter().map(|block| match block {
+            Block::Text(spans) | Block::Quote(spans) => count(spans, to),
+            Block::List(items) => items.iter().map(|spans| count(spans, to)).sum(),
+            Block::Code { .. } => 0,
+        }).sum()
+    }
+    let mut text = text.to_owned();
+    for to in links {
+        let (mut left, mut at) = (open(&text, to), 0);
+        while left > 0 && let Some(found) = text[at..].find(to.as_str()) {
+            at += found;
+            let quiet = format!("{}<{to}>{}", &text[..at], &text[at + to.len()..]);
+            // One in code, or that is only the beginning of another, stays as it is.
+            let now = open(&quiet, to);
+            if now < left {
+                (text, left) = (quiet, now);
+                at += 2;
+            }
+            at += to.len();
+        }
+    }
+    text
+}
+
 /// What may be a mention, as written. Whether it is one is for the server to say.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mention {
@@ -414,14 +449,18 @@ fn named_link(text: &str, depth: usize) -> Option<(Span, usize)> {
     let name = &text[1..middle];
     let rest = &text[middle + 2..];
     let end = rest.find(')')?;
-    let to = &rest[..end];
+    // `[name](<https://…>)` asks for no embed.
+    let (to, embed) = match rest[..end].strip_prefix('<').and_then(|to| to.strip_suffix('>')) {
+        Some(to) => (to, false),
+        None => (&rest[..end], true),
+    };
     if name.contains(['[', '\n']) || link(to) != Some(to) {
         return None;
     }
     // A link inside a link would say one thing and go to another.
     let name = spans(name, depth + 1);
     let name = if name.iter().any(|span| matches!(span, Span::Link { .. })) { vec![Span::Text(to.into())] } else { name };
-    Some((Span::Link { to: to.into(), text: name, embed: true }, middle + 2 + end + 1))
+    Some((Span::Link { to: to.into(), text: name, embed }, middle + 2 + end + 1))
 }
 
 #[cfg(test)]
@@ -470,6 +509,20 @@ mod tests {
         let text = "**https://a.example** <https://b.example> `https://c.example` ||https://d.example|| [e](https://e.example) https://a.example\n```\nhttps://f.example\n```";
         assert_eq!(super::links(text), ["https://a.example", "https://e.example"]);
         assert!(super::has_link("||https://d.example||") && !super::has_link("`https://c.example`"));
+    }
+
+    #[test]
+    fn links_lose_their_embeds() {
+        let quiet = |text: &str, links: &[&str]| super::without_embeds(text, &links.iter().map(|link| (*link).to_owned()).collect::<Vec<_>>());
+        let (a, longer) = ("https://a.example", "https://a.example/more");
+        assert_eq!(quiet("see https://a.example, **https://a.example** and https://b.example", &[a]), "see <https://a.example>, **<https://a.example>** and https://b.example");
+        assert_eq!(quiet("`https://a.example` https://a.example/more https://a.example", &[a]), "`https://a.example` https://a.example/more <https://a.example>");
+        assert_eq!(quiet("[cat](https://a.example) (https://a.example/more)", &[a, longer]), "[cat](<https://a.example>) (<https://a.example/more>)");
+        assert_eq!(quiet("<https://a.example> nothing", &[a]), "<https://a.example> nothing");
+        for text in ["[cat](https://a.example) https://a.example/more", "- https://a.example\n> https://a.example/more"] {
+            assert!(super::links(&quiet(text, &[a, longer])).is_empty(), "{text}");
+        }
+        assert_eq!(one("[cat](<https://a.example>)"), [Link { to: a.into(), text: vec![t("cat")], embed: false }]);
     }
 
     #[test]

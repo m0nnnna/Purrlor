@@ -4579,7 +4579,25 @@ const parts = {
     const asked = [];
     for (const page of [bay, kelp]) page.on('request', (request) => /cats\.test/.test(request.url()) && asked.push(request.url()));
 
-    await say(bay, 'See http://cats.test/cat');
+    // Before it is sent one sees what it will show, once one stops typing, and can send it without.
+    const box = bay.locator('.composer textarea');
+    const ahead = bay.getByRole('list', { name: 'What the links will show' });
+    await box.pressSequentially('Look http://cats.test/cat');
+    await wait(1200);
+    assert.equal(await ahead.count(), 0, 'an address may still be longer');
+    await box.pressSequentially(' there');
+    await ahead.getByText('A cat on a <b>wall</b>').waitFor();
+    await bay.waitForFunction(() => document.querySelector('.ahead .picture img')?.naturalWidth > 0);
+    await shot(bay, 'embed-ahead');
+    await ahead.getByRole('button', { name: 'Send without the preview of http://cats.test/cat' }).click();
+    await ahead.waitFor({ state: 'detached' });
+    await box.press('Enter');
+    await seen(kelp, 'Look http://cats.test/cat there');
+    // The next one has one again. What is pasted is whole.
+    await box.fill('See http://cats.test/cat');
+    await ahead.getByText('Cats', { exact: true }).waitFor();
+    await box.press('Enter');
+    await ahead.waitFor({ state: 'detached' });
     const embed = message(kelp, 'See').locator('.embed');
     await embed.locator('.title', { hasText: 'A cat on a <b>wall</b>' }).waitFor();
     await embed.getByText('It sits there & looks.').waitFor();
@@ -4587,6 +4605,7 @@ const parts = {
     assert.equal(await embed.locator('.title b').count(), 0, 'text, never HTML');
     assert.equal(await button(kelp, 'Remove this preview').count(), 0, "only the writer's to remove");
     assert.deepEqual(asked, []);
+    assert.equal(await message(kelp, 'Look').locator('.embed').count(), 0, 'sent without it');
     await shot(kelp, 'embed');
     await say(bay, 'Not this one <http://cats.test/cat>');
     await seen(kelp, 'Not this one');
@@ -4618,12 +4637,17 @@ const parts = {
     await bay.locator('.member', { hasText: 'kelp' }).click();
     await button(bay, 'Write to kelp').click();
     await bay.getByPlaceholder('Message kelp').waitFor();
-    await say(bay, 'Plain http://cats.test/cat');
+    await box.fill('Plain http://cats.test/cat');
+    await wait(1200);
+    assert.equal(await ahead.count(), 0, 'nobody is asked about a link in a DM');
+    await box.press('Enter');
     await kelp.getByRole('button', { name: /^Direct messages, 1 unread/ }).click();
     await kelp.locator('.channel.dm button', { hasText: 'bay' }).click();
     await seen(kelp, 'Plain');
     await choose(bay, 'Messages', () => bay.getByRole('switch', { name: /Previews of links/ }).check());
-    await say(bay, 'Shown http://cats.test/cat');
+    await box.fill('Shown http://cats.test/cat');
+    await ahead.getByText('A cat on a <b>wall</b>').waitFor();
+    await box.press('Enter');
     const inside = message(kelp, 'Shown').locator('.embed');
     await inside.locator('.title', { hasText: 'A cat on a <b>wall</b>' }).waitFor();
     await kelp.waitForFunction(() => [...document.querySelectorAll('.embed .picture img')].some((img) => img.src.startsWith('data:image/jpeg') && img.naturalWidth > 0));

@@ -918,9 +918,14 @@ pub enum Query {
     #[serde(rename = "find")]
     Find { text: String, #[serde(default)] elsewhere: bool },
     /// What these links say of themselves, at most 3, for a message in a DM that the server can't read. Only with
-    /// [`Previews::dms`]. Pictures come inside, small, and nothing of it is kept.
+    /// [`Previews::dms`]. Pictures come inside, small, and nothing of it is kept. With `space` they are for a message being
+    /// written there, where the server reads what is said anyway.
     #[serde(rename = "links.look")]
-    LinksLook { links: Vec<String> },
+    LinksLook {
+        links: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space: Option<Id>,
+    },
     /// The emotes and badges for everyone, of this server and those it knows. With the mark of an answer that is here
     /// already, the same isn't sent again.
     #[serde(rename = "directory")]

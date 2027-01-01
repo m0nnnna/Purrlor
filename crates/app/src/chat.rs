@@ -1182,6 +1182,8 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
     let mut polling = use_signal(|| false);
     let mut nsfw = use_signal(|| false);
     let mut recording = use_signal(|| false);
+    // Links that are to have no preview.
+    let mut bare = use_signal(Vec::<String>::new);
     // What was refused comes back to the box, behind what has been written since.
     use_effect({
         let (field, draft) = (field.clone(), draft.clone());
@@ -1252,14 +1254,18 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
                     return;
                 }
             };
-            let now = text::with_emotes(&said, &emotes.peek());
+            let now = text::without_embeds(&text::with_emotes(&said, &emotes.peek()), &bare.peek());
             if files.peek().iter().any(|one| one.file.is_none()) {
                 return app.say("Wait for the files, or remove them.");
             }
             let sent: Vec<_> = files.peek().iter().filter_map(|one| one.file.clone()).collect();
-            if (now.is_empty() && sent.is_empty()) || now.chars().count() > MAX_TEXT {
+            if now.is_empty() && sent.is_empty() {
                 return;
             }
+            if now.chars().count() > MAX_TEXT {
+                return app.say("That is a little too long. Each link without a preview takes two more letters.");
+            }
+            bare.write().clear();
             app.act(Action::MessageSend { space, channel, message: Id::new(), text: now, reply: reply.take(), thread: talk.thread, poll: None, files: sent, secret: None, nsfw: nsfw.replace(false) });
             files.write().clear();
             clear();
@@ -1301,6 +1307,9 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
                 Offers { field: field.clone(), begun, found }
             }
             Chosen { files }
+            if text.read().contains("://") {
+                Later { what: What::Ahead((!talk.dm).then_some(space), text, bare) }
+            }
             // Beside the words there is no room for it on a phone.
             if coverable && (app.narrow)() {
                 div { class: "row cover", Toggle { on: nsfw } }

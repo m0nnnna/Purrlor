@@ -392,6 +392,11 @@ time { font: 12px/1.4 var(--mono); color: var(--faint); }
 .chosen li { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; padding: 2px 2px 2px 10px; background: var(--raised); border: 1px solid var(--line); }
 .chosen li[data-failed] { border-color: var(--danger); }
 .chosen .called { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; font-size: 13px; }
+.ahead { display: grid; gap: 6px; padding: 6px 0; max-height: 30vh; overflow-y: auto; }
+.ahead li { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 4px 4px 4px 10px; background: var(--raised); border: 1px solid var(--line); }
+.ahead li > span:not(.picture) { flex: 1; min-width: 0; display: grid; font-size: 13px; }
+.ahead :is(b, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ahead .picture { flex: none; }
 .chosen progress { width: 80px; height: 6px; accent-color: var(--accent); }
 .files { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; padding-top: 4px; min-width: 0; }
 .view { display: block; max-width: 100%; }

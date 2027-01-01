@@ -233,7 +233,8 @@ things you may not know exist), `conflict`, `too_large`, `slow_down` (with `wait
   browser begins like a video, so with `voice` the server calls its type `audio/…`. Without it an audio file is just that.
 - **Forwarding** is an app sending the text and files again as a message of the person's own. Between a DM and a channel the app
   opens the files and sends them anew: encrypted for the DM, or not.
-- `<:name:hash>` is a custom emote (see [Emotes](#emotes)). `<https://…>` is a link without an embed.
+- `<:name:hash>` is a custom emote (see [Emotes](#emotes)). `<https://…>` is a link without an embed, and so
+  is `[name](<https://…>)`. An app writes them like that when someone takes a preview out before sending.
 - Files carry their size and shape, so a list never jumps when a picture loads.
 
 Actions: `message.send`, `.edit`, `.delete`, `.unembed`, and those under
@@ -418,6 +419,9 @@ message never waits for this. Links in code and spoilers, and ones written `<htt
   the link, the linked site is asked by that server as for any embed, and nobody else learns anything. Whoever reads the message checks them
   (`carried` in `crates/protocol/src/media.rs`): only for links that are in the text, no address that would be asked for, and no
   picture of more than 1024 by 1024, which is read from the picture itself. A `message.embeds` about an encrypted message counts for nothing.
+- **Before sending**, an app may show what the links will show, with the same question. For a message in a Space it says which
+  (`get links.look { links, space }`): that needs no `dms`, only that the person is in that Space and that it isn't a DM. An
+  older server says `forbidden`, and then there is nothing to show. An app doesn't ask about an address that someone is still typing.
 
 ### Search
 

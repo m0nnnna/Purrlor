@@ -82,7 +82,7 @@ impl Side {
                         done(id)
                     }
                     FromApp::Open { id, channel, .. } => FromServer::Opened { id, channel, at: 100, joined: false, messages: vec![Self::newest()] },
-                    FromApp::Get { id, query: Query::LinksLook { links } } => {
+                    FromApp::Get { id, query: Query::LinksLook { links, .. } } => {
                         self.looks.push((id, links));
                         continue;
                     }
