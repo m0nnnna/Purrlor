@@ -137,3 +137,9 @@ old app lead to the person's page, since live streams don't come along.
 - [x] Everyone who wrote in a comment's thread hears of the next one, up to 50
 - [x] People who look after the shared emotes without being admins, and removing all of one person's at once
 - [x] A server that reaches the internet only through a proxy (`PURRLOR_PROXY`). Mail doesn't go through it, as before
+
+## The fourth comparison (2027-01-01)
+
+### Posts, comments and notifications
+
+- [x] Headings, numbered lists and lines across in posts and comments

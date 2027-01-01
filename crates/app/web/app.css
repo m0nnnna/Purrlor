@@ -289,6 +289,11 @@ time { font: 12px/1.4 var(--mono); color: var(--faint); }
 .text small { font-size: 12px; }
 .text blockquote { padding-inline-start: 10px; border-inline-start: 3px solid var(--line); color: var(--soft); }
 .text ul { list-style: square; padding-inline-start: 20px; }
+.text ol { padding-inline-start: 2.2em; }
+div.text :is(h3, h4, h5) { padding-top: 4px; font-size: 1.05em; font-weight: 700; color: var(--text); }
+div.text h3 { font-size: 1.4em; }
+div.text h4 { font-size: 1.2em; }
+.text blockquote > * + * { margin-top: 4px; }
 .text :not(pre) > code { padding: 1px 5px; background: var(--raised); }
 .text pre { padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); overflow-x: auto; font-size: 14px; }
 .gone { color: var(--faint); font-style: italic; }

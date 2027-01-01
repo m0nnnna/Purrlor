@@ -934,6 +934,9 @@ manager turns it off or the Space is no longer `public`. Whoever isn't in an ope
   told to its author: `like` with the comment as `about`.
 - `comment.create { post, comment, text, reply?, files }`, `comment.edit`, `comment.delete`: up to 2,000
   characters. A post's author may delete any comment on it.
+- The text of a post or a comment knows what that of a [message](#chat) does, and also `# Headings` of six sizes, `1. numbered lists`, which begin
+  where the first number says, a line across (`---`, `***`, `___`), and these inside `> quotes`. Without the space it is words: `#tag`, `1.5 cats`.
+  `parse_post` in the shared crate reads it. In previews the signs are left out.
 - `follow.person { account, following }` and `follow.space { space, following, server? }`, of a Space one is in, or of an open one: `server` is where
   that is, if it is on another that this one has nothing of yet. Leaving a Space ends it. `get follows` names those one isn't in as `open`.
   `get circle { account, following?, after? }` gives who follows someone, or whom they follow, as `people`: by name, 100 at a

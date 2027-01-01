@@ -1010,7 +1010,7 @@ pub fn Text(
         Some(doing) => (doing, who),
         None => (&text[..], None),
     };
-    let blocks = text::parse(said);
+    let blocks = if tags { text::parse_post(said) } else { text::parse(said) };
     let large = text::only_emotes(&blocks);
     // One that is a sticker and stands alone.
     let sticker = large && match &blocks[..] {
@@ -1031,22 +1031,37 @@ pub fn Text(
             for (at, block) in blocks.into_iter().enumerate() {
                 match block {
                     Block::Text(spans) => rsx! { p { if at == 0 && let Some(who) = &who { b { "{who} " } } Spans { spans, marks: marks.clone() } if at == last { {edited_mark.clone()} } } },
-                    Block::Quote(spans) => rsx! { blockquote { Spans { spans, marks: marks.clone() } } },
-                    Block::List(items) => rsx! { ul { for spans in items { li { Spans { spans, marks: marks.clone() } } } } },
-                    Block::Code { language, text } => rsx! {
-                        pre { code {
-                            match code::colored(&language, &text) {
-                                Some(pieces) => rsx! { for (hue, piece) in pieces { if hue == Hue::Plain { "{piece}" } else { span { class: hue.class(), "{piece}" } } } },
-                                None => rsx! { "{text}" },
-                            }
-                        } }
-                    },
+                    block => drawn(block, &marks),
                 }
             }
             if !ends_in_text {
                 {edited_mark}
             }
         }
+    }
+}
+
+/// A part of a text. The headings of a post are under those of the page.
+fn drawn(block: Block, marks: &Option<Rc<Marks>>) -> Element {
+    let marks = marks.clone();
+    match block {
+        Block::Text(spans) => rsx! { p { Spans { spans, marks } } },
+        Block::Quote(spans) => rsx! { blockquote { Spans { spans, marks } } },
+        Block::Quoted(blocks) => rsx! { blockquote { for block in blocks { {drawn(block, &marks)} } } },
+        Block::List(items) => rsx! { ul { for spans in items { li { Spans { spans, marks: marks.clone() } } } } },
+        Block::Numbers(first, items) => rsx! { ol { start: "{first}", for spans in items { li { Spans { spans, marks: marks.clone() } } } } },
+        Block::Heading(1, spans) => rsx! { h3 { Spans { spans, marks } } },
+        Block::Heading(2, spans) => rsx! { h4 { Spans { spans, marks } } },
+        Block::Heading(_, spans) => rsx! { h5 { Spans { spans, marks } } },
+        Block::Rule => rsx! { hr {} },
+        Block::Code { language, text } => rsx! {
+            pre { code {
+                match code::colored(&language, &text) {
+                    Some(pieces) => rsx! { for (hue, piece) in pieces { if hue == Hue::Plain { "{piece}" } else { span { class: hue.class(), "{piece}" } } } },
+                    None => rsx! { "{text}" },
+                }
+            } }
+        },
     }
 }
 

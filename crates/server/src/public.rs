@@ -366,7 +366,7 @@ async fn card(app: &App, link: &Link) -> Result<Card> {
             let picture = post.files.iter().find(|file| shows(&file.kind) == Shows::Picture).or(post.video.as_ref().map(|video| &video.thumbnail));
             let image = picture.map(|file| &file.media).or(post.by.avatar.as_ref()).map(|media| format!("{origin}/media/{media}?post={}", post.id));
             let title = post.video.as_ref().map_or_else(|| format!("{} on Purrlor", called(&post.by.display, &post.by.name)), |video| video.title.clone());
-            Card { title, description: posts::preview(&post.text), at: Some(format!("{origin}/p/{}", post.id)), image, color: None }
+            Card { title, description: posts::preview_post(&post.text), at: Some(format!("{origin}/p/{}", post.id)), image, color: None }
         }
         Link::Stream(id) => {
             let stream = streams::public_one(app, &mut db, id.parse().map_err(|_| Code::NotFound)?).await?;

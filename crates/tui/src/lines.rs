@@ -109,16 +109,25 @@ fn led(parts: &[Part], [first, rest]: [&str; 2], style: Style, open: bool, width
 /// What a text says. With `open` its spoilers show.
 pub fn said(text: &str, style: Style, open: bool, width: usize) -> Vec<Line<'static>> {
     let mut out = Vec::new();
-    for block in text::parse(text) {
+    blocks(text::parse(text), style, open, width, &mut out);
+    out
+}
+
+fn blocks(all: Vec<Block>, style: Style, open: bool, width: usize, out: &mut Vec<Line<'static>>) {
+    for block in all {
         match block {
-            Block::Text(parts) => led(&parts, ["", ""], style, open, width, &mut out),
-            Block::Quote(parts) => led(&parts, ["▎ ", "▎ "], style.fg(Color::Indexed(250)), open, width, &mut out),
-            Block::List(items) => items.iter().for_each(|parts| led(parts, ["• ", "  "], style, open, width, &mut out)),
+            Block::Text(parts) => led(&parts, ["", ""], style, open, width, out),
+            Block::Quote(parts) => led(&parts, ["▎ ", "▎ "], style.fg(Color::Indexed(250)), open, width, out),
+            Block::List(items) => items.iter().for_each(|parts| led(parts, ["• ", "  "], style, open, width, out)),
+            // Only posts have these, and there are none here.
+            Block::Heading(_, parts) => led(&parts, ["", ""], style.add_modifier(Modifier::BOLD), open, width, out),
+            Block::Numbers(first, items) => items.iter().zip(first..).for_each(|(parts, at)| led(parts, [&format!("{at}. "), "   "], style, open, width, out)),
+            Block::Rule => out.push(Line::styled("─".repeat(width.min(20)), EDGE)),
+            Block::Quoted(inside) => blocks(inside, style.fg(Color::Indexed(250)), open, width, out),
             // A picture made of letters would fall apart if it broke between words.
             Block::Code { text, .. } => out.extend(text.lines().flat_map(|line| wrap(&[(words::clean(line), style.fg(Color::Indexed(180)))], width, false))),
         }
     }
-    out
 }
 
 /// This device couldn't read it.

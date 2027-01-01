@@ -395,7 +395,7 @@ pub fn Unsent(pending: Pending) -> Element {
                 b { "{video.title}" }
             }
             if !text.is_empty() {
-                Text { text: text.clone(), edited: false, marks: None }
+                Text { text: text.clone(), edited: false, marks: None, tags: true }
             }
             if !files.is_empty() && video.is_none() {
                 Files { files }

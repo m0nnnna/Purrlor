@@ -70,9 +70,17 @@ pub fn audience(name: &str, space: Option<Uuid>) -> Audience {
     }
 }
 
-/// Plain words, spoilers hidden, not too long.
+/// What a message begins with, in plain words: spoilers hidden, and not too long.
 pub fn preview(said: &str) -> String {
-    let line = text::plain(said);
+    shortened(&text::plain(said))
+}
+
+/// The same of a post or a comment.
+pub fn preview_post(said: &str) -> String {
+    shortened(&text::plain_post(said))
+}
+
+fn shortened(line: &str) -> String {
     let line = line.trim();
     match line.char_indices().nth(PREVIEW) {
         Some((end, _)) => format!("{}…", &line[..end]),
@@ -609,7 +617,8 @@ macro_rules! happened {
 }
 
 fn line(app: &App, row: Line) -> Activity {
-    Activity { id: Id(row.id), n: row.n, at: row.at, what: Happened::from_name(&row.what), by: row.by.person(app), post: Id(row.post), about: row.about.map(Id), space: row.space.map(Id), channel: row.channel.map(Id), text: preview(&row.text), seen: row.seen }
+    let text = if row.channel.is_some() { preview(&row.text) } else { preview_post(&row.text) };
+    Activity { id: Id(row.id), n: row.n, at: row.at, what: Happened::from_name(&row.what), by: row.by.person(app), post: Id(row.post), about: row.about.map(Id), space: row.space.map(Id), channel: row.channel.map(Id), text, seen: row.seen }
 }
 
 pub async fn activity(app: &App, db: &mut PgConnection, who: &Who, before: Option<i64>) -> Result<Answer> {

@@ -198,7 +198,7 @@ impl Doing<'_> {
             for (account, server, text) in away {
                 // One from before there were threads says it in the nearest words it has.
                 let what = if what == Happened::Thread && !self.app.peers.find(&server).is_some_and(|peer| peer.knows(THREAD)) { Happened::Reply } else { what };
-                let told = Told::Happened { id: Id::new(), account: Id(account), what, by: by.clone(), at: self.write.at, post, about, text: crate::posts::preview(&text) };
+                let told = Told::Happened { id: Id::new(), account: Id(account), what, by: by.clone(), at: self.write.at, post, about, text: crate::posts::preview_post(&text) };
                 crate::peers::tell(self.app, self.write.db(), &server, &told).await?;
             }
         }

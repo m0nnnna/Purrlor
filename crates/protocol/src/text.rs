@@ -7,6 +7,26 @@ pub enum Block {
     Quote(Vec<Span>),
     List(Vec<Vec<Span>>),
     Code { language: String, text: String },
+    /// The rest is in posts and comments only. How large it is, from 1 to 6.
+    Heading(u8, Vec<Span>),
+    /// Numbered, from this number on.
+    Numbers(u32, Vec<Vec<Span>>),
+    /// A line across.
+    Rule,
+    /// A quote with more in it than words.
+    Quoted(Vec<Block>),
+}
+
+impl Block {
+    /// Gives each run of words in it. There are none in code.
+    fn words(&self, to: &mut dyn FnMut(&[Span])) {
+        match self {
+            Self::Text(spans) | Self::Quote(spans) | Self::Heading(_, spans) => to(spans),
+            Self::List(items) | Self::Numbers(_, items) => items.iter().for_each(|spans| to(spans)),
+            Self::Quoted(blocks) => blocks.iter().for_each(|block| block.words(to)),
+            Self::Code { .. } | Self::Rule => {}
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,7 +91,15 @@ pub fn doing(text: &str) -> Option<&str> {
 
 /// The text in one line without its marks, for a preview. A spoiler stays hidden.
 pub fn plain(text: &str) -> String {
-    let text = doing(text).unwrap_or(text);
+    in_line(parse(doing(text).unwrap_or(text)))
+}
+
+/// The same of a post or a comment.
+pub fn plain_post(text: &str) -> String {
+    in_line(parse_post(text))
+}
+
+fn in_line(blocks: Vec<Block>) -> String {
     fn add(spans: &[Span], to: &mut String) {
         for span in spans {
             match span {
@@ -88,13 +116,15 @@ pub fn plain(text: &str) -> String {
         }
     }
     let mut line = String::new();
-    for block in parse(text) {
-        if !line.is_empty() {
+    for block in blocks {
+        if !line.is_empty() && block != Block::Rule {
             line.push(' ');
         }
         match block {
-            Block::Text(spans) | Block::Quote(spans) => add(&spans, &mut line),
-            Block::List(items) => items.iter().enumerate().for_each(|(at, spans)| {
+            Block::Text(spans) | Block::Quote(spans) | Block::Heading(_, spans) => add(&spans, &mut line),
+            Block::Rule => {}
+            Block::Quoted(blocks) => line.push_str(&in_line(blocks)),
+            Block::List(items) | Block::Numbers(_, items) => items.iter().enumerate().for_each(|(at, spans)| {
                 line.push_str(if at == 0 { "" } else { ", " });
                 add(spans, &mut line);
             }),
@@ -102,6 +132,124 @@ pub fn plain(text: &str) -> String {
         }
     }
     line
+}
+
+/// What a line of a post is, if it is more than words. A message knows some of these too, written more strictly.
+enum Line<'a> {
+    Heading(u8, &'a str),
+    Rule,
+    Item(&'a str),
+    Number(u32, &'a str),
+}
+
+fn line_of(line: &str) -> Option<Line<'_>> {
+    let rest = line.trim_start_matches(' ');
+    let indent = line.len() - rest.len();
+    let first = rest.bytes().next().filter(|_| indent < 4)?;
+    let after = |rest: &str| rest.starts_with(char::is_whitespace);
+    match first {
+        b'#' if indent == 0 => {
+            let words = line.trim_start_matches('#');
+            let level = line.len() - words.len();
+            let said = words.trim().trim_end_matches('#').trim_end();
+            (level <= 6 && after(words) && !said.is_empty()).then_some(Line::Heading(level as u8, said))
+        }
+        b'-' | b'*' | b'+' | b'_' => {
+            let mark = char::from(first);
+            if mark != '+' && rest.chars().all(|each| each == mark || each.is_whitespace()) && rest.matches(mark).count() >= 3 {
+                return Some(Line::Rule);
+            }
+            (mark != '_' && after(&rest[1..])).then(|| Line::Item(rest[1..].trim_start()))
+        }
+        b'0'..=b'9' => {
+            let words = rest.trim_start_matches(|each: char| each.is_ascii_digit());
+            let number = rest[..rest.len() - words.len()].parse().ok().filter(|_| rest.len() - words.len() < 10)?;
+            let words = words.strip_prefix(['.', ')']).filter(|words| after(words))?;
+            Some(Line::Number(number, words.trim_start()))
+        }
+        _ => None,
+    }
+}
+
+/// A post or a comment: what a message can have, and headings, numbered lists and lines across.
+pub fn parse_post(text: &str) -> Vec<Block> {
+    post_blocks(text, 0)
+}
+
+fn post_blocks(text: &str, depth: usize) -> Vec<Block> {
+    let lines: Vec<&str> = text.lines().collect();
+    let quoted = |line: &&str| line.strip_prefix('>').map(|rest| rest.strip_prefix(' ').unwrap_or(rest).to_owned());
+    // One that is never closed is text.
+    let fence = |at: usize| lines[at].strip_prefix("```").and_then(|language| Some((language.trim(), at + 1 + lines[at + 1..].iter().position(|line| line.trim_end() == "```")?)));
+    let (mut blocks, mut at) = (Vec::new(), 0);
+    while at < lines.len() {
+        if lines[at].trim().is_empty() {
+            at += 1;
+            continue;
+        }
+        if let Some((language, end)) = fence(at) {
+            blocks.push(Block::Code { language: language.into(), text: lines[at + 1..end].join("\n") });
+            at = end + 1;
+            continue;
+        }
+        let quote: Vec<String> = lines[at..].iter().map_while(quoted).collect();
+        if !quote.is_empty() {
+            at += quote.len();
+            let quote = quote.join("\n");
+            let inside = if depth < DEPTH { post_blocks(&quote, depth + 1) } else { Vec::new() };
+            blocks.push(if inside.iter().all(|block| matches!(block, Block::Text(_))) { Block::Quote(spans(&quote, 0)) } else { Block::Quoted(inside) });
+            continue;
+        }
+        match line_of(lines[at]) {
+            Some(Line::Heading(level, words)) => blocks.push(Block::Heading(level, spans(words, 0))),
+            Some(Line::Rule) => blocks.push(Block::Rule),
+            Some(first) => {
+                let number = if let Line::Number(number, _) = first { Some(number) } else { None };
+                let mut items: Vec<String> = Vec::new();
+                while let Some(line) = lines.get(at) {
+                    match line_of(line) {
+                        Some(Line::Item(words)) if number.is_none() => items.push(words.into()),
+                        Some(Line::Number(_, words)) if number.is_some() => items.push(words.into()),
+                        // An indented line goes on with the one above it.
+                        None if line.starts_with("  ") && !line.trim().is_empty() => if let Some(last) = items.last_mut() {
+                            last.push('\n');
+                            last.push_str(line.trim());
+                        },
+                        _ => break,
+                    }
+                    at += 1;
+                }
+                let items = items.iter().map(|item| spans(item, 0)).collect();
+                blocks.push(number.map_or_else(|| Block::List(vec![]), |number| Block::Numbers(number, vec![])));
+                if let Some(Block::List(all) | Block::Numbers(_, all)) = blocks.last_mut() {
+                    *all = items;
+                }
+                continue;
+            }
+            None => {
+                let from = at;
+                at += 1;
+                // A fence that isn't closed here isn't closed further on either.
+                let mut closed = true;
+                while let Some(line) = lines.get(at) {
+                    if line.starts_with("```") && closed {
+                        if fence(at).is_some() {
+                            break;
+                        }
+                        closed = false;
+                    }
+                    if line.starts_with('>') || line_of(line).is_some() {
+                        break;
+                    }
+                    at += 1;
+                }
+                blocks.push(Block::Text(spans(lines[from..at].join("\n").trim_end(), 0)));
+                continue;
+            }
+        }
+        at += 1;
+    }
+    blocks
 }
 
 pub fn parse(text: &str) -> Vec<Block> {
@@ -222,13 +370,7 @@ pub fn links(text: &str) -> Vec<String> {
         }
     }
     let mut found = Vec::new();
-    for block in parse(text) {
-        match block {
-            Block::Text(spans) | Block::Quote(spans) => add(&spans, &mut found),
-            Block::List(items) => items.iter().for_each(|spans| add(spans, &mut found)),
-            Block::Code { .. } => {}
-        }
-    }
+    parse(text).iter().for_each(|block| block.words(&mut |spans| add(spans, &mut found)));
     found
 }
 
@@ -243,11 +385,9 @@ pub fn without_embeds(text: &str, links: &[String]) -> String {
                 _ => 0,
             }).sum()
         }
-        parse(text).iter().map(|block| match block {
-            Block::Text(spans) | Block::Quote(spans) => count(spans, to),
-            Block::List(items) => items.iter().map(|spans| count(spans, to)).sum(),
-            Block::Code { .. } => 0,
-        }).sum()
+        let mut all = 0;
+        parse(text).iter().for_each(|block| block.words(&mut |spans| all += count(spans, to)));
+        all
     }
     let mut text = text.to_owned();
     for to in links {
@@ -358,13 +498,7 @@ pub fn mentions(text: &str, roles: &[&str]) -> Vec<Mention> {
     if !text.contains('@') {
         return found;
     }
-    for block in parse(text) {
-        match block {
-            Block::Text(spans) | Block::Quote(spans) => add(&spans, roles, &mut found),
-            Block::List(items) => items.iter().for_each(|spans| add(spans, roles, &mut found)),
-            Block::Code { .. } => {}
-        }
-    }
+    parse(text).iter().for_each(|block| block.words(&mut |spans| add(spans, roles, &mut found)));
     found
 }
 
@@ -377,11 +511,9 @@ pub fn has_link(text: &str) -> bool {
             _ => false,
         })
     }
-    parse(text).iter().any(|block| match block {
-        Block::Text(spans) | Block::Quote(spans) => any(spans),
-        Block::List(items) => items.iter().any(|spans| any(spans)),
-        Block::Code { .. } => false,
-    })
+    let mut found = false;
+    parse(text).iter().for_each(|block| block.words(&mut |spans| found |= any(spans)));
+    found
 }
 
 /// Whether a message is emotes and nothing else, which draws them large.
@@ -551,7 +683,7 @@ mod tests {
     fn nothing_that_is_written_breaks_it() {
         const PARTS: [&str; 44] = [
             "@", "mochi", "everyone", ":", ".", "-", "_", "*", "**", "~~", "||", "`", "```", "\n", " ", "“", "”", "é", "🐈", "👩\u{200d}🚀", "İ", "ß", "\u{0301}", "\u{202e}", "漢字", "[", "](", ")", "(", "<", ">", "<:", "blep",
-            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde", "f", "https://", "http://", "a.example", "/", "\\", "- ", "> ", "#", "1. ",
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde", "f", "https://", "http://", "a.example", "/", "\\", "- ", "> ", "# ", "1. ",
         ];
         let mut seed = 1u64;
         let mut next = |most: usize| {
@@ -562,6 +694,7 @@ mod tests {
             let text: String = (0..next(24)).map(|_| PARTS[next(PARTS.len())]).collect();
             let blocks = parse(&text);
             super::only_emotes(&blocks);
+            super::plain_post(&text);
             super::links(&text);
             super::has_link(&text);
             super::mentions(&text, &["Éclair", "everyone", "İ"]);
@@ -601,6 +734,30 @@ mod tests {
     }
 
     #[test]
+    fn what_only_posts_have() {
+        use super::{parse_post, plain_post};
+        let text = "# Cats *and* dogs #\nThey nap.\n\n3. one\n4) two\n  and a half\n---\n + a\n + b\n\nEnd\n";
+        let blocks = [
+            Block::Heading(1, vec![t("Cats "), Italic(vec![t("and")]), t(" dogs")]), Block::Text(vec![t("They nap.")]), Block::Numbers(3, vec![vec![t("one")], vec![t("two"), Break, t("and a half")]]),
+            Block::Rule, Block::List(vec![vec![t("a")], vec![t("b")]]), Block::Text(vec![t("End")]),
+        ];
+        assert_eq!(parse_post(text), blocks);
+        assert_eq!(plain_post(text), "Cats and dogs They nap. one, two and a half a, b End");
+        // In a message they are words.
+        assert_eq!(parse("# Cats\n1. one"), [Block::Text(vec![t("# Cats"), Break, t("1. one")])]);
+        for words in ["#tag", "#", "# ", "####### seven", "1.5 cats", "1.", "1234567890. much", "-- ", "-", "-5 degrees", "+1", "--a--", "#1 fan", "=== a", "**bold** start", "__x__", "    # far in", "```\nnever closed"] {
+            assert!(matches!(&parse_post(words)[..], [Block::Text(_)]), "{words}: {:?}", parse_post(words));
+        }
+        for line in ["---", "***", "_ _ _", "- - -", "  ------ "] {
+            assert_eq!(parse_post(line), [Block::Rule], "{line}");
+        }
+        assert_eq!(parse_post("a\n\n\nb"), [Block::Text(vec![t("a"), Break, Break, Break, t("b")])]);
+        assert_eq!(parse_post("> a\n> b"), parse("> a\n> b"));
+        assert_eq!(parse_post("> # a\n> b"), [Block::Quoted(vec![Block::Heading(1, vec![t("a")]), Block::Text(vec![t("b")])])]);
+        assert_eq!(parse_post("a\n```\n# x\n```\nb"), parse("a\n```\n# x\n```\nb"));
+    }
+
+    #[test]
     fn in_one_line() {
         assert_eq!(super::plain("**hi** _you_\nsee ||the end|| `x`\n- a\n- b\n```\n1\n2\n```"), "hi you see … x a, b 1 2");
     }
@@ -609,8 +766,9 @@ mod tests {
     #[test]
     fn nothing_is_slow_or_breaks() {
         let start = std::time::Instant::now();
-        for piece in ["*", "_", "**a", "*a ", "~~", "||", "`", "[", "[a](", "> ", "- ", "```\n", "**_~~||", "é*", "🐈_", "https://a", "*a**", "\\", "<:", "<:aé", "<https://a"] {
+        for piece in ["*", "_", "**a", "*a ", "~~", "||", "`", "[", "[a](", "> ", "- ", "```\n", "```\n> ", "# a\n", "1. ", "1. \n", "  a\n", "- a\n  b\n", "**_~~||", "é*", "🐈_", "https://a", "*a**", "\\", "<:", "<:aé", "<https://a"] {
             parse(&piece.repeat(8000 / piece.chars().count()));
+            super::parse_post(&piece.repeat(8000 / piece.chars().count()));
         }
         let roles: Vec<String> = (0..1000).map(|at| format!("role {at}")).collect();
         let roles: Vec<&str> = roles.iter().map(String::as_str).collect();

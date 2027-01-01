@@ -307,7 +307,7 @@ fn UnsentComment(pending: Pending) -> Element {
             span {}
             div {
                 if !text.is_empty() {
-                    Text { text, edited: false, marks: None }
+                    Text { text, edited: false, marks: None, tags: true }
                 }
                 if !files.is_empty() {
                     Files { files }
