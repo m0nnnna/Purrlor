@@ -181,7 +181,7 @@ pub fn StatusWindow() -> Element {
                 }
                 Field { label: "Status", value: text, most: MAX_STATUS as i64, placeholder: "What are you up to?" }
                 Field { label: "While you write, others see", value: typing, most: MAX_TYPING as i64, placeholder: "typing", hint: "Your name goes before it: “Mochi is purring…”" }
-                Switch { label: "Show what you have read", hint: "In Spaces of up to 200 people and in direct messages, others see how far you have read.", on: receipts(), onchange: move |on| receipts.set(on) }
+                Switch { label: "Show what you have read", hint: "Others see how far you have read, in Spaces and in direct messages.", on: receipts(), onchange: move |on| receipts.set(on) }
                 p { class: "quiet", "Only people you share a Space or a conversation with see any of this." }
                 button { class: "main", "Save" }
             }
@@ -242,7 +242,10 @@ pub fn Writers(channel: Id) -> Element {
 #[component]
 pub fn Seen(names: Vec<String>) -> Element {
     let crowd = use_crowd();
-    let all = names.iter().map(|name| people::called(&crowd.read(), name)).collect::<Vec<_>>().join(", ");
+    let mut all = names.iter().take(20).map(|name| people::called(&crowd.read(), name)).collect::<Vec<_>>().join(", ");
+    if names.len() > 20 {
+        all.push_str(" and others");
+    }
     let more = names.len().saturating_sub(5);
     rsx! {
         span { class: "seen", title: "Read by {all}", role: "img", "aria-label": "Read by {all}",
@@ -250,7 +253,8 @@ pub fn Seen(names: Vec<String>) -> Element {
                 Avatar { key: "{name}", name, small: true }
             }
             if more > 0 {
-                small { "+{more}" }
+                // In a large Space not all of them are known.
+                small { if more < 100 { "+{more}" } else { "99+" } }
             }
         }
     }
@@ -260,11 +264,12 @@ pub fn Seen(names: Vec<String>) -> Element {
 /// aren't on the screen.
 pub fn seen(numbers: &[(i64, &str)], reads: &BTreeMap<String, i64>) -> BTreeMap<i64, Vec<String>> {
     let mut found: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+    let wrote: BTreeMap<&str, usize> = if reads.is_empty() { BTreeMap::new() } else { numbers.iter().enumerate().map(|(at, (_, by))| (*by, at)).collect() };
     for (name, read) in reads {
         // Whoever writes something has read what is before it.
-        let at = numbers.iter().rev().find(|(n, by)| n <= read || by == name);
+        let at = numbers.partition_point(|(n, _)| n <= read).checked_sub(1).max(wrote.get(name.as_str()).copied()).map(|at| numbers[at]);
         if let Some((n, by)) = at && by != name {
-            found.entry(*n).or_default().push(name.clone());
+            found.entry(n).or_default().push(name.clone());
         }
     }
     found

@@ -557,8 +557,10 @@ their `hello`. An app keeps it apart from its copy and forgets it when the conne
   "typing". With `receipts` off nobody sees how far one has read.
 - **Writing:** an app says so when someone begins and every 4 seconds while they go on, and that it is over when it was sent or
   left. Only connections that have the channel open hear of it. An app takes someone who says no more for 7 seconds to have stopped.
-- **Reading:** the marks of `read`, for a channel that is open: all of them just before `opened`, and then those that move. Only in
-  Spaces and DMs of up to 200 people.
+- **Reading:** the marks of `read`, for a channel that is open: just before `opened` those of the 200 who have read the furthest,
+  which in most Spaces is everyone, and then those that move. When so many read along that it would be more than 50,000 marks a second over
+  everyone who has the channel open, each is told of as many as fit (10 at least), whoever waited longest first, and of the rest in the
+  next seconds.
 - **Between two of whom one has blocked the other**, none of this is told.
 - **Between servers**, each tells the others how its own people are, in frames like these, and is believed about nobody else. While a
   server is away its people are `offline`. A mark that another server has heard before someone turned receipts off or became invisible
@@ -1508,7 +1510,7 @@ and deletes what was copied from it.
 | Actions | 10 a second per person, bursts of 30 |
 | Messages | 5 in 5 seconds per person per channel |
 | Saying that one writes | 2 a second per person, bursts of 20 |
-| Read marks are shown | in Spaces of up to 200 people |
+| Read marks | the 200 furthest when a channel is opened, then 50,000 a second for everyone in it together |
 | Opening channels and fetching history | 10 a second per person, bursts of 50 |
 | Channels in a Space, roles in a Space | 500, 100 |
 | An upload | 100 MB (`PURRLOR_UPLOAD_LIMIT`, in MB) |

@@ -222,6 +222,7 @@ async fn run(app: &App, socket: &mut Socket, token: Option<String>, logs: BTreeM
     live.socket.send(&FromServer::Welcome { protocol: PROTOCOL, session: live.who.session, features: [("voice", set.calls), ("streams", set.streams)].into_iter().filter(|(_, on)| *on).map(|(name, _)| name.into()).collect(), time: now(), limits }).await?;
     live.start(logs).await?;
     if around {
+        live.wire.opens(None);
         live.wire.look_around();
     }
 
@@ -551,6 +552,7 @@ impl Live<'_> {
             for channel in following.counts.keys().copied().filter(|channel| !visible.contains(channel)).collect::<Vec<_>>() {
                 following.counts.remove(&channel);
                 following.open.remove(&channel);
+                self.wire.closes(channel);
                 now_there.push(Change::ChannelDeleted { channel });
             }
         }
@@ -723,6 +725,7 @@ impl Live<'_> {
                 for following in self.spaces.values_mut() {
                     following.open.remove(&channel);
                 }
+                self.wire.closes(channel);
                 return Ok(());
             }
             FromApp::Typing { space, channel, on } => return Ok(self.typing(space, channel, on).await?),
@@ -817,6 +820,9 @@ impl Live<'_> {
         let joined = joined && peers::held(&mut db, channel).await?.is_none_or(|(from, _)| have + 1 >= from);
         let messages = trimmed(messages, self.who.account);
         following.open.insert(channel);
+        if self.wire.looks() {
+            self.wire.opens(Some(channel));
+        }
         Ok(FromServer::Opened { id, channel, at, joined, messages })
     }
 
