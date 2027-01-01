@@ -253,15 +253,28 @@ function seedPosts(space, by, count, called) {
       '${called} ' || i || '. ' || repeat('Words of a post that may be long. ', i * 7 % 11) from clock, accounts a, generate_series(1, ${count}) i where a.name = '${by}'`);
 }
 
-/** Scrolls a feed from one end to the other (1 down, -1 up). Says which posts went by, any post that moved other
- *  than by the scrolling, and the most that were drawn at once. Run in the page. */
-async function walkFeed(way) {
+/** Scrolls a feed from one end to the other (1 down, -1 up), or only so many steps. Says which posts went by, any post
+ *  that moved other than by the scrolling or went from the screen, and the most that were drawn at once. Run in the page. */
+async function walkFeed([way, far = Infinity]) {
   const feed = document.querySelector('.feed');
-  const frame = () => new Promise((done) => requestAnimationFrame(() => setTimeout(done, 30)));
-  const places = () => new Map([...feed.querySelectorAll('article.post')].map((post) => [post.closest('.slot').dataset.post, [post.getBoundingClientRect().top, post.textContent]]));
-  const [numbers, jumps] = [new Set(), []];
-  let [most, still] = [0, 0];
-  while (still < 40) {
+  // Looks when a frame is about to be painted, after the page has corrected its place: on a busy computer much may have
+  // changed since the last one that nobody has seen.
+  const frame = () => new Promise((done) => setTimeout(() => requestAnimationFrame(() => {
+    const painting = new ResizeObserver(() => {
+      painting.disconnect();
+      done();
+    });
+    painting.observe(feed);
+  }), 30));
+  // Where in the feed each is: after three seconds without a connection a line that says so takes room above all of it.
+  const places = () => {
+    const edge = feed.getBoundingClientRect().top;
+    return new Map([...feed.querySelectorAll('article.post')].map((post) => [post.closest('.slot').dataset.post, [post.getBoundingClientRect().top - edge, post.textContent]]));
+  };
+  const [numbers, jumps, gone] = [new Set(), [], []];
+  let [most, still, steps] = [0, 0, 0];
+  await frame();
+  while (still < 40 && steps < far) {
     const before = places();
     const top = feed.scrollTop;
     feed.scrollTop = top + way * 150;
@@ -274,11 +287,15 @@ async function walkFeed(way) {
       const number = text.match(/Entry (\d+)\./)?.[1];
       if (number) numbers.add(+number);
       const was = before.get(id);
-      if (was && at > 0 && at < innerHeight && Math.abs(at - was[0] + moved) > 2 && jumps.length < 5) jumps.push([number, Math.round(at - was[0] + moved)]);
+      if (was && at > 0 && at < feed.clientHeight && Math.abs(at - was[0] + moved) > 2 && jumps.length < 5) jumps.push([number, Math.round(at - was[0] + moved)]);
     }
+    // What was on the screen and still should be.
+    for (const [id, [at, text]] of before) if (!after.has(id) && at - moved > 0 && at - moved < feed.clientHeight) gone.push(text.match(/(Entry|Newer) \d+/)?.[0]);
     still = moved === 0 ? still + 1 : 0;
+    // A story may have something happen on the way.
+    if (++steps === 12) window.underWay?.();
   }
-  return { numbers: [...numbers].sort((a, b) => a - b), jumps, most };
+  return { numbers: [...numbers].sort((a, b) => a - b), jumps, gone, most };
 }
 
 /** The whole browser, which alone shows notifications. */
@@ -972,29 +989,32 @@ const parts = {
     await pepper.getByPlaceholder('Message #general').waitFor();
     const space = mochi.url().split('/')[4];
     seedPosts(space, 'selfheal', 12, 'Older');
-    await pepper.goto(`${origin}/s/${space}/posts`);
-    await post(pepper, 'Older 12.').waitFor();
-    await pepper.locator('.feed').evaluate((feed) => (feed.scrollTop = 500));
-    await wait(500);
     const place = () => pepper.locator('.feed').evaluate((feed) => {
       const at = [...feed.querySelectorAll('.slot')].find((slot) => slot.getBoundingClientRect().bottom > feed.getBoundingClientRect().top);
       return [at.dataset.post, Math.round(at.getBoundingClientRect().top), feed.scrollTop];
     });
-    const before = await place();
     await mochi.goto(`${origin}/s/${space}/posts`);
-    await write(mochi, 'Fresh one');
-    await write(mochi, 'Fresh two');
-    await pepper.getByRole('button', { name: '2 new posts' }).waitFor();
-    await wait(500);
-    assert.deepEqual(await place(), before, 'the page stays where it was');
-    assert.equal(await post(pepper, 'Fresh').count(), 0);
-    await shot(pepper, 'feed-new');
-    await pepper.getByRole('button', { name: '2 new posts' }).click();
-    await post(pepper, 'Fresh two').waitFor();
-    await eventually(async () => (await pepper.locator('.feed').evaluate((feed) => feed.scrollTop)) === 0, 'at the top');
-    await post(pepper, 'Fresh one').waitFor();
-    await pepper.getByRole('button', { name: /new post/ }).waitFor({ state: 'detached' });
-    assert.equal((await pepper.locator('article.post .text').first().textContent()), 'Fresh two');
+    // Also where the page has to hold itself still.
+    for (const query of ['', '?ownanchor']) {
+      await pepper.goto(`${origin}/s/${space}/posts${query}`);
+      await post(pepper, 'Older 12.').waitFor();
+      await pepper.locator('.feed').evaluate((feed) => (feed.scrollTop = 500));
+      await wait(500);
+      const before = await place();
+      await write(mochi, `Fresh one${query}`);
+      await write(mochi, `Fresh two${query}`);
+      await pepper.getByRole('button', { name: '2 new posts' }).waitFor();
+      await wait(500);
+      assert.deepEqual(await place(), before, 'the page stays where it was');
+      assert.equal(await post(pepper, `Fresh one${query}`).count(), 0);
+      await shot(pepper, 'feed-new');
+      await pepper.getByRole('button', { name: '2 new posts' }).click();
+      await post(pepper, `Fresh two${query}`).waitFor();
+      await eventually(async () => (await pepper.locator('.feed').evaluate((feed) => feed.scrollTop)) === 0, 'at the top');
+      await post(pepper, `Fresh one${query}`).waitFor();
+      await pepper.getByRole('button', { name: /new post/ }).waitFor({ state: 'detached' });
+      assert.equal((await pepper.locator('article.post .text').first().textContent()), `Fresh two${query}`);
+    }
   },
 
   /** A long feed, a page at a time: nothing twice, nothing missing, nothing jumps, and back to the same place. */
@@ -1003,16 +1023,90 @@ const parts = {
     await makeSpace(page, 'Marsh');
     const space = page.url().split('/')[4];
     seedPosts(space, 'sedge', 130, 'Entry');
+    // What the server says can be held back, and then comes when a story says.
+    let held = null;
+    const answer = () => {
+      const all = held ?? [];
+      held = null;
+      all.forEach((send) => send());
+    };
+    await page.exposeFunction('underWay', answer);
+    await page.context().routeWebSocket(/\/live/, (socket) => {
+      const server = socket.connectToServer();
+      server.onMessage((frame) => (held ? held.push(() => socket.send(frame)) : socket.send(frame)));
+    });
+    const walk = async (way, when, far) => {
+      const walked = await page.evaluate(walkFeed, [way, far]);
+      assert.deepEqual(walked.jumps, [], `nothing jumps on the way ${when}`);
+      assert.deepEqual(walked.gone, [], `nothing goes away on the way ${when}`);
+      assert(walked.most <= 40, `only those near the screen are drawn, not ${walked.most}`);
+      return walked.numbers;
+    };
+    const every = Array.from({ length: 130 }, (_, i) => i + 1);
     // The scrolling this browser does by itself, and then the app's own, as where a browser has none.
     for (const query of ['', '?ownanchor']) {
       await page.goto(`${origin}/s/${space}/posts${query}`);
       await post(page, 'Entry 130.').waitFor();
-      const down = await page.evaluate(walkFeed, 1);
-      assert.deepEqual(down.numbers, Array.from({ length: 130 }, (_, i) => i + 1), `every one, once ${query}`);
-      assert.deepEqual(down.jumps, [], `nothing jumps on the way down ${query}`);
-      assert(down.most <= 40, `only those near the screen are drawn, not ${down.most}`);
-      const up = await page.evaluate(walkFeed, -1);
-      assert.deepEqual(up.jumps, [], `nothing jumps on the way up ${query}`);
+      assert.deepEqual(await walk(1, `down ${query}`), every, `every one, once ${query}`);
+      await walk(-1, `up ${query}`);
+
+      // Again, from what this device kept: the server's answer, with newer posts, comes when they are some way down.
+      await wait(1000);
+      seedPosts(space, 'sedge', 3, 'Newer');
+      held = [];
+      await page.reload();
+      await page.locator('article.post').first().waitFor();
+      const seen = await walk(1, `down what was kept ${query}`, 50);
+      assert(seen.length > 20, `and goes on, past ${seen.length}`);
+      assert.deepEqual(seen, every.slice(-seen.length), `none missing of what was kept ${query}`);
+      assert.equal(held, null, 'it was answered on the way');
+
+      // Who is still at the top sees the newest.
+      await wait(1000);
+      seedPosts(space, 'sedge', 1, `Newest${query}`);
+      held = [];
+      await page.reload();
+      await page.locator('article.post').first().waitFor();
+      await wait(300);
+      answer();
+      await post(page, `Newest${query} 1.`).waitFor();
+      await wait(300);
+      assert.equal(await page.locator('.feed').evaluate((feed) => feed.scrollTop), 0, `still at the top ${query}`);
+
+      // And when they are further down than a page goes.
+      await wait(1000);
+      seedPosts(space, 'sedge', 3, 'Newer');
+      held = [];
+      await page.reload();
+      await page.locator('article.post').first().waitFor();
+      const at = () => page.locator('.feed').evaluate((feed) => {
+        const from = (slot) => slot.getBoundingClientRect().top - feed.getBoundingClientRect().top;
+        const slot = [...feed.querySelectorAll('.slot')].find((slot) => from(slot) > 0);
+        return [slot.textContent.match(/Entry \d+\./)?.[0], Math.round(from(slot))];
+      });
+      await page.locator('.feed').evaluate((feed) => (feed.scrollTop = feed.scrollHeight * 0.7));
+      await eventually(async () => (await at())[0], 'posts are drawn there');
+      await wait(500);
+      const newest = () => page.locator('.slot').first().getAttribute('data-post');
+      const [reading, was] = [await at(), await newest()];
+      answer();
+      await eventually(async () => (await newest()) !== was, 'the answer is here');
+      await wait(500);
+      assert.deepEqual(await at(), reading, `they go on where they were reading ${query}`);
+      // Something above them that changes in the very moment they scroll isn't taken for their scrolling.
+      const off = await page.locator('.feed').evaluate(async (feed) => {
+        const slots = [...feed.querySelectorAll('.slot')];
+        const first = slots.findIndex((slot) => slot.getBoundingClientRect().top > feed.getBoundingClientRect().top);
+        const was = slots[first].getBoundingClientRect().top;
+        feed.scrollTop += 50;
+        slots[first - 3].style.paddingTop = '90px';
+        for (let frame = 0; frame < 4; frame++) await new Promise((done) => requestAnimationFrame(done));
+        const now = slots[first].getBoundingClientRect().top;
+        slots[first - 3].style.paddingTop = '';
+        return Math.round(now + 50 - was);
+      });
+      assert(Math.abs(off) <= 2, `it holds still while they scroll, and not ${off} off ${query}`);
+      await wait(200);
     }
     // To a post and back, to the same place with the same posts.
     await page.locator('.feed').evaluate((feed) => (feed.scrollTop = 4000));

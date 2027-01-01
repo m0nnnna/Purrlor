@@ -18,6 +18,8 @@ const AHEAD: usize = 6;
 /// The same in a grid, where more are on the screen at once.
 const GRID_FIRST: usize = 9;
 const GRID_AHEAD: usize = 9;
+/// How many more pages are asked for at most when someone is far down in a feed from this device, which keeps two of it.
+const DEEPER: usize = 3;
 
 /// Back to the list of Spaces and channels, on a phone.
 fn to_list(app: App) {
@@ -327,22 +329,40 @@ pub fn FeedList(feed: Feed, #[props(default)] show: Show, #[props(default)] grid
         loading.set(true);
         spawn(async move {
             let before = if newest { None } else { kept.peek().as_ref().and_then(|kept| kept.posts.last().map(|post| post.n)) };
-            let query = match show {
-                Show::Words(term) if feed == Feed::Watch => Query::Videos { text: social.words(term), before },
-                Show::Words(term) => Query::Posts { text: social.words(term), before },
-                _ => Query::Feed { feed, before, files: show == Show::Files, videos: show == Show::Videos },
+            let ask = async |before| {
+                let query = match show {
+                    Show::Words(term) if feed == Feed::Watch => Query::Videos { text: social.words(term), before },
+                    Show::Words(term) => Query::Posts { text: social.words(term), before },
+                    _ => Query::Feed { feed, before, files: show == Show::Files, videos: show == Show::Videos },
+                };
+                match app.now() {
+                    Some(client) => client.get(query).await,
+                    None => Err(Code::HomeOffline),
+                }
             };
-            let answer = match app.now() {
-                Some(client) => client.get(query).await,
-                None => Err(Code::HomeOffline),
-            };
+            let mut answer = ask(before).await;
+            // In what this device kept someone may be further down than a page goes. It is asked for as far as that, or
+            // the end of the feed would come up under them.
+            for _ in 0..DEEPER {
+                let Ok(Answer::Feed { posts, more, .. }) = &mut answer else { break };
+                let Some(last) = posts.last().map(|post| post.n).filter(|last| *more && social.reading(which).is_some_and(|n| n < *last)) else { break };
+                match ask(Some(last)).await {
+                    Ok(Answer::Feed { posts: next, more: after, files: theirs, .. }) => {
+                        addresses.take(theirs);
+                        posts.extend(next);
+                        *more = after;
+                    }
+                    other => answer = other,
+                }
+            }
             match answer {
                 Ok(Answer::Feed { posts, more, at, files }) => {
                     addresses.take(files);
                     let posts: Vec<Rc<Post>> = posts.into_iter().map(Rc::new).collect();
                     let old = social.old(which);
                     if before.is_none() {
-                        if old.is_none() {
+                        // What is drawn of a feed from this device stays so: it may be what someone is looking at.
+                        if old.is_none() && !posts.iter().any(|post| drawn.peek().contains(&post.id)) {
                             drawn.set(posts.iter().take(first).map(|post| post.id).collect());
                         }
                         social.keep(which, topped(old, posts, more, at));

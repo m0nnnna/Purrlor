@@ -318,6 +318,15 @@ window.purrlor = (() => {
       heldAt = held ? from(held) : 0;
       scrolledTo = list.scrollTop;
     };
+    /** Puts back what moved since then. What they have scrolled meanwhile is theirs, and at the very top no browser holds
+     *  the page still: what comes there is to be seen. */
+    const settle = () => {
+      if (!anchors && held?.isConnected && (scrolledTo > 0 || list.scrollTop > 0)) {
+        const moved = from(held) - heldAt + (list.scrollTop - scrolledTo);
+        if (Math.abs(moved) > 0.5) list.scrollTop += moved;
+      }
+      remember();
+    };
     // A few a frame: a screen full at once would be a late frame. In a grid that is a row.
     const send = () => {
       frame = 0;
@@ -356,11 +365,7 @@ window.purrlor = (() => {
       }
       frame ||= requestAnimationFrame(send);
     }, { root: list, rootMargin: sized ? '1200px 0px' : '600px 0px' });
-    const sizes = anchors ? null : new ResizeObserver(() => {
-      // What they have scrolled since is theirs.
-      if (held?.isConnected) list.scrollTop += from(held) - heldAt + (list.scrollTop - scrolledTo);
-      remember();
-    });
+    const sizes = anchors ? null : new ResizeObserver(settle);
     const seen = new Set();
     const gather = () => {
       slots = [...list.getElementsByClassName('slot')];
@@ -406,7 +411,8 @@ window.purrlor = (() => {
     const scrolled = () => {
       told ||= requestAnimationFrame(() => {
         told = 0;
-        remember();
+        // Something may have changed just before this frame, which would count as its place from now on.
+        settle();
         tell({ top: list.scrollTop, post: anchor?.dataset.post, offset });
       });
     };

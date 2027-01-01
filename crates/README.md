@@ -289,6 +289,8 @@ How it hangs together:
   one letter can come after the next letter.
 - What a component spawns ends with it, so close a window last. So do its uploads, which is why the profile editor's
   tabs stay, hidden, once they were opened (`Panel` in `builder.rs`).
+- **Feeds** are shown as this device kept them until the server answers, which may be when someone is well into one. What is
+  drawn then stays drawn, and the server is asked as far down as they are.
 - **Notifications:** `app/src/notify.rs` says how the app is used and shows what the server sends; `system.rs` is
   what differs: in a browser `page.js` and the service worker `app/web/sw.js` (which does nothing else, and caches
   nothing), and in the desktop app `desktop.rs` (the freedesktop service over D-Bus, or Windows toasts). On Windows
