@@ -170,7 +170,7 @@ fn Root() -> Element {
             narrow.set(now);
         }
         if let Some(room) = news["room"].as_bool() {
-            members.set(room);
+            members.set(room && app.note("members").is_none());
         }
         if let Some(now) = news["dense"].as_bool() {
             dense.set(now);
@@ -193,6 +193,9 @@ fn Root() -> Element {
         }
         if let Some(css) = note("css") {
             page::call("wear", &[css.into()]);
+        }
+        if note("members").is_some() {
+            members.set(false);
         }
         signed_in.set(Some(true));
         spawn(app.follow(store));

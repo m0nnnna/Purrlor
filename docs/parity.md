@@ -126,3 +126,26 @@ The old app's code was gone through once more, screen by screen. What the list a
 
 A background that stays where it is while scrolling is how every picture behind a page is here. Links to a live stream of the
 old app lead to the person's page, since live streams don't come along.
+
+## The fourth comparison (2027-01-01)
+
+### Visitors, and running a server
+
+- [x] A relay for calls from networks that let only websites through, off unless asked for (`docs/server.md`, "Strict networks"). The old one's
+  way over TLS never worked: LiveKit tells everyone port 443, whatever port it was given
+- [x] No previews of links for the whole server: Server admin, or `PURRLOR_LINK_PREVIEWS=off`
+- [x] Keeping someone's page from visitors while their posts stay public: Server admin, People, or `purrlor pages off`
+- [x] How many videos one person can have and how long a stream may go on: Server admin, or `.env`. How much visitors from one address may ask for: `.env`
+- [x] The newest public posts beside the sign-in form, and a link to all of them. They are fetched once the form is there
+- [x] Lists of videos on a page for visitors, with those that are for everyone
+- [x] Visitors are told how many mature pictures of a page they don't see
+- [x] What the old app kept in the browser comes along: `docs/importing.md`, "What was kept in the browser"
+- [x] The list of members stays hidden on a device where it was hidden
+- [x] Notifications go on in a browser that had them
+- [x] `purrlor doctor` says what may be wrong, and not only that something is. Alerts tell of a part that crashed and runs again, and keep
+  quiet while it is stopped on purpose
+- [x] Looking at the password one types for a new account, in place of typing it twice
+- [x] The name of whose page it is in the tab's title, for visitors too
+
+**Different on purpose.** `purrlor reports`, `bugs` and `badges` aren't there: all three are under Server admin, which works on a phone too.
+Pushes say what the old ones did, and lead to the message itself. What one address may ask of the public pages is the same as it was.

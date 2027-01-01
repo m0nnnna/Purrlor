@@ -11,6 +11,10 @@ const FIRST: usize = 12;
 /// As many can be asked for at once.
 const AT_ONCE: usize = 20;
 
+/// What a visitor got of someone's lists along with their page.
+#[derive(Clone)]
+pub struct Given(pub Rc<[Rc<Post>]>);
+
 #[component]
 pub fn Lists(lists: Vec<VideoList>) -> Element {
     let app = use_app();
@@ -18,7 +22,7 @@ pub fn Lists(lists: Vec<VideoList>) -> Element {
     let addresses = use_context::<files::Addresses>();
     let mut open = use_signal(Vec::<usize>::new);
     // `None` for one that was asked for and isn't there.
-    let mut known = use_signal(HashMap::<Id, Option<Rc<Post>>>::new);
+    let mut known = use_signal(|| try_consume_context::<Given>().map(|given| given.0.iter().map(|post| (post.id, Some(post.clone()))).collect::<HashMap<Id, _>>()).unwrap_or_default());
     let shown = use_memo(use_reactive!(|lists| {
         let mut all: Vec<Id> = lists.iter().enumerate().flat_map(|(at, list)| list.posts.iter().take(if open.read().contains(&at) { usize::MAX } else { FIRST })).copied().collect();
         all.sort_unstable();
@@ -42,11 +46,8 @@ pub fn Lists(lists: Vec<VideoList>) -> Element {
             }
         });
     });
-    if on.read().visiting {
-        return rsx! { p { class: "quiet", "Sign in to see these videos." } };
-    }
     let known = known.read();
-    if shown.read().iter().any(|id| !known.contains_key(id)) {
+    if !on.read().visiting && shown.read().iter().any(|id| !known.contains_key(id)) {
         return rsx! { p { class: "quiet", role: "status", if (app.status)() == Status::Online { "Loading…" } else { "These show once you're back online." } } };
     }
     let all: Vec<(usize, &VideoList, Vec<Rc<Post>>)> = lists.iter().enumerate().map(|(at, list)| {

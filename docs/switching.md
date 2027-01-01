@@ -223,7 +223,10 @@ managers can delete. A link to a video, an album, a song or a kind of commission
 apps people have open the new Purrlor in their window, since they only show what the server serves; the new apps are
 separate downloads until the release that replaces them.
 
-**What people have to do again:** turn on notifications, in the browser and in the apps, and set up the second step.
+What was chosen in one browser only comes along too, the first time the new one is opened in it: docs/importing.md, "What was kept in the browser". Notifications
+go on in a browser that had them, if its person is signed in there.
+
+**What people have to do again:** turn on notifications in the apps, and set up the second step.
 
 ## The way back
 

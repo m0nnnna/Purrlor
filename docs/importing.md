@@ -149,6 +149,23 @@ It is written by `apps/web/src/matrix/moveMessages.ts` and read by `bring` in `c
 `purrlor messages 1`, four bytes with the length of the index (big-endian), the index as JSON, and the files one after
 the other. Whoever changes one has to change the other. `crates/dev/screens.mjs old` and `your-data.spec.ts` test them.
 
+## What was kept in the browser
+
+The old app kept some choices in the browser and not in the account. The new one is at the same address, so it reads them there, once, when
+someone signs in, and only where nothing was chosen in the new one yet (`oldChoices` in `crates/app/web/page.js`):
+
+- How messages sound: the sound, how loud, and when
+- For calls: microphone and speakers, echo, noise and even loudness, how loud everyone is, the keys to talk, mute and deafen, whether a shared screen has the
+  computer's sound, and how loud things are that people watch and listen to together
+- The line of news along the bottom, effects and how close together things are, one's own CSS (offered under "Your own look", and not put on by itself)
+- Shuffle and repeat of the music player, falling things on people's pages, whether the list of members is open, whether errors are told to the server
+- Channels that were opened in spite of being marked NSFW, and categories that were folded
+- Notifications, if they were on in that browser and it still allows them
+
+**What starts fresh:** topics one had put away (the new app has no banner for them), which reminders of events were shown (they are the server's now), and how loud shared screens
+were (that is for each person now). The volume of a person in a call was never kept there. The old desktop app and the old Android app each kept these things in
+a window of their own, which the new ones can't read: in those, all of it starts fresh.
+
 ## By hand
 
 ```
