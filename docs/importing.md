@@ -94,7 +94,14 @@ them there. If they are of someone else than who is signed in, it asks first. `h
 `bringMoved` in `page.js` are the two ends.
 
 The file itself isn't encrypted, which the old app says; it should be deleted afterwards. If bringing it stops
-halfway, opening the same file again goes on from there. Two different files are kept beside each other.
+halfway, opening the same file again goes on from there.
+
+**Doing it again** later, with a new file or without one, adds what is new and leaves one copy of each message: what was written or
+could be unlocked since, files that were left out or lost before, and what a message says now if it was edited. What is gone from
+the old one stays. Copies that an earlier version of this left beside each other become one when their conversation is brought again, and
+not before. A conversation is known by its room (`room` in the index, since 2027-01-01), or else by its name or people together
+with the moment its first message was sent; a message by the millisecond it was sent in, with what it says
+or whether it is one's own (`old_merge` in `crates/core/src/old.rs`).
 
 It is written by `apps/web/src/matrix/moveMessages.ts` and read by `bring` in `crates/app/web/page.js`: the line
 `purrlor messages 1`, four bytes with the length of the index (big-endian), the index as JSON, and the files one after

@@ -17,7 +17,7 @@ pub use client::{Client, Options, Status, ThreadShown};
 pub use engine::{Engine, Privacy, Recovery, Verdict};
 pub use hooks::new_secret;
 pub use net::{now, sleep, within};
-pub use old::{OldLine, OldPart, OldPiece, OldShelf, OldTalk, old_id};
+pub use old::{OldLine, OldPart, OldPiece, OldSaid, OldShelf, OldTake, OldTalk, old_id, old_ids, old_merge};
 pub use room::Room;
 pub use purrlor_protocol as protocol;
 /// The store could not be read or written.

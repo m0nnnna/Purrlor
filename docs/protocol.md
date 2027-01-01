@@ -850,7 +850,7 @@ nobody else, and can only be read. It isn't in any DM's log: nobody can say that
 
 | | |
 |---|---|
-| `do old.keep` | `{ id, sealed, files }`: one piece, at most 512 KB, at most 2,000 of them. The same `id` replaces it |
+| `do old.keep` | `{ id, sealed, files }`: one piece, at most 512 KB, at most 2,000 of them. The same `id` replaces it, and an empty `sealed` lets it go (`bad_request` from an older server) |
 | `do old.drop` | deletes them all |
 | `get old` | `{ id }` answers `{ sealed? }`, one's own only. `keys` says with `old` whether there is any |
 

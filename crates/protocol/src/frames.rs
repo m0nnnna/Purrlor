@@ -665,7 +665,7 @@ pub enum Action as ReadAction {
     #[serde(rename = "keys.got")]
     KeysGot { recovered: bool },
     /// Keeps something for this account alone: a piece of the messages it brought from the old server, sealed with
-    /// its own secret, and which files belong to it. The same ID again replaces it.
+    /// its own secret, and which files belong to it. The same ID again replaces it, and with nothing in it, it goes.
     #[serde(rename = "old.keep")]
     OldKeep {
         id: Id,

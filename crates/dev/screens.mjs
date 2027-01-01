@@ -3882,10 +3882,82 @@ const parts = {
     }
     const lines = await page.locator('.piece .text').allTextContents();
     assert.deepEqual(lines, long.map((line) => line.text), 'every line once, in order');
+
+    // Moved once more some days later, from a browser that could read more: a file of its own, with what was written since,
+    // one from the middle, an edit, and a file that was lost. It is broken off on the way, too.
+    const kept = () => sql("select string_agg(distinct hash, ',' order by hash) from old_message_files f join accounts a on a.id = f.account where a.name = 'bramble'").split(',');
+    const had = kept();
+    const more = [...long.slice(0, 1020), { at: long[1019].at + 5, by: 'Moss', text: 'Between two lines' }, ...long.slice(1020),
+      ...Array.from({ length: 1500 }, (_, n) => ({ at: at + (2450 + n) * 60_000, by: 'Fern', text: `Line ${2450 + n} of the long talk`, ...(n === 1400 && { files: [place(1, 'late.txt', 'text/plain')] }) }))];
+    const [fern] = talks;
+    const later = pack({ id: randomUUID(), from: 'old.example', at: at + 90 * day, talks: [
+      { ...fern, room: '!fern:old.example', messages: [{ ...fern.messages[0], text: 'Where is the **walnut**?' }, ...fern.messages.slice(1, 4), { at: at + day + 2000, by: 'Fern', text: '', files: [place(1, 'gone.mp4', 'text/plain')] }] },
+      { ...talks[1], room: '!den:old.example', messages: more },
+    ] });
+    await page.reload();
+    await page.locator('.shell').waitFor();
+    await settings();
+    await page.evaluate(() => {
+      const bring = window.purrlor.bringFile;
+      window.purrlor.bringFile = (...about) => about[4] !== 'late.txt' && bring(...about);
+    });
+    await give(later);
+    await page.keyboard.press('Escape');
+    const noted = () => Number(sql("select count(*) from old_messages o join accounts a on a.id = o.account where a.name = 'bramble'"));
+    await eventually(() => noted() >= 38, 'it has come as far as the file');
+    await page.locator('.bringing').getByRole('button', { name: 'Stop' }).click();
+    await page.getByText('Open the same file again to go on.').waitFor();
+    for (let turn = 0; turn < 2; turn += 1) {
+      await page.reload();
+      await page.locator('.shell').waitFor();
+      await settings();
+      await give(later);
+      await page.getByText('All your old messages are here. One file in them was too large or damaged.', { exact: true }).or(page.getByText('All your old messages are here.', { exact: true })).waitFor({ timeout: 30_000 });
+      assert.equal(noted(), 43, 'the list, one piece and 41, with nothing left behind');
+    }
+    await page.keyboard.press('Escape');
+    await page.goto(`${origin}/old-messages`);
+    await talk('Fern');
+    await page.locator('.piece b', { hasText: 'walnut' }).first().waitFor();
+    assert.equal(await page.locator('.channels .channel.dm').count(), 2, 'each conversation is there once');
+    assert.equal(await page.locator('.piece .line').count(), 5);
+    await button(page, 'Save gone.mp4').waitFor();
+    assert.equal(await page.getByText("gone.mp4 didn't come along.").count(), 0);
+    const have = kept();
+    assert.equal(have.length, had.length + 2);
+    assert(had.every((hash) => have.includes(hash)), 'what was here was not sent again');
+    await talk('Den: secrets');
+    await page.getByText('Line 3949 of the long talk').waitFor();
+    await shot(page, 'old-again');
+    for (let turn = 0; turn < 300 && !(await page.getByText('Line 0 of the long talk').count()); turn += 1) {
+      await page.evaluate(() => document.querySelector('.scroller').scrollBy(0, -3000));
+      await wait(30);
+    }
+    assert.deepEqual(await page.locator('.piece .text').allTextContents(), more.map((line) => line.text), 'still every line once, in order');
+    // Two copies of one conversation that lie beside each other become one. These two aren't known to be the same, the third is the same as either.
+    const moss = (name, people, count) => pack({ id: randomUUID(), at: at + 91 * day, talks: [{ name, dm: true, people, messages: long.slice(0, count) }] }, []);
+    for (const [file, names] of [[moss('Moss', ['Old Moss'], 120), ['Moss']], [moss('Mossy', ['Moss'], 150), ['Moss', 'Mossy']], [moss('Moss', ['Moss'], 130), ['Moss']]]) {
+      await page.reload();
+      await page.locator('.shell').waitFor();
+      await settings();
+      await give(file);
+      await page.getByText('All your old messages are here.', { exact: true }).waitFor();
+      await page.keyboard.press('Escape');
+      await page.goto(`${origin}/old-messages`);
+      await page.locator('.channel.dm button', { hasText: names.at(-1) }).first().waitFor();
+      assert.deepEqual((await page.locator('.channels .channel.dm button').allInnerTexts()).map((name) => name.split('\n').at(-1)).filter((name) => name.startsWith('Moss')), names);
+    }
+    await talk('Moss');
+    await page.getByText('Line 149 of the long talk').waitFor();
+    await page.evaluate(() => document.querySelector('.scroller').scrollTo(0, 0));
+    await page.getByText('Line 0 of the long talk').waitFor();
+    assert.deepEqual(await page.locator('.piece .text').allTextContents(), long.slice(0, 150).map((line) => line.text));
+    assert.equal(noted(), 45, 'two pieces more');
+    await talk('Den: secrets');
     // A link to it, and a phone.
     await page.setViewportSize({ width: 390, height: 780 });
     await page.reload();
-    await page.getByText('Line 2449 of the long talk').waitFor();
+    await page.getByText('Line 3949 of the long talk').waitFor();
     await shot(page, 'old-phone');
     await button(page, 'Back to the list').click();
     await button(page, 'Delete them all').click();
@@ -5241,6 +5313,7 @@ const parts = {
     await say(pepper, 'A rat, perhaps');
     await seen(mochi, 'A rat, perhaps');
     await press(pepper, 'A rat, perhaps', 'Mark as NSFW');
+    await eventually(async () => await plate(mochi).count() === 2, 'this one is covered too');
     await plate(mochi).last().click();
     assert.equal(await may(mochi, 'A rat, perhaps', 'Not NSFW'), 1);
     assert.equal(await may(pepper, 'A rat, perhaps', 'Keep it NSFW'), 0, 'that is not for its author');

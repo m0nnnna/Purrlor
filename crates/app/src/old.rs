@@ -1,10 +1,10 @@
 //! Messages brought from the old Purrlor ("Move my messages" there): opening the file, and reading what came.
 //! They are for the person who brought them only, sealed so that the server can't read them.
-use std::{rc::Rc, time::Duration};
+use std::{collections::BTreeSet, rc::Rc, time::Duration};
 
 use dioxus::prelude::*;
 use futures_channel::oneshot;
-use purrlor_core::{Client, OldLine, OldPart, OldPiece, OldShelf, OldTalk, Status, now, old_id, protocol::{Action, Code, File, Id}};
+use purrlor_core::{Client, OldLine, OldPart, OldPiece, OldSaid, OldShelf, OldTake, OldTalk, Status, now, old_id, old_ids, old_merge, protocol::{Action, Code, File, Id}};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -15,6 +15,9 @@ const PICK: &str = "bring";
 const SENDER: &str = "bring-files";
 /// How many pieces go before what there is so far is noted.
 const NOTED: usize = 10;
+/// How much goes into a piece that is put together here, as `page.js` cuts a file into them.
+const PIECE: usize = 100;
+const PIECE_BYTES: usize = 150_000;
 
 #[derive(Clone, Copy)]
 pub struct Olds {
@@ -51,11 +54,17 @@ struct Run {
 #[derive(Debug, Deserialize)]
 struct Book {
     id: Id,
+    /// When the file was made.
+    #[serde(default)]
+    at: i64,
     talks: Vec<BookTalk>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 struct BookTalk {
+    /// Older files don't say.
+    #[serde(default)]
+    room: String,
     name: String,
     dm: bool,
     people: Vec<String>,
@@ -82,6 +91,22 @@ struct BookFile {
     kind: String,
     from: u64,
     size: u64,
+}
+
+/// A line to bring, and the files that are still to come with it.
+struct Line {
+    line: OldLine,
+    wanted: Vec<BookFile>,
+}
+
+/// A conversation that is being put together from several copies.
+struct Web {
+    one: OldTalk,
+    pieces: Vec<OldPiece>,
+    /// As the server has it on the list.
+    noted: OldTalk,
+    /// For new pieces.
+    ids: Box<dyn Iterator<Item = Id>>,
 }
 
 pub fn provide() {
@@ -157,9 +182,19 @@ impl Bringer {
         for (number, talk) in book.talks.iter().cloned().enumerate() {
             let number = number as u32;
             self.change(|run| run.name.clone_from(&talk.name));
+            let new = OldTalk { book: book.id, number, name: talk.name, dm: talk.dm, people: talk.people, pieces: vec![], whole: false, room: talk.room, made: book.at };
+            let mut here = self.here(&shelf, &new, talk.pieces.len()).await?;
+            let plain = match &here[..] {
+                [] => true,
+                [one] => one.is_as_in(book.id, number) || (one.whole && (one.book, one.number) == (book.id, number)),
+                _ => false,
+            };
+            if !plain {
+                self.weave(new, talk.pieces.len(), here).await?;
+                continue;
+            }
             // What an earlier try brought of it stays, and this goes on after that.
-            let mut one = shelf.talks.iter().find(|one| one.book == book.id && one.number == number).cloned()
-                .unwrap_or(OldTalk { book: book.id, number, name: talk.name, dm: talk.dm, people: talk.people, pieces: vec![], whole: false });
+            let mut one = here.pop().unwrap_or(new);
             let there: u64 = one.pieces.iter().map(|part| u64::from(part.count)).sum();
             self.change(|run| run.done += there);
             if one.whole {
@@ -172,52 +207,211 @@ impl Bringer {
                 one.pieces.push(OldPart { id, at, count });
                 self.change(|run| run.done += u64::from(count));
                 if one.pieces.len() % NOTED == 0 {
-                    self.note(&one).await?;
+                    self.note(&one, &[]).await?;
                 }
             }
             one.whole = true;
-            self.note(&one).await?;
+            self.note(&one, &[]).await?;
         }
         Ok(())
     }
 
-    /// Notes what is there of one conversation. Another device may have noted something meanwhile.
-    async fn note(&mut self, one: &OldTalk) -> Result<(), Code> {
+    /// What was brought of a conversation before, from this file or another. More than one where that left copies beside
+    /// each other, as it did once.
+    async fn here(&mut self, shelf: &OldShelf, new: &OldTalk, pieces: usize) -> Result<Vec<OldTalk>, Stop> {
+        let mut moments = BTreeSet::new();
+        if shelf.talks.iter().any(|one| one.dm == new.dm && (one.room.is_empty() || new.room.is_empty())) {
+            for piece in 0..pieces {
+                moments.extend(self.ask(new.number, piece).await?.into_iter().map(|one| one.line.at));
+            }
+        }
+        let same = |one: &&OldTalk| (one.book, one.number) == (new.book, new.number) || one.is_same(new, |at| moments.contains(&at));
+        Ok(shelf.talks.iter().filter(same).cloned().collect())
+    }
+
+    /// Puts what the file has of a conversation together with what is here of it, so that each message is there once. What
+    /// is on the list is whole at any time, so this can be broken off and done again.
+    async fn weave(&mut self, new: OldTalk, pieces: usize, here: Vec<OldTalk>) -> Result<(), Stop> {
+        let ids = old_ids(new.book, new.number, here.iter().flat_map(|one| &one.pieces).map(|part| part.id).collect());
+        let mut here = here.into_iter();
+        let Some(one) = here.next() else { return Ok(()) };
+        let mut web = Web { pieces: self.read(&one).await?, noted: one.clone(), one, ids: Box::new(ids) };
+        for other in here {
+            let pieces = self.read(&other).await?;
+            // What can't be read can't be put anywhere else either.
+            if pieces.iter().any(|piece| piece.lines.is_empty()) {
+                continue;
+            }
+            let lines: Vec<Line> = pieces.into_iter().flat_map(|piece| piece.lines).map(|line| Line { line, wanted: vec![] }).collect();
+            let newer = other.made > web.one.made;
+            self.join(&mut web, &lines, newer, false).await?;
+            web.one.made = web.one.made.max(other.made);
+            self.note(&web.one, &[web.noted, other]).await?;
+            web.noted = web.one.clone();
+        }
+        let mut lines = vec![];
+        for piece in 0..pieces {
+            lines.extend(self.ask(new.number, piece).await?);
+        }
+        let newer = new.made > web.one.made;
+        self.join(&mut web, &lines, newer, true).await?;
+        let Web { mut one, noted, .. } = web;
+        if newer {
+            (one.name, one.people, one.made) = (new.name, new.people, new.made);
+        }
+        if one.room.is_empty() {
+            one.room = new.room;
+        }
+        (one.book, one.number, one.whole) = (new.book, new.number, true);
+        Ok(self.note(&one, &[noted]).await?)
+    }
+
+    /// Adds what `lines` have and `web` doesn't. `count` says that they are the file's, for how far it is.
+    async fn join(&mut self, web: &mut Web, lines: &[Line], newer: bool, count: bool) -> Result<(), Stop> {
+        let said: Vec<OldSaid> = lines.iter().map(|Line { line, wanted }| OldSaid { at: line.at, me: line.me, text: &line.text, files: !(wanted.is_empty() && line.files.is_empty()) }).collect();
+        let all = old_merge(&web.pieces, &said, newer);
+        if count {
+            let known = lines.len() - all.iter().flatten().filter(|take| take.new.is_some()).count();
+            self.change(|run| run.done += known as u64);
+        }
+        let (parts, there) = (std::mem::take(&mut web.one.pieces), std::mem::take(&mut web.pieces));
+        let (mut done, mut sent) = (Vec::with_capacity(parts.len()), 0);
+        for (at, takes) in all.into_iter().enumerate() {
+            let mut before = parts.get(at).cloned().zip(there.get(at));
+            let same = takes.iter().all(|take| take.new.is_none());
+            // One that can't be read stays where it is, too.
+            if let Some((part, piece)) = before.take_if(|(_, piece)| same || piece.lines.is_empty()) {
+                done.push(part);
+                web.pieces.push(piece.clone());
+            }
+            if same {
+                continue;
+            }
+            let mut left = takes.iter().filter(|take| take.there.is_some()).count();
+            let mut takes = takes.into_iter().peekable();
+            while takes.peek().is_some() {
+                self.go_on()?;
+                let (mut piece, mut size, mut new) = (OldPiece::default(), 0, 0);
+                while let Some(take) = takes.next_if(|_| piece.lines.len() < PIECE && size < PIECE_BYTES) {
+                    let line = self.take(&there, lines, take, newer).await?;
+                    size += line.text.len() + 200 + 600 * line.files.len();
+                    left -= usize::from(take.there.is_some());
+                    new += u64::from(take.new.is_some());
+                    piece.lines.push(line);
+                }
+                done.push(match before.take_if(|(_, before)| **before == piece) {
+                    Some((part, _)) => part,
+                    None => {
+                        let (Some(id), Some(first)) = (web.ids.next(), piece.lines.first()) else { continue };
+                        patient(self.app, async |client| client.keep_piece(id, &piece).await).await?;
+                        sent += 1;
+                        OldPart { id, at: first.at, count: piece.lines.len() as u32 }
+                    }
+                });
+                web.pieces.push(piece);
+                if count {
+                    self.change(|run| run.done += new);
+                }
+                // Only what has every line that was there before goes on the list.
+                if sent >= NOTED && left == 0 {
+                    web.one.pieces = done.iter().chain(parts.iter().skip(at + 1)).cloned().collect();
+                    self.note(&web.one, std::slice::from_ref(&web.noted)).await?;
+                    web.noted = web.one.clone();
+                    sent = 0;
+                }
+            }
+        }
+        web.one.pieces = done;
+        Ok(())
+    }
+
+    /// One line of what is being put together.
+    async fn take(&mut self, there: &[OldPiece], lines: &[Line], OldTake { there: old, new }: OldTake, newer: bool) -> Result<OldLine, Stop> {
+        let old = old.and_then(|(piece, line)| there.get(piece)?.lines.get(line)).cloned();
+        let new = new.and_then(|new| lines.get(new));
+        match (old, new) {
+            (Some(mut old), Some(new)) => {
+                if old.files.is_empty() && !old.lost.is_empty() && !(new.wanted.is_empty() && new.line.files.is_empty()) {
+                    OldLine { files: old.files, lost: old.lost, .. } = self.come(new).await?;
+                }
+                if newer {
+                    old.text.clone_from(&new.line.text);
+                }
+                Ok(old)
+            }
+            (Some(old), None) => Ok(old),
+            (None, Some(new)) => self.come(new).await,
+            (None, None) => Err(Code::BadRequest.into()),
+        }
+    }
+
+    /// The pieces of a conversation that is here. One that can't be read is empty.
+    async fn read(&mut self, one: &OldTalk) -> Result<Vec<OldPiece>, Stop> {
+        let mut pieces = Vec::with_capacity(one.pieces.len());
+        for part in &one.pieces {
+            self.go_on()?;
+            pieces.push(match patient(self.app, async |client| client.old_piece(part.id).await).await {
+                Ok(piece) => piece.unwrap_or_default(),
+                Err(Code::BadRequest) => OldPiece::default(),
+                Err(code) => return Err(code.into()),
+            });
+        }
+        Ok(pieces)
+    }
+
+    /// Notes what is there of one conversation, in the place of what `was` there of it. Another device may have noted
+    /// something meanwhile.
+    async fn note(&mut self, one: &OldTalk, was: &[OldTalk]) -> Result<(), Code> {
+        let is = |there: &OldTalk| was.iter().chain([one]).any(|talk| (talk.book, talk.number) == (there.book, there.number));
         let shelf = patient(self.app, async |client| {
             let mut shelf = client.old_shelf().await?.unwrap_or_default();
-            match shelf.talks.iter_mut().find(|there| there.book == one.book && there.number == one.number) {
-                Some(there) => *there = one.clone(),
-                None => shelf.talks.push(one.clone()),
-            }
+            let at = shelf.talks.iter().position(is).unwrap_or(shelf.talks.len());
+            shelf.talks.retain(|there| !is(there));
+            shelf.talks.insert(at, one.clone());
             client.keep_shelf(&shelf).await?;
             Ok(shelf)
         }).await?;
         self.olds.shelf.set(Some(Ok(shelf)));
+        // Only now is there nothing that leads to these.
+        let kept: BTreeSet<Id> = one.pieces.iter().map(|part| part.id).collect();
+        for part in was.iter().flat_map(|talk| &talk.pieces).filter(|part| !kept.contains(&part.id)) {
+            let _ = patient(self.app, async |client| client.drop_piece(part.id).await).await;
+        }
         Ok(())
     }
 
-    async fn piece(&mut self, talk: u32, piece: usize) -> Result<OldPiece, Stop> {
+    /// A piece of the file, without what is in its files.
+    async fn ask(&mut self, talk: u32, piece: usize) -> Result<Vec<Line>, Stop> {
         self.go_on()?;
         let (tell, told) = oneshot::channel();
         self.asked.set(Some(tell));
         page::call("bringPiece", &[json!(PICK), json!(talk), json!(piece)]);
         let lines = told.await.ok().and_then(Result::ok).ok_or(Code::BadRequest)?;
-        let mut kept = Vec::with_capacity(lines.len());
-        for line in lines {
-            let BookLine { at, by, me, text, files: wanted, mut lost } = line;
-            let mut files = vec![];
-            for file in wanted {
-                match self.file(&file).await? {
-                    Some(sent) => files.push(sent),
-                    None => {
-                        self.change(|run| run.lost += 1);
-                        lost.push(file.name);
-                    }
+        Ok(lines.into_iter().map(|BookLine { at, by, me, text, files: wanted, lost }| Line { line: OldLine { at, by, me, text, files: vec![], lost }, wanted }).collect())
+    }
+
+    async fn piece(&mut self, talk: u32, piece: usize) -> Result<OldPiece, Stop> {
+        let asked = self.ask(talk, piece).await?;
+        let mut lines = Vec::with_capacity(asked.len());
+        for line in &asked {
+            lines.push(self.come(line).await?);
+        }
+        Ok(OldPiece { lines })
+    }
+
+    /// A line with its files, once they are here.
+    async fn come(&mut self, Line { line, wanted }: &Line) -> Result<OldLine, Stop> {
+        let mut line = line.clone();
+        for file in wanted {
+            match self.file(file).await? {
+                Some(sent) => line.files.push(sent),
+                None => {
+                    self.change(|run| run.lost += 1);
+                    line.lost.push(file.name.clone());
                 }
             }
-            kept.push(OldLine { at, by, me, text, files, lost });
         }
-        Ok(OldPiece { lines: kept })
+        Ok(line)
     }
 
     /// Encrypts and sends one. `None` if this server won't have it.
@@ -468,7 +662,10 @@ pub fn OldTalkView(at: u32) -> Element {
                 h2 { Icon { name: "lock" } span { "{talk.name}" } }
                 p { class: "topic", title: "{people}", "{people}" }
             }
-            Pages { pieces: talk.pieces.clone(), whole: talk.whole }
+            // Drawn anew once it was brought again, since its pieces are others then.
+            for talk in [&talk] {
+                Pages { key: "{talk.book}-{talk.number}", pieces: talk.pieces.clone(), whole: talk.whole }
+            }
             p { class: "read-only", "From the old Purrlor. Only you can read this copy." }
         }
     }

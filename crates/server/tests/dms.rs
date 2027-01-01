@@ -419,7 +419,22 @@ async fn what_someone_brought_is_theirs_alone(db: PgPool) {
 
     mochi.no(keep(Id::new(), 0, vec![Id::new().to_string()]), Code::NotFound).await;
     mochi.no(Action::OldKeep { id: Id::new(), sealed: bytes(1, MAX_OLD + 1), files: vec![] }, Code::TooLarge).await;
-    mochi.no(Action::OldKeep { id: Id::new(), sealed: bytes(1, 0), files: vec![] }, Code::BadRequest).await;
+    mochi.no(Action::OldKeep { id: piece, sealed: bytes(1, 0), files: vec![media.clone()] }, Code::BadRequest).await;
+
+    // A piece that another takes the place of goes, and the picture that both have stays.
+    let other = Id::new();
+    let empty = |id| Action::OldKeep { id, sealed: bytes(1, 0), files: vec![] };
+    mochi.ok(keep(other, 4, vec![media.clone()])).await;
+    for _ in 0..2 {
+        mochi.ok(empty(piece)).await;
+    }
+    assert_eq!((read(&mut mochi, piece).await, read(&mut mochi, other).await), (None, Some(bytes(4, 100))));
+    assert_eq!((sees(&mut mochi).await, mochi.keys().await.old), (1, true));
+    assert_eq!(read(&mut tom, piece).await, Some(bytes(3, 100)), "someone else's with the same ID stays");
+    mochi.ok(empty(other)).await;
+    assert_eq!((sees(&mut mochi).await, mochi.keys().await.old), (0, false), "nothing is left");
+    let picture = upload(&server, &mochi.token, &png(40, 30, 1)).await;
+    mochi.ok(keep(piece, 2, vec![picture.media.clone()])).await;
 
     mochi.ok(Action::OldDrop {}).await;
     assert_eq!((read(&mut mochi, piece).await, sees(&mut mochi).await, mochi.keys().await.old), (None, 0, false));
