@@ -340,7 +340,7 @@ pub fn FeedList(feed: Feed, #[props(default)] show: Show, #[props(default)] grid
                 Ok(Answer::Feed { posts, more, at, files }) => {
                     addresses.take(files);
                     let posts: Vec<Rc<Post>> = posts.into_iter().map(Rc::new).collect();
-                    let old = social.kept(which);
+                    let old = social.old(which);
                     if before.is_none() {
                         if old.is_none() {
                             drawn.set(posts.iter().take(first).map(|post| post.id).collect());
@@ -354,7 +354,13 @@ pub fn FeedList(feed: Feed, #[props(default)] show: Show, #[props(default)] grid
                     failed.set(None);
                 }
                 Ok(_) => failed.set(Some(Code::Unknown)),
-                Err(code) => failed.set(Some(code)),
+                Err(code) => {
+                    // What is kept of it here isn't for them any more.
+                    if matches!(code, Code::NotFound | Code::Forbidden) && social.is_stale(which) {
+                        social.forget(feed);
+                    }
+                    failed.set(Some(code));
+                }
             }
             loading.set(false);
         });
@@ -365,7 +371,7 @@ pub fn FeedList(feed: Feed, #[props(default)] show: Show, #[props(default)] grid
             failed.set(None);
         }
     });
-    let missing = use_memo(move || kept.read().is_none());
+    let missing = use_memo(move || kept.read().is_none() || social.is_stale(which));
     use_effect(move || {
         // Also when it was forgotten while a page was on its way.
         if (app.status)() == Status::Online && missing() && !loading() && failed().is_none() {
@@ -375,7 +381,7 @@ pub fn FeedList(feed: Feed, #[props(default)] show: Show, #[props(default)] grid
     use_effect(move || {
         let drawn = drawn.read();
         let near = kept.read().as_ref().is_some_and(|kept| kept.more && kept.posts.iter().rev().take(ahead).any(|post| drawn.contains(&post.id)));
-        if near && !loading() && failed().is_none() && (app.status)() == Status::Online {
+        if near && !missing() && !loading() && failed().is_none() && (app.status)() == Status::Online {
             load.call(false);
         }
     });
@@ -383,7 +389,7 @@ pub fn FeedList(feed: Feed, #[props(default)] show: Show, #[props(default)] grid
     // The server is told which feed is on the screen, and tells of newer posts. Not of a part of one.
     let mut watching = social.watching;
     let mut told = use_hook(|| CopyValue::new(0_u64));
-    let since = use_memo(move || kept.read().as_ref().map(|kept| kept.at));
+    let since = use_memo(move || kept.read().as_ref().filter(|_| !missing()).map(|kept| kept.at));
     use_effect(move || {
         if let (Some(at), Some(handle), Show::All) = (since(), app.client.read().as_ref(), show) {
             let now = *watching.peek() + 1;
@@ -502,7 +508,7 @@ pub fn FeedList(feed: Feed, #[props(default)] show: Show, #[props(default)] grid
                                 } else if online {
                                     p { class: "quiet", role: "status", "Loading…" }
                                 } else {
-                                    p { class: "quiet", role: "status", "You're offline. Feeds aren't kept on this device, so this one shows once you're back." }
+                                    p { class: "quiet", role: "status", "You're offline, and this feed wasn't opened here lately. It shows once you're back." }
                                 }
                             }
                         },

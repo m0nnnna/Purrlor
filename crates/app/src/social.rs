@@ -3,8 +3,10 @@
 //! has done and the server hasn't answered yet lies on top, from the outbox.
 use std::{rc::Rc, time::Duration};
 
+use data_encoding::BASE64;
 use dioxus::prelude::*;
-use purrlor_core::{Pending, now, sleep, protocol::{Action, Activity, Answer, Audience, Code, Comment, Failure, Feed, Id, Online, Permission, Person, Post, Profile, Query, Reported, Space, Trend}};
+use serde::{Deserialize, Serialize};
+use purrlor_core::{Pending, now, sleep, protocol::{decode, encode, Action, Activity, Answer, Audience, Code, Comment, Failure, Feed, Id, Online, Permission, Person, Post, Profile, Query, Reported, Space, Trend}};
 
 use crate::{faces, files, host, state::{App, At, may, use_app}, stories, ui::Avatar, words};
 
@@ -96,6 +98,41 @@ pub struct Kept {
     pub at: i64,
 }
 
+/// What of the feeds is kept on this device, for when there is no connection and for the first moment after a start:
+/// this many posts of each and of all together, for a week.
+const SAVED: (usize, usize) = (100, 300);
+const SAVED_FOR: i64 = 7 * 24 * 60 * 60 * 1000;
+/// Feeds change often while someone reads.
+const CALM: Duration = Duration::from_millis(500);
+
+/// A feed as it is kept on the device.
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    feed: Feed,
+    /// When the server last said what is in it.
+    when: i64,
+    at: i64,
+    more: bool,
+    posts: Vec<Post>,
+}
+
+fn saved(feeds: &[(Which, Kept)], asked: &[(Which, i64)]) -> String {
+    let mut room = SAVED.1;
+    let feeds: Vec<Saved> = feeds.iter().filter(|((feed, show), _)| *show == Show::All && !matches!(feed, Feed::Hidden | Feed::Unknown)).filter_map(|(which, kept)| {
+        let when = asked.iter().find(|(there, _)| there == which)?.1;
+        let posts: Vec<Post> = kept.posts.iter().take(SAVED.0.min(room)).map(|post| (**post).clone()).collect();
+        room -= posts.len();
+        Some(Saved { feed: which.0, when, at: kept.at, more: kept.more || posts.len() < kept.posts.len(), posts })
+    }).collect();
+    if feeds.is_empty() { String::new() } else { BASE64.encode(&encode(&feeds)) }
+}
+
+/// Reads them back. A version that kept them otherwise is no harm: then there are none.
+fn read_saved(text: &str, now: i64) -> Vec<(Which, Kept, i64)> {
+    let feeds: Vec<Saved> = BASE64.decode(text.as_bytes()).ok().and_then(|bytes| decode(&bytes).ok()).unwrap_or_default();
+    feeds.into_iter().filter(|one| one.when > now - SAVED_FOR).map(|Saved { feed, when, at, more, posts }| ((feed, Show::All), Kept { posts: posts.into_iter().map(Rc::new).collect(), more, at }, when)).collect()
+}
+
 /// One post with the comments that were asked for.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Thread {
@@ -123,6 +160,10 @@ pub struct Follows {
 #[derive(Clone, Copy)]
 pub struct Social {
     pub feeds: Signal<Vec<(Which, Kept)>>,
+    /// Those that are from this device, and that the server wasn't asked for since.
+    stale: Signal<Vec<Which>>,
+    /// When the server last said what is in each.
+    asked: CopyValue<Vec<(Which, i64)>>,
     /// Written as someone scrolls, and nothing is drawn for that.
     pub spots: CopyValue<Vec<(Which, Spot)>>,
     pub thread: Signal<Option<Thread>>,
@@ -311,7 +352,30 @@ impl Social {
         self.feeds.read().iter().find(|(there, _)| *there == which).map(|(_, kept)| kept.clone())
     }
 
+    pub fn is_stale(&self, which: Which) -> bool {
+        self.stale.read().contains(&which)
+    }
+
+    /// What newly asked posts go on top of. Nothing, if what is here is from before the app was started: much may have
+    /// been deleted since.
+    pub fn old(&self, which: Which) -> Option<Kept> {
+        if self.stale.peek().contains(&which) { None } else { self.kept(which) }
+    }
+
+    /// One of its posts, without a connection.
+    pub fn find(&self, id: Id) -> Option<Rc<Post>> {
+        self.feeds.read().iter().flat_map(|(_, kept)| &kept.posts).find(|post| post.id == id).cloned()
+    }
+
+    /// What the server said is in a feed.
     pub fn keep(mut self, which: Which, mut kept: Kept) {
+        if self.stale.peek().contains(&which) {
+            self.stale.write().retain(|there| *there != which);
+        }
+        let mut asked = self.asked.write();
+        asked.retain(|(there, _)| *there != which);
+        asked.push((which, now()));
+        drop(asked);
         for post in self.made.peek().iter().filter(|post| post.n > kept.at && belongs(which, post)) {
             if !kept.posts.iter().any(|there| there.id == post.id) {
                 let at = kept.posts.partition_point(|there| there.n > post.n);
@@ -557,8 +621,11 @@ pub fn provide() {
         waiting.retain(|pending| about(&pending.action).is_some());
         Rc::new(Queue { waiting, going: going.read().clone() })
     });
+    let old = use_hook(|| Rc::new(app.note("feeds").map(|text| read_saved(&text, now())).unwrap_or_default()));
     let social = Social {
-        feeds: use_signal(Vec::new),
+        feeds: use_signal(|| old.iter().map(|(which, kept, _)| (*which, kept.clone())).collect()),
+        stale: use_signal(|| old.iter().map(|(which, ..)| *which).collect()),
+        asked: use_hook(|| CopyValue::new(old.iter().map(|(which, _, when)| (*which, *when)).collect())),
         spots: use_hook(|| CopyValue::new(Vec::new())),
         thread: use_signal(|| None),
         profiles: use_signal(Vec::new),
@@ -575,6 +642,24 @@ pub fn provide() {
         watching: use_hook(|| CopyValue::new(0)),
     };
     use_context_provider(|| social);
+
+    // Kept on the device, once they have been still for a moment.
+    let mut writing = use_hook(|| CopyValue::new(0_u32));
+    use_effect(move || {
+        let _ = social.feeds.read();
+        let turn = writing.peek().wrapping_add(1);
+        writing.set(turn);
+        // What was just read from there needn't be written.
+        if turn == 1 {
+            return;
+        }
+        spawn(async move {
+            sleep(CALM).await;
+            if *writing.peek() == turn && let Some(client) = app.now() {
+                client.set_note("feeds", &saved(&social.feeds.peek(), &social.asked.peek()));
+            }
+        });
+    });
 
     // What leaves the queue is done, or was refused. Either way the server is asked how the post is now.
     use_effect(move || {
@@ -767,6 +852,22 @@ mod tests {
     fn post() -> Post {
         let by = Person { account: Id::new(), name: "@mochi:x".into(), display: String::new(), avatar: None, color: None };
         Post { pinned: false, muted: false, id: Id::new(), n: 5, at: 0, by, audience: Audience::Public, video: None, text: "hi".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 2, comments: 1, reposts: 0, liked: false, reposted: None, repost: false, original: None, nsfw: false, nsfw_forced: false, hidden: false }
+    }
+
+    #[test]
+    fn recent_feeds_are_kept_for_a_while() {
+        let feed = |many: usize| Kept { posts: (0..many).map(|_| Rc::new(post())).collect(), more: false, at: 9 };
+        let space = (Feed::Space(Id::new()), Show::All);
+        let (home, everyone) = ((Feed::Home, Show::All), (Feed::Everyone, Show::All));
+        let feeds = vec![(home, feed(120)), (space, feed(2)), (everyone, feed(1)), ((Feed::Hidden, Show::All), feed(1)), ((Feed::Home, Show::Videos), feed(1))];
+        let week = SAVED_FOR;
+        let asked: Vec<(Which, i64)> = feeds.iter().map(|(which, _)| (*which, if *which == everyone { 1 } else { week })).collect();
+        let back = read_saved(&saved(&feeds, &asked), week + 10);
+        // Not the old one, nor what only a moderator sees, nor a part of a feed.
+        let shape: Vec<_> = back.iter().map(|(which, kept, when)| (*which, kept.posts.len(), kept.more, kept.at, *when)).collect();
+        assert_eq!(shape, [(home, 100, true, 9, week), (space, 2, false, 9, week)]);
+        assert_eq!(back[0].1.posts[..], feeds[0].1.posts[..100]);
+        assert!(read_saved("else", 0).is_empty() && read_saved("", 0).is_empty() && saved(&[], &[]).is_empty());
     }
 
     fn waits(action: Action, failed: Option<Code>) -> Pending {

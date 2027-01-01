@@ -4,7 +4,7 @@ use purrlor_core::{Pending, Status, now, protocol::{Action, Answer, Audience, Co
 use serde_json::json;
 
 use crate::{
-    card::{Card, Menu, Refused, marks}, chat::Text, nsfw::{self, Plate, Tag}, files::{self, Files}, page, social::{like, Face, To, Who, about, allowed, profile_of, timed_out, use_social, with_waiting}, system,
+    card::{Card, Menu, Refused, marks}, chat::Text, nsfw::{self, Plate, Tag}, files::{self, Files}, page, social::{like, Thread, Face, To, Who, about, allowed, profile_of, timed_out, use_social, with_waiting}, system,
     state::{Ask, Open, use_app}, ui::Icon, video::MoreFrom, words, write::{Edit, Writer},
 };
 
@@ -13,7 +13,12 @@ pub fn PostPage(id: Id) -> Element {
     let app = use_app();
     let social = use_social();
     let addresses = use_context::<files::Addresses>();
-    let thread = use_memo(move || social.thread.read().clone().filter(|thread| thread.post.id == id));
+    let thread = use_memo(move || {
+        let there = social.thread.read().clone().filter(|thread| thread.post.id == id);
+        // Without a connection, as a feed has it.
+        let kept = || if (app.status)() == Status::Online { None } else { social.find(id) };
+        there.or_else(|| kept().map(|post| Thread { post, comments: vec![], more: false }))
+    });
     let mut failed = use_signal(|| None::<Code>);
     let mut loading = use_signal(|| false);
     let mut replying = use_signal(|| None::<(Id, String)>);
@@ -90,7 +95,7 @@ pub fn PostPage(id: Id) -> Element {
                     } else if online {
                         p { class: "quiet", role: "status", "Loading…" }
                     } else {
-                        p { class: "quiet", role: "status", "You're offline. Posts aren't kept on this device, so this one shows once you're back." }
+                        p { class: "quiet", role: "status", "You're offline, and this post isn't kept on this device. It shows once you're back." }
                     }
                 }
             } }
@@ -131,7 +136,7 @@ pub fn PostPage(id: Id) -> Element {
                         button { class: "link", r#type: "button", disabled: loading() || !online, onclick: earlier, "Earlier comments" }
                     }
                     if thread.comments.is_empty() && new.is_empty() {
-                        p { class: "quiet", "No comments yet." }
+                        p { class: "quiet", if !online && thread.post.comments > 0 { "The comments show once you're back online." } else { "No comments yet." } }
                     }
                     ul {
                         for comment in comments {

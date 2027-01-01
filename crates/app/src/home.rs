@@ -105,7 +105,7 @@ pub fn Home() -> Element {
 
     // The newest page of the feed of those one follows, asked for when this opens and when the connection is back.
     let mut asked = use_signal(|| false);
-    let missing = use_memo(move || social.kept(FOLLOWED).is_none());
+    let missing = use_memo(move || social.kept(FOLLOWED).is_none() || social.is_stale(FOLLOWED));
     use_effect(move || {
         if !online() {
             return asked.set(false);
@@ -118,7 +118,7 @@ pub fn Home() -> Element {
             let Some(client) = app.now() else { return };
             if let Ok(Answer::Feed { posts, more, at, files }) = client.get(Query::Feed { feed: Feed::Home, before: None, files: false, videos: false }).await {
                 addresses.take(files);
-                social.keep(FOLLOWED, topped(social.kept(FOLLOWED), posts.into_iter().map(Rc::new).collect(), more, at));
+                social.keep(FOLLOWED, topped(social.old(FOLLOWED), posts.into_iter().map(Rc::new).collect(), more, at));
             }
         });
     });

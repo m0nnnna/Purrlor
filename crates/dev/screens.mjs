@@ -2092,6 +2092,8 @@ const parts = {
     await eventually(() => sql("select count(*) from posts where text = 'Before the fog'") === '1', 'posted');
     await page.reload();
     await post(page, 'Before the fog').waitFor();
+    // The feed is kept a moment later.
+    await wait(2000);
     const context = page.context();
     let blocked = true;
     let live;
@@ -2100,7 +2102,13 @@ const parts = {
       live = socket.connectToServer();
     });
     await page.reload();
-    await page.getByText("You're offline. Feeds aren't kept on this device").waitFor();
+    // What was there is kept, and opens. What was never opened here isn't.
+    await post(page, 'Before the fog').waitFor();
+    await post(page, 'Before the fog').getByRole('link', { name: 'Comments' }).click();
+    await page.getByText('No comments yet.').waitFor();
+    await page.goto(`${origin}/everyone`);
+    await page.getByText("You're offline, and this feed wasn't opened here lately").waitFor();
+    await page.goto(`${origin}/following`);
     await write(page, 'From inside the fog');
     await page.locator('article.unsent', { hasText: 'From inside the fog' }).getByText("Waiting. It is sent when you're back.").waitFor();
     await shot(page, 'feed-offline');
@@ -2108,13 +2116,15 @@ const parts = {
     await wait(800);
     await page.reload();
     await page.locator('article.unsent', { hasText: 'From inside the fog' }).waitFor();
-    await post(page, 'Before the fog').waitFor({ state: 'detached' });
+    // Changed meanwhile: what is kept gives way to what the server says.
+    sql("update posts set text = 'Before the thick fog' where text = 'Before the fog'");
     blocked = false;
     // The network is back, and nobody has to do anything. An attempt that hangs since a second isn't waited for.
     await wait(1200);
     await page.evaluate(() => dispatchEvent(new Event('online')));
     await post(page, 'From inside the fog').locator('.who-wrote').waitFor();
-    await post(page, 'Before the fog').waitFor();
+    await post(page, 'Before the thick fog').waitFor();
+    assert.equal(await post(page, 'Before the fog').count(), 0);
     assert.equal(await page.locator('article.post', { hasText: 'From inside the fog' }).count(), 1, 'once');
     assert.equal(sql("select count(*) from posts where text = 'From inside the fog'"), '1');
 
@@ -2132,7 +2142,7 @@ const parts = {
     await page.goto(`${origin}/`);
     await makeSpace(page, 'Fogbank');
     await page.getByRole('button', { name: /^Feed/ }).click();
-    await post(page, 'Before the fog').waitFor();
+    await post(page, 'Before the thick fog').waitFor();
     sql("delete from members where account = (select id from accounts where name = 'charlock')");
     await write(page, 'For a Space that is gone', 'Fogbank');
     const refused = page.locator('article.unsent', { hasText: 'For a Space that is gone' });

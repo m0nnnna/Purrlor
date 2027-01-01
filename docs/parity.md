@@ -91,6 +91,6 @@ The old app's code was gone through once more, screen by screen. What the list a
 - [x] Previews of links in DMs, for whoever turns them on
 - [x] Music: repeat, shuffle, what is next, volume, and the keys and lock screen of the device
 - [x] The installed web app: a count on its icon, sharing things into it, and a button that installs it
-- [ ] The feed without a connection
+- [x] The feed without a connection
 - [ ] The desktop app: zoom, spelling, a menu on right click, media keys, and being away by the computer's own clock
 - [ ] Servers that follow releases or the newest version, and download images that are already built
