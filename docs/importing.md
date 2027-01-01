@@ -8,19 +8,43 @@ The rebuilt Purrlor (`crates/`) doesn't speak Matrix. `purrlor-server import` br
 1. On the old server: `sudo purrlor backup`. It stops for a second or two and writes `backups/purrlor-….tar.gz`.
 2. Set the new one up (`crates/deploy/setup.sh`), with the address people open as its name. That needn't be the old
    `MATRIX_SERVER_NAME`: `@mochi:matrix.purr.example` becomes `@mochi:purr.example`, everywhere it stands. The old name goes into
-   `.env` as `PURRLOR_OLD_NAME`, for old links and for signing in the first time.
+   `.env` as `PURRLOR_OLD_NAME`, for old links and for signing in the first time. **The first admin it asks for needs a name that nobody
+   has on the old server**, yours neither: your account comes along by itself, and step 4 makes it an admin.
 3. `./import.sh /path/to/purrlor-….tar.gz`. It says how much there was of everything, how much is here, and why the
    rest isn't. If the numbers don't add up, it says so and fails.
 4. `docker compose up -d`, and `docker compose exec purrlor purrlor-server admin <name>` for whoever ran the old one.
 
 **It can be repeated** with a newer backup, for a trial and then for real. The same message, person or Space gets the
 same ID every time, and what an earlier run brought is replaced. Files that are here already aren't fetched again. If
-people have used the new server meanwhile, it stops, because what they did in the Spaces that came along would be
-lost: `./import.sh <backup> again` does it all the same. Passwords and second steps set here stay.
+people have used the new server meanwhile, it stops and says what would be lost: what they wrote and changed in the Spaces that
+came along, and of everyone who came along their posts with the comments and likes, profile, page and guestbook, follows, status text,
+saved messages, reminders, choices in the settings, commissions, emotes for everyone, and what moderators did about reports.
+`./import.sh <backup> again` does it all the same. These stay, whatever the backup says: passwords and second steps set here,
+old messages people brought themselves, **whom they blocked here**, and that a page is **off** for people who aren't signed in if its
+owner switched it off here. A block that came along and was undone here comes back. An account that was closed here stays closed, but
+what it had on the old server is here again: close it there too. Signing in and looking around is no use in this sense.
+
+**Never `again` after the switch.** From then on people write here only, and nothing brings back what it takes away. With
+`PURRLOR_OLD_APP=on`, which [switching.md](switching.md) sets on that day, the importer refuses once anyone has done anything here.
 
 Everything is written in one go. If it fails halfway, the server is as it was.
 
 The order to do it in on a server that people use, and the way back: [switching.md](switching.md).
+
+### If a name is taken
+
+It stops if somebody made an account here with a name that belongs to someone of the old server, and says which: they must not get what is
+somebody else's. Mostly that is the first admin of step 2. If that account has done nothing yet, take it away and import then; this fails,
+and changes nothing, if it owns a Space (in `crates/deploy`, twice the name):
+
+```
+docker compose exec postgres psql -U postgres -1 -v ON_ERROR_STOP=1 \
+  -c "delete from server_audit where by = (select id from accounts where name = 'mochi') or about = (select id from accounts where name = 'mochi')" \
+  -c "delete from accounts where name = 'mochi'"
+```
+
+What an account has written in chats stays under its name, so for one that was really used that is no way out. Then people have used this
+server already, and it can only be brought to an empty one.
 
 ## What people notice
 

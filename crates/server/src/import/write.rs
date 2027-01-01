@@ -14,7 +14,7 @@ use data_encoding::HEXLOWER_PERMISSIVE;
 use serde_json::Value;
 use sqlx::{PgConnection, types::Uuid};
 
-use super::{Kept, Tally, id, old::{self, Event, RULES, Room, World, text}, say::{self, Words}, uuid};
+use super::{Kept, Tally, again, id, old::{self, Event, RULES, Room, World, text}, say::{self, Words}, uuid};
 use crate::{App, calendar, error::{Error, Result}, media, pages};
 
 pub const EMOTES: &str = "im.ponies.room_emotes";
@@ -88,7 +88,26 @@ struct Writer<'a> {
     spaces: HashMap<String, Id>,
     /// What wrote for webhooks in the old one: the accounts that Spaces had for calls.
     hooks: HashSet<&'a str>,
+    /// Who blocked whom here, and not in the old one.
+    blocked: HashSet<(Uuid, Uuid)>,
     tally: &'a mut Tally,
+}
+
+/// What everyone is called here. Those who can keep their name come first.
+pub fn names<'a>(people: impl IntoIterator<Item = &'a String>, was: &str) -> Vec<(&'a String, String)> {
+    let mut names: Vec<(&String, String)> = people.into_iter().map(|who| (who, say::name(who[1..].split(':').next().unwrap_or_default()))).collect();
+    names.sort_by_key(|(who, name)| (**who != format!("@{name}:{was}"), (*who).clone()));
+    let mut taken: HashSet<String> = HashSet::new();
+    for (_, name) in &mut names {
+        let mut number = 2;
+        while !taken.insert(name.clone()) {
+            let end = format!("_{number}");
+            name.truncate(32 - end.len());
+            name.push_str(&end);
+            number += 1;
+        }
+    }
+    names
 }
 
 pub async fn everything(app: &App, was: &str, world: &World, files: &HashMap<String, File>, kept: &Kept, tally: &mut Tally) -> Result<()> {
@@ -97,7 +116,7 @@ pub async fn everything(app: &App, was: &str, world: &World, files: &HashMap<Str
     let _keeping = app.files.keeping.read().await;
     let hooks = world.rooms.values().filter(|room| room.is_space() && world.people.contains_key(room.maker())).filter_map(|room| room.set("xyz.nekous.voice_server")["botUserId"].as_str()).collect();
     let mut tx = app.db.begin().await?;
-    let mut to = Writer { app, db: &mut tx, world, files, people: BTreeMap::new(), was, spaces: HashMap::new(), hooks, tally };
+    let mut to = Writer { app, db: &mut tx, world, files, people: BTreeMap::new(), was, spaces: HashMap::new(), hooks, blocked: HashSet::new(), tally };
     to.accounts().await?;
     to.clear().await?;
     for room in world.rooms.values().filter(|room| room.is_space()) {
@@ -117,7 +136,8 @@ pub async fn everything(app: &App, was: &str, world: &World, files: &HashMap<Str
     to.bugs(&kept.bugs).await?;
     to.count().await?;
     let counts = tally.json();
-    sqlx::query("insert into old_imports (counts, feed) select $1, last from feed_clock on conflict (only_row) do update set counts = $1, feed = excluded.feed, at = now()").bind(counts).execute(&mut *tx).await?;
+    let made = again::marks(&mut tx).await?;
+    sqlx::query("insert into old_imports (counts, feed, made) select $1, last, $2 from feed_clock on conflict (only_row) do update set counts = $1, feed = excluded.feed, made = $2, at = now()").bind(counts).bind(made).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -203,19 +223,7 @@ impl<'a> Writer<'a> {
     }
 
     async fn accounts(&mut self) -> Result<()> {
-        let mut taken: HashSet<String> = HashSet::new();
-        // Those who can keep their name come first.
-        let mut names: Vec<(&String, String)> = self.world.people.keys().map(|who| (who, say::name(who[1..].split(':').next().unwrap_or_default()))).collect();
-        names.sort_by_key(|(who, name)| (**who != format!("@{name}:{}", self.was), (*who).clone()));
-        for (who, name) in names {
-            let mut name = name;
-            let mut number = 2;
-            while !taken.insert(name.clone()) {
-                let end = format!("_{number}");
-                name.truncate(32 - end.len());
-                name.push_str(&end);
-                number += 1;
-            }
+        for (who, name) in names(self.world.people.keys(), self.was) {
             if format!("@{name}:{}", self.was) != *who {
                 tracing::warn!("{who} is called {name} here, since names have other rules");
             }
@@ -223,13 +231,8 @@ impl<'a> Writer<'a> {
         }
         self.tally.found("accounts", self.people.len());
         for (who, (account, name)) in &self.people.clone() {
-            let there: Option<Uuid> = sqlx::query_scalar("select id from accounts where name = $1 and id <> $2").bind(name).bind(account.0).fetch_optional(&mut *self.db).await?;
-            if there.is_some() {
-                // Whoever signed up as this here must not get what belongs to someone else.
-                return Err(Error::ours(format!("someone signed up here as {name}, which is a name of the old server. Import into a server nobody has used.")));
-            }
             sqlx::query("insert into accounts (id, name, password) values ($1, $2, '') on conflict (id) do update set name = $2").bind(account.0).bind(name).execute(&mut *self.db).await?;
-            sqlx::query("insert into old_people (account, name) values ($1, $2) on conflict (account) do nothing").bind(account.0).bind(who).execute(&mut *self.db).await?;
+            sqlx::query("insert into old_people (account, name, page_on) values ($1, $2, false) on conflict (account) do nothing").bind(account.0).bind(who).execute(&mut *self.db).await?;
             self.log(LogId::Account(*account), 0).await?;
         }
         Ok(())
@@ -249,9 +252,12 @@ impl<'a> Writer<'a> {
         sqlx::query("delete from reports using old_spaces where old_spaces.space = reports.space").execute(&mut *self.db).await?;
         sqlx::query("delete from spaces using old_spaces where old_spaces.space = spaces.id").execute(&mut *self.db).await?;
         let people: Vec<Uuid> = self.people.values().map(|(id, _)| id.0).collect();
-        for table in ["posts", "follows", "commission_waits", "commission_agreed", "blocks", "profile_media", "profiles", "guestbook", "old_data", "statuses", "saved", "reminders", "hearing", "feed_pictures", "post_mutes", "server_emotes", "badge_given"] {
+        for table in ["posts", "follows", "commission_waits", "commission_agreed", "profile_media", "profiles", "guestbook", "old_data", "statuses", "saved", "reminders", "hearing", "feed_pictures", "post_mutes", "server_emotes", "badge_given"] {
             sqlx::query(sqlx::AssertSqlSafe(format!("delete from {table} where account = any($1)"))).bind(&people).execute(&mut *self.db).await?;
         }
+        // Whoever blocked someone here goes on not seeing them, and being left alone by them.
+        sqlx::query("delete from blocks where brought").execute(&mut *self.db).await?;
+        self.blocked = sqlx::query_as("select account, blocked from blocks").fetch_all(&mut *self.db).await?.into_iter().collect();
         Ok(())
     }
 
@@ -912,6 +918,7 @@ impl<'a> Writer<'a> {
             self.tally.found("follows", people.len());
             for (count, who) in people.into_iter().enumerate() {
                 match self.local(who) {
+                    Some(them) if self.blocked.contains(&(me, them)) || self.blocked.contains(&(them, me)) => self.tally.left("follows", "ended by a block made here"),
                     Some(them) if them != me && (count as i64) < MAX_FOLLOWS => self.pair("insert into follows (account, person) values ($1, $2) on conflict do nothing", me, them).await?,
                     _ => self.tally.left("follows", self.missing(who)),
                 }
@@ -928,7 +935,8 @@ impl<'a> Writer<'a> {
             for who in person.kept["m.ignored_user_list"]["ignored_users"].as_object().into_iter().flatten().map(|(who, _)| who) {
                 self.tally.found("blocks", 1);
                 match self.local(who) {
-                    Some(them) if them != me => self.pair("insert into blocks (account, blocked) values ($1, $2) on conflict do nothing", me, them).await?,
+                    Some(them) if self.blocked.contains(&(me, them)) => self.tally.left("blocks", "made here too, and that one stays"),
+                    Some(them) if them != me => self.pair("insert into blocks (account, blocked, brought) values ($1, $2, true) on conflict do nothing", me, them).await?,
                     _ => self.tally.left("blocks", self.missing(who)),
                 }
             }
@@ -1170,7 +1178,13 @@ impl<'a> Writer<'a> {
         for name in world.people.keys() {
             let Some(me) = self.local(name) else { continue };
             let on = !kept.off.contains(name) && world.rooms.values().any(|room| room.feed() == Some(name) && room.set("xyz.nekous.public_web")["enabled"] == true);
-            sqlx::query("update accounts set public_page = $2 where id = $1").bind(me).bind(on).execute(&mut *self.db).await?;
+            // Whoever had it from the last import and switched it off here has it off for good. An older import didn't
+            // note whether it was on, and then one that is off stays so.
+            let off: bool = sqlx::query_scalar("update old_people o set page_off = (o.page_off or coalesce(o.page_on, true)) and not a.public_page from accounts a where a.id = o.account and a.id = $1 returning o.page_off").bind(me).fetch_one(&mut *self.db).await?;
+            if on && off {
+                tracing::info!("the page of {name} stays off for people who aren't signed in, as it was here");
+            }
+            sqlx::query("with last as (update old_people set page_on = $2 where account = $1) update accounts set public_page = $2 where id = $1").bind(me).bind(on && !off).execute(&mut *self.db).await?;
         }
         for name in &kept.hidden {
             if let Some(them) = self.local(name) {
@@ -1597,7 +1611,7 @@ impl<'a> Writer<'a> {
             ("likes", "select count(*) from post_likes l join posts p on p.id = l.post join old_people o on o.account = p.account"),
             ("comments", "select count(*) from comments c join posts p on p.id = c.post join old_people o on o.account = p.account"),
             ("follows", "select count(*) from follows f join old_people o on o.account = f.account"),
-            ("blocks", "select count(*) from blocks b join old_people o on o.account = b.account"),
+            ("blocks", "select count(*) from blocks b join old_people o on o.account = b.account where b.brought"),
             ("reports", "select count(*) from reports r join old_spaces o on o.space = r.space"),
             ("status texts", "select count(*) from statuses s join old_people o on o.account = s.account where s.text <> ''"),
             ("likes of comments", "select count(*) from comment_likes l join comments c on c.id = l.comment join posts p on p.id = c.post join old_people o on o.account = p.account"),
@@ -1784,6 +1798,13 @@ mod tests {
         assert_eq!((strict.level("@a:b"), strict.level("@m:b")), (0, 50));
         let newer = Room::of("!r", vec![set("m.room.create", json!({ "room_version": "12", "additional_creators": ["@c:b"] })), set("m.room.power_levels", json!({}))]);
         assert_eq!((newer.level("@a:b"), newer.level("@c:b"), newer.level("@d:b")), (i64::MAX, i64::MAX, 0));
+    }
+
+    #[test]
+    fn two_names_that_become_one_stay_two() {
+        let people = ["@felix=cat:b", "@felix_cat:b", "@Mochi:b"].map(str::to_owned);
+        let named: Vec<(&str, String)> = names(&people, "b").into_iter().map(|(who, name)| (who.as_str(), name)).collect();
+        assert_eq!(named, [("@felix_cat:b", "felix_cat".into()), ("@Mochi:b", "mochi".into()), ("@felix=cat:b", "felix_cat_2".into())]);
     }
 
     #[test]
