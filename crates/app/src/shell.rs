@@ -171,6 +171,8 @@ pub fn Shell() -> Element {
             Some(Open::Repost(post)) => rsx! { RepostWindow { key: "{post.id}", post } },
             Some(Open::Audience(post)) => rsx! { AudienceWindow { key: "{post.id}", post } },
             Some(Open::EditProfile) => rsx! { EditProfile {} },
+            Some(Open::EditPage) => rsx! { EditProfile { page: true } },
+            Some(Open::Circle(person, following)) => rsx! { crate::circle::Circle { key: "{person.account}-{following}", person, following } },
             Some(Open::Following) => rsx! { Following {} },
             Some(Open::Likes(post, comment)) => rsx! { LikedBy { post, comment } },
             Some(Open::Upload) => rsx! { Upload {} },

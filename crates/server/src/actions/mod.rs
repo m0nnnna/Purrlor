@@ -274,6 +274,8 @@ impl Doing<'_> {
             Action::PostPin { post, pinned } => self.post_pin(post, pinned).await,
             change @ Action::ProfileChange { .. } => self.profile_change(change).await,
             Action::GuestbookSign { account, signature, text } => self.guestbook_sign(account, signature, &text).await,
+            Action::CommissionAgree { account, commission, title, agree } => self.commission_agree(account, commission, &title, agree).await,
+            Action::CommissionWait { account, on } => self.commission_wait(account, on).await,
             Action::GuestbookRemove { account, signature } => self.guestbook_remove(account, signature).await,
             Action::PostsSeen { space, n } => self.posts_seen(space, n).await,
             Action::ActivitySeen { n } => self.activity_seen(n).await,

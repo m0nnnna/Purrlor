@@ -70,10 +70,11 @@ async fn open(app: &App, db: &mut PgConnection, ids: &[Uuid]) -> Result<Vec<Post
     Ok(posts)
 }
 
-/// Takes out what is for people who are signed in: who was mentioned, and what someone did themselves.
+/// Takes out what is for people who are signed in: who was mentioned and is in the pictures, and what someone did themselves.
 fn bare(post: &mut Post) {
     (post.liked, post.reposted) = (false, None);
     post.mentions.clear();
+    post.files.iter_mut().for_each(|file| file.people.clear());
 }
 
 /// Addresses that open files for anyone, each named after what shows it.
@@ -189,7 +190,7 @@ async fn shown(app: &App, db: &mut PgConnection, name: &str) -> Result<PublicPro
             }
         }
     }
-    let profile = Profile { person, bio: row.bio.unwrap_or_default(), color: row.color.unwrap_or_default(), banner, page, style, brought: false, following: false, pinned: None };
+    let profile = Profile { person, bio: row.bio.unwrap_or_default(), color: row.color.unwrap_or_default(), banner, page, style, brought: false, following: false, followers: None, follows: None, waiting: false, pinned: None };
     Ok(PublicProfile { profile, files: files.done() })
 }
 

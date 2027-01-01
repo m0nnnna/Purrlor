@@ -143,6 +143,8 @@ try {
   same(`select what, data #>> '{content,body}' from old_data order by what`, ['xyz.nekous.profile_page |'], 'the page as it was is kept');
   same(`select a.name, b.name, g.text from guestbook g join accounts a on a.id = g.account join accounts b on b.id = g.by`, ['mochi|luna|I was here'], 'the guestbook');
   same(`select p.brought, p.style is not null, (select count(*) from profile_media m where m.account = p.account), (select count(*) from profile_media m where m.account = p.account and m.members) from profiles p join accounts a on a.id = p.account where a.name = 'mochi'`, ['t|t|4|1'], 'how the page looks, and what it shows');
+  same(`select b.name, g.title from commission_agreed g join accounts a on a.id = g.account join accounts b on b.id = g.client where a.name = 'mochi'`, ['luna|Two cats'], 'a client who may be named');
+  same(`select a.name, b.name from commission_waits w join accounts a on a.id = w.account join accounts b on b.id = w.artist`, ['luna|mochi'], 'who waits for an artist');
   same('select count(*) from accounts where server is not null', ['0'], 'nobody of another server');
   same(`select count(*) from old_files where keep`, ['4'], 'with its files');
 

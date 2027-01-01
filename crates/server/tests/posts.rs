@@ -965,3 +965,136 @@ async fn comments_are_liked_and_it_shows_by_whom(db: PgPool) {
     assert_eq!(likers(&mut tofu, hidden, Some(under)).await, Err(Code::NotFound));
     assert_eq!(likers(&mut luna, post, Some(under)).await.unwrap(), [""; 0], "a comment of another post");
 }
+
+#[sqlx::test]
+async fn who_follows_whom_and_what_one_likes(db: PgPool) {
+    let Den { server: _server, space, mut mochi, mut luna, mut tofu } = den(db).await;
+    luna.follow(mochi.id).await;
+    tofu.follow(mochi.id).await;
+    tofu.follow(luna.id).await;
+    let (mochi_id, luna_id) = (mochi.id, luna.id);
+    let circle = async |cat: &mut Cat, account, following, after| match cat.live.get(Query::Circle { account, following, after }).await.unwrap() {
+        Answer::People { people, .. } => people.into_iter().map(|person| person.name).collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(circle(&mut mochi, mochi_id, false, None).await, [luna.name.clone(), tofu.name.clone()]);
+    assert_eq!(circle(&mut mochi, mochi_id, false, Some(luna_id)).await, [tofu.name.clone()]);
+    assert_eq!(circle(&mut mochi, tofu.id, true, None).await, [luna.name.clone(), mochi.name.clone()]);
+    let shown = mochi.profile("tofu").await.unwrap();
+    assert_eq!((shown.followers, shown.follows), (Some(0), Some(2)));
+    let shown = luna.profile("mochi").await.unwrap();
+    assert_eq!((shown.followers, shown.follows, shown.following), (Some(2), Some(0), true));
+    // Nobody is shown whom they have blocked.
+    mochi.ok(Action::PersonBlock { account: tofu.id, blocked: true }).await;
+    assert!(!circle(&mut mochi, luna.id, false, None).await.contains(&tofu.name));
+
+    let open = mochi.post(Audience::Public, "one").await;
+    let closed = mochi.post(Audience::Space(space), "two").await;
+    for post in [closed, open] {
+        luna.ok(Action::PostLike { post, liked: true }).await;
+    }
+    assert_eq!(luna.feed(Feed::Liked).await, ["two", "one"]);
+    assert_eq!(mochi.feed(Feed::Liked).await, Vec::<String>::new(), "only one's own");
+    luna.ok(Action::PostLike { post: open, liked: false }).await;
+    luna.ok(Action::SpaceLeave { space }).await;
+    assert_eq!(luna.feed(Feed::Liked).await, Vec::<String>::new(), "nor what they can't see any more");
+}
+
+#[sqlx::test]
+async fn people_are_said_to_be_in_pictures(db: PgPool) {
+    let Den { server, space, mut mochi, mut luna, mut tofu } = den(db).await;
+    let picture = upload(&server, &mochi.token, &png(20, 20, 1)).await;
+    let tag = |name: &str, x, y| Tagged { name: name.into(), x, y };
+    let with = |people| vec![File { people, ..picture.clone() }];
+    let make = |audience, text: &str, files| { let post = Id::new(); (post, Action::PostCreate { post, audience, text: text.into(), files, repost: None, video: None, nsfw: false }) };
+
+    // Each once, where they are, and nobody who doesn't exist.
+    let (post, action) = make(Audience::Public, "us", with(vec![tag("luna", 5000, 20_000), tag("@luna:purr.example", 1, 1), tag("@nobody:purr.example", 1, 1), tag("mochi", 0, 7)]));
+    mochi.ok(action).await;
+    let people = mochi.one(post).await.unwrap().0.files[0].people.clone();
+    assert_eq!(people, [tag("@luna:purr.example", 5000, TAG_SCALE), tag("@mochi:purr.example", 0, 7)]);
+    assert_eq!(luna.activity().await.iter().map(|one| (one.what, one.post)).collect::<Vec<_>>(), [(Happened::Tagged, post)]);
+    assert!(mochi.activity().await.is_empty());
+
+    // Someone who is also mentioned is told that, and whoever can't see it isn't in it.
+    let (_, action) = make(Audience::Space(space), "hi @luna", with(vec![tag("luna", 1, 1), tag("tofu", 1, 1)]));
+    mochi.ok(action).await;
+    assert_eq!(luna.activity().await[0].what, Happened::Mention);
+    assert!(tofu.activity().await.is_empty());
+    // Nor whoever wants nothing of the one who says so.
+    tofu.ok(Action::PersonBlock { account: mochi.id, blocked: true }).await;
+    let (blocked, action) = make(Audience::Public, "them", with(vec![tag("tofu", 1, 1)]));
+    mochi.ok(action).await;
+    assert!(mochi.one(blocked).await.unwrap().0.files[0].people.is_empty());
+
+    let comment = Id::new();
+    mochi.ok(Action::CommentCreate { post, comment, text: String::new(), reply: None, files: with(vec![tag("luna", 3, 4)]) }).await;
+    let there = luna.activity().await.remove(0);
+    assert_eq!((there.what, there.about), (Happened::Tagged, Some(comment)));
+    let many = (0..=MAX_TAGGED).map(|at| tag(&format!("cat{at}"), 1, 1)).collect();
+    let (_, action) = make(Audience::Public, "all", with(many));
+    assert_eq!(mochi.no(action).await, Code::TooLarge);
+}
+
+#[sqlx::test]
+async fn artists_take_commissions(db: PgPool) {
+    let Den { server, mut mochi, mut luna, mut tofu, .. } = den(db).await;
+    let example = upload(&server, &mochi.token, &png(20, 20, 1)).await;
+    let (artist, buyer) = (mochi.id, luna.id);
+    let client = |account| Some(Person { account, name: String::new(), display: String::new(), avatar: None });
+    let job = Id::new();
+    let block = |taking, title: &str, stage| PageBlock::Commissions {
+        title: "Art".into(), side: Side::Right, taking, note: "Two at\na time".into(), stages: vec!["Waiting".into(), "Done".into()],
+        offers: vec![Offer { name: "Icon".into(), price: "from 20".into(), about: String::new(), example: Some(example.clone()), places: 3, free: 1 }],
+        jobs: vec![Commission { id: job, title: title.into(), stage, client: client(buyer), agreed: true }],
+    };
+    let page = |block| Action::ProfileChange { display: None, bio: None, color: None, avatar: None, banner: None, page: Some(Page(vec![block])), style: None, plain: false };
+    mochi.ok(page(block(Taking::Closed, "Two cats", 0))).await;
+    let shown = |profile: Profile| match &profile.page.0[0] {
+        PageBlock::Commissions { taking, note, offers, jobs, .. } => (*taking, note.clone(), offers.len(), jobs[0].client.as_ref().map(|client| client.name.clone()), jobs[0].agreed),
+        other => panic!("{other:?}"),
+    };
+    let named = Some(luna.name.clone());
+    // Who it is for is between the two, until the client agrees. The artist can't say so for them.
+    assert_eq!(shown(mochi.profile("mochi").await.unwrap()), (Taking::Closed, "Two at a time".into(), 1, named.clone(), false));
+    assert_eq!(shown(luna.profile("mochi").await.unwrap()).3, named);
+    assert_eq!(shown(tofu.profile("mochi").await.unwrap()).3, None);
+    let agree = |title: &str, agree| Action::CommissionAgree { account: artist, commission: job, title: title.into(), agree };
+    assert_eq!(tofu.no(agree("Two cats", true)).await, Code::NotFound);
+    assert_eq!(luna.no(agree("One cat", true)).await, Code::NotFound);
+    luna.ok(agree("Two cats", true)).await;
+    assert_eq!((shown(tofu.profile("mochi").await.unwrap()).3, shown(tofu.profile("mochi").await.unwrap()).4), (named.clone(), true));
+    // That was for what it was called then.
+    mochi.ok(page(block(Taking::Closed, "Three cats", 1))).await;
+    assert_eq!(shown(tofu.profile("mochi").await.unwrap()).3, None);
+    mochi.ok(page(block(Taking::Closed, "Two cats", 1))).await;
+    luna.ok(agree("Two cats", false)).await;
+    assert_eq!(shown(tofu.profile("mochi").await.unwrap()).3, None);
+
+    // Those who wait for it are told when it opens, once until they have seen it.
+    assert_eq!(mochi.no(Action::CommissionWait { account: mochi.id, on: true }).await, Code::BadRequest);
+    tofu.ok(Action::CommissionWait { account: mochi.id, on: true }).await;
+    assert!(tofu.profile("mochi").await.unwrap().waiting && !luna.profile("mochi").await.unwrap().waiting);
+    for taking in [Taking::Open, Taking::Open, Taking::Waitlist, Taking::Open] {
+        mochi.ok(page(block(taking, "Two cats", 0))).await;
+    }
+    let told = tofu.activity().await;
+    assert_eq!(told.iter().map(|one| (one.what, one.by.account)).collect::<Vec<_>>(), [(Happened::Open, mochi.id)]);
+    assert!(luna.activity().await.is_empty());
+    tofu.ok(Action::ActivitySeen { n: told[0].n }).await;
+    mochi.ok(page(block(Taking::Closed, "Two cats", 0))).await;
+    mochi.ok(page(block(Taking::Open, "Two cats", 0))).await;
+    let again = tofu.activity().await;
+    assert!(again.len() == 1 && again[0].n > told[0].n);
+    tofu.ok(Action::CommissionWait { account: mochi.id, on: false }).await;
+    assert!(!tofu.profile("mochi").await.unwrap().waiting);
+
+    // What makes no sense.
+    let PageBlock::Commissions { title, side, taking, note, stages, offers, jobs } = block(Taking::Open, "Two cats", 0) else { panic!() };
+    let of = |offers: Vec<Offer>, stages: Vec<String>, jobs: Vec<Commission>| page(PageBlock::Commissions { title: title.clone(), side, taking, note: note.clone(), stages, offers, jobs });
+    assert_eq!(mochi.no(of(vec![Offer { free: 4, ..offers[0].clone() }], stages.clone(), vec![])).await, Code::BadRequest);
+    assert_eq!(mochi.no(of(vec![Offer { price: " ".into(), ..offers[0].clone() }], stages.clone(), vec![])).await, Code::BadRequest);
+    assert_eq!(mochi.no(of(vec![], stages.clone(), vec![Commission { stage: 2, ..jobs[0].clone() }])).await, Code::BadRequest);
+    assert_eq!(mochi.no(of(vec![], stages.clone(), vec![jobs[0].clone(), jobs[0].clone()])).await, Code::BadRequest);
+    assert_eq!(mochi.no(of(vec![offers[0].clone(); MAX_OFFERS + 1], stages.clone(), vec![])).await, Code::TooLarge);
+}

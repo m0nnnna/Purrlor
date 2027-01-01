@@ -533,3 +533,25 @@ async fn stories_have_a_pace(db: PgPool) {
     mochi.ok(tell(Id::new(), "2", None)).await;
     assert_eq!(mochi.no(tell(Id::new(), "3", None)).await, Code::SlowDown);
 }
+
+#[sqlx::test]
+async fn a_page_has_lists_of_videos(db: PgPool) {
+    let Den { server, space, mut mochi, mut luna, .. } = den(db).await;
+    let (first, _) = publish(&server, &mut mochi, Audience::Public, "First", 1).await;
+    let (second, _) = publish(&server, &mut mochi, Audience::OnlyMe, "Second", 2).await;
+    let (theirs, _) = publish(&server, &mut luna, Audience::Public, "Theirs", 3).await;
+    let plain = Id::new();
+    mochi.ok(Action::PostCreate { post: plain, audience: Audience::Space(space), text: "no video".into(), files: vec![], repost: None, video: None, nsfw: false }).await;
+    let page = |lists| Action::ProfileChange { display: None, bio: None, color: None, avatar: None, banner: None, page: Some(Page(vec![PageBlock::Videos { title: "Films".into(), side: Side::Right, lists }])), style: None, plain: false };
+    let all = vec![first, second, theirs, plain, Id::new()];
+    mochi.ok(page(vec![VideoList { title: "Naps".into(), posts: all.clone() }])).await;
+    let (account, list) = (mochi.id, all.clone());
+    let picked = async |cat: &mut Cat| match cat.live.get(Query::Picked { account, posts: list.clone() }).await.unwrap() {
+        Answer::Feed { posts, .. } => posts.into_iter().map(|post| post.id).collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    // Only videos, only the owner's, and only what each may see.
+    assert_eq!((picked(&mut mochi).await, picked(&mut luna).await), (vec![second, first], vec![first]));
+    assert_eq!(mochi.live.act(page(vec![VideoList::default()])).await, Err(Code::BadRequest));
+    assert_eq!(mochi.live.act(page(vec![VideoList { title: String::new(), posts: vec![first; MAX_LISTED + 1] }])).await, Err(Code::TooLarge));
+}

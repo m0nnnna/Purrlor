@@ -7,7 +7,7 @@ use dioxus::prelude::*;
 use purrlor_core::{Status, now, protocol::{Answer, File, Query, Shows}};
 use serde_json::json;
 
-use crate::{host, page::{self, use_page}, state::{App, Open, use_app}, ui::{Dialog, Icon}, voice::Player};
+use crate::{host, page::{self, use_page}, state::{App, Open, use_app}, tags::InPicture, ui::{Dialog, Icon}, voice::Player};
 
 /// The addresses there are, and those being asked for.
 #[derive(Clone, Copy)]
@@ -352,7 +352,12 @@ fn Shown(file: File) -> Element {
             let (wide, high) = fitted(&file, 420, 320);
             let open = file.clone();
             rsx! {
-                button { class: "view", r#type: "button", "aria-label": "Look at {name}", onclick: move |_| app.show(Open::View(open.clone())), Picture { file, wide, high } }
+                div { class: "tagged",
+                    button { class: "view", r#type: "button", "aria-label": "Look at {name}", onclick: move |_| app.show(Open::View(open.clone())), Picture { file: file.clone(), wide, high } }
+                    if !file.people.is_empty() {
+                        InPicture { people: file.people }
+                    }
+                }
             }
         }
         Shows::Video => {

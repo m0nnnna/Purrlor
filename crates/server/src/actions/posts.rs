@@ -1,7 +1,7 @@
 //! Posts, comments, likes, follows and profiles.
 use std::collections::{BTreeMap, BTreeSet};
 
-use purrlor_protocol::{Audience, Background, Happened, MAX_BIO, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_FOLLOWS, MAX_PEOPLE, MAX_POST_FILES, MAX_SIGNATURE, MAX_TITLE, MAX_VIDEOS, Page, PageBlock, PageStyle, Person, Shows, Told, Video, VideoChange, text::Mention};
+use purrlor_protocol::{Audience, Background, Happened, MAX_BIO, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_FOLLOWS, MAX_PEOPLE, MAX_POST_FILES, MAX_SIGNATURE, MAX_TITLE, MAX_VIDEOS, Page, PageBlock, PageStyle, Person, Shows, TAG_SCALE, Tagged, MAX_TAGGED, Taking, Told, Video, VideoChange, text::Mention};
 
 use super::*;
 use crate::{pages, posts::{audience, heeds, seen, sees}};
@@ -31,6 +31,14 @@ fn columns(audience: Audience) -> Result<(&'static str, Option<Uuid>)> {
         Audience::OnlyMe => ("only_me", None),
         Audience::Unknown => return Err(Code::BadRequest.into()),
     })
+}
+
+/// Takes from files who is said to be in them.
+fn tags(files: &mut [File]) -> Result<Vec<Vec<Tagged>>> {
+    if files.iter().any(|file| file.people.len() > MAX_TAGGED) {
+        return Err(Code::TooLarge.into());
+    }
+    Ok(files.iter_mut().map(|file| std::mem::take(&mut file.people)).collect())
 }
 
 /// A title is one line that says something.
@@ -125,6 +133,30 @@ impl Doing<'_> {
             .bind(post.0).bind(names.into_iter().collect::<Vec<_>>()).fetch_all(self.write.db()).await?)
     }
 
+    /// Who is in these pictures of something on this post: those who can see it and heed whoever says so, each once in
+    /// a picture. Puts them on the files, and gives them by account.
+    async fn in_pictures(&mut self, post: Id, files: &mut [File], said: Vec<Vec<Tagged>>) -> Result<Vec<Uuid>> {
+        let names: BTreeSet<String> = said.iter().flatten().map(|one| self.app.stored_name(&one.name)).collect();
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let people: BTreeMap<String, Uuid> = sqlx::query_as::<_, (String, Uuid)>(concat!("select a.name, a.id from accounts a join posts p on p.id = $1 where a.name = any($2) and ", seen!("p", "a.id"), " and ", heeds!("a.id", "$3")))
+            .bind(post.0).bind(names.into_iter().collect::<Vec<_>>()).bind(self.who.account.0).fetch_all(self.write.db()).await?.into_iter().collect();
+        let mut all = BTreeSet::new();
+        for (file, said) in files.iter_mut().zip(said).filter(|(file, _)| file.shown_as() == Shows::Picture) {
+            for one in said {
+                let name = self.app.stored_name(&one.name);
+                let Some(account) = people.get(&name) else { continue };
+                let name = self.app.full_name(&name);
+                if !file.people.iter().any(|there| there.name == name) {
+                    file.people.push(Tagged { name, x: one.x.min(TAG_SCALE), y: one.y.min(TAG_SCALE) });
+                    all.insert(*account);
+                }
+            }
+        }
+        Ok(all.into_iter().collect())
+    }
+
     /// The column of those a text mentions.
     fn mentioned(&self, people: &People) -> Option<Vec<u8>> {
         (!people.is_empty()).then(|| encode(&people.iter().map(|(_, name)| self.app.full_name(name)).collect::<Vec<_>>()))
@@ -178,7 +210,7 @@ impl Doing<'_> {
         if file.shown_as() == Shows::Picture { Ok(file) } else { Err(Code::BadRequest.into()) }
     }
 
-    pub(super) async fn post_create(&mut self, id: Id, to: Audience, said: String, files: Vec<File>, repost: Option<Id>, video: Option<Box<Video>>) -> Done {
+    pub(super) async fn post_create(&mut self, id: Id, to: Audience, said: String, mut files: Vec<File>, repost: Option<Id>, video: Option<Box<Video>>) -> Done {
         if said.chars().count() > MAX_TEXT {
             return Err(Code::TooLarge.into());
         }
@@ -232,7 +264,8 @@ impl Doing<'_> {
             None => None,
         };
         let most = if video.is_some() { self.app.settings.now().video } else { self.app.settings.now().upload };
-        let files = self.shows_up_to(files, here.as_ref(), most).await?;
+        let tagged = tags(&mut files)?;
+        let mut files = self.shows_up_to(files, here.as_ref(), most).await?;
         if video.is_some() && !files.iter().all(|file| matches!(file.kind.as_str(), "video/mp4" | "video/webm")) {
             return Err(Code::BadRequest.into());
         }
@@ -260,10 +293,16 @@ impl Doing<'_> {
         if let Some(mentions) = self.mentioned(&people) {
             sqlx::query("update posts set mentions = $2 where id = $1").bind(id.0).bind(mentions).execute(self.write.db()).await?;
         }
+        let pictured = self.in_pictures(id, &mut files, tagged).await?;
+        if !pictured.is_empty() {
+            sqlx::query("update posts set files = $2 where id = $1").bind(id.0).bind(encode(&files)).execute(self.write.db()).await?;
+        }
         let people: Vec<Uuid> = people.into_iter().map(|(account, _)| account).collect();
         self.happened(Happened::Mention, &people, id, None, None).await?;
+        let only: Vec<Uuid> = pictured.into_iter().filter(|account| !people.contains(account)).collect();
+        self.happened(Happened::Tagged, &only, id, None, None).await?;
         if let Some((original, by)) = original
-            && !people.contains(&by)
+            && !people.contains(&by) && !only.contains(&by)
         {
             self.happened(Happened::Repost, &[by], original, None, Some(id)).await?;
         }
@@ -573,7 +612,7 @@ impl Doing<'_> {
         self.done().await
     }
 
-    pub(super) async fn comment_create(&mut self, post: Id, id: Id, said: String, reply: Option<Id>, files: Vec<File>) -> Done {
+    pub(super) async fn comment_create(&mut self, post: Id, id: Id, said: String, reply: Option<Id>, mut files: Vec<File>) -> Done {
         if said.chars().count() > MAX_COMMENT {
             return Err(Code::TooLarge.into());
         }
@@ -602,8 +641,10 @@ impl Doing<'_> {
                 return Err(Code::BadRequest.into());
             }
         }
-        let files = self.shows(files, here.as_ref()).await?;
+        let tagged = tags(&mut files)?;
+        let mut files = self.shows(files, here.as_ref()).await?;
         let people = self.named(post, &said).await?;
+        let pictured = self.in_pictures(post, &mut files, tagged).await?;
         let (at, kept, mentions) = (self.write.at, (!files.is_empty()).then(|| encode(&files)), self.mentioned(&people));
         let made = sqlx::query(
             "insert into comments (id, post, n, account, at, text, reply, files, mentions)
@@ -616,9 +657,10 @@ impl Doing<'_> {
         self.show(post, Some(id), &files).await?;
         // Each is told once, of what concerns them most.
         let mut to = BTreeMap::from([(there.account, Happened::Comment)]);
+        to.extend(pictured.into_iter().map(|account| (account, Happened::Tagged)));
         to.extend(people.into_iter().map(|(account, _)| (account, Happened::Mention)));
         to.extend(answered.map(|account| (account, Happened::Reply)));
-        for what in [Happened::Comment, Happened::Mention, Happened::Reply] {
+        for what in [Happened::Comment, Happened::Tagged, Happened::Mention, Happened::Reply] {
             let to: Vec<Uuid> = to.iter().filter(|(_, theirs)| **theirs == what).map(|(account, _)| *account).collect();
             self.happened(what, &to, post, Some(id), None).await?;
         }
@@ -784,8 +826,12 @@ impl Doing<'_> {
         if page.is_some() || style.is_some() || plain {
             sqlx::query("update profiles set brought = false where account = $1").bind(me.0).execute(self.write.db()).await?;
         }
+        let mut opens = false;
         if let Some(page) = page {
             let page = self.page(page).await?;
+            let was: Option<Vec<u8>> = sqlx::query_scalar("select page from profiles where account = $1").bind(me.0).fetch_one(self.write.db()).await?;
+            let before = pages::taking(&pages::read(was, None).0);
+            opens = pages::taking(&page) == Some(Taking::Open) && before != Some(Taking::Open);
             sqlx::query("update profiles set page = $2 where account = $1").bind(me.0).bind((!page.0.is_empty()).then(|| encode(&page))).execute(self.write.db()).await?;
         }
         if style.is_some() || plain {
@@ -803,6 +849,64 @@ impl Doing<'_> {
         let shown = pages::files_of(avatar.as_deref(), banner.as_ref(), &page, style.as_deref());
         let gone = pages::keep_files(self.write.db(), me.0, &shown).await?;
         self.freed.extend(gone);
+        if opens {
+            self.opened().await?;
+        }
+        self.done().await
+    }
+
+    /// Tells those who wait for it that this artist takes commissions again.
+    async fn opened(&mut self) -> Result<()> {
+        let (me, at) = (self.who.account, self.write.at);
+        let waiting: Vec<(Uuid, Option<String>)> = sqlx::query_as("select a.id, a.server from commission_waits w join accounts a on a.id = w.account where w.artist = $1 and a.gone is null").bind(me.0).fetch_all(self.write.db()).await?;
+        let (here, away): (Vec<_>, Vec<_>) = waiting.into_iter().partition(|(_, server)| server.is_none());
+        let here: Vec<Uuid> = here.into_iter().map(|(account, _)| account).collect();
+        let made = crate::posts::opened(self.write.db(), me, &here, at).await?;
+        self.write.jobs.extend(made.into_iter().map(|(n, account)| Job::Activity { account: Id(account), post: None, n, what: Happened::Open }));
+        if let (false, Some(by)) = (away.is_empty(), crate::peers::person(self.app, self.write.db(), me).await?) {
+            for (account, server) in away.into_iter().filter_map(|(account, server)| Some((account, server?))) {
+                crate::peers::tell(self.app, self.write.db(), &server, &Told::Open { account: Id(account), by: by.clone(), at }).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// To be told when an artist takes commissions again, or no longer.
+    pub(super) async fn commission_wait(&mut self, artist: Id, on: bool) -> Done {
+        let me = self.who.account;
+        self.write.lock(LogId::Account(me)).await?;
+        if !on {
+            sqlx::query("delete from commission_waits where account = $1 and artist = $2").bind(me.0).bind(artist.0).execute(self.write.db()).await?;
+            return self.done().await;
+        }
+        if artist == me {
+            return Err(Code::BadRequest.into());
+        }
+        self.app.who_is(self.write.db(), artist).await?;
+        self.not_blocked(artist.0).await?;
+        let count: i64 = sqlx::query_scalar("select count(*) from commission_waits where account = $1 and artist <> $2").bind(me.0).bind(artist.0).fetch_one(self.write.db()).await?;
+        if count >= MAX_FOLLOWS {
+            return Err(Code::TooLarge.into());
+        }
+        sqlx::query("insert into commission_waits (account, artist) values ($1, $2) on conflict do nothing").bind(me.0).bind(artist.0).execute(self.write.db()).await?;
+        self.done().await
+    }
+
+    /// The client of a commission says whether others may know that it is theirs. That holds for what it is called now.
+    pub(super) async fn commission_agree(&mut self, artist: Id, commission: Id, title: &str, agree: bool) -> Done {
+        let me = self.who.account;
+        if !agree {
+            sqlx::query("delete from commission_agreed where account = $1 and job = $2 and client = $3").bind(artist.0).bind(commission.0).bind(me.0).execute(self.write.db()).await?;
+            return self.done().await;
+        }
+        // Not while the artist is changing it.
+        self.write.lock(LogId::Account(artist)).await?;
+        let page: Option<Option<Vec<u8>>> = sqlx::query_scalar("select page from profiles where account = $1").bind(artist.0).fetch_optional(self.write.db()).await?;
+        let theirs = pages::read(page.flatten(), None).0.0.iter().any(|block| matches!(block, PageBlock::Commissions { jobs, .. } if jobs.iter().any(|job| job.id == commission && job.title == title && job.client.as_ref().is_some_and(|client| client.account == me))));
+        if !theirs {
+            return Err(Code::NotFound.into());
+        }
+        sqlx::query("insert into commission_agreed (account, job, client, title) values ($1, $2, $3, $4) on conflict (account, job, client) do update set title = $4").bind(artist.0).bind(commission.0).bind(me.0).bind(title).execute(self.write.db()).await?;
         self.done().await
     }
 
@@ -837,6 +941,17 @@ impl Doing<'_> {
                             if track.title.is_empty() {
                                 track.title.clone_from(&track.file.name);
                             }
+                        }
+                    }
+                }
+                PageBlock::Commissions { offers, jobs, .. } => {
+                    for example in offers.iter_mut().filter_map(|offer| offer.example.as_mut()) {
+                        self.known(example, Shows::Picture).await?;
+                    }
+                    for job in jobs {
+                        job.agreed = false;
+                        if let Some(client) = &mut job.client {
+                            *client = Person { account: client.account, name: String::new(), display: String::new(), avatar: None };
                         }
                     }
                 }

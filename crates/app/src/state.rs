@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, rc::Rc};
 
 use dioxus::prelude::*;
 use futures_channel::oneshot;
-use purrlor_core::{Badge, Client, Place, Status, Store, now, protocol::{Account, Action, Channel, Code, Failure, File, Feed, Id, Kind, Member, Message, Permission, Post, Reported}};
+use purrlor_core::{Badge, Client, Place, Status, Store, now, protocol::{Account, Action, Channel, Code, Failure, File, Feed, Id, Kind, Member, Message, Permission, Person, Post, Reported}};
 use serde_json::{Value, json};
 
 use crate::{host, manage::Part, page, words};
@@ -210,6 +210,10 @@ pub enum Open {
     EditProfile,
     /// Who and which Spaces one follows.
     Following,
+    /// The profile editor, at the page.
+    EditPage,
+    /// Who follows this person, or whom they follow.
+    Circle(Person, bool),
     /// Who liked a post, or a comment of it.
     Likes(Id, Option<Id>),
     /// Putting a video on WATCH.

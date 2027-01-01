@@ -611,6 +611,12 @@ pub enum Action as ReadAction {
     /// Takes something out of it: one's own, or anything from one's own guestbook.
     #[serde(rename = "guestbook.remove")]
     GuestbookRemove { account: Id, signature: Id },
+    /// Agrees to be named on what an artist is making for this person, as that is called now, or no longer does.
+    #[serde(rename = "commission.agree")]
+    CommissionAgree { account: Id, commission: Id, title: String, agree: bool },
+    /// To be told when this artist takes commissions again, or not.
+    #[serde(rename = "commission.wait")]
+    CommissionWait { account: Id, on: bool },
     /// A Space's posts have been seen up to this number.
     #[serde(rename = "posts.seen")]
     PostsSeen { space: Id, n: i64 },
@@ -896,6 +902,18 @@ pub enum Query {
     /// Who and which Spaces they follow.
     #[serde(rename = "follows")]
     Follows {},
+    /// Who follows someone, or with `following` whom they follow: by name, at most 100, after the one named.
+    #[serde(rename = "circle")]
+    Circle {
+        account: Id,
+        #[serde(default)]
+        following: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<Id>,
+    },
+    /// These videos of one person, at most 20, those that there are and this person may see. In no order.
+    #[serde(rename = "picked")]
+    Picked { account: Id, posts: Vec<Id> },
     /// Spaces that anyone may join and this person isn't in, those with the most people first. With words, those
     /// that have them in their name or description.
     #[serde(rename = "spaces")]

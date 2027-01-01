@@ -562,6 +562,33 @@ a.who-wrote:hover b { text-decoration: underline; }
 .comment .by { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; color: var(--faint); font-size: 13px; }
 .comment .by .who-wrote { color: var(--text); font-size: 15px; }
 .comment .about { color: var(--faint); font-size: 13px; }
+.numbers { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; padding-top: 12px; }
+.numbers b { color: var(--text); }
+.taking { padding: 2px 8px; border: 1px solid var(--line); font-size: 12px; white-space: nowrap; }
+.taking[data-at="Open"] { border-color: var(--good, #3ddc97); color: var(--good, #3ddc97); }
+.taking[data-at="Waitlist"] { border-color: var(--accent); color: var(--accent); }
+.tagged { position: relative; max-width: 100%; }
+.who-is-in { position: absolute; inset-block-end: 6px; inset-inline-start: 6px; display: flex; align-items: center; gap: 4px; min-height: 28px; padding: 2px 8px; background: #000000b0; color: #fff; font-size: 12px; }
+.who-is-in svg { width: 14px; height: 14px; }
+.tag-at { position: absolute; display: flex; align-items: center; gap: 2px; max-width: 60%; padding: 2px 8px; transform: translate(-50%, -50%); background: #000000c8; color: #fff; font-size: 12px; white-space: nowrap; }
+.tag-at a { color: #fff; overflow: hidden; text-overflow: ellipsis; }
+.tag-at button { display: grid; place-items: center; width: 24px; height: 24px; color: #fff; }
+.tag-at button svg { width: 12px; height: 12px; }
+.tag-spot { position: absolute; width: 16px; height: 16px; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 0 0 2px #000; transform: translate(-50%, -50%); pointer-events: none; }
+.tagger { display: grid; gap: 12px; }
+.tagger > .tagged { justify-self: center; }
+.tagger .picture { max-width: 100%; cursor: crosshair; }
+.offers, .jobs { display: grid; gap: 12px; }
+.offers li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; overflow-wrap: anywhere; }
+.offers li > :is(.view, p, small) { grid-column: 1 / -1; }
+.offers .price { color: var(--accent); }
+.jobs li { display: grid; gap: 3px; overflow-wrap: anywhere; }
+.stages { display: flex; flex-wrap: wrap; gap: 4px; }
+.stages span { padding: 1px 7px; border: 1px solid var(--line); color: var(--soft); font-size: 12px; }
+.stages [data-at="done"] { border-color: var(--accent); }
+.stages [data-at="now"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+:is(.block, .parts) h4 { margin: 0; padding: 4px 0 0; font-size: 14px; }
+.video-list .grid { padding-top: 6px; }
 .liked-by { align-self: start; margin-top: 8px; font-size: 13px; }
 .on-it { display: flex; align-items: center; gap: 4px; }
 

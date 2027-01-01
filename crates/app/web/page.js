@@ -351,6 +351,19 @@ window.purrlor = (() => {
     };
   }
 
+  /** Where a picture is pressed, as parts of its width and height. */
+  function spot(id, tell) {
+    const box = by(id);
+    const pressed = (event) => {
+      const picture = event.target.closest('.picture');
+      if (!picture) return;
+      const { left, top, width, height } = picture.getBoundingClientRect();
+      tell({ x: (event.clientX - left) / width, y: (event.clientY - top) / height });
+    };
+    box?.addEventListener('click', pressed);
+    return () => box?.removeEventListener('click', pressed);
+  }
+
   const focus = (id) => requestAnimationFrame(() => {
     const field = by(id);
     // Someone who is in it already keeps their place, and what they have selected.
@@ -1834,7 +1847,7 @@ window.purrlor = (() => {
     };
   };
 
-  const listeners = { emoji, swipe, sort, keep, feed, player, story, backstep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), play: ongoing('play', lives), onair, talk, press, unlock, tabs, bring, crop, record, spoken, carrying };
+  const listeners = { spot, emoji, swipe, sort, keep, feed, player, story, backstep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), play: ongoing('play', lives), onair, talk, press, unlock, tabs, bring, crop, record, spoken, carrying };
   const stops = new Map();
   let next = 0;
   /** Starts one of the above that go on telling. `tell` gets JSON text. The number is for `stop`. */

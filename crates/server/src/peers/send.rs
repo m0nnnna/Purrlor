@@ -94,7 +94,7 @@ pub async fn route(app: &App, who: &Who, action: &Action) -> Result<Route> {
             let first = people[0].min(who.account);
             of_person(app, first).await
         }
-        Action::FollowPerson { account, .. } | Action::GuestbookSign { account, .. } | Action::GuestbookRemove { account, .. } => of_person(app, *account).await,
+        Action::FollowPerson { account, .. } | Action::CommissionAgree { account, .. } | Action::CommissionWait { account, .. } | Action::GuestbookSign { account, .. } | Action::GuestbookRemove { account, .. } => of_person(app, *account).await,
         // These are about something here, which may be a copy that is still coming.
         Action::FollowSpace { space, .. } | Action::PostsSeen { space, .. } | Action::NewsSeen { space, .. } | Action::Read { space, .. } | Action::NotifyLevel { space, .. } => Ok(match of_space(app, *space).await? {
             Route::Unknown => Route::Unknown,
@@ -106,7 +106,7 @@ pub async fn route(app: &App, who: &Who, action: &Action) -> Result<Route> {
 
 /// What someone of another server may do here at all: things with what lives here, and nothing as if they lived here.
 pub fn may_come(action: &Action) -> bool {
-    let theirs = matches!(action, Action::SpaceJoin { .. } | Action::FollowPerson { .. } | Action::GuestbookSign { .. } | Action::GuestbookRemove { .. } | Action::ReportCreate { about: Reported::Message { .. } | Reported::Post { .. } | Reported::Comment { .. }, .. });
+    let theirs = matches!(action, Action::SpaceJoin { .. } | Action::FollowPerson { .. } | Action::CommissionAgree { .. } | Action::CommissionWait { .. } | Action::GuestbookSign { .. } | Action::GuestbookRemove { .. } | Action::ReportCreate { about: Reported::Message { .. } | Reported::Post { .. } | Reported::Comment { .. }, .. });
     theirs || action.space().is_some() || action.post().is_some() || matches!(action, Action::DmStart { people, .. } if people.len() == 1)
 }
 
@@ -119,7 +119,7 @@ pub async fn route_query(app: &App, query: &Query) -> Result<Route> {
         Query::Reports { space: Some(space), .. } | Query::Webhooks { space, .. } | Query::Words { space } | Query::News { space } | Query::Attending { space, .. } | Query::Message { space, .. } | Query::Versions { space, .. } | Query::Pins { space, .. } | Query::Thread { space, .. } | Query::Threads { space, .. } => of_space(app, *space).await,
         Query::Invites { space } | Query::Bans { space } | Query::Audit { space, .. } | Query::DmKeys { space, .. } | Query::Voice { space, .. } | Query::Feed { feed: Feed::Space(space), .. } => of_space(app, *space).await,
         Query::Invite { server, .. } => Ok(to(app, server.as_deref())),
-        Query::Feed { feed: Feed::Person(person), .. } | Query::Guestbook { account: person, .. } => of_person(app, *person).await,
+        Query::Feed { feed: Feed::Person(person), .. } | Query::Guestbook { account: person, .. } | Query::Circle { account: person, .. } | Query::Picked { account: person, .. } => of_person(app, *person).await,
         Query::Post { post } | Query::Comments { post, .. } | Query::Likes { post, .. } => of_post(app, *post).await,
         Query::Profile { name } => Ok(match app.stored_name(name).split_once(':') {
             Some((_, server)) => to(app, Some(server)),
@@ -130,7 +130,7 @@ pub async fn route_query(app: &App, query: &Query) -> Result<Route> {
 }
 
 pub fn may_ask(query: &Query) -> bool {
-    matches!(query, Query::Reports { space: Some(_), .. } | Query::Webhooks { .. } | Query::Words { .. } | Query::News { .. } | Query::Attending { .. } | Query::Message { .. } | Query::Versions { .. } | Query::Pins { .. } | Query::Thread { .. } | Query::Threads { .. } | Query::Invites { .. } | Query::Bans { .. } | Query::Audit { .. } | Query::DmKeys { .. } | Query::Voice { .. } | Query::Invite { .. } | Query::Post { .. } | Query::Comments { .. } | Query::Likes { .. } | Query::Profile { .. } | Query::Guestbook { .. }
+    matches!(query, Query::Reports { space: Some(_), .. } | Query::Webhooks { .. } | Query::Words { .. } | Query::News { .. } | Query::Attending { .. } | Query::Message { .. } | Query::Versions { .. } | Query::Pins { .. } | Query::Thread { .. } | Query::Threads { .. } | Query::Invites { .. } | Query::Bans { .. } | Query::Audit { .. } | Query::DmKeys { .. } | Query::Voice { .. } | Query::Invite { .. } | Query::Post { .. } | Query::Comments { .. } | Query::Likes { .. } | Query::Profile { .. } | Query::Guestbook { .. } | Query::Circle { .. } | Query::Picked { .. }
         | Query::Feed { feed: Feed::Space(_) | Feed::Person(_), .. })
 }
 
@@ -277,6 +277,10 @@ async fn after(app: &App, peer: &Arc<Peer>, who: &Who, action: &Action) -> Resul
                 sqlx::query("delete from follows where account = $1 and person = $2").bind(who.account.0).bind(account.0).execute(&app.db).await?;
             }
         }
+        Action::CommissionWait { account, on } => {
+            let query = if *on { "insert into commission_waits (account, artist) select $1, id from accounts where id = $2 on conflict do nothing" } else { "delete from commission_waits where account = $1 and artist = $2" };
+            sqlx::query(query).bind(who.account.0).bind(account.0).execute(&app.db).await?;
+        }
         Action::SpaceJoin { space, .. } => later(app, who, Query::Feed { feed: Feed::Space(*space), before: None, files: false, videos: false }),
         Action::PostCreate { post, .. } => {
             // So that it is there when they look.
@@ -372,7 +376,7 @@ async fn localised(app: &App, peer: &Peer, who: &Who, about: Option<Id>, answer:
             comments.iter().for_each(|comment| opens.comment(comment));
             Answer::Comments { comments, more, files: opens.done() }
         }
-        // Only for likes: nothing else that is answered so is asked of another server.
+        // For likes, and for who follows whom.
         Answer::People { mut people, .. } => {
             people.truncate(purrlor_protocol::LIKERS);
             for person in &people {
@@ -388,7 +392,13 @@ async fn localised(app: &App, peer: &Peer, who: &Who, about: Option<Id>, answer:
             let name = profile.person.name.clone();
             tx.commit().await?;
             let mut db = read::still(&app.db).await?;
-            return posts::profile(app, &mut db, who, &name).await;
+            let mut answer = posts::profile(app, &mut db, who, &name).await?;
+            if let Answer::Profile { profile: shown, .. } = &mut answer {
+                (shown.followers, shown.follows) = (profile.followers.map(|count| count.max(0)), profile.follows.map(|count| count.max(0)));
+                // What is for this person alone isn't stored for the others.
+                crate::pages::mine(&mut shown.page, &profile.page, who.account);
+            }
+            return Ok(answer);
         }
         Answer::Guestbook { mut signatures, more, .. } => {
             signatures.truncate(purrlor_protocol::SIGNATURES);
@@ -470,8 +480,11 @@ async fn own_comments(app: &App, db: &mut PgConnection, peer: &Peer, post: Id, c
     if !there {
         return Err(Code::NotFound.into());
     }
-    for comment in comments.iter() {
+    for comment in comments.iter_mut() {
         news::store_person(app, db, peer, &comment.by).await?;
+        for file in comment.files.iter_mut().filter(|file| !file.has_sane_people()) {
+            file.people.clear();
+        }
     }
     let shown: Vec<&File> = comments.iter().flat_map(|comment| &comment.files).collect();
     files::show(app, db, &peer.domain, post.0, &shown, true).await
@@ -517,7 +530,7 @@ pub async fn heard(app: &App, peer: &Arc<Peer>, told: Told) -> Result<()> {
             let name: Option<String> = sqlx::query_scalar("select name from accounts where id = $1 and server is null").bind(account.0).fetch_optional(&app.db).await?;
             let name = app.full_name(&name.ok_or(Code::NotFound)?);
             // The rest happens on no post of theirs, and is noted here.
-            if !matches!(what, Happened::Like | Happened::Repost | Happened::Comment | Happened::Reply | Happened::Mention) {
+            if !matches!(what, Happened::Like | Happened::Repost | Happened::Comment | Happened::Reply | Happened::Mention | Happened::Tagged) {
                 return Ok(());
             }
             let there: bool = sqlx::query_scalar("select exists (select from posts where id = $1 and home = $2)").bind(post.0).bind(&peer.domain).fetch_one(&app.db).await?;
@@ -535,6 +548,19 @@ pub async fn heard(app: &App, peer: &Arc<Peer>, told: Told) -> Result<()> {
             tx.commit().await?;
             if let Some(n) = made {
                 app.notifier.tell(Job::Activity { account, post: Some(post), n, what });
+            }
+        }
+        Told::Open { account, by, at } => {
+            let mut tx = app.db.begin().await?;
+            // Only who waits here is told, and only by the artist's own server.
+            let waits: bool = sqlx::query_scalar("select exists (select from commission_waits w join accounts a on a.id = w.account where w.account = $1 and w.artist = $2 and a.server is null)").bind(account.0).bind(by.account.0).fetch_one(&mut *tx).await?;
+            if !waits || !peer.owns(&by.name) || !news::store_person(app, &mut tx, peer, &by).await? {
+                return Ok(());
+            }
+            let made = posts::opened(&mut tx, by.account, &[account.0], at.min(now())).await?;
+            tx.commit().await?;
+            for (n, _) in made {
+                app.notifier.tell(Job::Activity { account, post: None, n, what: Happened::Open });
             }
         }
         Told::Move { account, space, channel } => {

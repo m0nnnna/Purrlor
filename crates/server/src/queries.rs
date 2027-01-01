@@ -167,6 +167,8 @@ pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
         Query::Profile { name } => posts::profile(app, &mut db, who, &name).await,
         Query::People { accounts } => posts::people(app, &mut db, who, &accounts).await,
         Query::Guestbook { account, before } => crate::pages::guestbook(app, &mut db, who, account, before).await,
+        Query::Circle { account, following, after } => posts::circle(app, &mut db, who, account, following, after).await,
+        Query::Picked { account, posts } => posts::picked(app, &mut db, who, account, &posts).await,
         Query::Faces { names } => posts::faces(app, &mut db, who, &names).await,
         Query::Find { text, .. } => Ok(Answer::Found { people: peers::find_here(app, &mut db, who, &text).await? }),
         Query::Directory { known } => crate::directory::answer(app, &mut db, who, &known).await,

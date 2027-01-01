@@ -8,6 +8,8 @@ use crate::{files, marks, page::use_page, social::{Face, To, called, handle, hom
 fn did(what: Happened, comment: bool) -> &'static str {
     match what {
         Happened::Follow => "followed you",
+        Happened::Tagged => "tagged you in a picture",
+        Happened::Open => "takes commissions again",
         Happened::Called => "mentioned you in",
         Happened::Answered => "answered you in",
         Happened::Word => "said a word you listen for in",
@@ -154,7 +156,7 @@ pub fn Row(one: Activity, new: bool, #[props(default)] small: bool) -> Element {
             let name = app.channels(space).into_iter().find(|badge| badge.channel.id == channel).map(|badge| format!(" #{}", badge.channel.name));
             (At::Space(space, Some(channel)), name.unwrap_or_else(|| " a channel".into()))
         }
-        (None, Happened::Follow) => (At::Person(handle(&one.by.name, &home(app))), String::new()),
+        (None, Happened::Follow | Happened::Open) => (At::Person(handle(&one.by.name, &home(app))), String::new()),
         (None, _) => (At::Post(one.post), String::new()),
     };
     rsx! {

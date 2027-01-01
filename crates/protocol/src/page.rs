@@ -24,6 +24,19 @@ pub const MAX_CAPTION: usize = 200;
 /// What someone writes in a guestbook, in characters, and how long they can be made to wait before the next, in seconds.
 pub const MAX_SIGNATURE: usize = 500;
 pub const MAX_WAIT: u32 = 3600;
+/// Lists of videos on a page, and videos in all of them together.
+pub const MAX_LISTS: usize = 20;
+pub const MAX_LISTED: usize = 500;
+/// What an artist offers, what they are working on and the steps of that, and the most places of one offer.
+pub const MAX_OFFERS: usize = 12;
+pub const MAX_JOBS: usize = 40;
+pub const MAX_STAGES: usize = 8;
+pub const MAX_PLACES: u8 = 99;
+/// Of an offer, in characters: its name, its price as the artist writes it, and what is said about it.
+pub const MAX_OFFER: usize = 60;
+pub const MAX_PRICE: usize = 24;
+pub const MAX_OFFER_ABOUT: usize = 300;
+pub const MAX_STAGE: usize = 20;
 /// Signatures in one answer.
 pub const SIGNATURES: usize = 30;
 
@@ -60,6 +73,8 @@ choices! { Effect: None, Sparkles, Snow, Hearts, Stars }
 choices! { /// How a picture fills the background: all of it once, or as often as it fits.
     Fit: Fill, Tile }
 choices! { Stroke: Line, Dots }
+choices! { /// Whether an artist takes commissions.
+    Taking: Closed, Waitlist, Open }
 
 tagged! { "back" "data" "Background" "snake_case"
 /// What is behind everything. The page's own colour is under it.
@@ -219,6 +234,31 @@ pub enum PageBlock as ReadPageBlock {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         words: Vec<String>,
     },
+    /// Videos of the page's owner in lists of their own. They are asked for with `picked`.
+    Videos {
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        side: Side,
+        lists: Vec<VideoList>,
+    },
+    /// What an artist takes, for how much, and what they are working on. At most one on a page.
+    Commissions {
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        side: Side,
+        #[serde(default)]
+        taking: Taking,
+        #[serde(default)]
+        note: String,
+        #[serde(default)]
+        offers: Vec<Offer>,
+        #[serde(default)]
+        stages: Vec<String>,
+        #[serde(default)]
+        jobs: Vec<Commission>,
+    },
     Divider {
         #[serde(default)]
         side: Side,
@@ -289,6 +329,46 @@ pub struct Track {
     pub seconds: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct VideoList {
+    #[serde(default)]
+    pub title: String,
+    pub posts: Vec<Id>,
+}
+
+/// Something an artist makes for others.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Offer {
+    pub name: String,
+    /// In the artist's own words. Purrlor takes no payments.
+    pub price: String,
+    #[serde(default)]
+    pub about: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub example: Option<File>,
+    /// How many there are at a time, or 0 if that isn't said, and how many of those are free.
+    #[serde(default)]
+    pub places: u8,
+    #[serde(default)]
+    pub free: u8,
+}
+
+/// Something an artist is working on, or will.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Commission {
+    pub id: Id,
+    pub title: String,
+    /// Which of the steps it is at.
+    #[serde(default)]
+    pub stage: u8,
+    /// Whom it is for. Others than those two are only told once the client has agreed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<Person>,
+    /// The client has agreed to that, for what it is called now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agreed: bool,
+}
+
 /// A Space on someone's page, called what it was when it was put there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageSpace {
@@ -348,6 +428,13 @@ impl Page {
                     albums.retain(|album| !album.pieces.is_empty());
                 }
                 PageBlock::Guestbook { words, .. } => words.clear(),
+                PageBlock::Videos { lists, .. } => lists.clear(),
+                PageBlock::Commissions { taking, note, offers, stages, jobs, .. } => {
+                    (*taking, *note) = (Taking::Closed, String::new());
+                    offers.clear();
+                    stages.clear();
+                    jobs.clear();
+                }
                 _ => {}
             }
         }
@@ -363,6 +450,7 @@ impl PageBlock {
             Self::Picture { file, .. } => vec![file],
             Self::Gallery { albums, .. } => albums.iter().flat_map(|album| &album.pieces).map(|piece| &piece.file).collect(),
             Self::Music { records, .. } => records.iter().flat_map(|record| record.cover.iter().chain(record.tracks.iter().map(|track| &track.file))).collect(),
+            Self::Commissions { offers, .. } => offers.iter().filter_map(|offer| offer.example.as_ref()).collect(),
             _ => Vec::new(),
         }
     }
@@ -371,7 +459,7 @@ impl PageBlock {
     pub fn side(&self) -> Side {
         match self {
             Self::Text { side, .. } | Self::Links { side, .. } | Self::Picture { side, .. } | Self::Gallery { side, .. } | Self::Song { side, .. } | Self::Music { side, .. }
-            | Self::Friends { side, .. } | Self::Spaces { side, .. } | Self::Guestbook { side, .. } | Self::Divider { side, .. } => *side,
+            | Self::Friends { side, .. } | Self::Spaces { side, .. } | Self::Guestbook { side, .. } | Self::Videos { side, .. } | Self::Commissions { side, .. } | Self::Divider { side, .. } => *side,
             Self::Unknown => Side::Left,
         }
     }
@@ -379,7 +467,7 @@ impl PageBlock {
     pub fn side_mut(&mut self) -> Option<&mut Side> {
         match self {
             Self::Text { side, .. } | Self::Links { side, .. } | Self::Picture { side, .. } | Self::Gallery { side, .. } | Self::Song { side, .. } | Self::Music { side, .. }
-            | Self::Friends { side, .. } | Self::Spaces { side, .. } | Self::Guestbook { side, .. } | Self::Divider { side, .. } => Some(side),
+            | Self::Friends { side, .. } | Self::Spaces { side, .. } | Self::Guestbook { side, .. } | Self::Videos { side, .. } | Self::Commissions { side, .. } | Self::Divider { side, .. } => Some(side),
             Self::Unknown => None,
         }
     }
@@ -387,7 +475,7 @@ impl PageBlock {
     pub fn title(&self) -> &str {
         match self {
             Self::Text { title, .. } | Self::Links { title, .. } | Self::Gallery { title, .. } | Self::Song { title, .. } | Self::Music { title, .. }
-            | Self::Friends { title, .. } | Self::Spaces { title, .. } | Self::Guestbook { title, .. } => title,
+            | Self::Friends { title, .. } | Self::Spaces { title, .. } | Self::Guestbook { title, .. } | Self::Videos { title, .. } | Self::Commissions { title, .. } => title,
             _ => "",
         }
     }
@@ -395,7 +483,7 @@ impl PageBlock {
     pub fn title_mut(&mut self) -> Option<&mut String> {
         match self {
             Self::Text { title, .. } | Self::Links { title, .. } | Self::Gallery { title, .. } | Self::Song { title, .. } | Self::Music { title, .. }
-            | Self::Friends { title, .. } | Self::Spaces { title, .. } | Self::Guestbook { title, .. } => Some(title),
+            | Self::Friends { title, .. } | Self::Spaces { title, .. } | Self::Guestbook { title, .. } | Self::Videos { title, .. } | Self::Commissions { title, .. } => Some(title),
             _ => None,
         }
     }

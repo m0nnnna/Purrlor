@@ -866,6 +866,13 @@ is written once (`seen!` in `server/src/posts.rs`). A post one can't see is `not
 - `comment.create { post, comment, text, reply?, files }`, `comment.edit`, `comment.delete`: up to 2,000
   characters. A post's author may delete any comment on it.
 - `follow.person { account, following }` and `follow.space { space, following }`. Leaving a Space ends the latter.
+  `get circle { account, following?, after? }` gives who follows someone, or whom they follow, as `people`: by name, 100 at a
+  time. Anyone with an account here may ask, without those who blocked them or whom they blocked. A profile has the numbers
+  as `followers` and `follows`; for someone of another server both are asked of that server each time.
+- **Who is in a picture.** A file of a post or a comment can have `people: [{ name, x, y }]`: up to 20 full names, each once, at
+  ten-thousandths of its width and height. The server leaves out whoever isn't there, can't see the post or is blocked by
+  or has blocked its author, tells the others (`tagged`), and takes it from nothing but pictures. It is set when the post or
+  comment is written and not changed later. People who aren't signed in aren't shown it.
 
 In a Space, posting takes `post.create`, commenting `message.send`, liking `message.react` and attaching
 `message.files`. A timeout stops all of it there. DMs have no posts.
@@ -879,6 +886,7 @@ In a Space, posting takes `post.create`, commenting `message.send`, liking `mess
 | `hidden` | Those that were hidden and that this person could [show again](#not-safe-for-work) |
 | `space:<id>` | That Space's |
 | `person:<id>` | One person's. `files` leaves only those with pictures or videos |
+| `liked` | What one likes oneself, by when it was posted. Nobody else can ask for it |
 
 An answer holds the posts with their authors, counts, whether you liked or reposted them, their originals, and
 `files`, the [addresses](#media) of every picture in it: **one request a page**. `get post { post }` gives one with
@@ -900,7 +908,7 @@ where `at` came with the page. The server tells it of newer posts by others with
 A Space's log has `space.posts { last }` when someone posts there, and `posts.seen { space, n }` notes how far one has
 looked, on all devices, so that a Space can show that it has new posts.
 
-**What others did** (`like`, `repost`, `comment`, `reply`, `mention`, and `follow`) is `get activity { before? }`, 50 at a
+**What others did** (`like`, `repost`, `comment`, `reply`, `mention`, `tagged`, `follow`, and `open`, [an artist one waits for](#pages)) is `get activity { before? }`, 50 at a
 time, and kept for 90 days. It is only there while it is so: an unlike or a deletion takes it away. Each thing is
 told once, as what concerns the person most (a reply, then a mention, then a comment). `activity.seen { n }`
 notes how far, and `{ "t": "now", "activity": 4 }` says how many are unseen, on connecting if there are any and when it changes.
@@ -936,7 +944,7 @@ app's own look). `crates/protocol/src/page.rs` has the types and limits, `crates
 - **The look is only ever names and numbers**: colours as `#rrggbb`, a background (one colour, two, or a picture), fonts,
   borders and effects from fixed lists, corners and how solid the parts are. Nobody writes styles or HTML. The server refuses
   what isn't within that, also from another server, and the app checks it again before drawing.
-- **Parts** are text, links, a picture, a gallery of albums, a song, music, friends, Spaces, a guestbook and a divider,
+- **Parts** are text, links, a picture, a gallery of albums, a song, music, friends, Spaces, a guestbook, lists of videos, commissions and a divider,
   each on the left or the right. A part someone's app doesn't know is `Unknown`: it shows nothing, and can't be saved.
 - `ProfileChange` with `page` replaces all parts, with `style` the look, and with `plain` goes back to the app's own. For
   files the server takes the `media` and says the rest itself, as in posts.
@@ -950,6 +958,15 @@ app's own look). `crates/protocol/src/page.rs` has the types and limits, `crates
   people the owner follows (`followed`), how long someone waits (`wait`), and words nobody can write (`words`, which only the owner is
   told). Neither can someone the owner blocked. The writer and the owner can take an entry out. For someone of another
   server it goes to the owner's, which decides.
+- **Lists of videos** name videos of the owner's own. `get picked { account, posts }` gives up to 20 of them as a feed, those
+  that there are and that this person may see; the order is the list's.
+- **Commissions**, at most one part on a page: whether the owner takes any (`closed`, `waitlist`, `open`) with a note, what they offer
+  (name, price in their own words, text, an example, how many places there are and are free), and what they are working on,
+  each at one of the steps they named. No money goes through Purrlor. Whom something is for is told only to the owner and
+  that person, until the person agrees to be named with `commission.agree { account, commission, title, agree }`. They agree to what it
+  is called then: under another title nobody is named before they agree again. `commission.wait { account, on }` has someone told
+  (`open`) when the owner takes commissions after not doing so; the profile's `waiting` says so to them alone. A request for one is a
+  direct message, encrypted like any other. Someone who isn't signed in sees that these parts are there, and nothing in them.
 - `brought` tells an owner, and only them, that their page came from the old Purrlor and wasn't saved here since.
 
 ## Signed out
@@ -1357,6 +1374,7 @@ has this in it, without saying who looks; a server that doesn't know it answers 
 
 - `happened { id, account, what, by, at, post, about?, text }`: someone commented on, answered, liked, reposted or
   mentioned one of yours. The `id` counts once, however often it is told.
+- `open { account, by, at }`: an artist one of yours waits for takes commissions again.
 - `move { account, space, channel }`: a moderator moves someone in a call.
 
 `tell` waits in a queue, one for each server, for up to 7 days. The others don't: they answer `home_offline`.
@@ -1450,7 +1468,8 @@ and deletes what was copied from it.
 | People one person follows | 2,000 |
 | Things one person covers for themselves, posts they mute | 5,000, 5,000 |
 | Words one person listens for, characters in one | 30, 50 |
-| A profile's page | 40 blocks, 20 pictures, 128 KB |
+| A profile's page | 40 blocks, 20 pictures, 128 KB; 500 videos in 20 lists; 12 offers, 40 commissions in 8 steps |
+| People in one picture | 20 |
 | Links read for embeds | 30 at once per person, then 1 in 2 seconds; 8 at once on the server, 2 per person |
 | People in a group DM | 25 |
 | Starting DMs and adding to them | 20 per person, then 1 in 50 seconds |

@@ -272,6 +272,7 @@ async fn newest(db: &mut PgConnection, viewer: Id, feed: Feed, before: i64, only
         Feed::Person(person) if only == Only::Videos => (concat!("select p.n, p.id, p.account from posts p where p.account = $4 and p.title is not null and p.n < $2 and ", seen!("p", "$1"), " order by p.n desc limit $3"), Some(person)),
         Feed::Person(person) if only == Only::Files => (concat!("select p.n, p.id, p.account from posts p where p.account = $4 and p.files is not null and p.n < $2 and ", seen!("p", "$1"), " order by p.n desc limit $3"), Some(person)),
         Feed::Person(person) => (concat!("select p.n, p.id, p.account from posts p where p.account = $4 and p.n < $2 and ", seen!("p", "$1"), " order by p.n desc limit $3"), Some(person)),
+        Feed::Liked => (concat!("select p.n, p.id, p.account from posts p join post_likes l on l.post = p.id and l.account = $1 where p.n < $2 and ", seen!("p", "$1"), " order by p.n desc limit $3"), None),
         Feed::Hidden => (concat!("select p.n, p.id, p.account from posts p where p.shut and p.account <> $1 and p.n < $2 and ", seen!("p", "$1"), " order by p.n desc limit $3"), None),
         Feed::Unknown => return Err(Code::BadRequest.into()),
     };
@@ -398,6 +399,40 @@ pub async fn likes(app: &App, db: &mut PgConnection, who: &Who, post: Id, commen
     Ok(Answer::People { people, files: opens.done() })
 }
 
+/// Who follows someone, or whom they follow, by name.
+pub async fn circle(app: &App, db: &mut PgConnection, who: &Who, account: Id, following: bool, after: Option<Id>) -> Result<Answer> {
+    let query = if following {
+        concat!("select a.id as account, a.name, o.display, o.avatar from follows f join accounts a on a.id = f.person left join profiles o on o.account = a.id where f.account = $1 and a.gone is null and ", heeds!("$2", "a.id"), " and a.name > coalesce((select name from accounts where id = $3), '') order by a.name limit $4")
+    } else {
+        concat!("select a.id as account, a.name, o.display, o.avatar from follows f join accounts a on a.id = f.account left join profiles o on o.account = a.id where f.person = $1 and a.gone is null and ", heeds!("$2", "a.id"), " and a.name > coalesce((select name from accounts where id = $3), '') order by a.name limit $4")
+    };
+    let rows: Vec<Someone> = sqlx::query_as(query).bind(account.0).bind(who.account.0).bind(after.map(|id| id.0)).bind(LIKERS as i64).fetch_all(db).await?;
+    let (people, files) = shown(app, who.account, rows);
+    Ok(Answer::People { people, files })
+}
+
+/// Videos of one person that are on their page.
+pub async fn picked(app: &App, db: &mut PgConnection, who: &Who, account: Id, ids: &[Id]) -> Result<Answer> {
+    if ids.len() > POSTS {
+        return Err(Code::TooLarge.into());
+    }
+    let ids: Vec<Uuid> = ids.iter().map(|id| id.0).collect();
+    let mut posts = load(app, db, who.account, &ids).await?;
+    posts.retain(|post| post.by.account == account && post.video.is_some());
+    let at: i64 = sqlx::query_scalar("select last from feed_clock").fetch_one(db).await?;
+    let mut opens = Opens::new(app, who.account);
+    posts.iter().for_each(|post| opens.post(post));
+    Ok(Answer::Feed { posts, more: false, at, files: opens.done() })
+}
+
+/// Notes for these people of this server that an artist takes commissions again. Whoever hasn't seen that since the
+/// last time isn't told twice.
+pub async fn opened(db: &mut PgConnection, artist: Id, to: &[Uuid], at: i64) -> Result<Vec<(i64, Uuid)>> {
+    sqlx::query("delete from activity where account = any($1) and by = $2 and what = 'open' and seen").bind(to).bind(artist.0).execute(&mut *db).await?;
+    Ok(sqlx::query_as(concat!("insert into activity (id, account, at, what, by) select gen_random_uuid(), a.id, $3, 'open', $2 from accounts a where a.id = any($1) and a.server is null and ", heeds!("a.id", "$2"), " on conflict do nothing returning n, account"))
+        .bind(to).bind(artist.0).bind(at).fetch_all(db).await?)
+}
+
 #[derive(FromRow)]
 struct ProfileRow {
     #[sqlx(flatten)]
@@ -410,13 +445,19 @@ struct ProfileRow {
     brought: Option<bool>,
     server: Option<String>,
     following: bool,
+    waiting: bool,
+    followers: i64,
+    follows: i64,
     pinned: Option<Uuid>,
 }
 
 pub async fn profile(app: &App, db: &mut PgConnection, who: &Who, name: &str) -> Result<Answer> {
     let name = app.stored_name(name);
     let row: Option<ProfileRow> = sqlx::query_as(
-        "select a.id as account, a.name, o.display, o.avatar, o.bio, o.color, o.banner, o.page, o.style, o.brought, o.pinned, a.server, exists (select from follows where account = $1 and person = a.id) as following
+        "select a.id as account, a.name, o.display, o.avatar, o.bio, o.color, o.banner, o.page, o.style, o.brought, o.pinned, a.server, exists (select from follows where account = $1 and person = a.id) as following,
+            exists (select from commission_waits where account = $1 and artist = a.id) as waiting,
+            (select count(*) from follows f join accounts x on x.id = f.account where f.person = a.id and x.gone is null) as followers,
+            (select count(*) from follows f join accounts x on x.id = f.person where f.account = a.id and x.gone is null) as follows
          from accounts a left join profiles o on o.account = a.id where a.name = $2",
     ).bind(who.account.0).bind(name).fetch_optional(&mut *db).await?;
     let row = row.ok_or(Code::NotFound)?;
@@ -427,9 +468,11 @@ pub async fn profile(app: &App, db: &mut PgConnection, who: &Who, name: &str) ->
     if row.server.is_none() {
         pages::fill(app, db, person.account, Some(who.account), &mut page).await?;
     }
+    // What is known here of someone elsewhere is only what people here have to do with it.
+    let (followers, follows) = if row.server.is_none() { (Some(row.followers), Some(row.follows)) } else { (None, None) };
     let pinned = load(app, db, who.account, row.pinned.as_slice()).await?.pop().map(Box::new);
     let brought = row.brought.unwrap_or(false) && person.account == who.account;
-    let profile = Profile { person, bio: row.bio.unwrap_or_default(), color: row.color.unwrap_or_default(), banner, page, style, brought, following: row.following, pinned };
+    let profile = Profile { person, bio: row.bio.unwrap_or_default(), color: row.color.unwrap_or_default(), banner, page, style, brought, following: row.following, followers, follows, waiting: row.waiting, pinned };
     let mut opens = Opens::new(app, who.account);
     if let Some(pinned) = &profile.pinned {
         opens.post(pinned);
@@ -438,8 +481,10 @@ pub async fn profile(app: &App, db: &mut PgConnection, who: &Who, name: &str) ->
     opens.files(&profile.banner);
     opens.files(profile.page.files().chain(profile.style.as_deref().and_then(PageStyle::picture)));
     for block in &profile.page.0 {
-        if let PageBlock::Friends { people, .. } = block {
-            people.iter().for_each(|person| opens.person(person));
+        match block {
+            PageBlock::Friends { people, .. } => people.iter().for_each(|person| opens.person(person)),
+            PageBlock::Commissions { jobs, .. } => jobs.iter().filter_map(|job| job.client.as_ref()).for_each(|person| opens.person(person)),
+            _ => {}
         }
     }
     Ok(Answer::Profile { profile: Box::new(profile), files: opens.done() })
@@ -542,7 +587,7 @@ pub async fn activity(app: &App, db: &mut PgConnection, who: &Who, before: Optio
 /// reposts, or the rest. On no post, who follows them.
 pub async fn unseen_on(app: &App, db: &mut PgConnection, account: Id, post: Option<Id>, from: i64, quiet: bool) -> Result<Vec<Activity>> {
     let Some(post) = post else {
-        let rows: Vec<Line> = sqlx::query_as(happened!("and not x.seen and x.n >= $2 and x.what = 'follow' order by x.n desc limit $3")).bind(account.0).bind(from).bind(MANY).fetch_all(db).await?;
+        let rows: Vec<Line> = sqlx::query_as(happened!("and not x.seen and x.n >= $2 and x.what = $4 order by x.n desc limit $3")).bind(account.0).bind(from).bind(MANY).bind(if quiet { "follow" } else { "open" }).fetch_all(db).await?;
         return Ok(rows.into_iter().map(|row| line(app, row)).collect());
     };
     let rows: Vec<Line> = sqlx::query_as(happened!("and not x.seen and x.post = $2 and x.n >= $3 and (x.what = any($5)) = $6 order by x.n desc limit $4")).bind(account.0).bind(post.0).bind(from).bind(MANY).bind([Happened::Like.name(), Happened::Repost.name()]).bind(quiet).fetch_all(db).await?;
@@ -605,7 +650,7 @@ pub async fn announce(app: &App, post: Id) -> Result<()> {
             Feed::Person(id) => *by == id.0,
             Feed::Watch => *video && *public,
             Feed::WatchFollowing => *video && *followed,
-            Feed::Hidden | Feed::Unknown => false,
+            Feed::Liked | Feed::Hidden | Feed::Unknown => false,
         };
         if there {
             wire.fresh(feed, post);

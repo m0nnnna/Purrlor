@@ -1530,6 +1530,127 @@ const parts = {
   },
 
   /** Activity: what others did, marked until it is seen, and a notification that leads to the post. */
+  async artists() {
+    const mochi = await signUp('larkspur');
+    const pepper = await signUp('campion');
+    await pepper.goto(`${origin}/u/larkspur`);
+    await button(pepper, '0 Followers').waitFor();
+    await button(pepper, 'Follow').click();
+    await button(pepper, '1 Follower').waitFor();
+    await mochi.goto(`${origin}/watch`);
+    await putOnWatch(mochi, await clip('sheet', 2), 'How I draw');
+    await card(mochi, 'How I draw').first().waitFor();
+
+    // Who follows them, and following back from there.
+    await mochi.goto(`${origin}/u/larkspur`);
+    await button(mochi, '1 Follower').click();
+    const circle = mochi.getByRole('dialog', { name: 'Followers of larkspur' });
+    await circle.getByText('campion').first().waitFor();
+    await button(circle, 'Follow').click();
+    await button(circle, 'Following').waitFor();
+    await mochi.keyboard.press('Escape');
+    await button(mochi, '1 Following').click();
+    await mochi.getByRole('dialog', { name: 'Who you follow' }).getByText('campion').first().waitFor();
+    await mochi.keyboard.press('Escape');
+
+    // Their videos in a list, and what they take.
+    await button(mochi, 'Edit profile').click();
+    const dialog = mochi.locator('.dialog');
+    await mochi.getByRole('tab', { name: 'Your page' }).click();
+    const part = (name) => dialog.locator('.parts > li').filter({ has: mochi.locator('header b', { hasText: name }) });
+    await button(mochi, 'Add your videos').click();
+    await part('Video lists').getByLabel('Name of the list').fill('Lessons');
+    await part('Video lists').getByLabel('How I draw').check();
+    await button(mochi, 'Add commissions').click();
+    const art = part('Commissions');
+    assert.equal(await button(mochi, 'Add commissions').count(), 0, 'once on a page');
+    await art.getByLabel('A note').fill('Back in March');
+    await button(art, 'Add a type').click();
+    await art.getByLabel('Type', { exact: true }).fill('Icon');
+    await button(mochi, 'Save').click();
+    await mochi.getByText('needs a name and a price').waitFor();
+    await art.getByLabel('Price', { exact: true }).fill('$20');
+    await art.getByLabel('Places').fill('3');
+    await art.getByLabel('Of those open').selectOption('2');
+    const chooser = mochi.waitForEvent('filechooser');
+    await button(art, 'Choose an example').click();
+    await (await chooser).setFiles({ name: 'icon.png', mimeType: 'image/png', buffer: png(300, 200) });
+    await button(art, 'No example').waitFor();
+    await button(art, 'Add a commission').click();
+    await art.getByLabel('What', { exact: true }).fill('Two cats');
+    await art.getByLabel('Stage', { exact: true }).selectOption('Sketch');
+    await art.getByLabel('Client').selectOption({ label: 'campion @campion' });
+    await shot(mochi, 'artists-editor');
+    await button(mochi, 'Save').click();
+    await dialog.waitFor({ state: 'detached' });
+    await card(mochi, 'How I draw').waitFor();
+    await mochi.getByText('Commissions: closed').first().waitFor();
+    await mochi.getByText('campion (others see “Client”)').waitFor();
+
+    // The client may be named, and is told when they open again.
+    await pepper.goto(`${origin}/u/larkspur`);
+    await pepper.getByText('2 of 3 open').waitFor();
+    assert(await button(pepper, 'Request a commission').isDisabled(), 'closed');
+    await pepper.getByRole('switch', { name: 'Show my name on this' }).click();
+    await eventually(() => sql("select title from commission_agreed") === 'Two cats', 'agreed');
+    await pepper.getByRole('switch', { name: 'Tell me when commissions open' }).click();
+    await eventually(() => sql("select count(*) from commission_waits") === '1', 'waiting');
+    await mochi.reload();
+    await mochi.locator('.jobs').getByText('campion', { exact: true }).waitFor();
+    await button(mochi, 'Open').click();
+    await mochi.getByText('Commissions: open').first().waitFor();
+    await mochi.getByLabel('Status note').fill('Two places');
+    await mochi.getByLabel('Status note').press('Tab');
+    await mochi.locator('.block').getByText('Two places').waitFor();
+    await shot(mochi, 'artists-page');
+    await pepper.locator('.rail').getByRole('button', { name: /^Notifications/ }).click();
+    await pepper.getByText('takes commissions again').click();
+    await pepper.waitForURL(`${origin}/u/larkspur`);
+    await button(pepper, 'Request a commission').click();
+    const form = pepper.getByRole('dialog', { name: 'Request a commission' });
+    await form.getByLabel('What would you like?').fill('A cat in a hat');
+    await form.getByLabel('Budget').fill('25');
+    await shot(pepper, 'artists-request');
+    await button(form, 'Send request').click();
+    await seen(pepper, 'A cat in a hat');
+
+    // Who is in a picture.
+    await pepper.goto(`${origin}/following`);
+    const box = pepper.locator('.column > .writer');
+    const picking = pepper.waitForEvent('filechooser');
+    await box.getByRole('button', { name: 'Add pictures or videos' }).click();
+    await (await picking).setFiles({ name: 'us.png', mimeType: 'image/png', buffer: png(900, 600) });
+    await button(box, 'Tag people in us.png').click();
+    const tagger = pepper.getByRole('dialog', { name: 'Who is in it' });
+    const picture = tagger.locator('.picture');
+    const { width, height } = await picture.boundingBox();
+    await picture.click({ position: { x: width / 4, y: height / 2 } });
+    await tagger.getByLabel('Who is this?').fill('lark');
+    await tagger.getByLabel('Who is this?').press('Enter');
+    await tagger.locator('.tag-at', { hasText: 'larkspur' }).waitFor();
+    await shot(pepper, 'artists-tagger');
+    await button(tagger, 'Done').click();
+    await box.getByText('1 tagged').waitFor();
+    await write(pepper, 'The two of us');
+    await post(pepper, 'The two of us').getByRole('button', { name: /^1 person tagged/ }).click();
+    const spot = await post(pepper, 'The two of us').locator('.tag-at').evaluate((tag) => [parseFloat(tag.style.left), parseFloat(tag.style.top)].map(Math.round));
+    assert.deepEqual(spot, [25, 50]);
+    await shot(pepper, 'artists-tagged');
+    await mochi.locator('.rail').getByRole('button', { name: /^Notifications/ }).click();
+    await mochi.getByText('tagged you in a picture').click();
+    await post(mochi, 'The two of us').getByRole('button', { name: 'Like', exact: true }).click();
+    await post(mochi, 'The two of us').getByRole('button', { name: 'Like, 1' }).waitFor();
+
+    // What one likes, for oneself alone.
+    await eventually(() => sql("select count(*) from post_likes l join accounts a on a.id = l.account where a.name = 'larkspur'") === '1', 'liked');
+    await mochi.goto(`${origin}/u/larkspur`);
+    await button(mochi, 'Likes').click();
+    await post(mochi, 'The two of us').waitFor();
+    await pepper.goto(`${origin}/u/larkspur`);
+    await button(pepper, 'Posts').waitFor();
+    assert.equal(await button(pepper, 'Likes').count(), 0, 'not for others');
+  },
+
   async activity() {
     const mochi = await signUp('sowthistle', { on: await wholeBrowser(), permissions: ['notifications'] });
     const pepper = await signUp('plantain');

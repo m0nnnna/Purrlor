@@ -10,6 +10,10 @@ mod builder;
 mod calendar;
 mod call;
 mod card;
+mod circle;
+mod commissions;
+mod lists;
+mod tags;
 #[cfg(all(target_os = "linux", feature = "desktop"))]
 mod call_linux;
 mod chat;

@@ -250,6 +250,8 @@ pub enum Told {
         #[serde(default)]
         text: String,
     },
+    /// Someone this account waits for takes commissions again.
+    Open { account: Id, by: Person, at: i64 },
     /// A moderator wants this person in another voice channel.
     Move { account: Id, space: Id, channel: Id },
     /// How its own people are that are in Spaces here.

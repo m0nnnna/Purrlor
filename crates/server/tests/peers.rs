@@ -425,6 +425,60 @@ async fn pages_and_guestbooks_work_between_servers(db: PgPool) {
     assert_eq!((left(&two.purr.db).await, left(&two.meow.db).await), (0, 0));
 }
 
+/// The newest thing that happened to someone, once there is any.
+async fn first(cat: &mut Cat) -> Activity {
+    for _ in 0..200 {
+        if let Some(one) = cat.activity().await.into_iter().next() {
+            return one;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("nothing happened to {}", cat.name)
+}
+
+#[sqlx::test]
+async fn circles_tags_and_commissions_work_between_servers(db: PgPool) {
+    let two = Two::new(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let mut nori = Cat::new(&two.meow, "nori").await;
+    assert!(luna.live.get(Query::Profile { name: "@mochi:purr.example".into() }).await.is_ok());
+    luna.ok(Action::FollowPerson { account: mochi.id, following: true }).await;
+    let person = |account| Some(Person { account, name: String::new(), display: String::new(), avatar: None });
+    let (job, buyer) = (Id::new(), luna.id);
+    let page = |taking| Action::ProfileChange { display: None, bio: None, color: None, avatar: None, banner: None, style: None, plain: false, page: Some(Page(vec![PageBlock::Commissions {
+        title: String::new(), side: Side::Right, taking, note: String::new(), stages: vec!["Done".into()], offers: vec![], jobs: vec![Commission { id: job, title: "A cat".into(), stage: 0, client: person(buyer), agreed: false }],
+    }])) };
+    mochi.ok(page(Taking::Closed)).await;
+    let look = async |cat: &mut Cat| {
+        let Ok(Answer::Profile { profile, .. }) = cat.live.get(Query::Profile { name: "@mochi:purr.example".into() }).await else { panic!() };
+        let PageBlock::Commissions { taking, jobs, .. } = &profile.page.0[0] else { panic!("{:?}", profile.page) };
+        (profile.followers, profile.follows, profile.waiting, *taking, jobs[0].client.as_ref().map(|client| client.name.clone()))
+    };
+    // The artist's server knows who follows them, and tells only the client that it is for them.
+    assert_eq!(look(&mut luna).await, (Some(1), Some(0), false, Taking::Closed, Some("@luna:meow.example".into())));
+    assert_eq!(look(&mut nori).await, (Some(1), Some(0), false, Taking::Closed, None));
+    let Ok(Answer::People { people, .. }) = nori.live.get(Query::Circle { account: mochi.id, following: false, after: None }).await else { panic!() };
+    assert_eq!(people.iter().map(|person| person.name.as_str()).collect::<Vec<_>>(), ["@luna:meow.example"]);
+
+    luna.ok(Action::CommissionAgree { account: mochi.id, commission: job, title: "A cat".into(), agree: true }).await;
+    assert_eq!(look(&mut nori).await.4, Some("@luna:meow.example".into()));
+    nori.ok(Action::CommissionWait { account: mochi.id, on: true }).await;
+    assert!(look(&mut nori).await.2);
+    mochi.ok(page(Taking::Open)).await;
+    let told = first(&mut nori).await;
+    assert_eq!((told.what, told.by.name.as_str()), (Happened::Open, "@mochi:purr.example"));
+    assert!(luna.activity().await.is_empty());
+
+    // Someone elsewhere is in a picture, and hears of it from their own server.
+    let picture = upload(&two.purr, &mochi.token, &png(20, 20, 1)).await;
+    let (post, people) = (Id::new(), vec![Tagged { name: "@luna:meow.example".into(), x: 5, y: 6 }]);
+    mochi.ok(Action::PostCreate { post, audience: Audience::Public, text: "us".into(), files: vec![File { people: people.clone(), ..picture }], repost: None, video: None, nsfw: false }).await;
+    let told = first(&mut luna).await;
+    assert_eq!((told.what, told.post), (Happened::Tagged, post));
+    assert_eq!(luna.one(post).await.unwrap().0.files[0].people, people);
+}
+
 #[sqlx::test]
 async fn posts_of_followed_people_come_by_themselves(db: PgPool) {
     let two = Two::new(db).await;

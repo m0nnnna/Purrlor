@@ -214,6 +214,8 @@ pub fn name_of(block: &PageBlock) -> &'static str {
         PageBlock::Friends { .. } => "Top 8",
         PageBlock::Spaces { .. } => "Spaces",
         PageBlock::Guestbook { .. } => "Guestbook",
+        PageBlock::Videos { .. } => "Video lists",
+        PageBlock::Commissions { .. } => "Commissions",
         PageBlock::Divider { .. } => "Divider",
         PageBlock::Unknown => "From a newer version",
     }
@@ -226,6 +228,7 @@ fn Block(block: PageBlock) -> Element {
     let own = use_context::<Signal<On>>().read().own;
     let title = match (block.title(), &block) {
         ("", PageBlock::Text { .. } | PageBlock::Links { .. } | PageBlock::Song { .. }) => String::new(),
+        ("", PageBlock::Videos { .. }) => "Videos".to_owned(),
         ("", block) => name_of(block).to_owned(),
         (title, _) => title.to_owned(),
     };
@@ -277,6 +280,8 @@ fn Block(block: PageBlock) -> Element {
             }
         },
         PageBlock::Guestbook { followed, .. } => rsx! { Guestbook { followed } },
+        PageBlock::Videos { lists, .. } => rsx! { crate::lists::Lists { lists } },
+        PageBlock::Commissions { taking, note, offers, stages, jobs, .. } => rsx! { crate::commissions::Commissions { taking, note, offers, stages, jobs } },
     };
     rsx! {
         section { class: "block",

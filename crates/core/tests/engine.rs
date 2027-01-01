@@ -581,7 +581,7 @@ fn a_window_moves_through_a_channel() {
 }
 
 fn a_file() -> File {
-    File { media: format!("purr.example/{}", "a".repeat(64)), name: "cat.png".into(), kind: "image/png".into(), size: 9, width: 4, height: 3, blur: String::new(), key: None, voice: None }
+    File { media: format!("purr.example/{}", "a".repeat(64)), name: "cat.png".into(), kind: "image/png".into(), size: 9, width: 4, height: 3, blur: String::new(), key: None, voice: None, people: vec![] }
 }
 
 fn an_embed(url: &str) -> Embed {

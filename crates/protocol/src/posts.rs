@@ -107,6 +107,8 @@ pub enum Feed {
     Watch,
     /// The videos of the people and Spaces they follow, and their own.
     WatchFollowing,
+    /// What they like themselves, by when it was posted. Nobody else can ask for it.
+    Liked,
     /// From a later version.
     Unknown,
 }
@@ -121,6 +123,7 @@ impl fmt::Display for Feed {
             Self::Hidden => f.write_str("hidden"),
             Self::Watch => f.write_str("watch"),
             Self::WatchFollowing => f.write_str("watch.following"),
+            Self::Liked => f.write_str("liked"),
             Self::Unknown => f.write_str("unknown"),
         }
     }
@@ -135,6 +138,7 @@ impl FromStr for Feed {
             None if text == "hidden" => Self::Hidden,
             None if text == "watch" => Self::Watch,
             None if text == "watch.following" => Self::WatchFollowing,
+            None if text == "liked" => Self::Liked,
             Some(("space", Ok(id))) => Self::Space(id),
             Some(("person", Ok(id))) => Self::Person(id),
             _ => Self::Unknown,
@@ -339,9 +343,17 @@ pub struct Profile {
     /// It came from the old Purrlor and wasn't changed since. Only its owner is told.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub brought: bool,
-    /// Whoever asked follows them. Nobody else is told, and neither are they.
+    /// Whoever asked follows them.
     #[serde(default)]
     pub following: bool,
+    /// How many people follow them, and how many they follow. Not there if nobody knows just now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub followers: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follows: Option<i64>,
+    /// Whoever asked is told when they take commissions again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waiting: bool,
     /// The post they have on top, if whoever asked may see it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned: Option<Box<Post>>,
@@ -366,6 +378,10 @@ pub enum Happened {
     Mention,
     /// Someone follows them now.
     Follow,
+    /// Said who they are in a picture of a post or a comment.
+    Tagged,
+    /// Someone they wait for takes commissions.
+    Open,
     /// Mentioned in a channel.
     Called,
     /// A message of theirs was answered.
@@ -377,7 +393,7 @@ pub enum Happened {
 }
 
 impl Happened {
-    pub const ALL: &[Self] = &[Self::Like, Self::Repost, Self::Comment, Self::Reply, Self::Mention, Self::Follow, Self::Called, Self::Answered, Self::Word];
+    pub const ALL: &[Self] = &[Self::Like, Self::Repost, Self::Comment, Self::Reply, Self::Mention, Self::Follow, Self::Tagged, Self::Open, Self::Called, Self::Answered, Self::Word];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -387,6 +403,8 @@ impl Happened {
             Self::Reply => "reply",
             Self::Mention => "mention",
             Self::Follow => "follow",
+            Self::Tagged => "tagged",
+            Self::Open => "open",
             Self::Called => "called",
             Self::Answered => "answered",
             Self::Word => "word",

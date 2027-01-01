@@ -34,7 +34,7 @@ fn secret() -> Box<Secret> {
 }
 
 fn a_file() -> File {
-    File { media: format!("purr.example/{}", "ab".repeat(32)), name: "cat.png".into(), kind: "image/png".into(), size: 5, width: 2, height: 3, blur: "x".into(), key: Some(bytes()), voice: Some(Voice { length: 2500, wave: bytes() }) }
+    File { media: format!("purr.example/{}", "ab".repeat(32)), name: "cat.png".into(), kind: "image/png".into(), size: 5, width: 2, height: 3, blur: "x".into(), key: Some(bytes()), voice: Some(Voice { length: 2500, wave: bytes() }), people: vec![Tagged { name: "@luna:purr.example".into(), x: 5000, y: 10_000 }] }
 }
 
 fn an_embed() -> Embed {
@@ -111,6 +111,12 @@ fn a_page() -> Page {
         PageBlock::Friends { title: "Top 8".into(), side: Side::Right, people: vec![a_person()] },
         PageBlock::Spaces { title: "Places".into(), side: Side::Left, spaces: vec![PageSpace { space: Id::new(), name: "Cats".into(), server: Some("a.example".into()) }] },
         PageBlock::Guestbook { title: "Say hi".into(), side: Side::Right, followed: true, wait: 60, words: vec!["dog".into()] },
+        PageBlock::Videos { title: "Films".into(), side: Side::Right, lists: vec![VideoList { title: "Naps".into(), posts: vec![id(21)] }] },
+        PageBlock::Commissions {
+            title: "Art".into(), side: Side::Right, taking: Taking::Open, note: "Two at a time".into(), stages: vec!["Sketch".into()],
+            offers: vec![Offer { name: "Icon".into(), price: "from 20".into(), about: "A head".into(), example: Some(a_file()), places: 3, free: 1 }],
+            jobs: vec![Commission { id: id(50), title: "For Luna".into(), stage: 0, client: Some(a_person()), agreed: true }],
+        },
         PageBlock::Divider { side: Side::Right, stroke: Stroke::Dots },
     ])
 }
@@ -230,6 +236,8 @@ fn every_frame_reads_back() {
         Action::ProfileChange { display: Some("Mochi".into()), bio: None, color: Some("#7fb2ff".into()), avatar: Some(a_file().media), banner: Some(String::new()), page: Some(a_page()), style: Some(Box::new(a_style())), plain: true },
         Action::GuestbookSign { account: id(1), signature: id(2), text: "Hi".into() },
         Action::GuestbookRemove { account: id(1), signature: id(2) },
+        Action::CommissionAgree { account: id(1), commission: id(2), title: "For Luna".into(), agree: true },
+        Action::CommissionWait { account: id(1), on: true },
         Action::PostsSeen { space, n: 5 },
         Action::NewsWrite { space, text: "Meow".into(), tell: true },
         Action::NewsSeen { space, at: 7 },
@@ -240,7 +248,7 @@ fn every_frame_reads_back() {
         same(FromApp::Do { id: 3, action });
     }
 
-    for query in [Query::Posts { text: "#cats".into(), before: Some(5) }, Query::Tags {}, Query::Likes { post: id(21), comment: Some(id(23)) }, Query::Feed { feed: Feed::Person(id(4)), before: Some(5), files: true, videos: false }, Query::Feed { feed: Feed::WatchFollowing, before: None, files: false, videos: false }, Query::Feed { feed: Feed::Hidden, before: None, files: false, videos: false }, Query::Feed { feed: Feed::Person(id(4)), before: None, files: false, videos: true }, Query::Videos { text: "nap".into(), before: Some(5) }, Query::Stories { home: true }, Query::Streams { by: Some(id(4)), before: Some(5) }, Query::Stream { stream: id(40) }, Query::StreamLines { stream: id(40), before: 5 }, Query::StreamSetup {}, Query::StreamMuted {}, Query::Post { post: id(21) }, Query::Comments { post: id(21), before: 5 }, Query::Profile { name: "@mochi:purr.example".into() }, Query::People { accounts: vec![id(4)] }, Query::Follows {}, Query::Activity { before: Some(5) }, Query::Keys {}, Query::DmKeys { space, claim: true }, Query::Voice { space, channel }, Query::Members { space, after: Some(id(4)) }, Query::Invites { space }, Query::Invite { invite: id(5), server: None }, Query::Bans { space }, Query::Audit { space, before: Some(9) }, Query::Media { media: vec!["ab".into()] }, Query::Upload { upload: id(3), size: 5 }, Query::Search { space, channel: Some(channel), text: "cat".into(), author: Some("@mochi:x".into()), files: true, links: false, before: Some((3, id(4))) }] {
+    for query in [Query::Posts { text: "#cats".into(), before: Some(5) }, Query::Tags {}, Query::Likes { post: id(21), comment: Some(id(23)) }, Query::Feed { feed: Feed::Person(id(4)), before: Some(5), files: true, videos: false }, Query::Feed { feed: Feed::WatchFollowing, before: None, files: false, videos: false }, Query::Feed { feed: Feed::Hidden, before: None, files: false, videos: false }, Query::Feed { feed: Feed::Person(id(4)), before: None, files: false, videos: true }, Query::Videos { text: "nap".into(), before: Some(5) }, Query::Stories { home: true }, Query::Streams { by: Some(id(4)), before: Some(5) }, Query::Stream { stream: id(40) }, Query::StreamLines { stream: id(40), before: 5 }, Query::StreamSetup {}, Query::StreamMuted {}, Query::Post { post: id(21) }, Query::Comments { post: id(21), before: 5 }, Query::Profile { name: "@mochi:purr.example".into() }, Query::People { accounts: vec![id(4)] }, Query::Follows {}, Query::Circle { account: id(4), following: true, after: Some(id(5)) }, Query::Picked { account: id(4), posts: vec![id(21)] }, Query::Feed { feed: Feed::Liked, before: None, files: false, videos: false }, Query::Activity { before: Some(5) }, Query::Keys {}, Query::DmKeys { space, claim: true }, Query::Voice { space, channel }, Query::Members { space, after: Some(id(4)) }, Query::Invites { space }, Query::Invite { invite: id(5), server: None }, Query::Bans { space }, Query::Audit { space, before: Some(9) }, Query::Media { media: vec!["ab".into()] }, Query::Upload { upload: id(3), size: 5 }, Query::Search { space, channel: Some(channel), text: "cat".into(), author: Some("@mochi:x".into()), files: true, links: false, before: Some((3, id(4))) }] {
         same(FromApp::Get { id: 4, query });
     }
     let (by, at) = ("@mochi:purr.example".to_owned(), 7);
@@ -249,7 +257,7 @@ fn every_frame_reads_back() {
         Answer::Feed { posts: vec![a_post()], more: true, at: 9, files: files() },
         Answer::Post { post: Box::new(a_post()), comments: vec![a_comment()], more: false, files: files() },
         Answer::Comments { comments: vec![a_comment()], more: true, files: files() },
-        Answer::Profile { profile: Box::new(Profile { person: a_person(), bio: "A cat".into(), color: "#7fb2ff".into(), banner: Some(a_file()), page: a_page(), style: Some(Box::new(a_style())), brought: true, following: true, pinned: Some(Box::new(a_post())) }), files: files() },
+        Answer::Profile { profile: Box::new(Profile { person: a_person(), bio: "A cat".into(), color: "#7fb2ff".into(), banner: Some(a_file()), page: a_page(), style: Some(Box::new(a_style())), brought: true, following: true, followers: Some(2), follows: Some(3), waiting: true, pinned: Some(Box::new(a_post())) }), files: files() },
         Answer::People { people: vec![a_person()], files: files() },
         Answer::Tags { tags: vec![Trend { tag: "cats".into(), posts: 3 }] },
         Answer::Follows { people: vec![a_person()], spaces: vec![space], files: files() },
@@ -388,7 +396,7 @@ fn everything_between_servers() -> (Vec<FromPeer>, Vec<ToPeer>, Vec<PeerAsk>) {
         vec![
             PeerAsk::Do { by: by.clone(), session: id(6), action: Action::MessageSend { space: id(1), channel: id(2), message: id(3), text: "hi".into(), reply: None, thread: None, poll: None, files: vec![a_file()], secret: None, nsfw: false }, known: vec![a_file()] },
             PeerAsk::Get { by, session: id(6), query: Query::Post { post: id(8) } }, PeerAsk::Before { space: id(1), channel: id(2), before: 40 }, PeerAsk::Keys { accounts: vec![id(4)], claim: true }, PeerAsk::Directory { known: "ab".into() },
-            PeerAsk::Tell { told }, PeerAsk::Tell { told: Told::Here { people: vec![] } }, PeerAsk::Tell { told: Told::Typing { space: id(1), channel: id(2), name: "@mochi:purr.example".into(), words: String::new(), on: false } }, PeerAsk::Tell { told: Told::Reads { space: id(1), channel: id(2), reads: vec![("@mochi:purr.example".into(), 3)] } }, PeerAsk::Tell { told: Told::Move { account: id(5), space: id(1), channel: id(2) } },
+            PeerAsk::Tell { told }, PeerAsk::Tell { told: Told::Here { people: vec![] } }, PeerAsk::Tell { told: Told::Typing { space: id(1), channel: id(2), name: "@mochi:purr.example".into(), words: String::new(), on: false } }, PeerAsk::Tell { told: Told::Reads { space: id(1), channel: id(2), reads: vec![("@mochi:purr.example".into(), 3)] } }, PeerAsk::Tell { told: Told::Open { account: id(5), by: a_person(), at: 6 } }, PeerAsk::Tell { told: Told::Move { account: id(5), space: id(1), channel: id(2) } },
         ],
     )
 }

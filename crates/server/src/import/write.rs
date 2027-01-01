@@ -2,6 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use purrlor_protocol::{
+    Commission, MAX_JOBS, MAX_OFFER, MAX_OFFERS, MAX_OFFER_ABOUT, MAX_PLACES, MAX_PRICE, MAX_STAGE, MAX_STAGES, MAX_TAGGED, Offer, TAG_SCALE, Tagged, Taking, VideoList,
     Badge, Level, MAX_GIVEN, MAX_KEYWORD, MAX_KEYWORDS, Used, is_project,
     CalendarEvent, Coming, MAX_EVENT_PLACE, MAX_EVENT_TEXT, MAX_EVENT_TITLE, MAX_NEWS, Party, Plan, playable,
     Audience, File, Id, LogId, MAX_BIO, MAX_VOICE, MAX_WAVE, Voice, Hook, MAX_HOOK_NAME, hash_of, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_EMOTES, MAX_FOLLOWS, MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_CAPTION, MAX_FRIENDS, MAX_LINE_LENGTH, MAX_PAGE_SPACES, MAX_PEOPLE, MAX_PINS, MAX_REACTIONS, MAX_SIGNATURE, MAX_TAGS, MAX_TEXT, MAX_TITLE, MAX_WAIT, MAX_WORD, MAX_WORDS,
@@ -242,7 +243,7 @@ impl<'a> Writer<'a> {
     async fn clear(&mut self) -> Result<()> {
         sqlx::query("delete from spaces using old_spaces where old_spaces.space = spaces.id").execute(&mut *self.db).await?;
         let people: Vec<Uuid> = self.people.values().map(|(id, _)| id.0).collect();
-        for table in ["posts", "follows", "blocks", "profile_media", "profiles", "guestbook", "old_data", "statuses", "saved", "reminders", "hearing", "post_mutes", "server_emotes", "badge_given"] {
+        for table in ["posts", "follows", "commission_waits", "commission_agreed", "blocks", "profile_media", "profiles", "guestbook", "old_data", "statuses", "saved", "reminders", "hearing", "post_mutes", "server_emotes", "badge_given"] {
             sqlx::query(sqlx::AssertSqlSafe(format!("delete from {table} where account = any($1)"))).bind(&people).execute(&mut *self.db).await?;
         }
         Ok(())
@@ -921,6 +922,10 @@ impl<'a> Writer<'a> {
                     sqlx::query("insert into space_follows (space, account) select space, account from members where space = $1 and account = $2").bind(space.0).bind(me).execute(&mut *self.db).await?;
                 }
             }
+            let artists: Vec<Uuid> = all(&person.kept["xyz.nekous.commission_alerts"], "users").iter().filter_map(|who| self.local(who.as_str()?)).take(MAX_FOLLOWS as usize).collect();
+            for artist in artists {
+                self.pair("insert into commission_waits (account, artist) select $1, $2 where $1 <> $2 on conflict do nothing", me, artist).await?;
+            }
             for who in person.kept["m.ignored_user_list"]["ignored_users"].as_object().into_iter().flatten().map(|(who, _)| who) {
                 self.tally.found("blocks", 1);
                 match self.local(who) {
@@ -1016,13 +1021,20 @@ impl<'a> Writer<'a> {
             for room in own {
                 let old = room.set("xyz.nekous.profile_page");
                 if old["version"].is_number() {
-                    (page, style) = (self.page(old), self.style(&old["style"]));
+                    (page, style) = (self.page(old, room), self.style(&old["style"]));
                 }
-                for event in room.settings().filter(|event| event.kind.starts_with("xyz.nekous.") && !matches!(event.kind.as_str(), "xyz.nekous.feed" | "xyz.nekous.public_web" | "xyz.nekous.video" | "xyz.nekous.channel_type") && event.content.as_object().is_some_and(|content| !content.is_empty())) {
+                let artist = page.0.iter().any(|block| matches!(block, PageBlock::Commissions { .. }));
+                for event in room.settings().filter(|event| event.kind.starts_with("xyz.nekous.") && !(artist && event.kind.starts_with("xyz.nekous.commission_")) && !matches!(event.kind.as_str(), "xyz.nekous.feed" | "xyz.nekous.public_web" | "xyz.nekous.video" | "xyz.nekous.channel_type") && event.content.as_object().is_some_and(|content| !content.is_empty())) {
                     self.later(me, &format!("{} {}", event.kind, event.key.as_deref().unwrap_or_default()), &event.content).await?;
                 }
                 let notes = room.history.iter().filter(|event| event.key.is_none() && !event.gone && matches!(event.kind.as_str(), "xyz.nekous.guestbook" | "xyz.nekous.commission_consent"));
                 for event in notes {
+                    if let (true, Some(by), Some(slot)) = (artist && event.kind == "xyz.nekous.commission_consent", self.local(&event.by), event.content["slot_id"].as_str()) {
+                        // The latest word on each counts.
+                        let how = if event.content["agree"] == true { "insert into commission_agreed (account, job, client, title) values ($1, $2, $3, $4) on conflict (account, job, client) do update set title = $4" } else { "delete from commission_agreed where account = $1 and job = $2 and client = $3 and title = $4" };
+                        sqlx::query(how).bind(me).bind(commission_id(room, slot).0).bind(by).bind(crate::embed::html::line(text_of(&event.content, "title"), MAX_LINE_LENGTH)).execute(&mut *self.db).await?;
+                        continue;
+                    }
                     let said = say::cut(text_of(&event.content, "body"), MAX_SIGNATURE);
                     if let Some(by) = self.local(&event.by).filter(|_| event.kind == "xyz.nekous.guestbook" && !said.is_empty()) {
                         sqlx::query("insert into guestbook (id, account, by, text, at) values ($1, $2, $3, $4, $5)").bind(uuid(&event.id)).bind(me).bind(by).bind(said).bind(event.at).execute(&mut *self.db).await?;
@@ -1102,10 +1114,10 @@ impl<'a> Writer<'a> {
     }
 
     /// The parts of a page that there are here. The others wait in `old_data`.
-    fn page(&self, old: &Value) -> Page {
+    fn page(&self, old: &Value, room: &Room) -> Page {
         let mut page = Page::default();
         for block in old["blocks"].as_array().into_iter().flatten() {
-            let Some(block) = self.block(block) else { continue };
+            let Some(block) = self.block(block, room) else { continue };
             // One that would be too much is left out, and what fits after it still comes.
             page.0.push(block);
             if pages::check(&mut page).is_err() {
@@ -1115,12 +1127,12 @@ impl<'a> Writer<'a> {
         page
     }
 
-    fn block(&self, block: &Value) -> Option<PageBlock> {
+    fn block(&self, block: &Value, room: &Room) -> Option<PageBlock> {
         let line = |value: &Value, key: &str, most: usize| crate::embed::html::line(&say::cut(text_of(value, key), most), most);
         let (kind, title) = (text_of(block, "type"), line(block, "title", MAX_LINE_LENGTH));
         let side = match (text_of(block, "side"), kind) {
             ("left", _) => Side::Left,
-            ("right", _) | (_, "gallery" | "art" | "music" | "friends" | "guestbook") => Side::Right,
+            ("right", _) | (_, "gallery" | "art" | "music" | "friends" | "guestbook" | "videos" | "commissions") => Side::Right,
             _ => Side::Left,
         };
         Some(match kind {
@@ -1180,6 +1192,38 @@ impl<'a> Writer<'a> {
                 title, side, followed: block["who"] == "following", wait: block["slowmode"].as_f64().map_or(0, |wait| wait.clamp(0., MAX_WAIT.into()) as u32),
                 words: all(block, "blockedWords").iter().filter_map(Value::as_str).map(|word| say::cut(word, MAX_WORD)).filter(|word| !word.is_empty()).take(MAX_WORDS).collect(),
             },
+            "videos" => {
+                // Those that are gone stay out.
+                let there = room.all("xyz.nekous.video").into_iter().filter(|event| event.content["url"].is_string()).filter_map(|event| event.key.as_deref()).collect::<HashSet<_>>();
+                let lists: Vec<VideoList> = all(block, "playlists").iter().map(|list| VideoList {
+                    title: line(list, "title", MAX_LINE_LENGTH),
+                    posts: all(list, "videoIds").iter().filter_map(Value::as_str).filter(|key| there.contains(key)).map(|key| video_id(room, key)).collect(),
+                }).filter(|list| !list.posts.is_empty()).collect();
+                if lists.is_empty() {
+                    return None;
+                }
+                PageBlock::Videos { title, side, lists }
+            }
+            "commissions" => {
+                let (status, prices, queue) = (room.set("xyz.nekous.commission_status"), room.set("xyz.nekous.commission_prices"), room.set("xyz.nekous.commission_queue"));
+                let mut stages: Vec<String> = all(queue, "stages").iter().filter_map(Value::as_str).map(|stage| crate::embed::html::line(stage, MAX_STAGE)).filter(|stage| !stage.is_empty()).take(MAX_STAGES).collect();
+                if stages.is_empty() {
+                    stages = ["Waiting", "Sketch", "Colour", "Done"].map(str::to_owned).to_vec();
+                }
+                let count = |value: &Value| value.as_f64().map_or(0, |count| count.round().clamp(0., MAX_PLACES.into()) as u8);
+                let offers = all(prices, "types").iter().map(|one| {
+                    let places = count(&one["slots"]["total"]);
+                    Offer { name: line(one, "name", MAX_OFFER), price: line(one, "price", MAX_PRICE), about: line(one, "description", MAX_OFFER_ABOUT), example: self.picture(&one["example"]), places, free: count(&one["slots"]["open"]).min(places) }
+                }).filter(|offer| !offer.name.is_empty() && !offer.price.is_empty()).take(MAX_OFFERS).collect();
+                let mut seen = HashSet::new();
+                let jobs = all(queue, "slots").iter().filter_map(|slot| Some(Commission {
+                    id: commission_id(room, slot["id"].as_str().filter(|id| seen.insert(*id))?), title: Some(line(slot, "title", MAX_LINE_LENGTH)).filter(|title| !title.is_empty())?,
+                    stage: count(&slot["stage"]).min(stages.len() as u8 - 1), agreed: false,
+                    client: slot["client"].as_str().and_then(|who| self.local(who)).map(|account| Person { account: Id(account), name: String::new(), display: String::new(), avatar: None }),
+                })).take(MAX_JOBS).collect();
+                let taking = match text_of(status, "status") { "open" => Taking::Open, "waitlist" => Taking::Waitlist, _ => Taking::Closed };
+                PageBlock::Commissions { title, side, taking, note: line(status, "note", MAX_CAPTION), offers, stages, jobs }
+            }
             "divider" => PageBlock::Divider { side, stroke: if block["style"] == "dots" { Stroke::Dots } else { Stroke::Line } },
             _ => return None,
         })
@@ -1227,7 +1271,7 @@ impl<'a> Writer<'a> {
                 let title = Some(crate::embed::html::line(text_of(video, "title"), MAX_TITLE)).filter(|title| !title.is_empty()).unwrap_or("Video".into());
                 file.name = title.clone();
                 let duration = (video["duration"].as_f64().unwrap_or(0.0).round() as i64).clamp(1, i64::from(MAX_DURATION)) as i32;
-                let mut post = Post::new(id(&format!("{} video {key}", room.id)), me, video["uploaded_at"].as_i64().filter(|at| *at > 0 && *at <= event.at).unwrap_or(event.at), if video["visibility"] == "private" { Audience::OnlyMe } else { Audience::Public });
+                let mut post = Post::new(video_id(room, key), me, video["uploaded_at"].as_i64().filter(|at| *at > 0 && *at <= event.at).unwrap_or(event.at), if video["visibility"] == "private" { Audience::OnlyMe } else { Audience::Public });
                 post.text = say::cut(text_of(video, "description"), MAX_TEXT);
                 post.files = vec![file];
                 post.video = Some((title, duration, self.picture(&video["thumbnail"]), views.get(&format!("{owner}|{key}")).copied().unwrap_or(0).max(0)));
@@ -1313,8 +1357,19 @@ impl<'a> Writer<'a> {
     /// Its pictures and videos, with a word on those that got lost.
     fn attached(&self, content: &Value, said: &mut String, files: &mut Vec<File>) {
         let all = content[FILES].as_array().or(content["attachments"].as_array());
-        for (file, whole) in all.into_iter().flatten().take(purrlor_protocol::MAX_POST_FILES).map(|file| self.shown(file)) {
-            files.extend(file.filter(|file| matches!(shows(&file.kind), Shows::Picture | Shows::Video)));
+        for (old, (file, whole)) in all.into_iter().flatten().take(purrlor_protocol::MAX_POST_FILES).map(|file| (file, self.shown(file))) {
+            let people = || {
+                let mut people: Vec<Tagged> = Vec::new();
+                let place = |value: &Value| value.as_f64().map_or(0, |at| at.round().clamp(0., TAG_SCALE.into()) as u16);
+                for tag in old["tags"].as_array().into_iter().flatten() {
+                    let Some(who) = tag["user_id"].as_str().filter(|who| self.local(who).is_some()).map(|who| self.full(who)) else { continue };
+                    if people.len() < MAX_TAGGED && !people.iter().any(|one| one.name == who) {
+                        people.push(Tagged { name: who, x: place(&tag["x"]), y: place(&tag["y"]) });
+                    }
+                }
+                people
+            };
+            files.extend(file.map(|file| if shows(&file.kind) == Shows::Picture { File { people: people(), ..file } } else { file }).filter(|file| matches!(shows(&file.kind), Shows::Picture | Shows::Video)));
             if !whole {
                 *said = format!("{said}\n[a picture was lost]").trim_start().to_owned();
             }
@@ -1496,6 +1551,16 @@ impl Post {
 
 fn text_of<'a>(value: &'a Value, key: &str) -> &'a str {
     text(value, &[key])
+}
+
+/// What a video of a profile's room is as a post here.
+fn video_id(room: &Room, key: &str) -> Id {
+    id(&format!("{} video {key}", room.id))
+}
+
+/// What a place in an artist's queue is here.
+fn commission_id(room: &Room, slot: &str) -> Id {
+    id(&format!("{} commission {slot}", room.id))
 }
 
 fn all<'v>(value: &'v Value, key: &str) -> &'v [Value] {

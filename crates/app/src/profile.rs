@@ -10,7 +10,7 @@ use crate::{
     state::{App, At, Open, use_app}, themed::{On, Parts, Themed, is_empty}, ui::{Dialog, Icon}, words,
 };
 
-const TABS: [&str; 4] = ["Posts", "Pictures", "Videos", "Page"];
+const TABS: [&str; 5] = ["Posts", "Pictures", "Videos", "Likes", "Page"];
 
 /// A colour as it is safe to put in a style: `#rrggbb` and nothing else.
 pub fn colour(color: &str) -> Option<&str> {
@@ -86,11 +86,15 @@ pub fn Profile(name: String) -> Element {
             }
         }
         div { class: "places", role: "group", "aria-label": "What to show",
-            for name in TABS.into_iter().filter(|name| *name != "Page" || own || !is_empty(&profile.page)) {
+            for name in TABS.into_iter().filter(|name| own || *name != "Likes" && (*name != "Page" || !is_empty(&profile.page))) {
                 button { key: "{name}", class: if name == "Page" { "page-tab" }, r#type: "button", "aria-pressed": if tab == name { "true" } else { "false" },
                     onclick: {
                         let who = known.name.clone();
                         move |_| {
+                            // It is as new as when it is opened.
+                            if name == "Likes" {
+                                social.forget(Feed::Liked);
+                            }
                             let mut profiles = social.profiles;
                             if let Some(known) = profiles.write().iter_mut().find(|known| known.name == who) {
                                 known.tab = name;
@@ -122,13 +126,14 @@ pub fn Profile(name: String) -> Element {
     let (show, label, empty) = match tab {
         "Pictures" => (Show::Files, "Their pictures", "No pictures or videos here."),
         "Videos" => (Show::Videos, "Their videos", "No videos here."),
+        "Likes" => (Show::All, "Posts you like", "Posts you like show here. Only you can see this."),
         _ => (Show::All, "Their posts", "No posts here."),
     };
     rsx! {
         Themed { style: profile.style.clone(), page: profile.page.clone(), about,
             // A list of one, so that each tab has its own.
             for key in [format!("{person}-{tab}")] {
-                FeedList { key: "{key}", feed: Feed::Person(person), show, grid: show == Show::Videos, label, empty, but: pinned.as_ref().map(|post| post.id),
+                FeedList { key: "{key}", feed: if tab == "Likes" { Feed::Liked } else { Feed::Person(person) }, show, grid: show == Show::Videos, label, empty, but: pinned.as_ref().map(|post| post.id),
                     below: (show == Show::Videos).then(|| rsx! { Past { list: theirs, account: person } }),
                     {head.clone()}
                     if let Some(post) = pinned.clone() {
@@ -203,9 +208,35 @@ pub(crate) fn Head(profile: Rc<Theirs>, own: bool, #[props(default)] trying: boo
                     }
                 }
             }
+            if !trying {
+                Numbers { profile: profile.clone(), own }
+            }
             crate::around::Standing { name: profile.person.name.clone() }
             if !profile.bio.is_empty() {
                 p { class: "bio", "{profile.bio}" }
+            }
+        }
+    }
+}
+
+/// How many follow them, how many they follow, and whether they take commissions.
+#[component]
+fn Numbers(profile: Rc<Theirs>, own: bool) -> Element {
+    let app = use_app();
+    let person = profile.person.clone();
+    let taking = crate::commissions::taking(&profile.page);
+    let number = |count: Option<i64>, following: bool| {
+        let Some(count) = count else { return rsx! {} };
+        let (person, what) = (person.clone(), if following { "Following" } else if count == 1 { "Follower" } else { "Followers" });
+        // What one follows oneself is a list one can change, with the Spaces.
+        rsx! { button { class: "link", r#type: "button", onclick: move |_| app.show(if own && following { Open::Following } else { Open::Circle(person.clone(), following) }), b { "{count}" } " {what}" } }
+    };
+    rsx! {
+        div { class: "numbers",
+            {number(profile.follows, true)}
+            {number(profile.followers, false)}
+            if let Some(taking) = taking {
+                crate::commissions::Sign { taking }
             }
         }
     }

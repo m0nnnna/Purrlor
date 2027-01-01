@@ -43,6 +43,23 @@ pub struct File {
     /// It is a voice message: said into the app and not an audio file someone had.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<Voice>,
+    /// Who is in a picture of a post or a comment, and where. Nowhere else.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub people: Vec<Tagged>,
+}
+
+/// People one picture can name, each once.
+pub const MAX_TAGGED: usize = 20;
+/// How far a place in a picture goes, across and down.
+pub const TAG_SCALE: u16 = 10_000;
+
+/// Someone in a picture. `x` and `y` are ten-thousandths of its width and height.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tagged {
+    /// Their full name.
+    pub name: String,
+    pub x: u16,
+    pub y: u16,
 }
 
 /// The longest voice message, in milliseconds.
@@ -86,6 +103,11 @@ impl File {
 
     pub fn hash(&self) -> &str {
         hash_of(&self.media)
+    }
+
+    /// Whether who is in it is within the limits.
+    pub fn has_sane_people(&self) -> bool {
+        self.people.len() <= MAX_TAGGED && self.people.iter().all(|one| one.name.len() <= 400 && one.x <= TAG_SCALE && one.y <= TAG_SCALE)
     }
 
     /// Whether it is a picture, sound or video that a page may show by itself.

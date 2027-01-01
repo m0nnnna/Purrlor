@@ -785,7 +785,7 @@ pub fn about(action: &Action) -> (Id, Option<Id>, Option<Id>) {
         Action::NsfwMark { .. } => (Id(Uuid::nil()), None, None),
         Action::EmoteShare { emote, .. } | Action::EmoteUnshare { emote } => (emote, None, None),
         Action::BugReport { report, .. } | Action::ReportCreate { report, .. } | Action::ReportClose { report, .. } => (report, None, None),
-        Action::FollowPerson { account, .. } | Action::PersonBlock { account, .. } | Action::GuestbookSign { account, .. } | Action::GuestbookRemove { account, .. } => (account, None, None),
+        Action::FollowPerson { account, .. } | Action::PersonBlock { account, .. } | Action::GuestbookSign { account, .. } | Action::CommissionAgree { account, .. } | Action::CommissionWait { account, .. } | Action::GuestbookRemove { account, .. } => (account, None, None),
         Action::StoryCreate { story, .. } | Action::StoryDelete { story } | Action::StorySeen { story } => (story, None, None),
         Action::StreamEnd { stream } | Action::StreamDelete { stream } | Action::StreamSay { stream, .. } | Action::StreamUnsay { stream, .. } | Action::StreamMute { stream, .. } => (stream, None, None),
         // How someone streams is about their account too.

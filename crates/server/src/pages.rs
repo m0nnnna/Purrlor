@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, HashMap};
 
 use purrlor_protocol::{
-    Answer, Code, File, Id, MAX_ALBUMS, MAX_BLOCKS, MAX_CAPTION, MAX_COMMENT, MAX_FRIENDS, MAX_LINE_LENGTH, MAX_PAGE_LINKS, MAX_PAGE_PICTURES, MAX_PAGE_SPACES, MAX_PIECES, MAX_RECORDS, MAX_TAGS, MAX_TRACKS,
-    MAX_WAIT, MAX_WORDS, Page, PageBlock, PageStyle, Person, SIGNATURES, Signature, decode, hash_of, is_color, is_page_link,
+    Answer, Code, File, Id, MAX_ALBUMS, MAX_BLOCKS, MAX_CAPTION, MAX_COMMENT, MAX_FRIENDS, MAX_JOBS, MAX_LINE_LENGTH, MAX_LISTED, MAX_LISTS, MAX_OFFER, MAX_OFFERS, MAX_OFFER_ABOUT, MAX_PLACES, MAX_PRICE, MAX_STAGE, MAX_STAGES, MAX_PAGE_LINKS, MAX_PAGE_PICTURES, MAX_PAGE_SPACES, MAX_PIECES, MAX_RECORDS, MAX_TAGS, MAX_TRACKS,
+    MAX_WAIT, MAX_WORDS, Page, PageBlock, PageStyle, Person, SIGNATURES, Signature, Taking, decode, hash_of, is_color, is_page_link,
 };
 use sqlx::{PgConnection, types::Uuid};
 
@@ -22,10 +22,10 @@ pub fn read(page: Option<Vec<u8>>, style: Option<Vec<u8>>) -> (Page, Option<Box<
 pub fn files_of(avatar: Option<&str>, banner: Option<&File>, page: &Page, style: Option<&PageStyle>) -> (Vec<String>, Vec<bool>) {
     let mut all: BTreeMap<String, bool> = BTreeMap::new();
     for block in &page.0 {
-        if let PageBlock::Gallery { albums, .. } = block {
-            for piece in albums.iter().flat_map(|album| &album.pieces).filter(|piece| piece.mature) {
-                all.insert(piece.file.hash().to_owned(), true);
-            }
+        match block {
+            PageBlock::Gallery { albums, .. } => all.extend(albums.iter().flat_map(|album| &album.pieces).filter(|piece| piece.mature).map(|piece| (piece.file.hash().to_owned(), true))),
+            PageBlock::Commissions { .. } => all.extend(block.files().into_iter().map(|file| (file.hash().to_owned(), true))),
+            _ => {}
         }
     }
     let open = Page(page.0.clone()).for_visitors();
@@ -54,6 +54,7 @@ fn long(text: &str, most: usize) -> bool {
 /// lines are put on one line.
 pub fn check(page: &mut Page) -> Result<()> {
     let (mut pictures, mut links, mut albums, mut pieces, mut records, mut tracks, mut books) = (0, 0, 0, 0, 0, 0, 0);
+    let (mut lists, mut listed, mut artists) = (0, 0, 0);
     let line = |text: &mut String, most: usize| {
         if long(text, most) {
             return Err(Code::TooLarge);
@@ -153,11 +154,51 @@ pub fn check(page: &mut Page) -> Result<()> {
                 }
                 words.retain(|word| words::is_one(word));
             }
+            PageBlock::Videos { lists: some, .. } => {
+                lists += some.len();
+                listed += some.iter().map(|list| list.posts.len()).sum::<usize>();
+                if some.is_empty() || some.iter().any(|list| list.posts.is_empty()) {
+                    return Err(Code::BadRequest.into());
+                }
+                for list in some {
+                    line(&mut list.title, MAX_LINE_LENGTH)?;
+                }
+            }
+            PageBlock::Commissions { note, offers, stages, jobs, .. } => {
+                artists += 1;
+                line(note, MAX_CAPTION)?;
+                if offers.len() > MAX_OFFERS || stages.len() > MAX_STAGES || jobs.len() > MAX_JOBS {
+                    return Err(Code::TooLarge.into());
+                }
+                for offer in offers.iter_mut() {
+                    line(&mut offer.name, MAX_OFFER)?;
+                    line(&mut offer.price, MAX_PRICE)?;
+                    line(&mut offer.about, MAX_OFFER_ABOUT)?;
+                    if offer.name.is_empty() || offer.price.is_empty() || offer.places > MAX_PLACES || offer.free > offer.places {
+                        return Err(Code::BadRequest.into());
+                    }
+                }
+                for stage in stages.iter_mut() {
+                    line(stage, MAX_STAGE)?;
+                }
+                let mut ids: Vec<Id> = jobs.iter().map(|job| job.id).collect();
+                ids.sort_unstable();
+                ids.dedup();
+                if ids.len() < jobs.len() || stages.iter().any(String::is_empty) || (stages.is_empty() && !jobs.is_empty()) {
+                    return Err(Code::BadRequest.into());
+                }
+                for job in jobs.iter_mut() {
+                    line(&mut job.title, MAX_LINE_LENGTH)?;
+                    if job.title.is_empty() || usize::from(job.stage) >= stages.len() {
+                        return Err(Code::BadRequest.into());
+                    }
+                }
+            }
             PageBlock::Divider { .. } => {}
             PageBlock::Unknown => return Err(Code::BadRequest.into()),
         }
     }
-    let many = page.0.len() > MAX_BLOCKS || pictures > MAX_PAGE_PICTURES || links > MAX_PAGE_LINKS || albums > MAX_ALBUMS || pieces > MAX_PIECES || records > MAX_RECORDS || tracks > MAX_TRACKS || books > 1;
+    let many = page.0.len() > MAX_BLOCKS || pictures > MAX_PAGE_PICTURES || links > MAX_PAGE_LINKS || albums > MAX_ALBUMS || pieces > MAX_PIECES || records > MAX_RECORDS || tracks > MAX_TRACKS || books > 1 || artists > 1 || lists > MAX_LISTS || listed > MAX_LISTED;
     if many { Err(Code::TooLarge.into()) } else { Ok(()) }
 }
 
@@ -185,10 +226,38 @@ pub async fn fill(app: &App, db: &mut PgConnection, owner: Id, viewer: Option<Id
                 }
             }
             PageBlock::Guestbook { words, .. } if viewer != Some(owner) => words.clear(),
+            PageBlock::Commissions { jobs, .. } => {
+                let ids: Vec<Uuid> = jobs.iter().filter_map(|job| Some(job.client.as_ref()?.account.0)).collect();
+                let people: HashMap<Id, Person> = posts::persons(app, db, &ids).await?.into_iter().map(|person| (person.account, person)).collect();
+                let agreed: Vec<(Uuid, Uuid, String)> = sqlx::query_as("select job, client, title from commission_agreed where account = $1").bind(owner.0).fetch_all(&mut *db).await?;
+                for job in jobs {
+                    let client = job.client.as_ref().and_then(|client| people.get(&client.account)).cloned();
+                    job.agreed = client.as_ref().is_some_and(|client| agreed.iter().any(|(id, who, title)| (*id, *who, title) == (job.id.0, client.account.0, &job.title)));
+                    // Who it is for is between the two until the client says that others may know.
+                    job.client = client.filter(|client| job.agreed || viewer == Some(owner) || viewer == Some(client.account));
+                }
+            }
             _ => {}
         }
     }
     Ok(())
+}
+
+/// What a page of another server says to one person alone: which of an artist's commissions are theirs.
+pub fn mine(shown: &mut Page, answer: &Page, viewer: Id) {
+    let all = |page: &Page| page.0.iter().filter_map(|block| match block { PageBlock::Commissions { jobs, .. } => Some(jobs.clone()), _ => None }).flatten().collect::<Vec<_>>();
+    let theirs = all(answer);
+    for block in &mut shown.0 {
+        let PageBlock::Commissions { jobs, .. } = block else { continue };
+        for job in jobs.iter_mut().filter(|job| job.client.is_none()) {
+            job.client = theirs.iter().find(|one| one.id == job.id).and_then(|one| one.client.clone()).filter(|client| client.account == viewer);
+        }
+    }
+}
+
+/// Whether the artist of a page takes commissions, if they are one.
+pub fn taking(page: &Page) -> Option<Taking> {
+    page.0.iter().find_map(|block| match block { PageBlock::Commissions { taking, .. } => Some(*taking), _ => None })
 }
 
 /// The guestbook on someone's stored page: only people they follow, how long one waits, and the words it refuses.

@@ -132,6 +132,7 @@ fn belongs((feed, show): Which, post: &Post) -> bool {
         // Only one's own are added here, and those are followed.
         Feed::WatchFollowing => post.video.is_some(),
         Feed::Hidden => post.hidden,
+        Feed::Liked => post.liked,
         Feed::Unknown => false,
     }
 }
@@ -456,7 +457,16 @@ impl Social {
             }
             let mut profiles = self.profiles.write();
             for known in profiles.iter_mut().filter(|known| known.profile.person.account == person.account) {
-                Rc::make_mut(&mut known.profile).following = following;
+                let there = Rc::make_mut(&mut known.profile);
+                if there.following != following {
+                    there.followers = there.followers.map(|count| (count + if following { 1 } else { -1 }).max(0));
+                }
+                there.following = following;
+            }
+            let me = app.account().map(|account| account.id);
+            let count = self.follows.peek().as_ref().map(|follows| follows.people.len() as i64);
+            for known in profiles.iter_mut().filter(|known| count.is_some() && Some(known.profile.person.account) == me) {
+                Rc::make_mut(&mut known.profile).follows = count;
             }
             drop(profiles);
             // What of theirs one may see changes with it.

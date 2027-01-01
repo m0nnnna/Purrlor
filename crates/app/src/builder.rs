@@ -5,12 +5,12 @@ use std::{collections::BTreeSet, rc::Rc};
 use dioxus::prelude::*;
 use purrlor_core::{Status, protocol::{
     Account, Action, Album, Background, Border, Effect, File, Fit, Font, MAX_ALBUMS, MAX_BIO, MAX_BLOCKS, MAX_CAPTION, MAX_COMMENT, MAX_DISPLAY, MAX_FRIENDS, MAX_LINE_LENGTH, MAX_PAGE_LINKS, MAX_PAGE_PICTURES,
-    MAX_PAGE_SPACES, MAX_PIECES, MAX_RECORDS, MAX_TAGS, MAX_TRACKS, MAX_WORD, MAX_WORDS, Page, PageBlock, PageLink, PageSpace, PageStyle, Person, Piece, Profile as Theirs, Record, Shows, Side, Stroke, Track, is_page_link,
+    MAX_PAGE_SPACES, MAX_PIECES, MAX_RECORDS, MAX_TAGS, MAX_TRACKS, MAX_WORD, MAX_WORDS, Page, PageBlock, PageLink, PageSpace, PageStyle, Person, Piece, Profile as Theirs, Record, Shows, Side, Stroke, Taking, Track, VideoList, is_page_link, MAX_LISTED, MAX_LISTS,
 }};
 use serde_json::json;
 
 use crate::{
-    dms::People, files::{self, Picture}, host, page, profile::{Banner, Head, ask, colour}, social::{Portrait, handle, home, use_social},
+    commissions::{self, EditCommissions}, dms::People, lists::EditLists, files::{self, Picture}, host, page, profile::{Banner, Head, ask, colour}, social::{Portrait, handle, home, use_social},
     state::{At, use_app}, themed::{On, Parts as Shown, Themed, contrast, font_name, name_of}, ui::{Dialog, Field, Icon, Pick, Switch, Tabs}, upload::{Chosen, Crop, use_uploads_cropped}, words,
 };
 
@@ -22,9 +22,9 @@ const PAGE: &str = "Your page";
 
 /// The page being made: each part with a number of its own, so that moving one moves its fields with it. Those on the
 /// left come first.
-type Parts = Signal<Vec<(u32, PageBlock)>>;
+pub type Parts = Signal<Vec<(u32, PageBlock)>>;
 
-fn change(mut parts: Parts, key: u32, work: impl FnOnce(&mut PageBlock)) {
+pub fn change(mut parts: Parts, key: u32, work: impl FnOnce(&mut PageBlock)) {
     if let Some((_, block)) = parts.write().iter_mut().find(|(there, _)| *there == key) {
         work(block);
     }
@@ -63,6 +63,8 @@ fn wrong_with(page: &[PageBlock]) -> Option<String> {
             }
             PageBlock::Friends { people, .. } if people.len() > MAX_FRIENDS => return Some(format!("{MAX_FRIENDS} friends fit at most.")),
             PageBlock::Spaces { spaces, .. } if spaces.len() > MAX_PAGE_SPACES => return Some(format!("{MAX_PAGE_SPACES} Spaces fit at most.")),
+            PageBlock::Videos { lists, .. } if lists.len() > MAX_LISTS || lists.iter().map(|list| list.posts.len()).sum::<usize>() > MAX_LISTED => return Some(format!("{MAX_LISTS} lists with {MAX_LISTED} videos fit at most.")),
+            PageBlock::Commissions { offers, jobs, .. } => if let Some(why) = commissions::wrong_with(offers, jobs) { return Some(why) },
             PageBlock::Unknown => return Some("One part was made with a newer version. Remove it to save the page here.".into()),
             _ => {}
         }
@@ -110,6 +112,15 @@ fn saved(parts: &[(u32, PageBlock)]) -> Vec<PageBlock> {
             }
             PageBlock::Friends { people, .. } => people.is_empty(),
             PageBlock::Spaces { spaces, .. } => spaces.is_empty(),
+            PageBlock::Videos { lists, .. } => {
+                lists.retain(|list| !list.posts.is_empty());
+                lists.iter_mut().for_each(|list| list.title = list.title.trim().into());
+                lists.is_empty()
+            }
+            PageBlock::Commissions { note, offers, stages, jobs, .. } => {
+                commissions::tidy(note, offers, stages, jobs);
+                false
+            }
             PageBlock::Guestbook { .. } | PageBlock::Divider { .. } | PageBlock::Unknown => false,
         };
         (!empty).then_some(block)
@@ -133,7 +144,7 @@ fn looks() -> Vec<(&'static str, PageStyle)> {
 }
 
 #[component]
-pub fn EditProfile() -> Element {
+pub fn EditProfile(#[props(default)] page: bool) -> Element {
     let app = use_app();
     let social = use_social();
     let addresses = use_context::<files::Addresses>();
@@ -162,7 +173,7 @@ pub fn EditProfile() -> Element {
             match had() {
                 None => rsx! { p { class: "body quiet", "Loading…" } },
                 Some(Err(code)) => rsx! { p { class: "body wrong", "{words::why(code)}" } },
-                Some(Ok(profile)) => rsx! { Editor { profile, changed, leave } },
+                Some(Ok(profile)) => rsx! { Editor { profile, changed, leave, page } },
             }
         }
     }
@@ -201,11 +212,11 @@ fn PublicSwitch() -> Element {
 }
 
 #[component]
-fn Editor(profile: Rc<Theirs>, changed: Signal<bool>, leave: EventHandler<()>) -> Element {
+fn Editor(profile: Rc<Theirs>, changed: Signal<bool>, leave: EventHandler<()>, page: bool) -> Element {
     let app = use_app();
     let social = use_social();
     let addresses = use_context::<files::Addresses>();
-    let at = use_signal(|| ABOUT);
+    let at = use_signal(|| if page { PAGE } else { ABOUT });
     let mut previewing = use_signal(|| false);
     let display = use_signal(|| profile.person.display.clone());
     let mut bio = use_signal(|| profile.bio.clone());
@@ -526,6 +537,7 @@ fn PageParts(parts: Parts) -> Element {
     let count = all.len();
     let has = |wanted: fn(&PageBlock) -> bool| all.iter().any(|(_, block)| wanted(block));
     let (song, book) = (has(|block| matches!(block, PageBlock::Song { .. })), has(|block| matches!(block, PageBlock::Guestbook { .. })));
+    let artist = has(|block| matches!(block, PageBlock::Commissions { .. }));
     let (title, left, right) = (String::new, Side::Left, Side::Right);
     rsx! {
         p { class: "quiet", "Your parts stand beside your posts on a wide screen, and under “Page” on a phone. Anyone with an account here can see them, and anyone at all if your page is shown to people who aren’t signed in." }
@@ -574,6 +586,10 @@ fn PageParts(parts: Parts) -> Element {
                 button { class: "wide", r#type: "button", onclick: move |_| add(PageBlock::Spaces { title: title(), side: left, spaces: vec![] }), "Add Spaces" }
                 if !book {
                     button { class: "wide", r#type: "button", onclick: move |_| add(PageBlock::Guestbook { title: title(), side: right, followed: false, wait: 0, words: vec![] }), "Add a guestbook" }
+                }
+                button { class: "wide", r#type: "button", onclick: move |_| add(PageBlock::Videos { title: title(), side: right, lists: vec![VideoList::default()] }), "Add your videos" }
+                if !artist {
+                    button { class: "wide", r#type: "button", onclick: move |_| add(PageBlock::Commissions { title: title(), side: right, taking: Taking::Closed, note: String::new(), offers: vec![], stages: commissions::first_stages(), jobs: vec![] }), "Add commissions" }
                 }
                 button { class: "wide", r#type: "button", onclick: move |_| add(PageBlock::Divider { side: left, stroke: Stroke::Line }), "Add a line" }
             }
@@ -628,6 +644,8 @@ fn Part(id: u32, parts: Parts, block: PageBlock) -> Element {
                 oninput: move |new: String| change(parts, id, |block| if let PageBlock::Guestbook { words, .. } = block { *words = new.lines().map(|word| word.trim().chars().take(MAX_WORD).collect::<String>()).filter(|word| !word.is_empty()).take(MAX_WORDS).collect() })
             }
         },
+        PageBlock::Videos { lists, .. } => rsx! { EditLists { id, parts, lists } },
+        PageBlock::Commissions { taking, note, offers, stages, jobs, .. } => rsx! { EditCommissions { id, parts, taking, note, offers, stages, jobs } },
         PageBlock::Divider { stroke, .. } => rsx! {
             Pick { label: "Looks like", inline: true, at: if stroke == Stroke::Dots { "dots" } else { "line" }, options: vec![("line".into(), "a line".into()), ("dots".into(), "dots".into())],
                 onpick: move |new: String| change(parts, id, |block| if let PageBlock::Divider { stroke, .. } = block { *stroke = if new == "dots" { Stroke::Dots } else { Stroke::Line } }) }
@@ -896,7 +914,7 @@ pub fn Choose(id: &'static str, label: &'static str, #[props(default)] many: boo
 
 /// A field that is filled once. What is typed in it is the truth from then on.
 #[component]
-fn Line(id: String, label: String, value: String, #[props(default)] long: bool, #[props(default = MAX_LINE_LENGTH)] most: usize, oninput: EventHandler<String>) -> Element {
+pub fn Line(id: String, label: String, value: String, #[props(default)] long: bool, #[props(default = MAX_LINE_LENGTH)] most: usize, oninput: EventHandler<String>) -> Element {
     let first = use_hook(|| value.clone());
     // An address can be longer than a name.
     let most = (long && most > MAX_LINE_LENGTH || !long && label != "Address" && !label.contains("Link") && !label.contains("leads")).then_some(most as i64);

@@ -1,7 +1,7 @@
 //! Files on their way up. The page holds them and sends them (`page.js`, `attach`); this knows how far each
 //! is and asks the server where each may go.
 use dioxus::prelude::*;
-use purrlor_core::protocol::{Answer, ByteBuf, Code, File, Id, MAX_FILES, Query, Voice};
+use purrlor_core::protocol::{Answer, ByteBuf, Code, File, Id, MAX_FILES, Query, Shows, Voice};
 use serde_json::{Value, json};
 
 use crate::{host, page::{self, use_page}, state::{App, use_app}, ui::{Dialog, Icon}, video::is_playable, words};
@@ -39,7 +39,7 @@ impl Sending {
 
 /// The files that are waiting to be sent with what is written.
 #[component]
-pub fn Chosen(files: Signal<Vec<Sending>>) -> Element {
+pub fn Chosen(files: Signal<Vec<Sending>>, ontag: Option<EventHandler<u64>>) -> Element {
     let mut files = files;
     if files.read().is_empty() {
         return rsx! {};
@@ -55,6 +55,9 @@ pub fn Chosen(files: Signal<Vec<Sending>>) -> Element {
                         small { {crate::files::bytes(one.size)} }
                     } else {
                         progress { max: "{one.size}", value: "{one.sent}", "aria-label": "Sending {one.name}" }
+                    }
+                    if let (Some(ontag), Some(file)) = (ontag, one.file.as_ref().filter(|file| file.shown_as() == Shows::Picture)) {
+                        button { class: "link", r#type: "button", "aria-label": "Tag people in {one.name}", onclick: move |_| ontag.call(one.key), if file.people.is_empty() { "Tag people" } else { "{file.people.len()} tagged" } }
                     }
                     button { class: "plain", r#type: "button", "aria-label": "Remove {one.name}",
                         onclick: move |_| {

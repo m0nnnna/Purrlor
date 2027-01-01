@@ -2,12 +2,12 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use purrlor_core::{protocol::{Action, Audience, File, Id, MAX_POST_FILES, MAX_TEXT, MAX_TITLE, Permission, Post, Shows}, text};
+use purrlor_core::{protocol::{Action, Audience, File, Id, MAX_POST_FILES, MAX_TEXT, MAX_TITLE, Permission, Post, Shows, Tagged}, text};
 use serde_json::{Value, json};
 
 use crate::{
     chat::done, emotes::{self, Emotes, Picker, Suggestions}, mentions::{self, Offer, Offers}, nsfw::Toggle, page, social::{allowed, audience_name, audiences, handle, home, timed_out, use_social},
-    state::{App, use_app}, ui::{Field, Icon, Pick}, upload::{Chosen, Sending, limit, use_uploads_checked},
+    state::{App, use_app}, tags::Tagger, ui::{Field, Icon, Pick}, upload::{Chosen, Sending, limit, use_uploads_checked},
     video::{ThumbChoice, is_playable, part, use_thumbnail},
 };
 
@@ -40,9 +40,9 @@ pub fn emotes_of(app: App, space: Option<Id>) -> Vec<purrlor_core::protocol::Emo
 }
 
 /// Who of these names fits what has been begun.
-fn fitting(begun: &str, names: impl Iterator<Item = String>, me: &str, home: &str) -> Vec<Offer> {
+fn fitting(begun: &str, names: Vec<String>, me: &str, home: &str) -> Vec<Offer> {
     let wanted = begun.to_lowercase();
-    let mut all: Vec<String> = names.filter(|name| name != me).map(|name| handle(&name, home)).filter(|name| name.starts_with(&wanted)).collect();
+    let mut all: Vec<String> = names.into_iter().filter(|name| name != me).map(|name| handle(&name, home)).filter(|name| name.starts_with(&wanted)).collect();
     all.sort_unstable();
     all.dedup();
     all.into_iter().take(8).map(|write| Offer { write, about: String::new() }).collect()
@@ -136,16 +136,20 @@ pub fn Writer(
             social.load_follows(app, addresses);
         }
     });
-    let offers = move |text: &str| {
-        let begun = text::mention_begun(text)?.to_owned();
+    let around = move || {
         app.changed();
         let last = space.or_else(|| app.note("last").and_then(|last| last.parse().ok()));
         let mut names: Vec<String> = last.map(|space| app.crowd(space).0.keys().cloned().collect()).unwrap_or_default();
         if space.is_none() {
             names.extend(social.follows.read().iter().flat_map(|follows| &follows.people).map(|person| person.name.clone()));
         }
+        names
+    };
+    let mut tagging = use_signal(|| None::<u64>);
+    let offers = move |text: &str| {
+        let begun = text::mention_begun(text)?.to_owned();
         let me = app.account()?.name;
-        let found = fitting(&begun, names.into_iter(), &me, &home(app));
+        let found = fitting(&begun, around(), &me, &home(app));
         (!found.is_empty()).then_some((begun, found))
     };
 
@@ -196,7 +200,7 @@ pub fn Writer(
             if let Some((begun, found)) = offered {
                 Offers { field: field.clone(), begun, found }
             }
-            Chosen { files }
+            Chosen { files, ontag: move |key| { social.load_follows(app, addresses); tagging.set(Some(key)); } }
             div { class: "under",
                 if attach {
                     button { class: "tool", r#type: "button", title: "Add pictures or videos", "aria-label": "Add pictures or videos", "data-pick": "{id}", "data-accept": "image/png,image/jpeg,image/gif,image/webp,video/mp4,video/webm,video/ogg", Icon { name: "attach" } }
@@ -206,6 +210,13 @@ pub fn Writer(
                     small { class: if left < 0 { "left over" } else { "left" }, "{left}" }
                 }
                 button { class: "main", disabled: nothing || waiting || left < 0, "{button}" }
+            }
+        }
+        if let Some((key, file)) = tagging().and_then(|key| Some((key, files.read().iter().find(|one| one.key == key)?.file.clone()?))) {
+            Tagger { key: "{key}", file, offers: move |begun: String| fitting(&begun, around(), "", &home(app)), onclose: move |()| tagging.set(None),
+                onchange: move |people: Vec<Tagged>| if let Some(file) = files.write().iter_mut().find(|one| one.key == key).and_then(|one| one.file.as_mut()) {
+                    file.people = people;
+                },
             }
         }
     }
@@ -406,7 +417,7 @@ mod tests {
     #[test]
     fn people_are_offered_once_and_not_oneself() {
         let names = ["@mochi:x", "@miso:x", "@miso:x", "@mimi:y", "@luna:x"].map(String::from);
-        let offered: Vec<String> = fitting("Mi", names.into_iter(), "@mochi:x", "x").into_iter().map(|offer| offer.write).collect();
+        let offered: Vec<String> = fitting("Mi", names.to_vec(), "@mochi:x", "x").into_iter().map(|offer| offer.write).collect();
         assert_eq!(offered, ["mimi:y", "miso"]);
     }
 }

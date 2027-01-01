@@ -230,7 +230,7 @@ export async function fill(at) {
   await luna.send(hers, 'xyz.nekous.post', { body: '', 'xyz.nekous.repost_of': copy });
   await luna.send(hers, 'xyz.nekous.post', { body: 'Look at this', 'xyz.nekous.repost_of': copy });
   await luna.send(hers, 'xyz.nekous.post', { body: '', 'xyz.nekous.repost_of': { ...copy, eventId: removed } });
-  await mochi.send(inside, 'xyz.nekous.post', { body: 'Only for the café', 'xyz.nekous.attachments': [{ kind: 'image', file: await mochi.hide(png(200, 100, [10, 200, 200])), name: 'cup.png', info: info('image/png', 200, 100) }] });
+  await mochi.send(inside, 'xyz.nekous.post', { body: 'Only for the café', 'xyz.nekous.attachments': [{ kind: 'image', file: await mochi.hide(png(200, 100, [10, 200, 200])), name: 'cup.png', info: info('image/png', 200, 100), tags: [{ user_id: luna.id, x: 2500, y: 99999 }, { user_id: '@friend:other.example', x: 1, y: 1 }] }] });
   await mochi.keep('xyz.nekous.private_posts', { items: [{ id: 'p1', spaceId: '', body: 'Dear diary', createdAt: Date.now() - 86_400_000 }] });
   for (const someone of [luna, felix, felix]) await react(someone, mine, post, '❤️');
   await react(felix, mine, post, '😂');
@@ -249,8 +249,14 @@ export async function fill(at) {
     { id: 'a', type: 'text', title: 'Hi', body: 'I am **Mochi**' }, { id: 'b', type: 'links', items: [{ label: 'Site', url: 'https://purr.example/' }, { label: 'Bad', url: 'javascript:alert(1)' }] },
     { id: 'c', type: 'image', url: orange, caption: 'Me' }, { id: 'd', type: 'gallery', ratings: true, albums: [{ id: 'x', title: 'Art', pieces: [{ url: blue, tags: [], rating: 'general' }, { url: pink, tags: [], rating: 'mature' }] }] },
     { id: 'e', type: 'music', albums: [{ id: 'm', tracks: [{ url: await mochi.upload(Buffer.concat([Buffer.from('ID3'), Buffer.alloc(200)]), 'audio/mpeg'), mimetype: 'audio/mpeg', title: 'Purr' }] }] }, { id: 'f', type: 'guestbook', who: 'everyone', slowmode: 30, blockedWords: ['dog'] },
-    { id: 'g', type: 'song', url: 'https://youtu.be/dQw4w9WgXcQ' }, { id: 'h', type: 'friends', users: [luna.id, '@friend:other.example'] }, { id: 'i', type: 'spaces', spaces: [{ roomId: space, name: 'The café' }] }, { id: 'j', type: 'commissions' },
+    { id: 'g', type: 'song', url: 'https://youtu.be/dQw4w9WgXcQ' }, { id: 'h', type: 'friends', users: [luna.id, '@friend:other.example'] }, { id: 'i', type: 'spaces', spaces: [{ roomId: space, name: 'The café' }] }, { id: 'j', type: 'commissions', title: 'Art' },
+    { id: 'k', type: 'videos', playlists: [{ id: 'p', title: 'Films', videoIds: ['videovideovideo1', 'gone', 'videovideovideo2'] }, { id: 'q', videoIds: ['gone'] }] },
   ] });
+  await mochi.state(mine, 'xyz.nekous.commission_status', { status: 'waitlist', note: 'Back soon' });
+  await mochi.state(mine, 'xyz.nekous.commission_prices', { types: [{ id: 't', name: 'Icon', price: 'from 20', example: orange, slots: { open: 9, total: 3 } }, { id: 'u', name: 'No price' }] });
+  await mochi.state(mine, 'xyz.nekous.commission_queue', { stages: ['Sketch', 'Done'], slots: [{ id: 's1', title: 'Two cats', stage: 7, client: luna.id }, { id: 's2', title: 'A dog', stage: 0, client: '@friend:other.example' }] });
+  for (const agree of [false, true]) await luna.send(mine, 'xyz.nekous.commission_consent', { slot_id: 's1', title: 'Two cats', agree });
+  await luna.keep('xyz.nekous.commission_alerts', { users: [mochi.id, '@friend:other.example'] });
   await luna.send(mine, 'xyz.nekous.guestbook', { body: 'I was here' });
   await luna.keep('xyz.nekous.follows', { users: [mochi.id, `@nobody:${DOMAIN}`, '@friend:other.example'], spaces: [space] });
 

@@ -35,12 +35,13 @@ app keeps data for it, its import (`docs/importing.md`).
 - [x] Muting one post
 
 ## People and pages
-- [ ] Followers, and whom someone follows
-- [ ] Posts one has liked
+- [x] Followers, and whom someone follows
+- [x] Posts one has liked
 - [x] Badges: coloured pills that admins give and people arrange
-- [ ] Commissions on a page: offers, requests, and hearing of them
-- [ ] Lists of videos on a page
-- [ ] Tagging people in pictures
+- [x] Commissions on a page: offers, requests, and hearing of them
+- [x] Lists of videos on a page
+- [x] Tagging people in pictures
+- [ ] A link to one picture, song or kind of commission on a page
 
 ## Calls
 - [ ] Watch Together and Listen Together

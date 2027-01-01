@@ -272,6 +272,8 @@ pub async fn store_profile(app: &App, db: &mut PgConnection, peer: &Peer, profil
             PageBlock::Song { url, player, .. } => *player = crate::embed::player_of(url),
             PageBlock::Spaces { spaces, .. } => spaces.iter_mut().for_each(|space| space.server = Some(space.server.take().unwrap_or_else(|| peer.domain.clone()))),
             PageBlock::Friends { people, .. } => people.retain(|person| person.display.chars().count() <= MAX_DISPLAY && person.name.len() <= 400),
+            // Everyone here is shown this copy, so only names that everyone may know are in it.
+            PageBlock::Commissions { jobs, .. } => jobs.iter_mut().filter(|job| !job.agreed || job.client.as_ref().is_some_and(|client| client.display.chars().count() > MAX_DISPLAY || client.name.len() > 400)).for_each(|job| (job.client, job.agreed) = (None, false)),
             _ => {}
         }
     }
@@ -294,7 +296,7 @@ pub async fn store_profile(app: &App, db: &mut PgConnection, peer: &Peer, profil
 }
 
 fn sane(post: &Post) -> bool {
-    post.text.chars().count() <= MAX_TEXT && post.files.len() <= MAX_POST_FILES && post.embeds.len() <= 20 && post.mentions.len() <= 100 && post.at > 0
+    post.text.chars().count() <= MAX_TEXT && post.files.len() <= MAX_POST_FILES && post.files.iter().all(File::has_sane_people) && post.embeds.len() <= 20 && post.mentions.len() <= 100 && post.at > 0
         && post.video.as_ref().is_none_or(|video| video.title.chars().count() <= MAX_TITLE && !video.title.trim().is_empty())
 }
 

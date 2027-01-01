@@ -41,12 +41,12 @@ The order to do it in on a server that people use, and the way back: [switching.
 
 | | |
 |---|---|
-| Accounts | name, display name, bio, colour, their own words for “typing”, picture, banner and page, with its look, song, music, galleries, friends, Spaces and guestbook. The owner is asked to look it over in the new editor. A name with characters that names can't have here gets others, which the importer lists; both work for signing in. Closed accounts keep their name, and nobody can sign in to them |
+| Accounts | name, display name, bio, colour, their own words for “typing”, picture, banner and page, with its look, song, music, galleries, lists of videos, friends, Spaces, guestbook and commissions with their prices, queue, who agreed to be named and who waits for them. The owner is asked to look it over in the new editor. A name with characters that names can't have here gets others, which the importer lists; both work for signing in. Closed accounts keep their name, and nobody can sign in to them |
 | Spaces | name, topic, picture, members with nicknames, bans, blocked words, emotes and stickers, the news and who has seen it, and the order each person had them in. Its owner is who made it, or else the highest there |
 | Roles | the levels become Moderator and Admin and the Space's own roles, each allowed what its level was |
 | Channels | order, categories, topics, slowmode, NSFW, no players, who can see and write. Someone let into a private channel gets a role for it |
 | Messages | with their date, author, edits and what they said before, replies, threads, reactions, pins, polls with votes, mentions, files and voice messages |
-| Posts | with pictures, likes, comments and their likes, reposts, and who can see them; the one pinned to a profile; private posts; videos with their views |
+| Posts | with pictures, likes, who is in them, comments and their likes, reposts, and who can see them; the one pinned to a profile; private posts; videos with their views |
 | Pages for people who aren't signed in | who switched theirs on, and whom an admin hid. A page that an admin kept off is off, but its owner can switch it on here |
 | Who follows and blocks whom | among the people of this server |
 | Webhooks | with their secrets, so what posts to one goes on doing so at the address it has, as long as the new server is at the old app's address |
@@ -68,8 +68,8 @@ only does of what someone here looked at lately; the importer counts the rest.
 hearts from one person, reactions that are neither an emoji nor an emote, reposts of what is gone, and
 stories, streams and replays, which last days at most, and files an admin took down.
 
-**Kept for later** in the table `old_data`: commissions and lists of videos on a page, which have no part here, what people without an
-account here wrote in guestbooks, and every page as it was, with their files.
+**Kept for later** in the table `old_data`: what people without an account
+here wrote in guestbooks, and every page as it was, with their files.
 
 Levels below zero (people muted in one channel) and accounts that ran the old server are named in the log or left to the
 admin: nobody becomes an admin of the new server by themselves.
