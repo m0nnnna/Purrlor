@@ -1,5 +1,6 @@
 target/
 deploy/nginx.conf
+deploy/switch/
 deploy/.push-to
 # The server's own Terms of Service: never in git, so that an update can't touch them.
 deploy/custom/

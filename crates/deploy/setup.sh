@@ -10,6 +10,8 @@
 #
 # Every question can be answered in the environment instead, which is how dev/deploy.test.sh runs it:
 #   SETUP_DOMAIN  SETUP_HTTPS (here|front)  SETUP_BIND  SETUP_CALLS SETUP_STREAMS (yes|no)  SETUP_CALLS_DOMAIN  SETUP_IP
+#   SETUP_OLD (yes|no: an old Purrlor is to be brought over)  SETUP_ORIGIN (where to try it until then)  SETUP_OLD_AT (the
+#   address nginx reaches the old one at)  SETUP_ROOM (skip)  SETUP_RTC_TCP SETUP_RTC_UDP SETUP_RTMP_PORT SETUP_WEBRTC_PORT (ports)
 #   SETUP_CHANNEL (stable|edge|build)  SETUP_RELAY (a server's name|none|own)  SETUP_SIGN_UP (on|off)  SETUP_ADMIN  SETUP_ADMIN_PASSWORD  SETUP_BACKUPS SETUP_FIREWALL (yes|no)
 set -euo pipefail
 
@@ -49,16 +51,27 @@ yes_to() {
 # secret KEY -> a new one, unless there is one: running this again keeps what there is.
 secret() { [ -n "$(env_get "$1")" ] || env_set "$1" "$(openssl rand -hex 32)"; }
 
-# Whether something listens on a TCP port of this machine.
+# What Docker's containers have of this machine's ports, also those that stand still: "8080 80/tcp".
+DOCKERS=""
+# taken PORT [udp] -> whether something has that port of this machine.
 taken() {
-  if have ss; then [ -n "$(ss -Hltn "sport = :$1" 2>/dev/null)" ]; else (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; fi
+  ! grep -Eq "^$1 [0-9]+/${2:-tcp}\$" <<<"$DOCKERS" || return 0
+  if have ss; then [ -n "$(ss "$([ -z "${2:-}" ] && echo -Hltn || echo -Hlun)" "sport = :$1" 2>/dev/null)" ]
+  else [ -z "${2:-}" ] && (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; fi
 }
 
-# free KEY FIRST -> .env gets the first free port from FIRST on, unless it has one.
+# free KEY FIRST [udp] [WANTED] -> .env gets the port that is WANTED, or else the first free one from FIRST on, unless it has one.
 free() {
   local port="$2"
+  if [ -n "${4:-}" ]; then
+    [ "$4" != "$(env_get "$1")" ] || return 0
+    { printf '%s' "$4" | grep -Eq '^[0-9]{1,5}$' && [ "$4" -ge 1 ] && [ "$4" -le 65535 ]; } || die "'$4' isn't a port."
+    ! taken "$4" "${3:-}" || die "Port $4 is taken on this machine."
+    env_set "$1" "$4"
+    return 0
+  fi
   [ -z "$(env_get "$1")" ] || return 0
-  while taken "$port"; do port=$((port + 1)); done
+  while taken "$port" "${3:-}"; do port=$((port + 1)); done
   env_set "$1" "$port"
 }
 
@@ -76,6 +89,51 @@ install_packages() {
   esac
 }
 for tool in curl openssl git; do have "$tool" || install_packages "$tool" ca-certificates; done
+
+ROOT="$(git -c safe.directory='*' -C "$DIR" rev-parse --show-toplevel 2>/dev/null || dirname "$(dirname "$DIR")")"
+# A Purrlor before this one that runs here, on Matrix: the folder it is in, and the address it has for what's in front.
+TODAY="" TODAY_AT=""
+# look_around -> those two, and what Docker's containers have. Stops if something here isn't to be touched. Nothing was
+# changed yet when it is first asked.
+look_around() {
+  local project there link
+  if have docker && docker info >/dev/null 2>&1; then
+    DOCKERS="$(docker ps -aq | xargs -r docker inspect -f '{{range $inside, $all := .HostConfig.PortBindings}}{{range $all}}{{.HostPort}} {{$inside}}{{"\n"}}{{end}}{{end}}' 2>/dev/null || true)"
+    there="$(docker ps -a --filter label=com.docker.compose.service=token-server --format '{{.Label "com.docker.compose.project.config_files"}} {{.Ports}}' 2>/dev/null | grep -m1 '/deploy/docker-compose.yml ' || true)"
+    TODAY="${there%%/deploy/docker-compose.yml *}"
+    TODAY_AT="$(printf '%s' "${there##*/deploy/docker-compose.yml }" | sed -n 's/^\([0-9.]*\):3001->.*/\1/p')"
+    # Another server of the rebuild. Its name for Docker is the one this would have, so this would take its place, and lock
+    # itself out of the database there.
+    project="$(env_get COMPOSE_PROJECT_NAME)"
+    project="${project:-${COMPOSE_PROJECT_NAME:-purrlor-next}}"
+    while IFS= read -r there; do
+      [ -z "$there" ] || [ "$(readlink -f "$there")" = "$DIR" ] || [ ! -e "$there/compose.yml" ] || another "$there"
+    done < <(docker ps -a --filter "label=com.docker.compose.project=$project" --format '{{.Label "com.docker.compose.project.working_dir"}}' 2>/dev/null | sort -u)
+    if [ -z "$(env_get POSTGRES_PASSWORD)" ] && docker volume ls -q 2>/dev/null | grep -qx "${project}_database"; then
+      die "Docker still has the data of a server that was here before (the volume ${project}_database), and its password isn't in
+$ENV_FILE. Nothing was changed. If that server is to go on, put its .env back there. If not, delete what it left:
+docs/server.md, \"Removing a server\", says how and what is lost."
+    fi
+  fi
+  for link in purrlor purrlor-next; do
+    there="$(readlink -f "$BIN_DIR/$link" 2>/dev/null || true)"
+    # Only this one has an env.sh beside it. The Purrlor before it hasn't.
+    [ ! -e "$there" ] || [ "$there" = "$DIR/purrlor" ] || [ ! -f "$(dirname "$there")/env.sh" ] || another "$(dirname "$there")"
+    [ -n "$TODAY" ] || case "$there" in */deploy/purrlor) [ -f "$(dirname "$there")/env.sh" ] || [ ! -e "$there" ] || TODAY="${there%/deploy/purrlor}" ;; esac
+  done
+  if [ -n "$TODAY" ] && [ "$(readlink -f "$TODAY")" = "$(readlink -f "$ROOT")" ]; then
+    die "$ROOT is the folder that today's Purrlor runs from, and updates of either would move the other. Nothing was changed.
+Get this one a folder of its own: git clone $(git -c safe.directory='*' -C "$DIR" remote get-url origin 2>/dev/null || echo '<where it comes from>') $ROOT-next
+Then: sudo bash $ROOT-next/crates/deploy/setup.sh"
+  fi
+}
+# another FOLDER -> there is another server of the rebuild on this machine, in that folder.
+another() {
+  die "There is another server of this Purrlor on this machine already, in $1. Two would share their
+containers, data and nightly jobs, so nothing was changed. To bring that one up to date: sudo $1/purrlor update
+To have a new one instead, remove that one first: docs/server.md, \"Removing a server\", says how and what is lost."
+}
+look_around
 
 # What it follows: the releases or every change on master, whose images are downloaded, or else the branch that was
 # cloned, which is built here. SETUP_IMAGES is a folder with an image from push.sh instead.
@@ -113,6 +171,12 @@ if [ -z "$(env_get PURRLOR_DOMAIN)" ] && [ -z "${SETUP_IMAGES:-}" ]; then
 fi
 BUILDS=1
 case "${SETUP_IMAGES:-$(env_get PURRLOR_IMAGES)}" in /*) BUILDS=0 ;; "") [ -z "$CHANNEL" ] || BUILDS=0 ;; esac
+# Today's Purrlor is in use meanwhile, and a build takes all there is of the machine for a long time.
+if [ -n "$TODAY" ] && [ "$BUILDS" -eq 1 ] && [ "${SETUP_CHANNEL-none}" != "" ] && [ -z "$(env_get POSTGRES_PASSWORD)" ]; then
+  die "This branch has no image to download, so it would be built here, while people use today's Purrlor on this machine. Build
+it on another one with crates/deploy/push.sh, and give the folder: sudo SETUP_IMAGES=<folder> bash $DIR/setup.sh
+To build it here all the same: SETUP_CHANNEL=build"
+fi
 MEMORY=$(awk '/^MemTotal:|^SwapTotal:/ { sum += $2 } END { print int(sum / 1024) }' /proc/meminfo)
 echo "  memory and swap: $MEMORY MB"
 [ "$BUILDS" -eq 0 ] || [ "$MEMORY" -ge 3500 ] || warn "Building Purrlor here needs about 4 GB of memory and swap together. Add swap, or the build may be killed."
@@ -128,7 +192,45 @@ fi
 docker compose version >/dev/null 2>&1 || die "Docker is here but 'docker compose' isn't: install the compose plugin, then run this again."
 for _ in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 1; done
 docker info >/dev/null 2>&1 || die "Docker's daemon isn't running."
+# What Alpine has as a package of its own, and builds need.
+if [ "$BUILDS" -eq 1 ] && [ "$OS" = alpine ] && ! docker buildx version >/dev/null 2>&1; then install_packages docker-cli-buildx; fi
 echo "  ok   Docker"
+
+# An old Purrlor comes here with everything, and if it runs on this machine, both do for a while. Whether there is room is
+# known before anything is fetched: today's data, five times in all. Two backups and one unpacked, the copy of it that the
+# import reads and people sign in against, and what comes along.
+LIVES="$(env_get PURRLOR_TRIAL)"
+[ -z "$TODAY" ] || echo "  Today's Purrlor runs here too, in $TODAY. Nothing of it is touched."
+if [ -z "$(env_get PURRLOR_DOMAIN)" ]; then
+  if yes_to SETUP_OLD "Will an old Purrlor (the one on Matrix) be brought over to this server?" "$([ -n "$TODAY" ] && echo yes || echo no)"; then LIVES=yes; fi
+fi
+if [ -n "$LIVES" ] && [ -n "$TODAY" ] && [ -z "$(env_get POSTGRES_PASSWORD)" ] && [ "${SETUP_ROOM:-}" != skip ]; then
+  gb() { awk -v kb="$1" 'BEGIN { printf "%.1f GB", kb / 1048576 }'; }
+  room() { df -Pk "$1" | awk 'NR == 2 { print $4 }'; }
+  disk() { df -Pk "$1" | awk 'NR == 2 { print $1 }'; }
+  holds=0
+  while IFS= read -r folder; do
+    [ -d "$folder" ] || continue
+    holds=$((holds + $(du -sk "$folder" 2>/dev/null | awk '{ print $1 }')))
+  done < <(docker ps -a --filter label=com.docker.compose.service=matrix --format '{{.Label "com.docker.compose.project.config_files"}} {{.ID}}' | grep -F "$TODAY/deploy/docker-compose.yml " | sed 's/.* //' \
+    | xargs -r docker inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{.Source}}{{"\n"}}{{end}}{{end}}' 2>/dev/null | sort -u || true)
+  docked="$(docker info -f '{{.DockerRootDir}}' 2>/dev/null || true)"
+  [ -d "$docked" ] || docked="$DIR"
+  # Docker's disk gets 2 GB of images besides.
+  in_docker=$((holds * 2 + 2 * 1048576)) in_files=$((holds * 3 + 1048576))
+  echo "  today's Purrlor holds $(gb "$holds")"
+  short() { # FOLDER NEEDED
+    local free; free="$(room "$1")"
+    echo "  moving it takes up to $(gb "$2") on the disk with $1, which has $(gb "$free") free"
+    [ "$free" -ge "$2" ] || die "$(gb $(($2 - free))) are missing there. Nothing was changed. Free that much (old backups in $TODAY/backups, perhaps), or put in
+another disk. If you know better: SETUP_ROOM=skip"
+  }
+  if [ "$(disk "$docked")" = "$(disk "$DIR")" ]; then short "$DIR" $((in_docker + in_files)); else short "$docked" "$in_docker"; short "$DIR" "$in_files"; fi
+  # PostgreSQL, the server, LiveKit, MediaMTX and the old server's copy.
+  spare=$(awk '/^MemAvailable:|^SwapFree:/ { sum += $2 } END { print int(sum / 1024) }' /proc/meminfo)
+  echo "  memory and swap that nothing uses: $spare MB, of which both together need about 1500"
+  [ "$spare" -ge 1500 ] || die "$((1500 - spare)) MB of memory are missing for both at once. Nothing was changed. Add swap. If you know better: SETUP_ROOM=skip"
+fi
 
 # ---------------------------------------------------------------------------
 say "Settings ($ENV_FILE)"
@@ -143,7 +245,7 @@ chmod 600 "$ENV_FILE"
 
 # The Purrlor before this one, if it's here, owns the name `purrlor` and its usual ports.
 NAME=purrlor
-if [ -e "$BIN_DIR/purrlor" ] && [ "$(readlink -f "$BIN_DIR/purrlor")" != "$DIR/purrlor" ]; then
+if [ -n "$TODAY" ] || { [ -e "$BIN_DIR/purrlor" ] && [ "$(readlink -f "$BIN_DIR/purrlor")" != "$DIR/purrlor" ]; }; then
   NAME=purrlor-next
   echo "  Another purrlor is installed here, so this one's command is purrlor-next. That one isn't touched."
 fi
@@ -158,8 +260,23 @@ else
   ask SETUP_DOMAIN "Server name"
   DOMAIN="$(printf '%s' "$SETUP_DOMAIN" | tr '[:upper:]' '[:lower:]')"
   printf '%s' "$DOMAIN" | grep -Eq '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$' || die "'$DOMAIN' isn't a domain name."
+  # Until the old one has moved in, its own address leads to it, so this one needs another to be tried at.
+  if [ -n "$LIVES" ]; then
+    echo "  Until the day of the switch $DOMAIN goes on leading to the old one, so this one needs another address to be"
+    echo "  tried at: a second DNS record, and a certificate for it where your HTTPS is."
+    ask SETUP_ORIGIN "Address to try it at" "new.$DOMAIN"
+    case "$SETUP_ORIGIN" in
+      http://localhost:*) TRIAL="$SETUP_ORIGIN" ;;
+      *) TRIAL="${SETUP_ORIGIN#https://}"; TRIAL="https://$(printf '%s' "${TRIAL%/}" | tr '[:upper:]' '[:lower:]')" ;;
+    esac
+    printf '%s' "${TRIAL#*://}" | grep -Eq '^[a-z0-9.-]+(:[0-9]+)?$' || die "'$SETUP_ORIGIN' isn't an address."
+    [ "$TRIAL" != "https://$DOMAIN" ] || die "$DOMAIN leads to the old one until the switch. Give another, such as new.$DOMAIN"
+    env_set PURRLOR_TRIAL "$TRIAL"
+    env_set PURRLOR_ORIGIN "$TRIAL"
+  fi
   env_set PURRLOR_DOMAIN "$DOMAIN"
 fi
+TRIAL="$(env_get PURRLOR_TRIAL)"
 [ -n "$(env_get PURRLOR_ORIGIN)" ] || env_set PURRLOR_ORIGIN "https://$DOMAIN"
 [ -n "$(env_get COMPOSE_PROJECT_NAME)" ] || env_set COMPOSE_PROJECT_NAME "${COMPOSE_PROJECT_NAME:-purrlor-next}"
 secret POSTGRES_PASSWORD
@@ -173,13 +290,15 @@ if [ -z "$(env_get PURRLOR_HTTPS_HERE)" ]; then
   case "$SETUP_HTTPS" in here) env_set PURRLOR_HTTPS_HERE yes ;; front) env_set PURRLOR_HTTPS_HERE no ;; *) die "'$SETUP_HTTPS' is neither here nor front." ;; esac
 fi
 HERE="$(env_get PURRLOR_HTTPS_HERE)"
+if [ "$HERE" = yes ] && [ -n "$TRIAL" ] && [ "$(env_get PURRLOR_ORIGIN)" = "$TRIAL" ]; then env_set PURRLOR_SITE "${TRIAL#*://}"; fi
 
 # Where it sends to: this machine itself, or its address in the local network.
 if [ "$HERE" = no ] && [ -z "$(env_get PURRLOR_BIND)" ]; then
   mine="$(ip -4 -o addr show 2>/dev/null | awk '{ sub("/.*", "", $4); print $4 }' | tr '\n' ' ' || true)"
   echo "  If that proxy runs on this machine, keep 127.0.0.1. If it's on another one, give the address it reaches this"
   echo "  one at in your network. This machine has: ${mine:-?}"
-  ask SETUP_BIND "Address the proxy sends to" 127.0.0.1
+  [ -z "$TODAY_AT" ] || echo "  For today's Purrlor it is $TODAY_AT."
+  ask SETUP_BIND "Address the proxy sends to" "${TODAY_AT:-127.0.0.1}"
   [ "$SETUP_BIND" != 0.0.0.0 ] || die "Not 0.0.0.0: there's no HTTPS on that port. Give the private address."
   case " $mine " in
     *" $SETUP_BIND "*) ;;
@@ -190,10 +309,15 @@ fi
 BIND="$(env_get PURRLOR_BIND)"
 BIND="${BIND:-127.0.0.1}"
 
-# Beside the Purrlor before this one, ports of their own: it has 8080, 7880 to 7882 and 1935.
+# Beside the Purrlor before this one, ports of their own: it has 8080, 7880 to 7882 and 7885, which stay its own also
+# when it stands still.
 if [ "$NAME" = purrlor-next ]; then free PURRLOR_PORT 8180; else free PURRLOR_PORT 8080; fi
 
-if [ -z "$(env_get PURRLOR_SIGN_UP)" ]; then
+if [ -n "$TRIAL" ] && [ -z "$(env_get PURRLOR_SIGN_UP)" ]; then
+  env_set PURRLOR_SIGN_UP off
+  echo "  Nobody can make an account until the old one has moved in, since names of people there aren't to be taken."
+  echo "  Afterwards an admin can change it in the app."
+elif [ -z "$(env_get PURRLOR_SIGN_UP)" ]; then
   ask SETUP_SIGN_UP "Can anyone make an account (on), or only you, for them (off)?" off
   case "$SETUP_SIGN_UP" in on|off) env_set PURRLOR_SIGN_UP "$SETUP_SIGN_UP" ;; *) die "on or off, not '$SETUP_SIGN_UP'." ;; esac
 fi
@@ -226,13 +350,20 @@ if yes_to SETUP_CALLS "Turn on voice and video calls?" yes; then
   secret PURRLOR_LIVEKIT_SECRET
   if [ -z "$(env_get PURRLOR_LIVEKIT)" ]; then
     case "$HERE-$DOMAIN" in no-*.*.*) echo "  The certificate has to cover this name too. One for *.${DOMAIN#*.} covers calls-$DOMAIN, but not calls.$DOMAIN." ;; esac
-    ask SETUP_CALLS_DOMAIN "Name for calls (another DNS record to this machine)" "calls.$DOMAIN"
+    calls="calls.$DOMAIN"
+    case "$HERE-$DOMAIN" in no-*.*.*) calls="calls-$DOMAIN" ;; esac
+    ask SETUP_CALLS_DOMAIN "Name for calls (another DNS record to this machine)" "$calls"
+    # Of today's settings only this one is looked at, to compare.
+    [ -z "$TODAY" ] || [ ! -f "$TODAY/.env" ] || ! sed -n 's/^PURRLOR_LIVEKIT_URL=//p' "$TODAY/.env" | grep -Eq "//$SETUP_CALLS_DOMAIN([:/].*)?\$" \
+      || die "$SETUP_CALLS_DOMAIN is where today's Purrlor has its calls. Give another name."
     env_set PURRLOR_LIVEKIT "wss://$SETUP_CALLS_DOMAIN"
     [ "$HERE" = no ] || env_set PURRLOR_CALLS_SITE "$SETUP_CALLS_DOMAIN"
   fi
   if [ -z "$(env_get PURRLOR_LIVEKIT_IP)" ]; then public_ip; env_set PURRLOR_LIVEKIT_IP "$SETUP_IP"; fi
-  if [ "$NAME" = purrlor-next ]; then free PURRLOR_LIVEKIT_PORT 7980; free PURRLOR_RTC_TCP 7981; free PURRLOR_RTC_UDP 7982
-  else free PURRLOR_LIVEKIT_PORT 7880; free PURRLOR_RTC_TCP 7881; free PURRLOR_RTC_UDP 7882; fi
+  if [ "$NAME" = purrlor-next ]; then rtc=7980; else rtc=7880; fi
+  free PURRLOR_LIVEKIT_PORT "$rtc"
+  free PURRLOR_RTC_TCP $((rtc + 1)) "" "${SETUP_RTC_TCP:-}"
+  free PURRLOR_RTC_UDP $((rtc + 2)) udp "${SETUP_RTC_UDP:-}"
 else
   env_set PURRLOR_LIVEKIT ""
   env_set PURRLOR_CALLS_SITE ""
@@ -250,9 +381,10 @@ else
 fi
 profiles+=(streams)
 secret PURRLOR_MEDIAMTX_SECRET
-if [ "$NAME" = purrlor-next ]; then free PURRLOR_RTMP_PORT 1936; free PURRLOR_WEBRTC_PORT 8190
-else free PURRLOR_RTMP_PORT 1935; free PURRLOR_WEBRTC_PORT 8189; fi
-if [ -z "$(env_get PURRLOR_STREAMS)" ]; then
+if [ "$NAME" = purrlor-next ]; then rtmp=1936 webrtc=8190; else rtmp=1935 webrtc=8189; fi
+free PURRLOR_RTMP_PORT "$rtmp" "" "${SETUP_RTMP_PORT:-}"
+free PURRLOR_WEBRTC_PORT "$webrtc" udp "${SETUP_WEBRTC_PORT:-}"
+if [ -z "$(env_get PURRLOR_STREAMS)" ] || [ -n "${SETUP_RTMP_PORT:-}" ]; then
   rtmp="$(env_get PURRLOR_RTMP_PORT)"
   if [ "$rtmp" = 1935 ]; then env_set PURRLOR_STREAMS "rtmp://$DOMAIN/live"; else env_set PURRLOR_STREAMS "rtmp://$DOMAIN:$rtmp/live"; fi
 fi
@@ -280,7 +412,11 @@ else
   echo "  ok   no local firewall to change (ufw isn't active)"
 fi
 [ "${#ports[@]}" -eq 0 ] || echo "  If your provider has a firewall of its own, open these there too: ${ports[*]}"
-[ "${#ports[@]}" -eq 0 ] || echo "  Behind a router, have it forward them to this machine: they don't go through the proxy."
+if [ "${#ports[@]}" -gt 0 ]; then
+  echo "  Behind a router, have it forward them to this machine, each to the same number: they don't go through the proxy."
+  echo "  If it sends one of them to another machine already, set another and run this again (here: 17981 and so on):"
+  echo "    SETUP_RTC_TCP (now $(env_get PURRLOR_RTC_TCP))  SETUP_RTC_UDP ($(env_get PURRLOR_RTC_UDP))  SETUP_RTMP_PORT ($(env_get PURRLOR_RTMP_PORT))  SETUP_WEBRTC_PORT ($(env_get PURRLOR_WEBRTC_PORT))"
+fi
 
 # ---------------------------------------------------------------------------
 say "Getting the server and starting it"
@@ -289,7 +425,8 @@ say "Getting the server and starting it"
 compose() {
   COMPOSE_PROJECT_NAME="$(env_get COMPOSE_PROJECT_NAME)" docker compose --project-directory "$DIR" -f "$DIR/compose.yml" --env-file "$ENV_FILE" "$@"
 }
-"$DIR/purrlor" get-image
+# Never a build that nobody asked for beside today's Purrlor.
+if [ -n "$TODAY" ] && [ "$BUILDS" -eq 0 ]; then PURRLOR_NO_BUILD=1 "$DIR/purrlor" get-image; else "$DIR/purrlor" get-image; fi
 terms_ready
 compose up -d --remove-orphans
 PORT="$(env_get PURRLOR_PORT)"
@@ -305,7 +442,16 @@ echo "  ok   the server answers"
 say "The first admin"
 # ---------------------------------------------------------------------------
 
-if compose exec -T purrlor purrlor-server status </dev/null | grep -Eq '^admins +0$'; then
+if [ -n "$TRIAL" ]; then
+  if compose exec -T purrlor purrlor-server status </dev/null | grep -Eq '^admins +0$'; then
+    echo "  None yet. An account made now would be in the way of whoever has that name on the old Purrlor, and then nothing"
+    echo "  could be brought over. Once it is, people have the names and passwords they had there, and you make yourself"
+    echo "  an admin: sudo $NAME user admin <your name>"
+  else
+    echo "  ok   there is one already"
+  fi
+elif compose exec -T purrlor purrlor-server status </dev/null | grep -Eq '^admins +0$'; then
+  echo "  If an old Purrlor is ever to be brought over here, the name has to be one that nobody has there."
   ask SETUP_ADMIN "Name for your account (2 to 32 of a-z, 0-9, dot, dash, underscore)"
   if [ -z "${SETUP_ADMIN_PASSWORD:-}" ]; then
     [ -t 0 ] || die "Set SETUP_ADMIN_PASSWORD, or run this at a terminal."
@@ -355,25 +501,29 @@ if yes_to SETUP_BACKUPS "Back up every night?" yes; then
 fi
 
 say "Done: Purrlor is at $(env_get PURRLOR_ORIGIN)"
-if [ "$HERE" = no ]; then
-  site="$DIR/nginx.conf"
-  {
-    cat <<NGINX
+# nginx_site ADDRESS [moved] -> nginx's part, for that address. With `moved`, the old Purrlor has come over: it is there to
+# read in, and where this one was tried leads to the address that people know.
+nginx_site() {
+  local host calls="" trial=""
+  host="$(printf '%s' "$1" | sed -E 's#^[a-z]+://##; s#:[0-9]+$##')"
+  ! on calls || calls="$(env_get PURRLOR_LIVEKIT | sed 's#^wss*://##')"
+  [ "${2:-}" != moved ] || trial="$(printf '%s' "$TRIAL" | sed -E 's#^[a-z]+://##; s#:[0-9]+$##')"
+  cat <<NGINX
 # Purrlor behind nginx, written by setup.sh: put it where nginx keeps its sites, on the machine nginx runs on, set
-# where the certificates are, then: nginx -t && systemctl reload nginx
+# where the certificates are, then: nginx -t && nginx -s reload
 map \$http_upgrade \$purrlor_next_connection { default upgrade; "" ""; }
 
 server {
     listen 80;
-    server_name $DOMAIN$(! on calls || printf ' %s' "$(env_get PURRLOR_LIVEKIT | sed 's#^wss*://##')");
+    server_name $host${trial:+ $trial}${calls:+ $calls};
     return 301 https://\$host\$request_uri;
 }
 
 server {
     listen 443 ssl;
-    server_name $DOMAIN;
-    ssl_certificate /etc/letsencrypt/live/$DOMAIN/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/$DOMAIN/privkey.pem;
+    server_name $host;
+    ssl_certificate /etc/letsencrypt/live/$host/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/$host/privkey.pem;
 
     # Files come in parts of 8 MB.
     client_max_body_size 9m;
@@ -386,6 +536,12 @@ server {
     # The live connection stays open.
     proxy_read_timeout 1h;
 
+NGINX
+  [ -z "$trial" ] || cat <<NGINX
+    # The old Purrlor, to read in, at /old/.
+    include purrlor-beside.conf;
+NGINX
+  cat <<NGINX
     location / {
         proxy_pass http://$BIND:$PORT;
     }
@@ -396,9 +552,18 @@ server {
     }
 }
 NGINX
-    if on calls; then
-      calls="$(env_get PURRLOR_LIVEKIT | sed 's#^wss*://##')"
-      cat <<NGINX
+  [ -z "$trial" ] || cat <<NGINX
+
+# Where it was tried.
+server {
+    listen 443 ssl;
+    server_name $trial;
+    ssl_certificate /etc/letsencrypt/live/$trial/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/$trial/privkey.pem;
+    return 301 https://$host\$request_uri;
+}
+NGINX
+  [ -z "$calls" ] || cat <<NGINX
 
 server {
     listen 443 ssl;
@@ -417,11 +582,13 @@ server {
     }
 }
 NGINX
-    fi
-  } > "$site"
+}
+if [ "$HERE" = no ]; then
+  site="$DIR/nginx.conf"
+  nginx_site "$(env_get PURRLOR_ORIGIN)" "$([ -z "$TRIAL" ] || [ "$(env_get PURRLOR_ORIGIN)" = "$TRIAL" ] || echo moved)" > "$site"
   chmod 644 "$site"
   echo "  For nginx, $site has all of this: set where the certificates are, and put it on the machine nginx runs on."
-  echo "  What's in front has to send https://$DOMAIN to http://$BIND:$PORT, with:"
+  echo "  What's in front has to send $(env_get PURRLOR_ORIGIN) to http://$BIND:$PORT, with:"
   echo "    - X-Forwarded-For set to the visitor's address (nginx: proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;)"
   echo "    - websockets passed on, for /api/v1/live (nginx: proxy_http_version 1.1; and the Upgrade and Connection headers)"
   echo "    - requests of up to 9 MB let through (client_max_body_size 9m;), since files come in parts of 8"
@@ -430,7 +597,29 @@ NGINX
 else
   calls=""
   ! on calls || calls=" and $(env_get PURRLOR_CALLS_SITE)"
-  echo "  Point DNS for $DOMAIN$calls at this machine. Certificates come by themselves."
+  site="$(env_get PURRLOR_SITE)"
+  echo "  Point DNS for ${site:-$DOMAIN}$calls at this machine. Certificates come by themselves."
 fi
 terms_say
-echo "  Then: sudo $NAME doctor"
+if [ -n "$TRIAL" ]; then
+  if [ "$HERE" = no ]; then
+    # All that nginx gets on the day of the switch, with this server's names and addresses in it.
+    kit="$DIR/switch"
+    mkdir -p "$kit"
+    chmod 755 "$kit"
+    # As it was said before, or as today's has it.
+    old_at="$(sed -n 's#.*proxy_pass http://\(.*\):8080;#\1#p' "$kit/beside.conf" 2>/dev/null | head -n1 || true)"
+    ask SETUP_OLD_AT "Address at which nginx reaches the machine that the old Purrlor runs on" "${old_at:-${TODAY_AT:-127.0.0.1}}"
+    cp "$site" "$kit/trial.conf"
+    [ "$(env_get PURRLOR_ORIGIN)" = "$TRIAL" ] || nginx_site "$TRIAL" > "$kit/trial.conf"
+    nginx_site "https://$DOMAIN" moved > "$kit/new.conf"
+    sed "s#//127\.0\.0\.1:#//$SETUP_OLD_AT:#" "$DIR/old/beside.conf" > "$kit/beside.conf"
+    cp "$DIR/old/closing.conf" "$DIR/old/closed.conf" "$DIR/old/closed-app.conf" "$DIR/old/nginx.sh" "$kit/"
+    chmod 644 "$kit"/*
+    echo "  For the day of the switch, everything nginx needs is in $kit. Copy it to the machine nginx runs on."
+  fi
+  echo "  Next, docs/switching.md: sudo $NAME import <a backup of the old Purrlor>"
+  echo "  Then: sudo $NAME user admin <your name>, and sudo $NAME doctor"
+else
+  echo "  Then: sudo $NAME doctor"
+fi
