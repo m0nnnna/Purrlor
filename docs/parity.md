@@ -87,8 +87,8 @@ The old app's code was gone through once more, screen by screen. What the list a
 - [x] A colour for one's name, in chats and beside posts, here and on other servers
 - [x] Naming one's devices
 - [x] N writes a new post from anywhere
-- [ ] How link previews show for oneself: with players, cards only, or plain links
-- [ ] Previews of links in DMs, for whoever turns them on
+- [x] How link previews show for oneself: with players, cards only, or plain links
+- [x] Previews of links in DMs, for whoever turns them on
 - [ ] Music: repeat, shuffle, what is next, volume, and the keys and lock screen of the device
 - [ ] The installed web app: a count on its icon, sharing things into it, and a button that installs it
 - [ ] The feed without a connection

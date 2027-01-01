@@ -253,6 +253,67 @@ impl Embed {
     }
 }
 
+/// How much of a link someone wants to see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinksAs {
+    /// No players: their picture leads to the site.
+    Cards,
+    /// Nothing but the link.
+    Links,
+    /// Cards, pictures, and players that load when they are pressed.
+    #[default]
+    #[serde(other)]
+    All,
+}
+
+/// What someone chose about links, for all their devices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Previews {
+    pub show: LinksAs,
+    /// Links they send in DMs have a preview too. Their own server looks them up for it, so it learns of the links.
+    pub dms: bool,
+}
+
+/// How long the address of a picture that is carried inside a message may be.
+pub const MAX_CARRIED: usize = 40 * 1024;
+
+/// Whether this is a small picture itself and not the name of a file: what the preview of a link in a DM has.
+pub fn is_carried(media: &str) -> bool {
+    let data = media.strip_prefix("data:image/jpeg;base64,").or_else(|| media.strip_prefix("data:image/png;base64,"));
+    media.len() <= MAX_CARRIED && data.is_some_and(|data| !data.is_empty() && data.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=')))
+}
+
+/// What of these can be shown with a message of a DM that says `text`. They come from whoever wrote it and no server
+/// has looked at them: only for links that are in it, and nothing that would be asked for from anywhere.
+pub fn carried(embeds: Vec<Embed>, text: &str) -> Vec<Embed> {
+    let mut links = crate::text::links(text);
+    let line = |text: String, most: usize| -> String { text.chars().filter(|each| !each.is_control() || *each == '\n').take(most).collect() };
+    embeds.into_iter().filter_map(|embed| {
+        let at = links.iter().position(|link| *link == embed.url)?;
+        let image = embed.image.filter(|image| is_carried(&image.media) && (1..=4096).contains(&image.width) && (1..=4096).contains(&image.height));
+        let player = embed.player.filter(|player| player_address(player, "localhost").is_some());
+        let kind = match embed.kind {
+            EmbedKind::Image if image.is_some() => EmbedKind::Image,
+            EmbedKind::Player if player.is_some() => EmbedKind::Player,
+            EmbedKind::Post => EmbedKind::Post,
+            _ => EmbedKind::Card,
+        };
+        let made = Embed {
+            url: embed.url, kind, site: line(embed.site, 64), color: if crate::is_color(&embed.color) { embed.color } else { String::new() },
+            title: line(embed.title, 256), description: line(embed.description, 1000), author: line(embed.author, 100), handle: line(embed.handle, 100),
+            image: image.map(|image| File { media: image.media, width: image.width, height: image.height, kind: "image/jpeg".into(), ..File::default() }),
+            player, published: embed.published, sensitive: embed.sensitive, ..Embed::default()
+        };
+        if made.title.is_empty() && made.description.is_empty() && made.image.is_none() {
+            return None;
+        }
+        links.remove(at);
+        Some(made)
+    }).take(MAX_EMBEDS).collect()
+}
+
 /// The frames a page may load for players, and no others: its content policy names exactly these.
 pub const FRAMES: [&str; 7] = [
     "https://www.youtube-nocookie.com",
@@ -364,5 +425,25 @@ mod tests {
         for (provider, id) in [("youtube", "../../etc?x"), ("youtube", "short"), ("vimeo", "1a"), ("spotify", "user/4uLU6hMCjMI75M1A2tKUQC"), ("soundcloud", "a/b/c"), ("soundcloud", "a/b?x=1"), ("evil", "1"), ("twitch-clip", "a&b=1")] {
             assert_eq!(player(provider, id), None, "{provider} {id}");
         }
+    }
+
+    #[test]
+    fn what_a_dm_carries_is_checked() {
+        let picture = |media: &str| Some(File { media: media.into(), name: "x".into(), width: 40, height: 30, ..File::default() });
+        let good = Embed { url: "https://cats.example/a".into(), title: "A\u{7} cat".into(), image: picture("data:image/jpeg;base64,/9j/4AAQ"), color: "#aabbcc".into(), ..Embed::default() };
+        let text = "see https://cats.example/a and https://cats.example/b";
+        let [shown] = &carried(vec![good.clone(), good.clone()], text)[..] else { panic!("one for each link") };
+        assert_eq!((shown.title.as_str(), shown.color.as_str()), ("A cat", "#aabbcc"));
+        assert!(shown.image.as_ref().is_some_and(|image| image.name.is_empty() && image.width == 40));
+        // For a link that isn't there, and with what would be asked for from somewhere or isn't a picture.
+        assert!(carried(vec![Embed { url: "https://dogs.example/".into(), ..good.clone() }], text).is_empty());
+        for bad in ["https://evil.example/seen.png", "purr.example/abc", "data:image/svg+xml;base64,AAAA", "data:image/jpeg;base64,AA\");x", "data:image/jpeg;base64,"] {
+            let [shown] = &carried(vec![Embed { image: picture(bad), media: picture(bad), avatar: picture(bad), color: "red".into(), ..good.clone() }], text)[..] else { panic!("{bad}") };
+            assert!(shown.files().next().is_none() && shown.color.is_empty(), "{bad}");
+        }
+        let player = |id: &str| carried(vec![Embed { kind: EmbedKind::Player, player: Some(Player { provider: "youtube".into(), id: id.into() }), ..good.clone() }], text).remove(0);
+        assert_eq!(player("dQw4w9WgXcQ").kind, EmbedKind::Player);
+        assert!(player("../../evil").player.is_none());
+        assert!(!is_carried(&format!("data:image/jpeg;base64,{}", "A".repeat(MAX_CARRIED))));
     }
 }

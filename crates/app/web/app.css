@@ -1754,3 +1754,186 @@ button.nsfw:is(:hover, [aria-pressed="true"]) { border-color: var(--danger); bac
 .chip { min-height: 30px; padding: 0 10px; border: 1px solid var(--line); font-size: 13px; }
 .chip:hover { border-color: var(--accent); }
 .bugs .said-so { margin: 4px 0; white-space: pre-wrap; }
+
+/* Rooftop profiles. Uploaded pictures keep the whole banner to themselves. */
+.profile, .dialog .body > .who:has(> .avatar) {
+  --rooftops: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20360%20120%22%20fill%3D%22%23120d31%22%3E%0A%3Cdefs%3E%0A%20%3ClinearGradient%20id%3D%22moon%22%20x2%3D%22.2%22%20y2%3D%221%22%3E%3Cstop%20stop-color%3D%22%23fffcdc%22%2F%3E%3Cstop%20offset%3D%22.55%22%20stop-color%3D%22%23ffc6ec%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23ff70b6%22%2F%3E%3C%2FlinearGradient%3E%0A%20%3Cpattern%20id%3D%22lit%22%20width%3D%2213%22%20height%3D%2216%22%20patternUnits%3D%22userSpaceOnUse%22%3E%0A%20%20%3Cpath%20fill%3D%22%234c4184%22%20d%3D%22M2%201h2v3H2zM7%201h2v3H7zM2%208h2v3H2z%22%2F%3E%0A%20%20%3Cpath%20fill%3D%22%23ffc5ef%22%20d%3D%22M7%208h2v3H7z%22%2F%3E%0A%20%3C%2Fpattern%3E%0A%20%3Cpath%20id%3D%22spark%22%20d%3D%22M0-4Q0%200%204%200Q0%200%200%204Q0%200-4%200Q0%200%200-4%22%20fill%3D%22%23fff%22%2F%3E%0A%3C%2Fdefs%3E%0A%3Cg%20fill%3D%22none%22%20stroke%3D%22%23ffddfb%22%20opacity%3D%22.38%22%20stroke-width%3D%22.5%22%3E%0A%20%3Ccircle%20cx%3D%22263%22%20cy%3D%2255%22%20r%3D%2247%22%2F%3E%3Ccircle%20cx%3D%22263%22%20cy%3D%2255%22%20r%3D%2250%22%20stroke-dasharray%3D%221%203%22%2F%3E%0A%20%3Cpath%20d%3D%22M18%2028L60%2037%2097%2013%20144%2033%20167%2020%22%2F%3E%0A%3C%2Fg%3E%0A%3Ccircle%20cx%3D%22263%22%20cy%3D%2255%22%20r%3D%2237%22%20fill%3D%22url(%23moon)%22%2F%3E%0A%3Cpath%20fill%3D%22%23ff97db%22%20opacity%3D%22.55%22%20d%3D%22M197%2062h127v2H197zM208%2068h99v3h-99zM217%2077h92v4h-92z%22%2F%3E%0A%3Cg%20stroke%3D%22%23fff7fc%22%20fill%3D%22none%22%20transform%3D%22rotate(-15%20263%2055)%22%3E%0A%20%3Cpath%20stroke-width%3D%221.4%22%20d%3D%22M226%2049C155%2072%20364%2076%20300%2049%22%2F%3E%0A%20%3Cpath%20stroke-width%3D%22.4%22%20d%3D%22M226%2047C139%2076%20379%2079%20300%2047%22%2F%3E%0A%3C%2Fg%3E%0A%3Cuse%20href%3D%22%23spark%22%20x%3D%2260%22%20y%3D%2237%22%2F%3E%3Cuse%20href%3D%22%23spark%22%20x%3D%2297%22%20y%3D%2213%22%2F%3E%3Cuse%20href%3D%22%23spark%22%20x%3D%22144%22%20y%3D%2233%22%2F%3E%3Cuse%20href%3D%22%23spark%22%20x%3D%22167%22%20y%3D%2220%22%2F%3E%3Cuse%20href%3D%22%23spark%22%20x%3D%22307%22%20y%3D%2238%22%2F%3E%3Cuse%20href%3D%22%23spark%22%20x%3D%22222%22%20y%3D%2273%22%2F%3E%0A%3Cpath%20fill%3D%22%23542876%22%20opacity%3D%22.65%22%20d%3D%22M0%2068H16V53H27V75H43V64H56V80H89V77H124V88H140V71H156V82H170V66H183V78H211V84H283V70H302V65H325V56H352V78H360V120H0Z%22%2F%3E%0A%3Cpath%20fill%3D%22%23271950%22%20d%3D%22M0%2083H28V72H48V92H59V86H72V51H94V91H106V83H122V97H156V87H172V98H189V77H208V101H291V82H317V91H330V62H360V120H0Z%22%2F%3E%0A%3Cpath%20fill%3D%22url(%23lit)%22%20d%3D%22M1%2085h25v35H1zM30%2074h17v46H30zM74%2054h18v63H74zM108%2086h12v31h-12zM191%2080h14v35h-14zM293%2084h22v36h-22zM332%2065h28v55h-28z%22%2F%3E%0A%3Cpath%20d%3D%22M0%2093H16V85H36V99H57V94H73V109H91V90H110V107H149V101H177V111H199V96H223V91H290V104H321V89H350V78H360V120H0Z%22%2F%3E%0A%3Cpath%20stroke%3D%22%23120d31%22%20stroke-width%3D%221%22%20d%3D%22M82%2052V33M78%2052V42M340%2063V42M336%2063V53%22%2F%3E%0A%3Cpath%20fill%3D%22%23ff9adb%22%20d%3D%22M81%2033h2v2h-2zM339%2042h2v2h-2zM220%2090h72v1h-72z%22%2F%3E%0A%3Cpath%20d%3D%22M238%2091Q237%2085%20243%2078Q238%2074%20240%2064L246%2069Q250%2068%20253%2069L259%2064Q261%2074%20256%2078Q262%2084%20261%2091ZM261%2091Q261%2086%20265%2082Q261%2078%20262%2071L267%2075H273L278%2071Q279%2078%20275%2082Q279%2086%20279%2091Z%22%2F%3E%0A%3Cpath%20d%3D%22M245%2089Q236%2093%20234%2086T227%2084M275%2089Q285%2091%20286%2083%22%20fill%3D%22none%22%20stroke%3D%22%23120d31%22%20stroke-width%3D%222.4%22%20stroke-linecap%3D%22round%22%2F%3E%0A%3Cpath%20fill%3D%22%2362408c%22%20d%3D%22M0%20104h57v1H0zM94%2094h13v1H94zM201%2099h54v1h-54zM321%2092h29v1h-29z%22%2F%3E%0A%3C%2Fsvg%3E%0A");
+  --skyline: radial-gradient(ellipse at 73% 50%, #ff8aca88, transparent 43%),
+    linear-gradient(170deg, #140b40, var(--tint, #773bd7) 52%, #ff84cb 80%, #ffbc9a);
+}
+.profile > .banner:not(:has(img)), .dialog .body > .who:has(> .avatar) {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: var(--skyline);
+}
+.profile > .banner:not(:has(img))::before, .dialog .body > .who:has(> .avatar)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--rooftops) center / cover no-repeat, var(--stars) 0 0 / 270px auto;
+}
+.profile > .banner:not(:has(img))::after, .dialog .body > .who:has(> .avatar)::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  top: 12%;
+  left: 47%;
+  width: 24%;
+  height: 2px;
+  background: linear-gradient(90deg, white, #9ffaff, transparent);
+  box-shadow: -6px 0 8px #75faff;
+  rotate: -23deg;
+  opacity: 0;
+}
+.profile > .avatar, .dialog .body > .who > .avatar {
+  position: relative;
+  clip-path: none;
+  border-radius: 17% 2%;
+  border: 3px solid transparent;
+  background: linear-gradient(hsl(var(--hue) 42% var(--dim)) 0 0) padding-box,
+    linear-gradient(130deg, #74faff, #ba8aff, #ff85d8, #fff3ad, #74faff) border-box;
+  background-size: 100% 100%, 260% 260%;
+  box-shadow: 0 0 0 3px var(--panel), 0 0 20px var(--wash);
+}
+.profile > .avatar img, .dialog .body > .who > .avatar img { border-radius: inherit; }
+.profile > .avatar::after, .dialog .body > .who > .avatar::after {
+  content: "";
+  position: absolute;
+  width: 21px;
+  height: 21px;
+  right: -11px;
+  top: -10px;
+  background: linear-gradient(130deg, #fff, #ff99ed);
+  clip-path: polygon(50% 0, 62% 37%, 100% 50%, 62% 63%, 50% 100%, 38% 63%, 0 50%, 38% 37%);
+  pointer-events: none;
+}
+.dialog .body > .who:has(> .avatar) {
+  min-height: 126px;
+  padding: 18px 28% 18px 16px;
+  gap: 14px;
+  color: white;
+  font-weight: 600;
+  text-shadow: 0 1px 4px #130829;
+  clip-path: var(--cut);
+}
+.dialog .body > .who:has(> .avatar)::before {
+  background: linear-gradient(90deg, #0a0829bc 20%, #160d4388 58%, transparent 78%),
+    var(--rooftops) 75% center / cover no-repeat, var(--stars);
+}
+.dialog .body > .who > .avatar { width: 62px; height: 62px; font-size: 20px; color: var(--text); text-shadow: none; }
+.dialog .body > .who > p { min-width: 0; text-shadow: 0 1px 2px #10072f, 0 0 5px #10072f; }
+.profile > .names { display: flex; flex-wrap: wrap; align-items: baseline; }
+@media (max-width: 420px) {
+  .dialog .body > .who:has(> .avatar) { padding-right: 30%; }
+  .dialog .body > .who > .avatar { width: 48px; height: 48px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .profile > .banner:not(:has(img))::before, .dialog .body > .who:has(> .avatar)::before {
+    animation: city-lights 12s ease-in-out infinite alternate;
+  }
+  .profile > .banner:not(:has(img))::after, .dialog .body > .who:has(> .avatar)::after {
+    animation: rooftop-comet 6s ease-out infinite;
+  }
+  .profile > .avatar, .dialog .body > .who > .avatar {
+    animation: prism-frame 5s ease-in-out infinite alternate;
+    transition: rotate .3s ease, scale .3s ease;
+  }
+  .profile > .avatar::after, .dialog .body > .who > .avatar::after {
+    animation: prism-star 3.2s ease-in-out infinite;
+  }
+  .profile > .avatar:hover, .dialog .body > .who > .avatar:hover { rotate: -4deg; scale: 1.06; }
+  .members .member:is(:hover, :focus-visible) .avatar { animation: pounce .48s ease-out; }
+}
+@keyframes city-lights { to { filter: hue-rotate(-32deg) saturate(1.25); } }
+@keyframes rooftop-comet {
+  0%, 10% { opacity: 0; transform: translateX(64%); }
+  15% { opacity: 1; }
+  31%, 100% { opacity: 0; transform: translateX(-150%); }
+}
+@keyframes prism-frame { to { background-position: center, 100% 100%; } }
+@keyframes prism-star {
+  0%, 100% { scale: .72; }
+  50% { scale: 1.15; rotate: 90deg; }
+}
+
+/* Space horizon. Keep the title button and its hit area over the scenery. */
+.rail:has(.space[data-id][aria-current]:nth-child(3n)) ~ .channels { --sky-angle: 55deg; }
+.rail:has(.space[data-id][aria-current]:nth-child(3n + 1)) ~ .channels { --sky-angle: -74deg; }
+.shell > .channels > header:has(> .title) {
+  min-height: 106px;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  align-items: end;
+  color: #fff;
+  background: radial-gradient(ellipse at 75% 46%, #b962ff, transparent 55%),
+    linear-gradient(145deg, #101135, #5031a5 64%, #f17bca);
+}
+.channels > header:has(> .title)::before {
+  filter: hue-rotate(var(--sky-angle, 0deg));
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22252%22%20height%3D%22108%22%20preserveAspectRatio%3D%22none%22%20viewBox%3D%220%200%20252%20108%22%3E%0A%3Cdefs%3E%0A%20%3ClinearGradient%20id%3D%22planet%22%20x2%3D%22.4%22%20y2%3D%221%22%3E%3Cstop%20stop-color%3D%22%23fff7d7%22%2F%3E%3Cstop%20offset%3D%22.34%22%20stop-color%3D%22%23ff9eeb%22%2F%3E%3Cstop%20offset%3D%22.7%22%20stop-color%3D%22%238a67ff%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%234b249c%22%2F%3E%3C%2FlinearGradient%3E%0A%20%3Cpath%20id%3D%22glint%22%20d%3D%22M0-5Q0%200%204%200Q0%200%200%205Q0%200-4%200Q0%200%200-5%22%20fill%3D%22white%22%2F%3E%0A%3C%2Fdefs%3E%0A%3Cg%20transform%3D%22rotate(-19%20185%2040)%22%3E%0A%20%3Cellipse%20cx%3D%22185%22%20cy%3D%2240%22%20rx%3D%2262%22%20ry%3D%229%22%20fill%3D%22none%22%20stroke%3D%22%23a99afc%22%20stroke-width%3D%223%22%2F%3E%0A%20%3Ccircle%20cx%3D%22185%22%20cy%3D%2240%22%20r%3D%2228%22%20fill%3D%22url(%23planet)%22%2F%3E%0A%20%3Cpath%20d%3D%22M160%2027q24%208%2049-1M158%2035q27%207%2054%200%22%20stroke%3D%22%23fff%22%20stroke-opacity%3D%22.4%22%20stroke-width%3D%223%22%20fill%3D%22none%22%2F%3E%0A%20%3Cpath%20d%3D%22M123%2040a62%2011%200%200%200%20124%200q-2%209-62%208t-62-8%22%20fill%3D%22%23fff%22%2F%3E%0A%20%3Ccircle%20cx%3D%22233%22%20cy%3D%2246%22%20r%3D%223%22%20fill%3D%22%2380fff7%22%2F%3E%0A%3C%2Fg%3E%0A%3Cpath%20fill%3D%22%23433590%22%20d%3D%22M0%2062l32-20%2029%2013%2028-8%2044%2026%2024-8%2024%206%2040-22%2031%2015v44H0%22%2F%3E%0A%3Cpath%20fill%3D%22%23ac71fb%22%20d%3D%22M0%2062l32-20-17%2028M48%2067l41-20-18%2022M181%2071l40-22-19%2023%22%2F%3E%0A%3Cpath%20fill%3D%22%23160e38%22%20d%3D%22M0%2046l48%2019%2022-4%2056%2015%2036-7%2037%203%2053-26v62H0%22%2F%3E%0A%3Cpath%20stroke%3D%22%239e92ff%22%20stroke-width%3D%22.6%22%20fill%3D%22none%22%20d%3D%22M0%2045l48%2019%2022-4%2056%2015%2036-7%2037%203%2053-26%22%2F%3E%0A%3Cuse%20href%3D%22%23glint%22%20x%3D%22113%22%20y%3D%2223%22%2F%3E%3Cuse%20href%3D%22%23glint%22%20x%3D%22225%22%20y%3D%2212%22%2F%3E%3Cuse%20href%3D%22%23glint%22%20x%3D%22150%22%20y%3D%2244%22%2F%3E%0A%3C%2Fsvg%3E%0A") center bottom / 100% 100% no-repeat, var(--stars) center / 225px auto;
+}
+.channels > header:has(> .title)::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: 17px;
+  left: 22%;
+  width: 72px;
+  height: 2px;
+  background: linear-gradient(90deg, white, #75faff, transparent);
+  rotate: -18deg;
+  opacity: 0;
+}
+.channels > header > .title { min-height: 40px; text-shadow: 0 1px 4px #100726; }
+.channels > header > .title small { max-width: 36%; overflow: hidden; text-overflow: ellipsis; color: #dad4ff; }
+.channels .channel[data-unread] > button > .icon { color: var(--accent); }
+.channels .channel[data-unread] .badge:not(.mentions) { background: linear-gradient(120deg, var(--accent), color-mix(in srgb, var(--accent) 70%, var(--glow))); }
+.notes .note:not(.bad) {
+  border-inline-start: 3px solid var(--accent);
+  background: linear-gradient(115deg, var(--wash), transparent), var(--high);
+}
+.chat > header { position: relative; }
+@media (prefers-reduced-motion: no-preference) {
+  .channels > header:has(> .title)::before { animation: horizon 15s ease-in-out infinite alternate; }
+  .channels > header:has(> .title)::after { animation: rooftop-comet 5.4s ease-out infinite; }
+  .channel[data-on] > button:first-child > .icon { animation: pounce .42s ease-out; }
+  .chat > header[data-spark] h2 { animation: channel-name .35s ease-out; }
+  .chat > header[data-spark]::after {
+    content: "";
+    position: absolute;
+    pointer-events: none;
+    inset: auto 0 0;
+    height: 3px;
+    background: linear-gradient(100deg, #a365ff, #ff87db, #84fcff, transparent) 100% / 210% 100%;
+    transform-origin: left;
+    animation: channel-sweep .76s ease-out both;
+  }
+  .channel[data-spark], .rail .space[data-spark] { animation: signal-light .78s ease-out; }
+  .channel[data-spark] .badge, .rail .space[data-spark] .count { animation: heart-pop .55s ease-out; }
+  .rail .space[data-spark] > .icon { animation: signal-bell .62s ease-out; }
+  .notes .note { animation: arrive .28s ease-out; }
+}
+@keyframes horizon {
+  to { filter: hue-rotate(calc(var(--sky-angle, 0deg) - 40deg)); background-position: center bottom, calc(50% + 42px) center; }
+}
+@keyframes channel-sweep {
+  from { scale: 0 1; }
+  55% { scale: 1 1; opacity: 1; }
+  to { opacity: 0; background-position: 0; }
+}
+@keyframes channel-name { from { translate: -5px 0; color: var(--accent); } }
+@keyframes signal-light {
+  25% { box-shadow: inset 3px 0 var(--glow), inset 0 0 24px var(--wash), 0 0 8px var(--wash); }
+}
+@keyframes signal-bell { 20%, 60% { rotate: 14deg; } 40%, 80% { rotate: -12deg; } }
+@media (max-height: 550px) {
+  .shell > .channels > header:has(> .title) { min-height: 52px; }
+  .channels > header:has(> .title)::before { opacity: .42; }
+}

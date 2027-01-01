@@ -4261,6 +4261,47 @@ const parts = {
     await button(bay, 'Remove this preview').click();
     await embed.waitFor({ state: 'detached' });
     assert.equal(await kelp.locator('.embed').count(), 0);
+
+    // How much of them one sees is one's own choice.
+    await say(bay, 'Again http://cats.test/cat');
+    const again = message(kelp, 'Again').locator('.embed');
+    await again.waitFor();
+    const choose = async (page, tab, work) => {
+      await you(page, 'Settings');
+      await page.getByRole('tab', { name: tab }).click();
+      await work();
+      await page.keyboard.press('Escape');
+      await page.locator('.dialog').waitFor({ state: 'detached' });
+    };
+    await choose(kelp, 'Look', () => button(kelp, 'Only the link').click());
+    await again.waitFor({ state: 'detached' });
+    await message(bay, 'Again').locator('.embed').waitFor();
+    await kelp.reload();
+    await seen(kelp, 'Again');
+    assert.equal(await kelp.locator('.embed').count(), 0);
+    await choose(kelp, 'Look', () => button(kelp, 'Everything').click());
+    await again.waitFor();
+
+    // In a DM a link is a link, until whoever writes wants more. Then it goes inside what is encrypted.
+    await bay.locator('.member', { hasText: 'kelp' }).click();
+    await button(bay, 'Write to kelp').click();
+    await bay.getByPlaceholder('Message kelp').waitFor();
+    await say(bay, 'Plain http://cats.test/cat');
+    await kelp.getByRole('button', { name: /^Direct messages, 1 unread/ }).click();
+    await kelp.locator('.channel.dm button', { hasText: 'bay' }).click();
+    await seen(kelp, 'Plain');
+    await choose(bay, 'Messages', () => bay.getByRole('switch', { name: /Previews of links/ }).check());
+    await say(bay, 'Shown http://cats.test/cat');
+    const inside = message(kelp, 'Shown').locator('.embed');
+    await inside.locator('.title', { hasText: 'A cat on a <b>wall</b>' }).waitFor();
+    await kelp.waitForFunction(() => [...document.querySelectorAll('.embed .picture img')].some((img) => img.src.startsWith('data:image/jpeg') && img.naturalWidth > 0));
+    await message(bay, 'Shown').locator('.embed .title').waitFor();
+    assert.equal(await message(kelp, 'Plain').locator('.embed').count(), 0);
+    assert.equal(sql("select count(*) from messages where secret is not null and (embeds is not null or position('wall'::bytea in secret) > 0)"), '0', 'the server has nothing of it');
+    assert.deepEqual(asked, []);
+    await shot(kelp, 'embed-dm');
+    await kelp.reload();
+    await inside.locator('.title').waitFor();
   },
 
   /** Finding an old message and being taken to it, in the middle of a long channel. */

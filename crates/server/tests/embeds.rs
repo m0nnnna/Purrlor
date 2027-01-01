@@ -248,3 +248,26 @@ async fn links_in_posts_have_embeds_too(db: PgPool) {
     assert_eq!(asked(&seen).len(), asked_before);
     assert_eq!(server.stored().await, 0, "and nothing keeps their pictures");
 }
+
+/// For a message in a DM, which the server can't read. Only whoever wants that has it look.
+#[sqlx::test]
+async fn links_for_a_dm_are_looked_up_and_not_kept(db: PgPool) {
+    let mut den = den(db).await;
+    let look = |links: &[&str]| Query::LinksLook { links: links.iter().map(|link| (*link).into()).collect() };
+    assert_eq!(den.mochi.get(look(&["http://cats.test/page"])).await.unwrap_err(), Code::Forbidden);
+    assert!(asked(&den.seen).is_empty());
+    den.mochi.act(Action::PreviewsSet(Previews { show: LinksAs::Cards, dms: true })).await.unwrap();
+    let Ok(Answer::LinksLook { embeds }) = den.mochi.get(look(&["http://cats.test/page", "http://cats.test/direct.png", "http://cats.test/to-loopback", "http://cats.test/other"])).await else { panic!() };
+    let [page, picture] = &embeds[..] else { panic!("{embeds:?}") };
+    assert_eq!((page.title.as_str(), page.kind, picture.kind), ("A cat", EmbedKind::Card, EmbedKind::Image));
+    for embed in [page, picture] {
+        let image = embed.image.as_ref().unwrap();
+        assert!(is_carried(&image.media) && image.width <= 480, "{}", image.media);
+    }
+    assert!(!asked(&den.seen).iter().any(|path| path == "/secret" || path == "/other"), "nothing private, and three links at most");
+    let kept: i64 = sqlx::query_scalar("select count(*) from media").fetch_one(&den.server.db).await.unwrap();
+    assert_eq!(kept, 0);
+    // The choice is there on their other devices, and said once.
+    let (_, state) = den.server.hello(&den.token, &[], 0).await;
+    assert!(format!("{state:?}").contains("Previews { show: Cards, dms: true }"), "{state:?}");
+}

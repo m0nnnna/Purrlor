@@ -130,6 +130,7 @@ try {
   same(`select a.name, a2.going from calendar_answers a2 join accounts a on a.id = a2.account order by 1`, ['felix_cat|f', 'luna|t'], 'who comes');
   same(`select a.name, h.likes, h.comments, h.words from hearing h join accounts a on a.id = h.account`, ['luna|f|t|{tuna*}'], 'keywords and switches');
   same(`select name from accounts where welcomed`, ['luna'], 'who has seen the welcome guide');
+  same(`select name, previews from accounts where preview_dms or previews <> 'all'`, ['luna|cards'], 'how links show');
   same(`select a.name, f.dim, m.width from feed_pictures f join accounts a on a.id = f.account join media m on m.hash = f.hash`, ['luna|35|323'], 'the picture behind a feed');
   same(`select a.name, 'space', l.level from space_levels l join accounts a on a.id = l.account union all select a.name, c.name, l.level from channel_levels l join accounts a on a.id = l.account join channels c on c.id = l.channel order by 2`, ['luna|general|nothing', 'luna|space|all'], 'levels');
   same(`select a.name, p.text from post_mutes m join accounts a on a.id = m.account join posts p on p.id = m.post`, ['mochi|My very first post'], 'muted posts');

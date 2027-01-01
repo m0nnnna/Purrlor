@@ -99,6 +99,19 @@ pub struct Ready {
     thumb: Option<PathBuf>,
 }
 
+impl Ready {
+    /// A picture as an address that holds it, small, with its width and height.
+    pub async fn inline(&self, app: &App) -> Option<(String, u32, u32)> {
+        let permit = app.files.decode().await.ok()?;
+        let (path, kind) = (self.thumb.clone().unwrap_or_else(|| self.file.clone()), self.kind);
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let bytes = std::fs::read(path).ok()?;
+            picture::inline(picture::sniff(&bytes).unwrap_or(kind), &bytes)
+        }).await.ok().flatten()
+    }
+}
+
 impl Drop for Ready {
     fn drop(&mut self) {
         // Whatever wasn't moved into place.

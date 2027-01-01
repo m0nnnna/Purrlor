@@ -2,7 +2,7 @@
 //! it gets us, so stopping at any moment leaves a copy that is behind and never one that is wrong.
 use std::{cell::{Cell, RefCell}, collections::{BTreeMap, HashMap}, fs, path::Path};
 
-use purrlor_protocol::{Account, Action, CalendarEvent, Change as What, Channel, Code, Coming, Counts, Dm, Emote, Hook, Event, Id, InCall, Level, LevelSet, LogId, Marks, Member, Message, Permission, Position, PostsAt, Reminder, Reported, Role, Secret, SecurityNote, Space, Standing, decode, encode, Version};
+use purrlor_protocol::{Account, Action, CalendarEvent, Change as What, Channel, Code, Coming, Counts, Dm, Emote, Hook, Event, Id, InCall, Level, LevelSet, LinksAs, LogId, Marks, Previews, Member, Message, Permission, Position, PostsAt, Reminder, Reported, Role, Secret, SecurityNote, Space, Standing, decode, encode, Version};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, config::DbConfig, params};
 use uuid::Uuid;
 
@@ -332,6 +332,13 @@ impl Store {
 
     pub fn note(&self, name: &str) -> Result<Option<String>> {
         self.db.prepare_cached("select text from notes where name = ?1")?.query_row([name], |row| row.get(0)).optional()
+    }
+
+    /// What this person chose about links. It is kept as a note.
+    pub fn previews(&self) -> Result<Previews> {
+        let note = self.note("previews")?.unwrap_or_default();
+        let (show, dms) = note.split_once(' ').unwrap_or((&note, ""));
+        Ok(Previews { show: match show { "cards" => LinksAs::Cards, "links" => LinksAs::Links, _ => LinksAs::All }, dms: dms == "dms" })
     }
 
     pub fn set_note(&mut self, name: &str, text: &str) -> Result<()> {
@@ -722,6 +729,7 @@ impl Store {
                 Action::PostsSeen { space, n } => change.set_posts_at(space, PostsAt { seen: n, ..PostsAt::default() })?,
                 Action::NewsSeen { space, at } => change.set_posts_at(space, PostsAt { news: at, ..PostsAt::default() })?,
                 Action::SpacesOrder { ref spaces } => change.set_space_order(spaces)?,
+                Action::PreviewsSet(previews) => change.set_previews(previews)?,
                 _ => {}
             }
             change.0.execute(
@@ -775,7 +783,7 @@ pub fn about(action: &Action) -> (Id, Option<Id>, Option<Id>) {
         Action::Read { space, channel, .. } => (space, Some(channel), None),
         // It is about the account, and waits for nothing else.
         Action::SecuritySeen { .. } | Action::KeysCreate { .. } | Action::KeysDevice { .. } | Action::KeysAsk { .. } | Action::KeysGive { .. } | Action::KeysGot { .. } | Action::OldKeep { .. } | Action::OldDrop {}
-        | Action::ProfileChange { .. } | Action::PostPin { .. } | Action::ActivitySeen { .. } | Action::StatusSet { .. } | Action::HearingSet { .. } | Action::FeedPicture { .. } | Action::PostMute { .. } | Action::SpacesOrder { .. } | Action::BadgesWear { .. } => (Id(Uuid::nil()), None, None),
+        | Action::ProfileChange { .. } | Action::PostPin { .. } | Action::ActivitySeen { .. } | Action::StatusSet { .. } | Action::HearingSet { .. } | Action::FeedPicture { .. } | Action::PostMute { .. } | Action::SpacesOrder { .. } | Action::PreviewsSet(_) | Action::BadgesWear { .. } => (Id(Uuid::nil()), None, None),
         // What is done to one post, or about one person, goes in order and holds up nothing else.
         Action::PostCreate { post, .. } | Action::PostEdit { post, .. } | Action::PostAudience { post, .. } | Action::PostDelete { post } | Action::PostUnembed { post, .. } | Action::PostLike { post, .. } | Action::PostView { post }
         | Action::CommentCreate { post, .. } | Action::CommentEdit { post, .. } | Action::CommentDelete { post, .. } | Action::CommentLike { post, .. }
@@ -1111,6 +1119,13 @@ impl Change<'_> {
         self.0.execute("delete from reminders where message = ?1", [message.0]).map(|_| ())
     }
 
+    /// See [`Store::previews`].
+    pub fn set_previews(&self, previews: Previews) -> Result<()> {
+        let show = match previews.show { LinksAs::All => "all", LinksAs::Cards => "cards", LinksAs::Links => "links" };
+        let text = if previews.dms { format!("{show} dms") } else { show.to_owned() };
+        self.0.execute("insert into notes (name, text) values ('previews', ?1) on conflict do update set text = ?1", [text]).map(|_| ())
+    }
+
     pub fn set_space_order(&self, spaces: &[Id]) -> Result<()> {
         self.0.execute("delete from space_order", [])?;
         spaces.iter().enumerate().try_for_each(|(place, space)| self.0.execute("insert or ignore into space_order (space, place) values (?1, ?2)", params![space.0, place as i64]).map(|_| ()))
@@ -1209,7 +1224,9 @@ impl Change<'_> {
     pub fn follow(&self, event: &Event, change: &What) -> Result<()> {
         for id in change.touches() {
             let row: Option<(Uuid, Message)> = self.0.prepare_cached("select * from messages where id = ?1")?.query_row([id.0], |row| Ok((row.get("channel")?, message(row)?))).optional()?;
-            if let Some((channel, mut there)) = row && event.channel == Some(Id(channel)) && there.follow(event.n, event.at, &event.by, change) {
+            // What a server says that is in an encrypted message counts for nothing.
+            let made_up = matches!((change, &row), (What::MessageEmbeds { .. }, Some((_, there))) if there.secret.is_some());
+            if !made_up && let Some((channel, mut there)) = row && event.channel == Some(Id(channel)) && there.follow(event.n, event.at, &event.by, change) {
                 self.set_message(Id(channel), &there)?;
             }
         }

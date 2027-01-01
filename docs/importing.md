@@ -52,6 +52,7 @@ The order to do it in on a server that people use, and the way back: [switching.
 | Webhooks | with their secrets, so what posts to one goes on doing so at the address it has, as long as the new server is at the old app's address |
 | Saved messages | those of messages that came along: not of encrypted rooms |
 | The picture behind the feeds | and how dim it is |
+| How links show | with players, as cards or plain, and whether links in encrypted chats may be looked up |
 | Whether someone has seen the welcome guide | |
 | What to be told of | the choice for each Space and channel, keywords, the switches for likes and comments, and muted posts. The list of what was told before isn't brought |
 | Reminders | the same as saved messages. Those whose time is past are told of once |

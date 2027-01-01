@@ -1,9 +1,9 @@
 //! What a message's links show, as the server read them. Nothing here comes from the linked site: pictures are
 //! files on the server, and a player's frame is loaded only when someone presses play.
 use dioxus::prelude::*;
-use purrlor_core::protocol::{Embed, EmbedKind, Id, player_address};
+use purrlor_core::protocol::{Action, Embed, EmbedKind, Id, LinksAs, Previews, is_carried, player_address};
 
-use crate::{files::{Picture, fitted, use_src}, host, state::{Open, use_app}, ui::Icon, words};
+use crate::{files::{Picture, fitted, use_src}, host, state::{Open, use_app}, ui::{Icon, Switch}, words};
 
 /// Whether links have no players here, which a channel can be set to.
 #[derive(Clone, Copy)]
@@ -13,14 +13,55 @@ pub struct Still(pub Memo<bool>);
 #[derive(Clone, Copy)]
 pub struct Playing(pub Signal<Option<(Id, String)>>);
 
+/// What this person chose about links.
+#[derive(Clone, Copy)]
+struct Chosen(Memo<Previews>);
+
 pub fn provide_playing() {
+    let app = use_app();
     let playing = use_signal(|| None);
     use_context_provider(|| Playing(playing));
+    let chosen = use_memo(move || app.look(|store| store.previews()));
+    use_context_provider(|| Chosen(chosen));
+}
+
+fn use_previews() -> Previews {
+    try_use_context::<Chosen>().map(|chosen| (chosen.0)()).unwrap_or_default()
+}
+
+/// How one's own screens show links, in the settings.
+#[component]
+pub fn LinksShown() -> Element {
+    let app = use_app();
+    let now = use_previews();
+    rsx! {
+        fieldset { class: "looks", legend { "Links in messages and posts" }
+            for (show, name) in [(LinksAs::All, "Everything"), (LinksAs::Cards, "Cards, no players"), (LinksAs::Links, "Only the link")] {
+                button { key: "{name}", r#type: "button", "aria-pressed": if now.show == show { "true" } else { "false" }, onclick: move |_| app.act(Action::PreviewsSet(Previews { show, ..now })), "{name}" }
+            }
+        }
+        p { class: "quiet", "The same on all your devices. A player loads nothing from its site until you press play." }
+    }
+}
+
+/// Whether links one sends in DMs have a preview, in the settings.
+#[component]
+pub fn LinksInDms() -> Element {
+    let app = use_app();
+    let now = use_previews();
+    rsx! {
+        Switch { label: "Previews of links you send in DMs", hint: "Off, such links stay plain. On, this server looks them up to make the preview, so it learns of those links, but never of the rest of the message. The preview is encrypted with your message, and whoever reads it asks for nothing.", on: now.dms,
+            onchange: move |dms| app.act(Action::PreviewsSet(Previews { dms, ..now }))
+        }
+    }
 }
 
 /// Under a message or a post, which is `of`. `onremove` is for whoever wrote it.
 #[component]
 pub fn Embeds(of: Id, embeds: Vec<Embed>, onremove: Option<EventHandler<String>>) -> Element {
+    if use_previews().show == LinksAs::Links {
+        return rsx! {};
+    }
     rsx! {
         for embed in embeds {
             Card { key: "{embed.url}", of, embed, onremove }
@@ -79,7 +120,7 @@ pub fn Media(of: Id, embed: Embed) -> Element {
     let app = use_app();
     let mut playing = use_context::<Playing>().0;
     let file = use_src(embed.media.as_ref().map(|file| file.media.clone()).unwrap_or_default());
-    let still = try_use_context::<Still>().is_some_and(|still| still.0());
+    let still = try_use_context::<Still>().is_some_and(|still| still.0()) | (use_previews().show == LinksAs::Cards);
     let playable = embed.player.is_some() || matches!(embed.kind, EmbedKind::Video | EmbedKind::Audio);
     if still && playable {
         return match embed.image.clone() {
@@ -121,6 +162,11 @@ pub fn Media(of: Id, embed: Embed) -> Element {
             rsx! { video { class: "video", style: "width:{wide}px;aspect-ratio:{wide}/{high}", src: file(), controls: true, preload: "metadata", "playsinline": "true" } }
         }
         (EmbedKind::Audio, Some(_), _) => rsx! { audio { src: file(), controls: true, preload: "none" } },
+        // What came inside a message is small, and there is no larger one to look at here.
+        (_, _, Some(image)) if is_carried(&image.media) => {
+            let (wide, high) = fitted(&image, 400, 300);
+            rsx! { a { class: "still", href: "{embed.url}", target: "_blank", rel: "noopener noreferrer nofollow", "aria-label": if embed.title.is_empty() { "{embed.url}" } else { "{embed.title}" }, Picture { file: image, wide, high } } }
+        }
         (_, _, Some(image)) => {
             let (wide, high) = fitted(&image, 400, 300);
             let open = image.clone();

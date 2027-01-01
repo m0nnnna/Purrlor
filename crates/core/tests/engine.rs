@@ -38,7 +38,7 @@ impl Test {
         test.take(FromServer::Snapshot {
             log: LogId::Account(test.account),
             at: Position { epoch: 1, n: 1 },
-            state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![test.space], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![], order: vec![] },
+            state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![test.space], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![], order: vec![], previews: Previews::default() },
         });
         test.snapshot(1, 10);
         test
@@ -324,7 +324,7 @@ fn someone_else_signing_in_finds_nothing() {
     test.open(10, true, vec![message(10, "private")]);
     let account = Account { id: Id::new(), name: "@luna:purr.example".into() };
     assert!(test.engine.store.place(test.space).unwrap().is_some());
-    test.take(FromServer::Snapshot { log: LogId::Account(account.id), at: Position { epoch: 1, n: 1 }, state: Snapshot::Account { account, spaces: vec![], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![], order: vec![] } });
+    test.take(FromServer::Snapshot { log: LogId::Account(account.id), at: Position { epoch: 1, n: 1 }, state: Snapshot::Account { account, spaces: vec![], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![], order: vec![], previews: Previews::default() } });
     assert!(test.engine.store.spaces().unwrap().is_empty() && test.shown().is_empty());
     assert!(test.engine.store.place(test.space).unwrap().is_none());
     assert_eq!(test.engine.store.logs().unwrap().len(), 1);
@@ -541,14 +541,14 @@ fn a_space_on_its_way_is_known() {
     let account = |n, spaces| FromServer::Snapshot {
         log: LogId::Account(test.account),
         at: Position { epoch: 1, n },
-        state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces, levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![], order: vec![] },
+        state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces, levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![], order: vec![], previews: Previews::default() },
     };
     let (two, one) = (account(2, vec![space, other]), account(3, vec![space]));
     test.take(two);
     assert_eq!(known(&test), (false, true));
     test.take(one);
     assert_eq!(known(&test), (false, false));
-    let both = FromServer::Snapshot { log: LogId::Account(test.account), at: Position { epoch: 1, n: 4 }, state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![other], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![], order: vec![] } };
+    let both = FromServer::Snapshot { log: LogId::Account(test.account), at: Position { epoch: 1, n: 4 }, state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![other], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![], order: vec![], previews: Previews::default() } };
     test.take(both);
     assert_eq!(known(&test), (false, true));
     test.take(FromServer::Gone { log: LogId::Space(other) });
@@ -783,7 +783,7 @@ fn levels_and_mentions_are_kept() {
     test.take(FromServer::Batch { log, epoch: 1, from: 2, to: 2, events, counts: BTreeMap::new() });
     assert_eq!(badge(&test).chosen, None);
     // A snapshot says them all.
-    let state = Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![space], levels: vec![LevelSet { space, channel: Some(channel), level: Level::Mentions }], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![], order: vec![] };
+    let state = Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![space], levels: vec![LevelSet { space, channel: Some(channel), level: Level::Mentions }], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![], order: vec![], previews: Previews::default() };
     test.take(FromServer::Snapshot { log, at: Position { epoch: 1, n: 3 }, state });
     assert_eq!((badge(&test).level, test.engine.store.level(space).unwrap()), (Level::Mentions, None));
 }
@@ -1048,7 +1048,7 @@ fn what_someone_covers_for_themselves_is_known() {
     let event = event(2, None, Change::NsfwMine { id: post, nsfw: false });
     test.take(FromServer::Batch { log: mine, epoch: 1, from: 2, to: 2, events: vec![event], counts: BTreeMap::new() });
     assert!(test.engine.store.nsfw_mine().unwrap().is_empty());
-    test.take(FromServer::Snapshot { log: mine, at: Position { epoch: 1, n: 9 }, state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![test.space], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![post], saved: vec![], reminders: vec![], order: vec![] } });
+    test.take(FromServer::Snapshot { log: mine, at: Position { epoch: 1, n: 9 }, state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![test.space], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![post], saved: vec![], reminders: vec![], order: vec![], previews: Previews::default() } });
     assert_eq!(test.engine.store.nsfw_mine().unwrap(), [post]);
 }
 
@@ -1073,7 +1073,7 @@ fn who_is_blocked_is_known() {
     test.engine.act(Action::PersonBlock { account: luna.id, blocked: false }, 1).unwrap();
     assert!(test.engine.store.blocked().unwrap().is_empty(), "at once");
     test.take(told(3, true));
-    test.take(FromServer::Snapshot { log: mine, at: Position { epoch: 1, n: 9 }, state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![test.space], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![], order: vec![] } });
+    test.take(FromServer::Snapshot { log: mine, at: Position { epoch: 1, n: 9 }, state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![test.space], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![], order: vec![], previews: Previews::default() } });
     assert!(test.engine.store.blocked().unwrap().is_empty());
 }
 

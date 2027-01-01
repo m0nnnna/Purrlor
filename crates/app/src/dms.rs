@@ -512,6 +512,7 @@ pub fn Keys() -> Element {
             LetIn { key: "{asking.session}", asking }
         }
         Recover { backup: privacy.backup }
+        crate::embeds::LinksInDms {}
     }
 }
 

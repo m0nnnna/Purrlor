@@ -678,8 +678,8 @@ impl Live<'_> {
                 }
                 (id, self.history(id, space, channel, before, after, around).await)
             }
-            // Other servers are asked. Nothing else waits for them meanwhile.
-            FromApp::Get { id, query: query @ Query::Find { elsewhere: true, .. } } => {
+            // Others are asked. Nothing else waits for them meanwhile.
+            FromApp::Get { id, query: query @ (Query::Find { elsewhere: true, .. } | Query::LinksLook { .. }) } => {
                 let Ok(place) = self.away.asked.clone().try_acquire_owned() else {
                     return self.socket.send(&FromServer::Error { id: Some(id), failure: Error::wait(1000).0 }).await;
                 };

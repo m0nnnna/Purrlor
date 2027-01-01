@@ -939,6 +939,9 @@ impl<'a> Writer<'a> {
                 sqlx::query("insert into space_order (account, spaces) values ($1, $2) on conflict (account) do nothing").bind(me).bind(order.into_iter().map(|(_, space)| space).collect::<Vec<_>>()).execute(&mut *self.db).await?;
             }
             sqlx::query("update accounts set welcomed = $2 where id = $1").bind(me).bind(person.kept["xyz.nekous.onboarding"]["done"] == true).execute(&mut *self.db).await?;
+            let links = &person.kept["xyz.nekous.embed_settings"];
+            let show = match links["show"].as_str() { Some("no-players") => "cards", Some("none") => "links", _ => "all" };
+            sqlx::query("update accounts set previews = $2, preview_dms = $3 where id = $1").bind(me).bind(show).bind(links["encrypted"] == true).execute(&mut *self.db).await?;
             let behind = &person.kept["xyz.nekous.feed_background"];
             if let Some(file) = self.picture(&behind["url"]) {
                 sqlx::query("insert into feed_pictures (account, hash, dim) values ($1, $2, $3) on conflict (account) do nothing")

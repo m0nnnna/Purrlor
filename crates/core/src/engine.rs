@@ -2,7 +2,7 @@
 //! network or a clock itself, so everything it does can be tested.
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use purrlor_protocol::{STORY_LIFE, Account, AccountKeys, Action, Addresses, Answer, Asking, ByteBuf, Change as What, Code, Counts, Device, Event, Feed, File, FromApp, FromServer, Id, Line, LogId, Marks, LOW_PACKAGES, Member, Message, MyKeys, Notice, PersonKeys, Position, PostsAt, PROTOCOL, Query, Secret, SecurityNote, Snapshot, Starts, StreamPage};
+use purrlor_protocol::{STORY_LIFE, Account, AccountKeys, Action, Addresses, Answer, Asking, ByteBuf, Change as What, Code, Counts, Device, Event, Feed, File, FromApp, FromServer, Id, Line, LogId, Marks, Embed, LOW_PACKAGES, MAX_EMBEDS, carried, Member, Message, MyKeys, Notice, PersonKeys, Position, PostsAt, PROTOCOL, Query, Secret, SecurityNote, Snapshot, Starts, StreamPage};
 type Stored<T> = rusqlite::Result<T>;
 
 #[path = "privacy.rs"]
@@ -91,6 +91,16 @@ enum Asked {
     /// More of this device's key packages, given.
     Packages,
     DmKeys { space: Id, claim: bool },
+    /// What the links of something in the outbox show.
+    Links(i64),
+}
+
+/// How long a message in a DM waits for what its links show.
+const LOOK: i64 = 6000;
+
+enum Looked {
+    Until(i64),
+    Done(Vec<Embed>),
 }
 
 /// How things stand with this person's keys, for the screens.
@@ -157,6 +167,8 @@ pub struct Engine {
     moved: Option<(Id, Id)>,
     /// People who look different now.
     faces: Vec<String>,
+    /// What links of unsent messages in DMs show, by their place in the outbox.
+    looked: BTreeMap<i64, Looked>,
     /// Who is there at this moment.
     pub around: Around,
     /// The feed on the screen, the newest number there, and how many posts came since.
@@ -238,6 +250,7 @@ impl Engine {
             streams: false,
             moved: None,
             faces: Vec::new(),
+            looked: BTreeMap::new(),
             around: Around::default(),
             watching: None,
             room: None,
@@ -717,6 +730,10 @@ impl Engine {
             }
         }
         let mut before: Vec<(Id, Option<Id>)> = Vec::new();
+        if !self.looked.is_empty() {
+            let waiting: BTreeSet<i64> = self.store.outbox()?.iter().map(|pending| pending.seq).collect();
+            self.looked.retain(|seq, _| waiting.contains(seq));
+        }
         for pending in self.store.outbox()?.into_iter().filter(|pending| pending.failed.is_none()) {
             let (space, channel, _) = about(&pending.action);
             let blocked = before.iter().any(|(there, other)| *there == space && (other.is_none() || channel.is_none() || *other == channel));
@@ -788,6 +805,8 @@ impl Engine {
                 (Some(Asked::Get), answer) => self.got.push((id, Ok(answer))),
                 (Some(Asked::Keys), Answer::Keys(mine)) => self.keys_came(mine, now)?,
                 (Some(Asked::DmKeys { space, claim }), Answer::DmKeys { people, group, starts }) => self.dm_keys_came(space, claim, people, group, starts, now)?,
+                (Some(Asked::Links(seq)), Answer::LinksLook { embeds }) => self.links_came(seq, embeds, now)?,
+                (Some(Asked::Links(seq)), _) => self.links_came(seq, Vec::new(), now)?,
                 (Some(Asked::Thread { before, .. }), Answer::Thread { root, messages, more }) => self.thread_came(*root, before, messages, more),
                 (Some(Asked::People { space, .. }), Answer::Members { members, more }) => self.came(space, members, more),
                 _ => {}
@@ -824,6 +843,7 @@ impl Engine {
                 Some(Asked::KeysDo | Asked::Packages) if matches!(failure.code, Code::Conflict | Code::NotFound) => self.ask_keys(),
                 // What there still is to do shows from how the keys stand.
                 Some(Asked::KeysDo | Asked::Packages) if failure.code.may_pass() => self.paused.push((now + failure.wait.map_or(AGAIN, |ms| ms as i64), Asked::Keys)),
+                Some(Asked::Links(seq)) => self.links_came(seq, Vec::new(), now)?,
                 // Too many at once: without the packages it goes the other way.
                 Some(Asked::DmKeys { space, claim: true }) => {
                     if let Some(known) = self.known.get_mut(&space) {
@@ -989,8 +1009,9 @@ impl Engine {
 
     fn snapshot(&mut self, log: LogId, at: Position, state: Snapshot) -> Stored<()> {
         match state {
-            Snapshot::Account { account, spaces, levels, security, blocked, nsfw, saved, reminders, order } => {
+            Snapshot::Account { account, spaces, levels, security, blocked, nsfw, saved, reminders, order, previews } => {
                 self.store.write(|change| {
+                    change.set_previews(previews)?;
                     change.set_account(&account)?;
                     change.set_spaces(&spaces)?;
                     change.set_levels(&levels)?;
@@ -1106,6 +1127,10 @@ impl Engine {
     /// The server has it. A message is put with the others now, so it doesn't vanish until its event comes.
     fn done(&mut self, pending: &Pending, n: i64, now: i64) -> Stored<()> {
         self.tries.remove(&pending.seq);
+        let embeds = match (self.looked.remove(&pending.seq), &pending.action) {
+            (Some(Looked::Done(embeds)), Action::MessageSend { text, .. }) => carried(embeds, text),
+            _ => Vec::new(),
+        };
         let secret = match self.store.dm(about(&pending.action).0)? {
             Some(_) => self.session.and_then(|session| self.keys.device(session, now)).map(|from| Box::new(opened_by(from))),
             None => None,
@@ -1116,7 +1141,7 @@ impl Engine {
                 && let Some(account) = change.account()?
                 && change.held(*channel)?.is_some_and(|held| held.start || n >= held.low)
             {
-                let message = Message { hook: None, id: *id, n, changed: n, at: pending.at, by: account.name, text: text.clone(), reply: *reply, thread: *root, marks: Marks { poll: poll.as_deref().cloned(), nsfw: *nsfw, ..Marks::default() }, edited: false, deleted: false, files: files.clone(), embeds: Vec::new(), mentions: Default::default(), secret: secret.clone() };
+                let message = Message { hook: None, id: *id, n, changed: n, at: pending.at, by: account.name, text: text.clone(), reply: *reply, thread: *root, marks: Marks { poll: poll.as_deref().cloned(), nsfw: *nsfw, ..Marks::default() }, edited: false, deleted: false, files: files.clone(), embeds, mentions: Default::default(), secret: secret.clone() };
                 if let Some(thread) = thread {
                     thread.add(&message);
                 }
@@ -1147,6 +1172,7 @@ fn apply(change: &Change, log: LogId, event: &Event, what: Option<What>) -> Stor
             What::PostsSeen { space, n } => change.set_posts_at(space, PostsAt { seen: n, ..PostsAt::default() }),
             What::NewsSeen { space, at } => change.set_posts_at(space, PostsAt { news: at, ..PostsAt::default() }),
             What::SpacesOrdered { spaces } => change.set_space_order(&spaces),
+            What::PreviewsSet(previews) => change.set_previews(previews),
             What::SpaceJoined { space } => change.set_coming(space, true),
             What::SpaceGone { space } => change.set_coming(space, false),
             _ => Ok(()),

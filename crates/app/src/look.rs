@@ -93,8 +93,9 @@ pub fn Look() -> Element {
                 page::call("look", &[json!(*theme.peek()), json!(*accent.peek()), json!(*drawing.peek()), json!(value)]);
             }
         }
+        crate::embeds::LinksShown {}
         Wardrobe {}
-        p { class: "quiet", "All of this is kept on this device." }
+        p { class: "quiet", "Your look is kept on this device." }
         Behind {}
     }
 }

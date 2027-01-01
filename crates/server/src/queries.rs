@@ -77,12 +77,17 @@ async fn find(app: &App, who: &Who, query: Query) -> Result<Answer> {
             return Ok(Answer::Found { people: peers::find_elsewhere(app, who, text).await? });
         }
     }
+    if let Query::LinksLook { links } = query {
+        return Ok(Answer::LinksLook { embeds: crate::embed::look(app, who.account, links).await? });
+    }
     if let Query::Spaces { text, elsewhere: true } = &query {
         app.buckets.take(format!("find {}", who.account), app.config.limits.finds)?;
         return peers::spaces_elsewhere(app, text).await;
     }
     let mut db = read::still(&app.db).await?;
     match query {
+        // Done above, or nothing this version knows.
+        Query::LinksLook { .. } => Err(Code::BadRequest.into()),
         Query::Keys {} => my_keys(&mut db, who).await.map(Answer::Keys),
         Query::DmKeys { space, .. } => dm_keys(app, who, space, false).await,
         Query::Members { space, after } => {

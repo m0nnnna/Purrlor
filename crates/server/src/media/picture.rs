@@ -5,6 +5,7 @@
 //! The picture itself isn't encoded again, so it loses nothing and an animation stays one.
 use std::io::Cursor;
 
+use purrlor_protocol::MAX_CARRIED;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, metadata::Orientation};
 
 /// The largest picture taken, in bytes: it is read into memory whole.
@@ -97,6 +98,32 @@ pub fn prepare(kind: &str, file: &[u8]) -> Option<Picture> {
     let blur = blurhash(&small.thumbnail_exact(32, 32));
     let thumb = if animated || !(large || bytes.len() > 256 * 1024) { None } else { Some(encode(&small)?) };
     Some(Picture { bytes, width, height, blur, thumb, animated })
+}
+
+/// A cleaned picture so small that it fits into a message, as an address that holds it.
+pub fn inline(kind: &str, bytes: &[u8]) -> Option<(String, u32, u32)> {
+    let format = match kind {
+        "image/png" => ImageFormat::Png,
+        "image/jpeg" => ImageFormat::Jpeg,
+        "image/gif" => ImageFormat::Gif,
+        "image/webp" => ImageFormat::WebP,
+        _ => return None,
+    };
+    let mut head = decoder(format, bytes)?;
+    let orientation = head.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut shown = DynamicImage::from_decoder(head).ok()?;
+    shown.apply_orientation(orientation);
+    // On white, as it has no see-through parts then.
+    let mut flat = image::RgbaImage::from_pixel(shown.width(), shown.height(), image::Rgba([255; 4]));
+    image::imageops::overlay(&mut flat, &shown.to_rgba8(), 0, 0);
+    let flat = DynamicImage::ImageRgb8(DynamicImage::ImageRgba8(flat).to_rgb8());
+    [(480, 72), (400, 60), (320, 50), (200, 40)].into_iter().find_map(|(most, quality)| {
+        let small = if flat.width().max(flat.height()) > most { flat.thumbnail(most, most) } else { flat.clone() };
+        let mut out = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality).encode_image(&small).ok()?;
+        let address = format!("data:image/jpeg;base64,{}", data_encoding::BASE64.encode(&out));
+        (address.len() <= MAX_CARRIED).then(|| (address, small.width(), small.height()))
+    })
 }
 
 fn encode(picture: &DynamicImage) -> Option<Vec<u8>> {

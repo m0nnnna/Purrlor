@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use data_encoding::BASE64;
 use dioxus::prelude::*;
-use purrlor_core::{Status, now, protocol::{Answer, File, Query, Shows}};
+use purrlor_core::{Status, now, protocol::{Answer, File, Query, Shows, is_carried}};
 use serde_json::json;
 
 use crate::{host, page::{self, use_page}, state::{App, Open, use_app}, tags::InPicture, ui::{Dialog, Icon}, voice::Player};
@@ -104,11 +104,14 @@ pub fn use_src(media: String) -> Memo<Option<String>> {
         // Also when a connection comes back.
         let online = (app.status)() == Status::Online;
         let fresh = addresses.got.peek().get(&media).is_some_and(|(_, until)| *until > now() + FRESH);
-        if online && !fresh && !media.is_empty() {
+        if online && !fresh && !media.is_empty() && !is_carried(&media) {
             addresses.want(app, media);
         }
     });
-    use_memo(move || addresses.got.read().get(&*wanted.read()).map(|(url, _)| url.clone()))
+    use_memo(move || {
+        let wanted = wanted.read();
+        if is_carried(&wanted) { Some(wanted.clone()) } else { addresses.got.read().get(&*wanted).map(|(url, _)| url.clone()) }
+    })
 }
 
 /// Opens an encrypted file in the page once it is on the screen, and says where it can be shown from. `None` if it
@@ -283,7 +286,7 @@ pub fn escaped(name: &str) -> String {
 pub fn Picture(file: File, wide: u32, high: u32, #[props(default = "&size=thumb")] size: &'static str) -> Element {
     let (src, open, failed) = use_file(&file, true);
     // The server makes no small copies of what it can't read.
-    let size = if file.key.is_some() { "" } else { size };
+    let size = if file.key.is_some() || is_carried(&file.media) { "" } else { size };
     let blur = use_hook(|| blurred(&file.blur));
     let under = blur.map(|blur| format!("background-image:url({blur});")).unwrap_or_default();
     let name = if file.name.is_empty() { "Picture" } else { &file.name };

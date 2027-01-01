@@ -653,7 +653,7 @@ pub fn Row(line: Line) -> Element {
                         Files { files: message.files.clone() }
                     }
                     if !message.embeds.is_empty() {
-                        Embeds { of: id, embeds: message.embeds.clone(), onremove: mine.then(|| EventHandler::new(move |url| app.act(Action::MessageUnembed { space: talk.space, channel: talk.channel, message: id, url }))) }
+                        Embeds { of: id, embeds: message.embeds.clone(), onremove: (mine && message.secret.is_none()).then(|| EventHandler::new(move |url| app.act(Action::MessageUnembed { space: talk.space, channel: talk.channel, message: id, url }))) }
                     }
                 }
                 if !reactions.is_empty() && !message.deleted {

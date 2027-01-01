@@ -6,7 +6,7 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use hkdf::Hkdf;
 use openmls_rust_crypto::RustCrypto;
 use openmls_traits::{crypto::OpenMlsCrypto, types::{HpkeAeadType, HpkeCiphertext, HpkeConfig, HpkeKdfType, HpkeKemType, HpkeKeyPair}};
-use purrlor_protocol::{AccountKeys, ByteBuf, Device, File, Id, Seal, Secret, decode, encode};
+use purrlor_protocol::{AccountKeys, ByteBuf, Device, Embed, File, Id, Seal, Secret, decode, encode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -147,6 +147,9 @@ pub struct Inside {
     pub reply: Option<Id>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<File>,
+    /// What its links show, if its writer wants that. See [`purrlor_protocol::carried`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub embeds: Vec<Embed>,
 }
 
 /// Where a message stands, which its writer signs too: it can't be passed off as another one.
@@ -263,7 +266,7 @@ mod tests {
         let device = SigningKey::from_bytes(&random());
         let from = mochi.vouch(me, Id::new(), &device);
         let at = Stands { space: Id::new(), channel: Id::new(), message: Id::new(), edited: false };
-        let inside = Inside { text: "a nap at three".into(), reply: Some(Id::new()), files: vec![] };
+        let inside = Inside { text: "a nap at three".into(), reply: Some(Id::new()), files: vec![], embeds: vec![] };
         let people = [mochi.public(me).unwrap(), luna.public(her).unwrap()];
         assert!(people.iter().all(genuine) && vouched(&from));
         let (secret, key) = close(at, &inside, from, &device, &people).unwrap();
@@ -296,7 +299,7 @@ mod tests {
         let (me, device) = (Id::new(), SigningKey::from_bytes(&random()));
         let at = Stands { space: Id::new(), channel: Id::new(), message: Id::new(), edited: false };
         let size = |count| {
-            let inside = Inside { text: "x".repeat(count), reply: None, files: vec![] };
+            let inside = Inside { text: "x".repeat(count), reply: None, files: vec![], embeds: vec![] };
             close(at, &inside, whole.vouch(me, Id::new(), &device), &device, &[]).unwrap().0.body.len() - 16
         };
         assert_eq!([size(1), size(200), size(300), size(4000)], [256, 256, 512, 4096]);

@@ -67,6 +67,7 @@ impl Engine {
             // Someone new, or someone who started over: the server says which.
             self.look(space, false);
         }
+        message.embeds = carried(inside.embeds, &inside.text);
         (message.text, message.reply, message.files) = (inside.text, inside.reply, inside.files);
         message.secret = Some(Box::new(secret.opened()));
         Ok(())
@@ -112,15 +113,18 @@ impl Engine {
             self.later.insert(pending.seq, now + 1000);
             return Ok(None);
         }
+        let said = if let Action::MessageSend { text, .. } | Action::MessageEdit { text, .. } = &action { text.clone() } else { String::new() };
+        let Some(embeds) = self.looked_up(pending.seq, &said, now)? else { return Ok(None) };
+        let Some(known) = self.known.get_mut(&space) else { return Ok(None) };
         let inside = match &action {
-            Action::MessageSend { text, reply, files, .. } => Inside { text: text.clone(), reply: *reply, files: files.clone() },
+            Action::MessageSend { text, reply, files, .. } => Inside { text: text.clone(), reply: *reply, files: files.clone(), embeds },
             Action::MessageEdit { text, .. } => {
                 let past = self.past.iter().flat_map(|past| &past.messages).find(|message| message.id == id).cloned();
                 let Some(old) = self.store.message(id)?.or(past) else {
                     self.store.fail(pending.seq, Some(Code::NotFound))?;
                     return Ok(None);
                 };
-                Inside { text: text.clone(), reply: old.reply, files: old.files }
+                Inside { text: text.clone(), reply: old.reply, files: old.files, embeds }
             }
             _ => return Ok(Some(action)),
         };
@@ -148,6 +152,42 @@ impl Engine {
             _ => {}
         }
         Ok(Some(action))
+    }
+
+    /// What the links of a message show, if this person wants that in DMs. `None` while the server looks; if that
+    /// takes too long the message goes without.
+    fn looked_up(&mut self, seq: i64, text: &str, now: i64) -> Stored<Option<Vec<Embed>>> {
+        if !self.store.previews()?.dms {
+            return Ok(Some(Vec::new()));
+        }
+        let links: Vec<String> = purrlor_protocol::text::links(text).into_iter().take(MAX_EMBEDS).collect();
+        if links.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        match self.looked.get(&seq) {
+            Some(Looked::Done(embeds)) => Ok(Some(carried(embeds.clone(), text))),
+            Some(Looked::Until(then)) if *then <= now => Ok(Some(Vec::new())),
+            Some(Looked::Until(then)) => {
+                self.later.insert(seq, *then);
+                Ok(None)
+            }
+            None => {
+                self.looked.insert(seq, Looked::Until(now + LOOK));
+                self.later.insert(seq, now + LOOK);
+                let id = self.ask(Asked::Links(seq));
+                self.out.push(FromApp::Get { id, query: Query::LinksLook { links } });
+                Ok(None)
+            }
+        }
+    }
+
+    /// The server has looked, or couldn't.
+    pub(super) fn links_came(&mut self, seq: i64, embeds: Vec<Embed>, now: i64) -> Stored<()> {
+        if let Some(waiting) = self.looked.get_mut(&seq) {
+            *waiting = Looked::Done(embeds);
+            self.later.remove(&seq);
+        }
+        self.flush(now)
     }
 
     /// The server knows other people or devices than a message was encrypted for. True if it is to be done anew.

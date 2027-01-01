@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Account, AccountKeys, FeedPicture, Activity, Addresses, Audience, Audit, Ban, ByteBuf, Badge, Coming, Comment, Counts, Device, Directory, Event, Feed, File, Hearing, Id, Invite, Kind, Level, Line, LogId, Member, Message, Muted, MyKeys, Notice, Outcome, Page, PageStyle, Permissions, Person, PersonKeys, Plan, Poll, Position, Post, Profile, Reminder, Report, Reported, Rule, Saved, Secret, Signature, Snapshot, Space, SpaceNews, Used, Version, Starts, StoriesOf, Stream, StreamNow, StreamPage, StreamSetup, Video, VideoChange, Trend, Webhook};
+use crate::{Account, AccountKeys, Previews, FeedPicture, Activity, Addresses, Audience, Audit, Ban, ByteBuf, Badge, Coming, Comment, Counts, Device, Directory, Embed, Event, Feed, File, Hearing, Id, Invite, Kind, Level, Line, LogId, Member, Message, Muted, MyKeys, Notice, Outcome, Page, PageStyle, Permissions, Person, PersonKeys, Plan, Poll, Position, Post, Profile, Reminder, Report, Reported, Rule, Saved, Secret, Signature, Snapshot, Space, SpaceNews, Used, Version, Starts, StoriesOf, Stream, StreamNow, StreamPage, StreamSetup, Video, VideoChange, Trend, Webhook};
 
 /// What an app sends.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -152,6 +152,9 @@ pub enum Action as ReadAction {
     /// The order in which someone wants their Spaces.
     #[serde(rename = "spaces.order")]
     SpacesOrder { spaces: Vec<Id> },
+    /// What someone wants of links, on all their devices.
+    #[serde(rename = "previews.set")]
+    PreviewsSet(Previews),
     /// Makes another member the owner.
     #[serde(rename = "space.give")]
     SpaceGive { space: Id, account: Id },
@@ -904,6 +907,10 @@ pub enum Query {
     /// this server and those it knows, or with `elsewhere` what the servers it knows find among their own people.
     #[serde(rename = "find")]
     Find { text: String, #[serde(default)] elsewhere: bool },
+    /// What these links say of themselves, at most 3, for a message in a DM that the server can't read. Only with
+    /// [`Previews::dms`]. Pictures come inside, small, and nothing of it is kept.
+    #[serde(rename = "links.look")]
+    LinksLook { links: Vec<String> },
     /// The emotes and badges for everyone, of this server and those it knows. With the mark of an answer that is here
     /// already, the same isn't sent again.
     #[serde(rename = "directory")]
@@ -1015,6 +1022,8 @@ pub enum Answer as ReadAnswer {
     #[serde(rename = "saved")]
     Saved { saved: Vec<Saved>, more: bool },
     Hearing { hearing: Hearing },
+    #[serde(rename = "links.look")]
+    LinksLook { embeds: Vec<Embed> },
     #[serde(rename = "feed.picture")]
     FeedPicture {
         #[serde(default, skip_serializing_if = "Option::is_none")]

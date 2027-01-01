@@ -64,6 +64,7 @@ others (Dioxus, OpenMLS and the like).
 
 - **An open relay lets anyone's server in**, and with automatic joining that is the usual case. Its people count as strangers, like anyone
   who signs up here where that is open. Someone who takes over a server's domain and is asked for the first time is taken for it.
+- **Links in DMs.** Who turns previews on for them lets their own server look those links up, so it learns of them. That is off at first.
 - **DMs.** The server can keep a message back, or hand out an older version of an edited one; it can't write one. Reactions
   and pins in DMs are what the server says they are. A report about a DM holds what the reporter says was written, which nobody can check.
 - **Devices.** What was opened is stored unencrypted on the device, like all other messages. Someone who copied a device's

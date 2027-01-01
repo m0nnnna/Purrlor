@@ -402,6 +402,13 @@ message never waits for this. Links in code and spoilers, and ones written `<htt
   removes one for good.
 - A link is fetched once per message; nothing is cached. One that is being read when the server stops gets
   no embed until the message is edited.
+- How much of it someone sees is their own choice, `previews.set { show, dms }` in their account's log, and in its state as
+  `previews`: `show` is `all`, `cards` (a player is a picture that leads to the site) or `links` (nothing but the link).
+- **In a DM** the server can't read the links. With `dms`, which is off at first, the writer's app asks its own server
+  `get links.look { links }` (3 at most, `forbidden` without `dms`) before it sends the message, and waits up to 6 seconds for
+  `{ "embeds" }`. Pictures are in it, as `data:` addresses of at most 40 KB; the server keeps nothing of it. The app puts
+  them into what it encrypts. So that server learns the link, and nobody else learns anything. Whoever reads the message checks them
+  (`carried` in `crates/protocol/src/media.rs`): only for links that are in the text, and no address that would be asked for.
 
 ### Search
 

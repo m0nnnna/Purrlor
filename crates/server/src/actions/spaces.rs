@@ -1,7 +1,7 @@
 //! Spaces and the ways in and out of them.
 use super::*;
 use crate::voice::Job;
-use purrlor_protocol::{Member, Role, Space};
+use purrlor_protocol::{Member, Previews, Role, Space};
 
 const MAX_INVITES: i64 = 500;
 const YEAR: u32 = 24 * 366;
@@ -127,6 +127,17 @@ impl Doing<'_> {
             return Ok((mine, last));
         }
         Ok((mine, self.write.add(mine, &self.who.name, None, |_| Change::SpacesOrdered { spaces }).await?))
+    }
+
+    pub(super) async fn previews_set(&mut self, previews: Previews) -> Done {
+        let mine = LogId::Account(self.who.account);
+        let last = self.write.lock(mine).await?;
+        let done = sqlx::query("update accounts set previews = $2, preview_dms = $3 where id = $1 and (previews, preview_dms) is distinct from ($2, $3)")
+            .bind(self.who.account.0).bind(embed::name_of(previews.show)).bind(previews.dms).execute(self.write.db()).await?;
+        if done.rows_affected() == 0 {
+            return Ok((mine, last));
+        }
+        Ok((mine, self.write.add(mine, &self.who.name, None, |_| Change::PreviewsSet(previews)).await?))
     }
 
     pub(super) async fn space_give(&mut self, id: Id, account: Id) -> Done {

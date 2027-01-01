@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use ciborium::Value;
 use serde::{Deserialize, Serialize};
 
-use crate::{CalendarEvent, Coming, Dm, Embed, Emote, File, Hook, Id, Level, LevelSet, Marks, Mentions, Permissions, PostsAt, Reminder, Secret, SecurityNote, again, can::Standing};
+use crate::{CalendarEvent, Coming, Dm, Embed, Emote, File, Hook, Id, Level, LevelSet, Marks, Mentions, Permissions, PostsAt, Previews, Reminder, Secret, SecurityNote, again, can::Standing};
 
 /// How far along a log an app is. The epoch goes up when a server is restored from a backup, which makes
 /// the old numbers mean something else.
@@ -150,6 +150,9 @@ pub enum Change as ReadChange {
     /// The order in which they want their Spaces. Those that aren't in it come after.
     #[serde(rename = "spaces.ordered")]
     SpacesOrdered { spaces: Vec<Id> },
+    /// What they chose about links.
+    #[serde(rename = "previews.set")]
+    PreviewsSet(Previews),
     /// Something about signing in changed: shown to the person, so they notice if it wasn't them.
     #[serde(rename = "security")]
     Security {
@@ -485,6 +488,8 @@ pub enum Snapshot as ReadSnapshot {
         reminders: Vec<Reminder>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         order: Vec<Id>,
+        #[serde(default)]
+        previews: Previews,
     },
     /// Only the channels this person can see. `me` is their own membership.
     Space {

@@ -13,9 +13,9 @@ use std::{
     time::Duration,
 };
 
-use purrlor_protocol::{Change, Embed, EmbedKind, Id, LogId, MAX_EMBEDS, Shows, shows, text};
+use purrlor_protocol::{Change, Code, Embed, EmbedKind, File, Id, LinksAs, LogId, MAX_EMBEDS, Previews, Shows, carried, shows, text};
 use reqwest::Url;
-use sqlx::types::Uuid;
+use sqlx::{PgConnection, types::Uuid};
 use tokio::{sync::Semaphore, time::timeout};
 
 use crate::{App, error::{Error, Result}, log::Write, media};
@@ -121,6 +121,45 @@ async fn add(app: &App, account: Id, on: On) -> Result<()> {
         On::Message { space, message } => store(app, space, message, &said, made).await,
         On::Post(post) => store_post(app, post, &said, made).await,
     }
+}
+
+pub fn name_of(show: LinksAs) -> &'static str {
+    match show {
+        LinksAs::All => "all",
+        LinksAs::Cards => "cards",
+        LinksAs::Links => "links",
+    }
+}
+
+/// What someone chose about links.
+pub async fn chosen(db: &mut PgConnection, account: Id) -> Result<Previews> {
+    let (show, dms): (String, bool) = sqlx::query_as("select previews, preview_dms from accounts where id = $1").bind(account.0).fetch_one(db).await?;
+    let show = [LinksAs::Cards, LinksAs::Links].into_iter().find(|one| name_of(*one) == show).unwrap_or_default();
+    Ok(Previews { show, dms })
+}
+
+/// For one message in a DM, all its links: whoever wrote it waits.
+const SOON: Duration = Duration::from_secs(5);
+
+/// What links say, for a message that this server can't read and its writer wants them shown in. Nothing of it is kept.
+pub async fn look(app: &App, account: Id, mut links: Vec<String>) -> Result<Vec<Embed>> {
+    if !chosen(&mut *app.db.acquire().await?, account).await?.dms {
+        return Err(Code::Forbidden.into());
+    }
+    links.truncate(MAX_EMBEDS);
+    links.retain(|_| app.buckets.take(format!("embed {account}"), app.config.limits.embeds).is_ok());
+    let all = futures_util::future::join_all(links.iter().map(|link| async move {
+        timeout(SOON, async {
+            let _one = app.embeds.running.acquire().await.ok()?;
+            let made = resolve(app, link).await?;
+            let image = match &made.image {
+                Some(image) => image.inline(app).await.map(|(media, width, height)| File { media, width, height, kind: "image/jpeg".into(), ..File::default() }),
+                None => None,
+            };
+            Some(Embed { image, ..made.embed })
+        }).await.ok().flatten()
+    }));
+    Ok(all.await.into_iter().flatten().flat_map(|embed| { let url = embed.url.clone(); carried(vec![embed], &url) }).collect())
 }
 
 /// Puts the files of embeds away. Hold `keeping` until something refers to them.

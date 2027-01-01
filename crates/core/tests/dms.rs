@@ -392,3 +392,22 @@ async fn what_was_brought_from_the_old_server(db: PgPool) {
     sqlx::query("update old_messages set id = $1 where id = $2").bind(second.0).bind(first.0).execute(&db).await.unwrap();
     assert_eq!(phone.client.old_piece(second).await, Err(Code::BadRequest));
 }
+
+/// Whoever wants previews in DMs waits for them, but not for long and never in vain.
+#[sqlx::test]
+async fn a_link_goes_also_without_its_preview(db: PgPool) {
+    let server = serve(&db).await;
+    let [mochi, luna, _] = three(&server).await;
+    let dm = mochi.dm(&[&luna]).await;
+    luna.open(dm).await;
+    mochi.client.act(Action::PreviewsSet(Previews { show: LinksAs::All, dms: true })).unwrap();
+    until("the choice", || mochi.client.store(|store| store.previews()).unwrap().dms).await;
+    // Nothing that a server may ask for. What is written after it stays after it.
+    mochi.send(dm, "http://127.0.0.1:1/cat");
+    mochi.send(dm, "see?");
+    luna.reads(dm, &["http://127.0.0.1:1/cat", "see?"]).await;
+    mochi.reads(dm, &["http://127.0.0.1:1/cat", "see?"]).await;
+    assert!(luna.shown(dm).iter().all(|shown| shown.message.embeds.is_empty()));
+    let again = mochi.again(&server).await;
+    until("the choice on another device", || again.client.store(|store| store.previews()).unwrap() == Previews { show: LinksAs::All, dms: true }).await;
+}

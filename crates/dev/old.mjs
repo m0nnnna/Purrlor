@@ -176,6 +176,7 @@ export async function fill(at) {
   await luna.keep('xyz.nekous.notification_settings', { spaces: { [space]: 'all' }, rooms: { [general]: 'nothing', '!gone:old': 'all' } });
   await luna.keep('xyz.nekous.onboarding', { done: true, at: 1 });
   await luna.keep('xyz.nekous.feed_background', { url: pink, dim: 35 });
+  await luna.keep('xyz.nekous.embed_settings', { show: 'no-players', encrypted: true });
   await luna.keep('xyz.nekous.post_notifications', { comments: true, likes: false });
   await luna.rule('content', 'tuna*', { pattern: 'tuna*', actions: ['notify'] });
   await luna.keep('xyz.nekous.reminders', { items: [{ id: 'r', roomId: general, eventId: sunset, remindAt: soon, preview: 'Look' }, { id: 's', roomId: general, eventId: '$nothing', remindAt: soon, preview: '' }] });

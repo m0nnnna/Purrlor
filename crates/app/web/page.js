@@ -51,6 +51,19 @@ window.purrlor = (() => {
     }
   }).observe(document, { subtree: true, attributes: true, attributeOldValue: true, attributeFilter: ['aria-pressed'] });
 
+  // A badge can stay mounted across many deliveries. Only celebrate increases.
+  const unreadNumber = label => Number(label?.match(/(?:^|, )(\d+) (?:new|unread|mentions)/)?.[1] ?? 0);
+  new MutationObserver(changes => {
+    if (!motion.matches || document.hidden) return;
+    for (const { target, oldValue, attributeName } of changes) {
+      if (!target.matches('.rail .space, .channels .badge, .channels .channel')) continue;
+      if (attributeName === 'data-unread' && target.hasAttribute('data-unread')) sparkle(target);
+      if (attributeName === 'aria-label' && oldValue && unreadNumber(target.getAttribute('aria-label')) > unreadNumber(oldValue)) {
+        sparkle(target.closest('.channel') || target);
+      }
+    }
+  }).observe(document, { subtree: true, attributeFilter: ['data-unread', 'aria-label'], attributeOldValue: true });
+
   // Voice-stage decoration only. Keyed tiles can move when the layout changes.
   // Compare the finished grid with its previous occupants, ignoring screen shares.
   const voiceTimers = new WeakMap();
@@ -121,6 +134,8 @@ window.purrlor = (() => {
   function keep(id, tell) {
     const list = by(id);
     if (!list) return () => {};
+    const heading = list.closest('.chat')?.querySelector(':scope > header');
+    if (heading && id.startsWith('list-')) sparkle(heading);
     let [pinned, told, before, frame, waiting] = [true, null, 0, 0, false];
     let wheeled = -Infinity;
     let anchor = null;
