@@ -228,9 +228,10 @@ pub fn Compose(#[props(default)] space: Option<Id>, repost: Option<Rc<Post>>, on
     let app = use_app();
     let social = use_social();
     let original = repost.as_ref().map(|post| (post.id, post.audience));
+    let open = repost.as_ref().is_some_and(|post| post.open.is_some());
     let mut options = audiences(app);
     if let Some((_, audience)) = original {
-        options.retain(|to| to.may_repost(audience));
+        options.retain(|to| to.may_repost_open(audience, open));
     }
     let mut chosen = use_signal(|| {
         match (space, original) {
@@ -240,7 +241,7 @@ pub fn Compose(#[props(default)] space: Option<Id>, repost: Option<Rc<Post>>, on
         }
     });
     // For a Space they have left, or one where a repost can't go, it falls to fewer people and never to more.
-    let next = if chosen() == Audience::Public { Audience::SignedIn } else { Audience::OnlyMe };
+    let next = if chosen() == Audience::Public || (open && matches!(chosen(), Audience::Space(_))) { Audience::SignedIn } else { Audience::OnlyMe };
     let audience = [chosen(), next, Audience::OnlyMe].into_iter().find(|to| options.contains(to)).or(options.first().copied()).unwrap_or(Audience::OnlyMe);
     // One video alone can go on WATCH too, which asks for a title and nothing else.
     let mut attached = use_signal(Vec::<Sending>::new);
@@ -352,6 +353,9 @@ pub fn Compose(#[props(default)] space: Option<Id>, repost: Option<Rc<Post>>, on
             }
             if audience == Audience::SignedIn && repost.is_none() {
                 p { class: "quiet reach", "For everyone with an account, here or on another Purrlor server. Not for the rest of the web." }
+            }
+            if inside.is_some_and(|space| app.place(space).is_some_and(|there| there.space.open)) {
+                p { class: "quiet reach", "This Space shows its posts to everyone with an account, here or on another Purrlor server." }
             }
             div { id: "{thumb}", class: "on-watch",
                 if one.is_some() {

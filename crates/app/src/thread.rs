@@ -4,7 +4,7 @@ use purrlor_core::{Pending, Status, now, protocol::{Action, Answer, Audience, Co
 use serde_json::json;
 
 use crate::{
-    card::{Card, Menu, Refused, marks}, chat::Text, nsfw::{self, Plate, Tag}, files::{self, Files}, page, social::{like, Thread, Face, To, Who, about, allowed, profile_of, timed_out, use_social, with_waiting}, system,
+    card::{Card, Menu, Refused, marks}, chat::Text, nsfw::{self, Plate, Tag}, files::{self, Files}, page, social::{answered_in, like, Thread, Face, To, Who, about, allowed, profile_of, timed_out, use_social, with_waiting}, system,
     state::{Ask, Open, use_app}, ui::Icon, video::MoreFrom, words, write::{Edit, Writer},
 };
 
@@ -106,7 +106,7 @@ pub fn PostPage(id: Id) -> Element {
     };
 
     let post = thread.post.clone();
-    let audience = post.audience;
+    let audience = answered_in(&post);
     let waiting: Vec<&Pending> = queue.waiting.iter().filter(|pending| about(&pending.action) == Some(id)).collect();
     // The server's own comments, as they are about to be, then the ones it doesn't have yet.
     let mut comments = thread.comments.clone();
@@ -124,6 +124,7 @@ pub fn PostPage(id: Id) -> Element {
     let refused = |comment: Id| waiting.iter().find(|pending| pending.failed.is_some() && matches!(pending.action, Action::CommentEdit { comment: of, .. } | Action::CommentDelete { comment: of, .. } | Action::NsfwMark { about: Reported::Comment { comment: of, .. }, .. } if of == comment)).map(|pending| (*pending).clone());
     let covers = nsfw::use_covers();
     let may = allowed(app, audience, Permission::MessageSend);
+    let outside = post.space().is_some_and(|space| app.place(space).is_none());
     let me = app.account().map(|account| account.id);
     // The post's writer may delete any comment, and so may whoever keeps order in its Space.
     let moderates = me == Some(post.by.account) || (nsfw::keeps_order(app, covers, &post) && (matches!(audience, Audience::Space(_)) || nsfw::is_ours(app, &post)));
@@ -164,7 +165,7 @@ pub fn PostPage(id: Id) -> Element {
                     if let Some(until) = timed_out(app, audience) {
                         p { class: "quiet closed", "{until}" }
                     } else if !may {
-                        p { class: "quiet closed", "You can read here, but not comment." }
+                        p { class: "quiet closed", if outside { "Only people who are in the Space can comment." } else { "You can read here, but not comment." } }
                     } else {
                         Writer {
                             key: "{id}", id: "comment-{id}", draft: "draft comment {id}", label: "Write a comment", most: MAX_COMMENT, attach: allowed(app, audience, Permission::MessageFiles),

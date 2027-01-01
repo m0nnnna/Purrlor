@@ -50,7 +50,7 @@ fn a_channel() -> Channel {
 }
 
 fn a_space() -> Space {
-    Space { id: id(1), name: "Cats".into(), description: "Meow".into(), owner: id(4), public: true, dm: Some(Dm { pair: true, people: vec![Account { id: id(4), name: "@mochi:purr.example".into() }] }), server: Some("other.example".into()), icon: Some("other.example/picture".into()), news: 7 }
+    Space { id: id(1), name: "Cats".into(), description: "Meow".into(), owner: id(4), public: true, open: true, dm: Some(Dm { pair: true, people: vec![Account { id: id(4), name: "@mochi:purr.example".into() }] }), server: Some("other.example".into()), icon: Some("other.example/picture".into()), news: 7 }
 }
 
 fn a_role() -> Role {
@@ -87,8 +87,8 @@ fn a_story() -> Story {
 }
 
 fn a_post() -> Post {
-    let original = Post { pinned: true, muted: true, id: id(20), n: 4, at: 7, by: a_person(), audience: Audience::Public, text: "meow".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 0, comments: 0, reposts: 1, liked: false, reposted: None, repost: false, original: None, video: None, nsfw: false, nsfw_forced: false, nsfw_own: false, warning: String::new(), hidden: false };
-    Post { id: id(21), n: 5, audience: Audience::Space(id(1)), edited: true, files: vec![a_file()], embeds: vec![an_embed()], mentions: vec!["@tom:purr.example".into()], likes: 3, comments: 2, liked: true, reposted: Some(id(22)), repost: true, original: Some(Box::new(original.clone())), video: Some(Box::new(a_video())), nsfw: true, nsfw_forced: true, nsfw_own: true, warning: "spiders".into(), hidden: true, ..original }
+    let original = Post { pinned: true, muted: true, id: id(20), n: 4, at: 7, by: a_person(), audience: Audience::Public, open: None, text: "meow".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 0, comments: 0, reposts: 1, liked: false, reposted: None, repost: false, original: None, video: None, nsfw: false, nsfw_forced: false, nsfw_own: false, warning: String::new(), hidden: false };
+    Post { id: id(21), n: 5, audience: Audience::Space(id(1)), open: Some(Box::new(InSpace { id: id(1), name: "Cats".into() })), edited: true, files: vec![a_file()], embeds: vec![an_embed()], mentions: vec!["@tom:purr.example".into()], likes: 3, comments: 2, liked: true, reposted: Some(id(22)), repost: true, original: Some(Box::new(original.clone())), video: Some(Box::new(a_video())), nsfw: true, nsfw_forced: true, nsfw_own: true, warning: "spiders".into(), hidden: true, ..original }
 }
 
 fn a_comment() -> Comment {
@@ -234,7 +234,8 @@ fn every_frame_reads_back() {
         Action::CommentEdit { post: id(21), comment: id(23), text: "prr".into() },
         Action::CommentDelete { post: id(21), comment: id(23) },
         Action::FollowPerson { account: id(4), following: true },
-        Action::FollowSpace { space, following: false },
+        Action::FollowSpace { space, following: false, server: Some("other.example".into()) },
+        Action::SpaceOpen { space, open: true },
         Action::ProfileChange { display: Some("Mochi".into()), bio: None, color: Some("#7fb2ff".into()), avatar: Some(a_file().media), banner: Some(String::new()), page: Some(a_page()), style: Some(Box::new(a_style())), plain: true },
         Action::GuestbookSign { account: id(1), signature: id(2), text: "Hi".into() },
         Action::GuestbookRemove { account: id(1), signature: id(2) },
@@ -263,7 +264,7 @@ fn every_frame_reads_back() {
         Answer::Profile { profile: Box::new(Profile { person: a_person(), bio: "A cat".into(), color: "#7fb2ff".into(), banner: Some(a_file()), page: a_page(), style: Some(Box::new(a_style())), brought: true, following: true, followers: Some(2), follows: Some(3), waiting: true, pinned: Some(Box::new(a_post())) }), files: files() },
         Answer::People { people: vec![a_person()], files: files() },
         Answer::Tags { tags: vec![Trend { tag: "cats".into(), posts: 3 }] },
-        Answer::Follows { people: vec![a_person()], spaces: vec![space], files: files() },
+        Answer::Follows { people: vec![a_person()], spaces: vec![space], open: vec![InSpace { id: space, name: "Cats".into() }], files: files() },
         Answer::Activity { activity: vec![Activity { id: id(25), n: 1, at, what: Happened::Reply, by: a_person(), space: None, channel: None, post: id(21), about: Some(id(23)), text: "purr".into(), seen: true }], more: false, files: files() },
         Answer::Stories { people: vec![StoriesOf { by: a_person(), stories: vec![a_story()] }], more: true, files: files() },
         Answer::Streams { live: vec![a_stream(true)], ended: vec![a_stream(false)], more: true, files: files() },

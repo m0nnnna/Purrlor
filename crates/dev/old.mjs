@@ -234,6 +234,9 @@ export async function fill(at) {
   await luna.send(hers, 'xyz.nekous.post', { body: 'Look at this', 'xyz.nekous.repost_of': copy });
   await luna.send(hers, 'xyz.nekous.post', { body: '', 'xyz.nekous.repost_of': { ...copy, eventId: removed } });
   await mochi.send(inside, 'xyz.nekous.post', { body: 'Only for the café', 'xyz.nekous.attachments': [{ kind: 'image', file: await mochi.hide(png(200, 100, [10, 200, 200])), name: 'cup.png', info: info('image/png', 200, 100), tags: [{ user_id: luna.id, x: 2500, y: 99999 }, { user_id: '@friend:other.example', x: 1, y: 1 }] }] });
+  // From here on its posts are for everyone: the app says so of the Space, and of everyone's posts in it.
+  for (const room of [space, inside]) await mochi.state(room, 'm.room.history_visibility', { history_visibility: 'world_readable' });
+  await mochi.send(inside, 'xyz.nekous.post', { body: 'Come by the café' });
   await mochi.keep('xyz.nekous.private_posts', { items: [{ id: 'p1', spaceId: '', body: 'Dear diary', createdAt: Date.now() - 86_400_000 }] });
   for (const someone of [luna, felix, felix]) await react(someone, mine, post, '❤️');
   await react(felix, mine, post, '😂');

@@ -99,3 +99,6 @@ The old app's code was gone through once more, screen by screen. What the list a
 
 - [x] Videos and posts that only people who are signed in can see, here and on other servers
 - [x] A content warning in one's own words on a post, shown in its place until someone opens it
+- [x] Following a public Space without joining it. Different on purpose: a Space shows its posts to others only once its
+  managers say so (imported ones that did, do), only those written from then on, and turning it off takes back all of them.
+  Only the posts of such a Space's own server's people show on servers that nobody is in it from

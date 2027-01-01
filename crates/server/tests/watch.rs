@@ -127,7 +127,7 @@ async fn den(db: PgPool) -> Den {
 #[sqlx::test]
 async fn each_audience_sees_its_videos_and_no_others(db: PgPool) {
     let Den { server, space, mut mochi, mut luna, mut tofu } = den(db).await;
-    luna.ok(Action::FollowSpace { space, following: true }).await;
+    luna.ok(Action::FollowSpace { space, following: true, server: None }).await;
     let author = mochi.id;
     // Who sees it: the author, a member who follows the Space, a follower who isn't a member.
     let audiences = [(Audience::Public, [true, true, true]), (Audience::Followers, [true, false, true]), (Audience::Space(space), [true, true, false]), (Audience::OnlyMe, [true, false, false])];

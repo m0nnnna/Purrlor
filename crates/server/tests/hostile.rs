@@ -10,7 +10,7 @@ use common::{Server, channel_create, peers::*, png, server_called, upload};
 use data_encoding::BASE64;
 use futures_util::{SinkExt, StreamExt};
 use purrlor_protocol::*;
-use purrlor_server::{add_peer, share_with_peer};
+use purrlor_server::add_peer;
 use sqlx::PgPool;
 use tokio::{net::TcpListener, sync::mpsc, time::{Duration, sleep}};
 use tokio_tungstenite::{connect_async, tungstenite::{Message as Sent, client::IntoClientRequest}};
@@ -171,7 +171,7 @@ async fn a_server_that_lies_changes_nothing_that_isnt_its_own(db: PgPool) {
     let (den, lair) = (Id::new(), Id::new());
     sqlx::query("insert into joins (space, account) values ($1, $2)").bind(den.0).bind(mochi.id.0).execute(&purr.db).await.unwrap();
     let state = State {
-        space: Space { id: den, name: "Den".into(), description: String::new(), owner: rogue.eve.account, public: false, dm: None, server: None, icon: None, news: 0 }, owner: rogue.eve(), roles: vec![role(den)], channels: vec![channel(lair)], emotes: vec![], calls: vec![], events: vec![], attending: vec![],
+        space: Space { id: den, name: "Den".into(), description: String::new(), owner: rogue.eve.account, public: false, open: false, dm: None, server: None, icon: None, news: 0 }, owner: rogue.eve(), roles: vec![role(den)], channels: vec![channel(lair)], emotes: vec![], calls: vec![], events: vec![], attending: vec![],
     };
     let member = |id: Id, name: &str| Placed { member: Member { account: id, name: name.into(), roles: vec![], timeout: 0, muted: false, nick: String::new() }, since: 1, changed: 1 };
     let begin = async |rogue: &mut Rogue, space: Id, state: &State| {
@@ -436,8 +436,7 @@ async fn a_server_that_would_show_it_to_visitors_has_no_post_for_who_is_signed_i
     let purr = server_called(db, "purr.example", 1, |_| {}).await;
     let mut mochi = Cat::new(&purr, "mochi").await;
     let rogue = Rogue::new(&purr).await;
-    share_with_peer(&purr.db, ROGUE, true).await.unwrap();
-    purr.app.look_at_peers().await;
+    assert!(matches!(rogue.ask(&purr, Action::FollowPerson { account: mochi.id, following: true }).await, Some(FromServer::Done { .. })));
     assert_eq!(told_of(&purr, &rogue, &mut mochi, &["signed_in", "something"]).await, ["public", "signed_in"]);
     assert_eq!(told_of(&purr, &rogue, &mut mochi, &[]).await, ["public", "gone"], "what it had isn't left as it was");
 }
@@ -449,7 +448,7 @@ async fn what_a_server_says_twice_or_out_of_date_counts_once(db: PgPool) {
     let mut rogue = Rogue::new(&purr).await;
     let (den, lair) = (Id::new(), Id::new());
     sqlx::query("insert into joins (space, account) values ($1, $2)").bind(den.0).bind(mochi.id.0).execute(&purr.db).await.unwrap();
-    let state = State { space: Space { id: den, name: "Den".into(), description: String::new(), owner: rogue.eve.account, public: false, dm: None, server: None, icon: None, news: 0 }, owner: rogue.eve(), roles: vec![role(den)], channels: vec![channel(lair)], emotes: vec![], calls: vec![], events: vec![], attending: vec![] };
+    let state = State { space: Space { id: den, name: "Den".into(), description: String::new(), owner: rogue.eve.account, public: false, open: false, dm: None, server: None, icon: None, news: 0 }, owner: rogue.eve(), roles: vec![role(den)], channels: vec![channel(lair)], emotes: vec![], calls: vec![], events: vec![], attending: vec![] };
     let member = |id: Id, name: &str| Placed { member: Member { nick: String::new(), account: id, name: name.into(), roles: vec![], timeout: 0, muted: false }, since: 1, changed: 1 };
     let begin = async |rogue: &mut Rogue| {
         rogue.put(&ToPeer::Whole { space: den, at: Position { epoch: 1, n: 10 }, state: state.clone() });

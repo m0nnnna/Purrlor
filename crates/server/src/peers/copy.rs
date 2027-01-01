@@ -190,7 +190,7 @@ pub async fn as_here(app: &App, db: &mut PgConnection, peer: &Peer, space: &Spac
     if let Some(media) = &space.icon && files::note(app, db, &peer.domain, &File { media: media.clone(), kind: "image/png".into(), ..Default::default() }).await? {
         icon = Some(app.media_name(hash_of(media)));
     }
-    Ok(Space { server: Some(peer.domain.clone()), icon, ..space.clone() })
+    Ok(Space { server: Some(peer.domain.clone()), icon, open: space.open && space.public && space.dm.is_none(), ..space.clone() })
 }
 
 /// Makes the tables say what this state says. `held` is the number from which on a new channel's messages come by
@@ -206,9 +206,13 @@ async fn store_state(app: &App, db: &mut PgConnection, peer: &Peer, state: &Stat
     let old = read::space(app, db, space.id).await?;
     let there = as_here(app, db, peer, space).await?;
     let icon = there.icon.as_deref().map(hash_of).map(str::to_owned);
+    let there_open = there.open;
     let mut changed = old != Some(there);
-    sqlx::query("update spaces set name = $2, description = $3, owner = $4, public = $5, dm = $6, icon = $7, news = $8 where id = $1").bind(space.id.0).bind(&space.name).bind(&space.description).bind(space.owner.0).bind(space.public)
-        .bind(space.dm.as_ref().map(|dm| if dm.pair { "pair" } else { "group" })).bind(icon).bind(space.news).execute(&mut *db).await?;
+    sqlx::query("update spaces set name = $2, description = $3, owner = $4, public = $5, dm = $6, icon = $7, news = $8, open_posts = $9 where id = $1").bind(space.id.0).bind(&space.name).bind(&space.description).bind(space.owner.0).bind(space.public)
+        .bind(space.dm.as_ref().map(|dm| if dm.pair { "pair" } else { "group" })).bind(icon).bind(space.news).bind(there_open).execute(&mut *db).await?;
+    if !there_open {
+        sqlx::query("update posts set open = false where space = $1 and open").bind(space.id.0).execute(&mut *db).await?;
+    }
 
     let roles = read::roles(db, space.id).await?;
     if roles != state.roles {

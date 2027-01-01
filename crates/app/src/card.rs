@@ -6,7 +6,7 @@ use purrlor_core::{Pending, Status, now, protocol::{Action, Answer, Audience, Id
 use serde_json::json;
 
 use crate::{
-    chat::Text, people::FollowButton, embeds::Embeds, files::Files, host, mentions::Marks, page, social::{Face, To, Who, allowed, audience_name, audiences, home, is_bare, profile_of, use_social, visiting, with_waiting},
+    chat::Text, people::FollowButton, embeds::Embeds, files::Files, host, mentions::Marks, page, social::{Face, To, Who, allowed, answered_in, audience_name, audiences, home, is_bare, profile_of, use_social, visiting, who_sees, with_waiting},
     state::{App, Ask, At, Open, use_app}, ui::{Dialog, Icon, Spinner}, video::{InPost, Player, views}, words, write::{Compose, Edit}, nsfw::{self, Plate, Tag, use_covers},
 };
 
@@ -132,7 +132,7 @@ fn Head(post: Rc<Post>, #[props(default)] follow: bool) -> Element {
                 Who { person: post.by.clone() }
                 p { class: "about",
                     To { at, class: "when", time { "{words::moment(post.at, now())}" } }
-                    span { "{audience_name(app, post.audience)}" }
+                    span { "{who_sees(app, &post)}" }
                     if post.edited {
                         span { "edited" }
                     }
@@ -170,7 +170,7 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
     let mine = app.account().is_some_and(|account| account.id == post.by.account);
     let space = matches!(post.audience, Audience::Space(_));
     let addresses = use_context::<crate::files::Addresses>();
-    let may_edit = mine && allowed(app, post.audience, Permission::PostCreate);
+    let may_edit = mine && allowed(app, answered_in(&post), Permission::PostCreate);
     let covers = use_covers();
     let moderates = !visiting && nsfw::keeps_order(app, covers, &post);
     // What another server has is deleted there. Here its admin can only hide it.
@@ -183,13 +183,16 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
     let mut mark = use_signal(|| false);
     let mut warning = use_signal(|| None::<String>);
     let (hidden, post_muted) = (post.hidden, post.muted);
-    let may_like = post.liked || allowed(app, post.audience, Permission::MessageReact);
+    let may_like = post.liked || allowed(app, answered_in(&post), Permission::MessageReact);
     // Only what is for everyone anyway, or within the same Space.
-    let may_repost = post.audience.is_wide() || (space && allowed(app, post.audience, Permission::PostCreate));
+    let inside = space && allowed(app, post.audience, Permission::PostCreate);
+    let may_repost = post.audience.is_wide() || post.open.is_some() || inside;
     let ask = Ask { title: "Delete this post?".into(), text: "It is gone for everyone, with its comments, and can't be brought back.".into(), yes: "Delete it".into(), action: Action::PostDelete { post: id } };
     let (liked, likes, reposted) = (post.liked, post.likes, post.reposted);
     let original = post.original.clone();
-    let (audience, shared) = (post.audience, post.clone());
+    let (audience, shared) = (if space && !inside { Audience::SignedIn } else { post.audience }, post.clone());
+    let follows = post.open.clone().filter(|open| app.place(open.id).is_none());
+    let following = follows.as_ref().is_some_and(|open| social.follows.read().as_ref().is_some_and(|follows| follows.spaces.contains(&open.id)));
     let (again, edited) = (post.clone(), post.clone());
     rsx! {
         if let (Some(video), Some(file), true) = (post.video.as_deref(), post.files.first(), full) {
@@ -257,7 +260,7 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
             footer {
                 button {
                     class: "act like", r#type: "button", disabled: !may_like, "data-on": if liked { "true" },
-                    title: if liked { "Take back your like" } else { "Like" },
+                    title: if liked { "Take back your like" } else if follows.is_some() { "Only people who are in the Space can like it" } else { "Like" },
                     "aria-label": if likes > 0 { "Like, {likes}" } else { "Like" },
                     "aria-pressed": if liked { "true" } else { "false" },
                     onclick: move |_| social.act(app, Action::PostLike { post: id, liked: !liked }),
@@ -295,6 +298,19 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
                         button { r#type: "button", onclick: move |_| app.show(Open::Likes(id, None)), "See who likes it" }
                     }
                     button { r#type: "button", onclick: move |_| { page::call("copy", &[json!(format!("{}{}", host::origin(), At::Post(id).path()))]); app.say("Copied."); }, "Copy the link" }
+                    if let Some(space) = follows.as_deref() {
+                        button { r#type: "button",
+                            onclick: {
+                                let (space, server) = (space.clone(), post.by.name.split_once(':').map(|(_, server)| server.to_owned()));
+                                move |_| {
+                                    let (space, server) = (space.clone(), server.clone());
+                                    spawn(async move { social.follow_space(app, space, server, !following).await });
+                                }
+                            },
+                            if following { "Stop following " } else { "Follow " }
+                            if space.name.is_empty() { "its Space" } else { "{space.name}" }
+                        }
+                    }
                     if may_edit {
                         button {
                             r#type: "button",
@@ -423,7 +439,7 @@ pub fn RepostWindow(post: Rc<Post>) -> Element {
 pub fn AudienceWindow(post: Rc<Post>) -> Element {
     let app = use_app();
     let (id, now, comments, me) = (post.id, post.audience, post.comments, post.by.account);
-    let original = post.original.clone().map(|original| original.audience);
+    let original = post.original.clone();
     // Whether anyone else has commented: then it can only go to fewer people.
     let others = use_resource(move || async move {
         if comments == 0 {
@@ -454,7 +470,7 @@ pub fn AudienceWindow(post: Rc<Post>) -> Element {
                             p { class: "quiet", "Others have commented, so it can only go to fewer people." }
                         }
                         div { class: "choices",
-                            for to in audiences(app).into_iter().filter(|to| (!others || now.may_become(*to)) && (!repost || *to == Audience::OnlyMe || original.is_some_and(|original| to.may_repost(original)))) {
+                            for to in audiences(app).into_iter().filter(|to| (!others || now.may_become(*to)) && (!repost || *to == Audience::OnlyMe || original.as_ref().is_some_and(|original| original.may_go_to(*to)))) {
                                 button { key: "{to}", class: "wide", r#type: "button", "aria-pressed": if to == now { "true" } else { "false" }, onclick: move |_| choose(to), "{audience_name(app, to)}" }
                             }
                         }

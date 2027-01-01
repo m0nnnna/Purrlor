@@ -37,6 +37,8 @@ macro_rules! gives {
         concat!(
             "(p.home is null and not p.shut and ((p.audience in ('public', 'signed_in') and ($2 or ", followed!("p.account"), " or exists (select from posts_lent pl where pl.post = p.id and pl.server = $1)))
               or (p.audience = 'followers' and ", followed!("p.account"), ")
+              or (p.open and ($2 or ", followed!("p.account"), " or exists (select from posts_lent pl where pl.post = p.id and pl.server = $1)
+                or exists (select from space_follows gf join accounts fa on fa.id = gf.account where gf.space = p.space and fa.server = $1)))
               or (p.audience = 'space' and exists (select from members gm join accounts ga on ga.id = gm.account where gm.space = p.space and ga.server = $1))))"
         )
     };
@@ -112,6 +114,7 @@ pub async fn items(app: &App, peer: &Peer, part: &[(String, Id)]) -> Result<Vec<
     let asked = of("post");
     let given: Vec<Uuid> = sqlx::query_scalar(concat!("select p.id from posts p where p.id = any($3) and ", gives!())).bind(&peer.domain).bind(peer.shares()).bind(&asked).fetch_all(&mut *db).await?;
     let mut there = posts::plain(app, &mut db, &given).await?;
+    outside(app, &mut db, peer, &mut there).await?;
     // It would leave what it has as it was, which may be for more people.
     there.retain(|post| post.audience != Audience::SignedIn || peer.knows(SIGNED_IN));
     // Only an ID, which says nothing to a server that never had it.
@@ -132,8 +135,50 @@ pub async fn items(app: &App, peer: &Peer, part: &[(String, Id)]) -> Result<Vec<
     Ok(news)
 }
 
-/// Remembers which posts a server has seen, so that it hears when they change.
-pub async fn lent(app: &App, peer: &Peer, answer: &Answer) -> Result<()> {
+/// Open posts of a Space that nobody of that server is in, as it can hold them: for everyone who is signed in there, with
+/// the Space only named. Only our own people's: a server says nothing for those of another.
+async fn outside(app: &App, db: &mut PgConnection, peer: &Peer, posts: &mut Vec<Post>) -> Result<()> {
+    let of = |post: &Post| if let Audience::Space(space) = post.audience { post.open.is_some().then_some(space.0) } else { None };
+    let spaces: Vec<Uuid> = posts.iter().flat_map(|post| [of(post), post.original.as_deref().and_then(of)]).flatten().collect::<BTreeSet<_>>().into_iter().collect();
+    if spaces.is_empty() {
+        return Ok(());
+    }
+    let inside: BTreeSet<Uuid> = sqlx::query_scalar("select distinct m.space from members m join accounts a on a.id = m.account where m.space = any($1) and a.server = $2").bind(spaces).bind(&peer.domain).fetch_all(db).await?.into_iter().collect();
+    let goes = |post: &mut Post| {
+        if of(post).is_none_or(|space| inside.contains(&space)) {
+            return true;
+        }
+        post.audience = Audience::SignedIn;
+        !app.stored_name(&post.by.name).contains(':')
+    };
+    posts.retain_mut(|post| {
+        if post.original.as_deref_mut().is_some_and(|shown| !goes(shown)) {
+            post.original = None;
+        }
+        goes(post)
+    });
+    Ok(())
+}
+
+/// An answer for someone of another server, as that can take it. It is remembered which posts were in it, so that the
+/// server hears when they change.
+pub async fn lent(app: &App, peer: &Peer, answer: &mut Answer) -> Result<()> {
+    let mut db = app.db.acquire().await?;
+    match answer {
+        Answer::Feed { posts, .. } => outside(app, &mut db, peer, posts).await?,
+        Answer::Post { post, .. } => {
+            let mut one = vec![(**post).clone()];
+            outside(app, &mut db, peer, &mut one).await?;
+            **post = one.pop().ok_or(Code::NotFound)?;
+        }
+        Answer::Profile { profile, .. } => {
+            let mut one: Vec<Post> = profile.pinned.take().map(|post| *post).into_iter().collect();
+            outside(app, &mut db, peer, &mut one).await?;
+            profile.pinned = one.pop().map(Box::new);
+        }
+        _ => {}
+    }
+    drop(db);
     let ids: Vec<Uuid> = match answer {
         Answer::Feed { posts, .. } => posts.iter().map(|post| post.id.0).collect(),
         Answer::Post { post, .. } => vec![post.id.0],
@@ -175,8 +220,8 @@ async fn one(app: &App, peer: &Peer, item: News) -> Result<()> {
     let mut tx = app.db.begin().await?;
     match item {
         News::Post(post) => {
-            let wanted: bool = sqlx::query_scalar("select $3 or exists (select from posts where id = $1) or exists (select from follows f join accounts a on a.id = f.account where f.person = $2 and a.server is null) or exists (select from spaces where id = $4 and home = $5)")
-                .bind(post.id.0).bind(post.by.account.0).bind(peer.shares()).bind(match post.audience { Audience::Space(space) => Some(space.0), _ => None }).bind(&peer.domain).fetch_one(&mut *tx).await?;
+            let wanted: bool = sqlx::query_scalar("select $3 or exists (select from posts where id = $1) or exists (select from follows f join accounts a on a.id = f.account where f.person = $2 and a.server is null) or exists (select from spaces where id = $4 and home = $5) or exists (select from space_follows where space = $4 and home = $5)")
+                .bind(post.id.0).bind(post.by.account.0).bind(peer.shares()).bind(post.space().map(|space| space.0)).bind(&peer.domain).fetch_one(&mut *tx).await?;
             if wanted {
                 let new = store_post(app, &mut tx, peer, &post).await?;
                 tx.commit().await?;
@@ -326,11 +371,17 @@ pub async fn store_post(app: &App, db: &mut PgConnection, peer: &Peer, post: &Po
     if there.as_ref().is_some_and(|home| home.as_ref() != Some(&peer.domain)) {
         return Err(malformed(peer, "a post that is somewhere else"));
     }
+    // Its Space, if it says one that isn't here or somewhere else.
+    let mut from = post.open.as_deref().filter(|_| post.audience == Audience::SignedIn);
+    if let Some(named) = from && sqlx::query_scalar("select exists (select from spaces where id = $1 and home is distinct from $2)").bind(named.id.0).bind(&peer.domain).fetch_one(&mut *db).await? {
+        from = None;
+    }
+    let place: String = from.map(|from| from.name.chars().filter(|each| !each.is_control()).take(100).collect()).unwrap_or_default();
     let mut original = None;
     if let Some(shown) = &post.original {
         // One of its own comes with it. Of anyone else's it only counts if it is here.
         let here: bool = sqlx::query_scalar("select exists (select from posts where id = $1)").bind(shown.id.0).fetch_one(&mut *db).await?;
-        if shown.original.is_none() && (peer.owns(&shown.by.name) || space.is_some()) && (shown.audience.is_wide() || (space.is_some() && shown.audience == post.audience)) {
+        if shown.original.is_none() && (peer.owns(&shown.by.name) || space.is_some()) && (shown.audience.is_wide() || shown.open.is_some() || (space.is_some() && shown.audience == post.audience)) {
             // Not a reason to go without the repost.
             if let Err(error) = Box::pin(store_post(app, db, peer, shown)).await && error.0.code == Code::ServerError {
                 return Err(error);
@@ -351,9 +402,9 @@ pub async fn store_post(app: &App, db: &mut PgConnection, peer: &Peer, post: &Po
         sqlx::query("insert into posts (id, account, n, at, audience, space, text, repost, bare, home) values ($1, $2, $3, $4, $5, $6, '', $7, $8, $9)")
             .bind(post.id.0).bind(post.by.account.0).bind(n).bind(post.at.min(now())).bind(name).bind(space).bind(post.repost).bind(post.repost && post.text.trim().is_empty() && post.files.is_empty()).bind(&peer.domain).execute(&mut *db).await?;
     }
-    sqlx::query("update posts set audience = $2, space = $3, text = $4, edited = $5, files = $6, embeds = $7, mentions = $8, original = coalesce($9, original), likes = $10, comments = $11, reposts = $12, title = $13, duration = $14, thumbnail = $15, views = $16, nsfw = $18, hidden_there = $19, warning = $20 where id = $1 and account = $17")
+    sqlx::query("update posts set audience = $2, space = $3, text = $4, edited = $5, files = $6, embeds = $7, mentions = $8, original = coalesce($9, original), likes = $10, comments = $11, reposts = $12, title = $13, duration = $14, thumbnail = $15, views = $16, nsfw = $18, hidden_there = $19, warning = $20, open = $21, of_space = $22, place = $23 where id = $1 and account = $17")
         .bind(post.id.0).bind(name).bind(space).bind(&post.text).bind(post.edited).bind(kept).bind(embeds).bind(mentions).bind(original.filter(|_| post.repost)).bind(likes).bind(comments).bind(reposts)
-        .bind(title).bind(duration).bind(thumbnail).bind(views).bind(post.by.account.0).bind(post.nsfw || !post.warning.is_empty()).bind(post.hidden).bind(post.warning.trim()).execute(&mut *db).await?;
+        .bind(title).bind(duration).bind(thumbnail).bind(views).bind(post.by.account.0).bind(post.nsfw || !post.warning.is_empty()).bind(post.hidden).bind(post.warning.trim()).bind(space.is_some() && post.open.is_some()).bind(from.map(|from| from.id.0)).bind(place).execute(&mut *db).await?;
     let shown: Vec<&File> = post.files.iter().chain(post.video.iter().map(|video| &video.thumbnail)).chain(post.embeds.iter().flat_map(Embed::files)).collect();
     files::show(app, db, &peer.domain, post.id.0, &shown, false).await?;
     Ok(there.is_none())
@@ -384,6 +435,7 @@ pub async fn tidy(app: &App) -> Result<()> {
         "delete from posts p where p.home is not null and p.shown_at < now() - interval '14 days' and p.audience <> 'space'
             and not p.hidden and not p.nsfw_forced
             and not exists (select from follows f join accounts a on a.id = f.account where f.person = p.account and a.server is null)
+            and not exists (select from space_follows where space = p.of_space)
             and not exists (select from peers where domain = p.home and everyone and theirs)
             and not exists (select from posts r where r.original = p.id)
             and not exists (select from activity x where x.post = p.id and x.at > $1)",
@@ -402,6 +454,7 @@ pub async fn forget_server(app: &App, domain: &str) -> Result<()> {
         "delete from posts_away where home = $1",
         "delete from lent where server = $1",
         "delete from stories s using accounts a where a.id = s.account and a.server = $1",
+        "delete from space_follows f using accounts a where a.id = f.account and (a.server = $1 or f.home = $1)",
         "delete from follows f using accounts a where a.server = $1 and (f.person = a.id or f.account = a.id)",
         "delete from profile_media m using accounts a where a.id = m.account and a.server = $1",
         "delete from profiles o using accounts a where a.id = o.account and a.server = $1",

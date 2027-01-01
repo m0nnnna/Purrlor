@@ -67,6 +67,11 @@ impl Audience {
         }
     }
 
+    /// The same for a post of a Space: an open one goes wherever one for everyone who is signed in does.
+    pub fn may_repost_open(self, original: Self, open: bool) -> bool {
+        self.may_repost(original) || (open && self.may_repost(Self::SignedIn))
+    }
+
     /// For everyone with an account, whoever else sees it.
     pub fn is_wide(self) -> bool {
         matches!(self, Self::Public | Self::SignedIn)
@@ -180,6 +185,15 @@ pub struct Person {
     pub color: Option<String>,
 }
 
+/// A Space, as it is named to people who aren't in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InSpace {
+    pub id: Id,
+    /// Empty when it isn't known here.
+    #[serde(default)]
+    pub name: String,
+}
+
 /// A post as it is now, for the person who asked.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Post {
@@ -189,6 +203,10 @@ pub struct Post {
     pub at: i64,
     pub by: Person,
     pub audience: Audience,
+    /// It is of this Space, which shows its posts to everyone with an account. Only members answer and like it. With an
+    /// `audience` of `signed_in` the Space is another server's, and nobody here is in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<Box<InSpace>>,
     #[serde(default)]
     pub text: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -291,11 +309,24 @@ pub struct StoriesOf {
 }
 
 impl Post {
+    /// The Space it is of, whoever can see it.
+    pub fn space(&self) -> Option<Id> {
+        match self.audience {
+            Audience::Space(space) => Some(space),
+            _ => self.open.as_ref().map(|open| open.id),
+        }
+    }
+
+    /// Whether a post for these may repost it.
+    pub fn may_go_to(&self, to: Audience) -> bool {
+        to.may_repost_open(self.audience, self.open.is_some())
+    }
+
     /// About how many bytes it takes in a frame.
     pub fn weight(&self) -> usize {
         let embed = |embed: &Embed| [&embed.url, &embed.title, &embed.description, &embed.author, &embed.author_url].iter().map(|text| text.len()).sum::<usize>() + 400 + embed.files().count() * 500;
         // Each file comes with its address.
-        900 + self.text.len() + self.warning.len() + self.files.iter().map(|file| 500 + file.name.len()).sum::<usize>() + self.embeds.iter().map(embed).sum::<usize>()
+        900 + self.open.as_ref().map_or(0, |open| 60 + open.name.len()) + self.text.len() + self.warning.len() + self.files.iter().map(|file| 500 + file.name.len()).sum::<usize>() + self.embeds.iter().map(embed).sum::<usize>()
             + self.mentions.iter().map(|name| name.len() + 4).sum::<usize>() + self.video.as_ref().map_or(0, |video| 600 + video.title.len()) + self.original.as_ref().map_or(0, |original| original.weight())
     }
 }

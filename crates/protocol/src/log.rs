@@ -234,6 +234,9 @@ pub struct Space {
     /// Anyone may join.
     #[serde(default)]
     pub public: bool,
+    /// It is `public`, and shows what is posted in it to everyone with an account, here and on other servers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
     /// It is a DM, and these are the people in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dm: Option<Dm>,

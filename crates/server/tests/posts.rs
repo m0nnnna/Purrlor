@@ -374,7 +374,7 @@ async fn the_home_feed_is_who_one_follows(db: PgPool) {
     luna.follow(mochi.id).await;
     assert_eq!(luna.feed(Feed::Home).await, ["three", "two", "one"]);
     // Followed twice over, it is still one post.
-    luna.ok(Action::FollowSpace { space, following: true }).await;
+    luna.ok(Action::FollowSpace { space, following: true, server: None }).await;
     assert_eq!(luna.feed(Feed::Home).await, ["three", "two", "one"]);
     luna.ok(Action::FollowPerson { account: mochi.id, following: false }).await;
     assert_eq!(luna.feed(Feed::Home).await, ["three", "two"]);
@@ -385,13 +385,73 @@ async fn the_home_feed_is_who_one_follows(db: PgPool) {
     assert_eq!(luna.feed(Feed::Home).await, ["three"], "leaving ended it");
     assert_eq!(luna.no(Action::FollowPerson { account: luna.id, following: true }).await, Code::BadRequest);
     assert_eq!(luna.no(Action::FollowPerson { account: Id::new(), following: true }).await, Code::NotFound);
-    assert_eq!(tofu.no(Action::FollowSpace { space, following: true }).await, Code::NotFound);
+    assert_eq!(tofu.no(Action::FollowSpace { space, following: true, server: None }).await, Code::NotFound);
     // Only those with something to look at.
     let picture = upload(&server, &tofu.token, &png(40, 30, 1)).await;
     tofu.ok(Action::PostCreate { post: Id::new(), audience: Audience::Public, text: "a picture".into(), files: vec![picture.clone()], repost: None, video: None, nsfw: false, warning: String::new() }).await;
     let Answer::Feed { posts, files, .. } = luna.live.get(Query::Feed { feed: Feed::Person(tofu.id), before: None, files: true, videos: false }).await.unwrap() else { panic!() };
     assert_eq!(posts.len(), 1);
     assert_eq!(server.fetch(&picture.media, &files.addresses[0].query).await.status(), StatusCode::OK, "it comes with what opens it");
+}
+
+/// The posts of a Space that shows them are read and followed from outside, and answered from inside. What was written
+/// for members stays theirs.
+#[sqlx::test]
+async fn an_open_space_shows_its_posts_to_others(db: PgPool) {
+    let Den { server, space, mut mochi, mut luna, mut tofu } = den(db).await;
+    let closed = mochi.post(Audience::Space(space), "for us").await;
+    // Only its managers decide, and only of one that anyone may join.
+    assert_eq!(luna.no(Action::SpaceOpen { space, open: true }).await, Code::Forbidden);
+    let set = |public| Action::SpaceChange { space, name: None, description: None, public: Some(public), icon: None };
+    mochi.ok(set(false)).await;
+    assert_eq!(mochi.no(Action::SpaceOpen { space, open: true }).await, Code::BadRequest);
+    mochi.ok(set(true)).await;
+    mochi.ok(Action::SpaceOpen { space, open: true }).await;
+    let open = mochi.post(Audience::Space(space), "for all @tofu").await;
+    // Tofu isn't in it, and sees that one alone, wherever posts are.
+    for feed in [Feed::Everyone, Feed::Space(space), Feed::Person(mochi.id)] {
+        assert_eq!(tofu.feed(feed).await, ["for all @tofu"], "{feed}");
+    }
+    let (posts, ..) = tofu.page(Feed::Everyone, None).await;
+    assert_eq!(posts[0].open.as_deref().map(|open| (open.id, !open.name.is_empty())), Some((space, true)));
+    assert_eq!(tofu.one(closed).await.err(), Some(Code::NotFound));
+    let Answer::Feed { posts, .. } = tofu.live.get(Query::Posts { text: "for".into(), before: None }).await.unwrap() else { panic!() };
+    assert_eq!(posts.iter().map(|post| post.id).collect::<Vec<_>>(), [open]);
+    assert_eq!(tofu.activity().await.len(), 1, "a mention they can read");
+    assert!(tofu.feed(Feed::Home).await.is_empty());
+    tofu.ok(Action::FollowSpace { space, following: true, server: None }).await;
+    assert_eq!(tofu.feed(Feed::Home).await, ["for all @tofu"]);
+    let Answer::Follows { spaces, open: named, .. } = tofu.live.get(Query::Follows {}).await.unwrap() else { panic!() };
+    assert_eq!((spaces, named.len(), named[0].id), (vec![space], 1, space));
+    // To answer it one joins.
+    let comment = Id::new();
+    luna.ok(Action::CommentCreate { post: open, comment, text: "yes".into(), reply: None, files: vec![] }).await;
+    assert_eq!(tofu.one(open).await.unwrap().1.len(), 1);
+    assert_eq!(tofu.no(Action::PostLike { post: open, liked: true }).await, Code::Forbidden);
+    assert_eq!(tofu.no(Action::CommentLike { post: open, comment, liked: true }).await, Code::Forbidden);
+    assert_eq!(tofu.no(Action::CommentCreate { post: open, comment: Id::new(), text: "me too".into(), reply: None, files: vec![] }).await, Code::Forbidden);
+    // Shared on, but not to the web.
+    let share = |audience| Action::PostCreate { post: Id::new(), audience, text: "look".into(), files: vec![], repost: Some(open), video: None, nsfw: false, warning: String::new() };
+    assert_eq!(tofu.no(share(Audience::Public)).await, Code::Forbidden);
+    tofu.ok(share(Audience::SignedIn)).await;
+    assert_eq!(server.http.get(format!("http://{}/api/v1/public/feed", server.address)).send().await.unwrap().text().await.unwrap().matches("for all").count(), 0);
+
+    // Closed again: gone for others at once, and it doesn't come back with the next one.
+    mochi.ok(Action::SpaceOpen { space, open: false }).await;
+    assert_eq!(tofu.feed(Feed::Home).await, ["look"]);
+    assert!(tofu.one(open).await.is_err() && tofu.activity().await.is_empty());
+    assert_eq!(tofu.feed(Feed::Everyone).await, ["look"]);
+    assert_eq!(luna.feed(Feed::Space(space)).await, ["for all @tofu", "for us"]);
+    mochi.ok(Action::SpaceOpen { space, open: true }).await;
+    mochi.post(Audience::Space(space), "again").await;
+    assert_eq!(tofu.feed(Feed::Space(space)).await, ["again"]);
+    // No longer a public Space, which ends it too, and doesn't begin by itself.
+    mochi.ok(set(false)).await;
+    mochi.ok(set(true)).await;
+    assert_eq!(tofu.live.get(Query::Feed { feed: Feed::Space(space), before: None, files: false, videos: false }).await.err(), Some(Code::NotFound));
+    mochi.post(Audience::Space(space), "ours").await;
+    assert_eq!(tofu.feed(Feed::Everyone).await, ["look"]);
+    tofu.ok(Action::FollowSpace { space, following: false, server: None }).await;
 }
 
 /// Everything posted while others read turns up exactly once, in order, whichever way it is read.
@@ -703,7 +763,7 @@ async fn a_hundred_thousand_posts_are_no_slower(db: PgPool) {
         sqlx::query(query).execute(&server.db).await.unwrap();
     }
     let busy = Id(sqlx::query_scalar("select account from posts where n = 5000").fetch_one(&server.db).await.unwrap());
-    luna.ok(Action::FollowSpace { space, following: true }).await;
+    luna.ok(Action::FollowSpace { space, following: true, server: None }).await;
     for feed in [Feed::Home, Feed::Everyone, Feed::Space(space), Feed::Person(busy)] {
         for before in [None, Some(50_000)] {
             let mut best = Duration::MAX;

@@ -183,7 +183,7 @@ async fn a_server_from_the_future_is_understood(db: PgPool) {
     let (den, lair, deck) = (Id::new(), Id::new(), Id::new());
     let role = Role { id: den, name: "Member".into(), color: String::new(), position: 0, can: [Permission::ChannelSee, Permission::MessageSend].into() };
     let channel = |id: Id, name: &str, position| Channel { id, name: name.into(), kind: Kind::Text, parent: None, position, topic: String::new(), slowmode: 0, nsfw: false, no_players: false, rules: vec![] };
-    let state = State { space: Space { id: den, name: "Den".into(), description: String::new(), owner: eve.id, public: true, dm: None, server: None, icon: None, news: 0 }, owner: eve.clone(), roles: vec![role], channels: vec![channel(lair, "lair", 1), channel(deck, "deck", 2)], emotes: vec![], calls: vec![], events: vec![], attending: vec![] };
+    let state = State { space: Space { id: den, name: "Den".into(), description: String::new(), owner: eve.id, public: true, open: false, dm: None, server: None, icon: None, news: 0 }, owner: eve.clone(), roles: vec![role], channels: vec![channel(lair, "lair", 1), channel(deck, "deck", 2)], emotes: vec![], calls: vec![], events: vec![], attending: vec![] };
 
     // Someone here joins a Space there.
     *other.done.lock().unwrap() = Some(later(value(&FromServer::Done { id: 0, log: LogId::Space(den), n: 5 })));

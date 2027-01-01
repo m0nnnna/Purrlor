@@ -881,12 +881,19 @@ the post it is about. Posts aren't in a log and apps keep no copy of them: a fee
 | `public` | Everyone, also people who [aren't signed in](#signed-out) |
 | `signed_in` | Everyone with an account, here or on a peer, and nobody else. This and `public` are in the feed of everyone |
 | `followers` | Those who follow the author |
-| `space:<id>` | Members of that Space. The author too only while they are one |
+| `space:<id>` | Members of that Space, and everyone with an account if it is [open](#open-spaces). The author too only while they may |
 | `only_me` | The author |
 
 Anyone may follow anyone without asking, so `followers` keeps a post out of everyone's feed and is **not a
 way to keep it from someone**. Comments, likes, files and what is told about a post go by the same rule, which
 is written once (`seen!` in `server/src/posts.rs`). A post one can't see is `not_found`.
+
+<a id="open-spaces"></a>**Open Spaces.** A Space that anyone may join can show its posts to people who aren't in it: `space.open { space, open }`, by whom
+`space.manage` allows it, and `open` in `Space`. What is posted there while that is so has `open: { id, name }`, which
+names the Space. Everyone with an account sees it, here and on peers: in the feed of everyone, in the Space's own, on profiles
+and in searches. People who aren't signed in don't. Only members like and comment (`forbidden` for the others), and it may be reposted where one for
+`signed_in` may. What was posted before stays for members: it was written for them. So does all of it, for good, when a
+manager turns it off or the Space is no longer `public`. Whoever isn't in an open Space can follow it with `follow.space`.
 
 **Doing things:**
 
@@ -905,7 +912,8 @@ is written once (`seen!` in `server/src/posts.rs`). A post one can't see is `not
   told to its author: `like` with the comment as `about`.
 - `comment.create { post, comment, text, reply?, files }`, `comment.edit`, `comment.delete`: up to 2,000
   characters. A post's author may delete any comment on it.
-- `follow.person { account, following }` and `follow.space { space, following }`. Leaving a Space ends the latter.
+- `follow.person { account, following }` and `follow.space { space, following, server? }`, of a Space one is in, or of an open one: `server` is where
+  that is, if it is on another that this one has nothing of yet. Leaving a Space ends it. `get follows` names those one isn't in as `open`.
   `get circle { account, following?, after? }` gives who follows someone, or whom they follow, as `people`: by name, 100 at a
   time. Anyone with an account here may ask, without those who blocked them or whom they blocked. A profile has the numbers
   as `followers` and `follows`; for someone of another server both are asked of that server each time.
@@ -922,7 +930,7 @@ In a Space, posting takes `post.create`, commenting `message.send`, liking `mess
 | Feed | What is in it |
 |---|---|
 | `home` | One's own, those of people one follows, and those of Spaces one follows |
-| `everyone` | Those that are `public` or `signed_in` |
+| `everyone` | Those that are `public` or `signed_in`, and those of open Spaces |
 | `hidden` | Those that were hidden and that this person could [show again](#not-safe-for-work) |
 | `space:<id>` | That Space's |
 | `person:<id>` | One person's. `files` leaves only those with pictures or videos |
@@ -1404,6 +1412,9 @@ has a copy of, and in the list of changes to other things. From then on only the
 - `knows` names things that were added later. `signed_in`: it keeps posts with that audience from people who aren't signed in.
   A follower that doesn't say so never gets such a post, and if it had the post from when more people could see it, it gets
   `post_gone`. So the post isn't on that server at all.
+- A post of an [open Space](#open-spaces) goes to a server with nobody in that Space as one for `signed_in`, with `open` to name the
+  Space, and with everything that this asks of the server. Only posts of the Space's own server's people do: for those of others
+  it can't speak there. It goes to peers that share everyone's posts, and to those with someone who follows the author or the Space.
 - **Spaces and DMs its people are in**, with the numbers of their log:
   `whole { space, at, state }` and then `members { space, members, more }` begin a copy, and
   `batch { space, epoch, from, to, events, state? }` goes on with it. `state` is the Space with its roles, and those of its channels,

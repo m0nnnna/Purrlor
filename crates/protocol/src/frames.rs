@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Account, AccountKeys, Previews, FeedPicture, Activity, Addresses, Audience, Audit, Ban, ByteBuf, Badge, Coming, Comment, Counts, Device, Directory, Embed, Event, Feed, File, Hearing, Id, Invite, Kind, Level, Line, LogId, Member, Message, Muted, MyKeys, Notice, Outcome, Page, PageStyle, Permissions, Person, PersonKeys, Plan, Poll, Position, Post, Profile, Reminder, Report, Reported, Rule, Saved, Secret, Signature, Snapshot, Space, SpaceNews, Used, Version, Starts, StoriesOf, Stream, StreamNow, StreamPage, StreamSetup, Video, VideoChange, Trend, Webhook};
+use crate::{Account, AccountKeys, Previews, FeedPicture, Activity, Addresses, Audience, Audit, Ban, ByteBuf, Badge, Coming, Comment, Counts, Device, Directory, Embed, Event, Feed, File, Hearing, Id, InSpace, Invite, Kind, Level, Line, LogId, Member, Message, Muted, MyKeys, Notice, Outcome, Page, PageStyle, Permissions, Person, PersonKeys, Plan, Poll, Position, Post, Profile, Reminder, Report, Reported, Rule, Saved, Secret, Signature, Snapshot, Space, SpaceNews, Used, Version, Starts, StoriesOf, Stream, StreamNow, StreamPage, StreamSetup, Video, VideoChange, Trend, Webhook};
 
 /// What an app sends.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -143,6 +143,10 @@ pub enum Action as ReadAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         icon: Option<String>,
     },
+    /// Whether people who aren't in it can read and follow what is posted there: only what is posted while that is so, and
+    /// only for as long as it is. It has to be a Space that anyone may join.
+    #[serde(rename = "space.open")]
+    SpaceOpen { space: Id, open: bool },
     /// All the words and phrases that can't be said in this Space, except by who may delete messages.
     #[serde(rename = "space.words")]
     SpaceWords { space: Id, words: Vec<String> },
@@ -596,9 +600,10 @@ pub enum Action as ReadAction {
     CommentDelete { post: Id, comment: Id },
     #[serde(rename = "follow.person")]
     FollowPerson { account: Id, following: bool },
-    /// Has its posts in the home feed. Leaving the Space ends it.
+    /// Has its posts in the home feed: of a Space they are in, or of one that is `open`, maybe on another `server`.
+    /// Leaving the Space ends it.
     #[serde(rename = "follow.space")]
-    FollowSpace { space: Id, following: bool },
+    FollowSpace { space: Id, following: bool, #[serde(default, skip_serializing_if = "Option::is_none")] server: Option<String> },
     /// Puts one's own post on top of one's profile, in place of any other, or takes it off.
     #[serde(rename = "post.pin")]
     PostPin { post: Id, pinned: bool },
@@ -690,7 +695,7 @@ impl Action {
     /// here follows it.
     pub fn space(&self) -> Option<Id> {
         match *self {
-            Self::SpaceChange { space, .. } | Self::SpaceGive { space, .. } | Self::SpaceDelete { space } | Self::SpaceLeave { space }
+            Self::SpaceChange { space, .. } | Self::SpaceOpen { space, .. } | Self::SpaceGive { space, .. } | Self::SpaceDelete { space } | Self::SpaceLeave { space }
             | Self::ChannelCreate { space, .. } | Self::ChannelChange { space, .. } | Self::ChannelMove { space, .. } | Self::ChannelRole { space, .. } | Self::ChannelDelete { space, .. }
             | Self::RoleCreate { space, .. } | Self::RoleChange { space, .. } | Self::RoleOrder { space, .. } | Self::RoleDelete { space, .. }
             | Self::MemberRole { space, .. } | Self::MemberTimeout { space, .. } | Self::MemberKick { space, .. } | Self::MemberBan { space, .. } | Self::MemberUnban { space, .. }
@@ -1107,7 +1112,14 @@ pub enum Answer as ReadAnswer {
         share: bool,
     },
     #[serde(rename = "follows")]
-    Follows { people: Vec<Person>, spaces: Vec<Id>, files: Addresses },
+    Follows {
+        people: Vec<Person>,
+        spaces: Vec<Id>,
+        /// Those of the Spaces they aren't in themselves.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        open: Vec<InSpace>,
+        files: Addresses,
+    },
     #[serde(rename = "activity")]
     Activity { activity: Vec<Activity>, more: bool, files: Addresses },
     /// Their own first, then those with something unseen.

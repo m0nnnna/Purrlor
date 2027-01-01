@@ -1287,6 +1287,46 @@ async fn a_picture_of_someone_elsewhere_comes_and_changes(db: PgPool) {
     assert_eq!(mochi.live.get(Query::Profile { name: name.clone() }).await.map(|answer| if let Answer::Profile { profile, .. } = answer { (profile.color, profile.person.color) } else { panic!() }), Ok((String::new(), Some(String::new()))));
 }
 
+/// The open posts of a Space are followed from a server that nobody is in it from.
+#[sqlx::test]
+async fn an_open_space_is_followed_from_another_server(db: PgPool) {
+    let two = Two::new(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let mut tofu = Cat::new(&two.meow, "tofu").await;
+    let (space, _) = mochi.live.space().await;
+    mochi.post(Audience::Space(space), "for members").await;
+    luna.no(Action::FollowSpace { space, following: true, server: Some(PURR.into()) }, Code::NotFound).await;
+    mochi.ok(Action::SpaceOpen { space, open: true }).await;
+    mochi.post(Audience::Space(space), "before").await;
+    luna.ok(Action::FollowSpace { space, following: true, server: Some(PURR.into()) }).await;
+    let texts = |posts: Vec<Post>| posts.into_iter().map(|post| post.text).collect::<Vec<_>>();
+    soon("what was there", || async { anywhere(&two.meow, "before").await.then_some(()) }).await;
+    let open = mochi.post(Audience::Space(space), "after").await;
+    soon("what comes", || async { anywhere(&two.meow, "after").await.then_some(()) }).await;
+    let home = luna.page(Feed::Home, None).await;
+    assert!(home.iter().all(|post| post.audience == Audience::SignedIn && post.open.as_ref().is_some_and(|open| open.id == space && !open.name.is_empty())));
+    assert_eq!(texts(home), ["after", "before"]);
+    assert_eq!(texts(luna.page(Feed::Space(space), None).await), ["after", "before"], "asked of its server");
+    let Ok(Answer::Follows { spaces, open: named, .. }) = luna.live.get(Query::Follows {}).await else { panic!() };
+    assert!(spaces == [space] && named[0].id == space && !named[0].name.is_empty());
+    assert!(!anywhere(&two.meow, "for members").await);
+    luna.no(Action::PostLike { post: open, liked: true }, Code::Forbidden).await;
+    // Once someone there is in it, they have it as a member, and who isn't still sees the open ones.
+    tofu.join(space, PURR).await;
+    soon("all of it", || async { anywhere(&two.meow, "for members").await.then_some(()) }).await;
+    assert_eq!(texts(tofu.page(Feed::Space(space), None).await), ["after", "before", "for members"]);
+    assert_eq!(texts(luna.page(Feed::Home, None).await), ["after", "before"]);
+    tofu.ok(Action::SpaceLeave { space }).await;
+    // Closed: gone there too.
+    mochi.ok(Action::SpaceOpen { space, open: false }).await;
+    soon("gone", || async { (!anywhere(&two.meow, "after").await).then_some(()) }).await;
+    assert!(luna.page(Feed::Home, None).await.is_empty());
+    luna.ok(Action::FollowSpace { space, following: false, server: None }).await;
+    let Ok(Answer::Follows { spaces, .. }) = luna.live.get(Query::Follows {}).await else { panic!() };
+    assert!(spaces.is_empty());
+}
+
 /// What a moderator marks and hides, on the other server too, and what an admin decides for their own server only.
 #[sqlx::test]
 async fn marked_and_hidden_between_servers(db: PgPool) {

@@ -6,7 +6,7 @@ use std::{rc::Rc, time::Duration};
 use data_encoding::BASE64;
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
-use purrlor_core::{Pending, now, sleep, protocol::{decode, encode, Action, Activity, Answer, Audience, Code, Comment, Failure, Feed, Id, Online, Permission, Person, Post, Profile, Query, Reported, Space, Trend}};
+use purrlor_core::{Pending, Status, now, sleep, protocol::{decode, encode, Action, Activity, Answer, Audience, Code, Comment, Failure, Feed, Id, InSpace, Online, Permission, Person, Post, Profile, Query, Reported, Space, Trend}};
 
 use crate::{faces, files, host, state::{App, At, may, use_app}, stories, ui::Avatar, words};
 
@@ -161,6 +161,8 @@ pub struct Known {
 pub struct Follows {
     pub people: Vec<Person>,
     pub spaces: Vec<Id>,
+    /// Those of them one isn't in.
+    pub open: Vec<InSpace>,
 }
 
 #[derive(Clone, Copy)]
@@ -212,10 +214,10 @@ fn belongs((feed, show): Which, post: &Post) -> bool {
     }
     match feed {
         Feed::Home => true,
-        Feed::Everyone => post.audience.is_wide(),
+        Feed::Everyone => post.audience.is_wide() || post.open.is_some(),
         Feed::Space(space) => post.audience == Audience::Space(space),
         Feed::Person(person) => person == post.by.account,
-        Feed::Watch => post.video.is_some() && post.audience.is_wide(),
+        Feed::Watch => post.video.is_some() && (post.audience.is_wide() || post.open.is_some()),
         // Only one's own are added here, and those are followed.
         Feed::WatchFollowing => post.video.is_some(),
         Feed::Hidden => post.hidden,
@@ -538,19 +540,23 @@ impl Social {
         }
         dioxus::core::spawn_forever(async move {
             let Some(client) = app.now() else { return };
-            if let Ok(Answer::Follows { people, spaces, files }) = client.get(Query::Follows {}).await {
+            if let Ok(Answer::Follows { people, spaces, open, files }) = client.get(Query::Follows {}).await {
                 addresses.take(files);
-                self.follows.set(Some(Follows { people, spaces }));
+                self.follows.set(Some(Follows { people, spaces, open }));
             }
         });
     }
 
-    /// Follows a Space or stops, and says why if that can't be done.
-    pub async fn follow_space(mut self, app: App, space: Id, following: bool) {
-        if app.settle(Action::FollowSpace { space, following }).await {
+    /// Follows a Space or stops, and says why if that can't be done. One that they aren't in may be on another `server`.
+    pub async fn follow_space(mut self, app: App, space: InSpace, server: Option<String>, following: bool) {
+        if app.settle(Action::FollowSpace { space: space.id, following, server }).await {
             if let Some(follows) = &mut *self.follows.write() {
-                follows.spaces.retain(|there| *there != space);
-                follows.spaces.extend(following.then_some(space));
+                follows.spaces.retain(|there| *there != space.id);
+                follows.open.retain(|there| there.id != space.id);
+                if following {
+                    follows.spaces.push(space.id);
+                    follows.open.extend(app.place(space.id).is_none().then_some(space));
+                }
             }
             self.forget(Feed::Home);
             self.forget(Feed::WatchFollowing);
@@ -842,6 +848,39 @@ pub fn allowed(app: App, audience: Audience, permission: Permission) -> bool {
     }
 }
 
+/// Where one answers a post: in its Space, which for who isn't in it is nowhere, or wherever it is seen.
+pub fn answered_in(post: &Post) -> Audience {
+    post.space().map_or(post.audience, Audience::Space)
+}
+
+/// Whether a Space's posts show in one's feed. Also of one that isn't one's own, but shows them.
+#[component]
+pub fn FollowSpace(space: InSpace, #[props(default)] server: Option<String>) -> Element {
+    let app = use_app();
+    let social = use_social();
+    let addresses = use_context::<files::Addresses>();
+    let mut busy = use_signal(|| false);
+    use_effect(move || {
+        if (app.status)() == Status::Online && social.follows.read().is_none() {
+            social.load_follows(app, addresses);
+        }
+    });
+    let Some(following) = social.follows.read().as_ref().map(|follows| follows.spaces.contains(&space.id)) else { return rsx! {} };
+    rsx! {
+        button { class: "link follow", r#type: "button", disabled: busy(), title: if following { "Its posts show in your feed. Press to stop." } else { "Show its posts in your feed" }, "aria-pressed": if following { "true" } else { "false" },
+            onclick: move |_| {
+                let (space, server) = (space.clone(), server.clone());
+                async move {
+                    busy.set(true);
+                    social.follow_space(app, space, server, !following).await;
+                    busy.set(false);
+                }
+            },
+            if following { "In your feed" } else { "Add to your feed" }
+        }
+    }
+}
+
 /// Why someone can't write in a Space, if they are timed out there.
 pub fn timed_out(app: App, audience: Audience) -> Option<String> {
     let Audience::Space(space) = audience else { return None };
@@ -863,6 +902,15 @@ pub fn audience_name(app: App, audience: Audience) -> String {
     }
 }
 
+/// Who sees a post, in words.
+pub fn who_sees(app: App, post: &Post) -> String {
+    match post.open.as_deref() {
+        Some(open) if open.name.is_empty() => "A Space, and people who are signed in".into(),
+        Some(open) => format!("{}, and people who are signed in", open.name),
+        None => audience_name(app, post.audience),
+    }
+}
+
 /// Those someone can post for: everyone, everyone who is signed in, followers, themselves, and the Spaces they may post in.
 pub fn audiences(app: App) -> Vec<Audience> {
     let mut all = vec![Audience::Public, Audience::SignedIn, Audience::Followers, Audience::OnlyMe];
@@ -877,7 +925,7 @@ mod tests {
 
     fn post() -> Post {
         let by = Person { account: Id::new(), name: "@mochi:x".into(), display: String::new(), avatar: None, color: None };
-        Post { pinned: false, muted: false, id: Id::new(), n: 5, at: 0, by, audience: Audience::Public, video: None, text: "hi".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 2, comments: 1, reposts: 0, liked: false, reposted: None, repost: false, original: None, nsfw: false, nsfw_forced: false, nsfw_own: false, warning: String::new(), hidden: false }
+        Post { pinned: false, muted: false, id: Id::new(), n: 5, at: 0, by, audience: Audience::Public, open: None, video: None, text: "hi".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 2, comments: 1, reposts: 0, liked: false, reposted: None, repost: false, original: None, nsfw: false, nsfw_forced: false, nsfw_own: false, warning: String::new(), hidden: false }
     }
 
     #[test]

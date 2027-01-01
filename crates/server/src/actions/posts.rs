@@ -104,6 +104,11 @@ impl Doing<'_> {
         }
     }
 
+    /// What is in a Space is answered and liked by its members only, whoever else can read it.
+    fn members_only(there: &There, here: Option<&Here>) -> Result<()> {
+        if there.space.is_some() && here.is_none() { Err(Code::Forbidden.into()) } else { Ok(()) }
+    }
+
     /// One they can see. The others may as well not exist.
     async fn visible(&mut self, id: Id) -> Result<(There, Option<Here>)> {
         self.visible_with(id, false).await
@@ -289,6 +294,7 @@ impl Doing<'_> {
             return Err(Code::BadRequest.into());
         }
         let (at, kept) = (self.write.at, (!files.is_empty()).then(|| encode(&files)));
+        let open = here.as_ref().is_some_and(|here| here.space.open);
         if let Some((original, _)) = original {
             sqlx::query("update posts set reposts = reposts + 1 where id = $1 and home is null").bind(original.0).execute(self.write.db()).await?;
         }
@@ -298,9 +304,9 @@ impl Doing<'_> {
             Some((heading, duration, thumbnail)) => (Some(heading), Some(*duration), Some(thumbnail)),
             None => (None, None, None),
         };
-        let made = sqlx::query("insert into posts (id, account, n, at, audience, space, text, files, repost, original, bare, title, duration, thumbnail, nsfw, warning) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) on conflict (id) do nothing")
+        let made = sqlx::query("insert into posts (id, account, n, at, audience, space, text, files, repost, original, bare, title, duration, thumbnail, nsfw, warning, open) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) on conflict (id) do nothing")
             .bind(id.0).bind(me).bind(n).bind(at).bind(name).bind(space).bind(&said).bind(kept).bind(original.is_some()).bind(original.map(|(id, _)| id.0)).bind(bare)
-            .bind(heading).bind(duration).bind(thumbnail.map(encode)).bind(cover.nsfw || !warned.is_empty()).bind(warned).execute(self.write.db()).await?;
+            .bind(heading).bind(duration).bind(thumbnail.map(encode)).bind(cover.nsfw || !warned.is_empty()).bind(warned).bind(open).execute(self.write.db()).await?;
         if made.rows_affected() == 0 {
             return Err(Code::Conflict.into());
         }
@@ -340,13 +346,13 @@ impl Doing<'_> {
         // A bare repost has nothing of its own to repost.
         let id: Option<Option<Uuid>> = sqlx::query_scalar("select case when bare then original else id end from posts where id = $1").bind(id.0).fetch_optional(self.write.db()).await?;
         let id = Id(id.flatten().ok_or(Code::NotFound)?);
-        type Row = (Uuid, String, Option<Uuid>);
-        let row: Option<Row> = sqlx::query_as("select account, audience, space from posts where id = $1 for update").bind(id.0).fetch_optional(self.write.db()).await?;
-        let (by, name, space) = row.ok_or(Code::NotFound)?;
+        type Row = (Uuid, String, Option<Uuid>, bool);
+        let row: Option<Row> = sqlx::query_as("select account, audience, space, open from posts where id = $1 for update").bind(id.0).fetch_optional(self.write.db()).await?;
+        let (by, name, space, open) = row.ok_or(Code::NotFound)?;
         if !sees(self.write.db(), self.who.account, id).await? {
             return Err(Code::NotFound.into());
         }
-        if to.may_repost(audience(&name, space)) { Ok((id, by)) } else { Err(Code::Forbidden.into()) }
+        if to.may_repost_open(audience(&name, space), open) { Ok((id, by)) } else { Err(Code::Forbidden.into()) }
     }
 
     pub(super) async fn post_edit(&mut self, id: Id, said: String, video: Option<Box<VideoChange>>) -> Done {
@@ -359,6 +365,7 @@ impl Doing<'_> {
         if there.account != self.who.account.0 {
             return Err(Code::Forbidden.into());
         }
+        Self::members_only(&there, here.as_ref())?;
         if there.bare || (there.files.is_none() && said.trim().is_empty()) {
             return Err(Code::BadRequest.into());
         }
@@ -426,8 +433,10 @@ impl Doing<'_> {
         if new == now {
             return self.done().await;
         }
+        let mut open = false;
         if let Some(space) = space {
             let (here, _) = self.enter(Id(space)).await?;
+            open = here.space.open;
             here.need(Permission::PostCreate, None)?;
             if there.files.is_some() {
                 here.need(Permission::MessageFiles, None)?;
@@ -441,12 +450,12 @@ impl Doing<'_> {
             }
         }
         if let Some(original) = there.original.filter(|_| new != Audience::OnlyMe) {
-            let (name, space): (String, Option<Uuid>) = sqlx::query_as("select audience, space from posts where id = $1").bind(original).fetch_one(self.write.db()).await?;
-            if !new.may_repost(audience(&name, space)) {
+            let (name, space, open): (String, Option<Uuid>, bool) = sqlx::query_as("select audience, space, open from posts where id = $1").bind(original).fetch_one(self.write.db()).await?;
+            if !new.may_repost_open(audience(&name, space), open) {
                 return Err(Code::Forbidden.into());
             }
         }
-        sqlx::query("update posts set audience = $2, space = $3 where id = $1").bind(id.0).bind(name).bind(space).execute(self.write.db()).await?;
+        sqlx::query("update posts set audience = $2, space = $3, open = $4 where id = $1").bind(id.0).bind(name).bind(space).bind(open).execute(self.write.db()).await?;
         // Whoever it was new for may not see it any more. Nobody hears of it twice.
         self.write.jobs.push(Job::PostGone(id));
         self.done().await
@@ -609,6 +618,7 @@ impl Doing<'_> {
             }
             return self.done().await;
         }
+        Self::members_only(&there, here.as_ref())?;
         if let Some(here) = &here {
             here.need(Permission::MessageReact, None)?;
         }
@@ -622,7 +632,7 @@ impl Doing<'_> {
     }
 
     pub(super) async fn comment_like(&mut self, post: Id, id: Id, liked: bool) -> Done {
-        let (_, here) = self.visible(post).await?;
+        let (there, here) = self.visible(post).await?;
         let me = self.who.account.0;
         let by: Option<Uuid> = sqlx::query_scalar("select account from comments where id = $1 and post = $2").bind(id.0).bind(post.0).fetch_optional(self.write.db()).await?;
         let by = by.ok_or(Code::NotFound)?;
@@ -635,6 +645,7 @@ impl Doing<'_> {
             }
             return self.done().await;
         }
+        Self::members_only(&there, here.as_ref())?;
         if let Some(here) = &here {
             here.need(Permission::MessageReact, None)?;
         }
@@ -664,6 +675,7 @@ impl Doing<'_> {
         if self.gone(id).await? {
             return self.done().await;
         }
+        Self::members_only(&there, here.as_ref())?;
         if let Some(here) = &here {
             here.need(Permission::MessageSend, None)?;
             self.allowed(here, None, &[&said]).await?;
@@ -707,7 +719,7 @@ impl Doing<'_> {
         if said.chars().count() > MAX_COMMENT {
             return Err(Code::TooLarge.into());
         }
-        let (_, here) = self.visible(post).await?;
+        let (there, here) = self.visible(post).await?;
         let row: Option<(Uuid, String, bool)> = sqlx::query_as("select account, text, files is not null from comments where id = $1 and post = $2").bind(id.0).bind(post.0).fetch_optional(self.write.db()).await?;
         let (by, was, files) = row.ok_or(Code::NotFound)?;
         if by != self.who.account.0 {
@@ -719,6 +731,7 @@ impl Doing<'_> {
         if was == said {
             return self.done().await;
         }
+        Self::members_only(&there, here.as_ref())?;
         if let Some(here) = &here {
             here.need(Permission::MessageSend, None)?;
             self.allowed(here, None, &[&said]).await?;
@@ -799,12 +812,23 @@ impl Doing<'_> {
     }
 
     pub(super) async fn follow_space(&mut self, space: Id, following: bool) -> Done {
-        let (me, (here, _)) = (self.who.account.0, self.enter(space).await?);
-        if here.space.dm.is_some() {
-            return Err(Code::BadRequest.into());
+        let me = self.who.account;
+        if !following {
+            sqlx::query("delete from space_follows where space = $1 and account = $2").bind(space.0).bind(me.0).execute(self.write.db()).await?;
+            return self.done().await;
         }
-        let query = if following { "insert into space_follows (space, account) values ($1, $2) on conflict do nothing" } else { "delete from space_follows where space = $1 and account = $2" };
-        sqlx::query(query).bind(space.0).bind(me).execute(self.write.db()).await?;
+        match self.enter(space).await {
+            Ok((here, _)) if here.space.dm.is_some() => return Err(Code::BadRequest.into()),
+            Ok(_) => {}
+            // One whose posts they can read is followed from outside.
+            Err(error) if error.0.code == Code::NotFound && read::space(self.app, self.write.db(), space).await?.is_some_and(|space| space.open) => self.write.lock(LogId::Account(me)).await.map(drop)?,
+            Err(error) => return Err(error),
+        }
+        let count: i64 = sqlx::query_scalar("select count(*) from space_follows where account = $1 and space <> $2").bind(me.0).bind(space.0).fetch_one(self.write.db()).await?;
+        if count >= MAX_FOLLOWS {
+            return Err(Code::TooLarge.into());
+        }
+        sqlx::query("insert into space_follows (space, account) values ($1, $2) on conflict do nothing").bind(space.0).bind(me.0).execute(self.write.db()).await?;
         self.done().await
     }
 

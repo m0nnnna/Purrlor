@@ -417,8 +417,8 @@ async fn answered(app: &App, peer: &Arc<Peer>, ask: PeerAsk) -> Result<FromServe
             if !send::may_ask(&query) || !matches!(send::route_query(app, &query).await?, send::Route::Here) {
                 return Err(Code::NotFound.into());
             }
-            let answer = queries::answer(app, &who, query).await?;
-            news::lent(app, peer, &answer).await?;
+            let mut answer = queries::answer(app, &who, query).await?;
+            news::lent(app, peer, &mut answer).await?;
             Ok(FromServer::Got { id: 0, answer })
         }
         PeerAsk::Before { space, channel, before } => before_that(app, peer, space, channel, before).await,

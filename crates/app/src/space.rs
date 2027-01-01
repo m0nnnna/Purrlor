@@ -86,6 +86,13 @@ fn Overview(space: Id) -> Element {
                 Switch { label: "Anyone may join", hint: "Everyone finds it on their home page, also on servers this one is connected to. Without this, people need an invite.", on: public(), onchange: move |on| public.set(on) }
                 button { class: "main", disabled: same || name().trim().is_empty(), "Save" }
             }
+            if there.space.public {
+                Switch {
+                    label: "Show its posts to people who aren't in it", on: there.space.open,
+                    hint: "What is posted here from now on can be read and followed by everyone with an account, also on servers this one is connected to. Only members answer. What was posted before stays for members, and so does everything once you turn this off.",
+                    onchange: move |open| async move { app.settle(Action::SpaceOpen { space, open }).await; },
+                }
+            }
         } else {
             p { if there.space.description.is_empty() { "This Space has no description." } else { "{there.space.description}" } }
         }

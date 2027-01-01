@@ -36,7 +36,7 @@ impl Side {
         let state = Snapshot::Account { account: me.clone(), spaces: vec![dm.0], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![], order: vec![], previews };
         side.take(FromServer::Snapshot { log: LogId::Account(me.id), at: Position { epoch: 1, n: 1 }, state });
         let state = Snapshot::Space {
-            space: Space { id: dm.0, name: String::new(), description: String::new(), owner: Id::new(), public: false, dm: Some(Dm { pair: true, people: people.to_vec() }), server: None, icon: None, news: 0 },
+            space: Space { id: dm.0, name: String::new(), description: String::new(), owner: Id::new(), public: false, open: false, dm: Some(Dm { pair: true, people: people.to_vec() }), server: None, icon: None, news: 0 },
             roles: vec![Role { id: dm.0, name: "Member".into(), color: String::new(), position: 0, can: [Permission::ChannelSee, Permission::MessageSend].into() }],
             me: Member { account: me.id, name: me.name, roles: vec![], timeout: 0, muted: false, nick: String::new() },
             channels: vec![Channel { id: dm.1, name: "dm".into(), kind: Kind::Text, parent: None, position: 0, topic: String::new(), slowmode: 0, nsfw: false, no_players: false, rules: vec![] }],
