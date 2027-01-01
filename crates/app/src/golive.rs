@@ -3,12 +3,12 @@
 use std::{rc::Rc, time::Duration};
 
 use dioxus::prelude::*;
-use purrlor_core::{sleep, protocol::{Action, Answer, Id, MAX_TITLE, Muted, Query, StreamProblem, StreamSetup}};
+use purrlor_core::{now, sleep, protocol::{Action, Answer, Audience, Id, MAX_TITLE, Muted, Query, StreamProblem, StreamSetup}};
 use serde_json::{Value, json};
 
 use crate::{
     call::use_calls, files::{self, Picture}, host, page::{self, use_page}, social::{Face, To, Who, called},
-    state::{App, At, use_app}, ui::{Dialog, Field, Icon, Pick, Switch}, video::{PICTURES, ThumbChoice, use_thumbnail}, words,
+    state::{App, At, encoded, use_app}, ui::{Dialog, Field, Icon, Pick, Switch}, video::{PICTURES, ThumbChoice, running, use_thumbnail}, words,
 };
 
 /// The web view of Linux has no WebRTC.
@@ -42,12 +42,37 @@ pub struct OnAir {
     screen: bool,
     /// Whether the microphone is on. Without one there is nothing to mute.
     mic: Option<bool>,
+    /// Whether the screen's own sound goes along. Without one there is nothing to switch.
+    sound: Option<bool>,
     camera: String,
     cameras: Vec<Camera>,
     stream: Option<Id>,
+    /// When that went live.
+    since: i64,
     viewers: i64,
     /// For how many looks it has been on without the server having a stream.
     unseen: u32,
+}
+
+/// The picture that goes out, as the browser counts it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Health {
+    wide: u64,
+    high: u64,
+    /// Pictures a second.
+    rate: u64,
+    kbps: u64,
+}
+
+impl Health {
+    /// `1280×720 · 30 fps · 2.4 Mbps`
+    fn words(self) -> String {
+        if self.wide == 0 {
+            return "No picture yet".into();
+        }
+        let speed = if self.kbps < 1000 { format!("{} kbps", self.kbps) } else { format!("{}.{} Mbps", self.kbps / 1000, self.kbps % 1000 / 100) };
+        format!("{}×{} · {} fps · {speed}", self.wide, self.high, self.rate)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -57,6 +82,10 @@ pub struct Air {
     failed: Signal<Option<String>>,
     /// Someone is asked whether to end it.
     asking: Signal<bool>,
+    /// Apart from `now`, since it is another one every two seconds.
+    health: Signal<Option<Health>>,
+    /// The stream they have told their followers of.
+    told: Signal<Option<Id>>,
 }
 
 pub fn use_air() -> Air {
@@ -104,7 +133,7 @@ async fn setup(app: App, addresses: files::Addresses) -> Option<Rc<StreamSetup>>
 impl Air {
     /// Call once, in the outermost component.
     pub fn provide() -> Self {
-        let air = Self { now: use_signal(|| None), failed: use_signal(|| None), asking: use_signal(|| false) };
+        let air = Self { now: use_signal(|| None), failed: use_signal(|| None), asking: use_signal(|| false), health: use_signal(|| None), told: use_signal(|| None) };
         use_context_provider(|| air);
         air
     }
@@ -160,7 +189,7 @@ impl Air {
 
     fn capture(mut self, screen: bool, mic: bool) {
         self.failed.set(None);
-        self.now.set(Some(OnAir { stage: Stage::Asking, screen, mic: None, camera: String::new(), cameras: Vec::new(), stream: None, viewers: 0, unseen: 0 }));
+        self.now.set(Some(OnAir { stage: Stage::Asking, screen, mic: None, sound: None, camera: String::new(), cameras: Vec::new(), stream: None, since: 0, viewers: 0, unseen: 0 }));
         send("capture", json!({ "screen": screen, "mic": mic }));
     }
 
@@ -176,14 +205,27 @@ impl Air {
         send("mic", json!(!on));
     }
 
+    fn sound(self) {
+        let Some(on) = self.now.peek().as_ref().and_then(|air| air.sound) else { return };
+        self.change(|air| air.sound = Some(!on));
+        send("sound", json!(!on));
+    }
+
     fn hear(mut self, app: App, addresses: files::Addresses, news: &Value) {
         let live = self.is_live();
         let captured = &news["captured"];
-        if captured.is_object() {
+        if let Some(health) = news.get("health") {
+            let count = |name: &str| health[name].as_u64().unwrap_or(0);
+            self.health.set(health.is_object().then(|| Health { wide: count("wide"), high: count("high"), rate: count("rate"), kbps: count("kbps") }));
+        } else if let Some(has) = news["sound"].as_bool() {
+            // Another screen, as loud as the one before.
+            self.change(|air| air.sound = has.then(|| air.sound.unwrap_or(true)));
+        } else if captured.is_object() {
             self.change(|air| {
                 air.stage = Stage::Preview;
                 air.screen = captured["screen"] == true;
                 air.mic = (captured["mic"] == true).then_some(true);
+                air.sound = (captured["sound"] == true).then_some(true);
                 air.camera = word(&captured["camera"]);
                 air.cameras = captured["cameras"].as_array().into_iter().flatten().map(|camera| Camera { id: word(&camera["id"]), name: word(&camera["name"]) }).collect();
             });
@@ -243,7 +285,7 @@ pub fn use_air_keeper() {
                 continue;
             }
             if let Some(stream) = live.first() {
-                air.change(|air| (air.stream, air.viewers, air.unseen) = (Some(stream.id), stream.now.viewers, 0));
+                air.change(|air| (air.stream, air.since, air.viewers, air.unseen) = (Some(stream.id), stream.at, stream.now.viewers, 0));
                 continue;
             }
             // Not there: ended from elsewhere, or never let in.
@@ -407,6 +449,7 @@ fn Status(setup: Rc<StreamSetup>, load: Callback<()>) -> Element {
                 b { "You're live." }
                 To { at: At::Live(stream), class: "wide", "Open your stream" }
             }
+            TellOthers { stream, title: setup.title.clone() }
         }
         if let Some(left) = resting {
             div { class: "notice", role: "status",
@@ -600,8 +643,17 @@ fn Browser(setup: Rc<StreamSetup>, title: Signal<String>) -> Element {
                             },
                         }
                     }
+                    if on.stage != Stage::Preview {
+                        Numbers { since: on.since, viewers: on.viewers }
+                    }
                     if let Some(open) = on.mic {
                         Switch { label: "Microphone", on: open, onchange: move |_| air.mic() }
+                    }
+                    if let Some(open) = on.sound {
+                        Switch { label: "Sound of the screen", on: open, onchange: move |_| air.sound() }
+                    }
+                    if on.screen {
+                        button { class: "wide", r#type: "button", onclick: move |_| send("screen", Value::Null), Icon { name: "screen" } "Share another screen" }
                     }
                     if on.stage == Stage::Preview {
                         div { class: "row",
@@ -626,6 +678,91 @@ fn Browser(setup: Rc<StreamSetup>, title: Signal<String>) -> Element {
                     }
                 },
             }
+        }
+    }
+}
+
+/// How the picture goes, for how long it has, and who watches.
+#[component]
+fn Numbers(since: i64, viewers: i64) -> Element {
+    let air = use_air();
+    let mut at = use_signal(now);
+    use_future(move || async move {
+        loop {
+            sleep(Duration::from_secs(1)).await;
+            at.set(now());
+        }
+    });
+    let passed = if since == 0 { 0 } else { u32::try_from((at() - since) / 1000).unwrap_or(0) };
+    rsx! {
+        dl { class: "on-air-numbers",
+            div { dt { "Picture" } dd { {(air.health)().map_or("No picture yet".into(), Health::words)} } }
+            div { dt { "Time" } dd { {running(passed)} } }
+            div { dt { "Watching" } dd { "{viewers}" } }
+        }
+    }
+}
+
+/// Where else people can be told of a stream: what opens there has the words in it, to be looked over.
+fn elsewhere(link: &str, said: &str) -> [(&'static str, String); 4] {
+    let (at, said_there) = (encoded(link), encoded(said));
+    [
+        ("X", format!("https://x.com/intent/post?text={said_there}&url={at}")),
+        ("Bluesky", format!("https://bsky.app/intent/compose?text={}", encoded(&format!("{said} {link}")))),
+        ("Reddit", format!("https://www.reddit.com/submit?url={at}&title={said_there}")),
+        ("Facebook", format!("https://www.facebook.com/sharer/sharer.php?u={at}")),
+    ]
+}
+
+/// Ways to tell people of one's stream while it is live.
+#[component]
+pub fn TellOthers(stream: Id, title: String) -> Element {
+    let (app, air) = (use_app(), use_air());
+    let mut told = air.told;
+    let mut busy = use_signal(|| false);
+    let link = format!("{}{}", host::origin(), At::Live(stream).path());
+    let said = if title.trim().is_empty() { "I'm live now".to_owned() } else { format!("Live now: {}", title.trim()) };
+    let post = {
+        let text = format!("{said}\n{link}");
+        move |_| {
+            let text = text.clone();
+            async move {
+                busy.set(true);
+                if app.settle(Action::PostCreate { post: Id::new(), audience: Audience::Public, text, files: vec![], repost: None, video: None, nsfw: false }).await {
+                    told.set(Some(stream));
+                }
+                busy.set(false);
+            }
+        }
+    };
+    let posted = told() == Some(stream);
+    let named = said.clone();
+    rsx! {
+        div { class: "tell-others",
+            div { class: "field",
+                label { r#for: "stream-link", "The link to your stream" }
+                div { class: "row",
+                    input { id: "stream-link", readonly: true, value: "{link}" }
+                    button { class: "wide", r#type: "button", onclick: move |_| { let named = named.clone(); async move { app.hand_on(&At::Live(stream), &named).await; } }, Icon { name: "copy" } "Share" }
+                }
+            }
+            div { class: "row",
+                button { class: "wide", r#type: "button", disabled: posted || busy(), onclick: post, if posted { "Posted" } else { "Post to your feed" } }
+                for (site, address) in elsewhere(&link, &said) {
+                    a { key: "{site}", class: "wide", href: "{address}", target: "_blank", rel: "noreferrer noopener", "{site}" }
+                }
+            }
+        }
+    }
+}
+
+/// The same as a window of its own, from the stream's page.
+#[component]
+pub fn ShareStream(stream: Id, title: String) -> Element {
+    let app = use_app();
+    rsx! {
+        Dialog { title: "Share your stream", onclose: move |()| app.close(),
+            div { class: "body social-window golive", TellOthers { stream, title } }
         }
     }
 }
@@ -688,5 +825,25 @@ fn Quiet() -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_numbers_in_words() {
+        let health = Health { wide: 1280, high: 720, rate: 30, kbps: 2450 };
+        assert_eq!(health.words(), "1280×720 · 30 fps · 2.4 Mbps");
+        assert_eq!(Health { kbps: 640, ..health }.words(), "1280×720 · 30 fps · 640 kbps");
+        assert_eq!(Health { wide: 0, ..health }.words(), "No picture yet");
+    }
+
+    #[test]
+    fn what_opens_elsewhere_holds_one_link() {
+        let all = elsewhere("https://purr.example/live/1", "Live now: cats & dogs");
+        assert_eq!(all[0].1, "https://x.com/intent/post?text=Live%20now%3A%20cats%20%26%20dogs&url=https%3A%2F%2Fpurr%2Eexample%2Flive%2F1");
+        assert!(all.iter().all(|(_, address)| address.matches("https://").count() == 1 && !address.contains(' ')));
     }
 }

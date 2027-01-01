@@ -231,6 +231,8 @@ pub enum Open {
     NewStory,
     /// Going live, and how that goes.
     GoLive,
+    /// Telling people of one's stream: which, and its title.
+    ShareStream(Id, String),
     /// A channel's pinned messages.
     Pins(Id, Id),
     /// What a message said before it was edited.

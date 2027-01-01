@@ -19,6 +19,15 @@ window.purrlorLive = ({ by, script, start, tell: news }) => {
     // Whether it has played since it got its address, and whether they paused it: then it waits for them, also
     // when it has to be started again.
     let [played, paused] = [false, false];
+    /** For someone who only listens: the address of the sound alone, where the stream has it apart from the picture.
+     *  A stream without any says so. */
+    const soundOf = async (url) => {
+      const list = await fetch(url).then((answer) => (answer.ok ? answer.text() : Promise.reject(answer.status)));
+      const tracks = list.match(/^#EXT-X-MEDIA:.*$/gm)?.filter((line) => /TYPE=AUDIO/.test(line)) ?? [];
+      const apart = tracks.map((line) => /URI="([^"]+)"/.exec(line)?.[1]).find(Boolean);
+      if (!apart && !tracks.length && !/mp4a|opus|ac-3/i.test(list)) tell({ silent: true });
+      return apart ? new URL(apart, new URL(url, location.href)).href : url;
+    };
     /** Keeps the last picture, so that it doesn't go black when the player is started again. */
     const still = () => {
       if (!video.videoWidth) return;
@@ -45,12 +54,13 @@ window.purrlorLive = ({ by, script, start, tell: news }) => {
       drop();
       tell({ codec: true });
     };
-    const source = async (url) => {
+    const source = async (url, listening) => {
       const mine = ++run;
       try {
         await hlsjs();
-      } catch {
-        return mine === run && !over && tell({ stuck: 0 });
+        if (listening) url = await soundOf(url);
+      } catch (error) {
+        return mine === run && !over && tell({ stuck: Number.isInteger(error) ? error : 0 });
       }
       if (mine !== run || over) return;
       drop();
@@ -155,6 +165,10 @@ window.purrlorLive = ({ by, script, start, tell: news }) => {
   let generation = 0;
   let own = null;
 
+  const SCREEN = { video: { width: { max: 1280 }, height: { max: 720 }, frameRate: { max: 30 } }, audio: true };
+  /** How often it is said how the picture goes, in milliseconds. */
+  const HEALTH = 2000;
+
   /** Stops everything, whatever stage it is at: every camera and microphone track, and the connection. */
   function stop() {
     generation++;
@@ -163,6 +177,7 @@ window.purrlorLive = ({ by, script, start, tell: news }) => {
     if (!it) return;
     clearTimeout(it.retry);
     clearTimeout(it.patience);
+    clearInterval(it.looks);
     hang(it);
     for (const stream of it.streams) for (const track of stream.getTracks()) track.stop();
     it.media?.getTracks().forEach((track) => track.stop());
@@ -200,7 +215,7 @@ window.purrlorLive = ({ by, script, start, tell: news }) => {
       let voice = null;
       if (screen) {
         // The screen first: asking for it only counts right after a click.
-        shown = keep(await navigator.mediaDevices.getDisplayMedia({ video: { width: { max: 1280 }, height: { max: 720 }, frameRate: { max: 30 } }, audio: true }));
+        shown = keep(await navigator.mediaDevices.getDisplayMedia(SCREEN));
         if (mic && !gone()) {
           what = 'mic';
           voice = keep(await navigator.mediaDevices.getUserMedia({ audio: true }));
@@ -212,14 +227,15 @@ window.purrlorLive = ({ by, script, start, tell: news }) => {
       if (gone()) return;
       const video = shown.getVideoTracks()[0];
       const spoken = voice?.getAudioTracks()[0] ?? null;
-      const heard = screen ? shown.getAudioTracks()[0] ?? null : null;
-      let sound = spoken ?? heard;
-      // The server passes on one sound: the screen's and the microphone go together.
-      if (spoken && heard) {
+      let sound = spoken;
+      // The server passes on one sound: the screen's and the microphone go together. It is there without either too, or
+      // a screen with sound couldn't take the place of one without.
+      if (screen) {
         it.context = new AudioContext();
-        const into = it.context.createMediaStreamDestination();
-        for (const track of [spoken, heard]) it.context.createMediaStreamSource(new MediaStream([track])).connect(into);
-        sound = into.stream.getAudioTracks()[0];
+        it.into = it.context.createMediaStreamDestination();
+        if (spoken) it.context.createMediaStreamSource(new MediaStream([spoken])).connect(it.into);
+        hears(it, shown.getAudioTracks()[0]);
+        sound = it.into.stream.getAudioTracks()[0];
       }
       it.spoken = spoken;
       it.media = new MediaStream([video, ...(sound ? [sound] : [])]);
@@ -227,13 +243,24 @@ window.purrlorLive = ({ by, script, start, tell: news }) => {
       video.onended = () => ended(mine, screen ? 'screen' : 'camera');
       const cameras = screen ? [] : (await navigator.mediaDevices.enumerateDevices()).filter((one) => one.kind === 'videoinput').map((one, at) => ({ id: one.deviceId, name: one.label || `Camera ${at + 1}` }));
       if (gone()) return;
-      news({ captured: { screen, mic: !!spoken, camera: video.getSettings().deviceId ?? '', cameras } });
+      news({ captured: { screen, mic: !!spoken, sound: !!it.heard, camera: video.getSettings().deviceId ?? '', cameras } });
     } catch (error) {
       if (gone()) return;
       console.info(`no ${what}:`, error.name);
       stop();
       news({ no: what, why: error.name });
     }
+  }
+  /** Has this be the screen's sound, in place of what was. */
+  function hears(it, track) {
+    it.heard?.from.disconnect();
+    it.heard?.track.stop();
+    it.heard = null;
+    if (!track) return;
+    track.enabled = it.loud ?? true;
+    const from = it.context.createMediaStreamSource(new MediaStream([track]));
+    from.connect(it.into);
+    it.heard = { track, from };
   }
   function ended(mine, why) {
     if (mine !== generation) return;
@@ -330,10 +357,12 @@ window.purrlorLive = ({ by, script, start, tell: news }) => {
     // Well inside what the server takes.
     Object.assign(it, { whip, bearer, on: true, broke: 0, tries: 0, most: Math.min(2_500_000, kbps * 1000 * 0.6) });
     addEventListener('beforeunload', warn);
+    it.looks = setInterval(() => look(it), HEALTH);
     connect(it).catch((error) => {
       if (own !== it) return;
       console.info('not live:', error.message);
       hang(it);
+      clearInterval(it.looks);
       it.on = false;
       removeEventListener('beforeunload', warn);
       news({ failed: error.status ?? 0 });
@@ -343,30 +372,74 @@ window.purrlorLive = ({ by, script, start, tell: news }) => {
   const mic = (on) => {
     if (own?.spoken) own.spoken.enabled = on;
   };
-  /** Another camera, also while live. */
+  const sound = (on) => {
+    if (!own) return;
+    own.loud = on;
+    if (own.heard) own.heard.track.enabled = on;
+  };
+  /** Says how large the picture is that goes out, how many there are a second, and what that takes. */
+  async function look(it) {
+    const peer = it.peer;
+    if (peer?.connectionState !== 'connected') {
+      it.sent = null;
+      return news({ health: null });
+    }
+    const all = [...(await peer.getStats()).values()].filter((one) => one.type === 'outbound-rtp');
+    if (own !== it || it.peer !== peer) return;
+    const picture = all.find((one) => one.kind === 'video');
+    const now = { at: performance.now(), bytes: all.reduce((sum, one) => sum + (one.bytesSent ?? 0), 0) };
+    const before = it.sent;
+    it.sent = now;
+    if (!before) return;
+    news({ health: { wide: picture?.frameWidth ?? 0, high: picture?.frameHeight ?? 0, rate: Math.round(picture?.framesPerSecond ?? 0), kbps: Math.round(((now.bytes - before.bytes) * 8) / Math.max(now.at - before.at, 1)) } });
+  }
+  /** Has the picture of this stream take the place of the one that is sent, also while live. False if it is over. */
+  async function swap(it, mine, stream, what) {
+    if (mine !== generation) {
+      stream.getTracks().forEach((track) => track.stop());
+      return false;
+    }
+    // First of all, so that whatever ends the stream meanwhile stops this one too.
+    it.streams.push(stream);
+    const [next] = stream.getVideoTracks();
+    const [old] = it.media.getVideoTracks();
+    await it.peer?.getSenders().find((sender) => sender.track?.kind === 'video')?.replaceTrack(next);
+    if (mine !== generation) return false;
+    old.onended = null;
+    old.stop();
+    it.media.removeTrack(old);
+    it.media.addTrack(next);
+    next.onended = () => ended(mine, what);
+    return true;
+  }
+  /** Another camera. */
   async function camera(id) {
     const it = own;
     if (!it?.media || it.screen) return;
     const mine = generation;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: id }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } } });
-      if (mine !== generation) return stream.getTracks().forEach((track) => track.stop());
-      // First of all, so that whatever ends the stream meanwhile stops this one too.
-      it.streams.push(stream);
-      const [next] = stream.getVideoTracks();
-      const [old] = it.media.getVideoTracks();
-      await it.peer?.getSenders().find((sender) => sender.track?.kind === 'video')?.replaceTrack(next);
-      if (mine !== generation) return;
-      old.onended = null;
-      old.stop();
-      it.media.removeTrack(old);
-      it.media.addTrack(next);
-      next.onended = () => ended(mine, 'camera');
+      await swap(it, mine, await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: id }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } } }), 'camera');
     } catch (error) {
       console.info('no other camera:', error.name);
       if (mine === generation) news({ no: 'camera', why: error.name, camera: it.media.getVideoTracks()[0]?.getSettings().deviceId ?? '' });
     }
   }
+  /** Another screen or window, with its sound. */
+  async function screen() {
+    const it = own;
+    if (!it?.media || !it.screen) return;
+    const mine = generation;
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia(SCREEN);
+      if (!(await swap(it, mine, stream, 'screen'))) return;
+      hears(it, stream.getAudioTracks()[0]);
+      news({ sound: !!it.heard });
+    } catch (error) {
+      console.info('no other screen:', error.name);
+      // Whoever changed their mind knows.
+      if (mine === generation && error.name !== 'NotAllowedError') news({ no: 'screen', why: error.name });
+    }
+  }
 
-  return { play, player, capture, show, send, mic, camera, stop };
+  return { play, player, capture, show, send, mic, sound, camera, screen, stop };
 };

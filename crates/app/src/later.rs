@@ -6,7 +6,7 @@ use purrlor_core::protocol::Id;
 
 use crate::{
     around, builder::EditProfile, calendar::{EventWindow, Events, RemindWindow}, card::{AudienceWindow, RepostWindow}, circle::Circle, dms::{DmPeople, KeysWindow, NewDm}, files::Viewer, forward::Forward,
-    golive::GoLive, likes::LikedBy, manage::{Manage, Part}, marks::{Pins, Versions}, me::{Me, SetUp}, members::MemberCard, music::NowPlaying, news::News, notify::ChannelNotify, old::{OldList, OldTalkView}, profile::Following, reports::{ReportWindow, Reports},
+    golive::{GoLive, ShareStream}, likes::LikedBy, manage::{Manage, Part}, marks::{Pins, Versions}, me::{Me, SetUp}, members::MemberCard, music::NowPlaying, news::News, notify::ChannelNotify, old::{OldList, OldTalkView}, profile::Following, reports::{ReportWindow, Reports},
     saved::SavedMessages, search::Search, shell::{Asked, Invited, NewChannel, NewSpace}, sign_in::Connect, space::{ChannelSettings, SpaceSettings}, state::Open, stories::NewStory, terms::Terms, video::{Edit as EditVideo, Upload}, welcome::Welcome,
 };
 
@@ -124,6 +124,7 @@ fn window(open: Open) -> Element {
         Open::EditVideo(post) => rsx! { EditVideo { key: "{post.id}", post } },
         Open::NewStory => rsx! { NewStory {} },
         Open::GoLive => rsx! { GoLive {} },
+        Open::ShareStream(stream, title) => rsx! { ShareStream { stream, title } },
         Open::Pins(space, channel) => rsx! { Pins { key: "{channel}", space, channel } },
         Open::Versions(space, channel, message) => rsx! { Versions { space, channel, message } },
         Open::Terms => rsx! { Terms { onclose: move |()| crate::state::use_app().close() } },
