@@ -448,8 +448,9 @@ mod here {
         return into_downloads(name, &whole);
     }
 
+    /// With this person's downloads, under this name or one like it. The answer is where.
     #[cfg(not(target_os = "android"))]
-    fn into_downloads(name: &str, whole: &[u8]) -> Option<PathBuf> {
+    pub fn into_downloads(name: &str, whole: &[u8]) -> Option<PathBuf> {
         #[cfg(target_os = "linux")]
         let downloads = gio::glib::user_special_dir(gio::glib::UserDirectory::Downloads);
         #[cfg(not(target_os = "linux"))]
@@ -563,6 +564,14 @@ mod here {
     pub async fn keep_saved(_: Rc<Client>) {}
     pub fn soon() {}
     pub async fn save_now(_: &Client) {}
+
+    /// What is at an address, and what it is said to be.
+    #[cfg(feature = "desktop")]
+    pub async fn fetch(address: &str) -> Option<(String, Vec<u8>)> {
+        let answer = http().get(address).timeout(Duration::from_secs(60)).send().await.ok()?.error_for_status().ok()?;
+        let kind = answer.headers().get("content-type")?.to_str().ok()?.to_owned();
+        Some((kind, answer.bytes().await.ok()?.to_vec()))
+    }
 
     /// Has the system's browser download something of the server's.
     pub fn fetch_file(path: &str, _: &str) {

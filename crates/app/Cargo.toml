@@ -8,7 +8,7 @@ publish.workspace = true
 
 [features]
 web = ["dioxus/web"]
-desktop = ["dioxus/desktop", "dep:gstreamer", "dep:gstreamer-app", "dep:livekit", "dep:p256", "dep:png", "dep:x11rb", "dep:windows-sys"]
+desktop = ["dioxus/desktop", "dep:gstreamer", "dep:gstreamer-app", "dep:livekit", "dep:p256", "dep:png", "dep:x11rb", "dep:windows-sys", "dep:gtk", "dep:webkit2gtk", "dep:wayland-client", "dep:wayland-protocols", "dep:webview2-com", "dep:windows-core"]
 # The Android app (crates/deploy/android).
 android = ["dioxus/mobile"]
 # For tests: a drawn picture in place of the camera.
@@ -63,14 +63,23 @@ gio = "0.18"
 gstreamer = { version = "0.21", optional = true }
 gstreamer-app = { version = "0.21", optional = true }
 livekit = { version = "0.15.0", optional = true, features = ["rustls-tls-native-roots"] }
-# Keys in other windows on X11.
-x11rb = { version = "0.13", features = ["xinput"], optional = true }
+# The window and the web view in it, in the versions Dioxus has: the menu on right click, and spelling.
+gtk = { version = "0.18", optional = true }
+webkit2gtk = { version = "=2.0.1", features = ["v2_38"], optional = true }
+# How long nobody has touched any key, on Wayland.
+wayland-client = { version = "0.31", optional = true }
+wayland-protocols = { version = "0.32", features = ["client", "staging"], optional = true }
+# Keys in other windows on X11, and how long nobody has touched any.
+x11rb = { version = "0.13", features = ["screensaver", "xinput"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
 tauri-winrt-notification = "0.7"
 windows-registry = "0.5"
-# Keys in other windows, and saying that WebView2 is missing.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"], optional = true }
+# The web view, in the version Dioxus has: the menu on right click.
+webview2-com = { version = "0.38", optional = true }
+windows-core = { version = "0.61", optional = true }
+# Keys in other windows, how long nobody has touched any, and saying that WebView2 is missing.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_StationsAndDesktops", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"], optional = true }
 
 [lints.clippy]
 unwrap_used = "warn"

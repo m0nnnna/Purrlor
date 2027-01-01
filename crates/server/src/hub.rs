@@ -43,6 +43,8 @@ pub enum Stop {
 pub struct Attention {
     /// Someone is at it.
     pub active: bool,
+    /// Someone is at the device, if not at the app.
+    pub here: bool,
     /// It can show notifications.
     pub notices: bool,
     /// The channel on its screen.

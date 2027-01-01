@@ -120,7 +120,7 @@ async fn bugs(db: PgPool) {
     let server = server(db).await;
     let (mut boss, mut mochi, _) = three(&server).await;
     boss.back(&server).await;
-    boss.live.send(FromApp::Use { active: true, notices: true, channel: None }).await;
+    boss.live.send(FromApp::Use { active: true, here: false, notices: true, channel: None }).await;
     boss.live.send(FromApp::Ping).await;
     while !matches!(boss.live.next().await, FromServer::Pong) {}
     let (space, channel) = mochi.live.space().await;

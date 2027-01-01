@@ -142,7 +142,7 @@ async fn no_notice(live: &mut Live) {
 
 /// Says how the app is used, and waits for the server to have heard it.
 async fn using(live: &mut Live, active: bool, channel: Option<Id>) {
-    live.send(FromApp::Use { active, notices: true, channel }).await;
+    live.send(FromApp::Use { active, here: false, notices: true, channel }).await;
     live.send(FromApp::Ping).await;
     while !matches!(live.next().await, FromServer::Pong) {}
 }
@@ -786,7 +786,7 @@ async fn a_dm_is_told_of_without_a_word_of_it(db: PgPool) {
     den.mochi.ok(Action::KeysDevice { device: from.clone(), packages: vec![], last: None }).await;
     let (space, channel) = (Id::new(), Id::new());
     den.mochi.ok(Action::DmStart { space, channel, people: vec![den.luna.id] }).await;
-    den.luna.live.send(FromApp::Use { active: true, notices: true, channel: None }).await;
+    den.luna.live.send(FromApp::Use { active: true, here: false, notices: true, channel: None }).await;
     let secret = Some(Box::new(Secret { body: bytes(3, 256), seals, mls: None, from, signed: bytes(0, 64) }));
     let send = |message| Action::MessageSend { space, channel, message, text: String::new(), reply: None, thread: None, poll: None, files: vec![], secret: secret.clone(), nsfw: false };
     let message = Id::new();

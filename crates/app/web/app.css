@@ -1959,3 +1959,8 @@ button.nsfw:is(:hover, [aria-pressed="true"]) { border-color: var(--danger); bac
   .shell > .channels > header:has(> .title) { min-height: 52px; }
   .channels > header:has(> .title)::before { opacity: .42; }
 }
+
+/* Settings → Desktop: how large everything is. */
+.row.zoom { align-items: center; gap: .5rem; }
+.row.zoom > span { margin-right: auto; }
+.row.zoom output { min-width: 3.5rem; text-align: center; font-variant-numeric: tabular-nums; }

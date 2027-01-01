@@ -810,9 +810,9 @@ fn how_the_app_is_used_is_said_again_on_each_connection() {
     let mut test = Test::new();
     test.engine.outgoing();
     let channel = Some(test.channel);
-    let said = FromApp::Use { active: true, notices: true, channel };
-    test.engine.attend(true, true, channel);
-    test.engine.attend(true, true, channel);
+    let said = FromApp::Use { active: true, here: false, notices: true, channel };
+    test.engine.attend(true, false, true, channel);
+    test.engine.attend(true, false, true, channel);
     assert_eq!(test.engine.outgoing(), std::slice::from_ref(&said), "once is enough");
     test.greet();
     assert!(test.engine.outgoing().contains(&said));

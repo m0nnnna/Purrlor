@@ -270,6 +270,16 @@ pub struct Note {
 
 type Confirming = Rc<std::cell::Cell<Option<oneshot::Sender<bool>>>>;
 
+/// Whether anyone is at the computer, whichever window is in front there.
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Desk {
+    /// In the last minute.
+    pub here: bool,
+    /// In the last five.
+    pub lately: bool,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub struct App {
     pub client: Signal<Option<Rc<Handle>>>,
@@ -289,6 +299,8 @@ pub struct App {
     pub looking: Signal<bool>,
     /// Nobody has touched anything for a while.
     pub idle: Signal<bool>,
+    /// What the computer itself says of who is at it. Nothing in a browser and on a phone.
+    pub desk: Signal<Option<Desk>>,
     /// Whether this device shows notifications: "on", "off", or why it can't.
     pub notify: Signal<&'static str>,
     /// Goes up when how messages sound here was changed.
@@ -376,6 +388,7 @@ impl App {
             notes: use_signal(Vec::new),
             looking: use_signal(|| true),
             idle: use_signal(|| false),
+            desk: use_signal(|| None),
             notify: use_signal(|| "off"),
             sounds: use_signal(|| 0),
             ticker: use_signal(|| true),

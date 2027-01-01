@@ -157,7 +157,7 @@ pub struct Engine {
     /// Which session this is, once the server has said.
     session: Option<Id>,
     /// How the app says it is being used, to say again on each connection.
-    attention: Option<(bool, bool, Option<Id>)>,
+    attention: Option<(bool, bool, bool, Option<Id>)>,
     notices: Vec<Notice>,
     /// Whether the server has calls, as it last said.
     voice: bool,
@@ -286,8 +286,8 @@ impl Engine {
 
     /// Says how the app is being used: whether someone is at it, whether it can show notifications, and the
     /// channel on its screen. The server decides by this whom to notify, and where.
-    pub fn attend(&mut self, active: bool, notices: bool, channel: Option<Id>) {
-        let now = Some((active, notices, channel));
+    pub fn attend(&mut self, active: bool, here: bool, notices: bool, channel: Option<Id>) {
+        let now = Some((active, here, notices, channel));
         if self.attention != now {
             self.attention = now;
             self.say_attention();
@@ -295,8 +295,8 @@ impl Engine {
     }
 
     fn say_attention(&mut self) {
-        if let Some((active, notices, channel)) = self.attention.filter(|_| self.greeted) {
-            self.out.push(FromApp::Use { active, notices, channel });
+        if let Some((active, here, notices, channel)) = self.attention.filter(|_| self.greeted) {
+            self.out.push(FromApp::Use { active, here, notices, channel });
         }
     }
 

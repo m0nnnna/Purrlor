@@ -312,7 +312,8 @@ fn every_frame_reads_back() {
     same(FromServer::Now { feed: None, activity: None, faces: vec!["@luna:purr.example".into()] });
     same(FromApp::Watch { feed: Some(Feed::Space(space)), after: 5 });
     same(FromApp::Watch { feed: None, after: 0 });
-    same(FromApp::Use { active: true, notices: true, channel: Some(channel) });
+    same(FromApp::Use { active: false, here: true, notices: false, channel: None });
+    same(FromApp::Use { active: true, here: false, notices: true, channel: Some(channel) });
     same(FromApp::Shown { message: message_id });
     same(FromApp::Typing { space, channel, on: true });
     same(FromApp::Do { id: 1, action: Action::StatusSet { status: Status { state: Presence::Offline, text: "Napping".into(), typing: "purring".into(), receipts: false } } });

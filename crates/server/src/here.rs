@@ -152,7 +152,7 @@ pub fn start(app: App) {
 
 /// Tells what changed since the last time.
 async fn tell(app: &App) -> Result<()> {
-    let at_it: BTreeSet<Id> = app.hub.wires().iter().filter(|wire| wire.attention().active).map(|wire| wire.account).collect();
+    let at_it: BTreeSet<Id> = app.hub.wires().iter().filter(|wire| wire.attention().active || wire.attention().here).map(|wire| wire.account).collect();
     let idle: Vec<Uuid> = {
         let mut known = app.here.known();
         for (account, ours) in &mut known.ours {

@@ -493,7 +493,8 @@ An app says how it is being used, after `welcome` and whenever that changes:
     "url": "/s/<space>/<channel>", "tag": "<channel id>", "message": "<id>", "quiet": false }
 ```
 
-`active` means its window is in front and someone touched it in the last 5 minutes; `notices` that it can
+`active` means its window is in front and someone touched it in the last 5 minutes; `here` (the desktop app) that someone
+is at the computer, whichever window is in front, which says nothing about notices; `notices` that it can
 show one; `channel` what is on its screen. A notice's text is plain text. `url` is a path on the app's own
 screens, `tag` is the same for all of a channel's (a newer one takes its place), and a notice without
 `message` isn't about a message.
@@ -539,8 +540,8 @@ their `hello`. An app keeps it apart from its copy and forgets it when the conne
 
 - **People:** everyone who shares a Space or a DM with someone is told when they come, go or change their words. The first
   `here` is `whole` and has everyone who isn't `offline`; later ones have those who changed. Someone is still there for 5 seconds
-  after their last connection went, and is `away` by itself after 10 minutes in which no app of theirs was `active`, unless
-  they are in a call.
+  after their last connection went, and is `away` by itself after 10 minutes in which no app of theirs was `active` or `here`,
+  unless they are in a call. `here` is for an app that knows that someone is at the computer, whatever else they do there.
 - **What one chooses:** `status.set { status }`, which the server keeps and tells to one's other devices as `me`. `state` is
   `online`, `away` or `offline`, which means invisible: one looks like someone who isn't there, without words, and others see
   neither one's writing nor one's reading. `text` has up to 100 characters. `typing` (up to 30) is what one does in place of

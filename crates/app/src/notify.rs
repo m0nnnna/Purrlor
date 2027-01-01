@@ -41,11 +41,13 @@ pub fn use_notify() {
             At::Space(_, channel) => channel,
             _ => None,
         };
-        let active = (app.looking)() && !(app.idle)();
+        // The computer knows better than the page whether anyone is at it.
+        let desk = (app.desk)();
+        let active = (app.looking)() && desk.map_or(!(app.idle)(), |desk| desk.lately);
         sounds.read();
         let notices = state() == "on" || Sounds::of(app).listens();
         if let Some(handle) = app.client.read().as_ref() {
-            handle.0.attend(active, notices, channel);
+            handle.0.attend(active, desk.is_some_and(|desk| desk.here), notices, channel);
         }
         if let Some(channel) = channel.filter(|_| active) {
             system::close(&[channel.to_string()]);

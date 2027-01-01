@@ -1,6 +1,8 @@
 //! What the desktop app is as a program of this computer: one copy, its window, the tray, starting at sign-in,
 //! keys that work everywhere (`hotkeys`), and updates. `settings.json` beside the data holds what was chosen.
 mod autostart;
+mod away;
+mod menu;
 mod settings;
 mod single;
 mod tray;
@@ -8,8 +10,9 @@ mod update;
 
 use std::{path::PathBuf, sync::{Mutex, PoisonError}, time::Duration};
 
+use data_encoding::BASE64;
 use dioxus::{
-    desktop::{LogicalPosition, LogicalSize, WindowBuilder, WindowCloseBehaviour, WindowEvent, tao::event::Event, use_window, use_wry_event_handler},
+    desktop::{LogicalPosition, LogicalSize, WindowBuilder, WindowCloseBehaviour, WindowEvent, tao::{event::Event, window::Fullscreen}, use_window, use_wry_event_handler},
     document::eval,
     prelude::*,
 };
@@ -17,13 +20,15 @@ use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures_util::StreamExt;
 use purrlor_core::{protocol::Notice, sleep};
 
-use self::{settings::{Bounds, Settings as Saved}, single::Message, tray::{Choice, Heard, Shown}, update::{Kind, STATUS, Status}};
+use self::{settings::{Bounds, Settings as Saved, zoomed}, single::Message, tray::{Choice, Heard, Shown}, update::{Kind, STATUS, Status}};
 use crate::{desktop, host, state::{At, use_app}, ui::Switch};
 
 /// What something outside the screens asks of them.
 enum Command {
     Asked(Message),
     Tray(Heard),
+    /// The picture at this address is to go with the downloads.
+    Picture(String),
 }
 
 static COMMANDS: Mutex<Option<UnboundedSender<Command>>> = Mutex::new(None);
@@ -84,6 +89,9 @@ pub fn server_before() -> String {
 /// Call before there is a window. `None` if this copy is not to run: another does, and has been told what was
 /// asked for.
 pub fn start() -> Option<()> {
+    // What the system's media controls call it.
+    #[cfg(target_os = "linux")]
+    gio::glib::set_application_name("Purrlor");
     let args: Vec<String> = std::env::args().skip(1).collect();
     let tray = args.iter().any(|arg| arg == "--tray");
     let quit = args.iter().any(|arg| arg == "--quit");
@@ -267,6 +275,7 @@ pub fn Desktop() -> Element {
                 window.window.set_visible(true);
                 window.window.set_focus();
             }
+            menu::attach(&window, |address| command(Command::Picture(address)));
             tray::start(|heard| command(Command::Tray(heard)));
             spawn(crate::hotkeys::find_reach());
             // The screen it was on may be gone.
@@ -310,6 +319,14 @@ pub fn Desktop() -> Element {
                 Command::Tray(Heard::Chose(Choice::StartOnLogin)) => {
                     let on = !SETTINGS.peek().start_on_login;
                     start_on_login(on);
+                }
+                Command::Picture(address) => {
+                    spawn(async move {
+                        match picture(&address).await {
+                            Some(path) => app.say(format!("Saved as {}", path.display())),
+                            None => app.say_bad("The picture couldn't be saved."),
+                        }
+                    });
                 }
                 Command::Tray(Heard::There(there)) => *TRAY_THERE.write() = there,
             }
@@ -415,6 +432,42 @@ pub fn Desktop() -> Element {
         }
     });
 
+    let zoom = use_memo(|| SETTINGS.read().zoom);
+    use_effect({
+        let window = window.clone();
+        move || {
+            let _ = window.webview.zoom(zoom());
+        }
+    });
+    use_future({
+        let window = window.clone();
+        move || {
+            let window = window.clone();
+            async move {
+                let mut page = eval(KEYS);
+                while let Ok(key) = page.recv::<String>().await {
+                    match key.as_str() {
+                        "+" => resize(1),
+                        "-" => resize(-1),
+                        "0" => resize(0),
+                        _ => window.window.set_fullscreen(if window.window.fullscreen().is_some() { None } else { Some(Fullscreen::Borderless(None)) }),
+                    }
+                }
+            }
+        }
+    });
+
+    let mut desk = app.desk;
+    use_future(move || async move {
+        loop {
+            let now = away::look().await;
+            if *desk.peek() != now {
+                desk.set(now);
+            }
+            sleep(if now.is_some_and(|now| !now.here) { away::ASK.1 } else { away::ASK.0 }).await;
+        }
+    });
+
     // Ctrl+Q quits, as it did, on Linux.
     use_future(move || async move {
         if !cfg!(target_os = "linux") {
@@ -427,6 +480,51 @@ pub fn Desktop() -> Element {
     });
 
     rsx! {}
+}
+
+/// Puts a picture with the downloads. Those of DMs are only in the page.
+async fn picture(address: &str) -> Option<PathBuf> {
+    let (kind, whole) = if address.starts_with("http") {
+        host::fetch(address).await?
+    } else {
+        let mut page = eval("const blob = await (await fetch(await dioxus.recv())).blob(); const reader = new FileReader(); reader.onload = () => dioxus.send([blob.type, reader.result.split(',')[1] ?? '']); reader.readAsDataURL(blob); await dioxus.recv();");
+        page.send(address).ok()?;
+        let (kind, whole) = page.recv::<(String, String)>().await.ok()?;
+        (kind, BASE64.decode(whole.as_bytes()).ok()?)
+    };
+    let end = match kind.split(';').next()? {
+        "image/jpeg" => "jpg",
+        "image/svg+xml" => "svg",
+        kind => kind.strip_prefix("image/").filter(|end| end.bytes().all(|letter| letter.is_ascii_alphanumeric()))?,
+    };
+    host::into_downloads(&format!("Purrlor picture.{end}"), &whole)
+}
+
+/// How large everything is drawn, with Ctrl and +, − and 0 or the wheel, and the whole screen with F11.
+const KEYS: &str = r"
+let last = 0;
+addEventListener('keydown', (event) => {
+  const held = (event.ctrlKey || event.metaKey) && !event.altKey;
+  const key = event.key === 'F11' ? 'F11' : held && { '+': '+', '=': '+', '-': '-', 0: '0' }[event.key];
+  if (!key || event.defaultPrevented) return;
+  event.preventDefault();
+  dioxus.send(key);
+});
+addEventListener('wheel', (event) => {
+  if (!event.ctrlKey || event.defaultPrevented) return;
+  event.preventDefault();
+  if (!event.deltaY || event.timeStamp - last < 60) return;
+  last = event.timeStamp;
+  dioxus.send(event.deltaY < 0 ? '+' : '-');
+}, { passive: false });
+await dioxus.recv();
+";
+
+fn resize(by: i32) {
+    let now = SETTINGS.peek().zoom;
+    if zoomed(now, by) != now {
+        change(|settings| settings.zoom = zoomed(now, by));
+    }
 }
 
 /// The count on the app's button in the taskbar (Windows) or the dock (Ubuntu and others).
@@ -461,6 +559,15 @@ pub fn Settings() -> Element {
         Switch { label: "Closing the window keeps Purrlor running in the tray", hint: "So you keep getting notifications and stay in voice. Off, the close button quits Purrlor.", on: settings.close_to_tray, onchange: move |on| change(|settings| settings.close_to_tray = on) }
         if !TRAY_THERE() {
             p { class: "quiet", "This desktop shows no tray icon. A closed Purrlor comes back when you open it again, and Quit below ends it." }
+        }
+        div { class: "row zoom", role: "group", "aria-label": "Size of everything",
+            span { "Size of everything" }
+            button { r#type: "button", "aria-label": "Smaller", title: "Ctrl and −", onclick: move |_| resize(-1), "−" }
+            output { "{(settings.zoom * 100.0).round()} %" }
+            button { r#type: "button", "aria-label": "Larger", title: "Ctrl and +", onclick: move |_| resize(1), "+" }
+            if settings.zoom != 1.0 {
+                button { class: "link", r#type: "button", title: "Ctrl and 0", onclick: move |_| resize(0), "As it was" }
+            }
         }
         h3 { "Updates" }
         if automatic {

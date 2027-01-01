@@ -38,7 +38,7 @@ async fn reminders(server: &Server, token: &str) -> Vec<Reminder> {
 }
 
 async fn listens(live: &mut Live) {
-    live.send(FromApp::Use { active: false, notices: true, channel: None }).await;
+    live.send(FromApp::Use { active: false, here: false, notices: true, channel: None }).await;
 }
 
 async fn notice(live: &mut Live) -> Notice {

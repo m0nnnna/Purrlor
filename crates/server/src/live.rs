@@ -727,8 +727,8 @@ impl Live<'_> {
             }
             FromApp::Typing { space, channel, on } => return Ok(self.typing(space, channel, on).await?),
             FromApp::Ping => return self.socket.send(&FromServer::Pong).await,
-            FromApp::Use { active, notices, channel } => {
-                self.wire.attend(Attention { active, notices, channel });
+            FromApp::Use { active, here, notices, channel } => {
+                self.wire.attend(Attention { active, here, notices, channel });
                 return Ok(());
             }
             FromApp::Shown { message } => {

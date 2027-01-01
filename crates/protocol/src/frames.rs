@@ -46,6 +46,9 @@ pub enum FromApp {
     Use {
         /// Someone is at it: the window is the one in front, and they did something lately.
         active: bool,
+        /// Someone is at the device, with whatever is in front there. Only the desktop app can know.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        here: bool,
         /// It can show notifications.
         #[serde(default)]
         notices: bool,

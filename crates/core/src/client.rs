@@ -312,8 +312,8 @@ impl Client {
     }
 
     /// See [`Engine::attend`].
-    pub fn attend(&self, active: bool, notices: bool, channel: Option<Id>) {
-        self.shared.engine().attend(active, notices, channel);
+    pub fn attend(&self, active: bool, here: bool, notices: bool, channel: Option<Id>) {
+        self.shared.engine().attend(active, here, notices, channel);
         self.shared.send.notify_one();
     }
 

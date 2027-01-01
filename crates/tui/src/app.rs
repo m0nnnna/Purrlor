@@ -332,7 +332,7 @@ impl App {
     /// Says whether someone is here to read, and what.
     fn attend(&self) {
         if let Some(client) = &self.client {
-            client.attend(self.is_there(), self.bell, self.open.map(|(_, channel)| channel));
+            client.attend(self.is_there(), false, self.bell, self.open.map(|(_, channel)| channel));
         }
     }
 

@@ -554,7 +554,7 @@ async fn profiles_show_what_was_put_there(db: PgPool) {
     assert_eq!(luna.profile("nobody").await, Err(Code::NotFound));
     assert_eq!(luna.profile("@mochi:else.example").await, Err(Code::NotFound));
     let post = mochi.post(Audience::Public, "hi").await;
-    assert_eq!(luna.one(post).await.unwrap().0.by, seen.person, "posts show it");
+    assert_eq!(luna.one(post).await.unwrap().0.by, Person { color: None, ..seen.person }, "posts show it, and leave the colour to who asks for people");
     // What isn't said stays, and what an old picture was for is gone.
     mochi.ok(empty(Some(""))).await;
     mochi.ok(Action::ProfileChange { display: None, bio: None, color: None, avatar: Some(String::new()), banner: None, page: None, style: None, plain: false }).await;
