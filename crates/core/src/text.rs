@@ -1,6 +1,6 @@
 //! What a message's text means, and how an emote is written in the box one types in. The reading itself is in
 //! the protocol, so that the server finds the same links as the apps draw.
-use purrlor_protocol::{Emote, Member, hash_of, names::Called};
+use purrlor_protocol::{Emote, hash_of, names::Called};
 
 pub use purrlor_protocol::text::*;
 
@@ -104,14 +104,14 @@ pub fn with_names(text: &str, names: &[(&str, &str)], roles: &[&str]) -> String 
     })
 }
 
-/// The same for the people of a Space, by their nickname there and what they like to be called.
-pub fn with_people<'a>(text: &str, people: impl Iterator<Item = &'a Member>, called: &Called, roles: &[&str]) -> String {
+/// The same for these people, each by full name with their nickname where it is written, if they have one there.
+pub fn with_people<'a>(text: &str, people: impl Iterator<Item = (&'a str, &'a str)>, called: &Called, roles: &[&str]) -> String {
     if !text.contains('@') {
         return text.to_owned();
     }
-    let names: Vec<(&str, &str)> = people.flat_map(|member| {
-        let write = called.handle(&member.name);
-        [member.nick.trim(), called.likes(&member.name).trim(), write].map(|name| (name, write))
+    let names: Vec<(&str, &str)> = people.flat_map(|(name, nick)| {
+        let write = called.handle(name);
+        [nick.trim(), called.likes(name).trim(), write].map(|name| (name, write))
     }).filter(|(name, _)| !name.is_empty()).collect();
     with_names(text, &names, roles)
 }

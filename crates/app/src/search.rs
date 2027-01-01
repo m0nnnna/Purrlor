@@ -44,6 +44,12 @@ pub fn Search(space: Id, channel: Option<Id>) -> Element {
         let from = author.peek().trim().trim_start_matches('@').to_lowercase();
         let from = (!from.is_empty()).then(|| {
             let home = app.account().and_then(|account| account.name.split_once(':').map(|(_, home)| home.to_owned())).unwrap_or_default();
+            // By what they are called here too, if that is one person.
+            let crowd = crowd.peek();
+            let mut named = crowd.0.values().filter(|member| [&member.nick[..], crowd.1.likes(&member.name)].iter().any(|called| called.to_lowercase() == from));
+            if let (Some(one), None) = (named.next(), named.next()) && !crowd.0.contains_key(&format!("@{from}:{home}")) {
+                return one.name.clone();
+            }
             if from.contains(':') { format!("@{from}") } else { format!("@{from}:{home}") }
         });
         if text.is_empty() && from.is_none() && !with_files() && !with_links() {

@@ -526,7 +526,9 @@ An app says how it is being used, after `welcome` and whenever that changes:
 is at the computer, whichever window is in front, which says nothing about notices; `notices` that it can
 show one; `channel` what is on its screen. A notice's text is plain text. `url` is a path on the app's own
 screens, `tag` is the same for all of a channel's (a newer one takes its place), and a notice without
-`message` isn't about a message.
+`message` isn't about a message. It calls people what an app would: in a Space told apart from everyone there, and in a DM or about a
+post with the account behind it, `Luna Cat (@luna)`, since anyone may write one. What people are called in a Space is kept for a minute for
+this, and so it may be old by that for a change on another server.
 
 ### The calendar
 

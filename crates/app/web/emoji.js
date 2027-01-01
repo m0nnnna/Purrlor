@@ -53,4 +53,13 @@
       box.replaceChildren();
     };
   };
+
+  /** Those whose name has these words in it, best first: it begins so, then a word of it does. */
+  window.purrlorEmoji.find = (words, most) => {
+    const plain = (text) => text.toLowerCase().replace(/[_-]/g, ' ');
+    const wanted = plain(words);
+    const found = all.flatMap(([, items]) => items).map(([emoji, name]) => [emoji, name, ` ${plain(name)}`.indexOf(wanted)]).filter(([, , at]) => at > 0);
+    const rank = ([, name, at]) => (at === 1 ? 0 : ` ${plain(name)}`.includes(` ${wanted}`) ? 1 : 2);
+    return found.sort((a, b) => rank(a) - rank(b)).slice(0, most).map(([emoji, name]) => [emoji, name]);
+  };
 })();

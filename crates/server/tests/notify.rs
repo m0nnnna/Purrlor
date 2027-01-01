@@ -1068,7 +1068,7 @@ async fn people_go_by_what_they_like_to_be_called(db: PgPool) {
     let like = |display: &str| Action::ProfileChange { display: Some(display.into()), bio: None, color: None, avatar: None, banner: None, page: None, style: None, plain: false };
     using(&mut den.luna.live, true, None).await;
     assert_eq!(called(&mut den.luna.live).await, []);
-    let last = async |db: &PgPool| sqlx::query_scalar::<_, i64>("select last from logs where id = $1").bind(space.0).fetch_one(db).await.unwrap();
+    let last = async |db: &PgPool| sqlx::query_scalar::<_, i64>("select last from logs where id = $1").bind(LogId::Space(space).to_string()).fetch_one(db).await.unwrap();
     let before = last(&den.server.db).await;
     den.mochi.ok(like("Mochi the Cat")).await;
     let changed = loop {

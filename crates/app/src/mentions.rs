@@ -1,79 +1,61 @@
 //! Mentions on the screen: offered while someone writes one, and drawn as chips in what was sent.
 use std::rc::Rc;
 
-use dioxus::prelude::*;
-use purrlor_core::{Place, protocol::{Channel, Id, Mentions, Permission, text::{self, Mention}}};
-use serde_json::json;
+use purrlor_core::{Called, Place, protocol::{Channel, Id, Mentions, Permission, Role}, text::{self, EVERYONE, Mention}};
 
-use crate::{page, state::{App, Crowd, may}, words};
-
-/// As many as are offered at once.
-const OFFERED: usize = 8;
+use crate::{state::{App, Crowd, may}, suggest::OFFERED};
 
 /// Someone or something that can be mentioned.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Offer {
     /// As it is written, without the `@`.
     pub write: String,
+    /// What someone is called, if that is anything else.
+    pub called: String,
     pub about: String,
 }
 
-/// What fits what has been begun: people who can see the channel first, then roles and everyone, if this person
-/// may mention those.
-pub fn offers(begun: &str, place: &Place, channel: &Channel, crowd: &Crowd, me: &str) -> Vec<Offer> {
+/// Those of these people, each by full name with their nickname or nothing, who fit what was begun of any of their names,
+/// best first.
+pub fn people<'a>(begun: &str, names: impl Iterator<Item = (&'a str, &'a str)>, called: &Called, most: usize) -> Vec<Offer> {
     let wanted = begun.to_lowercase();
-    let fits = |name: &str| name.to_lowercase().starts_with(&wanted);
-    let server = me.split_once(':').map_or("", |(_, server)| server);
+    let mut found: Vec<(u8, String, &str)> = names.filter_map(|(name, nick)| {
+        // A server's name fits nobody here.
+        let write = called.handle(name);
+        let best = [nick, called.likes(name), write].iter().filter(|name| !name.is_empty()).filter_map(|name| text::fits(name, &wanted)).min()?;
+        Some((best, called.name(name).into_owned(), write))
+    }).collect();
+    found.sort_unstable_by(|a, b| (a.0, a.1.to_lowercase(), a.2).cmp(&(b.0, b.1.to_lowercase(), b.2)));
+    found.truncate(most);
+    found.into_iter().map(|(_, shown, write)| {
+        let plain = shown == write;
+        Offer { write: write.into(), called: if plain { String::new() } else { shown }, about: if plain { String::new() } else { format!("@{write}") } }
+    }).collect()
+}
+
+/// What fits what has been begun: people who can see the channel, roles, and everyone if this person may mention them.
+/// People come first, unless a role or the word for everyone begins with it.
+pub fn offers(begun: &str, place: &Place, channel: &Channel, crowd: &Crowd, me: &str) -> Vec<Offer> {
     let sees = |member| place.space.standing(&place.roles, member).can(Permission::ChannelSee, Some(&channel.rules), 0);
-    let mut found: Vec<Offer> = crowd.0.values()
-        .filter(|member| member.name != me && (fits(&member.name) || fits(words::short(&member.name)) || (!member.nick.is_empty() && fits(&member.nick))) && sees(member))
-        .take(OFFERED)
-        .map(|member| {
-            let local = member.name.split_once(':').is_some_and(|(_, theirs)| theirs == server);
-            let write = if local { words::short(&member.name) } else { member.name.trim_start_matches('@') };
-            Offer { write: write.into(), about: member.nick.clone() }
-        })
-        .collect();
+    let people = people(begun, crowd.0.values().filter(|member| member.name != me && sees(member)).map(|member| (member.name.as_str(), member.nick.as_str())), &crowd.1, OFFERED);
+    let wanted = begun.to_lowercase();
+    let mut groups: Vec<(u8, Offer)> = Vec::new();
     if may(place, Permission::MentionEveryone, Some(channel)) {
-        let roles = place.roles.iter().rev().filter(|role| role.id != place.space.id && fits(&role.name));
-        found.extend(roles.map(|role| Offer { write: role.name.clone(), about: "Role".into() }));
-        found.extend(fits("everyone").then(|| Offer { write: "everyone".into(), about: "All who can see the channel".into() }));
+        groups.extend(EVERYONE.iter().filter_map(|all| Some((text::fits(all, &wanted)?, Offer { write: (*all).into(), called: String::new(), about: "All who can see the channel".into() }))));
     }
-    found.truncate(OFFERED);
-    found
-}
-
-/// Writes it out in place of what was begun.
-pub fn complete(field: &str, begun: &str, offer: &Offer) {
-    // The page counts in UTF-16.
-    page::call("insert", &[json!(field), json!(format!("@{} ", offer.write)), json!(begun.encode_utf16().count() + 1)]);
-}
-
-#[component]
-pub fn Offers(field: String, begun: String, found: Vec<Offer>) -> Element {
-    rsx! {
-        div { class: "suggestions", role: "listbox", "aria-label": "Mentions",
-            for offer in found {
-                button { key: "{offer.write} {offer.about}", r#type: "button", role: "option",
-                    onclick: {
-                        let (field, begun, offer) = (field.clone(), begun.clone(), offer.clone());
-                        move |_| complete(&field, &begun, &offer)
-                    },
-                    "@{offer.write}"
-                    if !offer.about.is_empty() {
-                        small { "{offer.about}" }
-                    }
-                }
-            }
-        }
-    }
+    let mut roles: Vec<&Role> = place.roles.iter().filter(|role| role.id != place.space.id).collect();
+    roles.sort_by_key(|role| -role.position);
+    groups.extend(roles.into_iter().filter_map(|role| Some((text::fits(&role.name, &wanted)?, Offer { write: role.name.clone(), called: String::new(), about: "Role".into() }))));
+    groups.sort_by_key(|(fits, _)| *fits);
+    let (first, last): (Vec<_>, Vec<_>) = groups.into_iter().partition(|(fits, _)| !wanted.is_empty() && *fits < 2);
+    first.into_iter().map(|(_, offer)| offer).chain(people).chain(last.into_iter().map(|(_, offer)| offer)).take(OFFERED).collect()
 }
 
 /// What is written in a Space, with the account of whoever is mentioned by what they are called.
 pub fn typed(app: App, space: Id, crowd: &Crowd, text: &str) -> String {
     let roles = app.place(space).map(|place| place.roles).unwrap_or_default();
     let roles: Vec<&str> = roles.iter().map(|role| role.name.as_str()).collect();
-    purrlor_core::text::with_people(text, crowd.0.values(), &crowd.1, &roles)
+    text::with_people(text, crowd.0.values().map(|member| (member.name.as_str(), member.nick.as_str())), &crowd.1, &roles)
 }
 
 /// What a message mentions, to draw its words by.
@@ -127,4 +109,23 @@ pub fn marked(piece: &str, marks: &Rc<Marks>) -> Vec<(String, Option<Chip>)> {
     }
     out.push((piece[after..].to_owned(), None));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn people_are_found_by_any_of_their_names() {
+        let displays = [("@luna:x", "Moon Cat"), ("@saluna:x", ""), ("@mochi:x", "The Lunatic")].map(|(name, display)| (name.to_owned(), display.to_owned()));
+        let names = [("@luna:x", ""), ("@saluna:x", ""), ("@mochi:x", ""), ("@tofu:x", "Blue moon"), ("@miso:y", "")];
+        let called = Called::new(names.into_iter(), std::sync::Arc::new(displays.into_iter().collect()), "x");
+        let found = |begun: &str| people(begun, names.into_iter(), &called, 8).into_iter().map(|offer| offer.write).collect::<Vec<_>>();
+        assert_eq!(found("lun"), ["luna", "mochi", "saluna"], "what begins with it, then a word of it, then anywhere");
+        assert_eq!(found("Moon"), ["luna", "tofu"]);
+        assert_eq!((found("so"), found("nobody")), (vec!["miso:y".to_owned()], vec![]));
+        let all = people("", names.into_iter(), &called, 2);
+        assert_eq!(all[0], Offer { write: "tofu".into(), called: "Blue moon".into(), about: "@tofu".into() });
+        assert_eq!(all.len(), 2);
+    }
 }

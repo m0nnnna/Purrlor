@@ -6,9 +6,9 @@ use purrlor_core::{Place, Shown, now, protocol::{Action, Channel, Code, Id, Kind
 use serde_json::json;
 
 use crate::{
-    around::{Seen, Standing, Writers, seen, use_around}, call::{CallBar, Stage, use_calls}, code::{self, Hue}, commands::{self, Meant}, dms, embeds::{Embeds, Still}, emotes::{self, Drawn, Emotes, Picker, Suggestions}, everyone, files::{self, Files}, hooks, later::{Later, What},
-    calendar::Told, marks::{self, Picking, Reactions}, mentions::{self, Marks, Offers}, nsfw::{self, Covers, Plate, Tag, Toggle, use_covers}, page::{self, use_page}, people::{self, use_blocked}, polls::{NewPoll, PollCard}, saved::{Kept, use_kept}, shell::sign, social::{To, visiting},
-    state::{Ask, At, Found, Open, color, may, use_app, use_crowd}, threads::{self, ThreadList, ThreadPanel}, ui::{Dialog, Icon}, upload::{Chosen, use_uploads}, voice::Recorder, words,
+    around::{Seen, Standing, Writers, seen, use_around}, call::{CallBar, Stage, use_calls}, code::{self, Hue}, commands::{self, Meant}, dms, embeds::{Embeds, Still}, emotes::{Drawn, Emotes, Picker}, everyone, files::{self, Files}, hooks, later::{Later, What},
+    calendar::Told, marks::{self, Picking, Reactions}, mentions::{self, Marks}, nsfw::{self, Covers, Plate, Tag, Toggle, use_covers}, page::{self, use_page}, people::{self, use_blocked}, polls::{NewPoll, PollCard}, saved::{Kept, use_kept}, shell::sign, social::{To, visiting},
+    state::{Ask, At, Found, Open, color, may, use_app, use_crowd}, suggest::{Suggestions, use_suggest}, threads::{self, ThreadList, ThreadPanel}, ui::{Dialog, Icon}, upload::{Chosen, use_uploads}, voice::Recorder, words,
 };
 
 /// Drawn before a channel shows. The rest comes once it is on the screen.
@@ -1311,18 +1311,14 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
     let left = MAX_TEXT as i64 - text.read().chars().count() as i64;
     let waiting = files.read().iter().any(|one| one.file.is_none());
     let nothing = text.read().trim().is_empty() && files.read().is_empty();
-    let begun = text::emote_begun(&text.read()).map(str::to_owned);
-    let orders = commands::matching(at, &text.read());
-    let offers = move |text: &str| {
-        let begun = text::mention_begun(text).filter(|_| !talk.dm)?.to_owned();
-        let place = app.place(space)?;
-        let channel = app.channels(space).into_iter().find(|badge| badge.channel.id == channel)?.channel;
-        let me = app.account()?.name;
-        let found = mentions::offers(&begun, &place, &channel, &crowd.peek(), &me);
-        (!found.is_empty()).then_some((begun, found))
-    };
-    // Again when the members arrive.
-    let offered = { let _ = crowd.read(); offers(&text.read()) };
+    let suggest = use_suggest(&field, text, move |begun| {
+        if talk.dm {
+            return vec![];
+        }
+        let channel = app.channels(space).into_iter().find(|badge| badge.channel.id == channel).map(|badge| badge.channel);
+        let (Some(place), Some(channel), Some(me)) = (app.place(space), channel, app.account()) else { return vec![] };
+        mentions::offers(begun, &place, &channel, &crowd.read(), &me.name)
+    }, move |begun| commands::matching(at, begun));
     let place = if talk.thread.is_some() { "Reply in the thread".into() } else if talk.dm { format!("Message {name}") } else { format!("Message #{name}") };
     let coverable = !talk.dm && (nsfw() || !files.read().is_empty());
     rsx! {
@@ -1330,15 +1326,7 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
             if let Some(message) = reply() {
                 div { class: "replying", Quoted { message } button { class: "plain", r#type: "button", "aria-label": "Don't reply", onclick: move |_| reply.set(None), Icon { name: "close" } } }
             }
-            if let Some(begun) = begun.clone() {
-                Suggestions { field: field.clone(), begun }
-            }
-            if !orders.is_empty() {
-                commands::Offers { field: field.clone(), begun: text.read().chars().count(), found: commands::places(&orders) }
-            }
-            if let Some((begun, found)) = offered {
-                Offers { field: field.clone(), begun, found }
-            }
+            Suggestions { of: suggest }
             Chosen { files, covers: true }
             if text.read().contains("://") {
                 Later { what: What::Ahead((!talk.dm).then_some(space), text, bare) }
@@ -1354,37 +1342,21 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
                 if attach {
                     button { class: "tool", r#type: "button", title: "Attach files", "aria-label": "Attach files", "data-pick": "{form}", Icon { name: "attach" } }
                 }
-                textarea { id: "{field}", rows: 1, placeholder: "{place}", "aria-label": "{place}", autocomplete: "off", initial_value: "{first}",
+                textarea { id: "{field}", rows: 1, placeholder: "{place}", "aria-label": "{place}", autocomplete: "off", initial_value: "{first}", "aria-activedescendant": suggest.active(),
                     oninput: {
                         let (field, draft) = (field.clone(), draft.clone());
                         move |event: FormEvent| {
                             app.set_note(&draft, &event.value());
                             writes(!event.value().trim().is_empty());
-                            text.set(event.value());
+                            suggest.input(event.value());
                             page::call("grow", &[json!(field)]);
                         }
                     },
-                    onkeydown: {
-                    let field = field.clone();
-                    move |event: KeyboardEvent| {
-                        let written = text.peek().clone();
-                        // Enter sends one that is written out.
-                        let order = commands::matching(at, &written).into_iter().next().filter(|order| event.key() == Key::Tab || written[1..] != *order.name);
-                        if let Some(order) = order.filter(|_| event.key() == Key::Tab || done(&event, (app.narrow)())) {
-                            event.prevent_default();
-                            return commands::complete(&field, written.chars().count(), order.name);
+                    onkeydown: move |event: KeyboardEvent| {
+                        if suggest.key(&event, (app.narrow)()) {
+                            return;
                         }
-                        let begun = text::emote_begun(&written).map(str::to_owned);
-                        let first = begun.as_deref().and_then(|begun| emotes::matching(&emotes.peek(), begun).into_iter().next());
-                        // Enter sends what is written after a bare @, or once a name is written out.
-                        let person = offers(&text.peek()).filter(|(begun, found)| event.key() == Key::Tab || (!begun.is_empty() && !found.iter().any(|one| one.write.eq_ignore_ascii_case(begun))));
-                        if let (true, Some(begun), Some(first)) = (event.key() == Key::Tab || done(&event, (app.narrow)()), &begun, first) {
-                            event.prevent_default();
-                            emotes::complete(&field, begun, &first.name);
-                        } else if let (true, Some((begun, found))) = (event.key() == Key::Tab || done(&event, (app.narrow)()), person) {
-                            event.prevent_default();
-                            mentions::complete(&field, &begun, &found[0]);
-                        } else if done(&event, (app.narrow)()) {
+                        if done(&event, (app.narrow)()) {
                             event.prevent_default();
                             send.call(());
                         } else if event.key() == Key::Escape {
@@ -1402,7 +1374,7 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
                                 editing.set(Some(last.message.id));
                             }
                         }
-                    }},
+                    },
                 }
                 if coverable && !(app.narrow)() {
                     Toggle { on: nsfw }

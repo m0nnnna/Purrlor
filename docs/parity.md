@@ -77,6 +77,10 @@ app keeps data for it, its import (`docs/importing.md`).
 - Checking devices with emoji: DMs use MLS, with a recovery key (`docs/protocol.md`).
 - Encrypted channels: only DMs are end-to-end encrypted.
 
+- Picking someone after an `@` writes the name of their account into the box, which nobody else has. Once sent it shows what they are
+  called. Typing what they are called works too.
+- Who is called like someone else is shown as `Luna (@mochi)`, also when only capitals, spaces or hidden letters differ.
+
 ## In neither
 Searching in DMs (the old app's search asks the server, which can't read them), calls in DMs, and approving followers.
 
@@ -126,3 +130,15 @@ The old app's code was gone through once more, screen by screen. What the list a
 
 A background that stays where it is while scrolling is how every picture behind a page is here. Links to a live stream of the
 old app lead to the person's page, since live streams don't come along.
+
+## The fourth comparison (2027-01-01)
+
+### Names and writing
+
+- [x] Everyone goes by the name on their profile, or their nickname in a Space: in chats, DMs and their titles, lists, calls, polls,
+      notifications, search, and the terminal app. It changes everywhere at once, is there offline, and two of a name are told apart
+- [x] Suggestions at the cursor and not only at the end, chosen with the arrow keys; Escape closes them and keeps the reply
+- [x] Ordinary emoji by name after a `:`, such as `:smi`
+- [x] Suggestions by any part of a name, and by any of a person's names
+- [x] Typing `@Luna Cat` in full mentions them
+- [x] Anyone may mention a role, and `@room` and `@everynyan` mean everyone

@@ -989,7 +989,7 @@ impl App {
             return self.say("You can only read here.");
         }
         let roles = self.here.place.as_ref().map(|place| place.roles.iter().map(|role| role.name.as_str()).collect::<Vec<_>>()).unwrap_or_default();
-        let text = if self.here.dm.is_some() { text } else { text::with_people(&text, self.here.members.iter(), &self.called, &roles) };
+        let text = if self.here.dm.is_some() { text } else { text::with_people(&text, self.here.members.iter().map(|member| (member.name.as_str(), member.nick.as_str())), &self.called, &roles) };
         let text = text::with_emotes(&text, &client.emotes(space).unwrap_or_default());
         let action = match self.editing {
             Some(message) => Action::MessageEdit { space, channel, message, text, secret: None },

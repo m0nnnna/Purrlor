@@ -177,7 +177,11 @@ mod tests {
         let all: Vec<(String, &str)> = (0..5000).map(|n| (format!("@cat{n}:{HOME}"), if n % 5 == 0 { "Somebody" } else { "" })).collect();
         let likes: Displays = Arc::new((0..5000).filter(|n| n % 2 == 0).map(|n| (format!("@cat{n}:{HOME}"), format!("Cat Number {n}"))).collect());
         let start = std::time::Instant::now();
-        let called = (0..100).map(|_| Called::new(all.iter().map(|(name, nick)| (name.as_str(), *nick)), likes.clone(), HOME)).next_back().unwrap();
+        let make = || Called::new(all.iter().map(|(name, nick)| (name.as_str(), *nick)), likes.clone(), HOME);
+        let mut called = make();
+        for _ in 1..100 {
+            called = std::hint::black_box(make());
+        }
         println!("everyone: {:?}", start.elapsed() / 100);
         let start = std::time::Instant::now();
         let length: usize = (0..1_000_000).map(|n| called.name(&all[n % 5000].0).len()).sum();

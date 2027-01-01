@@ -152,37 +152,12 @@ pub fn Picker(field: String, #[props(default)] onsticker: Option<EventHandler<Em
     }
 }
 
-/// Those whose name begins with what is written after a colon.
+/// Those whose name has in it what is written after a colon, best first.
 pub fn matching(emotes: &[Emote], begun: &str) -> Vec<Emote> {
-    emotes.iter().filter(|emote| emote.used.as_emote() && emote.name.starts_with(begun)).take(8).cloned().collect()
-}
-
-/// Puts an emote's name in place of the part of it that was written.
-pub fn complete(field: &str, begun: &str, name: &str) {
-    page::call("insert", &[json!(field), json!(format!(":{name}: ")), json!(begun.len() + 1)]);
-}
-
-#[component]
-pub fn Suggestions(field: String, begun: String) -> Element {
-    let emotes = use_context::<Emotes>().0;
-    let found = matching(&emotes.read(), &begun);
-    if found.is_empty() {
-        return rsx! {};
-    }
-    rsx! {
-        div { class: "suggestions", role: "listbox", "aria-label": "Emotes",
-            for emote in found {
-                button { key: "{emote.id}", r#type: "button", role: "option",
-                    onclick: {
-                        let (field, begun, name) = (field.clone(), begun.clone(), emote.name.clone());
-                        move |_| complete(&field, &begun, &name)
-                    },
-                    Image { emote: emote.clone() }
-                    ":{emote.name}:"
-                }
-            }
-        }
-    }
+    let wanted = begun.to_lowercase();
+    let mut found: Vec<(u8, &Emote)> = emotes.iter().filter(|emote| emote.used.as_emote()).filter_map(|emote| Some((purrlor_core::text::fits(&emote.name, &wanted)?, emote))).collect();
+    found.sort_by_key(|(fits, _)| *fits);
+    found.into_iter().take(crate::suggest::OFFERED).map(|(_, emote)| emote.clone()).collect()
 }
 
 /// A name from a file's, as an emote may be called.

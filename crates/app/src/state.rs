@@ -526,6 +526,10 @@ impl App {
         self.names.read().name(name).into_owned()
     }
 
+    pub fn names(&self) -> Rc<Called> {
+        self.names.read().clone()
+    }
+
     /// What everyone in a Space is called, where it may be another than the one on the screen.
     pub fn called_in(&self, space: Id) -> Called {
         self.tick.read();
