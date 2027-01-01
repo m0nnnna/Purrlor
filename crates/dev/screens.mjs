@@ -1068,17 +1068,17 @@ const parts = {
     await pepper.reload();
     await row(pepper, 'Mostly reeds').first().waitFor();
     // Another's can only be reported.
-    await row(pepper, 'And sedges').getByRole('button', { name: 'Comment' }).click();
+    await row(pepper, 'And sedges').getByRole('button', { name: 'Comment', exact: true }).click();
     await button(pepper, 'Report').waitFor();
     assert.equal(await button(pepper, 'Edit').count() + await button(pepper, 'Delete').count(), 0);
     await pepper.locator('.away').click();
-    await row(pepper, 'Mostly reeds').first().getByRole('button', { name: 'Comment' }).click();
+    await row(pepper, 'Mostly reeds').first().getByRole('button', { name: 'Comment', exact: true }).click();
     await button(pepper, 'Edit').click();
     await rewrite(pepper, 'Mostly rushes');
     await row(pepper, 'Mostly rushes').getByText('edited').waitFor();
     await eventually(() => sql("select count(*) from comments where text = 'Mostly rushes' and edited") === '1', 'changed');
     await mochi.reload();
-    await row(mochi, 'Mostly rushes').getByRole('button', { name: 'Comment' }).click();
+    await row(mochi, 'Mostly rushes').getByRole('button', { name: 'Comment', exact: true }).click();
     assert.equal(await button(mochi, 'Edit').count(), 0);
     await button(mochi, 'Delete').click();
     await button(mochi, 'Delete it').click();
@@ -2177,9 +2177,9 @@ const parts = {
 
   // A program that writes into a channel.
   async webhooks() {
-    const fig = await signUp('figwort');
+    const fig = await signUp('toadflax');
     await makeSpace(fig, 'Workshop');
-    const sage = await signUp('speedwell');
+    const sage = await signUp('brooklime');
     await join_(sage, await invite(fig));
     await button(fig, 'Settings of general').click();
     await fig.getByRole('tab', { name: 'Webhooks' }).click();
@@ -2190,14 +2190,14 @@ const parts = {
     await fig.getByText('crane.png', { exact: true }).waitFor();
     await button(fig, 'Make the webhook').click();
     const address = await fig.locator('.made-hook .address').textContent();
-    await fig.locator('.hook', { hasText: 'made by figwort' }).waitFor();
+    await fig.locator('.hook', { hasText: 'made by toadflax' }).waitFor();
     await shot(fig, 'webhooks-made');
     const post = (body, to = address) => fetch(to, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     assert(address.startsWith(origin), address);
     assert.equal((await post({ content: 'x' }, `${address}0`)).status, 404);
     assert.equal((await post({ content: 'Build **42** passed' })).status, 204);
     assert.equal((await post({ content: 'Build 43 passed' })).status, 204);
-    assert.equal((await post({ text: 'A new star', username: 'speedwell' })).status, 204);
+    assert.equal((await post({ text: 'A new star', username: 'brooklime' })).status, 204);
     // It says what wrote it, also when that calls itself what somebody here is called.
     const star = sage.locator('.line', { hasText: 'A new star' });
     await star.locator('.app-tag').waitFor();
@@ -2775,15 +2775,15 @@ const parts = {
 
   /** Taking along what is one's own, and closing the account. */
   async yours() {
-    const mochi = await signUp('burdock');
+    const mochi = await signUp('teasel');
     await makeSpace(mochi, 'Meadow');
     const luna = await signUp('sorbet');
     await join_(luna, await invite(mochi));
     await say(luna, 'Only four leaves count');
     await seen(mochi, 'Only four leaves count');
-    await luna.locator('.member', { hasText: 'burdock' }).click();
-    await button(luna, 'Write to burdock').click();
-    await luna.getByPlaceholder('Message burdock').waitFor();
+    await luna.locator('.member', { hasText: 'teasel' }).click();
+    await button(luna, 'Write to teasel').click();
+    await luna.getByPlaceholder('Message teasel').waitFor();
     await say(luna, 'I found one');
     await mochi.getByRole('button', { name: 'Direct messages, 1 unread' }).click();
     await mochi.locator('.channel.dm button', { hasText: 'sorbet' }).click();
@@ -2802,7 +2802,7 @@ const parts = {
     coming = luna.waitForEvent('download');
     await button(luna, 'Download my direct messages').click();
     const direct = JSON.parse(readFileSync(await (await coming).path(), 'utf8'));
-    assert.deepEqual(direct.conversations.map((talk) => [talk.name, talk.messages.map((said) => said.text)]), [['burdock', ['I found one']]]);
+    assert.deepEqual(direct.conversations.map((talk) => [talk.name, talk.messages.map((said) => said.text)]), [['teasel', ['I found one']]]);
     await shot(luna, 'your-data');
     // The DM behind the window still goes on.
     await luna.keyboard.press('Escape');
