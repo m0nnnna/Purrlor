@@ -33,6 +33,7 @@ async fn ask(app: App, addresses: files::Addresses, id: Id, visiting: bool) -> R
     if visiting {
         let page = social::get::<StreamPage>(format!("public/streams/{id}")).await.map_err(|failure| failure.code)?;
         addresses.take(page.files.clone());
+        crate::everyone::wear(app, &page.worn);
         return Ok(Rc::new(Got { page, at }));
     }
     let client = app.now().ok_or(Code::HomeOffline)?;

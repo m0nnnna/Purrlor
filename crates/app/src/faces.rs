@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use dioxus::prelude::*;
-use purrlor_core::{Status, protocol::{Answer, Query, is_color}};
+use purrlor_core::{Status, protocol::{Answer, Person, Query, is_color}};
 
 use crate::{files, state::{App, use_app}};
 
@@ -115,10 +115,15 @@ pub fn use_face(name: &str) -> Option<Option<String>> {
     faces.of(app, name).map(|face| face.avatar)
 }
 
-/// The colour of someone's name as they chose it, ready for a `style`. Empty if they chose none.
-pub fn use_own_color(name: &str) -> String {
+/// The colour of someone's name as they chose it, ready for a `style`. Empty if they chose none. For someone who isn't
+/// signed in there is nobody to ask, and it came with the person.
+pub fn use_own_color(person: &Person) -> String {
     let app = use_app();
-    use_hook(try_consume_context::<Faces>).map(|faces| faces.color(app, name)).unwrap_or_default()
+    let faces = use_hook(try_consume_context::<Faces>);
+    if crate::social::visiting() {
+        return name_color(person.color.as_deref().unwrap_or_default());
+    }
+    faces.map(|faces| faces.color(app, &person.name)).unwrap_or_default()
 }
 
 #[cfg(test)]

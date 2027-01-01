@@ -65,6 +65,28 @@ pub async fn answer(app: &App, db: &mut PgConnection, who: &Who, known: &str) ->
     Ok(Answer::Directory { mark, directory, given: given.into_iter().map(|(id, text, color)| Badge { id: Id(id), text, color }).collect(), share })
 }
 
+/// The badges that these people wear, by full name, in the order they chose.
+pub async fn worn(app: &App, db: &mut PgConnection, accounts: &[Uuid]) -> Result<Vec<(String, Vec<Badge>)>> {
+    let rows: Vec<(String, Uuid, String, String)> = sqlx::query_as(
+        "select name, id, text, color from (
+             select a.name, g.place, b.id, b.text, b.color from badge_given g join badges b on b.id = g.badge join accounts a on a.id = g.account
+             where g.account = any($1) and g.place is not null and a.gone is null
+             union all
+             select a.name, w.place, b.id, b.text, b.color from accounts a join badge_there t on t.server = a.server and t.name = '@' || a.name
+             cross join unnest(t.badges) with ordinality w(badge, place) join badges b on b.id = w.badge and b.server = t.server where a.id = any($1) and a.gone is null
+         ) worn order by name, place, id",
+    ).bind(accounts).fetch_all(db).await?;
+    let mut worn: Vec<(String, Vec<Badge>)> = Vec::new();
+    for (name, id, text, color) in rows {
+        let (name, badge) = (app.full_name(&name), Badge { id: Id(id), text, color });
+        match worn.last_mut().filter(|(last, _)| *last == name) {
+            Some((_, badges)) => badges.push(badge),
+            None => worn.push((name, vec![badge])),
+        }
+    }
+    Ok(worn)
+}
+
 /// For another server.
 pub async fn answer_for(app: &App, known: &str) -> Result<Answer> {
     let (mark, directory) = new_to(known, read(app, &mut *app.db.acquire().await?, false).await?);

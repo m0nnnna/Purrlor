@@ -101,6 +101,9 @@ pub struct StreamPage {
     /// They can't write here, for so many more seconds, or with 0 for good.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub muted: Option<u64>,
+    /// For someone who isn't signed in: the badges that those in it wear, by full name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worn: Vec<(String, Vec<crate::Badge>)>,
     #[serde(default)]
     pub files: Addresses,
 }

@@ -279,6 +279,111 @@ async fn hidden_by_an_admin_and_deactivated_show_nothing(db: PgPool) {
 }
 
 #[sqlx::test]
+async fn names_look_as_they_do_to_everyone_else(db: PgPool) {
+    let server = server(db.clone()).await;
+    let (mut mochi, mut luna) = (cat(&server, "mochi").await, cat(&server, "luna").await);
+    mochi.profile("", None).await;
+    let give = async |who: &str, text: &str, place: Option<i32>| {
+        sqlx::query("with made as (insert into badges (id, text, color, at) values (gen_random_uuid(), $2, '#aa66ff', 0) returning id) insert into badge_given (badge, account, place) select made.id, a.id, $3 from made, accounts a where a.name = $1")
+            .bind(who).bind(text).bind(place).execute(&db).await.unwrap();
+    };
+    give("mochi", "STAR", Some(2)).await;
+    give("mochi", "1ST", Some(1)).await;
+    give("mochi", "OFF", None).await;
+    give("luna", "MOON", Some(1)).await;
+    let worn = |all: &[(String, Vec<Badge>)]| all.iter().map(|(name, badges)| format!("{name} {}", badges.iter().map(|badge| badge.text.as_str()).collect::<Vec<_>>().join(" "))).collect::<Vec<_>>();
+    assert!(feed(&server, "").await.worn.is_empty(), "nobody is here yet");
+
+    let original = mochi.post(Audience::Public, "for all", vec![]).await;
+    let shown = feed(&server, "").await;
+    assert_eq!(worn(&shown.worn), ["@mochi:purr.example 1ST STAR"], "in their order, without the one that isn't worn or anyone who isn't there");
+    assert_eq!(shown.posts[0].by.color.as_deref(), Some("#aa00bb"));
+    let quote = luna.repost("look", original).await;
+    let (_, body) = visit(&server, &format!("/api/v1/public/posts/{quote}")).await;
+    let shown: PublicPosts = serde_json::from_str(&body).unwrap();
+    assert_eq!(worn(&shown.worn), ["@luna:purr.example MOON", "@mochi:purr.example 1ST STAR"]);
+    assert_eq!((shown.posts[0].by.color.as_deref(), shown.posts[0].original.as_ref().unwrap().by.color.as_deref()), (None, Some("#aa00bb")));
+    // Nothing of whoever wrote something that isn't for everyone.
+    mochi.ok(Action::PostAudience { post: original, audience: Audience::Followers }).await;
+    let (_, body) = visit(&server, &format!("/api/v1/public/posts/{quote}")).await;
+    assert!(body.contains("MOON") && !body.contains("STAR") && !body.contains("#aa00bb"), "{body}");
+
+    switch(&server, &mochi.token, true).await;
+    let (_, body) = visit(&server, "/api/v1/public/profiles/mochi").await;
+    let shown: PublicProfile = serde_json::from_str(&body).unwrap();
+    assert_eq!((worn(&shown.worn), shown.profile.color.as_str()), (vec!["@mochi:purr.example 1ST STAR".to_owned()], "#aa00bb"));
+}
+
+#[sqlx::test]
+async fn the_post_on_top_of_a_page_is_there_if_anyone_may_see_it(db: PgPool) {
+    let server = server(db.clone()).await;
+    let (mut mochi, mut luna) = (cat(&server, "mochi").await, cat(&server, "luna").await);
+    let picture = upload(&server, &mochi.token, &png(8, 8, 5)).await;
+    let theirs = luna.post(Audience::Public, "the original", vec![]).await;
+    let (space, _) = mochi.live.space().await;
+    let (public, quote) = (mochi.post(Audience::Public, "on top", vec![picture.clone()]).await, mochi.repost("look", theirs).await);
+    let others = [mochi.post(Audience::Followers, "for followers", vec![]).await, mochi.post(Audience::OnlyMe, "for me", vec![]).await, mochi.post(Audience::Space(space), "for the Space", vec![]).await];
+    let page = async || visit(&server, "/api/v1/public/profiles/mochi").await;
+    let pinned = async || serde_json::from_str::<PublicProfile>(&page().await.1).unwrap();
+    let nobody = visit(&server, "/api/v1/public/profiles/nobody").await;
+
+    // While their page is off, nothing says that there is one on top: not the post either.
+    mochi.ok(Action::PostPin { post: public, pinned: true }).await;
+    assert_eq!(page().await, nobody);
+    for path in ["/api/v1/public/feed".to_owned(), format!("/api/v1/public/posts/{public}")] {
+        let (_, body) = visit(&server, &path).await;
+        assert!(body.contains("on top") && !body.contains("pinned"), "{body}");
+    }
+
+    switch(&server, &mochi.token, true).await;
+    let shown = pinned().await;
+    let post = shown.profile.pinned.unwrap();
+    assert!(post.id == public && post.pinned);
+    let query = query_of(&shown.files, &picture.media).unwrap();
+    assert_eq!((file(&server, &picture.media, &query).await, file(&server, &picture.media, "of=mochi").await), (StatusCode::OK, StatusCode::NOT_FOUND));
+
+    // One that isn't for everyone is as if there were none, to the letter.
+    mochi.ok(Action::PostPin { post: public, pinned: false }).await;
+    let none = page().await;
+    assert!(none.0 == StatusCode::OK && !none.1.contains("pinned"), "{none:?}");
+    for post in others {
+        mochi.ok(Action::PostPin { post, pinned: true }).await;
+        assert_eq!(page().await, none);
+    }
+
+    // Marked, it says so, and the app covers it, as in the feed.
+    mochi.ok(Action::PostPin { post: public, pinned: true }).await;
+    mochi.ok(Action::NsfwMark { about: Reported::Post { post: public }, nsfw: true }).await;
+    assert!(pinned().await.profile.pinned.unwrap().nsfw);
+    // Hidden by a moderator, made for fewer people, or deleted.
+    let hide = async |hidden: bool| { sqlx::query("update posts set hidden = $2 where id = $1").bind(public.0).bind(hidden).execute(&db).await.unwrap(); };
+    hide(true).await;
+    assert_eq!(page().await, none);
+    hide(false).await;
+    assert!(pinned().await.profile.pinned.is_some());
+    mochi.ok(Action::PostAudience { post: public, audience: Audience::Followers }).await;
+    assert_eq!(page().await, none);
+    assert_eq!(file(&server, &picture.media, &query).await, StatusCode::NOT_FOUND);
+    mochi.ok(Action::PostAudience { post: public, audience: Audience::Public }).await;
+    mochi.ok(Action::PostDelete { post: public }).await;
+    assert_eq!(page().await, none);
+
+    // What it quotes is there only if that is for everyone too.
+    mochi.ok(Action::PostPin { post: quote, pinned: true }).await;
+    assert_eq!(pinned().await.profile.pinned.unwrap().original.unwrap().text, "the original");
+    luna.ok(Action::PostAudience { post: theirs, audience: Audience::OnlyMe }).await;
+    let (_, body) = page().await;
+    assert!(body.contains("look") && !body.contains("the original") && !body.contains(&theirs.to_string()) && !body.contains(&luna.id.to_string()), "{body}");
+
+    // And nothing of someone whose page an admin has hidden.
+    admin::hide(&server.config, &db, "mochi", true, "").await.unwrap();
+    assert_eq!(page().await, nobody);
+    admin::hide(&server.config, &db, "mochi", false, "").await.unwrap();
+    switch(&server, &mochi.token, false).await;
+    assert_eq!(page().await, nobody);
+}
+
+#[sqlx::test]
 async fn links_say_only_what_anyone_may_see(db: PgPool) {
     let web = tempfile::tempdir().unwrap();
     let index = "<!doctype html>\n<html>\n<head>\n<meta name=\"description\" content=\"A server.\">\n<title>Purrlor</title>\n</head>\n<body></body>\n</html>\n";

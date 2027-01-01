@@ -4,11 +4,11 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use purrlor_core::{now, protocol::{Code, Feed, Post, Profile, PublicPosts, PublicProfile, PublicStreams}};
+use purrlor_core::{now, protocol::{Code, Feed, Id, Post, Profile, PublicPosts, PublicProfile, PublicStreams}};
 
 use crate::{
-    card::Card, files::{self, Viewer}, host, live::{self, Lists}, people, profile::{Banner, colour}, sign_in::SignIn, social::{self, Closed, Face, OnlineNow, Visitor, called, get},
-    state::{At, Open, use_app}, stream::StreamScreen, terms::Terms, themed::{On, Parts, Themed, is_empty, use_pointed}, words,
+    card::Card, everyone::wear, files::{self, Viewer}, host, live::{self, Lists}, people, profile::{Banner, colour}, sign_in::SignIn, social::{self, Closed, Face, OnlineNow, Visitor, called, get},
+    state::{At, Open, use_app}, stream::StreamScreen, terms::Terms, themed::{On, Parts, Themed, is_empty, use_pointed}, ui::Icon, words,
 };
 
 /// Whether there is something here for someone who isn't signed in.
@@ -68,6 +68,7 @@ pub fn Public(onin: EventHandler<()>) -> Element {
 /// Who is live: everyone, or one person.
 #[component]
 fn LiveNow(#[props(default)] author: String) -> Element {
+    let app = use_app();
     let addresses = use_context::<files::Addresses>();
     let mut list = use_signal(|| None::<Rc<Lists>>);
     use_future(move || {
@@ -76,6 +77,7 @@ fn LiveNow(#[props(default)] author: String) -> Element {
             // A server without streams has none, and the posts are there all the same.
             if let Ok(found) = get::<PublicStreams>(path).await {
                 addresses.take(found.files);
+                wear(app, &found.worn);
                 list.set(Some(Rc::new(Lists { live: found.live, at: now(), ..Lists::default() })));
             }
         }
@@ -110,9 +112,10 @@ fn Place(at: At, sign_in: EventHandler<()>) -> Element {
     }
 }
 
-/// Public posts, newest first: everyone's, or one person's.
+/// Public posts, newest first: everyone's, or one person's without the one that is above them.
 #[component]
-fn List(#[props(default)] author: String) -> Element {
+fn List(#[props(default)] author: String, #[props(default)] but: Option<Id>) -> Element {
+    let app = use_app();
     let addresses = use_context::<files::Addresses>();
     let mut posts = use_signal(Vec::<Rc<Post>>::new);
     // Whether there are older ones, once some have come.
@@ -133,6 +136,7 @@ fn List(#[props(default)] author: String) -> Element {
             match get::<PublicPosts>(path).await {
                 Ok(page) => {
                     addresses.take(page.files);
+                    wear(app, &page.worn);
                     posts.write().extend(page.posts.into_iter().map(Rc::new));
                     more.set(Some(page.more));
                 }
@@ -143,7 +147,7 @@ fn List(#[props(default)] author: String) -> Element {
     });
     use_hook(move || load.call(()));
     rsx! {
-        for post in posts() {
+        for post in posts().into_iter().filter(|post| Some(post.id) != but) {
             Card { key: "{post.id}", post: post.clone() }
         }
         div { class: "end",
@@ -163,12 +167,14 @@ fn List(#[props(default)] author: String) -> Element {
 
 #[component]
 fn One(id: String) -> Element {
+    let app = use_app();
     let addresses = use_context::<files::Addresses>();
     let found = use_resource(move || {
         let path = format!("public/posts/{id}");
         async move {
             get::<PublicPosts>(path).await.map(|mut page| {
                 addresses.take(page.files);
+                wear(app, &page.worn);
                 page.posts.pop().map(Rc::new)
             })
         }
@@ -184,6 +190,7 @@ fn One(id: String) -> Element {
 
 #[component]
 fn Theirs(name: String, sign_in: EventHandler<()>) -> Element {
+    let app = use_app();
     let addresses = use_context::<files::Addresses>();
     let whom = use_hook(|| name.clone());
     let found = use_resource(move || {
@@ -191,6 +198,7 @@ fn Theirs(name: String, sign_in: EventHandler<()>) -> Element {
         async move {
             get::<PublicProfile>(path).await.map(|shown| {
                 addresses.take(shown.files);
+                wear(app, &shown.worn);
                 Rc::new(shown.profile)
             })
         }
@@ -208,6 +216,7 @@ fn Theirs(name: String, sign_in: EventHandler<()>) -> Element {
 fn Page(profile: Rc<Profile>, name: String) -> Element {
     let app = use_app();
     let person = profile.person.clone();
+    let pinned = profile.pinned.clone().map(Rc::<Post>::from);
     let tint = colour(&profile.color).map(|color| format!("--tint:{color}")).unwrap_or_default();
     // Where there is no room beside the posts, the page is behind a button.
     let mut parts = use_signal(|| false);
@@ -224,7 +233,7 @@ fn Page(profile: Rc<Profile>, name: String) -> Element {
                         }
                         Face { person: person.clone() }
                         div { class: "names",
-                            h3 { {called(&person)} }
+                            h3 { {called(&person)} " " {crate::everyone::badges(app, &person.name)} }
                             p { class: "quiet", "@{words::short(&person.name)}" }
                         }
                         if !profile.bio.is_empty() {
@@ -242,7 +251,11 @@ fn Page(profile: Rc<Profile>, name: String) -> Element {
                     } else {
                         LiveNow { author: name.clone() }
                         h2 { "Posts" }
-                        List { author: name }
+                        if let Some(post) = pinned.clone() {
+                            p { class: "pinned-post", Icon { name: "pin" } "Pinned" }
+                            Card { post }
+                        }
+                        List { author: name, but: pinned.map(|post| post.id) }
                     }
                 }
             }

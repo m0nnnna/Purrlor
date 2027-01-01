@@ -1008,10 +1008,10 @@ off act at once. The app uses the same addresses signed in and out: `/everyone` 
 
 | Asked | Answered |
 |---|---|
-| `GET /api/v1/public/feed?before=<n>&author=<name>` | `{ posts, more, files }`, newest first. `author` needs their page to be on |
+| `GET /api/v1/public/feed?before=<n>&author=<name>` | `{ posts, more, worn, files }`, newest first. `author` needs their page to be on |
 | `GET /api/v1/public/posts/<id>` | the same, with the one post |
-| `GET /api/v1/public/profiles/<name>` | `{ profile, files }`, of someone who has switched their page on |
-| `GET /api/v1/public/streams?author=<name>` | `{ live, files }`: who is live. `author` needs their page to be on |
+| `GET /api/v1/public/profiles/<name>` | `{ profile, worn, files }`, of someone who has switched their page on |
+| `GET /api/v1/public/streams?author=<name>` | `{ live, worn, files }`: who is live. `author` needs their page to be on |
 | `GET /api/v1/public/streams/<id>` | one's page, as `get stream` gives it: how it stands, `watch` or `replay`, and the newest hundred lines of its chat |
 | `GET /api/v1/public/online` | `{ "online": 12 }`: how many people of this server have the app open. Those who are invisible aren't counted, and nothing says who |
 
@@ -1020,13 +1020,18 @@ Never anything of a Space, for followers or oneself, a story or a DM. A repost c
 shown too; otherwise all there is to see is that something was shared. Likes, reposts and comments are numbers;
 nobody is listed, and nothing says who was mentioned. Comments aren't shown. A video is a post, and plays on its page.
 
+**Names** look as they do to everyone else, also of someone whose page is off: whoever wrote a post, streams or writes in a
+stream's chat has their `color`, if they chose one, and `worn` has the [badges](#for-everyone) that those in the answer wear, as `[[name,
+[badge]]]` in their order. It isn't there if nobody wears any, and nobody who isn't in the answer is in it.
+
 **Live streams** are public, with their chat and replays, unless an admin has hidden the streamer: then there is nothing, also
 for those who are watching. Lines of people an admin has hidden are left out. A visitor gets an address of their own to watch with,
 which opens nothing for anyone else, and counts as a viewer. Visitors together get half of the room for viewers at most, so that they
 don't keep out the people of the server. Nothing is told to them: an app asks for the page again every six seconds while it is live.
 
 **Pages.** Off until their owner switches it on: `GET` and `PUT /api/v1/auth/public-page` `{ "on": true }`. A page
-is the name, picture, banner, colour, text and blocks of a profile. Someone who is off, hidden or deactivated is
+is the name, picture, banner, colour, text and blocks of a profile, and the post on top of it (`pinned`) if that is shown by the
+rule above: otherwise it is as if there were none. Nothing else says of a post that it is on top of a page. Someone who is off, hidden or deactivated is
 answered exactly as a name nobody has (`not_found`), by one question to the database, so that the time taken says
 nothing either. The posts of someone whose page is off are still public posts.
 

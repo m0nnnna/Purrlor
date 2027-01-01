@@ -159,7 +159,7 @@ pub struct Person {
     /// `purr.example/<hash>`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
-    /// The colour they chose for their name, `#rrggbb`, or empty for none. Only said where it is asked how people look.
+    /// The colour they chose for their name, `#rrggbb`, or empty for none. Only said where it is asked how people look, and to those who aren't signed in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
 }
@@ -473,6 +473,9 @@ pub struct PublicPosts {
     pub posts: Vec<Post>,
     /// There are older ones.
     pub more: bool,
+    /// The badges that those in it wear, by full name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worn: Vec<(String, Vec<crate::Badge>)>,
     pub files: crate::Addresses,
 }
 
@@ -480,6 +483,9 @@ pub struct PublicPosts {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublicStreams {
     pub live: Vec<crate::Stream>,
+    /// The badges that those in it wear, by full name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worn: Vec<(String, Vec<crate::Badge>)>,
     pub files: crate::Addresses,
 }
 
@@ -493,6 +499,9 @@ pub struct Online {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublicProfile {
     pub profile: Profile,
+    /// The badges that those in it wear, by full name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worn: Vec<(String, Vec<crate::Badge>)>,
     pub files: crate::Addresses,
 }
 

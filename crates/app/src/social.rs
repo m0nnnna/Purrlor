@@ -799,7 +799,7 @@ pub fn profile_of(app: App, person: &Person) -> At {
 #[component]
 pub fn Who(person: Person) -> Element {
     let app = use_app();
-    let color = faces::use_own_color(&person.name);
+    let color = faces::use_own_color(&person);
     rsx! {
         To { at: profile_of(app, &person), class: "who-wrote",
             b { style: "{color}", {called(&person)} }
