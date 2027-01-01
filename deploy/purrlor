@@ -2370,7 +2370,9 @@ case "${1:-help}" in
   info) cmd_info ;;
   status) cmd_status ;;
   logs) shift; compose logs -f --tail 200 "$@" ;;
-  restart) shift; compose restart "$@" ;;
+  # `compose restart` alone keeps a container's old settings. `up` first makes the ones again whose settings in .env
+  # have changed, and leaves the others alone.
+  restart) shift; if [ "$#" -gt 0 ]; then compose up -d --no-deps "$@"; else compose up -d; fi && compose restart "$@" ;;
   update) shift; cmd_update "$@" ;;
   channel) shift; cmd_channel "$@" ;;
   version) cmd_channel ;;

@@ -171,5 +171,16 @@ check "channel edge doesn't move the checkout" at three
 run update --nightly
 check "an unknown option is refused" status_is 1
 
+# --- restart -------------------------------------------------------------------------------------
+
+# A container keeps the settings it was made with, so a restart alone wouldn't bring in what changed in .env.
+fresh v1.1.0
+run restart web
+check "restart makes a service again whose settings changed, and nothing else" grep -q '^compose .* up -d --no-deps web$' "$DOCKER_LOG"
+check "and restarts it" grep -q '^compose .* restart web$' "$DOCKER_LOG"
+run restart
+check "restart without a name is all of it" grep -q '^compose .* up -d$' "$DOCKER_LOG"
+check "restart succeeds" status_is 0
+
 printf '%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
