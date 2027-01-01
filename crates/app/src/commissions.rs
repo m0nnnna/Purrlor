@@ -7,7 +7,7 @@ use purrlor_core::{Status, protocol::{
 }};
 
 use crate::{
-    builder::{Arriving, Choose, Got, Line, Parts, change}, dms, files::{self, Picture}, profile::ask, social::{called, handle, home, use_social},
+    builder::{Arriving, Choose, Got, Line, Parts, change}, dms, files::{self, Picture}, order::{Moved, Order}, profile::ask, social::{called, handle, home, use_social},
     state::{App, Open, use_app}, themed::{CopyLink, OFFERS, On, spot, use_point}, ui::{Dialog, Field, Icon, Pick, Switch},
 };
 
@@ -274,13 +274,14 @@ pub fn EditCommissions(id: u32, parts: Parts, taking: Taking, note: String, offe
     // As with albums: an example may be on its way while another type is added.
     let removed = use_signal(|| 0);
     let lines = stages.join("\n");
+    let moved = use_context::<Moved>().times(id);
     rsx! {
         Pick { label: "Commissions are", at: name_of(taking), options: [Taking::Open, Taking::Waitlist, Taking::Closed].map(|one| (name_of(one).to_owned(), name_of(one).to_lowercase())).to_vec(),
             onpick: move |new: String| inside(parts, id, |it| *it.taking = Taking::ALL.iter().copied().find(|one| name_of(*one) == new).unwrap_or_default()) }
         Line { id: field("note"), label: "A note", value: note, most: MAX_CAPTION, oninput: move |new| inside(parts, id, |it| *it.note = new) }
         h4 { "Price sheet" }
         for (at, offer) in offers.into_iter().enumerate() {
-            section { key: "{removed}-{at}", class: "album", OneOffer { id, parts, at, offer, removed } }
+            section { key: "{moved}-{removed}-{at}", class: "album", "data-drag": "offer-{id}", "data-id": "0/{at}", OneOffer { id, parts, at, offer, removed, many } }
         }
         if many < MAX_OFFERS {
             button { class: "link", r#type: "button", onclick: move |_| inside(parts, id, |it| it.offers.push(Offer::default())), "Add a type" }
@@ -289,7 +290,7 @@ pub fn EditCommissions(id: u32, parts: Parts, taking: Taking, note: String, offe
         Line { id: field("stages"), label: "Stages in order, one on each line", value: lines, long: true,
             oninput: move |new: String| inside(parts, id, |it| *it.stages = new.lines().map(|stage| stage.trim().chars().take(MAX_STAGE).collect::<String>()).filter(|stage| !stage.is_empty()).take(MAX_STAGES).collect()) }
         for (at, job) in jobs.into_iter().enumerate() {
-            section { key: "{more}-{at}", class: "album", OneJob { id, parts, at, job, stages: stages.clone() } }
+            section { key: "{moved}-{more}-{at}", class: "album", "data-drag": "job-{id}", "data-id": "0/{at}", OneJob { id, parts, at, job, stages: stages.clone(), many: more } }
         }
         if more < MAX_JOBS {
             button { class: "link", r#type: "button", onclick: move |_| inside(parts, id, |it| it.jobs.push(Commission { id: Id::new(), title: String::new(), stage: 0, client: None, agreed: false })), "Add a commission" }
@@ -298,7 +299,7 @@ pub fn EditCommissions(id: u32, parts: Parts, taking: Taking, note: String, offe
 }
 
 #[component]
-fn OneOffer(id: u32, parts: Parts, at: usize, offer: Offer, removed: Signal<u32>) -> Element {
+fn OneOffer(id: u32, parts: Parts, at: usize, offer: Offer, removed: Signal<u32>, many: usize) -> Element {
     let mut removed = removed;
     let arriving = use_context::<Arriving>();
     let field = |name: &str| format!("part-{id}-offer-{at}-{name}");
@@ -309,6 +310,7 @@ fn OneOffer(id: u32, parts: Parts, at: usize, offer: Offer, removed: Signal<u32>
         div { class: "link-row",
             Line { id: field("name"), label: "Type", value: offer.name, most: MAX_OFFER, oninput: move |new: String| with(&|offer| offer.name = new.chars().take(MAX_OFFER).collect()) }
             Line { id: field("price"), label: "Price", value: offer.price, most: MAX_PRICE, oninput: move |new: String| with(&|offer| offer.price = new.chars().take(MAX_PRICE).collect()) }
+            Order { parts, part: id, kind: "offer", at: (0, at), all: vec![many], name: "type {at + 1}" }
         }
         Line { id: field("about"), label: "About it", value: offer.about, long: true, most: MAX_OFFER_ABOUT, oninput: move |new: String| with(&|offer| offer.about.clone_from(&new)) }
         div { class: "link-row",
@@ -337,7 +339,7 @@ fn OneOffer(id: u32, parts: Parts, at: usize, offer: Offer, removed: Signal<u32>
 }
 
 #[component]
-fn OneJob(id: u32, parts: Parts, at: usize, job: Commission, stages: Vec<String>) -> Element {
+fn OneJob(id: u32, parts: Parts, at: usize, job: Commission, stages: Vec<String>, many: usize) -> Element {
     let app = use_app();
     let social = use_social();
     let addresses = use_context::<files::Addresses>();
@@ -357,6 +359,7 @@ fn OneJob(id: u32, parts: Parts, at: usize, job: Commission, stages: Vec<String>
         div { class: "link-row",
             Line { id: "part-{id}-job-{at}", label: "What", value: job.title, most: MAX_LINE_LENGTH, oninput: move |new: String| with(&|job| job.title.clone_from(&new)) }
             button { class: "plain", r#type: "button", "aria-label": "Remove this commission", title: "Remove this commission", onclick: move |_| inside(parts, id, |it| drop(it.jobs.remove(at))), Icon { name: "close" } }
+            Order { parts, part: id, kind: "job", at: (0, at), all: vec![many], name: "commission {at + 1}" }
         }
         div { class: "link-row",
             Pick { label: "Stage", at: job.stage.to_string(), options: stages.into_iter().enumerate().map(|(at, stage)| (at.to_string(), stage)).collect::<Vec<_>>(), onpick: move |new: String| with(&|job| job.stage = new.parse().unwrap_or(0)) }

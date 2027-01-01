@@ -10,7 +10,7 @@ use purrlor_core::{Status, sleep, protocol::{
 use serde_json::json;
 
 use crate::{
-    commissions::{self, EditCommissions}, dms::People, emotes::Image, lists::EditLists, files::{self, Picture}, host, page, profile::{Banner, Head, ask, colour}, social::{Portrait, Social, handle, home, use_social},
+    commissions::{self, EditCommissions}, dms::People, emotes::Image, lists::EditLists, order::{self, InOrder, Moved, Order, use_order}, files::{self, Picture}, host, page, profile::{Banner, Head, ask, colour}, social::{Portrait, Social, called, handle, home, use_social},
     state::{App, At, use_app}, themed::{On, Parts as Shown, Small, Themed, contrast, font_name, name_of}, ui::{Dialog, Field, Icon, Pick, Switch, Tabs}, upload::{Chosen, Crop, use_uploads_cropped}, words, write::emotes_of,
 };
 
@@ -374,6 +374,7 @@ fn Editor(begun: Begun, look: Option<Rc<PageStyle>>, changed: Signal<bool>, leav
     let mut sure = use_signal(|| None::<Sure>);
     let mut busy = use_signal(|| false);
     let arriving = use_context_provider(|| Arriving(Signal::new(BTreeSet::new()))).0;
+    use_order(parts, "builder-fields");
     use_effect({
         let old = profile.clone();
         let mut changed = changed;
@@ -486,7 +487,7 @@ fn Editor(begun: Begun, look: Option<Rc<PageStyle>>, changed: Signal<bool>, leav
                 Tabs { names: vec![ABOUT, LOOK, PAGE], at }
                 button { class: "wide to-preview", r#type: "button", onclick: move |_| previewing.toggle(), if previewing() { "Edit" } else { "Preview" } }
             }
-            div { class: "builder-fields",
+            div { id: "builder-fields", class: "builder-fields", "data-sorts": "true",
                 match sure() {
                     Some(Sure::Throw) => rsx! {
                         section { class: "row leaving", role: "alertdialog", "aria-label": "Throw the draft away?",
@@ -934,7 +935,7 @@ fn Links(id: u32, parts: Parts, links: Vec<PageLink>) -> Element {
     rsx! {
         // Keyed by how many there are, so that the fields are filled again after one is removed.
         for (at, link) in links.into_iter().enumerate() {
-            div { key: "{count}-{at}", class: "link-row",
+            div { key: "{moved}-{count}-{at}", class: "link-row", "data-drag": "link-{id}", "data-id": "0/{at}",
                 Line { id: "part-{id}-name-{at}", label: "Name of the link", value: link.title, oninput: move |new| links_of(parts, id, |links| links[at].title = new) }
                 Line { id: "part-{id}-url-{at}", label: "Address", value: link.url, oninput: move |new| links_of(parts, id, |links| links[at].url = new) }
                 Paint { value: link.color, onpick: move |new| links_of(parts, id, |links| links[at].color = new) }
@@ -945,6 +946,7 @@ fn Links(id: u32, parts: Parts, links: Vec<PageLink>) -> Element {
         if count < MAX_PAGE_LINKS {
             button { class: "link", r#type: "button", onclick: move |_| links_of(parts, id, |links| links.push(no_link())), "Add a link" }
         }
+    let moved = use_context::<Moved>().times(id);
     }
 }
 
@@ -954,6 +956,7 @@ fn ChooseEmote(at: String, #[props(default)] open: bool, onpick: EventHandler<Op
     let app = use_app();
     let mut open = use_signal(|| open && at.is_empty());
     let all = use_memo(move || {
+                Order { parts, part: id, kind: "link", at: (0, at), all: vec![count], name: "link {at + 1}" }
         app.changed();
         emotes_of(app, None).into_iter().filter(|emote| emote.used.as_emote()).collect::<Vec<Emote>>()
     });
@@ -1020,7 +1023,7 @@ fn Albums(id: u32, parts: Parts, albums: Vec<Album>) -> Element {
     let count = albums.len();
     rsx! {
         for (at, album) in albums.into_iter().enumerate() {
-            section { key: "{removed}-{at}", class: "album",
+            section { key: "{moved}-{removed}-{at}", class: "album", "data-drag": "album-{id}", "data-takes": "piece-{id}", "data-id": "0/{at}",
                 div { class: "link-row",
                     Line { id: "part-{id}-album-{at}", label: "Name of the album", value: album.title, oninput: move |new| albums_of(parts, id, |albums| albums[at].title = new) }
                     if count > 1 {
@@ -1030,8 +1033,11 @@ fn Albums(id: u32, parts: Parts, albums: Vec<Album>) -> Element {
                 Line { id: "part-{id}-album-about-{at}", label: "About it", value: album.about, most: MAX_CAPTION, oninput: move |new| albums_of(parts, id, |albums| albums[at].about = new) }
                 ul { class: "picked",
                     for (place, piece) in album.pieces.iter().cloned().enumerate() {
-                        li { key: "{album.pieces.len()}-{place}-{piece.file.media}", OnePiece { id, parts, at, place, piece } }
+                        li { key: "{album.pieces.len()}-{place}-{piece.file.media}", "data-drag": "piece-{id}", "data-id": "{at}/{place}", OnePiece { id, parts, at, place, piece, pieces: pieces.clone(), names: names.clone() } }
                     }
+    let moved = use_context::<Moved>().times(id);
+    let pieces: Vec<usize> = albums.iter().map(|album| album.pieces.len()).collect();
+    let names: Vec<String> = albums.iter().enumerate().map(|(at, album)| name_or(&album.title, at)).collect();
                 }
                 Choose { id: "gallery", element: "part-{id}-pictures-{at}", label: "Add pictures", many: true, onpicked: move |got: Got| albums_of(parts, id, |albums| if let Some(album) = albums.get_mut(at) { album.pieces.push(Piece { file: got.file, title: String::new(), about: String::new(), tags: vec![], mature: false }) }) }
             }
@@ -1040,10 +1046,11 @@ fn Albums(id: u32, parts: Parts, albums: Vec<Album>) -> Element {
             button { class: "link", r#type: "button", onclick: move |_| albums_of(parts, id, |albums| albums.push(no_album())), "Add an album" }
         }
     }
+                    Order { parts, part: id, kind: "album", at: (0, at), all: vec![count], name: "album {at + 1}" }
 }
 
 #[component]
-fn OnePiece(id: u32, parts: Parts, at: usize, place: usize, piece: Piece) -> Element {
+fn OnePiece(id: u32, parts: Parts, at: usize, place: usize, piece: Piece, pieces: Vec<usize>, names: Vec<String>) -> Element {
     let with = move |work: &dyn Fn(&mut Piece)| albums_of(parts, id, |albums| if let Some(piece) = albums.get_mut(at).and_then(|album| album.pieces.get_mut(place)) { work(piece) });
     let field = |name: &str| format!("part-{id}-{at}-{place}-{name}");
     rsx! {
@@ -1069,16 +1076,43 @@ fn song_name(file: &str) -> String {
     let name: String = name.trim().chars().take(MAX_LINE_LENGTH).collect();
     if name.is_empty() { "A song".into() } else { name }
 }
+        div { class: "row",
+            InAlbum { id, parts, kind: "piece", at: (at, place), names, label: "Album of picture {place + 1}" }
+            Order { parts, part: id, kind: "piece", at: (at, place), all: pieces, name: "picture {place + 1}" }
+        }
 
 #[component]
 fn Records(id: u32, parts: Parts, records: Vec<Record>) -> Element {
     let arriving = use_context::<Arriving>();
+/// What an album is called where one is chosen.
+fn name_or(title: &str, at: usize) -> String {
+    if title.trim().is_empty() { format!("Album {}", at + 1) } else { title.trim().to_owned() }
+}
+
+/// Which album something is in, to put it into another.
+#[component]
+fn InAlbum(id: u32, parts: Parts, kind: &'static str, at: (usize, usize), names: Vec<String>, label: String) -> Element {
+    let moved = use_context::<Moved>();
+    let arriving = use_context::<Arriving>();
+    if names.len() < 2 {
+        return rsx! {};
+    }
+    rsx! {
+        select { class: "in-album", "aria-label": "{label}", title: "Which album it is in", disabled: arriving.is_for(id),
+            onchange: move |event| if let Ok(list) = event.value().parse() { order::into(parts, moved, id, kind, at, list) },
+            for (list, name) in names.into_iter().enumerate() {
+                option { key: "{list}", value: "{list}", selected: list == at.0, "{name}" }
+            }
+        }
+    }
+}
+
     let mut removed = use_signal(|| 0);
     let count = records.len();
     rsx! {
         p { class: "quiet", "Songs of your own, or ones you may share." }
         for (at, record) in records.into_iter().enumerate() {
-            section { key: "{removed}-{at}", class: "album",
+            section { key: "{moved}-{removed}-{at}", class: "album", "data-drag": "record-{id}", "data-takes": "song-{id}", "data-id": "0/{at}",
                 div { class: "link-row",
                     Line { id: "part-{id}-record-{at}", label: "Name of the album", value: record.title, oninput: move |new| records_of(parts, id, |records| records[at].title = new) }
                     Line { id: "part-{id}-year-{at}", label: "Year", value: record.year.map(|year| year.to_string()).unwrap_or_default(), oninput: move |new: String| records_of(parts, id, |records| records[at].year = new.trim().parse().ok().filter(|year| (1000..=2200).contains(year))) }
@@ -1089,6 +1123,9 @@ fn Records(id: u32, parts: Parts, records: Vec<Record>) -> Element {
                 Line { id: "part-{id}-record-about-{at}", label: "About it", value: record.about, most: MAX_CAPTION, oninput: move |new| records_of(parts, id, |records| records[at].about = new) }
                 div { class: "row",
                     if let Some(cover) = record.cover.clone() {
+    let moved = use_context::<Moved>().times(id);
+    let songs: Vec<usize> = records.iter().map(|record| record.tracks.len()).collect();
+    let names: Vec<String> = records.iter().enumerate().map(|(at, record)| name_or(&record.title, at)).collect();
                         Picture { key: "{cover.media}", file: cover, wide: 56, high: 56 }
                     }
                     Choose { id: "cover", element: "part-{id}-cover-{at}", label: "Choose a cover", crop: (1.0, 600), onpicked: move |got: Got| records_of(parts, id, |records| if let Some(record) = records.get_mut(at) { record.cover = Some(got.file) }) }
@@ -1098,7 +1135,8 @@ fn Records(id: u32, parts: Parts, records: Vec<Record>) -> Element {
                 }
                 ol { class: "songs",
                     for (place, track) in record.tracks.iter().cloned().enumerate() {
-                        li { key: "{record.tracks.len()}-{place}-{track.file.media}", class: "link-row",
+                        li { key: "{record.tracks.len()}-{place}-{track.file.media}", class: "link-row", "data-drag": "song-{id}", "data-id": "{at}/{place}",
+                    Order { parts, part: id, kind: "record", at: (0, at), all: vec![count], name: "album {at + 1}" }
                             Line { id: "part-{id}-{at}-song-{place}", label: "Song {place + 1}", value: track.title, oninput: move |new| records_of(parts, id, |records| records[at].tracks[place].title = new) }
                             Line { id: "part-{id}-{at}-by-{place}", label: "By", value: track.artist, oninput: move |new| records_of(parts, id, |records| records[at].tracks[place].artist = new) }
                             button { class: "plain", r#type: "button", "aria-label": "Remove song {place + 1}", title: "Remove this song", onclick: move |_| records_of(parts, id, |records| drop(records[at].tracks.remove(place))), Icon { name: "close" } }
@@ -1116,18 +1154,26 @@ fn Records(id: u32, parts: Parts, records: Vec<Record>) -> Element {
 }
 
 #[component]
+                            InAlbum { id, parts, kind: "song", at: (at, place), names: names.clone(), label: "Album of song {place + 1}" }
+                            Order { parts, part: id, kind: "song", at: (at, place), all: songs.clone(), name: "song {place + 1}" }
 fn Friends(id: u32, parts: Parts, people: Vec<Person>) -> Element {
     let known = use_hook(|| Rc::new(people.clone()));
     let chosen = use_signal(|| people.iter().map(|person| Account { id: person.account, name: person.name.clone() }).collect::<Vec<_>>());
     use_effect(move || {
-        let now = chosen.read().iter().map(|account| {
+        let now: Vec<Person> = chosen.read().iter().map(|account| {
             known.iter().find(|person| person.account == account.id).cloned().unwrap_or_else(|| Person { account: account.id, name: account.name.clone(), display: String::new(), avatar: None, color: None })
         }).collect();
-        change(parts, id, |block| if let PageBlock::Friends { people, .. } = block && *people != now { *people = now });
+        // They may have been put in an order of their own.
+        change(parts, id, |block| if let PageBlock::Friends { people, .. } = block {
+            people.retain(|person| now.iter().any(|one| one.account == person.account));
+            let new = now.into_iter().filter(|one| people.iter().all(|person| person.account != one.account)).collect::<Vec<_>>();
+            people.extend(new);
+        });
     });
     rsx! {
         p { class: "quiet", "Up to {MAX_FRIENDS}. Others see those who follow you back." }
-        People { chosen, except: vec![], word: "On your page" }
+        InOrder { parts, part: id, kind: "friend", names: people.iter().map(called).collect::<Vec<_>>() }
+        People { chosen, except: vec![], word }
     }
 }
 
@@ -1139,6 +1185,7 @@ fn Spaces(id: u32, parts: Parts, spaces: Vec<PageSpace>) -> Element {
     let mut all = spaces.clone();
     for space in app.look(|store| store.spaces()).into_iter().filter(|space| space.public) {
         if all.iter().all(|there| there.space != space.id) {
+    let word = if people.len() > 1 { "" } else { "On your page" };
             all.push(PageSpace { space: space.id, name: space.name, server: space.server.filter(|server| *server != home) });
         }
     }
@@ -1161,6 +1208,7 @@ fn Spaces(id: u32, parts: Parts, spaces: Vec<PageSpace>) -> Element {
 }
 
 // --- What the fields are made of ----------------------------------------------------------------------------
+        InOrder { parts, part: id, kind: "space", names: spaces.iter().map(|space| space.name.clone()).collect::<Vec<_>>() }
 
 /// A file that the server has, and how long it plays.
 #[derive(Debug, Clone, PartialEq)]

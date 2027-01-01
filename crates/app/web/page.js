@@ -463,6 +463,8 @@ window.purrlor = (() => {
   };
 
   // --- Dialogs, focus and typing ---------------------------------------------------------------------------
+  /** What was moved keeps the focus, on the button that moved it or, at an end, on its other one. */
+  const follow = (...ids) => setTimeout(() => ids.map(by).find((one) => one && !one.disabled)?.focus(), 60);
   /** Puts the focus on the first thing in an element that takes it. */
   const enter = (id) => requestAnimationFrame(() => {
     const box = by(id);
@@ -730,8 +732,6 @@ window.purrlor = (() => {
     video.src = url;
   }
 
-  /** Takes files for an element: what is pasted into it or dropped on it, and what `pick` chooses. */
-  function attach(id, tell) {
   /** Shows a chosen video in `chosen-<key>`, from the file itself. */
   const preview = (key) => {
     const [video, file] = [by(`chosen-${key}`), videos.get(Number(key))];
@@ -745,6 +745,8 @@ window.purrlor = (() => {
     };
   };
 
+  /** Takes files for an element: what is pasted into it or dropped on it, and what `pick` chooses. */
+  function attach(id, tell) {
     const box = by(id);
     if (!box) return () => {};
     const own = new Set();
@@ -2141,11 +2143,15 @@ window.purrlor = (() => {
   /**
    * Puts things in order by dragging: whatever has `data-drag`, which says what it is, among others of that kind. A
    * channel can also go into a category. A finger has to rest on it first, since otherwise it scrolls. Alt with an
-   * arrow key does the same one step at a time.
+   * arrow key does the same one step at a time. With the id of an element, which has `data-sorts`, it is for what is
+   * in there only. What has a handle is dragged by that.
    */
-  const sort = (_, tell) => {
+  const sort = (within, tell) => {
     let held = null, from = [0, 0], over = null, moving = false, wait = 0;
-    const thing = (node) => node?.closest?.('[data-drag]');
+    const thing = (node, wanted = '[data-drag]') => {
+      const item = node?.closest?.(wanted);
+      return item && (item.closest('[data-sorts]')?.id ?? '') === within ? item : null;
+    };
     const clear = () => {
       over?.removeAttribute('data-drop');
       over = null;
@@ -2166,8 +2172,10 @@ window.purrlor = (() => {
     const down = (event) => {
       if (event.button || held) return end();
       held = thing(event.target);
+      const handle = event.target.closest?.('[data-handle]');
+      if (held && !handle && held.querySelector('.grip')) held = null;
       from = [event.clientX, event.clientY];
-      if (held && event.pointerType === 'touch') wait = setTimeout(begin, 450);
+      if (held && event.pointerType === 'touch') wait = setTimeout(begin, handle ? 0 : 450);
     };
     const move = (event) => {
       if (!held) return;
@@ -2177,12 +2185,13 @@ window.purrlor = (() => {
         begin();
       }
       clear();
-      const list = held.parentElement, edges = list.getBoundingClientRect();
+      const list = held.closest('.builder-fields') ?? held.parentElement, edges = list.getBoundingClientRect();
       if (event.clientY < edges.top + 24) list.scrollTop -= 10;
       else if (event.clientY > edges.bottom - 24) list.scrollTop += 10;
-      const item = thing(document.elementFromPoint(event.clientX, event.clientY));
+      const kind = held.dataset.drag;
+      const item = thing(document.elementFromPoint(event.clientX, event.clientY), within ? `[data-drag="${kind}"], [data-takes="${kind}"]` : undefined);
       if (!item || item === held) return;
-      const into = held.dataset.drag === 'channel' && item.dataset.drag === 'category';
+      const into = (kind === 'channel' && item.dataset.drag === 'category') || item.dataset.takes === kind;
       if (!into && item.dataset.drag !== held.dataset.drag) return;
       const box = item.getBoundingClientRect();
       over = item;
@@ -2204,8 +2213,9 @@ window.purrlor = (() => {
     const key = (event) => {
       if (event.key === 'Escape' && moving) return end();
       const item = event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown') && thing(event.target);
-      if (!item) return;
+      if (!item || event.target.matches('select')) return;
       event.preventDefault();
+      if (within) return tell({ kind: item.dataset.drag, id: item.dataset.id, on: event.key === 'ArrowDown' });
       const kind = item.dataset.drag, all = [...document.querySelectorAll(`[data-drag="${kind}"]`)];
       const next = all[all.indexOf(item) + (event.key === 'ArrowUp' ? -1 : 1)];
       if (!next) return;
@@ -2458,5 +2468,5 @@ window.purrlor = (() => {
     stops.delete(number);
   }
 
-  return { listen, stop, install, badge, sharePut, sharedFile, unshare, onKeys, tune, reports, recorded, speak, speakFrom, carry, unpick, cropped, bringPiece, bringFile, bringMoved, dropMoved, oldSession, oldTaken, isOld, upload, still, source, sound, ring, pauseStory, insert, bottom, reach, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, wear, undress, copy, hold, call, lookAround, early, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, together, whole, download, saveText, tellTabs, persist, terms };
+  return { listen, stop, install, badge, sharePut, sharedFile, unshare, onKeys, tune, reports, recorded, speak, speakFrom, carry, unpick, cropped, bringPiece, bringFile, bringMoved, dropMoved, oldSession, oldTaken, isOld, upload, still, source, sound, ring, pauseStory, insert, bottom, reach, show, focus, follow, enter, top: toTop, grow, fill, put, raise, go, back, title, look, wear, undress, copy, hold, call, lookAround, early, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, together, whole, download, saveText, tellTabs, persist, terms };
 })();

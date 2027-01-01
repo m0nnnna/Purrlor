@@ -355,7 +355,7 @@ pub fn People(chosen: Signal<Vec<Account>>, except: Vec<Id>, #[props(default = "
                 p { class: "quiet", "Type someone's name to find them. You don't have to share a Space." }
             }
         }
-        if !picked.is_empty() {
+        if !picked.is_empty() && !word.is_empty() {
             p { class: "quiet", role: "status", "{word}: {picked}" }
         }
     }
