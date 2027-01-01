@@ -3,7 +3,7 @@ use dioxus::prelude::*;
 use purrlor_core::now;
 use serde_json::{Value, json};
 
-use crate::{people::BlockedList, call::VoiceSettings, dms::{Keys, use_privacy}, host, look::Look, manage::Part, notify::NotifySettings, old::Bring, page, sign_in::Gate, social::{self, To}, state::{At, use_app}, ui::{Dialog, Field, Icon, Tabs}, words, yours::YourData};
+use crate::{people::BlockedList, call::VoiceSettings, dms::{Keys, use_privacy}, host, look::Look, manage::Part, notify::NotifySettings, old::Bring, page, sign_in::Gate, social::{self, To}, state::{At, Open, use_app}, ui::{Dialog, Field, Icon, Tabs}, words, yours::YourData};
 
 #[component]
 pub fn Me() -> Element {
@@ -40,6 +40,7 @@ pub fn Me() -> Element {
                     if admin() == Some(true) {
                         To { at: At::Manage(Part::Overview), class: "link", "Server admin" }
                     }
+                    button { class: "link", r#type: "button", onclick: move |_| app.show(Open::Welcome), "Show me around" }
                     match at() {
                         "Devices" => rsx! { Devices {} },
                         "Messages" => rsx! { Keys {} if privacy().open { Bring {} } },

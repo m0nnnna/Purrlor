@@ -352,6 +352,12 @@ out="$(printf 'long enough\n' | "$REPO/deploy/purrlor" user add mochi --admin 2>
 check "a new account's password goes in on standard input" 'grep -q "purrlor-server account mochi admin" "$LOG" && [ "$(cat "$VOLS/typed")" = "long enough" ] && ! grep -q "long enough" "$LOG"'
 out="$(printf 'short\n' | "$REPO/deploy/purrlor" user add mochi 2>&1)"; code=$?
 check "a short one is refused" '[ $code -ne 0 ]'
+run signup-code new
+check "a sign-up code" 'grep -q "purrlor-server signups code new" "$LOG"'
+run signup-email maybe; code=$?
+check "on or off and nothing else" '[ $code -ne 0 ] && ! grep -q "signups email" "$LOG"'
+run user email pepper pepper@cats.example
+check "an address is changed" 'grep -q "purrlor-server email pepper pepper@cats.example" "$LOG"'
 run open-signups
 check "sign-ups open" 'env_is PURRLOR_SIGN_UP on'
 if [ "$(id -u)" -ne 0 ]; then

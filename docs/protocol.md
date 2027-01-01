@@ -143,7 +143,16 @@ JSON.
 ← one batch or snapshot per log, the account's first
 ```
 
-Before anyone signs in, `GET /api/v1/server` says whose server it is: `{ "domain", "protocol", "sign_up" }`.
+Before anyone signs in, `GET /api/v1/server` says whose server it is and what signing up takes: `{ "domain", "protocol", "sign_up",
+"sign_up_code", "sign_up_email" }`. Without the last two a name and a password are enough.
+
+**Signing up** is `POST /api/v1/auth/sign-up` `{ "name", "password", "app", "code"?, "email"? }`. `code` is the one the admins give out, if they
+want one (`signed_out` if it is wrong). Where an address has to be confirmed, the answer has no session but `{ "confirm": "<ticket>" }`, and a mail
+with six digits is on its way; `POST /api/v1/auth/sign-up/confirm` `{ "confirm", "code", "app" }` makes the account. The ticket is good for 30 minutes,
+five tries and one account. An address belongs to one account. Whoever asks for one that is taken gets the same answer, and the mail
+says so to its owner. `home_offline` means that the mail couldn't be sent. Only the admins see addresses, and each person their own.
+
+`GET /api/v1/auth/me` says among other things whether someone has seen the welcome guide (`welcomed`); `POST /api/v1/auth/welcomed` says that they have.
 
 The session token goes in the first frame's `token` field, **not** in the address, where proxies log
 it. Browsers use an `HttpOnly`, `Secure`, `SameSite=Strict` cookie instead, and the server checks the
@@ -979,18 +988,26 @@ app's own look). `crates/protocol/src/page.rs` has the types and limits, `crates
 Someone who isn't signed in can read public posts, and the page of whoever has switched it on. There is no live
 connection: it is plain HTTP, answered in JSON and never cached (`no-store`), so that deleting, hiding and switching
 off act at once. The app uses the same addresses signed in and out: `/everyone` (and `/feed`), `/p/<post>`,
-`/u/<name>`.
+`/u/<name>`, `/live/<stream>`.
 
 | Asked | Answered |
 |---|---|
 | `GET /api/v1/public/feed?before=<n>&author=<name>` | `{ posts, more, files }`, newest first. `author` needs their page to be on |
 | `GET /api/v1/public/posts/<id>` | the same, with the one post |
 | `GET /api/v1/public/profiles/<name>` | `{ profile, files }`, of someone who has switched their page on |
+| `GET /api/v1/public/streams?author=<name>` | `{ live, files }`: who is live. `author` needs their page to be on |
+| `GET /api/v1/public/streams/<id>` | one's page, as `get stream` gives it: how it stands, `watch` or `replay`, and the newest hundred lines of its chat |
+| `GET /api/v1/public/online` | `{ "online": 12 }`: how many people of this server have the app open. Those who are invisible aren't counted, and nothing says who |
 
 **What is shown.** A post whose audience is `public`, of someone who isn't deactivated or hidden by an admin.
 Never anything of a Space, for followers or oneself, a story or a DM. A repost carries the original only if that is
 shown too; otherwise all there is to see is that something was shared. Likes, reposts and comments are numbers;
-nobody is listed, and nothing says who was mentioned. Live streams and comments aren't shown.
+nobody is listed, and nothing says who was mentioned. Comments aren't shown. A video is a post, and plays on its page.
+
+**Live streams** are public, with their chat and replays, unless an admin has hidden the streamer: then there is nothing, also
+for those who are watching. Lines of people an admin has hidden are left out. A visitor gets an address of their own to watch with,
+which opens nothing for anyone else, and counts as a viewer. Visitors together get half of the room for viewers at most, so that they
+don't keep out the people of the server. Nothing is told to them: an app asks for the page again every six seconds while it is live.
 
 **Pages.** Off until their owner switches it on: `GET` and `PUT /api/v1/auth/public-page` `{ "on": true }`. A page
 is the name, picture, banner, colour, text and blocks of a profile. Someone who is off, hidden or deactivated is
@@ -1003,14 +1020,18 @@ them, only hide them here.
 
 **Files.** An answer names an address for each of its files: `/media/<server>/<hash>?post=<id>` for what a public
 post shows (its pictures and videos, a video's thumbnail, link cards, the author's picture; not the files of its
-comments), or `?of=<name>` for what a page that is on shows. Each request asks again whether that post or page shows
+comments), `?of=<name>` for what a page that is on shows, or `?stream=<id>` for a stream's picture and the faces in its chat. Each request asks again whether that post or page shows
 that file, so the hash alone opens nothing, and neither does another post's address. Only pictures, sound and video,
 and only files that are already on this server: a visitor makes nothing be fetched from another. They may be cached
 for ten minutes.
 
-**Link previews.** For `/p/<post>` and `/u/<name>` the server puts OpenGraph and Twitter tags into the app's page:
+**Link previews.** For `/p/<post>`, `/u/<name>`, `/live/<stream>` and a link to one thing on a page (below) the server puts OpenGraph and Twitter tags into the app's page:
 title, text, address, picture, and the page's colour. Everything is escaped, and there are tags only, so the page's
 security policy stays as it is. What isn't shown gets one and the same card, "Sign in to see this page".
+
+**One thing on a page** has an address too: `/u/<name>/art/<key>` and `/u/<name>/music/<key>`, where the key is the first 16 letters of
+the hash of the picture's or song's file, and `/u/<name>/commissions/<name of the offer>`. Apps open the page there. They hold when
+the page is put in another order, and lead to the page alone once the thing is gone from it.
 
 **Limits** are per address: see [Limits](#limits). Over them, the API answers `slow_down` and a link gets the page
 without tags.
@@ -1082,7 +1103,7 @@ shows that it wasn't added, since it would pass as new.
 ### Live streams
 
 A server that has them says `streams` among the `features` of its `welcome`. Everyone with an account can
-stream, and everyone with an account can watch. MediaMTX carries the streams beside `purrlor-server`.
+stream, and anyone can watch, also without one ("Signed out", above). MediaMTX carries the streams beside `purrlor-server`.
 
 **Going live** is when OBS starts, not something an app asks for. `get stream.setup` gives what goes into OBS:
 `address` (`rtmp://purr.example/live`) as the server and `key` as the stream key. OBS can send WebRTC instead

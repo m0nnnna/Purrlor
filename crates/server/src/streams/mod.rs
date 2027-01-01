@@ -76,9 +76,38 @@ pub enum Job {
     Coming,
 }
 
+/// Whoever watches: someone with an account, or a guest, who isn't signed in and has an ID for this one visit.
+#[derive(Clone, Copy, PartialEq)]
+struct Watcher {
+    id: Id,
+    guest: bool,
+}
+
+impl Watcher {
+    fn account(id: Id) -> Self {
+        Self { id, guest: false }
+    }
+
+    /// What the address of a live stream is signed for. A guest's opens nothing as anyone else's.
+    fn watches(self) -> &'static str {
+        if self.guest { "stream-watch-guest" } else { "stream-watch" }
+    }
+
+    fn replays(self) -> &'static str {
+        if self.guest { "stream-replay-guest" } else { "stream-replay" }
+    }
+}
+
 struct Viewer {
-    account: Id,
+    who: Watcher,
     seen: Instant,
+}
+
+/// Which streams `s` anyone on the web may see: of everyone whom no admin has hidden.
+macro_rules! shown_to_all {
+    () => {
+        "not exists (select from accounts h where h.id = s.account and (h.public_hidden or h.gone is not null))"
+    };
 }
 
 /// A stream that is live, as far as it needn't outlast a restart.
@@ -91,6 +120,8 @@ struct Live {
     viewers: HashMap<String, Viewer>,
     /// How many were told last.
     told: i64,
+    /// An admin has hidden the streamer from people who aren't signed in.
+    hidden: bool,
 }
 
 impl Live {
@@ -103,7 +134,7 @@ impl Live {
 
     /// People, not players, and not the streamer looking at their own.
     fn count(&self) -> i64 {
-        let mut people: Vec<Id> = self.viewers.values().map(|viewer| viewer.account).filter(|account| *account != self.account).collect();
+        let mut people: Vec<Id> = self.viewers.values().map(|viewer| viewer.who.id).filter(|account| *account != self.account).collect();
         people.sort_unstable();
         people.dedup();
         people.len() as i64
@@ -173,18 +204,23 @@ impl Streams {
     }
 
     /// Whether another player of this person can be let in, and if `ticket` is given, lets it in.
-    fn admit(&self, set: &Mediamtx, stream: Id, account: Id, ticket: Option<&str>) -> Result<()> {
+    fn admit(&self, set: &Mediamtx, stream: Id, who: Watcher, ticket: Option<&str>) -> Result<()> {
         let mut all = lock(&self.live);
-        let taken: f64 = all.values().map(|live| live.rate() * live.viewers.values().filter(|viewer| viewer.seen.elapsed() < SILENT).count() as f64).sum();
-        let live = all.get_mut(&stream).ok_or(Code::NotFound)?;
+        let taken = |guests: bool| -> f64 {
+            all.values().map(|live| live.rate() * live.viewers.values().filter(|viewer| viewer.seen.elapsed() < SILENT && (viewer.who.guest || !guests)).count() as f64).sum()
+        };
+        let (taken, by_guests) = (taken(false), taken(true));
+        let live = all.get_mut(&stream).filter(|live| !(who.guest && live.hidden)).ok_or(Code::NotFound)?;
         if let Some(viewer) = ticket.and_then(|ticket| live.viewers.get_mut(ticket)) {
             // Whoever is watching is never put out for someone else.
             viewer.seen = Instant::now();
             return Ok(());
         }
-        let theirs: Vec<(String, Instant)> = live.viewers.iter().filter(|(_, viewer)| viewer.account == account).map(|(ticket, viewer)| (ticket.clone(), viewer.seen)).collect();
+        let theirs: Vec<(String, Instant)> = live.viewers.iter().filter(|(_, viewer)| viewer.who == who).map(|(ticket, viewer)| (ticket.clone(), viewer.seen)).collect();
         // The streamer sees their own stream in any case.
-        let fits = account == live.account || taken + live.rate() <= f64::from(set.uplink) * 1_000_000.0 * 0.7;
+        let room = f64::from(set.uplink) * 1_000_000.0 * 0.7;
+        // Guests get half of the room at most, so that they don't keep out the people of this server.
+        let fits = who.id == live.account || taken + live.rate() <= room && (!who.guest || by_guests + live.rate() <= room / 2.0);
         // Someone who opens the page again takes their own place, once the player before has stopped.
         let instead = theirs.iter().min_by_key(|(_, seen)| *seen).filter(|(_, seen)| (theirs.len() >= PLAYERS || !fits) && seen.elapsed() >= PAUSED);
         if instead.is_none() && theirs.len() >= PLAYERS {
@@ -197,7 +233,7 @@ impl Streams {
             if let Some((old, _)) = instead {
                 live.viewers.remove(old);
             }
-            live.viewers.insert(ticket.into(), Viewer { account, seen: Instant::now() });
+            live.viewers.insert(ticket.into(), Viewer { who, seen: Instant::now() });
         }
         Ok(())
     }
@@ -397,6 +433,7 @@ struct Going {
     source: String,
     away: Option<i64>,
     ended: Option<i64>,
+    hidden: bool,
 }
 
 /// Compares what MediaMTX has with what we think is live. Whether it should be done again soon.
@@ -410,7 +447,7 @@ async fn look(app: &App, set: &Mediamtx) -> Result<bool> {
         // It carries nothing then.
         HashMap::new()
     });
-    let ours: Vec<Going> = sqlx::query_as("select id, account, at, source, away, ended from streams where ended is null or not ready order by n").fetch_all(&app.db).await?;
+    let ours: Vec<Going> = sqlx::query_as(concat!("select id, account, at, source, away, ended, not ", shown_to_all!(), " as hidden from streams s where ended is null or not ready order by n")).fetch_all(&app.db).await?;
     let mut busy = false;
     lock(&app.streams.live).retain(|id, _| ours.iter().any(|row| row.id == id.0 && row.ended.is_none()));
     for row in ours {
@@ -480,11 +517,12 @@ async fn goes_on(app: &App, set: &Mediamtx, row: &Going, path: &There) -> Result
     let too_fast = {
         let mut all = lock(&app.streams.live);
         // After a restart it isn't there yet.
-        let live = all.entry(id).or_insert_with(|| Live { account, source: source.into(), came: VecDeque::new(), viewers: HashMap::new(), told: 0 });
+        let live = all.entry(id).or_insert_with(|| Live { account, source: source.into(), came: VecDeque::new(), viewers: HashMap::new(), told: 0, hidden: false });
         if live.source != source {
             live.source = source.into();
             live.came.clear();
         }
+        live.hidden = row.hidden;
         live.measure(path.bytes);
         live.too_fast(set.bitrate)
     };
@@ -543,7 +581,7 @@ async fn begin(app: &App, set: &Mediamtx, account: Id, path: &There) -> Result<s
     ).bind(id.0).bind(account.0).bind(now()).bind(source).bind(&path.since).execute(&mut *tx).await?;
     tx.commit().await?;
     if made.rows_affected() > 0 {
-        let mut live = Live { account, source: source.into(), came: VecDeque::new(), viewers: HashMap::new(), told: 0 };
+        let mut live = Live { account, source: source.into(), came: VecDeque::new(), viewers: HashMap::new(), told: 0, hidden: false };
         live.measure(path.bytes);
         lock(&app.streams.live).insert(id, live);
         lock(&app.streams.problems).remove(&account);
@@ -739,6 +777,15 @@ fn read_ticket(app: &App, what: &str, ticket: &str) -> Option<(Id, Id)> {
     (until > now() / 1000 && signed(app, what, &[said], sig)).then_some((stream, account))
 }
 
+/// Which stream a ticket is for and whose it is, someone's or a guest's.
+fn reads(app: &App, what: fn(Watcher) -> &'static str, ticket: &str) -> Result<(Id, Watcher)> {
+    let found = [false, true].into_iter().find_map(|guest| {
+        let (stream, id) = read_ticket(app, what(Watcher { id: Id::default(), guest }), ticket)?;
+        Some((stream, Watcher { id, guest }))
+    });
+    Ok(found.ok_or(Code::NotFound)?)
+}
+
 /// For the desktop app's page, which is another site, and players that read what they play. The address is all
 /// these go by.
 fn anywhere(mut answer: Response) -> Response {
@@ -763,12 +810,12 @@ pub async fn watch(State(app): State<App>, Path((ticket, file)): Path<(String, S
 
 async fn piece(app: &App, ticket: &str, file: &str, query: &str) -> Result<Response> {
     let set = app.streaming()?;
-    let (stream, account) = read_ticket(app, "stream-watch", ticket).ok_or(Code::NotFound)?;
+    let (stream, who) = reads(app, Watcher::watches, ticket)?;
     let plain = file.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-.".contains(&byte)) && !file.starts_with('.');
     if !plain || !(file.ends_with(".m3u8") || file.ends_with(".mp4")) {
         return Err(Code::NotFound.into());
     }
-    app.streams.admit(&set, stream, account, Some(ticket))?;
+    app.streams.admit(&set, stream, who, Some(ticket))?;
     let streamer = lock(&app.streams.live).get(&stream).map(|live| live.account).ok_or(Code::NotFound)?;
     // What a player asks to wait for: a number, a part of it, and whether it needs the whole list.
     let asked: Vec<&str> = query.split('&').filter(|part| {
@@ -837,10 +884,10 @@ pub struct Named {
 
 async fn play(app: &App, ticket: &str, part: &str, name: &str, request: Request) -> Result<Response> {
     let set = app.streaming()?;
-    let (stream, _) = read_ticket(app, "stream-replay", ticket).ok_or(Code::NotFound)?;
+    let (stream, who) = reads(app, Watcher::replays, ticket)?;
     let part: i32 = part.strip_suffix(".mp4").and_then(|part| part.parse().ok()).ok_or(Code::NotFound)?;
-    let file: Option<String> = sqlx::query_scalar("select p.file from stream_parts p join streams s on s.id = p.stream where s.id = $1 and p.part = $2 and s.ended >= $3")
-        .bind(stream.0).bind(part).bind(gone_before(&set)).fetch_optional(&app.db).await?;
+    let file: Option<String> = sqlx::query_scalar(concat!("select p.file from stream_parts p join streams s on s.id = p.stream where s.id = $1 and p.part = $2 and s.ended >= $3 and (not $4 or ", shown_to_all!(), ")"))
+        .bind(stream.0).bind(part).bind(gone_before(&set)).bind(who.guest).fetch_optional(&app.db).await?;
     let path = kept(&set, stream).join(file.ok_or(Code::NotFound)?);
     let mime = "video/mp4".parse().map_err(Error::ours)?;
     let mut answer = ServeFile::new_with_mime(path, &mime).oneshot(request).await.map_err(Error::ours)?.map(Body::new);
@@ -926,11 +973,9 @@ macro_rules! rows {
 }
 
 impl Row {
-    fn stream(self, app: &App, set: &Mediamtx, opens: &mut Opens) -> Stream {
+    fn stream(self, app: &App, set: &Mediamtx) -> Stream {
         let by = self.by.person(app);
-        opens.person(&by);
         let cover: Option<File> = self.cover.and_then(|bytes| decode(&bytes).ok());
-        opens.files(&cover);
         let live = self.ended.is_none();
         let now = StreamNow { live, away: live && self.away.is_some(), viewers: if live { app.streams.viewers(Id(self.id)) } else { 0 } };
         let seconds = self.ended.map(|ended| ((ended - gone_before(set)) / 1000).max(0) as u64);
@@ -959,12 +1004,20 @@ macro_rules! lines {
 }
 
 /// Newest first in, oldest first out.
+fn plain(app: &App, rows: Vec<Said>) -> Vec<Line> {
+    rows.into_iter().rev().map(|row| Line { id: Id(row.id), n: row.n, changed: row.changed, at: row.at, by: row.by.person(app), text: row.text, deleted: row.deleted }).collect()
+}
+
 fn lines(app: &App, rows: Vec<Said>, opens: &mut Opens) -> Vec<Line> {
-    rows.into_iter().rev().map(|row| {
-        let by = row.by.person(app);
-        opens.person(&by);
-        Line { id: Id(row.id), n: row.n, changed: row.changed, at: row.at, by, text: row.text, deleted: row.deleted }
-    }).collect()
+    let lines = plain(app, rows);
+    lines.iter().for_each(|line| opens.person(&line.by));
+    lines
+}
+
+fn opened(stream: Stream, opens: &mut Opens) -> Stream {
+    opens.person(&stream.by);
+    opens.files(&stream.cover);
+    stream
 }
 
 pub async fn list(app: &App, db: &mut PgConnection, who: &Who, by: Option<Id>, before: Option<i64>) -> Result<Answer> {
@@ -979,7 +1032,7 @@ pub async fn list(app: &App, db: &mut PgConnection, who: &Who, by: Option<Id>, b
         .bind(by).bind(before.unwrap_or(i64::MAX)).bind(gone_before(&set)).bind(REPLAYS as i64 + 1).bind(who.account.0).fetch_all(&mut *db).await?;
     let more = ended.len() > REPLAYS;
     ended.truncate(REPLAYS);
-    let mut made = |rows: Vec<Row>| rows.into_iter().map(|row| row.stream(app, &set, &mut opens)).collect();
+    let mut made = |rows: Vec<Row>| rows.into_iter().map(|row| opened(row.stream(app, &set), &mut opens)).collect();
     Ok(Answer::Streams { live: made(live), ended: made(ended), more, files: opens.done() })
 }
 
@@ -989,23 +1042,69 @@ async fn find(set: &Mediamtx, db: &mut PgConnection, stream: Id) -> Result<Row> 
     row.ok_or_else(|| Code::NotFound.into())
 }
 
+/// Where someone gets the picture: the address while it is live and whether there is no room, or its replay.
+async fn ways(app: &App, set: &Mediamtx, db: &mut PgConnection, stream: &Stream, who: Watcher) -> Result<(Option<String>, bool, Vec<Replay>)> {
+    if stream.now.live {
+        let watch = format!("/api/v1/streams/watch/{}/index.m3u8", ticket(app, who.watches(), stream.id, who.id));
+        let full = app.streams.admit(set, stream.id, who, None).is_err_and(|error| error.0.code == Code::TooLarge);
+        return Ok((Some(watch), full, Vec::new()));
+    }
+    let parts: Vec<(i32, i32, i64)> = sqlx::query_as("select part, seconds, size from stream_parts where stream = $1 order by part").bind(stream.id.0).fetch_all(db).await?;
+    if parts.is_empty() {
+        return Ok((None, false, Vec::new()));
+    }
+    let ticket = ticket(app, who.replays(), stream.id, who.id);
+    let parts = parts.into_iter().map(|(part, seconds, size)| Replay { seconds: seconds as u32, size: size as u64, path: format!("/api/v1/streams/replay/{ticket}/{part}.mp4") });
+    Ok((None, false, parts.collect()))
+}
+
+/// Who is live, for anyone on the web: everyone, or one person.
+pub async fn public_list(app: &App, db: &mut PgConnection, by: Option<Uuid>) -> Result<Vec<Stream>> {
+    let Ok(set) = app.streaming() else { return Ok(Vec::new()) };
+    let rows: Vec<Row> = sqlx::query_as(rows!("s.ended is null and ($1::uuid is null or s.account = $1) order by s.n desc limit 100")).bind(by).fetch_all(&mut *db).await?;
+    let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
+    let shown: Vec<Uuid> = sqlx::query_scalar(concat!("select s.id from streams s where s.id = any($1) and ", shown_to_all!())).bind(ids).fetch_all(db).await?;
+    Ok(rows.into_iter().filter(|row| shown.contains(&row.id)).map(|row| row.stream(app, &set)).collect())
+}
+
+/// The one rule about which stream there is to see for anyone on the web.
+async fn public_row(app: &App, db: &mut PgConnection, id: Id) -> Result<(Arc<Mediamtx>, Row)> {
+    let set = app.streaming()?;
+    let shown: bool = sqlx::query_scalar(concat!("select exists (select from streams s where s.id = $1 and ", shown_to_all!(), ")")).bind(id.0).fetch_one(&mut *db).await?;
+    if !shown {
+        return Err(Code::NotFound.into());
+    }
+    let row = find(&set, db, id).await?;
+    Ok((set, row))
+}
+
+pub async fn public_one(app: &App, db: &mut PgConnection, id: Id) -> Result<Stream> {
+    let (set, row) = public_row(app, db, id).await?;
+    Ok(row.stream(app, &set))
+}
+
+/// A stream's page for someone who isn't signed in: the newest of its chat, and nothing of what one can do there.
+/// What people wrote whom an admin has hidden isn't in it.
+pub async fn public_page(app: &App, db: &mut PgConnection, id: Id) -> Result<StreamPage> {
+    let (set, row) = public_row(app, db, id).await?;
+    let at = row.last;
+    let stream = row.stream(app, &set);
+    let said: Vec<Said> = sqlx::query_as(lines!("not l.deleted and not a.public_hidden and a.gone is null order by l.n desc limit $2")).bind(id.0).bind(LINES as i64).fetch_all(&mut *db).await?;
+    let (watch, full, replay) = ways(app, &set, db, &stream, Watcher { id: Id::new(), guest: true }).await?;
+    Ok(StreamPage { stream, watch, full, replay, lines: plain(app, said), more: false, at, moderator: false, muted: None, files: Addresses::default() })
+}
+
 pub async fn page(app: &App, db: &mut PgConnection, who: &Who, id: Id) -> Result<Answer> {
     let set = app.streaming()?;
     let mut opens = Opens::new(app, who.account);
     let row = find(&set, db, id).await?;
     let (at, streamer) = (row.last, Id(row.by.account));
-    let stream = row.stream(app, &set, &mut opens);
+    let stream = opened(row.stream(app, &set), &mut opens);
     let (mut said, more) = before(db, id, i64::MAX).await?;
-    let (moderator, live) = (streamer == who.account || who.admin, stream.now.live);
+    let moderator = streamer == who.account || who.admin;
     let muted: Option<Option<i64>> = sqlx::query_scalar("select until from stream_mutes where streamer = $1 and account = $2 and coalesce(until > $3, true)").bind(streamer.0).bind(who.account.0).bind(now()).fetch_optional(&mut *db).await?;
     let muted = muted.filter(|_| !moderator).map(|until| until.map_or(0, |until| ((until - now()) / 1000).max(1) as u64));
-    let parts: Vec<(i32, i32, i64)> = if live { Vec::new() } else { sqlx::query_as("select part, seconds, size from stream_parts where stream = $1 order by part").bind(id.0).fetch_all(&mut *db).await? };
-    let replay = if parts.is_empty() { Vec::new() } else {
-        let ticket = ticket(app, "stream-replay", id, who.account);
-        parts.into_iter().map(|(part, seconds, size)| Replay { seconds: seconds as u32, size: size as u64, path: format!("/api/v1/streams/replay/{ticket}/{part}.mp4") }).collect()
-    };
-    let watch = live.then(|| format!("/api/v1/streams/watch/{}/index.m3u8", ticket(app, "stream-watch", id, who.account)));
-    let full = live && app.streams.admit(&set, id, who.account, None).is_err_and(|error| error.0.code == Code::TooLarge);
+    let (watch, full, replay) = ways(app, &set, db, &stream, Watcher::account(who.account)).await?;
     let lines = lines(app, std::mem::take(&mut said), &mut opens);
     Ok(Answer::Stream(Box::new(StreamPage { stream, watch, full, replay, lines, more, at, moderator, muted, files: opens.done() })))
 }

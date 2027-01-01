@@ -11,7 +11,7 @@ app keeps data for it, its import (`docs/importing.md`).
 - [x] NSFW channels: a tag in the list, and a warning the first time
 - [x] Dragging channels and categories, and one's own order of Spaces on the rail
 - [x] Finding public Spaces on other servers
-- [ ] Welcome guide for a new account, and opening it again
+- [x] Welcome guide for a new account, and opening it again
 
 ## Chat
 - [x] Reminders for messages, and a page that lists them
@@ -41,7 +41,7 @@ app keeps data for it, its import (`docs/importing.md`).
 - [x] Commissions on a page: offers, requests, and hearing of them
 - [x] Lists of videos on a page
 - [x] Tagging people in pictures
-- [ ] A link to one picture, song or kind of commission on a page
+- [x] A link to one picture, song or kind of commission on a page
 
 ## Calls
 - [x] Watch Together and Listen Together
@@ -58,11 +58,15 @@ app keeps data for it, its import (`docs/importing.md`).
 - [x] The clock above the members
 
 ## Visitors and new people
-- [ ] Pages of streams and videos for people who aren't signed in, and how many are online
-- [ ] Trying it without an account (the tour with made-up data)
+- [x] Pages of streams and videos for people who aren't signed in, and how many are online
+- [x] Trying it without an account (the tour with made-up data)
 
 ## Running a server
-- [ ] Signing up with a confirmed email address
+- [x] Signing up with a confirmed email address
+- [x] Sign-up codes
+- [ ] `purrlor media move`: uploads on another folder or disk
+- [ ] `purrlor streams`: which there are, ending, deleting and exporting one
+- [ ] `purrlor takedown`: a file that nobody is given any more, whoever uses it
 - [ ] `purrlor errors` and `purrlor metrics`
 - [x] Bug reports, badges and the server's emotes in Server admin
 

@@ -4,21 +4,16 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use purrlor_core::protocol::{Code, Failure, Feed, Post, Profile, PublicPosts, PublicProfile};
+use purrlor_core::{now, protocol::{Code, Feed, Post, Profile, PublicPosts, PublicProfile, PublicStreams}};
 
 use crate::{
-    card::Card, files::{self, Viewer}, host, profile::{Banner, colour}, sign_in::SignIn, social::{self, Face, Visitor, called},
-    state::{At, Open, use_app}, themed::{On, Parts, Themed, is_empty}, words,
+    card::Card, files::{self, Viewer}, host, live::{self, Lists}, people, profile::{Banner, colour}, sign_in::SignIn, social::{self, Closed, Face, OnlineNow, Visitor, called, get},
+    state::{At, Open, use_app}, stream::StreamScreen, themed::{On, Parts, Themed, is_empty, use_pointed}, words,
 };
 
 /// Whether there is something here for someone who isn't signed in.
 pub fn shows(at: &At) -> bool {
-    matches!(at, At::Feed(Feed::Everyone) | At::Post(_) | At::Person(_))
-}
-
-async fn get<T: serde::de::DeserializeOwned>(path: String) -> Result<T, Failure> {
-    let answer = host::request("GET", &path, None).await?;
-    host::from_json(&answer).map_err(|_| Code::Unknown.into())
+    matches!(at, At::Feed(Feed::Everyone) | At::Post(_) | At::Person(_) | At::Live(_))
 }
 
 #[component]
@@ -26,6 +21,8 @@ pub fn Public(onin: EventHandler<()>) -> Element {
     use_context_provider(|| Visitor);
     social::provide();
     crate::nsfw::provide();
+    live::provide();
+    people::provide_blocked();
     let app = use_app();
     // Whether they asked to get in, and then whether to make an account.
     let mut asking = use_signal(|| None::<bool>);
@@ -63,11 +60,32 @@ pub fn Public(onin: EventHandler<()>) -> Element {
     }
 }
 
+/// Who is live: everyone, or one person.
+#[component]
+fn LiveNow(#[props(default)] author: String) -> Element {
+    let addresses = use_context::<files::Addresses>();
+    let mut list = use_signal(|| None::<Rc<Lists>>);
+    use_future(move || {
+        let path = if author.is_empty() { "public/streams".to_owned() } else { format!("public/streams?author={author}") };
+        async move {
+            // A server without streams has none, and the posts are there all the same.
+            if let Ok(found) = get::<PublicStreams>(path).await {
+                addresses.take(found.files);
+                list.set(Some(Rc::new(Lists { live: found.live, at: now(), ..Lists::default() })));
+            }
+        }
+    });
+    rsx! { live::LiveNow { list } }
+}
+
 #[component]
 fn Place(at: At, sign_in: EventHandler<()>) -> Element {
     // A profile has a look of its own, around all of it.
     if let At::Person(name) = at {
         return rsx! { Theirs { name, sign_in } };
+    }
+    if let At::Live(id) = at {
+        return rsx! { StreamScreen { id, sign_in } };
     }
     rsx! {
         div { class: "feed", tabindex: "0",
@@ -77,6 +95,8 @@ fn Place(at: At, sign_in: EventHandler<()>) -> Element {
                     _ => rsx! {
                         h1 { "Public posts" }
                         p { class: "quiet", "Posts anyone on Purrlor chose to share with the whole web. Everything else stays behind sign-in." }
+                        OnlineNow {}
+                        LiveNow {}
                         List {}
                     },
                 }
@@ -157,20 +177,6 @@ fn One(id: String) -> Element {
     }
 }
 
-/// The one answer for every reason something isn't shown.
-#[component]
-fn Closed(sign_in: Option<EventHandler<()>>) -> Element {
-    rsx! {
-        div { class: "end",
-            h1 { "Sign in to see this page" }
-            p { class: "quiet", "This page isn’t shown to people who aren’t signed in." }
-            if let Some(sign_in) = sign_in {
-                button { class: "main", r#type: "button", onclick: move |_| sign_in.call(()), "Sign in" }
-            }
-        }
-    }
-}
-
 #[component]
 fn Theirs(name: String, sign_in: EventHandler<()>) -> Element {
     let addresses = use_context::<files::Addresses>();
@@ -200,6 +206,7 @@ fn Page(profile: Rc<Profile>, name: String) -> Element {
     let tint = colour(&profile.color).map(|color| format!("--tint:{color}")).unwrap_or_default();
     // Where there is no room beside the posts, the page is behind a button.
     let mut parts = use_signal(|| false);
+    use_pointed(&person.name, move || parts.set(true));
     rsx! {
         Themed { style: profile.style.clone(), page: profile.page.clone(), about: On::of(app, &person, true), parts_shown: parts(),
             div { class: "feed", tabindex: "0",
@@ -228,6 +235,7 @@ fn Page(profile: Rc<Profile>, name: String) -> Element {
                     if parts() {
                         Parts { page: profile.page.clone() }
                     } else {
+                        LiveNow { author: name.clone() }
                         h2 { "Posts" }
                         List { author: name }
                     }

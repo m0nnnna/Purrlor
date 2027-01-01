@@ -44,6 +44,7 @@ aes = "0.9"
 aes-gcm = "0.11"
 ctr = "0.10"
 hkdf = "0.13"
+lettre = { version = "0.11.27", default-features = false, features = ["aws-lc-rs", "builder", "smtp-transport", "tokio1-rustls", "webpki-roots"] }
 
 [features]
 # Lets tests point embeds at a page on this machine. Never on in what ships.

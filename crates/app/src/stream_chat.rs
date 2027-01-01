@@ -51,7 +51,7 @@ fn now_or_never(app: App, action: Action) {
 
 /// `muted` is for how long they can't write, or 0 for good, as of `asked`. `again` asks for the page anew.
 #[component]
-pub fn Chat(stream: Id, streamer: Id, moderator: bool, muted: Option<u64>, asked: i64, live: bool, room: Memo<Option<Rc<Room>>>, again: Callback<()>) -> Element {
+pub fn Chat(stream: Id, streamer: Id, moderator: bool, muted: Option<u64>, asked: i64, live: bool, room: Memo<Option<Rc<Room>>>, again: Callback<()>, sign_in: Option<EventHandler<()>>) -> Element {
     let app = use_app();
     let list = use_hook(|| format!("chat-{}", Id::new()));
     let mut start = use_signal(|| None::<i64>);
@@ -141,6 +141,8 @@ pub fn Chat(stream: Id, streamer: Id, moderator: bool, muted: Option<u64>, asked
             }
             if !live {
                 p { class: "composer closed", "The stream is over. Nobody can write any more." }
+            } else if let Some(sign_in) = sign_in {
+                p { class: "composer closed", button { class: "link", r#type: "button", onclick: move |_| sign_in.call(()), "Sign in" } " to write here." }
             } else if let Some(seconds) = muted {
                 for key in [asked] {
                     Muted { key: "{key}", seconds, asked, again }

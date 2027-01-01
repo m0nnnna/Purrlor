@@ -7,7 +7,7 @@ use purrlor_core::{Status, protocol::{Answer, Code, Feed, Post, Profile as Their
 
 use crate::{
     card::Card, dms, feed::FeedList, people::BlockButton, files, live::{self, LiveNow, Past}, social::{Face, Portrait, Known, Show, Social, To, Who, called, handle, home, use_social},
-    state::{App, At, Open, use_app}, themed::{On, Parts, Themed, is_empty}, ui::{Dialog, Icon}, words,
+    state::{App, At, Open, use_app}, themed::{On, Parts, Themed, is_empty, use_pointed}, ui::{Dialog, Icon}, words,
 };
 
 const TABS: [&str; 5] = ["Posts", "Pictures", "Videos", "Likes", "Page"];
@@ -59,6 +59,20 @@ pub fn Profile(name: String) -> Element {
     });
     let account = use_memo(move || known().map(|known| known.profile.person.account));
     let theirs = live::use_theirs(account);
+    // A link to something on their page opens that.
+    let whose = name.clone();
+    let mut linked = use_signal(|| false);
+    use_pointed(&name, move || linked.set(true));
+    use_effect(move || {
+        // Once it is there, and only once: then they may go to another tab.
+        if linked() && known.read().is_some() {
+            linked.set(false);
+            let mut profiles = social.profiles;
+            if let Some(known) = profiles.write().iter_mut().find(|known| known.name == whose) {
+                known.tab = "Page";
+            }
+        }
+    });
     let Some(known) = known() else {
         return rsx! {
             div { class: "feed", tabindex: "0", div { class: "column", div { class: "end",

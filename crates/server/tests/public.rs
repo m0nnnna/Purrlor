@@ -305,6 +305,18 @@ async fn links_say_only_what_anyone_may_see(db: PgPool) {
     switch(&server, &mochi.token, true).await;
     let (_, page) = visit(&server, "/u/mochi").await;
     assert!(page.contains("&lt;b&gt;bio&lt;/b&gt;") && page.contains("content=\"#aa00bb\"") && !page.contains("<b>"), "{page}");
+
+    // One picture on a page: its own title and picture. One that is mature, or isn't there, says no more than the page.
+    let (art, spicy) = (upload(&server, &mochi.token, &png(8, 8, 2)).await, upload(&server, &mochi.token, &png(8, 8, 3)).await);
+    let piece = |file: &File, title: &str, mature| Piece { file: file.clone(), title: title.into(), mature, ..Piece::default() };
+    let blocks = Page(vec![PageBlock::Gallery { title: String::new(), side: Side::Left, albums: vec![Album { pieces: vec![piece(&art, "Nap <3", false), piece(&spicy, "Secret", true)], ..Album::default() }] }]);
+    mochi.ok(Action::ProfileChange { display: None, bio: None, color: None, avatar: None, banner: None, page: Some(blocks), style: None, plain: false }).await;
+    let of = async |file: &File| visit(&server, &format!("/u/mochi/art/{}", &file.hash()[..16])).await.1;
+    let card = of(&art).await;
+    assert!(card.contains("og:title\" content=\"Nap &lt;3 · Mochi &lt;3 (@mochi:purr.example)\"") && card.contains(&format!("/media/{}?of=mochi", art.media)), "{card}");
+    for other in [of(&spicy).await, visit(&server, "/u/mochi/art/0123456789abcdef").await.1, visit(&server, "/u/mochi/art/").await.1] {
+        assert!(!other.contains("Secret") && !other.contains(spicy.hash()), "{other}");
+    }
 }
 
 #[sqlx::test]

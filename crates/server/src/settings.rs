@@ -6,12 +6,18 @@ use purrlor_protocol::{Code, is_project};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgPool};
 
-use crate::{App, Config, Limits, Mediamtx, error::{Error, Result}};
+use crate::{App, Config, Limits, Mediamtx, auth::{seal, unseal}, error::{Error, Result}, mail::{Mail, address, is_server}};
 
 /// As it is stored. What is missing was never set.
 #[derive(FromRow, Clone, Default)]
 struct Kept {
     sign_up: Option<bool>,
+    sign_up_code: Option<String>,
+    sign_up_email: Option<bool>,
+    mail_server: Option<String>,
+    mail_user: Option<String>,
+    mail_password: Option<Vec<u8>>,
+    mail_from: Option<String>,
     upload_mb: Option<i32>,
     video_mb: Option<i32>,
     calls: Option<bool>,
@@ -29,6 +35,11 @@ struct Kept {
 #[derive(Clone)]
 pub struct Now {
     pub sign_up: bool,
+    /// What one has to know to make an account. Nothing if that is empty.
+    pub sign_up_code: String,
+    /// Whether one needs an address, which is confirmed.
+    pub sign_up_email: bool,
+    pub mail: Option<Mail>,
     /// The largest file, and the largest of a video post, in bytes.
     pub upload: u64,
     pub video: u64,
@@ -65,7 +76,16 @@ impl Now {
             set.room = kept.replays_gb.and_then(|room| u64::try_from(room).ok()).map_or(set.room, |room| room << 30);
             Arc::new(set)
         });
+        let mail = kept.mail_server.filter(|server| !server.is_empty()).and_then(|server| server.parse().ok()).map(|server| Mail {
+            server,
+            user: kept.mail_user.unwrap_or_default(),
+            password: kept.mail_password.and_then(|sealed| unseal(&config.secret, &sealed)).and_then(|plain| String::from_utf8(plain).ok()).unwrap_or_default(),
+            from: kept.mail_from.unwrap_or_default(),
+        });
         Self {
+            sign_up_code: kept.sign_up_code.unwrap_or_default(),
+            sign_up_email: kept.sign_up_email.unwrap_or_default(),
+            mail,
             sign_up: kept.sign_up.unwrap_or(config.sign_up),
             upload: bytes(kept.upload_mb, config.limits.upload),
             video: bytes(kept.video_mb, config.limits.video),
@@ -108,7 +128,7 @@ impl Settings {
 }
 
 async fn read(config: &Config, db: &PgPool) -> sqlx::Result<Now> {
-    let kept: Kept = sqlx::query_as("select sign_up, upload_mb, video_mb, calls, streams, stream_address, stream_kbps, streams_most, uplink_mbps, replay_hours, replays_gb, bug_projects from settings").fetch_one(db).await?;
+    let kept: Kept = sqlx::query_as("select sign_up, sign_up_code, sign_up_email, mail_server, mail_user, mail_password, mail_from, upload_mb, video_mb, calls, streams, stream_address, stream_kbps, streams_most, uplink_mbps, replay_hours, replays_gb, bug_projects from settings").fetch_one(db).await?;
     Ok(Now::of(config, kept))
 }
 
@@ -117,6 +137,13 @@ async fn read(config: &Config, db: &PgPool) -> sqlx::Result<Now> {
 #[serde(deny_unknown_fields)]
 pub struct Shown {
     pub sign_up: bool,
+    pub sign_up_code: String,
+    pub sign_up_email: bool,
+    pub mail_server: String,
+    pub mail_user: String,
+    /// Never what it is, only `KEPT` if there is one.
+    pub mail_password: String,
+    pub mail_from: String,
     pub upload_mb: u32,
     pub video_mb: u32,
     pub calls: bool,
@@ -130,12 +157,22 @@ pub struct Shown {
     pub bug_projects: String,
 }
 
+/// Stands for the password that is kept.
+const KEPT: &str = "********";
+
 pub fn shown(app: &App) -> Shown {
     let now = app.settings.now();
     let streams = now.mediamtx.as_ref();
     let small = |number: u64| u32::try_from(number).unwrap_or(u32::MAX);
+    let mail = now.mail.as_ref();
     Shown {
         sign_up: now.sign_up,
+        sign_up_code: now.sign_up_code.clone(),
+        sign_up_email: now.sign_up_email,
+        mail_server: mail.map(|mail| mail.server.as_str().trim_end_matches('/').to_owned()).unwrap_or_default(),
+        mail_user: mail.map(|mail| mail.user.clone()).unwrap_or_default(),
+        mail_password: mail.filter(|mail| !mail.password.is_empty()).map(|_| KEPT.into()).unwrap_or_default(),
+        mail_from: mail.map(|mail| mail.from.clone()).unwrap_or_default(),
         upload_mb: small(now.upload >> 20),
         video_mb: small(now.video >> 20),
         calls: now.calls,
@@ -168,6 +205,24 @@ pub async fn change(app: &App, new: serde_json::Map<String, serde_json::Value>, 
     if !within(new.upload_mb, 1, 4096) || !within(new.video_mb, 1, 4096) {
         return Err(Code::BadRequest.into());
     }
+    for field in [&mut new.sign_up_code, &mut new.mail_server, &mut new.mail_user, &mut new.mail_from] {
+        *field = field.trim().to_owned();
+    }
+    if new.sign_up_code.len() > 100 || new.sign_up_code.chars().any(|c| c.is_whitespace() || c.is_control()) || new.mail_user.len() > 300 || new.mail_password.len() > 1000 {
+        return Err(Code::BadRequest.into());
+    }
+    if new.mail_server.is_empty() {
+        // Without a mail server nobody could confirm anything.
+        if new.sign_up_email {
+            return Err(Code::BadRequest.into());
+        }
+        (new.mail_user, new.mail_password, new.mail_from) = Default::default();
+    } else if !is_server(&new.mail_server) || address(&new.mail_from).is_none() {
+        return Err(Code::BadRequest.into());
+    } else if new.mail_server != old.mail_server && new.mail_password == KEPT && !old.mail_password.is_empty() {
+        // The password of one server isn't given to another.
+        return Err(Code::BadRequest.into());
+    }
     let (calls, streams) = (app.config.voice.is_some(), app.config.streams.is_some());
     if (new.calls && !calls) || (new.streams && !streams) {
         return Err(Code::NotFound.into());
@@ -189,6 +244,16 @@ pub async fn change(app: &App, new: serde_json::Map<String, serde_json::Value>, 
     }
     let switched = |on: bool| if on { "on" } else { "off" };
     put!(sign_up, bool, format!("signing up turned {}", switched(new.sign_up)));
+    put!(sign_up_code, String, if new.sign_up_code.is_empty() { "signing up needs no code any more".into() } else { "new code to sign up with".to_owned() });
+    put!(sign_up_email, bool, format!("confirming an address to sign up turned {}", switched(new.sign_up_email)));
+    put!(mail_server, String, if new.mail_server.is_empty() { "mail server taken out".into() } else { format!("mail server set to {}", new.mail_server) });
+    put!(mail_user, String, "user of the mail server changed".to_owned());
+    put!(mail_from, String, format!("mail is sent from {}", new.mail_from));
+    if new.mail_password != old.mail_password {
+        let sealed = (!new.mail_password.is_empty()).then(|| seal(&app.config.secret, new.mail_password.as_bytes()));
+        sqlx::query("update settings set mail_password = $1").bind(sealed).execute(&mut *tx).await?;
+        said.push("password of the mail server changed".into());
+    }
     put!(bug_projects, String, format!("projects for bug reports set to {}", if new.bug_projects.is_empty() { "none" } else { &new.bug_projects }));
     put!(upload_mb, i32, format!("largest file set to {} MB", new.upload_mb));
     put!(video_mb, i32, format!("largest video set to {} MB", new.video_mb));

@@ -49,6 +49,8 @@ export async function start(what, more = {}, build = 'debug', program = join(her
       assert(tries < 100, 'the server starts');
       await new Promise((done) => setTimeout(done, 100));
     }
+    // Nobody is shown the welcome guide, which would be in the way of what is tested. Older servers have none.
+    sql("do $$ begin alter table accounts alter column welcomed set default true; exception when undefined_column then null; end $$");
   };
   const down = async (signal) => {
     if (!running || running.exitCode !== null || running.signalCode !== null) return running?.exitCode;
@@ -90,6 +92,33 @@ export async function passkeyDevice(page, verified = true) {
   await devtools.send('WebAuthn.addVirtualAuthenticator', {
     options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: verified, automaticPresenceSimulation: true },
   });
+}
+
+/** A mail server that only keeps what it gets, as `{ to, text }`. */
+export async function mailbox() {
+  const mails = [];
+  const there = createServer((socket) => {
+    let [rest, to, text, inside] = ['', '', '', false];
+    socket.on('error', () => {});
+    socket.write('220 here\r\n');
+    socket.on('data', (data) => {
+      const lines = (rest + data).split('\r\n');
+      rest = lines.pop();
+      for (const line of lines) {
+        if (inside && line !== '.') {
+          text += `${line}\n`;
+          continue;
+        }
+        if (inside) mails.push({ to, text });
+        if (line.startsWith('RCPT TO:')) to = line.slice(9, -1);
+        inside = line === 'DATA';
+        if (inside) text = '';
+        socket.write(inside ? '354 go on\r\n' : '250 yes\r\n');
+      }
+    });
+  });
+  await new Promise((done) => there.listen(0, '127.0.0.1', done));
+  return { address: `smtp://127.0.0.1:${there.address().port}`, mails, close: () => there.close() };
 }
 
 /** These browsers have no graphics card, and the app would draw less in them. It is to be tested as most people see it. */

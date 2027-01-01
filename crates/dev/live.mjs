@@ -309,6 +309,55 @@ const parts = {
     await sending.kill();
   },
 
+  /** Someone who isn't signed in: who is live, the stream, its chat to read, and the replay. */
+  async visitor(on) {
+    const ivy = await on.signUp('ivy');
+    const setup = await on.goLive(ivy, 'Open window');
+    const sending = obs(setup);
+    await setup.window.getByText("You're live.", { exact: true }).waitFor({ timeout: 30_000 });
+    await on.go(ivy, '/everyone');
+    await ivy.getByText('1 online').waitFor();
+    await shot(ivy, 'online-now');
+    await on.go(ivy, `/live/${on.id('ivy')}`);
+    const guest = await on.device('guest');
+    await on.go(guest, '/everyone');
+    await guest.getByText('1 online').waitFor();
+    await card(guest, 'Open window').waitFor();
+    await both(guest, 'visitor-live-now');
+    await card(guest, 'Open window').getByRole('link', { name: 'Open window' }).click();
+    await guest.waitForURL(`${on.origin}/live/*`);
+    await moves(guest, 'the stream plays');
+    await ivy.getByText('1 watching').first().waitFor({ timeout: 20_000 });
+    await say(ivy, 'welcome, whoever you are');
+    await said(guest, 'welcome, whoever you are').waitFor({ timeout: 15_000 });
+    await moves(guest, 'news of the chat leaves the player alone');
+    assert.equal(await field(guest, 'Say something').count(), 0);
+    assert.equal(await guest.getByRole('button', { name: /Report|End the stream|Delete|Options/ }).count(), 0, 'nothing to do but watch');
+    await both(guest, 'visitor-stream');
+    const phone = await on.device('guest on a phone', { viewport: { width: 390, height: 780 } });
+    await on.go(phone, `/live/${on.id('ivy')}`);
+    await moves(phone, 'it plays on a phone');
+    await shot(phone, 'visitor-stream-phone');
+    assert.equal(await phone.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, 'nothing sticks out');
+    const preview = await (await fetch(`${on.origin}/live/${on.id('ivy')}`)).text();
+    assert.match(preview, /<meta property="og:title" content="Open window">/);
+    on.step('who is live, the stream and its chat, without an account');
+
+    await button(ivy, 'End the stream').click();
+    await button(dialog(ivy, 'End the stream?'), 'End it').click();
+    await sending.kill();
+    await guest.getByText('The stream is over.', { exact: true }).waitFor({ timeout: 30_000 });
+    await button(guest, 'Watch the replay').click({ timeout: 60_000 });
+    await moves(guest, 'the replay plays');
+    await shot(guest, 'visitor-replay');
+    on.sql("update accounts set public_hidden = true where name = 'ivy'");
+    await guest.reload();
+    await guest.getByRole('heading', { name: 'Sign in to see this page' }).waitFor();
+    await button(guest, 'Sign in').last().click();
+    await field(guest, 'Password').waitFor();
+    on.step('the replay, until an admin hides them');
+  },
+
   /** The player: paused, left, an address that stopped working and a format it can't play. */
   async player(on) {
     const pia = await on.signUp('pia');

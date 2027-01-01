@@ -18,6 +18,7 @@ mod listen;
 mod live;
 mod log;
 mod manage;
+mod mail;
 mod media;
 mod mine;
 mod notify;
@@ -67,8 +68,10 @@ fn link_pages(folder: std::sync::Arc<std::path::Path>) -> Router<App> {
             Err(error) => error.into_response(),
         }
     }
-    let other = folder.clone();
+    let (other, third, fourth) = (folder.clone(), folder.clone(), folder.clone());
     Router::new()
+        .route("/u/{name}/{what}/{key}", get(move |State(app): State<App>, auth::sessions::Address(address): auth::sessions::Address, Parts((name, what, key)): Parts<(String, String, String)>| async move { give(app, &fourth, address, public::Link::Thing(name, what, key)).await }))
+        .route("/live/{id}", get(move |State(app): State<App>, auth::sessions::Address(address): auth::sessions::Address, Parts(id): Parts<String>| async move { give(app, &third, address, public::Link::Stream(id)).await }))
         .route("/p/{id}", get(move |State(app): State<App>, auth::sessions::Address(address): auth::sessions::Address, Parts(id): Parts<String>| async move { give(app, &folder, address, public::Link::Post(id)).await }))
         .route("/u/{name}", get(move |State(app): State<App>, auth::sessions::Address(address): auth::sessions::Address, Parts(name): Parts<String>| async move { give(app, &other, address, public::Link::Person(name)).await }))
 }
@@ -92,6 +95,7 @@ pub struct Inner {
     here: here::People,
     webauthn: Webauthn,
     tickets: auth::Tickets,
+    joining: auth::Joining,
     buckets: tries::Buckets,
     guesses: tries::Guesses,
     nobody: String,
@@ -145,7 +149,7 @@ impl App {
         let (streams, about) = streams::Streams::new(config.streams.as_ref())?;
         let peers = peers::Peers::new(&config)?;
         let settings = settings::Settings::new(&config, &db).await.map_err(|error| format!("the settings: {error}"))?;
-        let app = Self(Arc::new(Inner { config, settings, db, hub: Default::default(), here: Default::default(), webauthn, tickets: Default::default(), buckets: Default::default(), guesses: Default::default(), nobody, shaping: Default::default(), files, embeds, push, notifier, voice, streams, peers }));
+        let app = Self(Arc::new(Inner { config, settings, db, hub: Default::default(), here: Default::default(), webauthn, tickets: Default::default(), joining: Default::default(), buckets: Default::default(), guesses: Default::default(), nobody, shaping: Default::default(), files, embeds, push, notifier, voice, streams, peers }));
         Ok((app, (jobs, rooms, about)))
     }
 
@@ -216,6 +220,9 @@ impl App {
             .route("/api/v1/public/feed", get(public::feed))
             .route("/api/v1/public/posts/{id}", get(public::post))
             .route("/api/v1/public/profiles/{name}", get(public::profile))
+            .route("/api/v1/public/streams", get(public::streams))
+            .route("/api/v1/public/streams/{id}", get(public::stream))
+            .route("/api/v1/public/online", get(public::online))
             .route("/api/v1/auth/public-page", get(public::switch).put(public::set_switch))
             .merge(pages)
             .route("/api/v1/live", get(live::connect))
@@ -284,7 +291,8 @@ impl App {
 
 /// What an app needs to know before anyone has signed in.
 async fn about(axum::extract::State(app): axum::extract::State<App>) -> axum::Json<serde_json::Value> {
-    axum::Json(serde_json::json!({ "domain": app.config.domain, "protocol": purrlor_protocol::PROTOCOL, "sign_up": app.settings.now().sign_up, "old_app": app.config.old_app }))
+    let settings = app.settings.now();
+    axum::Json(serde_json::json!({ "domain": app.config.domain, "protocol": purrlor_protocol::PROTOCOL, "sign_up": settings.sign_up, "sign_up_code": !settings.sign_up_code.is_empty(), "sign_up_email": settings.sign_up_email, "old_app": app.config.old_app }))
 }
 
 async fn healthy(axum::extract::State(app): axum::extract::State<App>) -> error::Result<&'static str> {

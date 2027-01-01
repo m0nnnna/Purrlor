@@ -79,6 +79,7 @@ mod voice;
 mod video;
 #[cfg(target_family = "wasm")]
 mod visitor;
+mod welcome;
 mod words;
 mod write;
 mod yours;

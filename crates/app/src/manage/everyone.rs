@@ -126,7 +126,7 @@ fn Given(badge: Value, change: Callback<(&'static str, String, Value)>, onask: E
             }
         }
     };
-    let drop = Sure { title: format!("Delete {letters}?"), about: "Everyone who has this badge loses it.", yes: "Delete", method: "DELETE", path: format!("admin/badges/{id}"), body: Value::Null, reason: false, danger: true };
+    let drop = Sure { title: format!("Delete {letters}?"), about: "Everyone who has this badge loses it.", yes: "Delete", method: "DELETE", path: format!("admin/badges/{id}"), body: Value::Null, reason: None, danger: true };
     rsx! {
         li { class: "given", "aria-label": "{letters}",
             div {
@@ -212,7 +212,7 @@ pub fn Bugs() -> Element {
                                 if done.is_some() {
                                     button { class: "link", r#type: "button", onclick: move |_| reopen(id.clone()), "Open again" }
                                 } else {
-                                    button { class: "link", r#type: "button", onclick: move |_| sure.set(Some(Sure { title: "Is it resolved?".into(), about: "It leaves the list of open ones. You can open it again.", yes: "Resolved", method: "PUT", path: format!("admin/bugs/{id}"), body: json!({ "open": false }), reason: true, danger: false })), "Resolve" }
+                                    button { class: "link", r#type: "button", onclick: move |_| sure.set(Some(Sure { title: "Is it resolved?".into(), about: "It leaves the list of open ones. You can open it again.", yes: "Resolved", method: "PUT", path: format!("admin/bugs/{id}"), body: json!({ "open": false }), reason: Some(super::WHY), danger: false })), "Resolve" }
                                 }
                             }
                         }

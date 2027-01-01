@@ -40,6 +40,11 @@ pub fn SignIn(onin: EventHandler<()>, #[props(default)] making: bool, onback: Op
     let server = use_resource(|| async { host::request("GET", "server", None).await.unwrap_or_default() });
     let about = server().unwrap_or_default();
     let (domain, open) = (about["domain"].as_str().unwrap_or_default().to_owned(), about["sign_up"] == true);
+    // What this server wants to know besides a name and a password.
+    let (with_code, with_email) = (about["sign_up_code"] == true, about["sign_up_email"] == true);
+    let (code, email) = (use_signal(String::new), use_signal(String::new));
+    // An account that is made once the code in a mail is here.
+    let mut confirming = use_signal(|| None::<String>);
 
     let passkey = move |ticket: Option<String>| async move {
         busy.set(true);
@@ -59,7 +64,12 @@ pub fn SignIn(onin: EventHandler<()>, #[props(default)] making: bool, onback: Op
         busy.set(true);
         wrong.set(String::new());
         let path = if making() { "auth/sign-up" } else { "auth/login" };
-        match host::request("POST", path, Some(json!({ "name": name(), "password": password(), "app": host::app_name() }))).await {
+        let mut asked = json!({ "name": name(), "password": password(), "app": host::app_name() });
+        if making() {
+            (asked["code"], asked["email"]) = (code().into(), email().into());
+        }
+        match host::request("POST", path, Some(asked)).await {
+            Ok(answer) if answer["confirm"].is_string() => confirming.set(answer["confirm"].as_str().map(str::to_owned)),
             Ok(answer) => {
                 password.set(String::new());
                 match answer["ticket"].as_str() {
@@ -72,6 +82,9 @@ pub fn SignIn(onin: EventHandler<()>, #[props(default)] making: bool, onback: Op
             }
             Err(failure) => wrong.set(match (failure.code, making()) {
                 (Code::Conflict, true) => "That name is taken.".into(),
+                (Code::SignedOut, true) => "That sign-up code isn't right.".into(),
+                (Code::HomeOffline, true) if with_email => "The mail with your code couldn't be sent. Try again in a while.".into(),
+                (Code::BadRequest, true) if with_email && !email().contains('@') => "That isn't an email address.".into(),
                 (Code::BadRequest, true) => "Use 2 to 32 letters, digits, dots, dashes or underscores for the name, and at least 8 characters for the password.".into(),
                 (Code::SlowDown, _) => words::failure(&failure),
                 (code, _) => why(code).into(),
@@ -83,12 +96,21 @@ pub fn SignIn(onin: EventHandler<()>, #[props(default)] making: bool, onback: Op
     if let Some((steps, ticket)) = second() {
         return rsx! { Second { steps, ticket, onin, onback: move |()| second.set(None) } };
     }
+    if let Some(ticket) = confirming() {
+        return rsx! { ConfirmEmail { ticket, email: email(), onin, onback: move |()| confirming.set(None) } };
+    }
     let password_kind = if making() { "new-password" } else { "current-password" };
     rsx! {
         Gate { title: if making() { "Make an account" } else { "Sign in" },
             form { onsubmit: submit,
                 Field { label: "Name", value: name, autocomplete: "username", focus: true, hint: if domain.is_empty() { String::new() } else { format!("on {domain}") } }
                 Field { label: "Password", value: password, kind: "password", autocomplete: password_kind }
+                if making() && with_email {
+                    Field { label: "Email address", value: email, kind: "email", autocomplete: "email", hint: "You get a code there. Only the people who run this server can see the address." }
+                }
+                if making() && with_code {
+                    Field { label: "Sign-up code", value: code, most: 100, hint: "From the people who run this server." }
+                }
                 if !wrong().is_empty() {
                     p { class: "wrong", role: "alert", "{wrong}" }
                 }
@@ -102,9 +124,49 @@ pub fn SignIn(onin: EventHandler<()>, #[props(default)] making: bool, onback: Op
                     if making() { "I have an account" } else { "Make an account" }
                 }
             }
+            button { class: "link", r#type: "button", onclick: move |_| crate::page::call("lookAround", &[json!(true)]), "Take a look around without one" }
             if let Some(onback) = onback {
                 button { class: "link", r#type: "button", onclick: move |_| onback.call(()), "Back to reading" }
             }
+        }
+    }
+}
+
+/// The code from the mail, which makes the account.
+#[cfg(target_family = "wasm")]
+#[component]
+fn ConfirmEmail(ticket: String, email: String, onin: EventHandler<()>, onback: EventHandler<()>) -> Element {
+    let code = use_signal(String::new);
+    let mut wrong = use_signal(String::new);
+    let ticket = use_signal(|| ticket);
+    // Too late, or wrong too often.
+    let mut over = use_signal(|| false);
+    let submit = move |event: FormEvent| async move {
+        event.prevent_default();
+        match host::request("POST", "auth/sign-up/confirm", Some(json!({ "confirm": ticket(), "code": code(), "app": host::app_name() }))).await {
+            Ok(_) => onin.call(()),
+            Err(failure) => {
+                over.set(failure.code == Code::NotFound);
+                wrong.set(match failure.code {
+                    Code::SignedOut => "That code isn't right.".into(),
+                    Code::NotFound => "That code isn't good any more. Start again to get another.".into(),
+                    Code::Conflict => "That name or address was taken meanwhile. Start again with another.".into(),
+                    _ => words::failure(&failure),
+                });
+            }
+        }
+    };
+    rsx! {
+        Gate { title: "Look at your mail",
+            p { "A mail with a code is on its way to " b { "{email}" } ". If it isn't there in a few minutes, look among the spam." }
+            form { onsubmit: submit,
+                Field { label: "Code from the mail", value: code, autocomplete: "one-time-code", numeric: true, focus: true }
+                if !wrong().is_empty() {
+                    p { class: "wrong", role: "alert", "{wrong}" }
+                }
+                button { class: "main", disabled: over() || code().trim().is_empty(), "Make account" }
+            }
+            button { class: "link", r#type: "button", onclick: move |_| onback.call(()), "Start again" }
         }
     }
 }

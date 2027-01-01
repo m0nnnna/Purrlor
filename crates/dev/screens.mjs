@@ -12,10 +12,10 @@ import { execFile } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { createServer } from 'node:http';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { crc32, deflateSync } from 'node:zlib';
-import { everything, chromium, passkeyDevice, seed, start } from './server.mjs';
+import { everything, chromium, passkeyDevice, seed, mailbox, start } from './server.mjs';
 
 const only = process.argv.slice(2);
 
@@ -54,7 +54,9 @@ const site = createServer((request, answer) => {
     <meta property="og:description" content="It sits there &amp; looks."><meta property="og:image" content="/cat.png"></head>`);
 });
 await new Promise((done) => site.listen(0, '127.0.0.1', done));
-const server = await start('screens', { PURRLOR_WEB: join(import.meta.dirname, '../target/web'), PURRLOR_TEST_SITE: `127.0.0.1:${site.address().port}`, PURRLOR_UPLOAD_LIMIT: '20', PURRLOR_BEHIND_PROXY: 'on' });
+/** `WEB=folder` tries another build. */
+const web = resolve(process.env.WEB ?? join(import.meta.dirname, '../target/web'));
+const server = await start('screens', { PURRLOR_WEB: web, PURRLOR_TEST_SITE: `127.0.0.1:${site.address().port}`, PURRLOR_UPLOAD_LIMIT: '20', PURRLOR_BEHIND_PROXY: 'on' });
 const { origin, sql } = server;
 const browser = await chromium.launch();
 const password = 'correct horse battery';
@@ -1468,6 +1470,40 @@ const parts = {
     await button(pepper, 'Hide effects').click();
     assert.equal(await pepper.locator('.falling').count(), 0);
     await shot(pepper, 'page');
+
+    // A link to one picture and one song opens the page at it, for whoever may see it.
+    await pepper.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    const copied = async (what) => {
+      await side.getByRole('button', { name: `Copy a link to ${what}` }).first().click();
+      return pepper.evaluate(() => navigator.clipboard.readText());
+    };
+    const [art, song] = [await copied('the picture'), await copied('pear song')];
+    assert.match(art, /\/u\/tarragon\/art\/[0-9a-f]{16}$/);
+    assert.match(song, /\/u\/tarragon\/music\/[0-9a-f]{16}$/);
+    await pepper.goto(art);
+    await pepper.getByRole('dialog').locator('img').first().waitFor();
+    await pepper.keyboard.press('Escape');
+    await pepper.locator('.pieces li[data-linked]').waitFor();
+    await pepper.goto(song);
+    const onScreen = (row) => eventually(() => row.evaluate((row) => row.getBoundingClientRect().top > 0 && row.getBoundingClientRect().bottom < innerHeight), 'it is on the screen');
+    await pepper.locator('.tracks li[data-linked]', { hasText: 'pear song' }).waitFor();
+    await onScreen(pepper.locator('.tracks li[data-linked]'));
+    await shot(pepper, 'page-linked');
+    // Another tab is theirs to choose, and the link is forgotten with the page.
+    await pepper.getByRole('button', { name: 'Pictures', exact: true }).click();
+    await wait(800);
+    assert.equal(await pepper.getByRole('button', { name: 'Pictures', exact: true }).getAttribute('aria-pressed'), 'true');
+    sql("update accounts set public_page = true where name = 'tarragon'");
+    const passer = await device('someone with a link', { viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true });
+    await passer.goto(song);
+    const linked = passer.locator('.tracks li[data-linked]');
+    await linked.waitFor();
+    await onScreen(linked);
+    await shot(passer, 'page-linked-phone');
+    await passer.goto(art);
+    await passer.getByRole('dialog').locator('img').first().waitFor();
+    assert.match(await (await fetch(art)).text(), /og:image" content="[^"]*\?of=tarragon"/);
+    sql("update accounts set public_page = false where name = 'tarragon'");
     // Remembered, a moment later and with nothing else happening.
     await wait(2500);
     await pepper.reload();
@@ -1530,7 +1566,174 @@ const parts = {
     assert.equal(sql("select style is null from profiles p join accounts a on a.id = p.account where a.name = 'tarragon'"), 't');
   },
 
+  /** A look around without an account: a made-up server in the page, and nothing of it reaches the real one. */
+  async tour() {
+    const accounts = sql('select count(*) from accounts');
+    const page = await device('tourist');
+    await page.goto(origin);
+    const asked = [];
+    page.on('request', (request) => new URL(request.url()).pathname.startsWith('/api/') && asked.push(new URL(request.url()).pathname));
+    page.on('websocket', (socket) => asked.push(socket.url()));
+    await button(page, 'Take a look around without one').click();
+    await page.locator('.shell').waitFor();
+    const bar = page.locator('.tour');
+    await bar.getByText('all of it is made up').waitFor();
+    await page.getByText('Cat Café').first().waitFor();
+    await shot(page, 'tour-home');
+
+    // A Space: what was written, and writing oneself. Someone answers.
+    await page.locator('.rail').getByRole('button', { name: /Cat Café/ }).click();
+    await page.locator('.channels button', { hasText: 'general' }).click();
+    await message(page, 'could you bring the good blanket').waitFor();
+    await page.getByText('The one with the train').waitFor();
+    await say(page, 'Hello from **outside**');
+    await message(page, 'Hello from outside').waitFor();
+    await message(page, 'ooh, tell me more').waitFor();
+    await message(page, 'Hello from outside').getByRole('button', { name: /❤️/ }).waitFor();
+    await shot(page, 'tour-chat');
+
+    // Posts, their pictures and people.
+    await page.goto(`${origin}/feed`);
+    await post(page, 'two owls and a moon').first().waitFor();
+    await eventually(() => post(page, 'New piece: two owls').locator('img').first().evaluate((image) => image.naturalWidth > 0), 'its picture');
+    await write(page, 'Just looking');
+    await post(page, 'Just looking').waitFor();
+    await shot(page, 'tour-feed');
+    await page.goto(`${origin}/u/luna`);
+    await page.getByText('Night-time artist').waitFor();
+    await button(page, 'Follow').click();
+    await button(page, 'Following').waitFor();
+    await shot(page, 'tour-profile');
+    for (const path of ['/activity', '/dms', '/home', '/watch', '/settings']) {
+      await page.goto(origin + path);
+      await page.locator('.shell').waitFor();
+      await bar.waitFor();
+      await wait(400);
+    }
+
+    // What only a real server can do says so.
+    await page.goto(origin);
+    await page.locator('.rail').getByRole('button', { name: /Cat Café/ }).click();
+    await page.locator('.channels button', { hasText: 'Lounge' }).first().click();
+    await button(page, 'Join the call').click();
+    await bar.getByText('That needs an account of your own.').waitFor();
+    await shot(page, 'tour-needs');
+
+    // On a phone.
+    const phone = await device('tourist on a phone', { viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true });
+    await phone.goto(`${origin}/everyone?tour`);
+    await post(phone, 'look at these two').first().waitFor();
+    assert.equal(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight), true);
+    await shot(phone, 'tour-phone');
+
+    await button(page, 'Leave the tour').click();
+    await bar.waitFor({ state: 'detached' });
+    await button(page, 'Take a look around without one').or(button(page, 'Sign in')).first().waitFor();
+    assert.deepEqual([...new Set(asked)].filter((path) => !/\/api\/v1\/(server|auth\/me|public\/.*)$/.test(path)), [], 'nothing of it goes to the server');
+    assert.equal(sql('select count(*) from accounts'), accounts);
+    assert.deepEqual(await page.evaluate(() => indexedDB.databases().then((all) => all.length && new Promise((yes) => { const open = indexedDB.open('purrlor'); open.onsuccess = () => { const all = open.result.transaction('pieces').objectStore('pieces').count(); all.onsuccess = () => yes(all.result); }; }))), 0, 'nothing is saved');
+  },
+
   /** Activity: what others did, marked until it is seen, and a notification that leads to the post. */
+  // Signing up with a code and a confirmed address, the mail server for it, and the welcome guide.
+  async joining() {
+    // A server of its own: what one needs to sign up is the same for everybody on it.
+    const mail = await mailbox();
+    const there = await start('joining', { PURRLOR_WEB: web });
+    try {
+      there.sql('alter table accounts alter column welcomed set default false');
+      const fill = async (page, name, more = {}) => {
+        await page.goto(there.origin);
+        await button(page, 'Make an account').first().click();
+        await field(page, 'Name').fill(name);
+        await field(page, 'Password').fill(password);
+        for (const [label, text] of Object.entries(more)) await field(page, label).fill(text);
+        await button(page, 'Make account').click();
+      };
+      const boss = await device('chief');
+      await fill(boss, 'chief');
+      // The welcome guide, from the first step to the last.
+      const guide = boss.locator('.welcome');
+      await guide.getByText('how people will see you').waitFor();
+      await shot(boss, 'welcome');
+      await field(boss, 'Your name').fill('The Chief');
+      await choose(boss, 'Choose a picture', [{ name: 'me.png', mimeType: 'image/png', buffer: png(64, 64) }]);
+      await button(boss, 'Use this part').click();
+      await boss.getByText("That's you now.").waitFor();
+      await button(boss, 'Next').click();
+      await boss.getByRole('heading', { name: 'Join a Space' }).waitFor();
+      await shot(boss, 'welcome-spaces');
+      await button(boss, 'Next').click();
+      await guide.getByText('Each Space is a community').waitFor();
+      await shot(boss, 'welcome-places');
+      await button(boss, 'Back').click();
+      await button(boss, 'Next').click();
+      await button(boss, 'Next').click();
+      await shot(boss, 'welcome-done');
+      await button(boss, 'Start exploring').click();
+      await guide.waitFor({ state: 'detached' });
+      await eventually(() => there.sql("select p.display from profiles p join accounts a on a.id = p.account where a.name = 'chief' and p.avatar is not null") === 'The Chief', 'the name and the picture are kept');
+      // Seen once is seen, and it can be opened again.
+      await boss.reload();
+      await button(boss, 'Show me around').waitFor();
+      await wait(1000);
+      assert.equal(await guide.count(), 0);
+      await button(boss, 'Show me around').click();
+      await guide.waitFor();
+      await button(boss, 'Skip').click();
+
+      there.sql("update accounts set admin = true where name = 'chief'");
+      await boss.goto(`${there.origin}/admin/features`);
+      const joining = boss.getByRole('region', { name: 'Joining' });
+      assert(await joining.getByRole('switch', { name: 'Confirm an email address first' }).isDisabled(), 'there is no mail server yet');
+      const post = boss.getByRole('region', { name: 'Mail' });
+      await field(post, 'Mail server').fill(mail.address.replace('smtp://', ''));
+      await field(post, 'Sent from').fill('purr@cats.example');
+      await button(post, 'Save').click();
+      await field(post, 'Send a test to').fill('chief@cats.example');
+      await button(post, 'Send a test').click();
+      await eventually(() => mail.mails.some(({ to }) => to === 'chief@cats.example'), 'the test arrives');
+      await joining.getByRole('switch', { name: 'Confirm an email address first' }).click();
+      await eventually(() => there.sql('select sign_up_email from settings') === 't', 'addresses have to be confirmed');
+      await button(joining, 'Make one up').click();
+      const secret = await field(joining, 'Sign-up code').inputValue();
+      assert.match(secret, /^[0-9a-f]{12}$/);
+      await button(joining, 'Save').click();
+      await eventually(() => there.sql('select sign_up_code from settings') === secret, 'the code is kept');
+      await shot(boss, 'joining-settings');
+
+      const kitten = await device('kitten');
+      await fill(kitten, 'kitten', { 'Email address': 'kitten@cats.example', 'Sign-up code': 'guess' });
+      await kitten.getByText("That sign-up code isn't right.").waitFor();
+      await shot(kitten, 'joining-form');
+      await field(kitten, 'Sign-up code').fill(secret);
+      await button(kitten, 'Make account').click();
+      await kitten.getByRole('heading', { name: 'Look at your mail' }).waitFor();
+      const { text } = await eventually(() => mail.mails.find(({ to }) => to === 'kitten@cats.example'), 'the code arrives');
+      const digits = /^Subject: (\d{6})/m.exec(text)[1];
+      await field(kitten, 'Code from the mail').fill(digits === '000000' ? '000001' : '000000');
+      await button(kitten, 'Make account').click();
+      await kitten.getByText("That code isn't right.").waitFor();
+      await shot(kitten, 'joining-mail');
+      await field(kitten, 'Code from the mail').fill(digits);
+      await button(kitten, 'Make account').click();
+      await kitten.locator('.welcome').waitFor();
+      await button(kitten, 'Skip').click();
+
+      // The admin sees the address, and nobody else is told it.
+      await boss.goto(`${there.origin}/admin/people`);
+      await boss.getByRole('button', { name: 'What you can do with kitten' }).click();
+      await boss.getByText('kitten@cats.example').waitFor();
+      await button(boss, 'Email address').click();
+      await boss.getByLabel(/^New address/).fill('cat@cats.example');
+      await boss.getByRole('dialog').getByRole('button', { name: 'Email address', exact: true }).click();
+      await boss.getByText('cat@cats.example').waitFor();
+    } finally {
+      mail.close();
+      await there.drop();
+    }
+  },
+
   // A look of one's own, everything closer together, less to draw, the clock and the picture behind one's feeds.
   async looks() {
     const page = await signUp('foxglove');
@@ -1690,6 +1893,11 @@ const parts = {
     // The client may be named, and is told when they open again.
     await pepper.goto(`${origin}/u/larkspur`);
     await pepper.getByText('2 of 3 open').waitFor();
+    // A link to one kind of commission.
+    await pepper.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await pepper.locator('.offers').getByRole('button', { name: /^Copy a link to/ }).first().click();
+    await pepper.goto(await pepper.evaluate(() => navigator.clipboard.readText()));
+    await pepper.locator('.offers li[data-linked]').waitFor();
     assert(await button(pepper, 'Request a commission').isDisabled(), 'closed');
     await pepper.getByRole('switch', { name: 'Show my name on this' }).click();
     await eventually(() => sql("select title from commission_agreed") === 'Two cats', 'agreed');

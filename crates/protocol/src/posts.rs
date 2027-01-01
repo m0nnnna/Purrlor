@@ -473,6 +473,19 @@ pub struct PublicPosts {
     pub files: crate::Addresses,
 }
 
+/// `GET /api/v1/public/streams`: who is live. One of them, `GET /api/v1/public/streams/<id>`, is a `StreamPage`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicStreams {
+    pub live: Vec<crate::Stream>,
+    pub files: crate::Addresses,
+}
+
+/// `GET /api/v1/public/online`: how many people of the server have the app open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Online {
+    pub online: usize,
+}
+
 /// `GET /api/v1/public/profiles/<name>`, of someone who has switched their page on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublicProfile {

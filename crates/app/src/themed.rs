@@ -1,11 +1,12 @@
 //! The page someone made of their profile: its look around everything, and its parts on both sides of the posts. All
 //! of the look goes through `style_of`, which only writes what `PageStyle::is_sane` lets through.
 use dioxus::prelude::*;
-use purrlor_core::{Status, now, protocol::{Action, Album, Answer, Background, Border, Code, Effect, Embed, EmbedKind, Fit, Font, Id, MAX_SIGNATURE, Page, PageBlock, PageSpace, PageStyle, Person, Piece, Query, Record, Side, Signature, Stroke, Track, is_color, is_page_link}};
+use serde_json::json;
+use purrlor_core::{Status, now, protocol::{Action, Album, Answer, Background, Border, Code, Effect, Embed, EmbedKind, File, Fit, Font, Id, MAX_SIGNATURE, Page, PageBlock, PageSpace, PageStyle, Person, Piece, Query, Record, Side, Signature, Stroke, Track, is_color, is_page_link}};
 
 use crate::{
-    embeds::{Media, Playing}, files::{self, Picture, fitted}, social::{Face, Who, called, home, profile_of, To},
-    state::{App, At, Open, use_app}, ui::Icon, words,
+    embeds::{Media, Playing}, files::{self, Picture, fitted}, host, page, social::{Face, Who, called, home, profile_of, To},
+    state::{App, At, Open, decoded, encoded, use_app}, ui::Icon, words,
 };
 
 /// What the parts of a page know of the page they are on.
@@ -200,6 +201,108 @@ fn Falling(effect: Effect) -> Element {
     }
 }
 
+// --- A link to one thing on it ------------------------------------------------------------------------------
+
+pub const ART: &str = "art";
+pub const MUSIC: &str = "music";
+pub const OFFERS: &str = "commissions";
+
+/// One thing on someone's page that a link is to: `/u/<name>/<what>/<key>`. It is found by what it is, not by its
+/// place, so that a page can be put in another order.
+#[derive(Debug, Clone, PartialEq)]
+struct Point {
+    name: String,
+    what: String,
+    key: String,
+}
+
+impl Point {
+    fn read(path: &str) -> Option<Self> {
+        let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+        match parts[..] {
+            ["u", name, what @ (ART | MUSIC | OFFERS), key] => Some(Self { name: name.into(), what: what.into(), key: decoded(key) }),
+            _ => None,
+        }
+    }
+}
+
+/// What the link was to that someone opened, for as long as they are on that page.
+#[derive(Clone, Copy)]
+pub struct Pointed {
+    at: Signal<Option<Point>>,
+    /// It was brought onto the screen, which is done once.
+    shown: CopyValue<bool>,
+}
+
+/// Goes on to what a link is to, once its page is there.
+pub fn point_at(mut pointed: Pointed, path: &str) {
+    pointed.shown.set(false);
+    pointed.at.set(Point::read(path));
+}
+
+/// Calls `show` if a link to something on this person's page was opened, and forgets the link when they leave.
+pub fn use_pointed(name: &str, mut show: impl FnMut() + 'static) {
+    let mut pointed = use_context::<Pointed>();
+    let name = use_hook(|| words::short(name).to_owned());
+    let here = move |point: &Option<Point>| point.as_ref().is_some_and(|point| point.name == name);
+    use_effect({
+        let here = here.clone();
+        move || if here(&pointed.at.read()) {
+            show();
+        }
+    });
+    use_drop(move || if here(&pointed.at.peek()) {
+        pointed.at.set(None);
+    });
+}
+
+/// The key of what a link to something of this kind is to, on this page. `show` gets it, and whether it is the first
+/// time, and says whether that is here.
+pub fn use_point(what: &'static str, show: impl FnMut(&str, bool) -> bool + 'static) -> Memo<Option<String>> {
+    let on = use_context::<Signal<On>>();
+    let mut pointed = use_context::<Pointed>();
+    let key = use_memo(move || {
+        let on = on.read();
+        pointed.at.read().as_ref().filter(|point| point.what == what && !on.trying && point.name == words::short(&on.name)).map(|point| point.key.clone())
+    });
+    let mut show = use_hook(|| CopyValue::new(show));
+    use_effect(move || {
+        let Some(key) = key() else { return };
+        let first = !*pointed.shown.peek();
+        if show.write()(&key, first) && first {
+            pointed.shown.set(true);
+            page::call("reach", &[json!(spot(what, &key))]);
+        }
+    });
+    key
+}
+
+/// What marks something a link can be to. A page's parts may be there twice, beside the posts and behind a tab.
+pub fn spot(what: &str, key: &str) -> String {
+    format!("{what}-{}", encoded(key))
+}
+
+/// What a link calls a picture or a song: the beginning of its file's hash.
+fn key_of(file: &File) -> String {
+    file.hash().chars().take(16).collect()
+}
+
+/// Copies a link to something on the page.
+#[component]
+pub fn CopyLink(what: &'static str, of: String, called: String) -> Element {
+    let app = use_app();
+    let on = use_context::<Signal<On>>();
+    if on.read().trying {
+        return rsx! {};
+    }
+    let copy = move |_| {
+        let person = At::Person(words::short(&on.peek().name).to_owned()).path();
+        page::call("copy", &[json!(format!("{}{person}/{what}/{}", host::origin(), encoded(&of)))]);
+        app.say("Copied.");
+    };
+    rsx! { button { class: "plain copy-link", r#type: "button", title: "Copy a link to it", "aria-label": "Copy a link to {called}", onclick: copy, Icon { name: "copy" } } }
+}
+
 // --- Its parts --------------------------------------------------------------------------------------------
 
 /// What a part is called when its owner called it nothing.
@@ -305,8 +408,22 @@ pub fn site_of(url: &str) -> String {
 /// Albums, each opened when someone wants it. One without a name is open from the start.
 #[component]
 fn Gallery(albums: Vec<Album>) -> Element {
+    let app = use_app();
     let mut open = use_signal(|| None::<usize>);
     let count = albums.len();
+    let point = use_point(ART, {
+        let albums = albums.clone();
+        move |key, first| {
+            let found = albums.iter().enumerate().find_map(|(at, album)| Some((at, album.pieces.iter().find(|piece| key_of(&piece.file) == key)?)));
+            if let Some((at, piece)) = found {
+                open.set(Some(at));
+                if first && !piece.mature {
+                    app.show(Open::View(piece.file.clone()));
+                }
+            }
+            found.is_some()
+        }
+    });
     let shown = open().filter(|at| *at < count).or((count == 1 && albums[0].title.is_empty()).then_some(0));
     if let Some(album) = shown.and_then(|at| albums.get(at)) {
         return rsx! {
@@ -321,7 +438,7 @@ fn Gallery(albums: Vec<Album>) -> Element {
             }
             ul { class: "pieces",
                 for (at, piece) in album.pieces.iter().cloned().enumerate() {
-                    li { key: "{at}-{piece.file.media}", Shown { piece } }
+                    li { key: "{at}-{piece.file.media}", "data-spot": spot(ART, &key_of(&piece.file)), "data-linked": if point() == Some(key_of(&piece.file)) { "true" }, Shown { piece: piece.clone() } }
                 }
             }
         };
@@ -356,8 +473,9 @@ fn Shown(piece: Piece) -> Element {
         } else {
             button { class: "view", r#type: "button", "aria-label": if piece.title.is_empty() { "Look at the picture" } else { "Look at {piece.title}" }, onclick: move |_| app.show(Open::View(file.clone())), Picture { file: piece.file.clone(), wide: 160, high: 160 } }
         }
-        if !piece.title.is_empty() {
+        span { class: "row",
             b { "{piece.title}" }
+            CopyLink { what: ART, of: key_of(&piece.file), called: if piece.title.is_empty() { "the picture" } else { "{piece.title}" } }
         }
         if !piece.about.is_empty() {
             small { "{piece.about}" }
@@ -539,6 +657,9 @@ pub struct Tunes(Signal<Option<(Vec<Track>, usize)>>);
 pub fn provide_tunes() {
     let tunes = use_signal(|| None);
     use_context_provider(|| Tunes(tunes));
+    let pointed = use_signal(|| Point::read(&host::path()));
+    let shown = use_hook(|| CopyValue::new(false));
+    use_context_provider(|| Pointed { at: pointed, shown });
 }
 
 /// Minutes and seconds.
@@ -551,6 +672,16 @@ fn Music(records: Vec<Record>) -> Element {
     let mut tunes = use_context::<Tunes>().0;
     let mut playing = use_context::<Playing>().0;
     let mut open = use_signal(|| 0_usize);
+    let point = use_point(MUSIC, {
+        let records = records.clone();
+        move |key, _| {
+            let found = records.iter().position(|record| record.tracks.iter().any(|track| key_of(&track.file) == key));
+            if let Some(at) = found {
+                open.set(at);
+            }
+            found.is_some()
+        }
+    });
     let now = use_memo(move || tunes.read().as_ref().and_then(|(tracks, at)| tracks.get(*at).map(|track| track.file.media.clone())));
     rsx! {
         ul { class: "records",
@@ -573,7 +704,7 @@ fn Music(records: Vec<Record>) -> Element {
                         }
                         ol { class: "tracks",
                             for (place, track) in record.tracks.iter().cloned().enumerate() {
-                                li { key: "{place}",
+                                li { key: "{place}", "data-spot": spot(MUSIC, &key_of(&track.file)), "data-linked": if point() == Some(key_of(&track.file)) { "true" },
                                     button { r#type: "button", "aria-label": "Play {track.title}", "aria-current": if now() == Some(track.file.media.clone()) { "true" },
                                         onclick: {
                                             let tracks = record.tracks.clone();
@@ -589,6 +720,7 @@ fn Music(records: Vec<Record>) -> Element {
                                             small { {long(track.seconds)} }
                                         }
                                     }
+                                    CopyLink { what: MUSIC, of: key_of(&track.file), called: track.title.clone() }
                                 }
                             }
                         }
@@ -664,6 +796,18 @@ mod tests {
         assert!(style_of(&PageStyle { back: "#fafafa".into(), ..PageStyle::default() }).starts_with("color-scheme:light"));
         assert!(style_of(&PageStyle { accent: "#ffffff".into(), ..PageStyle::default() }).contains("--on-accent:#0a0f14"));
         assert!((contrast("#000000", "#ffffff") - 21.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_link_can_be_to_one_thing() {
+        let read = |path: &str| Point::read(path).map(|point| (point.name, point.what, point.key));
+        let is = |name: &str, what: &str, key: &str| Some((name.to_owned(), what.to_owned(), key.to_owned()));
+        assert_eq!(read("/u/mochi/art/0123456789abcdef"), is("mochi", ART, "0123456789abcdef"));
+        assert_eq!(read(&format!("/u/mochi:purr.example/commissions/{}", encoded("Full body / 2"))), is("mochi:purr.example", OFFERS, "Full body / 2"));
+        for none in ["/u/mochi", "/u/mochi/else/x", "/p/mochi/art/x", "/u/mochi/art/x/y", "/"] {
+            assert_eq!(read(none), None, "{none}");
+        }
+        assert_eq!(key_of(&File { media: "purr.example/0123456789abcdef0123".into(), ..File::default() }), "0123456789abcdef");
     }
 
     #[test]

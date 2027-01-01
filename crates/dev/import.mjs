@@ -129,6 +129,7 @@ try {
   same(`select c.title, c.going, c.interested, h.name, c.place, c.party, c.end_at - c.start_at from calendar c left join channels h on h.id = c.channel order by c.start_at`, ['Film night|1|1|Lounge||https://youtu.be/dQw4w9WgXcQ|7200000', 'Tea|0|0||The window||'], 'the calendar');
   same(`select a.name, a2.going from calendar_answers a2 join accounts a on a.id = a2.account order by 1`, ['felix_cat|f', 'luna|t'], 'who comes');
   same(`select a.name, h.likes, h.comments, h.words from hearing h join accounts a on a.id = h.account`, ['luna|f|t|{tuna*}'], 'keywords and switches');
+  same(`select name from accounts where welcomed`, ['luna'], 'who has seen the welcome guide');
   same(`select a.name, f.dim, m.width from feed_pictures f join accounts a on a.id = f.account join media m on m.hash = f.hash`, ['luna|35|323'], 'the picture behind a feed');
   same(`select a.name, 'space', l.level from space_levels l join accounts a on a.id = l.account union all select a.name, c.name, l.level from channel_levels l join accounts a on a.id = l.account join channels c on c.id = l.channel order by 2`, ['luna|general|nothing', 'luna|space|all'], 'levels');
   same(`select a.name, p.text from post_mutes m join accounts a on a.id = m.account join posts p on p.id = m.post`, ['mochi|My very first post'], 'muted posts');
@@ -181,6 +182,8 @@ try {
   assert.equal((await post('moved', { token: felix, app: 'Test' })).status, 401, 'from then on a session from there opens nothing');
 
   // In a browser that has the old app: signed in at once, and what it left there comes along by itself.
+  // Who hasn't seen the welcome guide and is in no Space is shown it, which would be in the way here.
+  server.sql('update accounts set welcomed = true');
   const luna = await (await browser.newContext({ viewport: { width: 1280, height: 900 }, colorScheme: 'dark' })).newPage();
   luna.setDefaultTimeout(15_000);
   await luna.goto(`${server.origin}/healthz`);

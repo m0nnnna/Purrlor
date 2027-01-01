@@ -9,6 +9,10 @@ purrlor-server status          how many people, Spaces, messages and files there
 purrlor-server audit [how many]
                                what the admins did, newest first
 purrlor-server signups on|off  whether people can make an account themselves
+purrlor-server signups code [new|off]
+                               the code they need for it, a new one, or none
+purrlor-server signups email on|off
+                               whether they have to confirm an email address (the mail server is set in the app)
 purrlor-server restored        run once after putting back a backup, before starting
 purrlor-server import <people> [<kept>] [again]
                                bring over what the Matrix server before this one holds: docs/importing.md
@@ -17,6 +21,7 @@ People. --reason \"why\" after any of these goes in the audit log:
 purrlor-server people                        everyone of this server
 purrlor-server account <name> [admin]        make an account, with the password on standard input
 purrlor-server admin <name> [off]            make an account an admin, or no longer one
+purrlor-server email <name> [address]        change their email address, or take it out
 purrlor-server password <name>               give them a new password and sign them out everywhere
 purrlor-server second <name>                 remove their second steps and sign them out everywhere
 purrlor-server deactivate <name>             close the account for good
@@ -225,10 +230,15 @@ async fn people(db: &sqlx::PgPool, args: &[&str], reason: &str) -> Result<(), St
             let left = admin::deactivate(&config, db, name, reason).await?;
             println!("{name} is deactivated. {left}");
         }
+        ["email", name, ref new @ ..] => {
+            let new = new.first().copied().unwrap_or_default();
+            admin::email(&config, db, name, new).await?;
+            println!("{}", if new.is_empty() { format!("{name} has no email address any more.") } else { format!("The email address of {name} is {new}.") });
+        }
         ["people"] => {
-            for (name, is_admin, gone, made) in admin::people(db).await.map_err(broken)? {
+            for (name, is_admin, gone, made, email) in admin::people(db).await.map_err(broken)? {
                 let what = if gone { "deactivated" } else if is_admin { "admin" } else { "" };
-                println!("{name:<32}  since {made}  {what}");
+                println!("{name:<32}  since {made}  {what:<11}  {email}");
             }
         }
         ["pages", "hide" | "unhide", name] => {
@@ -261,7 +271,7 @@ async fn run() -> Result<(), String> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let known = matches!(
         args[..],
-        [] | ["restored"] | ["status"] | ["signups", "on" | "off"] | ["audit"] | ["audit", _] | ["import", _, ..]
+        [] | ["restored"] | ["status"] | ["signups", "on" | "off"] | ["signups", "code"] | ["signups", "code", "new" | "off"] | ["signups", "email", "on" | "off"] | ["email", _] | ["email", _, _] | ["audit"] | ["audit", _] | ["import", _, ..]
             | ["people"] | ["people", "list"] | ["account", _] | ["account", _, "admin"] | ["admin", _] | ["admin", _, "off"]
             | ["password" | "second" | "deactivate", _] | ["pages"] | ["pages", "list"] | ["pages", "hide" | "unhide", _]
             | ["peers"] | ["peers", "add", _, ..] | ["peers", "everyone", _, "on" | "off"] | ["peers", "remove", _]
@@ -285,6 +295,23 @@ async fn run() -> Result<(), String> {
             println!("{}", admin::status(&db).await.map_err(broken)?);
             return Ok(());
         }
+        ["signups", "code", ref how @ ..] => {
+            let code = match how {
+                ["new"] => Some(admin::new_code(&db).await.map_err(broken)?),
+                ["off"] => { admin::no_code(&db).await.map_err(broken)?; None }
+                _ => admin::code(&db).await.map_err(broken)?,
+            };
+            match code {
+                Some(code) => println!("To make an account people need the sign-up code\n\n    {code}"),
+                None => println!("Nobody needs a code to make an account."),
+            }
+            return Ok(());
+        }
+        ["signups", "email", on] => {
+            admin::sign_up_email(&db, on == "on").await?;
+            println!("{}", if on == "on" { "To make an account people have to confirm an email address." } else { "Nobody has to confirm an email address to make an account." });
+            return Ok(());
+        }
         ["signups", on] => {
             admin::sign_ups(&db, on == "on").await.map_err(broken)?;
             println!("People {} make an account themselves now.", if on == "on" { "can" } else { "can't" });
@@ -300,7 +327,7 @@ async fn run() -> Result<(), String> {
         ["import", ref rest @ ..] => return bring(db, rest).await,
         ["peers", ref rest @ ..] => return peers(&db, rest).await,
         ["relay", ref rest @ ..] => return relays(&db, rest).await,
-        ["account" | "admin" | "password" | "second" | "deactivate" | "people" | "pages", ..] => {
+        ["account" | "admin" | "email" | "password" | "second" | "deactivate" | "people" | "pages", ..] => {
             // `people list` is `people`.
             let args = if args == ["people", "list"] { &args[..1] } else { &args[..] };
             return people(&db, args, &reason).await;

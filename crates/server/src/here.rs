@@ -102,6 +102,11 @@ impl People {
         }
     }
 
+    /// How many of this server have the app open. Those who chose not to be seen aren't counted.
+    pub fn online(&self) -> usize {
+        self.known().ours.values().filter(|ours| ours.now().state != Presence::Offline).count()
+    }
+
     /// What someone chose, if they are connected.
     fn status(&self, account: Id) -> Option<Status> {
         self.known().ours.get(&account).map(|ours| ours.status.clone())

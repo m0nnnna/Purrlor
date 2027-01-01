@@ -24,6 +24,11 @@ pub struct Room {
 }
 
 impl Room {
+    /// What a page says by itself, for someone whom nothing more is told.
+    pub fn of(page: &StreamPage) -> Self {
+        Self::new(page)
+    }
+
     pub(crate) fn new(page: &StreamPage) -> Self {
         let mut room = Self { stream: page.stream.id, title: page.stream.title.clone(), now: page.stream.now.clone(), gone: false, lines: Vec::new(), more: page.more, at: page.at, files: BTreeMap::new() };
         room.add(page.lines.clone(), &page.files);

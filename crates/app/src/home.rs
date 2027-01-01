@@ -116,6 +116,16 @@ pub fn Home() -> Element {
         });
     });
     let posts = use_memo(move || social.kept(FOLLOWED).map(|kept| kept.posts.iter().take(POSTS).cloned().collect::<Vec<Rc<Post>>>()).unwrap_or_default());
+    // Once, when what there is has come from the server.
+    let mut greeted = use_signal(|| false);
+    use_effect(move || {
+        if online() && !*greeted.peek() {
+            greeted.set(true);
+            if app.look(|store| store.spaces()).is_empty() {
+                spawn(crate::welcome::greet(app));
+            }
+        }
+    });
     let quiet = calls.read().is_empty() && waiting.read().is_empty() && posts.read().is_empty() && on_air.read().1.is_empty();
 
     rsx! {
@@ -136,6 +146,7 @@ pub fn Home() -> Element {
                             div { class: "row",
                                 button { class: "main", r#type: "button", onclick: move |_| app.show(Open::NewSpace), "Make or join a Space" }
                                 button { class: "wide", r#type: "button", onclick: move |_| app.show(Open::NewDm), "Write to someone" }
+                                button { class: "link", r#type: "button", onclick: move |_| app.show(Open::Welcome), "Show me around" }
                             }
                         }
                     }
@@ -209,7 +220,7 @@ fn CallCard(call: Going) -> Element {
 
 /// Spaces that anyone may join, and this person hasn't.
 #[component]
-fn Explore(online: Memo<bool>) -> Element {
+pub fn Explore(online: Memo<bool>) -> Element {
     let app = use_app();
     let mut words = use_signal(String::new);
     let mut found = use_signal(|| None::<Result<(Vec<(Space, i64)>, bool), Code>>);

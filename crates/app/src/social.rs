@@ -1,10 +1,10 @@
 //! What the screens for feeds, posts and profiles share. Posts aren't in the store: a screen asks for a page,
 //! and what was asked for is kept here while the app runs, so that going back finds it as it was. What someone
 //! has done and the server hasn't answered yet lies on top, from the outbox.
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
 use dioxus::prelude::*;
-use purrlor_core::{Pending, now, protocol::{Action, Activity, Answer, Audience, Code, Comment, Feed, Id, Permission, Person, Post, Profile, Query, Reported, Space, Trend}};
+use purrlor_core::{Pending, now, sleep, protocol::{Action, Activity, Answer, Audience, Code, Comment, Failure, Feed, Id, Online, Permission, Person, Post, Profile, Query, Reported, Space, Trend}};
 
 use crate::{faces, files, host, state::{App, At, may, use_app}, stories, ui::Avatar, words};
 
@@ -21,6 +21,46 @@ pub fn visiting() -> bool {
 /// The same, anywhere.
 pub fn is_visiting() -> bool {
     try_consume_context::<Visitor>().is_some()
+}
+
+/// Something anyone on the web may have, over plain HTTP.
+pub async fn get<T: serde::de::DeserializeOwned>(path: String) -> Result<T, Failure> {
+    let answer = host::request("GET", &path, None).await?;
+    host::from_json(&answer).map_err(|_| Code::Unknown.into())
+}
+
+/// How many people of this server have the app open. Nothing until it is known, and nothing for nobody.
+#[component]
+pub fn OnlineNow() -> Element {
+    let app = use_app();
+    let mut many = use_signal(|| 0_usize);
+    use_future(move || async move {
+        loop {
+            if *app.looking.peek() && let Ok(now) = get::<Online>("public/online".into()).await {
+                many.set(now.online);
+            }
+            sleep(Duration::from_secs(60)).await;
+        }
+    });
+    rsx! {
+        if many() > 0 {
+            p { class: "online-now", title: "How many people have Purrlor open right now", i {} b { "{many}" } " online" }
+        }
+    }
+}
+
+/// The one answer for every reason something isn't shown.
+#[component]
+pub fn Closed(sign_in: Option<EventHandler<()>>) -> Element {
+    rsx! {
+        div { class: "end",
+            h1 { "Sign in to see this page" }
+            p { class: "quiet", "This page isn’t shown to people who aren’t signed in." }
+            if let Some(sign_in) = sign_in {
+                button { class: "main", r#type: "button", onclick: move |_| sign_in.call(()), "Sign in" }
+            }
+        }
+    }
 }
 
 /// Feeds and profiles that are kept for going back to.

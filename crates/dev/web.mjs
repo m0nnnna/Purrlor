@@ -36,13 +36,14 @@ const name = (...paths) => {
 
 const fonts = name(...files(join(from, 'fonts')));
 writeFileSync(join(made, 'app.css'), readFileSync(join(from, 'app.css'), 'utf8').replaceAll('url("fonts/', `url("../${fonts}/`));
-for (const file of ['page.js', 'start.js', 'call.js', 'secret.js', 'emoji.js', 'sounds.js', 'livekit/livekit-client.umd.js', 'live.js', 'together.js', 'themes.js', 'hls/hls.min.js']) copyFileSync(join(from, file), join(made, basename(file).replace('.umd', '')));
+for (const file of ['page.js', 'start.js', 'call.js', 'secret.js', 'emoji.js', 'sounds.js', 'livekit/livekit-client.umd.js', 'live.js', 'together.js', 'themes.js', 'tour.js', 'hls/hls.min.js']) copyFileSync(join(from, file), join(made, basename(file).replace('.umd', '')));
 const code = name(...files(made));
 
 rmSync(join(to, 'app'), { recursive: true, force: true });
 mkdirSync(join(to, 'app'), { recursive: true });
 cpSync(made, join(to, 'app', code), { recursive: true });
 cpSync(join(from, 'fonts'), join(to, 'app', fonts), { recursive: true });
+cpSync(join(from, 'tour'), join(to, 'tour'), { recursive: true });
 for (const file of readdirSync(from).filter((file) => /\.(png|webmanifest)$/.test(file) || file === 'sw.js')) copyFileSync(join(from, file), join(to, file));
 writeFileSync(join(to, 'index.html'), readFileSync(join(from, 'index.html'), 'utf8').replaceAll('{app}', `/app/${code}`));
 
@@ -51,6 +52,7 @@ for (const file of files(to).filter((file) => /\.(html|css|js|wasm|webmanifest)$
   const small = brotliCompressSync(readFileSync(file), { params: { [constants.BROTLI_PARAM_QUALITY]: quick ? 4 : 11, [constants.BROTLI_PARAM_LGWIN]: 24 } });
   writeFileSync(`${file}.br`, small);
   if (/(call|together)\.js$|livekit/.test(file)) calls += small.length;
+  else if (/tour\.js$/.test(file)) continue;
   else if (/secret\.js$/.test(file)) later += small.length;
   else if (/(live|hls\.min)\.js$/.test(file)) streams += small.length;
   else sent += small.length;

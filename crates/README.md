@@ -99,12 +99,26 @@ DATABASE_URL=postgres://postgres:purrlor@127.0.0.1:55432/postgres PURRLOR_DOMAIN
 
 `server/src/public.rs` is all that answers someone who isn't signed in ([docs/protocol.md](../docs/protocol.md),
 "Signed out"): the one rule about which post and whose page are macros at its top. `app/src/visitor.rs` is its
-screens, in the browser only. `server/src/admin.rs` is the admin's command line: what has to happen in the running
+screens, in the browser only; a stream's page is `stream.rs` for everyone, and asks over HTTP when nobody is signed in.
+A link to one picture, song or offer on a page is `themed::Pointed`. `server/src/admin.rs` is the admin's command line: what has to happen in the running
 server is left in the `orders` table, which it reads every second. `server/tests/public.rs` tries to get what it
 shouldn't.
 
 `deploy/purrlor` and `deploy/setup.sh` are tested by `bash dev/deploy.test.sh`, with stand-ins for Docker, and by
 `node dev/backup.mjs`, which installs, backs up, wipes and restores for real, in Docker, on ports of its own.
+
+## The tour
+
+"Take a look around without one" on the sign-in page, or `?tour` in the address, is the whole app with a made-up server inside the
+page: `app/web/tour.js`, fetched only then. It speaks the protocol with the app in place of the WebSocket, answers what it knows
+and refuses the rest. So whoever adds something the app asks for at its start or on a page that the tour has adds it there too;
+the story `tour` in `dev/screens.mjs` walks through it. Nothing is saved, and the tab's session storage says that it is on.
+
+## Signing up
+
+`server/src/auth/joining.rs` holds sign-up codes and addresses to confirm, and `server/src/mail.rs` sends the mail (an admin
+sets the mail server in the app). `app/src/welcome.rs` is the guide for a new account. `server/tests/joining.rs` has a mail
+server of its own.
 
 ## Push and its key
 

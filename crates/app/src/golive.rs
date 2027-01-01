@@ -365,6 +365,7 @@ pub fn GoLive() -> Element {
             div { class: "body social-window golive",
                 if let Some(setup) = got() {
                     Status { setup: setup.clone(), load }
+                    p { class: "quiet", "Anyone on the web can watch your stream and read its chat, also without an account." }
                     Details { setup: setup.clone(), title, load }
                     if CAN_SEND {
                         div { class: "places", role: "group", "aria-label": "How to stream",

@@ -157,6 +157,7 @@ pub fn Shell() -> Element {
             Some(Open::Member(space, account)) => rsx! { MemberCard { space, account } },
             Some(Open::Notify(space, channel)) => rsx! { ChannelNotify { space, channel } },
             Some(Open::Me) => rsx! { Me {} },
+            Some(Open::Welcome) => rsx! { crate::welcome::Welcome {} },
             Some(Open::Status) => rsx! { around::StatusWindow {} },
             Some(Open::NewDm) => rsx! { NewDm {} },
             Some(Open::Saved) => rsx! { SavedMessages {} },

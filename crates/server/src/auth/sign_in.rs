@@ -9,7 +9,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use data_encoding::BASE64URL_NOPAD;
-use purrlor_protocol::{Code, Id, LogId};
+use purrlor_protocol::{Code, Id};
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::types::Uuid;
@@ -55,35 +55,6 @@ pub fn plain_name(app: &App, name: &str) -> String {
     let name = name.trim().to_lowercase();
     let name = name.strip_prefix('@').unwrap_or(&name);
     name.strip_suffix(&format!(":{}", app.config.domain)).unwrap_or(name).into()
-}
-
-#[derive(Deserialize)]
-pub struct SignUp {
-    name: String,
-    password: String,
-    app: String,
-}
-
-pub async fn sign_up(State(app): State<App>, Address(address): Address, headers: HeaderMap, Json(asked): Json<SignUp>) -> Result<Response> {
-    if !app.settings.now().sign_up {
-        return Err(Code::Forbidden.into());
-    }
-    let name = plain_name(&app, &asked.name);
-    let fine = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c);
-    if !(2..=32).contains(&name.len()) || !name.chars().all(fine) || !name.starts_with(|c: char| c.is_ascii_alphanumeric()) {
-        return Err(Code::BadRequest.into());
-    }
-    app.buckets.take(format!("sign-up {address}"), (10.0 / 3600.0, 10.0))?;
-    let password = hash(asked.password).await?;
-    let account = Id::new();
-    let mut write = Write::begin(&app.db).await?;
-    let made = sqlx::query("insert into accounts (id, name, password) values ($1, $2, $3) on conflict (name) do nothing").bind(account.0).bind(&name).bind(password).execute(write.db()).await?;
-    if made.rows_affected() == 0 {
-        return Err(Code::Conflict.into());
-    }
-    write.create(LogId::Account(account)).await?;
-    write.commit(&app).await?;
-    sessions::start(&app, &headers, account, &asked.app, Confirmed::Now).await
 }
 
 #[derive(Deserialize)]
@@ -305,11 +276,18 @@ pub async fn me(State(app): State<App>, AnySession(who): AnySession) -> Result<R
     let codes: i64 = sqlx::query_scalar("select count(*) from recovery_codes where account = $1 and used_at is null").bind(who.account.0).fetch_one(&app.db).await?;
     // What they were called on the server before this one.
     let was: Option<String> = sqlx::query_scalar("select name from old_people where account = $1").bind(who.account.0).fetch_optional(&app.db).await?;
+    let (email, welcomed): (Option<String>, bool) = sqlx::query_as("select email, welcomed from accounts where id = $1").bind(who.account.0).fetch_one(&app.db).await?;
     Ok(Json(json!({
-        "account": who.account, "name": who.name, "was": was, "admin": who.admin, "session": who.session,
+        "account": who.account, "name": who.name, "was": was, "email": email, "welcomed": welcomed, "admin": who.admin, "session": who.session,
         "confirmed": who.confirmed, "needs_second": who.needs_second,
         "second": second::steps(&app, who.account).await?, "passkeys": passkeys, "recovery_codes_left": codes,
     })).into_response())
+}
+
+/// They have seen the welcome guide, and aren't shown it again on any device.
+pub async fn welcomed(State(app): State<App>, SignedIn(who): SignedIn) -> Result<StatusCode> {
+    sqlx::query("update accounts set welcomed = true where id = $1").bind(who.account.0).execute(&app.db).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]

@@ -64,11 +64,11 @@ pub enum Watching {
 pub const MAX_WORDS: usize = 100;
 
 /// Words as part of an address.
-fn encoded(words: &str) -> String {
+pub fn encoded(words: &str) -> String {
     words.bytes().map(|byte| if byte.is_ascii_alphanumeric() { char::from(byte).to_string() } else { format!("%{byte:02X}") }).collect()
 }
 
-fn decoded(part: &str) -> String {
+pub fn decoded(part: &str) -> String {
     let (mut bytes, mut rest) = (Vec::new(), part.bytes());
     while let Some(byte) = rest.next() {
         match byte {
@@ -124,6 +124,8 @@ impl At {
             ["search", words] => Self::Found(decoded(words)),
             ["p", post] => post.parse().map_or(Self::Home, Self::Post),
             ["u", name] if name.len() <= 320 && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-:".contains(&byte)) => Self::Person(name.into()),
+            // One thing on their page, which `themed::Pointed` goes on to.
+            ["u", name, _, _] => Self::read(&format!("/u/{name}")),
             ["activity"] => Self::Activity,
             ["watch"] => Self::Watch(Watching::Latest),
             ["watch", "following"] => Self::Watch(Watching::Following),
@@ -172,6 +174,8 @@ impl At {
 /// What is open on top of everything.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Open {
+    /// The welcome guide.
+    Welcome,
     NewSpace,
     NewChannel(Id, Option<Id>),
     Space(Id),

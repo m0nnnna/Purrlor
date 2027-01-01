@@ -146,7 +146,7 @@ async fn write(app: &App, account: Id, with_files: bool, mut zip: Zip) -> Result
 }
 
 async fn about(app: &App, me: Uuid, name: &str, named: &mut Named) -> Result<Value> {
-    let (made, admin, public): (i64, bool, bool) = sqlx::query_as("select (extract(epoch from created_at) * 1000)::bigint, admin, public_page from accounts where id = $1").bind(me).fetch_one(&app.db).await?;
+    let (made, admin, public, email): (i64, bool, bool, Option<String>) = sqlx::query_as("select (extract(epoch from created_at) * 1000)::bigint, admin, public_page, email from accounts where id = $1").bind(me).fetch_one(&app.db).await?;
     type Row = (String, String, String, Option<String>, Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>);
     let profile: Option<Row> = sqlx::query_as("select display, bio, color, avatar, banner, page, style from profiles where account = $1").bind(me).fetch_optional(&app.db).await?;
     let hashes: Vec<(String, String)> = sqlx::query_as("select m.hash, m.type from profile_media p join media m on m.hash = p.hash where p.account = $1 union select m.hash, m.type from profiles p join media m on m.hash = p.avatar where p.account = $1 union select m.hash, m.type from feed_pictures p join media m on m.hash = p.hash where p.account = $1").bind(me).fetch_all(&app.db).await?;
@@ -169,7 +169,7 @@ async fn about(app: &App, me: Uuid, name: &str, named: &mut Named) -> Result<Val
     let coming: Vec<(String, String, i64, bool)> = sqlx::query_as("select c.title, s.name, c.start_at, a.going from calendar_answers a join calendar c on c.id = a.event join spaces s on s.id = c.space where a.account = $1 order by c.start_at").bind(me).fetch_all(&app.db).await?;
     let spaces: Vec<(Uuid, String, bool, String)> = sqlx::query_as("select s.id, s.name, s.owner = $1, m.nick from members m join spaces s on s.id = m.space where m.account = $1 and s.dm is null order by s.name").bind(me).fetch_all(&app.db).await?;
     Ok(json!({
-        "name": name, "id": Id(me), "made": made, "admin": admin, "public_page": public, "profile": profile, "status": status,
+        "name": name, "id": Id(me), "made": made, "email": email, "admin": admin, "public_page": public, "profile": profile, "status": status,
         "devices": devices.into_iter().map(|(app, made, used)| json!({ "app": app, "made": made, "used": used })).collect::<Vec<_>>(),
         "passkeys": sqlx::query_scalar::<_, String>("select name from passkeys where account = $1 order by created_at").bind(me).fetch_all(&app.db).await?,
         "follows": names("select a.name from follows f join accounts a on a.id = f.person where f.account = $1 order by a.name").await?,

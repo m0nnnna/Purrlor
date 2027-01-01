@@ -524,6 +524,68 @@ async fn viewers_come_through_here(db: PgPool) {
 }
 
 #[sqlx::test]
+async fn anyone_can_watch_without_signing_in(db: PgPool) {
+    // Room for four viewers, of which two can be guests.
+    let mut den = Den::new(db, |set| set.uplink = 15).await;
+    let picture = upload(&den.server, &den.mochi.token, &png(64, 36, 1)).await;
+    let other = upload(&den.server, &den.mochi.token, &png(64, 36, 2)).await;
+    let mochi = den.mochi.id;
+    den.mochi.ok(Action::StreamSet { stream: None, title: Some("Naps <live>".into()), cover: Some(picture.media.clone()) }).await;
+    let key = den.mochi.setup().await.key;
+    let all = async |den: &Den| den.fetch("/api/v1/public/streams").await.json::<PublicStreams>().await.unwrap().live;
+    assert!(all(&den).await.is_empty());
+    den.start(mochi, &key, "one").await;
+    let stream = den.luna.live(1).await[0].id;
+    assert_eq!(all(&den).await[0].id, stream);
+    let (kept, gone) = (den.luna.say(stream, "hello").await.unwrap(), den.luna.say(stream, "oops").await.unwrap());
+    den.luna.ok(Action::StreamUnsay { stream, line: gone }).await;
+
+    let path = format!("/api/v1/public/streams/{stream}");
+    let see = async |den: &Den| den.fetch(&path).await.json::<StreamPage>().await.unwrap();
+    let page = see(&den).await;
+    assert_eq!((page.stream.title.as_str(), page.lines.len(), page.lines[0].id, page.moderator, page.full), ("Naps <live>", 1, kept, false, false));
+    // Its picture opens with the address that came along, and another file doesn't.
+    let query = &page.files.addresses.iter().find(|file| file.media == picture.media).unwrap().query;
+    assert_eq!(den.server.fetch(&picture.media, query).await.status(), 200);
+    assert_eq!(den.server.fetch(&other.media, query).await.status(), 404);
+    // What others see of a link to it, as words.
+    let watches = [page.watch.unwrap(), see(&den).await.watch.unwrap(), see(&den).await.watch.unwrap()];
+    assert_eq!(den.fetch(&watches[0]).await.status(), 200);
+    assert_eq!(den.fetch(&watches[1]).await.status(), 200);
+    // Guests have half of the room, and two of them are two people. Someone with an account still gets in.
+    assert!(see(&den).await.full);
+    assert_eq!(den.fetch(&watches[2]).await.status(), 503);
+    assert_eq!(den.fetch(&watches[0]).await.status(), 200, "whoever watches stays");
+    let hers = den.luna.page(stream).await.unwrap();
+    assert!(!hers.full);
+    assert_eq!(den.fetch(&hers.watch.unwrap()).await.status(), 200);
+    assert_eq!(all(&den).await[0].now.viewers, 3);
+    // How many are online, never who.
+    assert_eq!(den.fetch("/api/v1/public/online").await.text().await.unwrap(), r#"{"online":2}"#);
+
+    // An admin hides the streamer from the web: it is as if there were nothing, also for those who watch.
+    let nothing = den.fetch(&format!("/api/v1/public/streams/{}", Id::new())).await.text().await.unwrap();
+    den.sql("update accounts set public_hidden = true where name = 'mochi'").await;
+    assert!(all(&den).await.is_empty());
+    let hidden = den.fetch(&path).await;
+    assert_eq!((hidden.status().as_u16(), hidden.text().await.unwrap()), (404, nothing));
+    assert_eq!(den.server.fetch(&picture.media, query).await.status(), 404);
+    until("the guests are put out", async || den.fetch(&watches[0]).await.status() == 404).await;
+    den.sql("update accounts set public_hidden = name = 'luna'").await;
+    assert!(see(&den).await.lines.is_empty(), "nor what someone hidden wrote");
+
+    // The replay is there too, until they are hidden.
+    den.record(mochi, 50);
+    den.stops(mochi);
+    until("a replay", async || see(&den).await.replay.len() == 1).await;
+    let replay = see(&den).await.replay.remove(0).path;
+    assert_eq!(den.fetch(&replay).await.status(), 200);
+    assert!(all(&den).await.is_empty(), "it is over");
+    den.sql("update accounts set public_hidden = true").await;
+    assert_eq!(den.fetch(&replay).await.status(), 404);
+}
+
+#[sqlx::test]
 async fn too_much_ends_it(db: PgPool) {
     // 500 kilobits a second at most. It sends 100 times that.
     let mut den = Den::new(db, |set| (set.bitrate, set.look) = (500, Duration::from_millis(200))).await;

@@ -160,14 +160,52 @@ pub async fn sign_ups(db: &PgPool, on: bool) -> sqlx::Result<()> {
     note(db, None, if on { "signing up turned on" } else { "signing up turned off" }, None, "").await
 }
 
+/// The code to sign up with, if there is one.
+pub async fn code(db: &PgPool) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("select nullif(sign_up_code, '') from settings").fetch_one(db).await
+}
+
+/// From now on people need a new one, and the one before opens nothing.
+pub async fn new_code(db: &PgPool) -> sqlx::Result<String> {
+    let code = new_password();
+    sqlx::query("update settings set sign_up_code = $1").bind(&code).execute(db).await?;
+    note(db, None, "new code to sign up with", None, "").await?;
+    Ok(code)
+}
+
+pub async fn no_code(db: &PgPool) -> sqlx::Result<()> {
+    sqlx::query("update settings set sign_up_code = ''").execute(db).await?;
+    note(db, None, "signing up needs no code any more", None, "").await
+}
+
+pub async fn sign_up_email(db: &PgPool, on: bool) -> Told<()> {
+    let done = sqlx::query("update settings set sign_up_email = $1 where not $1 or coalesce(mail_server, '') <> ''").bind(on).execute(db).await.map_err(broken)?;
+    if done.rows_affected() == 0 {
+        return Err("there is no mail server to send from. Set it in the app first, under Server admin, Features".into());
+    }
+    note(db, None, if on { "confirming an address to sign up turned on" } else { "confirming an address to sign up turned off" }, None, "").await.map_err(broken)
+}
+
+/// Gives someone another email address, or none.
+pub async fn email(config: &Config, db: &PgPool, name: &str, new: &str) -> Told<()> {
+    let (id, _) = own(config, db, name).await?;
+    let app = App::idle(config.clone(), db.clone()).await?;
+    auth::set_email(&app, id, new).await.map_err(|error| match error.0.code {
+        Code::BadRequest => "that isn't an email address".into(),
+        Code::Conflict => "another account has that address. `people` shows whose it is".into(),
+        _ => format!("{error:?}"),
+    })?;
+    note(db, None, if new.is_empty() { "email address taken out" } else { "email address changed" }, Some(id), "").await.map_err(broken)
+}
+
 /// Everyone whose page is on or hidden: name, on, hidden.
 pub async fn pages(db: &PgPool) -> sqlx::Result<Vec<(String, bool, bool)>> {
     sqlx::query_as("select name, public_page, public_hidden from accounts where (public_page or public_hidden) and gone is null order by name").fetch_all(db).await
 }
 
-/// Everyone of this server: name, admin, deactivated, when made.
-pub async fn people(db: &PgPool) -> sqlx::Result<Vec<(String, bool, bool, String)>> {
-    sqlx::query_as("select name, admin, gone is not null, to_char(created_at at time zone 'utc', 'YYYY-MM-DD') from accounts where server is null order by name").fetch_all(db).await
+/// Everyone of this server: name, admin, deactivated, when made, email address.
+pub async fn people(db: &PgPool) -> sqlx::Result<Vec<(String, bool, bool, String, String)>> {
+    sqlx::query_as("select name, admin, gone is not null, to_char(created_at at time zone 'utc', 'YYYY-MM-DD'), coalesce(email, '') from accounts where server is null order by name").fetch_all(db).await
 }
 
 /// What the admins did, newest first: when, who, what, about whom, why.
@@ -278,7 +316,7 @@ pub(crate) async fn one(app: &App, by: Option<Id>, what: &str, account: Id, secr
 async fn deactivated(app: &App, by: Option<Id>, account: Id, name: String, reason: &str) -> Result<String> {
     // First, so that nothing lets them back in while the rest is done.
     let mut tx = app.db.begin().await?;
-    sqlx::query("update accounts set gone = $2, password = '', admin = false, public_page = false where id = $1").bind(account.0).bind(now()).execute(&mut *tx).await?;
+    sqlx::query("update accounts set gone = $2, password = '', email = null, admin = false, public_page = false where id = $1").bind(account.0).bind(now()).execute(&mut *tx).await?;
     for kind in ["sessions", "passkeys", "authenticators", "recovery_codes", "push_subscriptions"] {
         sqlx::query(sqlx::AssertSqlSafe(format!("delete from {kind} where account = $1"))).bind(account.0).execute(&mut *tx).await?;
     }

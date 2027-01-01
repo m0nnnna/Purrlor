@@ -11,7 +11,7 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
-use purrlor_protocol::{Address as Opens, Addresses, Code, Embed, File, Id, POSTS, PageBlock, PageStyle, Post, Profile, PublicPosts, PublicProfile, Shows, decode, is_hash, shows};
+use purrlor_protocol::{Address as Opens, Addresses, Code, Embed, File, Id, POSTS, Page, PageBlock, PageStyle, Post, Profile, PublicPosts, PublicProfile, PublicStreams, Online, Shows, Stream, decode, is_hash, shows};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgConnection, types::Uuid};
 
@@ -20,7 +20,7 @@ use crate::{
     auth::sessions::{Address, SignedIn},
     error::Result,
     pages, posts::{self, Someone, shared, stays},
-    read,
+    read, streams,
 };
 
 /// The one rule about which post anyone on the web may see, of posts `p`.
@@ -103,6 +103,12 @@ impl Files {
         }
     }
 
+    fn stream(&mut self, stream: &Stream) {
+        let query = format!("stream={}", stream.id);
+        self.add(&stream.by.avatar, &query);
+        self.files(&stream.cover, &query);
+    }
+
     fn done(self) -> Addresses {
         Addresses { addresses: self.0.into_iter().map(|(media, query)| Opens { media, query }).collect(), seconds: ADDRESS_AGE }
     }
@@ -149,6 +155,39 @@ pub async fn post(State(app): State<App>, Address(address): Address, Parts(id): 
     let mut db = read::still(&app.db).await?;
     let post = one(&app, &mut db, &id).await?;
     Ok(fresh(answer(vec![post], false)))
+}
+
+/// `GET /api/v1/public/online`: how many people of this server have the app open. Never who.
+pub async fn online(State(app): State<App>, Address(address): Address) -> Result<Response> {
+    limit(&app, &address)?;
+    Ok(fresh(Online { online: app.here.online() }))
+}
+
+/// `GET /api/v1/public/streams`: who is live.
+pub async fn streams(State(app): State<App>, Address(address): Address, Query(asked): Query<Before>) -> Result<Response> {
+    limit(&app, &address)?;
+    let mut db = read::still(&app.db).await?;
+    let author = match &asked.author {
+        Some(name) => Some(found(&app, &mut db, name).await?.person.account),
+        None => None,
+    };
+    let live = streams::public_list(&app, &mut db, author).await?;
+    let mut files = Files::default();
+    live.iter().for_each(|stream| files.stream(stream));
+    Ok(fresh(PublicStreams { live, files: files.done() }))
+}
+
+/// `GET /api/v1/public/streams/<id>`: everything for a stream's page, as `get stream` gives it.
+pub async fn stream(State(app): State<App>, Address(address): Address, Parts(id): Parts<String>) -> Result<Response> {
+    limit(&app, &address)?;
+    let id: Id = id.parse().map_err(|_| Code::NotFound)?;
+    let mut db = read::still(&app.db).await?;
+    let mut page = streams::public_page(&app, &mut db, id).await?;
+    let mut files = Files::default();
+    files.stream(&page.stream);
+    page.lines.iter().for_each(|line| files.add(&line.by.avatar, &format!("stream={id}")));
+    page.files = files.done();
+    Ok(fresh(page))
 }
 
 #[derive(FromRow)]
@@ -201,9 +240,10 @@ pub async fn profile(State(app): State<App>, Address(address): Address, Parts(na
     Ok(fresh(shown(&app, &mut db, &name).await?))
 }
 
-/// What a signed-out visitor's address of a file names: the post or the page that shows it.
+/// What a signed-out visitor's address of a file names: the post, stream or page that shows it.
 pub enum By {
     Post(Id),
+    Stream(Id),
     Of(String),
 }
 
@@ -220,6 +260,16 @@ pub(crate) async fn file(app: &App, address: &str, hash: &str, by: &By) -> Resul
                  select from posts p left join profiles o on o.account = p.account where p.id = $1 and ", public!(), "
                  and (o.avatar = m.hash or exists (select from post_media pm where pm.post = p.id and pm.comment is null and pm.hash = m.hash)))",
         )).bind(post.0).bind(hash).fetch_optional(&app.db).await?,
+        By::Stream(stream) => match streams::public_one(app, &mut *app.db.acquire().await?, *stream).await {
+            Ok(_) => sqlx::query_as(
+                "select m.type, m.thumb from media m where m.hash = $2 and m.here and (
+                     exists (select from streams s where s.id = $1 and s.cover_hash = m.hash)
+                     or exists (select from streams s join profiles o on o.account = s.account where s.id = $1 and o.avatar = m.hash)
+                     or exists (select from stream_lines l join accounts a on a.id = l.account join profiles o on o.account = l.account
+                                where l.stream = $1 and not l.deleted and not a.public_hidden and a.gone is null and o.avatar = m.hash))",
+            ).bind(stream.0).bind(hash).fetch_optional(&app.db).await?,
+            Err(error) => return Err(error),
+        },
         By::Of(name) => sqlx::query_as(concat!(
             "select m.type, m.thumb from media m where m.hash = $2 and m.here and exists (
                  select from accounts a join profile_media pm on pm.account = a.id where a.name = $1 and pm.hash = m.hash and not pm.members and ", opted_in!(), ")",
@@ -239,7 +289,21 @@ pub(crate) fn kept() -> String {
 /// Which page of the app a link leads to.
 pub enum Link {
     Post(String),
+    Stream(String),
     Person(String),
+    /// Something on their page: whose, what kind of thing, and what the app calls it.
+    Thing(String, String, String),
+}
+
+/// A picture or a song on a page, by the beginning of its file's hash, as the app's links have it: what it is called,
+/// what is said of it, and what to show. Mature pictures and what an artist takes aren't on a page for visitors.
+fn thing<'a>(page: &'a Page, what: &str, key: &str) -> Option<(&'a str, &'a str, Option<&'a File>)> {
+    let is = |file: &File| key.len() == 16 && file.hash().starts_with(key);
+    page.0.iter().find_map(|block| match block {
+        PageBlock::Gallery { albums, .. } if what == "art" => albums.iter().flat_map(|album| &album.pieces).find(|piece| is(&piece.file)).map(|piece| (piece.title.as_str(), piece.about.as_str(), Some(&piece.file))),
+        PageBlock::Music { records, .. } if what == "music" => records.iter().find_map(|record| record.tracks.iter().find(|track| is(&track.file)).map(|track| (track.title.as_str(), track.artist.as_str(), record.cover.as_ref()))),
+        _ => None,
+    })
 }
 
 struct Card {
@@ -273,9 +337,23 @@ async fn card(app: &App, link: &Link) -> Result<Card> {
             let title = post.video.as_ref().map_or_else(|| format!("{} on Purrlor", called(&post.by.display, &post.by.name)), |video| video.title.clone());
             Card { title, description: posts::preview(&post.text), at: Some(format!("{origin}/p/{}", post.id)), image, color: None }
         }
-        Link::Person(name) => {
+        Link::Stream(id) => {
+            let stream = streams::public_one(app, &mut db, id.parse().map_err(|_| Code::NotFound)?).await?;
+            let who = called(&stream.by.display, &stream.by.name);
+            let title = if !stream.title.is_empty() { stream.title.clone() } else if stream.now.live { format!("{who} is live") } else { format!("A stream of {who}") };
+            let description = if stream.now.live { format!("{who} is live on Purrlor") } else { format!("A stream of {who} on Purrlor") };
+            let image = stream.cover.as_ref().map(|file| &file.media).or(stream.by.avatar.as_ref()).map(|media| format!("{origin}/media/{media}?stream={}", stream.id));
+            Card { title, description, at: Some(format!("{origin}/live/{}", stream.id)), image, color: None }
+        }
+        Link::Person(name) | Link::Thing(name, ..) => {
             let PublicProfile { profile, .. } = shown(app, &mut db, name).await?;
             let short = profile.person.name.trim_start_matches('@').split(':').next().unwrap_or_default().to_owned();
+            if let Link::Thing(_, what, key) = link && let Some((title, about, picture)) = thing(&profile.page, what, key) {
+                let who = called(&profile.person.display, &profile.person.name);
+                let image = picture.map(|file| &file.media).or(profile.person.avatar.as_ref()).map(|media| format!("{origin}/media/{media}?of={short}"));
+                let title = if title.is_empty() { format!("A picture by {who}") } else { format!("{title} · {who}") };
+                return Ok(Card { title, description: posts::preview(about), at: Some(format!("{origin}/u/{short}/{what}/{key}")), image, color: Some(profile.color).filter(|color| !color.is_empty()) });
+            }
             let image = profile.person.avatar.as_ref().map(|media| format!("{origin}/media/{media}?of={short}"));
             Card {
                 title: format!("{} on Purrlor", called(&profile.person.display, &profile.person.name)), description: posts::preview(&profile.bio),

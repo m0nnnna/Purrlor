@@ -148,7 +148,10 @@ purrlor — look after this Purrlor server
   purrlor user remove-second <name>      take away a lost second step
   purrlor user deactivate <name>         close an account for good
   purrlor user admin <name> [off]        make someone an admin, or no longer one
+  purrlor user email <name> [address]    change their email address, or take it out
   purrlor open-signups | close-signups   whether anyone can make an account
+  purrlor signup-code [new|off]          the code they need for it: see it, make a new one, or need none
+  purrlor signup-email on|off            whether they confirm an email address first
   purrlor pages list | hide <name> | unhide <name>   who isn't shown to people who aren't signed in
   purrlor audit [how many]   what the admins did
   purrlor relay ...          relays, through which servers find each other ('purrlor relay' lists them)
@@ -833,7 +836,7 @@ new_password() {
 
 cmd_user() {
   local usage="Usage: $NAME user list | add <name> [--admin] | reset-password <name> | remove-second <name>
-       | deactivate <name> | admin <name> [off]      (add --reason \"why\"; deactivate --yes skips the question)"
+       | deactivate <name> | admin <name> [off] | email <name> [address]      (add --reason \"why\"; deactivate --yes skips the question)"
   need_root user
   local action="${1:-}" admin=() why=() name answer
   [ "$#" -eq 0 ] || shift
@@ -869,6 +872,11 @@ cmd_user() {
       { [ "${#POS[@]}" -eq 1 ] || { [ "${#POS[@]}" -eq 2 ] && [ "${POS[1]}" = off ]; }; } || die "$usage"
       name="$(user_arg "${POS[0]}")"
       srv admin "$name" "${POS[@]:1}" </dev/null
+      ;;
+    email)
+      { [ "${#POS[@]}" -eq 1 ] || [ "${#POS[@]}" -eq 2 ]; } || die "$usage"
+      name="$(user_arg "${POS[0]}")"
+      srv email "$name" "${POS[@]:1}" </dev/null
       ;;
     *) die "$usage" ;;
   esac
@@ -906,6 +914,16 @@ cmd_signups() {
   srv signups "$([ "$1" = open ] && echo on || echo off)" </dev/null
 }
 
+cmd_signup_code() {
+  need_root signup-code
+  case "$*" in ""|new|off) srv signups code "$@" </dev/null ;; *) die "Usage: $NAME signup-code [new|off]" ;; esac
+}
+
+cmd_signup_email() {
+  need_root signup-email
+  case "$*" in on|off) srv signups email "$1" </dev/null ;; *) die "Usage: $NAME signup-email on|off" ;; esac
+}
+
 main() {
   local command="${1:-help}"
   [ "$#" -eq 0 ] || shift
@@ -933,6 +951,8 @@ main() {
     relay) need_root relay; srv relay "$@" </dev/null ;;
     open-signups) cmd_signups open ;;
     close-signups) cmd_signups close ;;
+    signup-code) cmd_signup_code "$@" ;;
+    signup-email) cmd_signup_email "$@" ;;
     *) die "Unknown command: $command. '$NAME help' lists them." ;;
   esac
 }

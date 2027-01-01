@@ -8,7 +8,7 @@ use purrlor_core::{Status, protocol::{
 
 use crate::{
     builder::{Choose, Got, Line, Parts, change}, dms, files::{self, Picture}, profile::ask, social::{called, handle, home, use_social},
-    state::{App, Open, use_app}, themed::On, ui::{Dialog, Field, Icon, Pick, Switch},
+    state::{App, Open, use_app}, themed::{CopyLink, OFFERS, On, spot, use_point}, ui::{Dialog, Field, Icon, Pick, Switch},
 };
 
 /// What a request may say, in characters.
@@ -52,6 +52,10 @@ pub fn Commissions(taking: Taking, note: String, offers: Vec<Offer>, stages: Vec
     let mut busy = use_signal(|| false);
     let about = on();
     let owner = about.owner;
+    let point = use_point(OFFERS, {
+        let offers = offers.clone();
+        move |key, _| offers.iter().any(|offer| offer.name == key)
+    });
     let profile = known(owner);
     if about.visiting {
         return rsx! { p { class: "quiet", "Sign in to see commission status, prices and the queue." } };
@@ -110,11 +114,14 @@ pub fn Commissions(taking: Taking, note: String, offers: Vec<Offer>, stages: Vec
         if !offers.is_empty() {
             ul { class: "offers",
                 for (at, offer) in offers.iter().cloned().enumerate() {
-                    li { key: "{at}",
+                    li { key: "{at}", "data-spot": spot(OFFERS, &offer.name), "data-linked": if point() == Some(offer.name.clone()) { "true" },
                         if let Some(file) = offer.example {
                             button { class: "view", r#type: "button", "aria-label": "Show the example for {offer.name}", onclick: { let file = file.clone(); move |_| app.show(Open::View(file.clone())) }, Picture { file: file.clone(), wide: 300, high: 200 } }
                         }
-                        b { "{offer.name}" }
+                        span { class: "row",
+                            b { "{offer.name}" }
+                            CopyLink { what: OFFERS, of: offer.name.clone(), called: offer.name.clone() }
+                        }
                         span { class: "price", "{offer.price}" }
                         if !offer.about.is_empty() {
                             p { class: "words", "{offer.about}" }

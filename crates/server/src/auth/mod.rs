@@ -1,6 +1,7 @@
 //! Accounts and signing in: `/api/v1/auth/…`.
 mod admin;
 mod codes;
+mod joining;
 mod keys;
 mod passkeys;
 pub mod sessions;
@@ -13,6 +14,9 @@ use data_encoding::BASE64URL_NOPAD;
 use purrlor_protocol::{Change, Id};
 
 pub use admin::make_admin;
+pub(crate) use codes::{seal, unseal};
+pub use joining::Joining;
+pub(crate) use joining::set_email;
 pub(crate) use admin::drop_second;
 pub(crate) use sign_in::hash;
 pub use sign_in::nobody;
@@ -22,7 +26,8 @@ use crate::{App, error::Result, log::Write, notify::Job, push::Subscription};
 
 pub fn routes() -> Router<App> {
     Router::new()
-        .route("/sign-up", post(sign_in::sign_up))
+        .route("/sign-up", post(joining::sign_up))
+        .route("/sign-up/confirm", post(joining::confirm))
         .route("/login", post(sign_in::login))
         .route("/moved", post(sign_in::moved))
         .route("/second", post(sign_in::second))
@@ -34,6 +39,7 @@ pub fn routes() -> Router<App> {
         .route("/app/token", post(sign_in::app_token))
         .route("/logout", post(sign_in::logout))
         .route("/me", get(sign_in::me))
+        .route("/welcomed", post(sign_in::welcomed))
         .route("/password", post(sign_in::password))
         .route("/data", post(crate::mine::ask))
         .route("/data/{ticket}", get(crate::mine::give))

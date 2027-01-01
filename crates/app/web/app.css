@@ -126,6 +126,10 @@ input[type="color"] { width: 48px; height: 34px; padding: 2px; background: var(-
 
 /* The frame */
 .splash .quiet { max-width: 260px; text-align: center; }
+/* The made-up server says over everything that it is one (tour.js). */
+body:has(> .tour) { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.tour { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 2px 14px; padding: 4px 12px; background: var(--accent); color: var(--on-accent); font-size: 13px; font-weight: 600; }
+.tour button { min-height: 28px; padding: 0 10px; color: inherit; text-decoration: underline; }
 .shell { height: 100%; display: grid; grid-template: auto minmax(0, 1fr) / 64px 240px minmax(0, 1fr) auto; }
 .offline { grid-column: 1 / -1; padding: 6px 14px; text-align: center; font-size: 13px; background: var(--raised); color: var(--warning); }
 .rail { grid-row: 2; display: flex; flex-direction: column; align-items: center; background: var(--side); border-inline-end: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
@@ -532,6 +536,11 @@ input[type="range"] { min-height: 0; padding: 0; background: none; border: 0; ac
 .visitor > header { display: flex; align-items: center; gap: 8px; min-height: 52px; padding: env(safe-area-inset-top) 12px 0; border-bottom: 1px solid var(--line); flex: none; }
 .visitor > header .mark { flex: 1; text-decoration: none; }
 .visitor .column > :is(h1, h2) { padding-top: 16px; }
+.visitor > .live-page { flex: 1; min-height: 0; }
+.online-now { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 13px; color: var(--soft); white-space: nowrap; }
+.online-now i { width: 8px; height: 8px; border-radius: 50%; background: var(--success); }
+.places > .online-now { margin-inline-start: auto; padding-inline: 10px; }
+.visitor .column > .online-now { padding-bottom: 10px; }
 .places { display: flex; flex: none; gap: 2px; overflow-x: auto; border-bottom: 1px solid var(--line); }
 .social > .places { justify-content: center; }
 .places > * { display: inline-flex; align-items: center; gap: 6px; min-height: 42px; padding: 0 16px; color: var(--soft); text-decoration: none; white-space: nowrap; }
@@ -707,6 +716,11 @@ figure.block > :is(a, button) .picture { margin: 0 auto; }
 .tracks { gap: 0; }
 .tracks button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 40px; padding: 4px 6px; text-align: start; }
 .tracks button:is(:hover, [aria-current]) { background: var(--raised); }
+.tracks li { display: flex; align-items: center; }
+.tracks li > button:first-child { flex: 1; min-width: 0; }
+.copy-link.copy-link { width: 32px; min-height: 32px; padding: 0; flex: none; justify-content: center; color: var(--faint); }
+:is(.pieces, .offers) li > .row { justify-content: space-between; width: 100%; gap: 4px; }
+:is(.pieces, .tracks, .offers) li[data-linked] { outline: 2px solid var(--accent); outline-offset: 2px; }
 .tracks button[aria-current] { color: var(--accent); }
 .sign { display: grid; justify-items: start; gap: 6px; }
 .sign textarea { width: 100%; min-height: 0; }
@@ -804,6 +818,17 @@ figure.block > :is(a, button) .picture { margin: 0 auto; }
 .home .newcomer { display: grid; gap: 12px; }
 .home .newcomer h3 { font-size: 22px; color: var(--text); }
 .home .newcomer > .row { justify-content: flex-start; flex-wrap: wrap; }
+.welcome { display: grid; gap: 14px; }
+.welcome .you { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; }
+.welcome .you .avatar { width: 72px; height: 72px; font-size: 26px; }
+.welcome .dots { display: flex; gap: 6px; padding: 0; list-style: none; }
+.welcome .dots li { flex: 1; height: 4px; background: var(--line); border-radius: 2px; }
+.welcome .dots [data-on] { background: var(--accent); }
+.guide { display: grid; gap: 12px; padding: 0; list-style: none; }
+.guide li { display: flex; align-items: flex-start; gap: 12px; }
+.guide svg { flex: none; margin-top: 2px; color: var(--accent); }
+.guide .link { padding: 0; min-height: 0; }
+.welcome .gap { flex: 1; }
 .home input[type="search"] { width: 100%; margin-bottom: 8px; }
 .home-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 8px; }
 .grid:not(:empty) + .home-tiles:not(:empty) { margin-top: 12px; }

@@ -167,6 +167,7 @@ http {
   server = await start('switch', { PURRLOR_DOMAIN: 'cats.test', PURRLOR_ORIGIN: origin, PURRLOR_OLD_NAME: DOMAIN, PURRLOR_OLD_APP: 'on', PURRLOR_OLD_SERVER: atCopy, PURRLOR_OLD_TOKEN: token, PURRLOR_WEB: join(root, 'crates/target/web') });
   await server.down();
   server.run('import', people, there.kept);
+  server.sql('update accounts set welcomed = true');
   await server.up();
   told('imported');
   stands({ closed: true, next: true });

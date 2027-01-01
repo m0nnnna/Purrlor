@@ -18,6 +18,15 @@ window.purrlor = (() => {
   }).observe(document, { subtree: true, attributes: true, attributeOldValue: true, attributeFilter: ['aria-pressed'] });
 
   // --- The message list ------------------------------------------------------------------------------------
+  /** Brings something a link is to onto the screen, once it is there. It may also be in a part that isn't shown. */
+  function reach(spot, left = 40) {
+    const found = [...document.querySelectorAll(`[data-spot="${spot}"]`)].find((one) => one.offsetParent);
+    found?.scrollIntoView({ block: 'center' });
+    // And once more when it has its place: the page may still change its shape, and pictures above it come.
+    if (!found && left > 0) setTimeout(reach, 100, spot, left - 1);
+    else if (left > -1) setTimeout(reach, 600, spot, -1);
+  }
+
   // Holds the page still while Rust adds and takes away messages above, and asks for more when an end is near.
   // Browsers with scroll anchoring do the first part themselves. WebKit has none, so there we do it.
   const NEAR = 1500;
@@ -1574,8 +1583,28 @@ window.purrlor = (() => {
   addEventListener('beforeunload', (event) => unsent && event.preventDefault());
 
   // --- For the browser only: requests, passkeys and the saved copy -----------------------------------------
+  // Looking around without an account: tour.js stands in for the server, until this tab is closed or they leave. Nothing
+  // of it is saved, and what this browser has saved stays as it is.
+  const session = (now) => {
+    try {
+      if (now !== undefined) now ? sessionStorage.setItem('tour', '1') : sessionStorage.removeItem('tour');
+      return !!sessionStorage.getItem('tour');
+    } catch {
+      return false;
+    }
+  };
+  const touring = session(/[?&](tour|demo)\b/.test(location.search) || undefined);
+  /** Begins it, or ends it. */
+  const lookAround = (on) => {
+    session(on);
+    location.assign('/');
+  };
+  let tour = null;
+  const toured = (method, path) => (tour ??= script('tour.js').then(() => window.purrlorTour(() => lookAround(false)))).then((tour) => tour.call(method, path), () => lookAround(false)).then(JSON.stringify);
+
   let asked = null;
   async function call(method, path, body) {
+    if (touring && path !== 'server') return toured(method, path);
     if (asked && path === 'auth/me') {
       const answer = asked;
       asked = null;
@@ -1610,7 +1639,7 @@ window.purrlor = (() => {
     request.onsuccess = () => yes(request.result);
     request.onerror = () => no(request.error);
   });
-  const files = () => (database ??= new Promise((yes, no) => {
+  const files = () => touring ? Promise.reject(new Error('nothing is saved here')) : (database ??= new Promise((yes, no) => {
     const request = indexedDB.open('purrlor', 1);
     request.onupgradeneeded = () => request.result.createObjectStore(PIECES);
     request.onsuccess = () => yes(request.result);
@@ -1618,6 +1647,7 @@ window.purrlor = (() => {
   }));
 
   async function load() {
+    if (touring) return new Uint8Array();
     try {
       const store = (await files()).transaction(PIECES).objectStore(PIECES);
       const [size, pieces] = await Promise.all([done(store.get('size')), done(store.getAll(IDBKeyRange.bound(0, 1e9)))]);
@@ -1642,6 +1672,7 @@ window.purrlor = (() => {
   }
 
   async function save(size, numbers, pieces, count) {
+    if (touring) return true;
     const change = (await files()).transaction(PIECES, 'readwrite', { durability: 'relaxed' });
     const store = change.objectStore(PIECES);
     numbers.forEach((number, at) => store.put(pieces[at].buffer, number));
@@ -1654,6 +1685,7 @@ window.purrlor = (() => {
   }
 
   async function forget() {
+    if (touring) return;
     const change = (await files()).transaction(PIECES, 'readwrite');
     change.objectStore(PIECES).clear();
     await new Promise((yes) => (change.oncomplete = change.onabort = yes));
@@ -1662,7 +1694,7 @@ window.purrlor = (() => {
   /** Only one tab writes the saved copy. True if it is this one; otherwise `tell` says when it becomes so. */
   function claim(_, tell) {
     const locks = navigator.locks;
-    if (!locks) {
+    if (!locks || touring) {
       tell({ mine: true });
       return () => {};
     }
@@ -1681,6 +1713,7 @@ window.purrlor = (() => {
   /** What the tabs of one browser tell each other. Nobody else hears it. */
   let others = null;
   function tabs(_, tell) {
+    if (touring) return () => {};
     const channel = new BroadcastChannel('purrlor');
     channel.onmessage = (event) => tell(event.data);
     others = channel;
@@ -1974,5 +2007,5 @@ window.purrlor = (() => {
     stops.delete(number);
   }
 
-  return { listen, stop, recorded, speak, speakFrom, carry, unpick, cropped, bringPiece, bringFile, bringMoved, dropMoved, oldSession, oldTaken, isOld, upload, still, source, sound, ring, pauseStory, insert, bottom, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, wear, undress, copy, hold, call, early, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, together, whole, download, saveText, tellTabs, persist };
+  return { listen, stop, recorded, speak, speakFrom, carry, unpick, cropped, bringPiece, bringFile, bringMoved, dropMoved, oldSession, oldTaken, isOld, upload, still, source, sound, ring, pauseStory, insert, bottom, reach, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, wear, undress, copy, hold, call, lookAround, early, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, together, whole, download, saveText, tellTabs, persist };
 })();

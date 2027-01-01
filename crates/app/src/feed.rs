@@ -120,6 +120,9 @@ pub fn SocialScreen(at: At) -> Element {
                     {tab(At::Feed(Feed::Home), "Following")}
                     {tab(At::Feed(Feed::Everyone), "Everyone")}
                     {tab(At::Person(mine.clone()), "You")}
+                    if at == At::Feed(Feed::Everyone) {
+                        social::OnlineNow {}
+                    }
                 }
             }
             // A list of one: keys only count inside a list, and each place needs its own state.

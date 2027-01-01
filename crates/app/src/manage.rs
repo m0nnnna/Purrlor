@@ -3,7 +3,7 @@
 mod everyone;
 
 use dioxus::prelude::*;
-use purrlor_core::now;
+use purrlor_core::{now, protocol::Id};
 use serde_json::{Value, json};
 
 use crate::{host, page, shell::when, state::{App, At, use_app}, ui::{Avatar, Dialog, Field, Icon, Pick, Switch}, words};
@@ -86,6 +86,8 @@ async fn get(path: &str) -> Result<Value, String> {
     host::request("GET", path, None).await.map_err(|failure| words::failure(&failure))
 }
 
+const WHY: &str = "Why? It goes into the log. (you can leave this empty)";
+
 /// Something that wants a yes first, and may want to know why.
 #[derive(Debug, Clone, PartialEq)]
 struct Sure {
@@ -95,7 +97,8 @@ struct Sure {
     method: &'static str,
     path: String,
     body: Value,
-    reason: bool,
+    /// What the field is called that one can write something in.
+    reason: Option<&'static str>,
     danger: bool,
 }
 
@@ -114,7 +117,7 @@ fn Certain(sure: Signal<Option<Sure>>, ondone: EventHandler<Value>) -> Element {
         event.prevent_default();
         let Some(chosen) = sure.peek().clone() else { return };
         let mut body = chosen.body;
-        if chosen.reason {
+        if chosen.reason.is_some() {
             body["reason"] = json!(reason.peek().trim());
         }
         busy.set(true);
@@ -131,8 +134,8 @@ fn Certain(sure: Signal<Option<Sure>>, ondone: EventHandler<Value>) -> Element {
         Dialog { title: chosen.title, onclose: move |()| sure.set(None),
             form { class: "body", onsubmit: go,
                 p { {chosen.about} }
-                if chosen.reason {
-                    Field { label: "Why? It goes into the log. (you can leave this empty)", value: reason, most: 500 }
+                if let Some(label) = chosen.reason {
+                    Field { label, value: reason, most: 500 }
                 }
                 div { class: "row",
                     button { class: "wide", r#type: "button", "data-focus": "true", onclick: move |_| sure.set(None), "Cancel" }
@@ -250,6 +253,10 @@ fn Set(now: Value, onchange: EventHandler<()>) -> Element {
     let (address, kbps, most) = (use_signal(|| shown("stream_address")), use_signal(|| shown("stream_kbps")), use_signal(|| shown("streams_most")));
     let (uplink, hours, room) = (use_signal(|| shown("uplink_mbps")), use_signal(|| shown("replay_hours")), use_signal(|| shown("replays_gb")));
     let projects = use_signal(|| shown("bug_projects"));
+    let (mut code, mut server) = (use_signal(|| shown("sign_up_code")), use_signal(|| shown("mail_server")));
+    let (user, password, from) = (use_signal(|| shown("mail_user")), use_signal(|| shown("mail_password")), use_signal(|| shown("mail_from")));
+    let to = use_signal(String::new);
+    let with_mail = !text(&had, "mail_server").is_empty();
     let change = use_callback(move |new: Value| {
         spawn(async move {
             if app.ask("PATCH", "admin/settings", Some(new)).await.is_some() {
@@ -263,6 +270,23 @@ fn Set(now: Value, onchange: EventHandler<()>) -> Element {
             app.say("Saved.");
         }
         onchange.call(());
+    };
+    let mail = move |event: FormEvent| {
+        event.prevent_default();
+        let there = server.peek().trim().to_owned();
+        // Most people write only the name of it.
+        let there = if there.is_empty() || there.contains("://") { there } else { format!("smtp://{there}") };
+        server.set(there.clone());
+        change.call(json!({ "mail_server": there, "mail_user": user.peek().trim(), "mail_password": *password.peek(), "mail_from": from.peek().trim() }));
+    };
+    let try_mail = move |event: FormEvent| async move {
+        event.prevent_default();
+        if let Some(answer) = app.ask("POST", "admin/mail", Some(json!({ "to": to.peek().trim() }))).await {
+            match answer["trouble"].as_str() {
+                Some(why) => app.say_bad(format!("It couldn't be sent: {why}")),
+                None => app.say("It is sent. Look whether it arrives."),
+            }
+        }
     };
     let files = move |event: FormEvent| {
         event.prevent_default();
@@ -291,7 +315,35 @@ fn Set(now: Value, onchange: EventHandler<()>) -> Element {
         section { "aria-label": "Joining",
             h3 { "Joining" }
             Switch { label: "Anyone can make an account", hint: "When this is off, only admins make accounts, under People.", on: on(&had, "sign_up"), onchange: move |on| change.call(json!({ "sign_up": on })) }
+            if on(&had, "sign_up") {
+                form { onsubmit: move |event: FormEvent| { event.prevent_default(); change.call(json!({ "sign_up_code": code.peek().trim() })); },
+                    Field { label: "Sign-up code", value: code, most: 100, hint: "Whoever makes an account has to know it. Leave it empty to ask for none." }
+                    div { class: "row",
+                        button { class: "wide", "Save" }
+                        button { class: "link", r#type: "button", onclick: move |_| code.set(Id::new().to_string().chars().rev().filter(char::is_ascii_alphanumeric).take(12).collect()), "Make one up" }
+                    }
+                }
+                Switch { label: "Confirm an email address first", hint: if with_mail { "People get a code by mail, and the account is made once they type it in." } else { "This needs a mail server: set one below." }, on: on(&had, "sign_up_email"), disabled: !with_mail, onchange: move |on| change.call(json!({ "sign_up_email": on })) }
+            }
             Pick { label: "Who has to use a second step to sign in", options: steps, at: text(&now, "second_step_for").to_owned(), inline: true, onpick: second }
+        }
+        section { "aria-label": "Mail",
+            h3 { "Mail" }
+            form { onsubmit: mail,
+                Field { label: "Mail server", value: server, most: 300, placeholder: "smtp://mail.example:587", hint: "What sends the codes that confirm addresses. smtps:// is encrypted from the start, smtp:// once both agree on it. Leave it empty to send no mail." }
+                div { class: "pair",
+                    Field { label: "Username there", value: user, most: 300 }
+                    Field { label: "Password there", value: password, kind: "password", autocomplete: "new-password", most: 1000 }
+                }
+                Field { label: "Sent from", value: from, most: 254, placeholder: "purrlor@example.com" }
+                button { class: "wide", "Save" }
+            }
+            if with_mail {
+                form { onsubmit: try_mail,
+                    Field { label: "Send a test to", value: to, kind: "email", most: 254 }
+                    button { class: "wide", disabled: to().trim().is_empty(), "Send a test" }
+                }
+            }
         }
         section { "aria-label": "Files",
             h3 { "Files" }
@@ -458,7 +510,7 @@ fn Someone(person: Value, own: bool, onask: EventHandler<Sure>) -> Element {
     let ask = {
         let name = name.clone();
         move |what: &'static str, title: &str, about: &'static str, yes: &'static str, danger: bool| {
-            onask.call(Sure { title: title.replace("{}", &name), about, yes, method: "POST", path: format!("admin/people/{name}/{what}"), body: json!({}), reason: true, danger });
+            onask.call(Sure { title: title.replace("{}", &name), about, yes, method: "POST", path: format!("admin/people/{name}/{what}"), body: json!({}), reason: Some(if what == "email" { "New address (leave it empty to take it out)" } else { WHY }), danger });
         }
     };
     let entry = move |what: &'static str, label: &'static str, title: &'static str, about: &'static str, danger: bool| {
@@ -475,6 +527,9 @@ fn Someone(person: Value, own: bool, onask: EventHandler<Sure>) -> Element {
                     span { class: "quiet", {text(&person, "display")} }
                 }
                 small { title: "Joined {since}", {about.join(", ")} }
+                if open() && !text(&person, "email").is_empty() {
+                    small { {text(&person, "email")} }
+                }
                 if open() {
                     div { class: "row",
                         if !gone && !own {
@@ -487,6 +542,9 @@ fn Someone(person: Value, own: bool, onask: EventHandler<Sure>) -> Element {
                             } else {
                                 {entry("admin", "Make admin", "Make {} an admin?", "They can do everything here that you can, also to you.", false)}
                             }
+                        }
+                        if !gone && !own {
+                            {entry("email", "Email address", "The email address of {}", "For the case that they lost the one they signed up with. Nothing is sent there.", false)}
                         }
                         if hidden {
                             {entry("unhide", "Show page", "Show the page of {} again?", "People who aren't signed in can see it if they have it switched on.", false)}
@@ -598,7 +656,7 @@ fn Servers() -> Element {
                                     Switch { label: "Share everyone's public posts", on: on(&peer, "everyone"), onchange: move |on| change.call(("PUT", path.clone(), json!({ "everyone": on }))) }
                                 }
                                 button { class: "link danger", r#type: "button",
-                                    onclick: move |_| sure.set(Some(Sure { title: format!("Remove {gone}?"), about: "Its people leave the Spaces here, copies of its Spaces and posts are deleted, and no relay brings it back.", yes: "Remove", method: "DELETE", path: format!("admin/servers/{gone}"), body: Value::Null, reason: false, danger: true })),
+                                    onclick: move |_| sure.set(Some(Sure { title: format!("Remove {gone}?"), about: "Its people leave the Spaces here, copies of its Spaces and posts are deleted, and no relay brings it back.", yes: "Remove", method: "DELETE", path: format!("admin/servers/{gone}"), body: Value::Null, reason: None, danger: true })),
                                     "Remove"
                                 }
                             }
@@ -635,7 +693,7 @@ fn Servers() -> Element {
                             li { key: "{domain}",
                                 div { b { "{domain}" } small { "{heard}" if !trouble.is_empty() { ". {trouble}" } } }
                                 button { class: "link danger", r#type: "button",
-                                    onclick: { let domain = domain.clone(); move |_| sure.set(Some(Sure { title: format!("Stop using {domain}?"), about: "The servers it brought stay until you remove them.", yes: "Stop using it", method: "DELETE", path: format!("admin/relays/{domain}"), body: Value::Null, reason: false, danger: false })) },
+                                    onclick: { let domain = domain.clone(); move |_| sure.set(Some(Sure { title: format!("Stop using {domain}?"), about: "The servers it brought stay until you remove them.", yes: "Stop using it", method: "DELETE", path: format!("admin/relays/{domain}"), body: Value::Null, reason: None, danger: false })) },
                                     "Stop using"
                                 }
                             }

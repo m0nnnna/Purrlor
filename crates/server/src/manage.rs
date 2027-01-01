@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::{FromRow, types::Uuid};
 
-use crate::{App, admin, directory, auth::sessions::{Admin, Overseer}, error::{Error, Result}, hub::Stop, peers::{self, relay}, settings, streams, voice};
+use crate::{App, admin, directory, auth::sessions::{Admin, Overseer}, error::{Error, Result}, hub::Stop, mail, peers::{self, relay}, settings, streams, voice};
 
 /// So many people or lines of the log at once.
 const PAGE: i64 = 50;
@@ -16,6 +16,7 @@ pub fn routes() -> Router<App> {
     Router::new()
         .route("/overview", get(overview))
         .route("/settings", patch(set))
+        .route("/mail", post(try_mail))
         .route("/people", get(people).post(make))
         .route("/people/{name}/{what}", post(person))
         .route("/servers", get(servers).post(approve))
@@ -57,6 +58,21 @@ async fn set(State(app): State<App>, Admin(who): Admin, Json(new): Json<Map<Stri
     Ok(Json(settings::shown(&app)))
 }
 
+#[derive(Deserialize)]
+struct Try {
+    to: String,
+}
+
+/// Sends a mail to see whether that works. What went wrong is in words.
+async fn try_mail(State(app): State<App>, Admin(who): Admin, Json(Try { to }): Json<Try>) -> Result<Json<Value>> {
+    app.buckets.take(format!("mail tried by {}", who.account), (10.0 / 3600.0, 10.0))?;
+    let to = mail::address(&to).ok_or(Code::BadRequest)?;
+    let way = app.settings.now().mail.clone().ok_or(Code::NotFound)?;
+    let domain = &app.config.domain;
+    let trouble = way.send(&to, &format!("Mail from {domain} works"), &format!("This is a test that an admin of {domain} sent.\n")).await.err();
+    Ok(Json(json!({ "trouble": trouble })))
+}
+
 // People.
 
 #[derive(Deserialize)]
@@ -72,6 +88,7 @@ struct Which {
 struct Person {
     name: String,
     display: String,
+    email: Option<String>,
     admin: bool,
     /// Deactivated.
     gone: bool,
@@ -87,11 +104,11 @@ struct Person {
 async fn people(State(app): State<App>, _: Overseer, Query(which): Query<Which>) -> Result<Json<Value>> {
     let find = app.stored_name(&which.find);
     let mut people: Vec<Person> = sqlx::query_as(
-        "select a.name, coalesce(p.display, '') as display, a.admin, a.gone is not null as gone, a.public_page as page, a.public_hidden as hidden,
+        "select a.name, coalesce(p.display, '') as display, a.email, a.admin, a.gone is not null as gone, a.public_page as page, a.public_hidden as hidden,
             exists (select from passkeys where account = a.id) or exists (select from authenticators where account = a.id) as has_second,
             (extract(epoch from a.created_at) * 1000)::bigint as made,
             (select (extract(epoch from max(used_at)) * 1000)::bigint from sessions where account = a.id) as seen
-         from accounts a left join profiles p on p.account = a.id where a.server is null and a.name > $1 and (position($2 in a.name) > 0 or position($2 in lower(coalesce(p.display, ''))) > 0)
+         from accounts a left join profiles p on p.account = a.id where a.server is null and a.name > $1 and (position($2 in a.name) > 0 or position($2 in lower(coalesce(p.display, ''))) > 0 or position($2 in lower(coalesce(a.email, ''))) > 0)
          order by a.name limit $3",
     ).bind(&which.after).bind(&find).bind(PAGE + 1).fetch_all(&app.db).await?;
     let more = people.len() as i64 > PAGE;
@@ -165,6 +182,11 @@ async fn person(State(app): State<App>, Admin(who): Admin, Path((name, what)): P
             admin::note(&app.db, by, if on { "made admin" } else { "no longer admin" }, Some(account), &why).await?;
             // As who they are now.
             app.hub.stop(Stop::Going, |whose, _| whose == account);
+            json!({})
+        }
+        "email" => {
+            crate::auth::set_email(&app, account, &why).await?;
+            admin::note(&app.db, by, if why.trim().is_empty() { "email address taken out" } else { "email address changed" }, Some(account), "").await?;
             json!({})
         }
         "hide" | "unhide" => {

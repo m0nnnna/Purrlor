@@ -6,7 +6,7 @@ use purrlor_core::{Room, Status, now, sleep, protocol::{Action, Answer, Code, Fi
 use serde_json::json;
 
 use crate::{
-    files, golive::use_air, host, live::{self, use_lives}, page::{self, use_page}, social::{Face, Who, called},
+    files, golive::use_air, host, live::{self, use_lives}, page::{self, use_page}, social::{self, Face, Who, called},
     state::{App, At, Open, Watching, use_app}, stream_chat::Chat, ui::{Dialog, Field, Icon}, video::running, words,
 };
 
@@ -24,9 +24,18 @@ impl Got {
     }
 }
 
-async fn ask(app: App, addresses: files::Addresses, id: Id) -> Result<Rc<Got>, Code> {
-    let client = app.now().ok_or(Code::HomeOffline)?;
+/// How often someone who isn't signed in asks how a live stream goes on: nothing is told to them.
+const AGAIN: Duration = Duration::from_secs(6);
+
+/// `visiting` is someone who isn't signed in.
+async fn ask(app: App, addresses: files::Addresses, id: Id, visiting: bool) -> Result<Rc<Got>, Code> {
     let at = now();
+    if visiting {
+        let page = social::get::<StreamPage>(format!("public/streams/{id}")).await.map_err(|failure| failure.code)?;
+        addresses.take(page.files.clone());
+        return Ok(Rc::new(Got { page, at }));
+    }
+    let client = app.now().ok_or(Code::HomeOffline)?;
     match client.get(Query::Stream { stream: id }).await? {
         Answer::Stream(page) => {
             addresses.take(page.files.clone());
@@ -58,15 +67,16 @@ pub fn NotHere() -> Element {
 }
 
 #[component]
-pub fn StreamScreen(id: Id) -> Element {
+pub fn StreamScreen(id: Id, sign_in: Option<EventHandler<()>>) -> Element {
     let app = use_app();
+    let visiting = sign_in.is_some();
     let addresses = use_context::<files::Addresses>();
     let mut got = use_signal(|| None::<Rc<Got>>);
     let mut failed = use_signal(|| None::<Code>);
     // `enter` says that this is the first time, so the chat starts from what comes.
     let load = use_callback(move |enter: bool| {
         spawn(async move {
-            match ask(app, addresses, id).await {
+            match ask(app, addresses, id, visiting).await {
                 Ok(new) => {
                     if enter && let Some(client) = app.now() {
                         client.enter(Some(&new.page));
@@ -80,8 +90,19 @@ pub fn StreamScreen(id: Id) -> Element {
     });
     let missing = use_memo(move || got.read().is_none());
     use_effect(move || {
-        if (app.status)() == Status::Online && missing() {
+        if (visiting || (app.status)() == Status::Online) && missing() {
             load.call(true);
+        }
+    });
+    use_future(move || async move {
+        if !visiting {
+            return;
+        }
+        loop {
+            sleep(AGAIN).await;
+            if *app.looking.peek() && got.peek().as_ref().is_some_and(|got| got.page.stream.now.live) {
+                load.call(false);
+            }
         }
     });
     use_drop(move || {
@@ -92,11 +113,17 @@ pub fn StreamScreen(id: Id) -> Element {
     // The chat and how it stands, as the server goes on telling.
     let room = use_memo(move || {
         app.changed();
+        if visiting {
+            return got.read().as_ref().map(|got| Rc::new(Room::of(&got.page)));
+        }
         got.read().as_ref()?;
         app.now().and_then(|client| client.room()).filter(|room| room.stream == id).map(Rc::new)
     });
     let gone = room.read().as_ref().is_some_and(|room| room.gone) || failed() == Some(Code::NotFound);
     let again = use_callback(move |()| load.call(false));
+    if gone && visiting {
+        return rsx! { div { class: "feed", tabindex: "0", div { class: "column", social::Closed { sign_in } } } };
+    }
     let Some(got) = got().filter(|_| !gone) else {
         return rsx! {
             div { class: "feed", tabindex: "0", div { class: "column", div { class: "end",
@@ -105,7 +132,7 @@ pub fn StreamScreen(id: Id) -> Element {
                 } else if let Some(code) = failed() {
                     p { class: "wrong", "{words::why(code)}" }
                     button { class: "wide", r#type: "button", onclick: move |_| load.call(true), "Try again" }
-                } else if (app.status)() == Status::Online {
+                } else if visiting || (app.status)() == Status::Online {
                     p { class: "quiet", role: "status", "Loading…" }
                 } else {
                     p { class: "quiet", role: "status", "You're offline. This shows once you're back." }
@@ -113,11 +140,11 @@ pub fn StreamScreen(id: Id) -> Element {
             } } }
         };
     };
-    rsx! { Shown { id, got, room, again } }
+    rsx! { Shown { id, got, room, again, sign_in } }
 }
 
 #[component]
-fn Shown(id: Id, got: Rc<Got>, room: Memo<Option<Rc<Room>>>, again: Callback<()>) -> Element {
+fn Shown(id: Id, got: Rc<Got>, room: Memo<Option<Rc<Room>>>, again: Callback<()>, sign_in: Option<EventHandler<()>>) -> Element {
     let app = use_app();
     let mut stream = got.page.stream.clone();
     if let Some(room) = room() {
@@ -148,7 +175,7 @@ fn Shown(id: Id, got: Rc<Got>, room: Memo<Option<Rc<Room>>>, again: Callback<()>
                 }
                 About { id, stream: stream.clone(), title, own, moderator: got.page.moderator }
             }
-            Chat { stream: id, streamer: stream.by.account, moderator: got.page.moderator, muted: got.page.muted, asked: got.at, live, room, again }
+            Chat { stream: id, streamer: stream.by.account, moderator: got.page.moderator, muted: got.page.muted, asked: got.at, live, room, again, sign_in }
         }
     }
 }
@@ -223,6 +250,7 @@ fn pause(attempt: u32) -> u64 {
 fn LivePlayer(id: Id, path: String, name: String, title: String, away: bool, full: bool, own: bool, cover: Option<File>) -> Element {
     let app = use_app();
     let addresses = use_context::<files::Addresses>();
+    let visiting = social::visiting();
     let element = use_hook(|| format!("live-{}", Id::new()));
     let mut state = use_signal(|| if full { State::Full } else { State::Loading });
     let mut behind = use_signal(|| false);
@@ -260,11 +288,8 @@ fn LivePlayer(id: Id, path: String, name: String, title: String, away: bool, ful
             }
             // Full only needs patience. Anything else may be an address that has run out.
             let old = now() - address.peek().1 > 23 * 3_600_000 || (code != 503 && attempt > 0);
-            if old && let Some(client) = app.now() && let Ok(Answer::Stream(page)) = client.get(Query::Stream { stream: id }).await {
-                addresses.take(page.files.clone());
-                if let Some(watch) = page.watch {
-                    address.set((watch, now()));
-                }
+            if old && let Ok(got) = ask(app, addresses, id, visiting).await && let Some(watch) = got.page.watch.clone() {
+                address.set((watch, now()));
             }
             if *turn.peek() == this {
                 source.call(());
@@ -448,6 +473,7 @@ fn About(id: Id, stream: Stream, title: String, own: bool, moderator: bool) -> E
     let app = use_app();
     let lives = use_lives();
     let air = use_air();
+    let visiting = social::visiting();
     let mut asking = use_signal(|| None::<Asking>);
     let mut renaming = use_signal(|| false);
     let mut busy = use_signal(|| false);
@@ -503,7 +529,7 @@ fn About(id: Id, stream: Stream, title: String, own: bool, moderator: bool) -> E
                     }
                 }
             }
-            if !own {
+            if !own && !visiting {
                 button { class: "link", r#type: "button", onclick: { let what = format!("a stream of {}", crate::social::called(&stream.by)); move |_| app.show(Open::Report(Reported::Stream { stream: id }, what.clone(), None)) }, "Report" }
             }
             if renaming() && own {

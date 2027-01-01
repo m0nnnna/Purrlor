@@ -6,12 +6,13 @@ use dioxus::prelude::*;
 use purrlor_core::protocol::{Action, Id, Level, security_words};
 use serde_json::json;
 
-use crate::{hearing::{HearingSettings, SoundSettings, Sounds}, host, marks, page, shell::when, state::{At, Open, use_app}, system, ui::{Dialog, Pick, Switch}};
+use crate::{hearing::{HearingSettings, SoundSettings, Sounds}, host, marks, page, shell::when, state::{At, Open, use_app}, system, themed, ui::{Dialog, Pick, Switch}};
 
 /// What goes on for as long as someone is signed in and the app is on the screen.
 pub fn use_notify() {
     let app = use_app();
     let mut state = app.notify;
+    let pointed = use_context::<themed::Pointed>();
     let account = use_hook(|| app.account().map(|account| account.name).unwrap_or_default());
 
     // Opened by a link to a message.
@@ -28,6 +29,7 @@ pub fn use_notify() {
             app.close();
             app.go(At::read(path));
             marks::linked(app, path);
+            themed::point_at(pointed, path);
         }
     });
 

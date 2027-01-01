@@ -445,8 +445,9 @@ pub struct Get {
     until: i64,
     #[serde(default)]
     sig: String,
-    /// Instead, for someone who isn't signed in: the public post or page that shows the file.
+    /// Instead, for someone who isn't signed in: the public post, stream or page that shows the file.
     post: Option<Id>,
+    stream: Option<Id>,
     of: Option<String>,
     #[serde(default)]
     size: String,
@@ -456,7 +457,7 @@ pub struct Get {
 
 /// `GET /media/<server>/<hash>`, with ranges for sound and video.
 pub async fn serve(State(app): State<App>, Address(address): Address, Parts((_, hash)): Parts<(String, String)>, Query(get): Query<Get>, request: Request) -> Response {
-    let by = get.post.map(public::By::Post).or_else(|| get.of.clone().map(public::By::Of));
+    let by = get.post.map(public::By::Post).or(get.stream.map(public::By::Stream)).or_else(|| get.of.clone().map(public::By::Of));
     let answer = match by {
         Some(by) => give_public(&app, &address, &hash, &by, &get, request).await,
         None => give(&app, &hash, get, request).await,
