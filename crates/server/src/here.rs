@@ -16,8 +16,12 @@ const TELL: Duration = Duration::from_secs(1);
 const GRACE: Duration = Duration::from_secs(5);
 /// Without anyone at any of their devices for this long they are away.
 const IDLE: Duration = Duration::from_secs(10 * 60);
-/// In a Space with more people than this nobody hears how far others have read.
-const SMALL: i64 = 200;
+/// Whoever opens a channel is told of this many who have read the furthest: as many as there are in most Spaces.
+const FURTHEST: i64 = 200;
+/// This many marks are told in one go over all who have the channel open, but at least `FEW` to each of them. The others
+/// wait for the next second. With a thousand people who read along, each would otherwise hear of each, each second.
+const MARKS: usize = 50_000;
+const FEW: usize = 10;
 /// Told at once, to another server.
 const PART: usize = 500;
 
@@ -56,8 +60,8 @@ impl Theirs {
 struct Known {
     ours: HashMap<Id, Ours>,
     theirs: HashMap<String, Theirs>,
-    /// How far our people have read, by Space and channel, that nobody has been told.
-    reads: HashMap<(Id, Id), BTreeMap<String, i64>>,
+    /// How far our people have read, by Space and channel, that nobody has been told, and since when.
+    reads: HashMap<(Id, Id), BTreeMap<String, (i64, Instant)>>,
 }
 
 #[derive(Default)]
@@ -199,10 +203,22 @@ async fn tell(app: &App) -> Result<()> {
     }
     if !reads.is_empty() {
         let spaces: Vec<Uuid> = reads.keys().map(|(space, _)| space.0).collect();
-        let small: HashMap<Uuid, Option<String>> = sqlx::query_as("select id, home from spaces s where id = any($1) and (select count(*) from (select from members where space = s.id limit $2 + 1) few) <= $2")
-            .bind(spaces).bind(SMALL).fetch_all(&app.db).await?.into_iter().collect();
+        let homes: HashMap<Uuid, Option<String>> = sqlx::query_as("select id, home from spaces where id = any($1)").bind(spaces).fetch_all(&app.db).await?.into_iter().collect();
         for ((space, channel), reads) in reads {
-            let Some(home) = small.get(&space.0) else { continue };
+            let Some(home) = homes.get(&space.0) else { continue };
+            let readers = app.hub.readers(space, channel).len();
+            if readers == 0 && home.is_none() {
+                continue;
+            }
+            let (reads, rest) = turn(reads, (MARKS / readers.max(1)).clamp(FEW, PART));
+            if !rest.is_empty() {
+                let mut known = app.here.known();
+                let waiting = known.reads.entry((space, channel)).or_default();
+                for (name, (n, since)) in rest {
+                    let mark = waiting.entry(name).or_insert((n, since));
+                    *mark = (mark.0.max(n), since);
+                }
+            }
             app.hub.reads(space, channel, &reads);
             if let Some(home) = home {
                 say(app, app.peers.find(home), Told::Reads { space, channel, reads: reads.into_iter().collect() });
@@ -210,6 +226,18 @@ async fn tell(app: &App) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Those whose turn it is, who have waited the longest, and the rest.
+#[allow(clippy::type_complexity)]
+fn turn(mut reads: BTreeMap<String, (i64, Instant)>, most: usize) -> (BTreeMap<String, i64>, BTreeMap<String, (i64, Instant)>) {
+    let mut rest = BTreeMap::new();
+    if reads.len() > most {
+        let mut waiting: Vec<(Instant, String)> = reads.iter().map(|(name, (_, since))| (*since, name.clone())).collect();
+        waiting.sort_unstable();
+        rest = waiting.drain(most..).filter_map(|(_, name)| reads.remove_entry(&name)).collect();
+    }
+    (reads.into_iter().map(|(name, (n, _))| (name, n)).collect(), rest)
 }
 
 /// Tells another server something that isn't worth telling later.
@@ -262,17 +290,18 @@ pub async fn typing(app: &App, who: &Who, space: Id, channel: Id, on: bool) -> R
 pub fn read(app: &App, who: &Who, space: Id, channel: Id, n: i64) {
     let mut known = app.here.known();
     if known.ours.get(&who.account).is_some_and(|ours| ours.status.receipts && ours.status.state != Presence::Offline) {
-        known.reads.entry((space, channel)).or_default().insert(who.name.clone(), n);
+        known.reads.entry((space, channel)).or_default().entry(who.name.clone()).or_insert((n, Instant::now())).0 = n;
     }
 }
 
-/// How far others have read a channel, as far as they let that be seen.
+/// How far others have read a channel, as far as they let that be seen: those who have read the furthest.
 pub async fn reads(app: &App, db: &mut PgConnection, who: &Who, space: Id, channel: Id) -> Result<Vec<(String, i64)>> {
     let rows: Vec<(String, i64)> = sqlx::query_as(
-        "select a.name, r.n from read_markers r join accounts a on a.id = r.account join members m on m.space = $2 and m.account = a.id left join statuses s on s.account = a.id
-         where r.channel = $1 and a.id <> $3 and coalesce(s.receipts and s.state <> 'offline', true) and (select count(*) from (select from members where space = $2 limit $4 + 1) few) <= $4
-         order by r.n desc",
-    ).bind(channel.0).bind(space.0).bind(who.account.0).bind(SMALL).fetch_all(db).await?;
+        // From the one who has read the furthest on, so that the size of the Space doesn't matter.
+        "select a.name, r.n from read_markers r
+         cross join lateral (select a.name from accounts a join members m on m.space = $2 and m.account = a.id left join statuses s on s.account = a.id where a.id = r.account and coalesce(s.receipts and s.state <> 'offline', true) limit 1) a
+         where r.channel = $1 and r.account <> $3 order by r.n desc limit $4",
+    ).bind(channel.0).bind(space.0).bind(who.account.0).bind(FURTHEST).fetch_all(db).await?;
     Ok(rows.into_iter().map(|(name, n)| (app.full_name(&name), n)).collect())
 }
 
@@ -368,4 +397,19 @@ pub async fn read_there(app: &App, peer: &Peer, space: Id, channel: Id, reads: V
         app.hub.reads(space, channel, &reads);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn who_waited_the_longest_is_told_first() {
+        let now = Instant::now();
+        let reads = BTreeMap::from([("a", 9, 3), ("b", 5, 1), ("c", 7, 2)].map(|(name, n, since)| (name.to_owned(), (n, now + Duration::from_secs(since)))));
+        let (told, rest) = turn(reads.clone(), 2);
+        assert_eq!(told, BTreeMap::from([("b".to_owned(), 5), ("c".to_owned(), 7)]));
+        assert_eq!(rest.keys().collect::<Vec<_>>(), ["a"]);
+        assert_eq!(turn(reads, 3).1.len(), 0);
+    }
 }

@@ -813,7 +813,7 @@ pub fn about(action: &Action) -> (Id, Option<Id>, Option<Id>) {
         | Action::EventCreate { space, .. } | Action::EventChange { space, .. } | Action::EventDelete { space, .. } | Action::EventAnswer { space, .. }
         | Action::SpaceWords { space, .. } | Action::MemberNick { space, .. } | Action::MemberRole { space, .. } | Action::MemberTimeout { space, .. } | Action::MemberKick { space, .. } | Action::MemberBan { space, .. } | Action::MemberUnban { space, .. }
         | Action::InviteCreate { space, .. } | Action::InviteDelete { space, .. } | Action::EmoteAdd { space, .. } | Action::EmoteRename { space, .. } | Action::EmoteDelete { space, .. }
-        | Action::VoiceMute { space, .. } | Action::VoiceMove { space, .. } | Action::DmStart { space, .. } | Action::DmAdd { space, .. }
+        | Action::VoiceMute { space, .. } | Action::VoiceMove { space, .. } | Action::VoiceState { space, .. } | Action::DmStart { space, .. } | Action::DmAdd { space, .. }
         | Action::NewsWrite { space, .. } | Action::NewsSeen { space, .. }
         | Action::FollowSpace { space, .. } | Action::PostsSeen { space, .. } => (space, None, None),
     }

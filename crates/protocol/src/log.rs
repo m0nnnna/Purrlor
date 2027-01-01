@@ -329,6 +329,9 @@ pub struct Channel {
     /// What links show has no players here, only pictures.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_players: bool,
+    /// Its picture, as `purr.example/<hash>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     #[serde(default)]
     pub rules: Vec<Rule>,
 }
@@ -357,6 +360,11 @@ pub struct InCall {
     pub channel: Id,
     pub account: Id,
     pub name: String,
+    /// What their app last said: nobody hears them, and they hear nobody.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deaf: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

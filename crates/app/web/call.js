@@ -7,8 +7,8 @@ window.purrlorCalls = ({ script, tell }) => {
   let lk = null;
   const tiles = new Map();
   let deaf = false;
-  /** How loud each person is here, from 0 to 1. */
-  let volumes = {};
+  /** How loud each person is here, from 0 to 1, and the sound of the screen they share. */
+  let [volumes, screens] = [{}, {}];
 
   const kit = async () => {
     if (!window.LivekitClient) await script('livekit-client.js');
@@ -30,7 +30,7 @@ window.purrlorCalls = ({ script, tell }) => {
       call: id,
       live: {
         state, mic: me.isMicrophoneEnabled, camera: me.isCameraEnabled, screen: me.isScreenShareEnabled, silent: !room.canPlaybackAudio, shares: !!navigator.mediaDevices?.getDisplayMedia,
-        people: people(room).map((one) => ({ id: one.identity, speaking: one.isSpeaking && one.isMicrophoneEnabled, muted: !one.isMicrophoneEnabled, camera: one.isCameraEnabled, screen: one.isScreenShareEnabled, weak: weak(one) })),
+        people: people(room).map((one) => ({ id: one.identity, speaking: one.isSpeaking && one.isMicrophoneEnabled, muted: !one.isMicrophoneEnabled, camera: one.isCameraEnabled, screen: one.isScreenShareEnabled, sound: !!one.getTrackPublication('screen_share_audio'), weak: weak(one) })),
       },
     };
     const text = JSON.stringify(news);
@@ -82,9 +82,9 @@ window.purrlorCalls = ({ script, tell }) => {
   /** Everyone's sound: how loud each one is here, and nothing at all while deafened. */
   function sound() {
     for (const person of now?.room?.remoteParticipants.values() ?? []) {
-      const loud = ((volumes[person.identity] ?? 1) * (now.chosen.loud ?? 100)) / 100;
-      person.setVolume(loud);
-      person.setVolume(loud, lk.Track.Source.ScreenShareAudio);
+      const all = (now.chosen.loud ?? 100) / 100;
+      person.setVolume((volumes[person.identity] ?? 1) * all);
+      person.setVolume((screens[person.identity] ?? 1) * all, lk.Track.Source.ScreenShareAudio);
       for (const shown of person.audioTrackPublications.values()) for (const element of shown.track?.attachedElements ?? []) element.muted = deaf;
     }
   }
@@ -183,10 +183,10 @@ window.purrlorCalls = ({ script, tell }) => {
     [lk.DisconnectReason.DUPLICATE_IDENTITY]: 'elsewhere', [lk.DisconnectReason.PARTICIPANT_REMOVED]: 'removed', [lk.DisconnectReason.ROOM_DELETED]: 'gone',
   })[reason] ?? 'lost';
 
-  async function join({ call: id, channel, address, token, deaf: quiet, volumes: loud, chosen }) {
+  async function join({ call: id, channel, address, token, deaf: quiet, volumes: loud, screens: shared, chosen }) {
     const before = now?.room;
     const call = (now = { id, channel, address, room: null, chosen });
-    [deaf, volumes, said] = [quiet, loud, ''];
+    [deaf, volumes, screens, said] = [quiet, loud, shared, ''];
     stayAwake();
     try {
       await before?.disconnect();
@@ -439,8 +439,8 @@ window.purrlorCalls = ({ script, tell }) => {
       deaf = on;
       sound();
     },
-    volume({ who, loud }) {
-      volumes[who] = loud;
+    volume({ who, loud, screen }) {
+      (screen ? screens : volumes)[who] = loud;
       sound();
     },
     /** A browser plays nothing until someone has touched the page. */

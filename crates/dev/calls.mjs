@@ -150,7 +150,7 @@ async function newVoice(page, name) {
 const channel = (page, name) => page.locator('.channel').filter({ has: page.locator('> button > span', { hasText: name }) });
 const open = (page, name) => channel(page, name).locator('> button').first().click();
 /** Who the list of channels says is in a call. */
-const inside = (page, name) => channel(page, name).locator('.inside-call span:not(.avatar)').allTextContents();
+const inside = (page, name) => channel(page, name).locator('.inside-call .called').allTextContents();
 const insideIs = (page, name, who) => eventually(async () => String((await inside(page, name)).sort()) === String(who), `${name} has ${who}`);
 const enter = async (page, name) => {
   await open(page, name);
@@ -209,15 +209,24 @@ try {
   await cy.goBack();
   step('two people hear each other, and a third sees who is there, also on the home page');
 
+  // Also for who isn't in it.
+  const looks = (page, name, how) => page.locator('.inside-call li', { hasText: name }).getByLabel(how, { exact: true });
   await control(ada, 'Mute').click();
   await tile(bo, 'ada').getByLabel('Muted').waitFor();
+  await looks(cy, 'ada', 'Muted').waitFor();
+  assert.equal(await looks(cy, 'bo', 'Muted').count(), 0);
   await control(ada, 'Unmute').click();
+  await looks(cy, 'ada', 'Muted').waitFor({ state: 'detached' });
   await tile(bo, 'ada').getByLabel('Muted').waitFor({ state: 'detached' });
   await speaks(bo, 'ada');
   await control(ada, 'Deafen: hear nobody').click();
   await eventually(() => ada.evaluate(() => window.sounds.length && window.sounds.every((sound) => sound.muted)), 'nothing is heard');
   await tile(bo, 'ada').getByLabel('Muted').waitFor();
+  await tile(bo, 'ada').getByLabel('Deafened').waitFor();
+  await looks(cy, 'ada', 'Deafened').waitFor();
+  await shot(cy, 'call-deafened');
   await control(ada, 'Hear the call again').click();
+  await looks(cy, 'ada', 'Deafened').waitFor({ state: 'detached' });
   await eventually(() => ada.evaluate(() => window.sounds.some((sound) => !sound.muted && !sound.paused)), 'they are heard again');
   await speaks(bo, 'ada');
   await member(ada, 'bo');
@@ -236,6 +245,12 @@ try {
   const size = await moving(ada, "bo's screen");
   await ada.locator('.tile[data-big][data-screen]').waitFor();
   await shot(ada, 'call-screen');
+  // What plays there is as loud as they want, and the voice stays as it was.
+  if (await tile(ada, "bo's screen").locator('.loud').count()) {
+    await tile(ada, "bo's screen").getByLabel("How loud bo's screen is for you").fill('20');
+    await eventually(() => ada.evaluate(() => window.sounds.some((sound) => Math.abs(sound.volume - 0.2) < 0.01) && window.sounds.some((sound) => Math.abs(sound.volume - 0.3) < 0.01)), 'only the screen is quieter');
+    step('a shared screen has a volume of its own');
+  } else console.log('--  this browser shares no sound with a tab');
   // In a window of its own, also while the call itself isn't on the screen.
   const [own] = await Promise.all([ada.context().waitForEvent('page'), button(ada, 'In a window of its own').click()]);
   await open(ada, 'general');

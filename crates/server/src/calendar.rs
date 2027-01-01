@@ -179,7 +179,7 @@ async fn look(app: &App) -> Result<()> {
 /// What a reminder of a message says, if they may still see it.
 async fn of_message(app: &App, db: &mut PgConnection, account: Id, Reminder { message, space, channel, .. }: Reminder) -> Result<Option<Notice>> {
     let Some((member, _)) = read::member(app, db, space, account).await? else { return Ok(None) };
-    let (Some(there), Some(channel)) = (read::space(app, db, space).await?, read::channels(db, space, Some(channel)).await?.pop()) else { return Ok(None) };
+    let (Some(there), Some(channel)) = (read::space(app, db, space).await?, read::channels(&app.config.domain, db, space, Some(channel)).await?.pop()) else { return Ok(None) };
     let roles = read::roles(db, space).await?;
     if !there.standing(&roles, &member).can(Permission::ChannelSee, Some(&channel.rules), 0) {
         return Ok(None);

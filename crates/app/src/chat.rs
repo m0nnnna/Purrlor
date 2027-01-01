@@ -6,8 +6,8 @@ use purrlor_core::{Place, Shown, now, protocol::{Action, Channel, Code, Id, Kind
 use serde_json::json;
 
 use crate::{
-    around::{Seen, Standing, Writers, seen, use_around}, call::{CallBar, Stage, use_calls}, code::{self, Hue}, commands::{self, Meant}, dms, embeds::{Embeds, Still}, emotes::{self, Drawn, Emotes, Picker, Suggestions}, everyone, files::{self, Files}, hooks,
-    calendar::Told, marks::{self, Picking, Reactions}, mentions::{self, Marks, Offers}, nsfw::{self, Covers, Plate, Tag, Toggle, use_covers}, page::{self, use_page}, people::use_blocked, polls::{NewPoll, PollCard}, saved::{Kept, use_kept}, shell::icon, social::{To, visiting},
+    around::{Seen, Standing, Writers, seen, use_around}, call::{CallBar, Stage, use_calls}, code::{self, Hue}, commands::{self, Meant}, dms, embeds::{Embeds, Still}, emotes::{self, Drawn, Emotes, Picker, Suggestions}, everyone, files::{self, Files}, hooks, later::{Later, What},
+    calendar::Told, marks::{self, Picking, Reactions}, mentions::{self, Marks, Offers}, nsfw::{self, Covers, Plate, Tag, Toggle, use_covers}, page::{self, use_page}, people::use_blocked, polls::{NewPoll, PollCard}, saved::{Kept, use_kept}, shell::sign, social::{To, visiting},
     state::{Ask, At, Found, Open, color, may, use_app, use_crowd}, threads::{self, ThreadList, ThreadPanel}, ui::{Dialog, Icon}, upload::{Chosen, use_uploads}, voice::Recorder, words,
 };
 
@@ -194,7 +194,7 @@ pub fn Chat(space: Id, channel: Id) -> Element {
         }
     });
     let (Some(there), Some(badge)) = (place(), badge()) else { return rsx! { main { class: "chat" } } };
-    let Channel { mut name, topic, kind, rules, slowmode, .. } = badge.channel.clone();
+    let Channel { mut name, topic, kind, slowmode, .. } = badge.channel.clone();
     let dm = there.space.dm.clone();
     if dm.is_some() {
         name = dms::title(&there.space, there.me.account);
@@ -222,7 +222,7 @@ pub fn Chat(space: Id, channel: Id) -> Element {
                 if (app.narrow)() {
                     button { class: "plain", "aria-label": if talk.dm { "Back to the list" } else { "Back to the channels" }, onclick: move |_| app.go(if talk.dm { At::Dms } else { At::Space(space, None) }), Icon { name: "back" } }
                 }
-                h2 { Icon { name: if talk.dm { "lock" } else { icon(&kind, &rules, space) } } span { "{name}" } }
+                h2 { if talk.dm { Icon { name: "lock" } } else { {sign(&badge.channel, space)} } span { "{name}" } }
                 if let Some(other) = other {
                     div { class: "topic", Standing { name: other } }
                 } else {
@@ -647,7 +647,11 @@ pub fn Row(line: Line) -> Element {
                     } else if let Some(event) = message.marks.event {
                         Told { space: talk.space, event, Text { text: message.text.clone(), edited: message.edited, marks } }
                     } else if !message.text.is_empty() {
-                        Text { text: message.text.clone(), edited: message.edited, marks, who: called.clone(), onedited: move |()| app.show(Open::Versions(talk.space, talk.channel, id)) }
+                        {
+                            let words = long(&message.text);
+                            let text = rsx! { Text { text: message.text.clone(), edited: message.edited, marks, who: called.clone(), onedited: move |()| app.show(Open::Versions(talk.space, talk.channel, id)) } };
+                            match words { Some(words) => rsx! { Folding { words, {text} } }, None => text }
+                        }
                     }
                     if !message.files.is_empty() {
                         Files { files: message.files.clone() }
@@ -973,6 +977,25 @@ fn Sheet(message: Message, root: bool, adding: Signal<bool>, sheet: Signal<bool>
     }
 }
 
+/// How many words a message has that is folded for its length: over 200 of them, or over 15 lines. Its text says so, and
+/// nothing is measured, so the list doesn't pay for it.
+fn long(text: &str) -> Option<usize> {
+    let long = text.bytes().filter(|byte| *byte == b'\n').count() >= 15 || (text.len() > 400 && text.split_whitespace().nth(200).is_some());
+    long.then(|| text.split_whitespace().count())
+}
+
+/// A message's text. A long one shows its beginning until someone wants the rest, so that it doesn't bury the others.
+/// `keep` in the page holds the list still meanwhile.
+#[component]
+fn Folding(words: usize, children: Element) -> Element {
+    let mut open = use_signal(|| false);
+    let words = if words >= 1000 { format!("{},{:03}", words / 1000, words % 1000) } else { words.to_string() };
+    rsx! {
+        div { class: "fold", "data-folded": if !open() { "true" }, {children} }
+        button { class: "link unfold", r#type: "button", "aria-expanded": open(), onclick: move |_| open.toggle(), if open() { "Show less" } else if words == "1" { "Show more (1 word)" } else { "Show more ({words} words)" } }
+    }
+}
+
 /// Text as it is formatted, in a message or a post.
 #[component]
 pub fn Text(
@@ -1182,6 +1205,8 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
     let mut polling = use_signal(|| false);
     let mut nsfw = use_signal(|| false);
     let mut recording = use_signal(|| false);
+    // Links that are to have no preview.
+    let mut bare = use_signal(Vec::<String>::new);
     // What was refused comes back to the box, behind what has been written since.
     use_effect({
         let (field, draft) = (field.clone(), draft.clone());
@@ -1252,14 +1277,18 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
                     return;
                 }
             };
-            let now = text::with_emotes(&said, &emotes.peek());
+            let now = text::without_embeds(&text::with_emotes(&said, &emotes.peek()), &bare.peek());
             if files.peek().iter().any(|one| one.file.is_none()) {
                 return app.say("Wait for the files, or remove them.");
             }
             let sent: Vec<_> = files.peek().iter().filter_map(|one| one.file.clone()).collect();
-            if (now.is_empty() && sent.is_empty()) || now.chars().count() > MAX_TEXT {
+            if now.is_empty() && sent.is_empty() {
                 return;
             }
+            if now.chars().count() > MAX_TEXT {
+                return app.say("That is a little too long. Each link without a preview takes two more letters.");
+            }
+            bare.write().clear();
             app.act(Action::MessageSend { space, channel, message: Id::new(), text: now, reply: reply.take(), thread: talk.thread, poll: None, files: sent, secret: None, nsfw: nsfw.replace(false) });
             files.write().clear();
             clear();
@@ -1301,6 +1330,9 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
                 Offers { field: field.clone(), begun, found }
             }
             Chosen { files, covers: true }
+            if text.read().contains("://") {
+                Later { what: What::Ahead((!talk.dm).then_some(space), text, bare) }
+            }
             // Beside the words there is no room for it on a phone.
             if coverable && (app.narrow)() {
                 div { class: "row cover", Toggle { on: nsfw } }
@@ -1384,5 +1416,17 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
         if polling() {
             NewPoll { space, channel, onclose: move |()| polling.set(false) }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::long;
+
+    #[test]
+    fn what_is_long_is_said_by_its_words() {
+        assert_eq!(long("Hello there"), None);
+        assert_eq!((long(&"cat ".repeat(200)), long(&"cat ".repeat(201))), (None, Some(201)));
+        assert_eq!((long(&["a"; 15].join("\n")), long(&["a"; 16].join("\n"))), (None, Some(16)));
     }
 }

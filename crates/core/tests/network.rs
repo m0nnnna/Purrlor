@@ -160,9 +160,9 @@ async fn a_thousand_cuts_lose_and_repeat_nothing(db: PgPool) {
         if turn % 25 == 0 {
             let action = match turn / 25 % 4 {
                 0 => Action::MemberRole { space, account: luna, role, has: true },
-                1 => Action::ChannelChange { space, channel: secret, name: Some(format!("secret {turn}")), topic: None, slowmode: None, nsfw: None, no_players: None },
+                1 => Action::ChannelChange { space, channel: secret, name: Some(format!("secret {turn}")), topic: None, slowmode: None, nsfw: None, no_players: None, icon: None },
                 2 => Action::MemberRole { space, account: luna, role, has: false },
-                _ => Action::ChannelChange { space, channel: channels[0], name: None, topic: Some(format!("topic {turn}")), slowmode: None, nsfw: None, no_players: None },
+                _ => Action::ChannelChange { space, channel: channels[0], name: None, topic: Some(format!("topic {turn}")), slowmode: None, nsfw: None, no_players: None, icon: None },
             };
             people[0].client().act(action).unwrap();
             changes += 1;

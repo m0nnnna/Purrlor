@@ -121,7 +121,7 @@ fn role(id: Id) -> Role {
 }
 
 fn channel(id: Id) -> Channel {
-    Channel { id, name: "lair".into(), kind: Kind::Voice, parent: None, position: 1, topic: String::new(), slowmode: 0, nsfw: false, no_players: false, rules: vec![] }
+    Channel { id, name: "lair".into(), kind: Kind::Voice, parent: None, position: 1, topic: String::new(), slowmode: 0, nsfw: false, no_players: false, icon: None, rules: vec![] }
 }
 
 fn person_post(by: &Person, id: Id, audience: Audience, text: &str) -> Post {
@@ -198,7 +198,7 @@ async fn a_server_that_lies_changes_nothing_that_isnt_its_own(db: PgPool) {
         state
     };
     let news = |news: News| ToPeer::News { at: Position { epoch: 0, n: 0 }, news: vec![news] };
-    let in_call = |account: Id, name: &str| InCall { channel: lair, account, name: name.into() };
+    let in_call = |account: Id, name: &str| InCall { channel: lair, account, name: name.into(), muted: false, deaf: false };
     let lies: Vec<(&str, ToPeer)> = vec![
         ("messages in a Space here", batch(space, next, vec![event(next, Some(general), Change::MessageNew(words(Id::new(), next)))], None)),
         ("a Space here goes", ToPeer::Gone { space }),

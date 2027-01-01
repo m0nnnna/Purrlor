@@ -73,25 +73,6 @@ app keeps data for it, its import (`docs/importing.md`).
 ## Other programs
 - [x] The terminal app
 
-## The third comparison (2027-01-01)
-
-Live streams, profiles and their pages:
-
-- [x] Only the sound of a live stream, to save data
-- [x] Sharing a stream: its link, other sites, and a post in one's feed with one press
-- [x] The chat of a stream as a text file, for who streamed it
-- [x] While live from the browser: another screen, the screen's sound on and off, how the picture goes, for how long, and who watches
-- [x] On a profile, that someone is live: beside their name, and the stream on top of every tab
-- [x] Copying or sharing the link to a profile and a stream, also in the installed apps (posts and videos had it)
-- [x] The look of someone else's page for one's own
-- [x] A draft of one's page that saves itself, and taking the page down without losing it
-- [x] An emote on a link button, and a line made of emotes
-- [x] Telling someone that an admin has hidden their page
-- [x] Old links to one song, picture, video or commission, which lead to that thing
-
-A background that stays where it is while scrolling is how every picture behind a page is here. Links to a live stream of the
-old app lead to the person's page, since live streams don't come along.
-
 ## Different on purpose
 - Checking devices with emoji: DMs use MLS, with a recovery key (`docs/protocol.md`).
 - Encrypted channels: only DMs are end-to-end encrypted.
@@ -116,6 +97,32 @@ The old app's code was gone through once more, screen by screen. What the list a
 
 ## The third comparison (2027-01-01)
 
+### Chats and calls
+
+- [x] Long messages are folded, with "Show more"
+- [x] Looking closer at a picture: wheel, double click or tap, dragging, two fingers
+- [x] Who in a call is muted or deafened, for everyone who sees who is in it
+- [x] A volume of its own for a shared screen's sound
+- [x] What links will show, before sending, and sending without it
+- [x] How far others have read, also in Spaces of more than 200 people
+- [x] A picture for a channel
 - [x] Threads in DMs
 - [x] Polls in DMs. The server sees which numbers people vote for, not what they stand for
 - [x] Covering a single picture or video as a spoiler, in channels and DMs
+
+### Live streams, profiles and their pages
+
+- [x] Only the sound of a live stream, to save data
+- [x] Sharing a stream: its link, other sites, and a post in one's feed with one press
+- [x] The chat of a stream as a text file, for who streamed it
+- [x] While live from the browser: another screen, the screen's sound on and off, how the picture goes, for how long, and who watches
+- [x] On a profile, that someone is live: beside their name, and the stream on top of every tab
+- [x] Copying or sharing the link to a profile and a stream, also in the installed apps (posts and videos had it)
+- [x] The look of someone else's page for one's own
+- [x] A draft of one's page that saves itself, and taking the page down without losing it
+- [x] An emote on a link button, and a line made of emotes
+- [x] Telling someone that an admin has hidden their page
+- [x] Old links to one song, picture, video or commission, which lead to that thing
+
+A background that stays where it is while scrolling is how every picture behind a page is here. Links to a live stream of the
+old app lead to the person's page, since live streams don't come along.

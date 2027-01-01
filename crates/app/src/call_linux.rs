@@ -146,6 +146,7 @@ struct Join {
     token: String,
     deaf: bool,
     volumes: HashMap<String, f32>,
+    screens: HashMap<String, f32>,
     chosen: Chosen,
 }
 
@@ -208,7 +209,7 @@ impl Carrier {
                 }
                 "volume" => {
                     if let (Some(now), Some(who), Some(loud)) = (&self.now, about["who"].as_str(), about["loud"].as_f64()) {
-                        now.speakers.volume(who, loud as f32);
+                        now.speakers.volume(&voice(who, about["screen"] == true), loud as f32);
                     }
                 }
                 _ => {}
@@ -253,7 +254,8 @@ impl Carrier {
     }
 
     fn join(&mut self, about: &Value) {
-        let Ok(join) = Join::deserialize(about) else { return };
+        let Ok(mut join) = Join::deserialize(about) else { return };
+        join.volumes.extend(join.screens.drain().map(|(who, loud)| (voice(&who, true), loud)));
         let before = self.leave();
         self.said = Value::Null;
         self.now = Some(Now {
@@ -320,7 +322,7 @@ impl Carrier {
             RoomEvent::DataReceived { payload, topic: Some(topic), participant: Some(person), .. } if topic == TOPIC && payload.len() <= 8000 => {
                 return tell(json!({ "call": now.run, "who": person.identity().as_str(), "said": String::from_utf8_lossy(&payload) }));
             }
-            RoomEvent::TrackSubscribed { track: RemoteTrack::Audio(track), participant, .. } => now.speakers.add(track.sid(), track.rtc_track(), participant.identity().to_string()),
+            RoomEvent::TrackSubscribed { track: RemoteTrack::Audio(track), publication, participant } => now.speakers.add(track.sid(), track.rtc_track(), voice(participant.identity().as_str(), publication.source() == TrackSource::ScreenshareAudio)),
             RoomEvent::TrackUnsubscribed { track: RemoteTrack::Audio(track), .. } => now.speakers.remove(&track.sid()),
             // The server took it back: they may not send it any more.
             RoomEvent::LocalTrackUnpublished { publication, .. } => {
@@ -537,11 +539,17 @@ async fn publish(me: &LocalParticipant, track: LocalTrack, options: TrackPublish
     }
 }
 
+/// Whose volume counts for a sound: a shared screen's has one of its own.
+fn voice(who: &str, screen: bool) -> String {
+    if screen { format!("{who}/screen") } else { who.to_owned() }
+}
+
 fn person(id: &ParticipantIdentity, speaking: bool, quality: ConnectionQuality, shown: &[TrackPublication]) -> Value {
     let on = |source| shown.iter().any(|shown| shown.source() == source && !shown.is_muted());
     let heard = on(TrackSource::Microphone);
     json!({
         "id": id.as_str(), "speaking": speaking && heard, "muted": !heard, "camera": on(TrackSource::Camera), "screen": on(TrackSource::Screenshare),
+        "sound": shown.iter().any(|shown| shown.source() == TrackSource::ScreenshareAudio),
         "weak": matches!(quality, ConnectionQuality::Poor | ConnectionQuality::Lost),
     })
 }

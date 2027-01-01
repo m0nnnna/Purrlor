@@ -37,6 +37,9 @@ pub struct Person {
     pub muted: bool,
     pub camera: bool,
     pub screen: bool,
+    /// The screen they share has sound.
+    #[serde(default)]
+    pub sound: bool,
     /// Their connection is bad.
     pub weak: bool,
 }
@@ -101,11 +104,13 @@ pub struct Chosen {
     music: u8,
     /// How loud people are here, in percent, where that isn't 100.
     volumes: BTreeMap<Id, u8>,
+    /// And the screens they share.
+    screens: BTreeMap<Id, u8>,
 }
 
 impl Default for Chosen {
     fn default() -> Self {
-        Self { mic: true, input: String::new(), output: String::new(), camera: String::new(), talk: false, key: "ControlRight".into(), mute: String::new(), deafen: String::new(), sound: false, echo: true, noise: true, gain: true, loud: 100, film: 100, music: 60, volumes: BTreeMap::new() }
+        Self { mic: true, input: String::new(), output: String::new(), camera: String::new(), talk: false, key: "ControlRight".into(), mute: String::new(), deafen: String::new(), sound: false, echo: true, noise: true, gain: true, loud: 100, film: 100, music: 60, volumes: BTreeMap::new(), screens: BTreeMap::new() }
     }
 }
 
@@ -218,8 +223,8 @@ impl Calls {
             match answer {
                 Ok(Answer::Voice { address, token }) => {
                     let chosen = self.chosen.peek().clone();
-                    let volumes: BTreeMap<Id, f64> = chosen.volumes.iter().map(|(id, percent)| (*id, f64::from(*percent) / 100.0)).collect();
-                    send("join", json!({ "call": run, "channel": channel, "address": address, "token": token, "deaf": *self.deaf.peek(), "volumes": volumes, "chosen": chosen }));
+                    let loud = |of: &BTreeMap<Id, u8>| of.iter().map(|(id, percent)| (*id, f64::from(*percent) / 100.0)).collect::<BTreeMap<_, _>>();
+                    send("join", json!({ "call": run, "channel": channel, "address": address, "token": token, "deaf": *self.deaf.peek(), "volumes": loud(&chosen.volumes), "screens": loud(&chosen.screens), "chosen": chosen }));
                 }
                 Err(Code::HomeOffline) => self.over("lost"),
                 Err(code) => {
@@ -399,15 +404,18 @@ impl Calls {
         self.change(|chosen| *(if listen { &mut chosen.music } else { &mut chosen.film }) = percent);
     }
 
-    pub fn volume(&self, account: Id) -> u8 {
-        self.chosen.read().volumes.get(&account).copied().unwrap_or(100)
+    /// How loud someone is here, or the screen they share.
+    pub fn volume(&self, account: Id, screen: bool) -> u8 {
+        let chosen = self.chosen.read();
+        if screen { &chosen.screens } else { &chosen.volumes }.get(&account).copied().unwrap_or(100)
     }
 
-    fn set_volume(self, account: Id, percent: u8) {
+    fn set_volume(self, account: Id, screen: bool, percent: u8) {
         self.change(|chosen| {
-            if percent == 100 { chosen.volumes.remove(&account) } else { chosen.volumes.insert(account, percent) };
+            let of = if screen { &mut chosen.screens } else { &mut chosen.volumes };
+            if percent == 100 { of.remove(&account) } else { of.insert(account, percent) };
         });
-        send("volume", json!({ "who": account, "loud": f64::from(percent) / 100.0 }));
+        send("volume", json!({ "who": account, "screen": screen, "loud": f64::from(percent) / 100.0 }));
     }
 }
 
@@ -462,6 +470,26 @@ pub fn use_voice() {
         if muted() && calls.chosen.peek().mic {
             calls.change(|chosen| chosen.mic = false);
         }
+    });
+    // What others see of them: whether they are muted or deafened, also those who aren't in the call. The server has it
+    // from here, and is told when what it says is something else. An older one doesn't know it, and that is all right.
+    let call = use_memo(move || calls.now.read().as_ref().filter(|call| call.live.state == State::On).map(|call| (call.space, call.channel)));
+    let untold = use_memo(move || {
+        let (space, channel) = call().filter(|_| (app.status)() == Status::Online)?;
+        let me = app.place(space)?.me.account;
+        let said = app.look(|store| store.calls(space)).into_iter().find(|person| person.account == me && person.channel == channel)?;
+        let now = (!calls.mic() || muted(), (calls.deaf)());
+        ((said.muted, said.deaf) != now).then_some((space, channel, now))
+    });
+    use_effect(move || {
+        let Some(news) = untold() else { return };
+        spawn(async move {
+            // Whoever changes their mind at once said nothing.
+            sleep(Duration::from_millis(300)).await;
+            let Some(client) = app.now().filter(|_| *untold.peek() == Some(news)) else { return };
+            let (space, channel, (muted, deaf)) = news;
+            let _ = client.act_now(Action::VoiceState { space, channel, muted, deaf }).await;
+        });
     });
     use_drop(move || {
         if calls.now.peek().is_some() {
@@ -524,12 +552,20 @@ pub fn Inside(space: Id, channel: Id) -> Element {
                 li { key: "{person.account}",
                     button { class: "member", title: "{person.name}", "data-speaking": if speaking.read().contains(&person.account) { "true" }, onclick: move |_| app.show(crate::state::Open::Member(space, person.account)),
                         Avatar { name: person.name.clone(), small: true }
-                        span { {people::called(&crowd.read(), &person.name)} }
+                        span { class: "called", {people::called(&crowd.read(), &person.name)} }
+                        if person.muted { Quiet { what: "Muted", icon: "mic-off" } }
+                        if person.deaf { Quiet { what: "Deafened", icon: "deaf" } }
                     }
                 }
             }
         }
     }
+}
+
+/// That someone in a call is muted or deafened.
+#[component]
+fn Quiet(what: &'static str, icon: &'static str) -> Element {
+    rsx! { span { class: "quiet-one", role: "img", title: what, "aria-label": what, Icon { name: icon } } }
 }
 
 /// The call someone is in, wherever in the app they are.
@@ -594,6 +630,8 @@ struct Shot {
     name: String,
     screen: bool,
     me: bool,
+    /// They hear nobody.
+    deaf: bool,
 }
 
 /// The call in a voice channel, above its messages.
@@ -607,6 +645,7 @@ pub fn Stage(space: Id, channel: Id, chat: Signal<bool>) -> Element {
     let live = use_memo(move || calls.now.read().as_ref().filter(|call| call.channel == channel).map(|call| call.live.clone()));
     let me = use_memo(move || app.place(space).map(|place| place.me.account));
     let names = use_memo(move || there().into_iter().filter(|person| person.channel == channel).map(|person| (person.account, person.name)).collect::<BTreeMap<_, _>>());
+    let deaf = use_memo(move || there().into_iter().filter(|person| person.deaf).map(|person| person.account).collect::<Vec<_>>());
     let voice = use_memo(move || {
         app.changed();
         app.now().is_some_and(|client| client.voice())
@@ -644,9 +683,9 @@ pub fn Stage(space: Id, channel: Id, chat: Signal<bool>) -> Element {
         let mine = me() == Some(person.id);
         let name = names.read().get(&person.id).cloned().or_else(|| app.account().filter(|_| mine).map(|account| account.name)).unwrap_or_default();
         if person.screen {
-            shots.push(Shot { person: person.clone(), name: name.clone(), screen: true, me: mine });
+            shots.push(Shot { person: person.clone(), name: name.clone(), screen: true, me: mine, deaf: false });
         }
-        shots.push(Shot { person: person.clone(), name, screen: false, me: mine });
+        shots.push(Shot { person: person.clone(), name, screen: false, me: mine, deaf: if mine { (calls.deaf)() } else { deaf.read().contains(&person.id) } });
     }
     // What someone chose to see large, or else a screen that is shown to them.
     let is = |shot: &Shot, which: (Id, bool)| (shot.person.id, shot.screen) == which;
@@ -718,7 +757,8 @@ fn Sends(what: &'static str, on: bool, ready: bool, label: &'static str) -> Elem
 
 #[component]
 fn Tile(shot: Shot, big: bool, shares: bool, onpick: EventHandler<()>) -> Element {
-    let Shot { person, name, screen, me } = shot;
+    let Shot { person, name, screen, me, deaf } = shot;
+    let calls = use_calls();
     let id = use_hook(|| format!("tile-{}", Id::new()));
     let crowd = use_crowd();
     let short = if me { "You".to_owned() } else { people::called(&crowd.read(), &name) };
@@ -734,7 +774,10 @@ fn Tile(shot: Shot, big: bool, shares: bool, onpick: EventHandler<()>) -> Elemen
             button { class: "pick", "aria-label": if big { "Show everyone the same size" } else { "Show {label} large" }, "aria-pressed": if big { "true" } else { "false" }, onclick: move |_| onpick.call(()) }
             footer {
                 if person.muted && !screen {
-                    span { title: "Muted", "aria-label": "Muted", Icon { name: "mic-off" } }
+                    Quiet { what: "Muted", icon: "mic-off" }
+                }
+                if deaf {
+                    Quiet { what: "Deafened", icon: "deaf" }
                 }
                 span { "{label}" }
                 if person.weak && !screen {
@@ -744,6 +787,12 @@ fn Tile(shot: Shot, big: bool, shares: bool, onpick: EventHandler<()>) -> Elemen
             // A phone has no other windows, and the desktop app's web view opens none.
             if screen && !me && shares && crate::host::WEB {
                 button { class: "plain apart-window", title: "In a window of its own", "aria-label": "In a window of its own", onclick: move |_| send("apart", json!(person.id)), Icon { name: "forward" } }
+            }
+            if screen && !me && person.sound {
+                label { class: "loud", title: "How loud this screen is for you",
+                    Icon { name: "volume" }
+                    input { r#type: "range", "aria-label": "How loud {label} is for you", min: "0", max: "100", step: "5", initial_value: "{calls.volume(person.id, true)}", oninput: move |event| calls.set_volume(person.id, true, event.value().parse().unwrap_or(100)) }
+                }
             }
             if big {
                 button { class: "plain whole", title: "The whole screen", "aria-label": "The whole screen", onclick: move |_| page::call("whole", &[json!(whole)]), Icon { name: "whole" } }
@@ -798,7 +847,7 @@ pub fn VoiceOf(space: Id, member: Member, me: bool, above: bool) -> Element {
             if with_me {
                 label { class: "field inline",
                     span { "How loud they are for you" }
-                    input { r#type: "range", min: "0", max: "100", step: "5", initial_value: "{calls.volume(account)}", oninput: move |event| calls.set_volume(account, event.value().parse().unwrap_or(100)) }
+                    input { r#type: "range", min: "0", max: "100", step: "5", initial_value: "{calls.volume(account, false)}", oninput: move |event| calls.set_volume(account, false, event.value().parse().unwrap_or(100)) }
                 }
             }
             if mute {

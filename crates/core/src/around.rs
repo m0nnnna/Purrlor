@@ -8,6 +8,8 @@ use purrlor_protocol::{FromApp, FromServer, Here, Id, Status};
 const WRITES: i64 = 7000;
 /// While someone writes it is said again this often.
 const SAY: i64 = 4000;
+/// Of so many who have read a channel it is known how far, those who have read the furthest.
+const READERS: usize = 500;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Writer {
@@ -59,6 +61,11 @@ impl Around {
                     known.clear();
                 }
                 known.extend(reads);
+                if known.len() > READERS {
+                    let mut all: Vec<(String, i64)> = std::mem::take(known).into_iter().collect();
+                    all.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+                    known.extend(all.into_iter().take(READERS));
+                }
             }
             other => return Some(other),
         }
@@ -127,6 +134,17 @@ mod tests {
         around.lost();
         assert!(around.people.is_empty() && names(&around, 2000).is_empty());
         assert!(around.receive(FromServer::Pong, 0).is_some());
+    }
+
+    #[test]
+    fn of_a_crowd_those_who_read_the_furthest_are_known() {
+        let (mut around, channel) = (Around::default(), Id::new());
+        let reads = |from: i64, to: i64| FromServer::Reads { channel, whole: false, reads: (from..to).map(|n| (format!("cat{n}"), n)).collect() };
+        around.receive(reads(0, 300), 0);
+        assert_eq!(around.reads(channel).len(), 300);
+        around.receive(reads(300, 900), 0);
+        let known = around.reads(channel);
+        assert_eq!((known.len(), known.values().min()), (READERS, Some(&400)));
     }
 
     #[test]

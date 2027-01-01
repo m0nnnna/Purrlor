@@ -1,9 +1,11 @@
 //! What a message's links show, as the server read them. Nothing here comes from the linked site: pictures are
 //! files on the server, and a player's frame is loaded only when someone presses play.
-use dioxus::prelude::*;
-use purrlor_core::protocol::{Action, Embed, EmbedKind, Id, LinksAs, Previews, is_carried, player_address};
+use std::{collections::BTreeMap, time::Duration};
 
-use crate::{files::{Picture, fitted, use_src}, host, state::{Open, use_app}, ui::{Icon, Switch}, words};
+use dioxus::prelude::*;
+use purrlor_core::{protocol::{Action, Answer, Embed, EmbedKind, Id, LinksAs, MAX_EMBEDS, Previews, Query, is_carried, player_address}, sleep, text};
+
+use crate::{files::{Picture, fitted, use_src}, host, state::{App, Open, use_app}, ui::{Icon, Switch}, words};
 
 /// Whether links have no players here, which a channel can be set to.
 #[derive(Clone, Copy)]
@@ -54,6 +56,102 @@ pub fn LinksInDms() -> Element {
             onchange: move |dms| app.act(Action::PreviewsSet(Previews { dms, ..now }))
         }
     }
+}
+
+/// Nobody types an address this slowly. Until then one that is still being written isn't looked up.
+const THOUGHT: Duration = Duration::from_millis(2500);
+
+/// Above the box, what the links in it will show. One that is taken out goes to `bare`, until the message is sent.
+/// `space` is where it is written, unless that is a DM: there the server only looks for whoever allowed it.
+#[component]
+pub fn Ahead(space: Option<Id>, text: Signal<String>, bare: Signal<Vec<String>>) -> Element {
+    let app = use_app();
+    let previews = use_previews();
+    let wanted = previews.show != LinksAs::Links && (space.is_some() || previews.dms);
+    let mut links = use_signal(Vec::<String>::new);
+    // None while the server looks, and then what it found, if anything.
+    let looked = use_signal(BTreeMap::<String, Option<Option<Embed>>>::new);
+    let mut before = use_hook(|| CopyValue::new(None::<usize>));
+    let mut turn = use_hook(|| CopyValue::new(0));
+    use_effect(move || {
+        let said = text();
+        let length = said.chars().count();
+        // What is pasted or was there already is whole.
+        let typed = before.replace(Some(length)).is_some_and(|before| length.abs_diff(before) < 3);
+        let now = turn() + 1;
+        turn.set(now);
+        spawn(async move {
+            sleep(Duration::from_millis(500)).await;
+            if turn() != now {
+                return;
+            }
+            let all: Vec<String> = text::links(&said).into_iter().take(MAX_EMBEDS).collect();
+            let unsure = |link: &String| typed && said.ends_with(link.as_str()) && !looked.peek().contains_key(link);
+            if all.iter().any(unsure) {
+                let sure: Vec<String> = all.iter().filter(|link| !unsure(link)).cloned().collect();
+                links.set(sure.clone());
+                look(app, space, sure, looked).await;
+                sleep(THOUGHT).await;
+                if turn() != now {
+                    return;
+                }
+            }
+            links.set(all.clone());
+            look(app, space, all, looked).await;
+        });
+    });
+    let shown: Vec<(String, Option<Embed>)> = if wanted {
+        let (looked, bare) = (looked.read(), bare.read());
+        links.read().iter().filter(|link| !bare.contains(link)).filter_map(|link| match looked.get(link)? {
+            Some(None) => None,
+            Some(found) => Some((link.clone(), found.clone())),
+            None => Some((link.clone(), None)),
+        }).collect()
+    } else {
+        Vec::new()
+    };
+    if shown.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        ul { class: "ahead", "aria-label": "What the links will show",
+            for (link, embed) in shown {
+                li { key: "{link}",
+                    if let Some(image) = embed.as_ref().and_then(|embed| embed.image.clone()) {
+                        Picture { file: image, wide: 56, high: 42 }
+                    }
+                    span {
+                        b { {embed.as_ref().map_or("Getting a preview…".into(), |embed| [&embed.title, &embed.author, &embed.description].into_iter().find(|text| !text.is_empty()).cloned().unwrap_or_else(|| site(&link).into()))} }
+                        small { {embed.as_ref().map(|embed| &*embed.site).filter(|site| !site.is_empty()).unwrap_or_else(|| site(&link)).to_owned()} }
+                    }
+                    button { class: "plain", r#type: "button", title: "Send without this preview", "aria-label": "Send without the preview of {link}", onclick: { let link = link.clone(); move |_| bare.write().push(link.clone()) }, Icon { name: "close" } }
+                }
+            }
+        }
+    }
+}
+
+/// Asks the server what these links say, each once.
+async fn look(app: App, space: Option<Id>, mut links: Vec<String>, mut looked: Signal<BTreeMap<String, Option<Option<Embed>>>>) {
+    let previews = app.look(|store| store.previews());
+    links.retain(|link| !looked.peek().contains_key(link));
+    let Some(client) = app.now().filter(|_| !links.is_empty() && previews.show != LinksAs::Links && (space.is_some() || previews.dms)) else { return };
+    looked.write().extend(links.iter().map(|link| (link.clone(), None)));
+    let embeds = match client.get(Query::LinksLook { links: links.clone(), space }).await {
+        Ok(Answer::LinksLook { embeds }) => embeds,
+        _ => Vec::new(),
+    };
+    looked.write().extend(links.into_iter().map(|link| {
+        let found = embeds.iter().find(|embed| embed.url == link).cloned();
+        (link, Some(found))
+    }));
+}
+
+/// `cats.example` of a link to somewhere there.
+fn site(link: &str) -> &str {
+    let rest = link.split_once("://").map_or(link, |(_, rest)| rest);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    host.strip_prefix("www.").unwrap_or(host)
 }
 
 /// Under a message or a post, which is `of`. `onremove` is for whoever wrote it.

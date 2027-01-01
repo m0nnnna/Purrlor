@@ -333,7 +333,7 @@ impl Actor {
             0 => drop(self.tell(Action::SpaceChange { space, name: Some(format!("Space {n}")), description: Some(format!("about {n}")), public: None, icon: None }).await),
             1 => {
                 let Some(channel) = pick(&mut self.random, &place.channels) else { return };
-                self.tell(Action::ChannelChange { space, channel, name: Some(format!("c{n}")), topic: Some(format!("topic {n}")), slowmode: None, nsfw: None, no_players: None }).await;
+                self.tell(Action::ChannelChange { space, channel, name: Some(format!("c{n}")), topic: Some(format!("topic {n}")), slowmode: None, nsfw: None, no_players: None, icon: None }).await;
             }
             2 if place.channels.len() < 4 => {
                 let channel = Id::new();

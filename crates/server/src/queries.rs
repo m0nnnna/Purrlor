@@ -77,8 +77,8 @@ async fn find(app: &App, who: &Who, query: Query) -> Result<Answer> {
             return Ok(Answer::Found { people: peers::find_elsewhere(app, who, text).await? });
         }
     }
-    if let Query::LinksLook { links } = query {
-        return Ok(Answer::LinksLook { embeds: crate::embed::look(app, who.account, links).await? });
+    if let Query::LinksLook { links, space } = query {
+        return Ok(Answer::LinksLook { embeds: crate::embed::look(app, who.account, links, space).await? });
     }
     if let Query::Spaces { text, elsewhere: true } = &query {
         app.buckets.take(format!("find {}", who.account), app.config.limits.finds)?;
@@ -314,7 +314,7 @@ async fn find(app: &App, who: &Who, query: Query) -> Result<Answer> {
                 // There is nothing here that could be searched.
                 return Err(Code::BadRequest.into());
             }
-            let mut channels = read::channels(&mut db, space, None).await?;
+            let mut channels = read::channels(&app.config.domain, &mut db, space, None).await?;
             channels.retain(|each| here.can(Permission::ChannelSee, Some(each)) && channel.is_none_or(|only| only == each.id));
             if channel.is_some() && channels.is_empty() {
                 return Err(Code::NotFound.into());

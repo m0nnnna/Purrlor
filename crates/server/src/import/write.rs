@@ -453,9 +453,9 @@ impl<'a> Writer<'a> {
         let settings = room.set("xyz.nekous.channel_settings");
         let name = Some(say::cut(text(room.set("m.room.name"), &["name"]), 100)).filter(|name| !name.is_empty()).unwrap_or("channel".into());
         // The same channel can be in two Spaces, and goes to the first.
-        let made = sqlx::query("insert into channels (id, space, name, position, kind, parent, topic, slowmode, nsfw, no_players) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) on conflict (id) do nothing")
+        let made = sqlx::query("insert into channels (id, space, name, position, kind, parent, topic, slowmode, nsfw, no_players, icon) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict (id) do nothing")
             .bind(channel.0).bind(space.0).bind(&name).bind(position).bind(if voice { "voice" } else { "text" }).bind(category.map(|id| id.0))
-            .bind(say::cut(text(room.set("m.room.topic"), &["topic"]), 1000)).bind(settings["slowmode_seconds"].as_i64().unwrap_or(0).clamp(0, 21_600) as i32).bind(settings["nsfw"] == true).bind(settings["no_players"] == true).execute(&mut *self.db).await?;
+            .bind(say::cut(text(room.set("m.room.topic"), &["topic"]), 1000)).bind(settings["slowmode_seconds"].as_i64().unwrap_or(0).clamp(0, 21_600) as i32).bind(settings["nsfw"] == true).bind(settings["no_players"] == true).bind(self.picture(&room.set("m.room.avatar")["url"]).as_ref().map(File::hash)).execute(&mut *self.db).await?;
         if made.rows_affected() == 0 {
             self.tally.left("channels", "in two Spaces: they went to the first");
             return Ok(());

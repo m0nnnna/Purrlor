@@ -96,3 +96,35 @@ async fn writing_and_reading(db: PgPool) {
     tofu.wait().await;
     assert!(tofu.typing.is_empty());
 }
+
+/// In a large Space one is told of those who have read the furthest, and then of whoever reads on.
+#[sqlx::test]
+async fn reading_in_a_crowd(db: PgPool) {
+    let server = server(db).await;
+    let (one, two) = (server.sign_up("mochi").await, server.sign_up("tofu").await);
+    let mochi = format!("@mochi:{}", server.config.domain);
+    let (mut first, _) = server.hello(&one, &[], 0).await;
+    let (space, channel) = first.space().await;
+    let (mut live, _) = server.hello(&two, &[], 0).await;
+    live.act(Action::SpaceJoin { space, invite: None, server: None }).await.expect("in");
+    let crowd = std::env::var("CROWD").map_or(300, |crowd| crowd.parse::<i32>().expect("a number"));
+    sqlx::query("insert into accounts (id, name, password) select gen_random_uuid(), 'kitten' || at, '' from generate_series(1, $1) at").bind(crowd).execute(&server.db).await.expect("kittens");
+    sqlx::query("insert into members (space, account, since) select $1, id, 0 from accounts where name like 'kitten%'").bind(space.0).execute(&server.db).await.expect("in");
+    sqlx::query("insert into read_markers (account, channel, n) select id, $1, -substr(name, 7)::int from accounts where name like 'kitten%'").bind(channel.0).execute(&server.db).await.expect("marks");
+    sqlx::query("analyze").execute(&server.db).await.expect("counted");
+    let (_, n) = live.say(space, channel, "hello").await;
+
+    let mut tofu = Eyes::new(&server, &two).await;
+    let start = std::time::Instant::now();
+    tofu.open(space, channel).await;
+    eprintln!("opened with {crowd} in {:?}", start.elapsed());
+    assert_eq!((tofu.reads.len(), tofu.reads.values().min()), (200, Some(&-200)));
+    first.act(Action::Read { space, channel, n }).await.expect("read");
+    tofu.until("reading", |eyes| eyes.reads.get(&mochi) == Some(&n)).await;
+    // Nothing comes of a channel that isn't open any more.
+    tofu.live.send(FromApp::Close { channel }).await;
+    let (_, n) = live.say(space, channel, "and again").await;
+    first.act(Action::Read { space, channel, n }).await.expect("read");
+    tofu.wait().await;
+    assert_ne!(tofu.reads.get(&mochi), Some(&n));
+}

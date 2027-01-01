@@ -202,6 +202,9 @@ pub enum Action as ReadAction {
         nsfw: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         no_players: Option<bool>,
+        /// A picture that was uploaded. An empty one takes it away.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        icon: Option<String>,
     },
     /// Puts it under a category, or under none, and after another channel there, or first.
     #[serde(rename = "channel.move")]
@@ -264,6 +267,9 @@ pub enum Action as ReadAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         channel: Option<Id>,
     },
+    /// Whether this person is muted or deafened in the call they are in, for others to see.
+    #[serde(rename = "voice.state")]
+    VoiceState { space: Id, channel: Id, muted: bool, deaf: bool },
     #[serde(rename = "member.kick")]
     MemberKick { space: Id, account: Id, #[serde(default)] reason: String },
     /// Also for someone who isn't in the Space.
@@ -690,7 +696,7 @@ impl Action {
             | Self::ChannelCreate { space, .. } | Self::ChannelChange { space, .. } | Self::ChannelMove { space, .. } | Self::ChannelRole { space, .. } | Self::ChannelDelete { space, .. }
             | Self::RoleCreate { space, .. } | Self::RoleChange { space, .. } | Self::RoleOrder { space, .. } | Self::RoleDelete { space, .. }
             | Self::MemberRole { space, .. } | Self::MemberTimeout { space, .. } | Self::MemberKick { space, .. } | Self::MemberBan { space, .. } | Self::MemberUnban { space, .. }
-            | Self::InviteCreate { space, .. } | Self::InviteDelete { space, .. } | Self::VoiceMute { space, .. } | Self::VoiceMove { space, .. }
+            | Self::InviteCreate { space, .. } | Self::InviteDelete { space, .. } | Self::VoiceMute { space, .. } | Self::VoiceMove { space, .. } | Self::VoiceState { space, .. }
             | Self::SpaceWords { space, .. } | Self::NewsWrite { space, .. } | Self::MemberNick { space, .. } | Self::MessageReact { space, .. } | Self::MessagePin { space, .. } | Self::PollVote { space, .. } | Self::PollEnd { space, .. } | Self::ReportClose { space: Some(space), .. }
             | Self::MessageSend { space, .. } | Self::MessageEdit { space, .. } | Self::MessageDelete { space, .. } | Self::MessageUnembed { space, .. }
             | Self::EmoteAdd { space, .. } | Self::EmoteRename { space, .. } | Self::EmoteDelete { space, .. } | Self::DmAdd { space, .. }
@@ -717,7 +723,7 @@ impl Action {
             Self::MessageSend { files, .. } | Self::CommentCreate { files, .. } => files.iter().map(|file| file.media.as_str()).collect(),
             Self::PostCreate { files, video, .. } => files.iter().chain(video.iter().map(|video| &video.thumbnail)).map(|file| file.media.as_str()).collect(),
             Self::PostEdit { video: Some(video), .. } => video.thumbnail.iter().map(|file| file.media.as_str()).collect(),
-            Self::EmoteAdd { media, .. } | Self::EmoteShare { media, .. } | Self::SpaceChange { icon: Some(media), .. } | Self::WebhookCreate { icon: Some(media), .. } | Self::WebhookChange { icon: Some(media), .. } => vec![media],
+            Self::EmoteAdd { media, .. } | Self::EmoteShare { media, .. } | Self::SpaceChange { icon: Some(media), .. } | Self::ChannelChange { icon: Some(media), .. } | Self::WebhookCreate { icon: Some(media), .. } | Self::WebhookChange { icon: Some(media), .. } => vec![media],
             _ => Vec::new(),
         }
     }
@@ -914,9 +920,14 @@ pub enum Query {
     #[serde(rename = "find")]
     Find { text: String, #[serde(default)] elsewhere: bool },
     /// What these links say of themselves, at most 3, for a message in a DM that the server can't read. Only with
-    /// [`Previews::dms`]. Pictures come inside, small, and nothing of it is kept.
+    /// [`Previews::dms`]. Pictures come inside, small, and nothing of it is kept. With `space` they are for a message being
+    /// written there, where the server reads what is said anyway.
     #[serde(rename = "links.look")]
-    LinksLook { links: Vec<String> },
+    LinksLook {
+        links: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space: Option<Id>,
+    },
     /// The emotes and badges for everyone, of this server and those it knows. With the mark of an answer that is here
     /// already, the same isn't sent again.
     #[serde(rename = "directory")]

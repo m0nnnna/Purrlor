@@ -95,7 +95,7 @@ async fn members_cannot_run_things(db: PgPool) {
         Action::SpaceGive { space, account: den.tofu.id },
         Action::SpaceDelete { space },
         channel_create(space, Id::new(), "dogs"),
-        Action::ChannelChange { space, channel, name: Some("dogs".into()), topic: None, slowmode: None, nsfw: None, no_players: None },
+        Action::ChannelChange { space, channel, name: Some("dogs".into()), topic: None, slowmode: None, nsfw: None, no_players: None, icon: None },
         Action::ChannelMove { space, channel, parent: None, after: None },
         den.rule(space, &[], &[Permission::MessageSend]),
         Action::ChannelDelete { space, channel },
@@ -238,7 +238,7 @@ async fn a_hidden_channel_leaves_no_trace(db: PgPool) {
     // She opens it, and is then shut out while connected, and it is renamed after that.
     luna.open(space, secret, 0).await;
     den.mochi.ok(Action::MemberRole { space, account: den.luna.id, role: den.moderator, has: false }).await;
-    den.mochi.ok(Action::ChannelChange { space, channel: secret, name: Some("party".into()), topic: None, slowmode: None, nsfw: None, no_players: None }).await;
+    den.mochi.ok(Action::ChannelChange { space, channel: secret, name: Some("party".into()), topic: None, slowmode: None, nsfw: None, no_players: None, icon: None }).await;
     let (_, last) = den.mochi.live.say(space, secret, "without luna").await;
     let (mut at, mut kinds) = (0, Vec::new());
     while at < last {
@@ -285,14 +285,14 @@ async fn timeouts_slowmode_and_announcements_hold(db: PgPool) {
     den.tofu.ok(den.say()).await;
     den.luna.no(Action::MemberTimeout { space, account: tofu, minutes: 60 * 24 * 60, reason: String::new() }, Code::BadRequest).await;
 
-    den.luna.ok(Action::ChannelChange { space, channel, name: None, topic: Some("slowly".into()), slowmode: Some(3600), nsfw: None, no_players: None }).await;
+    den.luna.ok(Action::ChannelChange { space, channel, name: None, topic: Some("slowly".into()), slowmode: Some(3600), nsfw: None, no_players: None, icon: None }).await;
     let action = den.say();
     let slow = den.tofu.live.ask(|id| FromApp::Do { id, action }).await;
     assert!(matches!(slow, FromServer::Error { failure: Failure { code: Code::SlowDown, wait: Some(3_500_000..=3_600_000), .. }, .. }), "{slow:?}");
     for _ in 0..2 {
         den.luna.ok(den.say()).await;
     }
-    den.luna.ok(Action::ChannelChange { space, channel, name: None, topic: None, slowmode: Some(0), nsfw: None, no_players: None }).await;
+    den.luna.ok(Action::ChannelChange { space, channel, name: None, topic: None, slowmode: Some(0), nsfw: None, no_players: None, icon: None }).await;
 
     den.mochi.ok(den.rule(space, &[], &[Permission::MessageSend])).await;
     den.mochi.ok(den.rule(den.moderator, &[Permission::MessageSend], &[])).await;

@@ -22,7 +22,7 @@ fn role(id: Id, position: i64, can: &[Permission]) -> Role {
 }
 
 fn channel(id: Id, name: &str, position: i64) -> Channel {
-    Channel { id, name: name.into(), kind: Kind::Text, parent: None, position, topic: String::new(), slowmode: 0, nsfw: false, no_players: false, rules: vec![] }
+    Channel { id, name: name.into(), kind: Kind::Text, parent: None, position, topic: String::new(), slowmode: 0, nsfw: false, no_players: false, icon: None, rules: vec![] }
 }
 
 fn event(n: i64, channel: Option<Id>, change: Change) -> Event {
@@ -699,7 +699,7 @@ fn a_saved_copy_from_before_calls_is_brought_up_to_date() {
     drop(db);
     let mut store = Store::open(&path).unwrap();
     assert_eq!(store.note("at").unwrap().as_deref(), Some("here"));
-    let (space, person) = (Id::new(), InCall { channel: Id::new(), account: Id::new(), name: "@luna:purr.example".into() });
+    let (space, person) = (Id::new(), InCall { channel: Id::new(), account: Id::new(), name: "@luna:purr.example".into(), muted: false, deaf: false });
     store.write(|change| change.set_in_call(space, &person)).unwrap();
     assert_eq!(store.calls(space).unwrap(), [person]);
 }
@@ -709,7 +709,7 @@ fn who_is_in_a_call_follows_its_events() {
     let mut test = Test::new();
     let (lounge, attic) = (Id::new(), Id::new());
     let made = |id, name| Change::ChannelChanged(Channel { kind: Kind::Voice, ..channel(id, name, 1) });
-    let luna = |channel| InCall { channel, account: Id(uuid::Uuid::from_bytes([7; 16])), name: "@luna:purr.example".into() };
+    let luna = |channel| InCall { channel, account: Id(uuid::Uuid::from_bytes([7; 16])), name: "@luna:purr.example".into(), muted: false, deaf: false };
     test.batch(10, 13, vec![event(11, Some(lounge), made(lounge, "Lounge")), event(12, Some(attic), made(attic, "Attic")), event(13, None, Change::VoiceJoined(luna(lounge)))]);
     assert_eq!(test.engine.store.calls(test.space).unwrap(), [luna(lounge)]);
     // From one to the other, and out.
@@ -719,6 +719,10 @@ fn who_is_in_a_call_follows_its_events() {
     // Word that they left where they aren't any more changes nothing.
     test.batch(15, 16, vec![event(16, None, out)]);
     assert_eq!(test.engine.store.calls(test.space).unwrap(), [luna(attic)]);
+    // That they muted themself is the same person, said again.
+    let muted = InCall { muted: true, ..luna(attic) };
+    test.batch(16, 17, vec![event(17, None, Change::VoiceJoined(muted.clone()))]);
+    assert_eq!(test.engine.store.calls(test.space).unwrap(), [muted]);
     // A whole Space from the server says who is there now.
     test.snapshot(2, 20);
     assert!(test.engine.store.calls(test.space).unwrap().is_empty());

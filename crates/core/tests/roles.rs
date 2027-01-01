@@ -101,7 +101,7 @@ async fn every_app_ends_up_with_what_a_new_one_sees(db: PgPool) {
                     let deny = deny.iter().chain(see).filter(|permission| !allow.has(*permission)).collect();
                     Action::ChannelRole { space, channel, role: if random_bool(0.4) { space } else { role }, allow, deny, clear: some(1) }
                 }
-                7 => Action::ChannelChange { space, channel, name: Some(format!("channel {round}.{step}")), topic: None, slowmode: None, nsfw: None, no_players: None },
+                7 => Action::ChannelChange { space, channel, name: Some(format!("channel {round}.{step}")), topic: None, slowmode: None, nsfw: None, no_players: None, icon: None },
                 8 if channel != channels[0] => Action::ChannelMove { space, channel, parent: random_bool(0.5).then_some(channels[0]), after: None },
                 9 if channels.len() < 9 => {
                     channels.push(Id::new());

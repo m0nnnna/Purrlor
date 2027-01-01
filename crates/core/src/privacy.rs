@@ -222,7 +222,7 @@ impl Engine {
                 self.looked.insert(seq, Looked::Until(now + LOOK));
                 self.later.insert(seq, now + LOOK);
                 let id = self.ask(Asked::Links(seq));
-                self.out.push(FromApp::Get { id, query: Query::LinksLook { links } });
+                self.out.push(FromApp::Get { id, query: Query::LinksLook { links, space: None } });
                 Ok(None)
             }
         }

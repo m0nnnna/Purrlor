@@ -136,7 +136,7 @@ pub fn run(at: Place, name: &'static str, rest: String) {
             "nick" => if app.settle(Action::ProfileChange { display: Some(rest.clone()), bio: None, color: None, avatar: None, banner: None, page: None, style: None, plain: false }).await {
                 app.say(format!("You are called {rest} now."));
             },
-            "topic" => if app.settle(Action::ChannelChange { space, channel, name: None, topic: Some(rest.clone()), slowmode: None, nsfw: None, no_players: None }).await {
+            "topic" => if app.settle(Action::ChannelChange { space, channel, name: None, topic: Some(rest.clone()), slowmode: None, nsfw: None, no_players: None, icon: None }).await {
                 app.say(if rest.is_empty() { "The topic is gone." } else { "The topic is changed." });
             },
             "bug" => {

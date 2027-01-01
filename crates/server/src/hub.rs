@@ -102,6 +102,8 @@ pub struct Around {
 struct Told {
     /// Nothing for an app that didn't ask.
     around: Option<Around>,
+    /// The channels it has open. Another server follows all of them.
+    open: Option<BTreeSet<Id>>,
     attention: Attention,
     /// When anything last came from it.
     heard: Instant,
@@ -288,6 +290,17 @@ impl Wire {
         lock(&self.told).around.is_some()
     }
 
+    /// It hears how far others have read only in the channels it has open, from now on.
+    pub fn opens(&self, channel: Option<Id>) {
+        lock(&self.told).open.get_or_insert_default().extend(channel);
+    }
+
+    pub fn closes(&self, channel: Id) {
+        if let Some(open) = &mut lock(&self.told).open {
+            open.remove(&channel);
+        }
+    }
+
     fn around(&self, change: impl FnOnce(&mut Around)) {
         if let Some(around) = &mut lock(&self.told).around {
             change(around);
@@ -339,7 +352,7 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Hub {
     pub fn connect(&self, account: Id, session: Id) -> Arc<Wire> {
         let number = self.next.fetch_add(1, Ordering::Relaxed);
-        let wire = Arc::new(Wire { number, account, session, news: Notify::new(), stop: OnceLock::new(), told: Mutex::new(Told { around: None, attention: Attention::default(), heard: Instant::now(), ask: false, outbox: VecDeque::new(), shown: VecDeque::new(), go: None, watching: None, unseen: false, stale: BTreeSet::new(), chatting: None, faces: BTreeSet::new(), faced: BTreeSet::new() }) });
+        let wire = Arc::new(Wire { number, account, session, news: Notify::new(), stop: OnceLock::new(), told: Mutex::new(Told { around: None, open: None, attention: Attention::default(), heard: Instant::now(), ask: false, outbox: VecDeque::new(), shown: VecDeque::new(), go: None, watching: None, unseen: false, stale: BTreeSet::new(), chatting: None, faces: BTreeSet::new(), faced: BTreeSet::new() }) });
         lock(&self.wires).insert(number, wire.clone());
         wire
     }
@@ -435,11 +448,18 @@ impl Hub {
         }
     }
 
+    /// The connections that hear how far people have read a channel.
+    pub fn readers(&self, space: Id, channel: Id) -> Vec<Arc<Wire>> {
+        let hears = |wire: &&Arc<Wire>| {
+            let told = lock(&wire.told);
+            told.around.is_some() && told.open.as_ref().is_none_or(|open| open.contains(&channel))
+        };
+        lock(&self.logs).get(&LogId::Space(space)).map(|log| log.followers.values().filter(hears).cloned().collect()).unwrap_or_default()
+    }
+
     pub fn reads(&self, space: Id, channel: Id, reads: &BTreeMap<String, i64>) {
-        if let Some(log) = lock(&self.logs).get(&LogId::Space(space)) {
-            for wire in log.followers.values() {
-                wire.around(|around| around.reads.entry(channel).or_insert_with(|| (space, BTreeMap::new())).1.extend(reads.clone()));
-            }
+        for wire in self.readers(space, channel) {
+            wire.around(|around| around.reads.entry(channel).or_insert_with(|| (space, BTreeMap::new())).1.extend(reads.clone()));
         }
     }
 

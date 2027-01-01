@@ -236,7 +236,8 @@ things you may not know exist), `conflict`, `too_large`, `slow_down` (with `wait
   older app shows the file. For a whole message there is [NSFW](#not-safe-for-work).
 - **Forwarding** is an app sending the text and files again as a message of the person's own. Between a DM and a channel the app
   opens the files and sends them anew: encrypted for the DM, or not.
-- `<:name:hash>` is a custom emote (see [Emotes](#emotes)). `<https://…>` is a link without an embed.
+- `<:name:hash>` is a custom emote (see [Emotes](#emotes)). `<https://…>` is a link without an embed, and so
+  is `[name](<https://…>)`. An app writes them like that when someone takes a preview out before sending.
 - Files carry their size and shape, so a list never jumps when a picture loads.
 
 Actions: `message.send`, `.edit`, `.delete`, `.unembed`, and those under
@@ -358,6 +359,9 @@ at }`, which is the event `news.seen` of the account's log and `news` among the 
 links show their picture there and nothing to play. Both are only for apps to go by: the server sends what is in such a
 channel like any other.
 
+`icon` there gives a channel a picture that was uploaded, and an empty one takes it away. It is in `Channel` as `icon`, and whoever
+sees the channel may see it.
+
 ### Webhooks
 
 An address at which something that isn't a person, such as GitHub or a monitor, writes into a channel:
@@ -427,6 +431,9 @@ message never waits for this. Links in code and spoilers, and ones written `<htt
   the link, the linked site is asked by that server as for any embed, and nobody else learns anything. Whoever reads the message checks them
   (`carried` in `crates/protocol/src/media.rs`): only for links that are in the text, no address that would be asked for, and no
   picture of more than 1024 by 1024, which is read from the picture itself. A `message.embeds` about an encrypted message counts for nothing.
+- **Before sending**, an app may show what the links will show, with the same question. For a message in a Space it says which
+  (`get links.look { links, space }`): that needs no `dms`, only that the person is in that Space and that it isn't a DM. An
+  older server says `forbidden`, and then there is nothing to show. An app doesn't ask about an address that someone is still typing.
 
 ### Search
 
@@ -566,8 +573,10 @@ their `hello`. An app keeps it apart from its copy and forgets it when the conne
   "typing". With `receipts` off nobody sees how far one has read.
 - **Writing:** an app says so when someone begins and every 4 seconds while they go on, and that it is over when it was sent or
   left. Only connections that have the channel open hear of it. An app takes someone who says no more for 7 seconds to have stopped.
-- **Reading:** the marks of `read`, for a channel that is open: all of them just before `opened`, and then those that move. Only in
-  Spaces and DMs of up to 200 people.
+- **Reading:** the marks of `read`, for a channel that is open: just before `opened` those of the 200 who have read the furthest,
+  which in most Spaces is everyone, and then those that move. When so many read along that it would be more than 50,000 marks a second over
+  everyone who has the channel open, each is told of as many as fit (10 at least), whoever waited longest first, and of the rest in the
+  next seconds.
 - **Between two of whom one has blocked the other**, none of this is told.
 - **Between servers**, each tells the others how its own people are, in frames like these, and is believed about nobody else. While a
   server is away its people are `offline`. A mark that another server has heard before someone turned receipts off or became invisible
@@ -1234,6 +1243,11 @@ is there, and looks at everything once a minute besides, so lost or late news le
 app that is being closed says so with `POST /api/v1/voice/leave { "channel" }`: LiveKit alone would wait
 a while for it to come back.
 
+**Muted and deafened** is what someone's app says of itself: `voice.state { space, channel, muted, deaf }` while they are in that call
+(otherwise `not_found`), again when it changes and after each time they join. Whoever sees who is in hears of it as
+another `voice.joined` with `muted` and `deaf`, which are left out when they aren't so, and both are among the `calls` of the snapshot.
+An older server doesn't know the action, and an app shows nothing then.
+
 **Losing it.** Whoever may not be in the call any more is taken out: kicked, banned, timed out, signed out of
 the app they are in it with, or without `channel.see` or `voice.join`. Losing one of the other three takes away
 what it lets them send, at once.
@@ -1528,7 +1542,7 @@ and deletes what was copied from it.
 | Actions | 10 a second per person, bursts of 30 |
 | Messages | 5 in 5 seconds per person per channel |
 | Saying that one writes | 2 a second per person, bursts of 20 |
-| Read marks are shown | in Spaces of up to 200 people |
+| Read marks | the 200 furthest when a channel is opened, then 50,000 a second for everyone in it together |
 | Opening channels and fetching history | 10 a second per person, bursts of 50 |
 | Channels in a Space, roles in a Space | 500, 100 |
 | An upload | 100 MB (`PURRLOR_UPLOAD_LIMIT`, in MB) |

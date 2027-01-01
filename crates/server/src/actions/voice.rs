@@ -1,4 +1,6 @@
-//! Moderating voice channels.
+//! Moderating voice channels, and what people in them say about themselves.
+use purrlor_protocol::InCall;
+
 use super::*;
 use crate::voice::Job;
 
@@ -40,5 +42,16 @@ impl Doing<'_> {
             self.write.rooms.push(Job::Go { space, channel: to.id, account });
         }
         Ok((LogId::Space(space), last))
+    }
+
+    /// Muted or deafened, as their own app says. Who is in the call is said again with it.
+    pub(super) async fn voice_state(&mut self, space: Id, channel: Id, muted: bool, deaf: bool) -> Done {
+        let (_, last) = self.enter(space).await?;
+        let before: (bool, bool) = sqlx::query_as("select muted, deaf from calls where space = $1 and channel = $2 and account = $3").bind(space.0).bind(channel.0).bind(self.who.account.0).fetch_optional(self.write.db()).await?.ok_or(Code::NotFound)?;
+        if before == (muted, deaf) {
+            return Ok((LogId::Space(space), last));
+        }
+        sqlx::query("update calls set muted = $2, deaf = $3 where account = $1").bind(self.who.account.0).bind(muted).bind(deaf).execute(self.write.db()).await?;
+        self.tell(space, Change::VoiceJoined(InCall { channel, account: self.who.account, name: self.who.name.clone(), muted, deaf })).await
     }
 }

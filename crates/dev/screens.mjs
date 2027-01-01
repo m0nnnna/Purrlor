@@ -3719,6 +3719,23 @@ const parts = {
     const clove = await signUp('clove');
     await join_(clove, link);
 
+    // A channel's own picture, for everyone in there.
+    const sign = (page) => page.locator('.channel', { hasText: 'general' }).locator('.channel-picture img');
+    await basil.locator('.channel', { hasText: 'general' }).hover();
+    await button(basil, 'Settings of general').click();
+    const chooser = basil.waitForEvent('filechooser');
+    await button(basil, 'Choose a picture').click();
+    await (await chooser).setFiles({ name: 'pan.png', mimeType: 'image/png', buffer: png(64, 64) });
+    await basil.locator('.crop canvas').waitFor();
+    await button(basil, 'Use this part').click();
+    await sign(clove).waitFor();
+    await clove.waitForFunction(() => document.querySelector('.channel-picture img')?.naturalWidth > 0);
+    await shot(clove, 'channel-picture');
+    await button(basil, 'Remove it').click();
+    await sign(clove).waitFor({ state: 'detached' });
+    await basil.keyboard.press('Escape');
+    await basil.locator('.dialog').waitFor({ state: 'detached' });
+
     await basil.locator('.channels .title').click();
     await basil.getByRole('tab', { name: 'Roles' }).click();
     await button(basil, 'New role').click();
@@ -4768,6 +4785,56 @@ const parts = {
     await button(dill, 'Look at wall.png').click();
     await dill.waitForFunction(() => document.querySelector('.viewer img')?.naturalWidth === 800);
     await shot(dill, 'viewer');
+    // Closer with the wheel, where the mouse is, and around with the mouse.
+    const near = () => dill.evaluate(() => {
+      const [stage, img] = [document.querySelector('.viewer .closer'), document.querySelector('.viewer img')].map((part) => part.getBoundingClientRect());
+      return { scale: Number(document.querySelector('.viewer img').dataset.zoom ?? 1), stage: [stage.left, stage.top, stage.width, stage.height], img: [img.left, img.top, img.width, img.height] };
+    });
+    await wait(500);
+    const far = await near();
+    const [left, top, width, height] = far.stage;
+    const spot = [left + width / 4, top + height / 4];
+    await dill.mouse.move(...spot);
+    await dill.mouse.wheel(0, -400);
+    await eventually(async () => (await near()).scale > 2, 'closer');
+    const closer = await near();
+    const part = (at) => [(spot[0] - at.img[0]) / at.img[2], (spot[1] - at.img[1]) / at.img[3]];
+    const same = (at) => part(at).every((value, way) => Math.abs(value - part(far)[way]) < 0.01);
+    assert.ok(same(closer), `what the mouse points at stays there: ${JSON.stringify([far, closer])}`);
+    await shot(dill, 'viewer-closer');
+    await dill.mouse.down();
+    await dill.mouse.move(spot[0] + 60, spot[1] + 30, { steps: 3 });
+    await dill.mouse.up();
+    const around = await near();
+    assert.deepEqual([around.img[0] - closer.img[0], around.img[1] - closer.img[1]].map(Math.round), [60, 30], `moved around: ${JSON.stringify([closer, around])}`);
+    await dill.mouse.down();
+    await dill.mouse.move(left + width - 2, top + height - 2, { steps: 3 });
+    await dill.mouse.up();
+    const edge = await near();
+    assert.ok(edge.img[0] <= left + 1 && edge.img[1] <= top + 1, 'never past its edge');
+    await dill.mouse.wheel(0, 2000);
+    await eventually(async () => (await near()).scale === 1, 'and back');
+    await dill.mouse.dblclick(...spot);
+    await eventually(async () => (await near()).scale === 2.5, 'two clicks');
+    await dill.mouse.dblclick(...spot);
+    await eventually(async () => (await near()).scale === 1, 'and two more');
+    // Two fingers: what was between them stays there.
+    await dill.evaluate(([x, y]) => {
+      const stage = document.querySelector('.viewer .closer');
+      const finger = (type, pointerId, x) => stage.dispatchEvent(new PointerEvent(type, { pointerId, clientX: x, clientY: y, bubbles: true, cancelable: true, pointerType: 'touch' }));
+      stage.setPointerCapture = () => {};
+      finger('pointerdown', 11, x - 20);
+      finger('pointerdown', 12, x + 20);
+      for (const apart of [30, 50, 60]) {
+        finger('pointermove', 11, x - apart);
+        finger('pointermove', 12, x + apart);
+      }
+      finger('pointerup', 11, x - 60);
+      finger('pointerup', 12, x + 60);
+    }, spot);
+    const pinched = await near();
+    assert.equal(pinched.scale, 3);
+    assert.ok(same(pinched), 'what is between the fingers stays there');
     await dill.keyboard.press('Escape');
     await dill.locator('dialog').waitFor({ state: 'detached' });
 
@@ -4852,6 +4919,58 @@ const parts = {
     await sage.getByText('deleted the emote round').waitFor();
   },
 
+  /** A long message is shown in part, until someone wants all of it. Nothing jumps meanwhile. */
+  async folding() {
+    const yuzu = await signUp('yuzu');
+    await makeSpace(yuzu, 'Library');
+    const tale = (name, lines) => `${name} begins\n${Array.from({ length: lines }, (_, n) => `${name}, line ${n + 2}`).join('\n')}`;
+    await say(yuzu, tale('Short', 13));
+    await say(yuzu, tale('First', 40));
+    for (let n = 1; n <= 4; n++) await say(yuzu, `Between ${n}`);
+    await say(yuzu, Array.from({ length: 260 }, (_, n) => `word${n}`).join(' '));
+    await say(yuzu, tale('Last', 30));
+    await wait(1500);
+    for (const search of ['', '?ownanchor']) {
+      await yuzu.goto(origin + new URL(yuzu.url()).pathname + search);
+      await seen(yuzu, 'Last begins');
+      // The saved copy may still have one that was being sent.
+      await yuzu.locator('.row[data-sending]').first().waitFor({ state: 'detached' });
+      await wait(1000);
+      assert.equal(await message(yuzu, 'Short begins').locator('.fold').count(), 0);
+      assert.equal(await yuzu.locator('.fold[data-folded]').count(), 3);
+      assert.match(await message(yuzu, 'word1 ').locator('.unfold').textContent(), /^Show more \(260 words\)$/);
+      const end = () => yuzu.evaluate(() => { const list = document.querySelector('.scroller'); return Math.round(list.scrollHeight - list.clientHeight - list.scrollTop); });
+      await eventually(async () => (await end()) <= 2, 'at the end');
+      const top = (text) => message(yuzu, text).locator('.fold').evaluate((fold) => Math.round(fold.getBoundingClientRect().top));
+      // At the very end it opens downwards, from where it is.
+      const was = await top('Last begins');
+      await message(yuzu, 'Last begins').locator('.unfold').click();
+      await message(yuzu, 'Last begins').getByRole('button', { name: 'Show less' }).waitFor();
+      await wait(300);
+      assert.ok(Math.abs((await top('Last begins')) - was) <= 2, `it stays where it was ${search}: ${was}, now ${await top('Last begins')}`);
+      assert.ok((await end()) > 100, 'there is more of it below');
+      await yuzu.evaluate(() => { const list = document.querySelector('.scroller'); list.scrollTop = list.scrollHeight; });
+      await wait(300);
+      // Closed from its end, its beginning comes into view.
+      await message(yuzu, 'Last begins').locator('.unfold').click();
+      await message(yuzu, 'Last begins').locator('.fold[data-folded]').waitFor();
+      await wait(300);
+      const edge = await yuzu.evaluate(() => document.querySelector('.scroller').getBoundingClientRect().top);
+      assert.ok((await top('Last begins')) >= edge, `its beginning is there ${search}`);
+      if (!search) await shot(yuzu, 'folded');
+      // Further up, what is around it stays too.
+      await yuzu.mouse.move(5, 5);
+      await wait(100);
+      await message(yuzu, 'First begins').evaluate((row) => row.scrollIntoView({ block: 'center' }));
+      await wait(500);
+      const before = await top('First begins');
+      await message(yuzu, 'First begins').locator('.unfold').click();
+      await message(yuzu, 'First begins').getByRole('button', { name: 'Show less' }).waitFor();
+      await wait(300);
+      assert.ok(Math.abs((await top('First begins')) - before) <= 2, `this one too ${search}: ${before}, now ${await top('First begins')}`);
+    }
+  },
+
   /** A link's preview: read by the server, so that a reader's browser never asks the site. */
   async embeds() {
     const bay = await signUp('bay');
@@ -4862,7 +4981,25 @@ const parts = {
     const asked = [];
     for (const page of [bay, kelp]) page.on('request', (request) => /cats\.test/.test(request.url()) && asked.push(request.url()));
 
-    await say(bay, 'See http://cats.test/cat');
+    // Before it is sent one sees what it will show, once one stops typing, and can send it without.
+    const box = bay.locator('.composer textarea');
+    const ahead = bay.getByRole('list', { name: 'What the links will show' });
+    await box.pressSequentially('Look http://cats.test/cat');
+    await wait(1200);
+    assert.equal(await ahead.count(), 0, 'an address may still be longer');
+    await box.pressSequentially(' there');
+    await ahead.getByText('A cat on a <b>wall</b>').waitFor();
+    await bay.waitForFunction(() => document.querySelector('.ahead .picture img')?.naturalWidth > 0);
+    await shot(bay, 'embed-ahead');
+    await ahead.getByRole('button', { name: 'Send without the preview of http://cats.test/cat' }).click();
+    await ahead.waitFor({ state: 'detached' });
+    await box.press('Enter');
+    await seen(kelp, 'Look http://cats.test/cat there');
+    // The next one has one again. What is pasted is whole.
+    await box.fill('See http://cats.test/cat');
+    await ahead.getByText('Cats', { exact: true }).waitFor();
+    await box.press('Enter');
+    await ahead.waitFor({ state: 'detached' });
     const embed = message(kelp, 'See').locator('.embed');
     await embed.locator('.title', { hasText: 'A cat on a <b>wall</b>' }).waitFor();
     await embed.getByText('It sits there & looks.').waitFor();
@@ -4870,6 +5007,7 @@ const parts = {
     assert.equal(await embed.locator('.title b').count(), 0, 'text, never HTML');
     assert.equal(await button(kelp, 'Remove this preview').count(), 0, "only the writer's to remove");
     assert.deepEqual(asked, []);
+    assert.equal(await message(kelp, 'Look').locator('.embed').count(), 0, 'sent without it');
     await shot(kelp, 'embed');
     await say(bay, 'Not this one <http://cats.test/cat>');
     await seen(kelp, 'Not this one');
@@ -4901,12 +5039,17 @@ const parts = {
     await bay.locator('.member', { hasText: 'kelp' }).click();
     await button(bay, 'Write to kelp').click();
     await bay.getByPlaceholder('Message kelp').waitFor();
-    await say(bay, 'Plain http://cats.test/cat');
+    await box.fill('Plain http://cats.test/cat');
+    await wait(1200);
+    assert.equal(await ahead.count(), 0, 'nobody is asked about a link in a DM');
+    await box.press('Enter');
     await kelp.getByRole('button', { name: /^Direct messages, 1 unread/ }).click();
     await kelp.locator('.channel.dm button', { hasText: 'bay' }).click();
     await seen(kelp, 'Plain');
     await choose(bay, 'Messages', () => bay.getByRole('switch', { name: /Previews of links/ }).check());
-    await say(bay, 'Shown http://cats.test/cat');
+    await box.fill('Shown http://cats.test/cat');
+    await ahead.getByText('A cat on a <b>wall</b>').waitFor();
+    await box.press('Enter');
     const inside = message(kelp, 'Shown').locator('.embed');
     await inside.locator('.title', { hasText: 'A cat on a <b>wall</b>' }).waitFor();
     await kelp.waitForFunction(() => [...document.querySelectorAll('.embed .picture img')].some((img) => img.src.startsWith('data:image/jpeg') && img.naturalWidth > 0));
