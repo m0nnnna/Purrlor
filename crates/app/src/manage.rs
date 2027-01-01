@@ -558,9 +558,9 @@ fn Someone(person: Value, own: bool, onask: EventHandler<Sure>) -> Element {
                             {entry("email", "Email address", "The email address of {}", "For the case that they lost the one they signed up with. Nothing is sent there.", false)}
                         }
                         if hidden {
-                            {entry("unhide", "Show page", "Show the page of {} again?", "People who aren't signed in can see it if they have it switched on.", false)}
+                            {entry("unhide", "Show page", "Show the page of {} again?", "Everyone sees it again, and people who aren't signed in do if they have it switched on.", false)}
                         } else if !gone {
-                            {entry("hide", "Hide page", "Hide the page of {}?", "Neither it nor their public posts are shown to people who aren't signed in.", false)}
+                            {entry("hide", "Hide page", "Hide the page of {}?", "Nobody else sees it, only a plain profile, and nothing of theirs is shown to people who aren't signed in. Their profile tells them.", false)}
                         }
                         if !gone && !own {
                             {entry("deactivate", "Deactivate", "Deactivate {} for good?", "They can't sign in again and leave every Space. What they wrote stays. This can't be undone.", true)}

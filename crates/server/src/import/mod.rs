@@ -87,6 +87,8 @@ pub fn webhook_of(room: &str, key: &str) -> Id {
     id(&format!("{room} webhook {key}"))
 }
 
+pub use write::is_old_key;
+
 /// The invite that a public Space's join link has become: such a link names the Space's room.
 pub fn invite_of(room: &str) -> Id {
     id(&format!("{room} link"))
@@ -335,6 +337,7 @@ fn wanted(world: &World) -> BTreeMap<String, Want> {
             wants(&person.profile[what], name, false, &mut all);
         }
         wants(&person.kept["xyz.nekous.private_posts"], name, false, &mut all);
+        wants(&person.kept["xyz.nekous.profile_page_draft"], name, false, &mut all);
     }
     for room in world.rooms.values() {
         // Rooms nobody reads don't come along.

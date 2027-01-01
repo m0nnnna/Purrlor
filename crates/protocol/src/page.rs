@@ -72,7 +72,7 @@ choices! { Border: Solid, None, Dashed, Double, Glow }
 choices! { Effect: None, Sparkles, Snow, Hearts, Stars }
 choices! { /// How a picture fills the background: all of it once, or as often as it fits.
     Fit: Fill, Tile }
-choices! { Stroke: Line, Dots }
+choices! { Stroke: Line, Dots, Emotes }
 choices! { /// Whether an artist takes commissions.
     Taking: Closed, Waitlist, Open }
 
@@ -264,6 +264,9 @@ pub enum PageBlock as ReadPageBlock {
         side: Side,
         #[serde(default)]
         stroke: Stroke,
+        /// What a line of emotes is made of.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        emote: Option<File>,
     },
     /// From a later version.
     Unknown,
@@ -278,6 +281,9 @@ pub struct PageLink {
     /// Of the button, or empty for the page's own.
     #[serde(default)]
     pub color: String,
+    /// The picture in front of its words, usually an emote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emote: Option<File>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -451,6 +457,8 @@ impl PageBlock {
             Self::Gallery { albums, .. } => albums.iter().flat_map(|album| &album.pieces).map(|piece| &piece.file).collect(),
             Self::Music { records, .. } => records.iter().flat_map(|record| record.cover.iter().chain(record.tracks.iter().map(|track| &track.file))).collect(),
             Self::Commissions { offers, .. } => offers.iter().filter_map(|offer| offer.example.as_ref()).collect(),
+            Self::Links { links, .. } => links.iter().filter_map(|link| link.emote.as_ref()).collect(),
+            Self::Divider { emote, .. } => emote.iter().collect(),
             _ => Vec::new(),
         }
     }
@@ -487,6 +495,20 @@ impl PageBlock {
             _ => None,
         }
     }
+}
+
+/// A page someone is building and hasn't shown yet. Only they get it, on every device.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct PageDraft {
+    #[serde(default)]
+    pub page: Page,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<Box<PageStyle>>,
+    /// When it was last saved. The server says so.
+    #[serde(default)]
+    pub at: i64,
+    #[serde(default)]
+    pub files: crate::Addresses,
 }
 
 /// Whether a page may link to this.

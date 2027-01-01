@@ -5,16 +5,17 @@ use purrlor_protocol::{
     Commission, MAX_JOBS, MAX_OFFER, MAX_OFFERS, MAX_OFFER_ABOUT, MAX_PLACES, MAX_PRICE, MAX_STAGE, MAX_STAGES, MAX_TAGGED, Offer, TAG_SCALE, Tagged, Taking, VideoList,
     Badge, Level, MAX_DIM, MAX_GIVEN, MAX_KEYWORD, MAX_KEYWORDS, Used, is_project,
     CalendarEvent, Coming, MAX_EVENT_PLACE, MAX_EVENT_TEXT, MAX_EVENT_TITLE, MAX_NEWS, Party, Plan, playable,
-    Audience, File, Id, LogId, MAX_BIO, MAX_VOICE, MAX_WAVE, Voice, Hook, MAX_HOOK_NAME, hash_of, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_EMOTES, MAX_FOLLOWS, MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_CAPTION, MAX_FRIENDS, MAX_LINE_LENGTH, MAX_PAGE_SPACES, MAX_PEOPLE, MAX_PINS, MAX_REACTIONS, MAX_SIGNATURE, MAX_TAGS, MAX_TEXT, MAX_TITLE, MAX_WAIT, MAX_WORD, MAX_WORDS,
-    Album, Background, Border, Effect, Fit, Font, Marks, Mentions, Page, PageBlock, PageLink, PageSpace, PageStyle, Permission, Person, Piece, Poll, Reaction, Record, Replies, Shows, Side, Stroke, Track, encode, is_color, is_page_link, is_reaction, shows,
+    Addresses, Audience, File, Id, LogId, MAX_BIO, MAX_VOICE, MAX_WAVE, Voice, Hook, MAX_HOOK_NAME, hash_of, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_EMOTES, MAX_FOLLOWS, MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_CAPTION, MAX_FRIENDS, MAX_LINE_LENGTH, MAX_PAGE_SPACES, MAX_PEOPLE, MAX_PINS, MAX_REACTIONS, MAX_SIGNATURE, MAX_TAGS, MAX_TEXT, MAX_TITLE, MAX_WAIT, MAX_WORD, MAX_WORDS,
+    Album, Background, Border, Effect, Fit, Font, Marks, Mentions, Page, PageBlock, PageDraft, PageLink, PageSpace, PageStyle, Permission, Person, Piece, Poll, Reaction, Record, Replies, Shows, Side, Stroke, Track, encode, is_color, is_page_link, is_reaction, shows,
     text::{self as written, Mention},
 };
 use data_encoding::HEXLOWER_PERMISSIVE;
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Value;
 use sqlx::{PgConnection, types::Uuid};
 
 use super::{Kept, Tally, id, old::{Event, RULES, Room, World, text}, say::{self, Words}, uuid};
-use crate::{App, calendar, error::{Error, Result}, media, pages};
+use crate::{App, calendar, drafts, error::{Error, Result}, media, pages};
 
 pub const EMOTES: &str = "im.ponies.room_emotes";
 pub const LIBRARY: &str = "xyz.nekous.emote_library";
@@ -243,7 +244,7 @@ impl<'a> Writer<'a> {
     async fn clear(&mut self) -> Result<()> {
         sqlx::query("delete from spaces using old_spaces where old_spaces.space = spaces.id").execute(&mut *self.db).await?;
         let people: Vec<Uuid> = self.people.values().map(|(id, _)| id.0).collect();
-        for table in ["posts", "follows", "commission_waits", "commission_agreed", "blocks", "profile_media", "profiles", "guestbook", "old_data", "statuses", "saved", "reminders", "hearing", "feed_pictures", "post_mutes", "server_emotes", "badge_given"] {
+        for table in ["posts", "follows", "commission_waits", "commission_agreed", "blocks", "profile_media", "profiles", "guestbook", "old_data", "statuses", "saved", "reminders", "hearing", "feed_pictures", "post_mutes", "server_emotes", "badge_given", "page_drafts", "draft_media", "old_links"] {
             sqlx::query(sqlx::AssertSqlSafe(format!("delete from {table} where account = any($1)"))).bind(&people).execute(&mut *self.db).await?;
         }
         Ok(())
@@ -1027,10 +1028,13 @@ impl<'a> Writer<'a> {
             let (mut page, mut style) = (Page::default(), None);
             // The newest room of theirs with a page, if there is more than one.
             let own = world.rooms.values().filter(|room| room.feed() == Some(name) && text(room.set("xyz.nekous.feed"), &["spaceId"]).is_empty());
+            let mut last = None;
             for room in own {
+                last = Some(room);
                 let old = room.set("xyz.nekous.profile_page");
                 if old["version"].is_number() {
                     (page, style) = (self.page(old, room), self.style(&old["style"]));
+                    self.links(me, old, room, &page).await?;
                 }
                 let artist = page.0.iter().any(|block| matches!(block, PageBlock::Commissions { .. }));
                 for event in room.settings().filter(|event| event.kind.starts_with("xyz.nekous.") && !(artist && event.kind.starts_with("xyz.nekous.commission_")) && !matches!(event.kind.as_str(), "xyz.nekous.feed" | "xyz.nekous.public_web" | "xyz.nekous.video" | "xyz.nekous.channel_type") && event.content.as_object().is_some_and(|content| !content.is_empty())) {
@@ -1063,8 +1067,63 @@ impl<'a> Writer<'a> {
             }
             let shown = pages::files_of(avatar.as_ref().map(File::hash), banner.as_ref(), &page, style.as_ref());
             pages::keep_files(&mut *self.db, me, &shown).await?;
+            // What they were still building, unless it is what everyone sees.
+            let draft = &person.kept["xyz.nekous.profile_page_draft"];
+            if let Some(room) = last.filter(|_| draft["page"]["version"].is_number()) {
+                let draft = PageDraft { page: self.page(&draft["page"], room), style: self.style(&draft["page"]["style"]).map(Box::new), at: draft["updated_ts"].as_i64().unwrap_or(0).max(0), files: Addresses::default() };
+                if draft.page != page || draft.style.as_deref() != style.as_ref() {
+                    drafts::keep(self.app, &mut *self.db, Id(me), &draft).await?;
+                }
+            }
         }
         Ok(())
+    }
+
+    /// Notes what the links to one thing on this page lead to: a song by its record and its number in it, a picture by
+    /// its album, and a kind of commission by what it was called inside.
+    async fn links(&mut self, me: Uuid, old: &Value, room: &Room, page: &Page) -> Result<()> {
+        let there: HashSet<&str> = page.files().map(File::hash).collect();
+        let mut all_of: Vec<(String, String)> = Vec::new();
+        for block in all(old, "blocks") {
+            let (what, albums, things) = match text_of(block, "type") {
+                "music" => ("music", "tracks", "tracks"),
+                "gallery" | "art" => ("art", "pieces", "images"),
+                _ => continue,
+            };
+            // Before there were albums, there was one that they called this.
+            let whole = serde_json::json!([{ "id": "a0", albums: block[things] }]);
+            let albums_of = if block["albums"].is_array() { all(block, "albums") } else { whole.as_array().map(Vec::as_slice).unwrap_or_default() };
+            for (at, album) in albums_of.iter().enumerate() {
+                let name = album["id"].as_str().filter(|id| is_old_key(id)).map_or(format!("a{at}"), str::to_owned);
+                let keys: Vec<Option<String>> = all(album, albums).iter().map(|one| {
+                    let hash = self.files.get(one["url"].as_str()?)?.hash();
+                    there.contains(hash).then(|| format!("{what}/{}", hash.chars().take(16).collect::<String>()))
+                }).collect();
+                all_of.extend(keys.iter().flatten().next().map(|first| (format!("{what}/{name}"), first.clone())));
+                all_of.extend(keys.into_iter().enumerate().filter_map(|(at, key)| Some((format!("{what}/{name}/{}", at + 1), key?))));
+            }
+        }
+        let offers: Vec<&str> = page.0.iter().flat_map(|block| if let PageBlock::Commissions { offers, .. } = block { offers.as_slice() } else { &[] }).map(|offer| offer.name.as_str()).collect();
+        for one in all(room.set("xyz.nekous.commission_prices"), "types") {
+            let name = crate::embed::html::line(&say::cut(text_of(one, "name"), MAX_OFFER), MAX_OFFER);
+            if let (Some(key), true) = (one["id"].as_str().filter(|id| is_old_key(id)), offers.contains(&name.as_str())) {
+                all_of.push((format!("commissions/{key}"), format!("commissions/{}", utf8_percent_encode(&name, NON_ALPHANUMERIC))));
+            }
+        }
+        for (what, leads) in all_of {
+            self.link(me, &what, &format!("/u/{}/{leads}", self.called(me))).await?;
+        }
+        Ok(())
+    }
+
+    async fn link(&mut self, me: Uuid, what: &str, leads: &str) -> Result<()> {
+        sqlx::query("insert into old_links (account, what, leads) values ($1, $2, $3) on conflict do nothing").bind(me).bind(what).bind(leads).execute(&mut *self.db).await?;
+        Ok(())
+    }
+
+    /// What someone is called here, without the server.
+    fn called(&self, account: Uuid) -> String {
+        self.people.values().find(|(id, _)| id.0 == account).map(|(_, name)| name.trim_start_matches('@').split(':').next().unwrap_or_default().to_owned()).unwrap_or_default()
     }
 
     /// The post on top of a profile, once posts are there.
@@ -1148,7 +1207,7 @@ impl<'a> Writer<'a> {
             "text" => PageBlock::Text { title, side, text: say::cut(&self.said(&serde_json::json!({ "body": block["body"], "formatted_body": block["formatted"] })), MAX_COMMENT) },
             "links" => {
                 let links = all(block, "items").iter().map(|link| PageLink {
-                    title: line(link, "label", MAX_LINE_LENGTH), url: text_of(link, "url").into(), color: Some(text_of(link, "color").to_lowercase()).filter(|color| is_color(color)).unwrap_or_default(),
+                    title: line(link, "label", MAX_LINE_LENGTH), url: text_of(link, "url").into(), color: Some(text_of(link, "color").to_lowercase()).filter(|color| is_color(color)).unwrap_or_default(), emote: self.picture(&link["emote"]),
                 }).filter(|link| is_page_link(&link.url)).collect();
                 PageBlock::Links { title, side, links }
             }
@@ -1233,7 +1292,10 @@ impl<'a> Writer<'a> {
                 let taking = match text_of(status, "status") { "open" => Taking::Open, "waitlist" => Taking::Waitlist, _ => Taking::Closed };
                 PageBlock::Commissions { title, side, taking, note: line(status, "note", MAX_CAPTION), offers, stages, jobs }
             }
-            "divider" => PageBlock::Divider { side, stroke: if block["style"] == "dots" { Stroke::Dots } else { Stroke::Line } },
+            "divider" => {
+                let emote = self.picture(&block["emote"]).filter(|_| block["style"] == "emote");
+                PageBlock::Divider { side, stroke: if emote.is_some() { Stroke::Emotes } else if block["style"] == "dots" { Stroke::Dots } else { Stroke::Line }, emote }
+            }
             _ => return None,
         })
     }
@@ -1284,6 +1346,9 @@ impl<'a> Writer<'a> {
                 post.text = say::cut(text_of(video, "description"), MAX_TEXT);
                 post.files = vec![file];
                 post.video = Some((title, duration, self.picture(&video["thumbnail"]), views.get(&format!("{owner}|{key}")).copied().unwrap_or(0).max(0)));
+                if is_old_key(key) {
+                    self.link(me, &format!("video/{key}"), &format!("/p/{}", post.id)).await?;
+                }
                 known.insert(video["anchor"].as_str().unwrap_or(&event.id).into(), all.len());
                 all.push(post);
             }
@@ -1565,6 +1630,11 @@ fn text_of<'a>(value: &'a Value, key: &str) -> &'a str {
 /// What a video of a profile's room is as a post here.
 fn video_id(room: &Room, key: &str) -> Id {
     id(&format!("{} video {key}", room.id))
+}
+
+/// Whether a link of the old app could name something by this.
+pub fn is_old_key(key: &str) -> bool {
+    (1..=16).contains(&key.len()) && key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
 }
 
 /// What a place in an artist's queue is here.

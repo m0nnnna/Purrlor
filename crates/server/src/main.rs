@@ -267,7 +267,7 @@ async fn people(db: &sqlx::PgPool, args: &[&str], reason: &str) -> Result<(), St
         ["pages", "hide" | "unhide", name] => {
             let hidden = args[1] == "hide";
             admin::hide(&config, db, name, hidden, reason).await?;
-            println!("{name} is {}", if hidden { "hidden: neither their page nor their public posts are shown to people who aren't signed in." } else { "no longer hidden." });
+            println!("{name} is {}", if hidden { "hidden: nobody else sees their page, and nothing of theirs is shown to people who aren't signed in. Their profile tells them." } else { "no longer hidden." });
         }
         _ => {
             let all = admin::pages(db).await.map_err(broken)?;

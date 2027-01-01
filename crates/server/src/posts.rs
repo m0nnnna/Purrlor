@@ -446,6 +446,7 @@ struct ProfileRow {
     page: Option<Vec<u8>>,
     style: Option<Vec<u8>>,
     brought: Option<bool>,
+    hidden: bool,
     server: Option<String>,
     following: bool,
     waiting: bool,
@@ -457,7 +458,7 @@ struct ProfileRow {
 pub async fn profile(app: &App, db: &mut PgConnection, who: &Who, name: &str) -> Result<Answer> {
     let name = app.stored_name(name);
     let row: Option<ProfileRow> = sqlx::query_as(
-        "select a.id as account, a.name, o.display, o.avatar, o.bio, o.color, o.banner, o.page, o.style, o.brought, o.pinned, a.server, exists (select from follows where account = $1 and person = a.id) as following,
+        "select a.id as account, a.name, o.display, o.avatar, o.bio, o.color, o.banner, o.page, o.style, o.brought, o.pinned, a.public_hidden as hidden, a.server, exists (select from follows where account = $1 and person = a.id) as following,
             exists (select from commission_waits where account = $1 and artist = a.id) as waiting,
             (select count(*) from follows f join accounts x on x.id = f.account where f.person = a.id and x.gone is null) as followers,
             (select count(*) from follows f join accounts x on x.id = f.person where f.account = a.id and x.gone is null) as follows
@@ -465,8 +466,10 @@ pub async fn profile(app: &App, db: &mut PgConnection, who: &Who, name: &str) ->
     ).bind(who.account.0).bind(name).fetch_optional(&mut *db).await?;
     let row = row.ok_or(Code::NotFound)?;
     let banner: Option<File> = row.banner.and_then(|bytes| decode(&bytes).ok());
-    let (mut page, style) = pages::read(row.page, row.style);
     let person = row.person.person(app);
+    // A page that an admin hid is there for its owner alone. The others get the plain profile.
+    let own = person.account == who.account;
+    let (mut page, style) = if row.hidden && !own { Default::default() } else { pages::read(row.page, row.style) };
     // Someone else's server has filled theirs in.
     if row.server.is_none() {
         pages::fill(app, db, person.account, Some(who.account), &mut page).await?;
@@ -474,8 +477,8 @@ pub async fn profile(app: &App, db: &mut PgConnection, who: &Who, name: &str) ->
     // What is known here of someone elsewhere is only what people here have to do with it.
     let (followers, follows) = if row.server.is_none() { (Some(row.followers), Some(row.follows)) } else { (None, None) };
     let pinned = load(app, db, who.account, row.pinned.as_slice()).await?.pop().map(Box::new);
-    let brought = row.brought.unwrap_or(false) && person.account == who.account;
-    let profile = Profile { person, bio: row.bio.unwrap_or_default(), color: row.color.unwrap_or_default(), banner, page, style, brought, following: row.following, followers, follows, waiting: row.waiting, pinned };
+    let (brought, hidden) = (row.brought.unwrap_or(false) && own, row.hidden && own);
+    let profile = Profile { person, bio: row.bio.unwrap_or_default(), color: row.color.unwrap_or_default(), banner, page, style, brought, hidden, following: row.following, followers, follows, waiting: row.waiting, pinned };
     let mut opens = Opens::new(app, who.account);
     if let Some(pinned) = &profile.pinned {
         opens.post(pinned);

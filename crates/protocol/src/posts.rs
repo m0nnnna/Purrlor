@@ -351,6 +351,9 @@ pub struct Profile {
     /// It came from the old Purrlor and wasn't changed since. Only its owner is told.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub brought: bool,
+    /// An admin has hidden their page: nobody else sees it, or how it looks. Only its owner is told.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
     /// Whoever asked follows them.
     #[serde(default)]
     pub following: bool,

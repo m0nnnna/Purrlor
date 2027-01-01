@@ -2,7 +2,7 @@
 use std::{rc::Rc, time::Duration};
 
 use dioxus::prelude::*;
-use purrlor_core::{Room, Status, now, sleep, protocol::{Action, Answer, Code, File, Id, MAX_TITLE, Query, Replay, Reported, Stream, StreamPage}};
+use purrlor_core::{Room, Status, now, sleep, protocol::{Action, Answer, Code, File, Id, Line, MAX_TITLE, Query, Replay, Reported, Stream, StreamPage}};
 use serde_json::json;
 
 use crate::{
@@ -259,6 +259,9 @@ fn LivePlayer(id: Id, path: String, name: String, title: String, away: bool, ful
     let mut muted = use_signal(|| own);
     let mut ready = use_hook(|| CopyValue::new(false));
     let mut tries = use_hook(|| CopyValue::new(0_u32));
+    // They only listen: then the picture isn't even fetched, where it comes apart from the sound.
+    let mut listening = use_signal(|| false);
+    let mut silent = use_signal(|| false);
     // Only the newest of what waits to try again does.
     let mut turn = use_hook(|| CopyValue::new(0_u64));
     // The address, and when it was got: it stands for a day.
@@ -268,7 +271,7 @@ fn LivePlayer(id: Id, path: String, name: String, title: String, away: bool, ful
         let element = element.clone();
         move |what: &'static str| {
             let url = format!("{}{}", host::origin(), address.peek().0);
-            page::call("live", &[json!("player"), json!(what), json!(element), json!(url)]);
+            page::call("live", &[json!("player"), json!(what), json!(element), json!(url), json!(*listening.peek())]);
         }
     });
     let source = use_callback(move |()| {
@@ -328,6 +331,8 @@ fn LivePlayer(id: Id, path: String, name: String, title: String, away: bool, ful
             behind.set(now);
         } else if let Some(now) = news["muted"].as_bool() {
             muted.set(now);
+        } else if news["silent"] == true {
+            silent.set(true);
         } else if news["codec"] == true {
             turn += 1;
             state.set(State::Codec);
@@ -350,7 +355,22 @@ fn LivePlayer(id: Id, path: String, name: String, title: String, away: bool, ful
     };
     rsx! {
         div { class: "watch-player",
-            video { id: "{element}", controls: true, "playsinline": "true", poster: poster().map(|src| format!("{src}&size=thumb")), "aria-label": "{title}" }
+            video { id: "{element}", controls: true, "data-listening": if listening() { "true" }, "playsinline": "true", poster: poster().map(|src| format!("{src}&size=thumb")), "aria-label": "{title}" }
+            if listening() {
+                div { class: "only-sound", role: "status",
+                    Icon { name: "headphones" }
+                    p { if silent() { "This stream has no sound." } else { "Listening only. The picture is off to save data." } }
+                }
+            }
+            button { class: "listen", r#type: "button", "aria-pressed": if listening() { "true" } else { "false" },
+                onclick: move |_| {
+                    silent.set(false);
+                    listening.toggle();
+                    tries.set(0);
+                    source.call(());
+                },
+                if listening() { "Show the picture" } else { "Only the sound" }
+            }
             if muted() && state() == State::Playing {
                 button { class: "sound-on", r#type: "button", onclick: move |_| { muted.set(false); page::call("sound", &[json!(unmute)]); }, Icon { name: "muted" } "Turn the sound on" }
             }
@@ -518,6 +538,16 @@ fn About(id: Id, stream: Stream, title: String, own: bool, moderator: bool) -> E
                 Who { person: stream.by.clone() }
             }
             p { class: "quiet live-numbers", "{about}" }
+            div { class: "row",
+                if own && live {
+                    button { class: "wide", r#type: "button", onclick: { let title = stream.title.clone(); move |_| app.show(Open::ShareStream(id, title.clone())) }, Icon { name: "copy" } "Share" }
+                } else {
+                    button { class: "wide", r#type: "button", title: "Copy or share the link", onclick: { let title = title.clone(); move |_| { let title = title.clone(); async move { app.hand_on(&At::Live(id), &title).await; } } }, Icon { name: "copy" } "Share" }
+                }
+                if own && !live {
+                    SaveChat { stream: stream.clone() }
+                }
+            }
             if moderator {
                 div { class: "row",
                     if own {
@@ -557,6 +587,58 @@ fn About(id: Id, stream: Stream, title: String, own: bool, moderator: bool) -> E
     }
 }
 
+/// What was said, one line for each: when, who and what.
+fn log_of(lines: &[Line]) -> String {
+    lines.iter().filter(|line| !line.deleted).map(|line| {
+        let (time, day) = words::clock_face(line.at);
+        format!("{} {time}  {} ({}): {}\n", day.split(' ').next().unwrap_or_default(), called(&line.by), line.by.name, line.text.replace('\n', " "))
+    }).collect()
+}
+
+/// The streamer keeps the chat, which goes with the replay.
+#[component]
+fn SaveChat(stream: Stream) -> Element {
+    let app = use_app();
+    let mut busy = use_signal(|| false);
+    let id = stream.id;
+    let name = live::title_of(&stream, words::day(now()));
+    let save = move |_| {
+        let name = name.clone();
+        async move {
+            let Some(client) = app.now() else { return };
+            busy.set(true);
+            let mut all: Vec<Line> = vec![];
+            let mut before = i64::MAX;
+            let wrong = loop {
+                match client.get(Query::StreamLines { stream: id, before }).await {
+                    Ok(Answer::StreamLines { lines, more, .. }) => {
+                        before = lines.first().map_or(0, |line| line.n);
+                        let go_on = more && !lines.is_empty();
+                        all.splice(0..0, lines);
+                        if !go_on {
+                            break None;
+                        }
+                    }
+                    Ok(_) => break Some(Code::Unknown),
+                    Err(code) => break Some(code),
+                }
+            };
+            busy.set(false);
+            if let Some(code) = wrong {
+                return app.say_bad(words::why(code));
+            }
+            let log = log_of(&all);
+            if log.is_empty() {
+                return app.say("Nobody wrote anything.");
+            }
+            if let Some(there) = host::save_text(&format!("{name} - chat.txt"), &log) {
+                app.say(format!("Saved as {there}."));
+            }
+        }
+    };
+    rsx! { button { class: "wide", r#type: "button", disabled: busy(), onclick: save, Icon { name: "download" } "Save the chat" } }
+}
+
 #[component]
 fn Rename(id: Id, title: String, done: EventHandler<()>) -> Element {
     let app = use_app();
@@ -580,6 +662,15 @@ fn Rename(id: Id, title: String, done: EventHandler<()>) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chat_as_text_has_what_is_still_there() {
+        let by = purrlor_core::protocol::Person { account: Id::new(), name: "@mochi:x".into(), display: "Mochi".into(), avatar: None, color: None };
+        let line = |n, text: &str| Line { id: Id::new(), n, changed: n, at: 100 * 86_400_000 + 43_200_000, by: by.clone(), text: text.into(), deleted: text.is_empty() };
+        let log = log_of(&[line(1, "Hi\nthere"), line(2, ""), line(3, "Bye")]);
+        assert_eq!(log.lines().count(), 2);
+        assert!(log.starts_with("1970.04.1") && log.contains(":00  Mochi (@mochi:x): Hi there\n") && log.ends_with("Bye\n"), "{log}");
+    }
 
     #[test]
     fn it_waits_longer_each_time() {

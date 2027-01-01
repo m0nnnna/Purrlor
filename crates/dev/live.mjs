@@ -9,6 +9,7 @@
 // Each part has a server and a MediaMTX of its own, and they run side by side. SHOTS=folder keeps pictures.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { media, obs, readClock } from './mediamtx.mjs';
 import { chromium, LIVEKIT, start } from './server.mjs';
@@ -273,6 +274,37 @@ const parts = {
     await shot(bo, 'live-watching');
     on.step(`found on WATCH, moving pictures, a delay of ${middle.toFixed(1)} s, at most ${longest.toFixed(1)} s`);
 
+    // Only the sound: the picture isn't fetched any more, and comes back when they want it.
+    const pieces = [];
+    const note = (request) => /\.mp4/.test(request.url()) && pieces.push(request.url().split('/').at(-1));
+    await button(bo, 'Only the sound').click();
+    await bo.getByText('Listening only. The picture is off to save data.').waitFor();
+    await eventually(async () => {
+      const before = await playing(bo);
+      await wait(400);
+      const after = await playing(bo);
+      return after.wide === 0 && after.at > before.at;
+    }, 'the sound goes on without a picture', 30);
+    bo.on('request', note);
+    await wait(4000);
+    bo.off('request', note);
+    assert(pieces.length > 0 && pieces.every((piece) => /audio/.test(piece)), `only sound is fetched: ${[...new Set(pieces)].slice(0, 5)}`);
+    await shot(bo, 'live-listening');
+    await button(bo, 'Show the picture').click();
+    await moves(bo, 'the picture is back');
+    on.step('only the sound, and the picture again');
+
+    // Anyone can hand the link on. On the profile the stream is on top, whichever tab is open.
+    await button(bo, 'Share').click();
+    await bo.locator('.note', { hasText: 'Copied.' }).waitFor();
+    assert.equal(await bo.evaluate(() => navigator.clipboard.readText()), `${on.origin}/live/${on.id('ada')}`);
+    await on.go(bo, '/u/ada');
+    await bo.getByRole('region', { name: 'Live now' }).locator('.stream-card').waitFor();
+    await bo.locator('.profile h3 .on-air').waitFor();
+    await both(bo, 'profile-on-air');
+    await on.go(bo, `/live/${on.id('ada')}`);
+    await moves(bo, 'the stream plays');
+
     await say(bo, 'hello from the sofa');
     await said(bo, 'hello from the sofa').waitFor();
     assert.equal(await field(bo, 'Say something').inputValue(), '', 'the box is empty again');
@@ -286,6 +318,17 @@ const parts = {
     assert((await playing(ada)).muted, 'the button is there, and the sound is really off');
     assert(!(await playing(bo)).muted, 'someone else hears it at once');
     await both(ada, 'live-own');
+    // Telling people of it.
+    await button(ada, 'Share').click();
+    const telling = dialog(ada, 'Share your stream');
+    assert.equal(await field(telling, 'The link to your stream').inputValue(), `${on.origin}/live/${on.id('ada')}`);
+    assert.match(await telling.getByRole('link', { name: 'Bluesky' }).getAttribute('href'), /^https:\/\/bsky\.app\/intent\/compose\?text=Live%20now/);
+    await button(telling, 'Post to your feed').click();
+    await button(telling, 'Posted').waitFor();
+    assert.equal(on.sql("select p.text from posts p join accounts a on a.id = p.account where a.name = 'ada'"), `Live now: Naps in the sun\n${on.origin}/live/${on.id('ada')}`);
+    await both(ada, 'live-share');
+    await ada.keyboard.press('Escape');
+    await telling.waitFor({ state: 'detached' });
     await button(ada, 'Change the title').click();
     await field(ada, 'Title').fill('Naps, continued');
     await field(ada, 'Title').press('Enter');
@@ -350,6 +393,12 @@ const parts = {
     await button(guest, 'Watch the replay').click({ timeout: 60_000 });
     await moves(guest, 'the replay plays');
     await shot(guest, 'visitor-replay');
+    // The chat goes with the replay, so the streamer can keep it. Nobody else is offered that.
+    assert.equal(await button(guest, 'Save the chat').count(), 0);
+    const saved = ivy.waitForEvent('download');
+    await button(ivy, 'Save the chat').click();
+    assert.equal((await saved).suggestedFilename(), 'Open window - chat.txt');
+    assert.match(readFileSync(await (await saved).path(), 'utf8'), /^\d{4}\.\d\d\.\d\d \d\d:\d\d:\d\d  ivy \(@ivy:[^)]+\): welcome, whoever you are\n$/);
     on.sql("update accounts set public_hidden = true where name = 'ivy'");
     await guest.reload();
     await guest.getByRole('heading', { name: 'Sign in to see this page' }).waitFor();
@@ -766,6 +815,14 @@ const parts = {
     assert.equal(on.sql(`select title from streams where id = '${id}'`), 'Straight from a browser');
     await on.go(lou, `/live/${id}`);
     await moves(lou, 'a viewer sees it', 40);
+    // How it goes, in numbers.
+    const numbers = window.locator('.on-air-numbers');
+    await numbers.getByText(/^\d+×\d+ · \d+ fps · [\d.]+ [kM]bps$/).waitFor({ timeout: 20_000 });
+    await numbers.getByText(/^0:[0-5]\d$|^[12]:\d\d$/).waitFor();
+    assert.notEqual(await numbers.locator('dd').nth(1).textContent(), '0:00');
+    await button(window, 'Post to your feed').waitFor();
+    await both(kim, 'golive-numbers');
+    assert.equal(await button(window, 'Share another screen').count(), 0, 'it is a camera');
     on.step('a preview, then live from the browser');
 
     // Around the app meanwhile, without reloading.
@@ -821,6 +878,23 @@ const parts = {
     assert((await tracks(kim)).on >= 2);
     await button(window, 'Cancel').click();
     await eventually(async () => (await tracks(kim)).on === 0, 'screen and microphone both stop');
+    // A screen with a sound of its own, which the browser of a test doesn't have.
+    await kim.evaluate(() => {
+      const media = navigator.mediaDevices;
+      const real = media.getDisplayMedia.bind(media);
+      window.shared = [];
+      media.getDisplayMedia = async (about) => {
+        const stream = await real(about);
+        for (const track of stream.getAudioTracks()) stream.removeTrack(track), track.stop();
+        const context = new AudioContext();
+        const [tone, into] = [context.createOscillator(), context.createMediaStreamDestination()];
+        tone.connect(into);
+        tone.start();
+        stream.addTrack(into.stream.getAudioTracks()[0]);
+        window.shared.push(stream);
+        return stream;
+      };
+    });
     await window.getByRole('switch', { name: 'With the microphone' }).or(window.getByLabel('With the microphone')).first().click();
     await button(window, 'Screen').click();
     await window.locator('video.preview').waitFor();
@@ -828,6 +902,23 @@ const parts = {
     await button(window, 'Go live').click();
     await bar.getByText("You're live").waitFor({ timeout: 30_000 });
     assert.equal(await bar.getByRole('button', { name: /mute the stream/i }).count(), 0, 'no microphone to mute');
+    // The screen's sound off and on, and another screen while live: the same stream goes on.
+    const shared = () => kim.evaluate(() => window.shared.map((stream) => stream.getTracks().map((track) => `${track.kind} ${track.readyState} ${track.enabled}`).sort().join()));
+    assert.deepEqual(await shared(), ['audio live true,video live true']);
+    const loud = window.getByRole('switch', { name: 'Sound of the screen' }).or(window.getByLabel('Sound of the screen')).first();
+    await loud.click();
+    await eventually(async () => (await shared())[0] === 'audio live false,video live true', 'its sound is off');
+    const current = on.id('kim');
+    await button(window, 'Share another screen').click();
+    await eventually(async () => (await shared()).length === 2 && (await shared())[0].includes('video ended'), 'the one before is let go');
+    assert.deepEqual(await shared(), ['audio ended false,video ended true', 'audio live false,video live true'], 'and the new one is as quiet');
+    await loud.click();
+    await eventually(async () => (await shared())[1] === 'audio live true,video live true', 'and loud again');
+    await on.go(lou, `/live/${current}`);
+    await moves(lou, 'viewers see the other screen', 40);
+    assert.equal(on.id('kim'), current, 'the same stream');
+    assert(await bar.getByText("You're live").isVisible());
+    await shot(kim, 'golive-screen');
     await kim.evaluate(() => held.tracks.find((track) => track.readyState === 'live' && track.kind === 'video').dispatchEvent(new Event('ended')));
     await bar.waitFor({ state: 'detached' });
     await eventually(async () => { const now = await tracks(kim); return now.on === 0 && now.open === 0; }, 'stop sharing stops everything');
