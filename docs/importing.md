@@ -82,7 +82,7 @@ admin: nobody becomes an admin of the new server by themselves.
 
 ## Move my messages
 
-On the old server, set `PURRLOR_MOVING=on` in its `.env` and restart its web container, or nobody sees the button. Then,
+On the old server, set `PURRLOR_MOVING=on` in its `.env` and run `sudo purrlor restart web`, or nobody sees the button (`docker compose restart` wouldn't read it). Then,
 in the old app: Account Settings → Your data → **Move my messages**. It reads every DM and encrypted channel the
 person can open, others' messages too, and saves them in one file, with the pictures and files if they want. In the
 new app: settings → Messages → **Open the file**. It is encrypted there and kept as that person's own copy, to read
