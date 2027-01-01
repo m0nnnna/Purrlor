@@ -5,7 +5,7 @@ use dioxus::prelude::*;
 use purrlor_core::{protocol::{Action, Answer, Id, Message, Permission, Query, Reaction, hash_of}, text};
 
 use crate::{
-    chat::Rights, emotes::{Drawn, Emotes, emote_image}, files, hooks, nsfw::{Covers, use_covers}, people::{self, use_blocked}, shell::when, state::{App, At, Found, may, use_app, use_crowd}, ui::{Dialog, Icon}, words,
+    chat::Rights, emotes::{Drawn, Emotes}, files, hooks, nsfw::{Covers, use_covers}, people::{self, use_blocked}, shell::when, state::{App, At, Found, may, use_app, use_crowd}, ui::{Dialog, Icon}, words,
 };
 
 /// The first three are in a message's tools, and all of them where one is added.
@@ -98,7 +98,6 @@ pub fn Reactions(space: Id, channel: Id, message: Id, reactions: Vec<Reaction>, 
 #[component]
 pub fn Picking(space: Id, channel: Id, message: Id, onclose: EventHandler<()>) -> Element {
     let app = use_app();
-    let emotes = use_context::<Emotes>().0;
     let pick = use_callback(move |what: String| {
         app.act(Action::MessageReact { space, channel, message, what, on: true });
         onclose.call(());
@@ -111,12 +110,41 @@ pub fn Picking(space: Id, channel: Id, message: Id, onclose: EventHandler<()>) -
                         button { key: "{what}", r#type: "button", "aria-label": "{what}", onclick: move |_| pick.call(what.into()), "{what}" }
                     }
                 }
-                if !emotes.read().is_empty() {
-                    div { class: "choices", role: "group", "aria-label": "Emotes of this Space",
-                        for emote in emotes() {
-                            button { key: "{emote.id}", r#type: "button", title: ":{emote.name}:", "aria-label": "{emote.name}",
-                                onclick: { let name = emote.name.clone(); move |_| pick.call(format!(":{name}:")) },
-                                {emote_image(emote.clone())}
+                crate::emotes::Choices { id: "react-{message}", onpick: pick }
+            }
+        }
+    }
+}
+
+/// What a message said before, and says now.
+#[component]
+pub fn Versions(space: Id, channel: Id, message: Id) -> Element {
+    let app = use_app();
+    // Of a DM only this device knows, as far as it saw it.
+    let dm = app.place(space).is_some_and(|place| place.space.dm.is_some());
+    let found = use_resource(move || async move {
+        let client = app.now()?;
+        Some(if dm { Ok(client.store(|store| store.versions(message)).unwrap_or_default()) } else {
+            client.get(Query::Versions { space, channel, message }).await.map(|answer| if let Answer::Versions { versions } = answer { versions } else { vec![] })
+        })
+    });
+    rsx! {
+        Dialog { title: "What it said before", onclose: move |()| app.close(),
+            div { class: "body",
+                match found().flatten() {
+                    None => rsx! { p { class: "quiet", "Loading…" } },
+                    Some(Err(code)) => rsx! { p { class: "wrong", {words::why(code)} } },
+                    Some(Ok(all)) => {
+                        let last = all.len().saturating_sub(1);
+                        rsx! {
+                            if last == 0 { p { class: "quiet", if dm { "This device didn't see what it said before." } else { "What it said before wasn't kept." } } }
+                            ol { class: "versions",
+                                for (number, version) in all.into_iter().enumerate() {
+                                    li { key: "{number}",
+                                        small { b { if number == last { "Now" } else if number == 0 { "First" } else { "Edit {number}" } } if version.at > 0 { " {when(version.at)}" } }
+                                        crate::chat::Text { text: version.text, edited: false, marks: None }
+                                    }
+                                }
                             }
                         }
                     }

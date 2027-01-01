@@ -1,7 +1,7 @@
 //! What people can look up: lists that aren't kept on every device.
 use std::collections::BTreeMap;
 
-use purrlor_protocol::{Account, AccountKeys, Address, Answer, Asking, Audit, Ban, ByteBuf, Closed, Code, Device, DeviceKeys, Hit, Id, Invite, MAX_PINS, MAX_SEARCH, Message, MyKeys, Outcome, PAGE, Permission, PersonKeys, Query, Report, Reported, Saved, Space, SpaceNews, Starts, Trend, Webhook, decode, hash_of, is_hash};
+use purrlor_protocol::{Account, AccountKeys, Address, Answer, Asking, Audit, Ban, ByteBuf, Closed, Code, Device, DeviceKeys, Hit, Id, Invite, MAX_PINS, MAX_SEARCH, Message, MyKeys, Outcome, PAGE, Permission, PersonKeys, Query, Report, Reported, Saved, Space, SpaceNews, Starts, Trend, Webhook, decode, hash_of, is_hash, Version};
 use purrlor_protocol::text::only_tag;
 use sqlx::{FromRow, PgConnection, Postgres, QueryBuilder, types::Uuid};
 
@@ -169,6 +169,7 @@ pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
         Query::Guestbook { account, before } => crate::pages::guestbook(app, &mut db, who, account, before).await,
         Query::Faces { names } => posts::faces(app, &mut db, who, &names).await,
         Query::Find { text, .. } => Ok(Answer::Found { people: peers::find_here(app, &mut db, who, &text).await? }),
+        Query::Directory { known } => crate::directory::answer(app, &mut db, who, &known).await,
         Query::Follows {} => posts::follows(app, &mut db, who).await,
         Query::Activity { before } => posts::activity(app, &mut db, who, before).await,
         Query::Media { media } => {
@@ -190,6 +191,13 @@ pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
             let (floor, _) = look(app, &mut db, who, space, channel).await?;
             let row: Option<Stored> = sqlx::query_as("select * from messages where id = $1 and channel = $2 and n > $3 and not deleted").bind(message.0).bind(channel.0).bind(floor).fetch_optional(&mut *db).await?;
             Ok(Answer::Messages { messages: vec![row.ok_or(Code::NotFound)?.into()], more: false })
+        }
+        Query::Versions { space, channel, message } => {
+            let (floor, _) = look(app, &mut db, who, space, channel).await?;
+            let now: Option<(String, i64)> = sqlx::query_as("select text, coalesce(edited_at, at) from messages where id = $1 and channel = $2 and n > $3 and not deleted and secret is null").bind(message.0).bind(channel.0).bind(floor).fetch_optional(&mut *db).await?;
+            let mut all: Vec<(String, i64)> = sqlx::query_as("select text, at from message_versions where message = $1 order by at").bind(message.0).fetch_all(&mut *db).await?;
+            all.push(now.ok_or(Code::NotFound)?);
+            Ok(Answer::Versions { versions: all.into_iter().map(|(text, at)| Version { text, at }).collect() })
         }
         Query::Pins { space, channel } => {
             let (floor, _) = look(app, &mut db, who, space, channel).await?;

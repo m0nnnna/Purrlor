@@ -1433,3 +1433,44 @@ async fn spaces_news_and_marks_elsewhere(db: PgPool) {
     let seen: i64 = sqlx::query_scalar("select news from posts_seen where space = $1 and account = $2").bind(space.0).bind(luna.id.0).fetch_one(&two.meow.db).await.unwrap();
     assert_eq!(seen, at);
 }
+
+/// The emotes and badges of a server are seen on those it knows, and a bug report goes to the server it is about.
+#[sqlx::test]
+async fn what_is_for_everyone_goes_around(db: PgPool) {
+    let two = Two::new(db).await;
+    let (mut mochi, mut luna) = (Cat::new(&two.purr, "mochi").await, Cat::new(&two.meow, "luna").await);
+    let file = upload(&two.meow, &luna.token, &png(64, 64, 1)).await;
+    luna.ok(Action::EmoteShare { emote: Id::new(), name: "moon".into(), media: file.media.clone(), used: Used::Emote }).await;
+    let badge = Id::new();
+    sqlx::query("insert into badges (id, text, color, at) values ($1, 'MOON', '#aa66ff', 1)").bind(badge.0).execute(&two.meow.db).await.unwrap();
+    sqlx::query("insert into badge_given (badge, account, place) values ($1, $2, 1)").bind(badge.0).bind(luna.id.0).execute(&two.meow.db).await.unwrap();
+    // One that says something of another server's people isn't believed.
+    sqlx::query("insert into badge_given (badge, account, place) select $1, id, 1 from accounts where name like '%:purr.example'").bind(badge.0).execute(&two.meow.db).await.unwrap();
+
+    let mut mochi = {
+        let _ = mochi.live.get(Query::Directory { known: String::new() }).await;
+        tokio::sync::Mutex::new(mochi)
+    };
+    let directory = soon("the emotes of the other server", || async {
+        let Ok(Answer::Directory { directory: Some(directory), .. }) = mochi.lock().await.live.get(Query::Directory { known: String::new() }).await else { panic!() };
+        (!directory.emotes.is_empty()).then_some(directory)
+    }).await;
+    let shared = &directory.emotes[0];
+    assert_eq!((shared.emote.name.as_str(), &shared.by, shared.emote.media.as_str()), ("moon", &luna.name, format!("{PURR}/{}", file.hash()).as_str()));
+    assert_eq!((&directory.badges[..], &directory.worn[..]), (&[Badge { id: badge, text: "MOON".into(), color: "#aa66ff".into() }][..], &[(luna.name.clone(), vec![badge])][..]));
+    // Its picture comes over when someone looks at it.
+    let mochi = mochi.get_mut();
+    let query = mochi.live.address(&shared.emote.media).await.unwrap();
+    assert_eq!(two.purr.fetch(&shared.emote.media, &query).await.bytes().await.unwrap().len() as u64, file.size);
+
+    let (space, _) = luna.live.space().await;
+    mochi.join(space, MEOW).await;
+    mochi.ok(Action::BugReport { report: Id::new(), space: Some(space), project: "purrlor".into(), text: "no cats".into(), app: String::new() }).await;
+    let bugs = async |server: &Server| sqlx::query_as::<_, (String, String, String)>("select by, text, space from bug_reports").fetch_all(&server.db).await.unwrap();
+    assert_eq!((bugs(&two.meow).await, bugs(&two.purr).await), (vec![(mochi.name.clone(), "no cats".into(), "Cats".into())], vec![]));
+
+    remove_peer(&two.purr.db, MEOW).await.unwrap();
+    two.purr.app.look_at_peers().await;
+    let Ok(Answer::Directory { directory: Some(left), .. }) = mochi.live.get(Query::Directory { known: String::new() }).await else { panic!() };
+    assert_eq!((left.badges.len(), left.worn.len(), left.emotes.len()), (0, 0, 0));
+}

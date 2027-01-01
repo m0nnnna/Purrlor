@@ -4,6 +4,7 @@
 //! Frames are CBOR maps with text keys. Fields and kinds this version doesn't know are ignored, so new
 //! ones can be added without a new version.
 mod calendar;
+mod directory;
 mod can;
 #[macro_use]
 mod tagged;
@@ -23,11 +24,12 @@ mod streams;
 pub mod text;
 
 pub use calendar::{Attending, CalendarEvent, Coming, EVENT_SOON, MAX_EVENT_PLACE, MAX_EVENT_TEXT, MAX_EVENT_TITLE, MAX_EVENTS, MAX_REMINDERS, PAST_EVENTS, Party, Plan, Reminder};
+pub use directory::{BADGE, Badge, Directory, MAX_ALL_SHARED, MAX_BADGES, MAX_BUG, MAX_GIVEN, MAX_PROJECT, MAX_SHARED, Shared, is_project};
 pub use can::{Permission, Permissions, Standing};
 pub use frames::{Action, Address, Answer, Code, Failure, FromApp, FromServer, Here, Hit, Limits, MAX_STATUS, MAX_TYPING, Presence, Query, Status};
 pub use id::{Id, LogId, ParseError};
 pub use marks::{MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_PINS, MAX_REACTIONS, Marks, Poll, Reaction, Replies, is_reaction};
-pub use media::{Embed, EmbedKind, Emote, FRAMES, File, MAX_EMBEDS, MAX_EMOTE_SIZE, MAX_EMOTES, MAX_FILES, MAX_SEARCH, MAX_VOICE, MAX_WAVE, PART, Playable, Player, Shows, Voice, hash_of, is_audio, is_emote_name, is_hash, playable, player_address, shows};
+pub use media::{Embed, EmbedKind, Emote, FRAMES, File, MAX_EMBEDS, MAX_EMOTE_SIZE, MAX_EMOTES, MAX_FILES, MAX_SEARCH, MAX_VOICE, MAX_WAVE, PART, Playable, Player, Shows, Voice, hash_of, is_audio, is_emote_name, is_hash, playable, player_address, shows, Used};
 pub use secret::{AccountKeys, Asking, ByteBuf, Device, DeviceKeys, Dm, LOW_PACKAGES, MAX_BODY, MAX_DM, MAX_OLD, MAX_PACKAGES, MAX_WELCOME, MOST_OLD, Mls, MyKeys, PersonKeys, Seal, Secret, Starts};
 pub use notify::{Level, LevelSet, MAX_PEOPLE, MAX_ROLES, Mentions, Notice, SecurityNote, security_words};
 pub use page::{Album, Background, Border, Effect, Fit, Font, MAX_ALBUMS, MAX_BLOCKS, MAX_CAPTION, MAX_FRIENDS, MAX_LINE_LENGTH, MAX_PAGE_LINKS, MAX_PAGE_PICTURES, MAX_PAGE_SPACES, MAX_PIECES, MAX_RECORDS, MAX_SIGNATURE, MAX_TAGS, MAX_TRACKS, MAX_WAIT, Page, PageBlock, PageLink, PageSpace, PageStyle, Piece, Record, SIGNATURES, Side, Signature, Stroke, Track, is_color, is_page_link};
@@ -36,7 +38,7 @@ pub use posts::{LIKERS, Activity, Addresses, Answered, Audience, COMMENTS, Comme
 pub use reports::{A_DM, Closed, MAX_REASON, MAX_WORD, MAX_WORDS, Outcome, Report, Reported};
 pub use streams::{LINES, Line, MAX_LINE, MAX_MUTE, Muted, REPLAYS, Replay, Stream, StreamNow, StreamPage, StreamProblem, StreamSetup};
 pub use hooks::{Hook, MAX_HOOK_NAME, MAX_WEBHOOKS, Webhook};
-pub use log::{MAX_NEWS, MAX_SAVED, SpaceNews, SILENT, Account, Audit, Ban, Change, Channel, Counts, Event, InCall, Invite, Kind, Member, Message, Position, Role, Rule, Saved, Snapshot, Space};
+pub use log::{MAX_NEWS, MAX_SAVED, SpaceNews, Version, SILENT, Account, Audit, Ban, Change, Channel, Counts, Event, InCall, Invite, Kind, Member, Message, Position, Role, Rule, Saved, Snapshot, Space};
 
 use serde::{Serialize, de::DeserializeOwned};
 

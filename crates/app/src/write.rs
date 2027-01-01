@@ -22,9 +22,9 @@ fn watchable(attached: &[Sending]) -> Option<Sending> {
 /// Keys of the files a draft brought back. The page counts up from one.
 const KEPT_KEY: u64 = 1 << 62;
 
-/// The emotes of one Space, or of all of theirs.
+/// The emotes of one Space, or of all of theirs, and those for everyone. Of two with one name the Space's is meant.
 pub fn emotes_of(app: App, space: Option<Id>) -> Vec<purrlor_core::protocol::Emote> {
-    app.look(|store| {
+    let mut all = app.look(|store| {
         let spaces = match space {
             Some(space) => vec![space],
             None => store.spaces()?.into_iter().map(|space| space.id).collect(),
@@ -33,7 +33,10 @@ pub fn emotes_of(app: App, space: Option<Id>) -> Vec<purrlor_core::protocol::Emo
             all.extend(store.emotes(space)?);
             Ok(all)
         })
-    })
+    });
+    let names: std::collections::HashSet<String> = all.iter().map(|emote: &purrlor_core::protocol::Emote| emote.name.clone()).collect();
+    all.extend(app.everyone.read().emotes.iter().filter(|emote| !names.contains(&emote.name)).cloned());
+    all
 }
 
 /// Who of these names fits what has been begun.

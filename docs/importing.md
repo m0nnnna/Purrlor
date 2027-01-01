@@ -42,10 +42,10 @@ The order to do it in on a server that people use, and the way back: [switching.
 | | |
 |---|---|
 | Accounts | name, display name, bio, colour, their own words for “typing”, picture, banner and page, with its look, song, music, galleries, friends, Spaces and guestbook. The owner is asked to look it over in the new editor. A name with characters that names can't have here gets others, which the importer lists; both work for signing in. Closed accounts keep their name, and nobody can sign in to them |
-| Spaces | name, topic, picture, members with nicknames, bans, blocked words, emotes, the news and who has seen it, and the order each person had them in. Its owner is who made it, or else the highest there |
+| Spaces | name, topic, picture, members with nicknames, bans, blocked words, emotes and stickers, the news and who has seen it, and the order each person had them in. Its owner is who made it, or else the highest there |
 | Roles | the levels become Moderator and Admin and the Space's own roles, each allowed what its level was |
 | Channels | order, categories, topics, slowmode, NSFW, no players, who can see and write. Someone let into a private channel gets a role for it |
-| Messages | with their date, author, edits, replies, threads, reactions, pins, polls with votes, mentions, files and voice messages |
+| Messages | with their date, author, edits and what they said before, replies, threads, reactions, pins, polls with votes, mentions, files and voice messages |
 | Posts | with pictures, likes, comments and their likes, reposts, and who can see them; the one pinned to a profile; private posts; videos with their views |
 | Pages for people who aren't signed in | who switched theirs on, and whom an admin hid. A page that an admin kept off is off, but its owner can switch it on here |
 | Who follows and blocks whom | among the people of this server |
@@ -53,6 +53,9 @@ The order to do it in on a server that people use, and the way back: [switching.
 | Saved messages | those of messages that came along: not of encrypted rooms |
 | Reminders | the same. Those whose time is past are told of once |
 | Calendars | events, who goes and who is interested, and the messages that told of them |
+| Emotes for the whole server | with who shared them and what an admin hid. Of two with one name, the later one gets a number |
+| Badges | and who has them |
+| Bug reports | and what was done about them |
 
 **Nothing of other servers comes along**: not their Spaces, nor their people, posts, comments and likes, nor who follows, blocks or
 banned them. Their names are other ones once they have moved, so everyone finds each other anew, by themselves if both use the same relay
@@ -97,7 +100,7 @@ PURRLOR_OLD_SERVER=http://127.0.0.1:8008 PURRLOR_OLD_TOKEN=… purrlor-server im
 ```
 
 `people.txt` has the full name of everyone with an account, one in a line. `kept` is a folder with what the token
-server kept in its own: `watch-views.json`, `hidden-pages.txt`, `public-off.txt` and `blocked-media.txt`, those that
+server kept in its own: `watch-views.json`, `hidden-pages.txt`, `public-off.txt`, `blocked-media.txt` and `bug-reports.jsonl`, those that
 are there. The token is of an application service that
 may act as anyone there; `import.sh` registers one on the copy and takes it away again. The server itself must be
 stopped meanwhile.

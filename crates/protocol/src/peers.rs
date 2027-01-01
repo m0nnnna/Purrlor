@@ -219,6 +219,8 @@ pub enum PeerAsk {
     Spaces { #[serde(default)] text: String },
     /// How to show some of the asked server's own people, at most 100. Answered like `find`.
     Faces { names: Vec<String> },
+    /// The asked server's own emotes and badges for everyone. Answered like an app, without what is about one person.
+    Directory { #[serde(default, skip_serializing_if = "String::is_empty")] known: String },
     /// Something the asked server's people should hear of.
     Tell {
         #[serde(flatten)]

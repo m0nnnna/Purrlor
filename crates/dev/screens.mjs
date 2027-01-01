@@ -926,14 +926,14 @@ const parts = {
 
   /** A new post waits behind a button, and nothing moves until it is pressed. */
   async fresh() {
-    const mochi = await signUp('teasel');
+    const mochi = await signUp('selfheal');
     await makeSpace(mochi, 'Bramble');
     const link = await invite(mochi);
     const pepper = await signUp('vetch');
     await join_(pepper, link);
     await pepper.getByPlaceholder('Message #general').waitFor();
     const space = mochi.url().split('/')[4];
-    seedPosts(space, 'teasel', 12, 'Older');
+    seedPosts(space, 'selfheal', 12, 'Older');
     await pepper.goto(`${origin}/s/${space}/posts`);
     await post(pepper, 'Older 12.').waitFor();
     await pepper.locator('.feed').evaluate((feed) => (feed.scrollTop = 500));
@@ -1979,7 +1979,7 @@ const parts = {
     await mochi.locator('.composer textarea').press('ArrowUp');
     await mochi.locator('.editor textarea').fill('Nice try, really');
     await mochi.locator('.editor textarea').press('Enter');
-    await message(pepper, 'Nice try, really').locator('small', { hasText: 'edited' }).waitFor();
+    await button(message(pepper, 'Nice try, really'), 'edited').waitFor();
     await say(mochi, 'Oops');
     await seen(pepper, 'Oops');
     await message(mochi, 'Oops').hover();
@@ -2097,6 +2097,148 @@ const parts = {
     await row.locator('.at[data-state="online"]').waitFor();
     await nori.close();
     await mira.locator('.members section[data-out] .member').filter({ hasText: 'nori' }).waitFor({ timeout: 15_000 });
+  },
+
+  // Commands, what someone does, what was said before, code, every emoji, stickers, and swiping to reply.
+  async wording() {
+    const linden = await signUp('linden');
+    await makeSpace(linden, 'Bower');
+    const link = await invite(linden);
+    const alder = await signUp('alder', phone);
+    await joinOnPhone(alder, link);
+    const box = linden.locator('.composer textarea');
+
+    // The commands are offered from the first letter, and only those one may use.
+    await box.pressSequentially('/');
+    const offered = () => linden.getByRole('listbox', { name: 'Commands' }).getByRole('option').evaluateAll((all) => all.map((one) => one.querySelector('b').textContent).join(' '));
+    assert.equal(await offered(), '/me /shrug /spoiler /nick /bug /topic /invite /kick /ban /unban /leave');
+    await shot(linden, 'commands');
+    await box.pressSequentially('m');
+    await box.press('Enter');
+    await linden.waitForFunction(() => document.querySelector('.composer textarea').value === '/me ');
+    await box.pressSequentially('waves at **everyone**');
+    await box.press('Enter');
+    const doing = alder.locator('.text.doing');
+    await doing.waitFor();
+    assert.equal(await doing.textContent(), 'linden waves at everyone');
+    await alder.locator('.composer textarea').fill('/');
+    await eventually(async () => await alder.getByRole('option').count() === 7, 'a member has fewer');
+    await alder.locator('.composer textarea').fill('/kick @linden');
+    await button(alder, 'Send').click();
+    await alder.getByText("You can't use /kick here.").waitFor();
+    assert.equal(await alder.locator('.composer textarea').inputValue(), '/kick @linden', 'it stays to be changed');
+    await alder.locator('.composer textarea').fill('');
+    await say(linden, '/topic All about trees');
+    await linden.locator('header .topic', { hasText: 'All about trees' }).waitFor();
+    await say(linden, '/shrug who knows');
+    await seen(alder, 'who knows ¯\\＿(ツ)＿/¯');
+    await say(linden, '//etc/hosts');
+    await seen(alder, '/etc/hosts');
+    await say(linden, '/spoiler the cat did it');
+    await button(alder, 'Show the spoiler').waitFor();
+    await say(linden, '/meow');
+    await linden.getByText('There is no /meow.').waitFor();
+    await box.fill('');
+    await say(linden, '/nick Lin');
+    await linden.getByText('You are called Lin here now.').waitFor();
+    await alder.locator('.line .name', { hasText: 'Lin' }).first().waitFor();
+
+    // What was said before.
+    await say(linden, 'Three pears');
+    await seen(alder, 'Three pears');
+    await wait(200);
+    await box.press('ArrowUp');
+    await linden.locator('.editor textarea').fill('Four pears');
+    await linden.locator('.editor textarea').press('Enter');
+    await button(message(linden, 'Four pears'), 'edited').click();
+    await linden.locator('.versions li').nth(1).waitFor();
+    assert.deepEqual(await linden.locator('.versions .text').allTextContents(), ['Three pears', 'Four pears']);
+    await shot(linden, 'versions');
+    await linden.keyboard.press('Escape');
+
+    await say(linden, '```rust\nlet naps = 3; // a day\n```');
+    await alder.locator('.code-word', { hasText: 'let' }).waitFor();
+    assert.equal(await alder.locator('pre', { hasText: 'naps' }).textContent(), 'let naps = 3; // a day');
+
+    // Every emoji, by name.
+    await button(linden, 'Emoji').click();
+    await linden.getByLabel('Find an emoji').pressSequentially('hedge');
+    await eventually(async () => await linden.locator('.emoji-list button').count() === 1, 'one is called that');
+    await shot(linden, 'emoji');
+    await linden.keyboard.press('Enter');
+    await linden.waitForFunction(() => document.querySelector('.composer textarea').value === '🦔');
+    await button(linden, 'Emoji').click();
+    await linden.getByRole('group', { name: 'Used lately' }).getByRole('button', { name: '🦔' }).waitFor();
+    await button(linden, 'Emoji').click();
+    await box.fill('');
+    // And to react with.
+    await message(linden, 'Four pears').hover();
+    await button(message(linden, 'Four pears'), 'Add reaction').click();
+    await linden.getByLabel('Find an emoji').fill('pear');
+    await linden.locator('.emoji-list').getByRole('button', { name: 'pear', exact: true }).click();
+    await message(alder, 'Four pears').locator('.reaction', { hasText: '🍐' }).waitFor();
+
+    // A sticker is a message of its own, and leaves what is being written.
+    await linden.locator('.channels .title').click();
+    await linden.getByRole('tab', { name: 'Emotes' }).click();
+    const chooser = linden.waitForEvent('filechooser');
+    await button(linden, 'Choose a picture').click();
+    await (await chooser).setFiles({ name: 'leaf.png', mimeType: 'image/png', buffer: png(128, 128) });
+    await linden.getByLabel('Used as').selectOption('sticker');
+    await button(linden, 'Add the sticker').click();
+    await linden.locator('.things li', { hasText: ':leaf:' }).getByText('Sticker').waitFor();
+    await linden.keyboard.press('Escape');
+    await box.fill('not yet');
+    await button(linden, 'Emoji').click();
+    await linden.getByRole('tab', { name: 'Stickers' }).click();
+    await shot(linden, 'stickers');
+    await button(linden, 'Send leaf').click();
+    await alder.locator('.text.sticker .emote img').waitFor();
+    assert.equal((await alder.locator('.text.sticker .emote').boundingBox()).width, 160);
+    assert.equal(await box.inputValue(), 'not yet');
+
+    // A message swiped to the right on a phone is replied to. Up and down still scrolls.
+    const touch = await alder.context().newCDPSession(alder);
+    const swipe = async (x, y) => {
+      const at = await message(alder, 'Four pears').locator('.text').boundingBox();
+      const point = (part) => [{ x: 60 + x * part, y: at.y + 8 + y * part }];
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: point(0) });
+      for (const part of [0.2, 0.5, 0.8, 1]) await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: point(part) });
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    };
+    await swipe(40, 0);
+    await swipe(20, -90);
+    await wait(300);
+    assert.equal(await alder.locator('.replying').count(), 0, 'not far enough, or not sideways');
+    await swipe(100, 4);
+    await alder.locator('.replying', { hasText: 'Four pears' }).waitFor();
+    await shot(alder, 'swiped');
+
+    // Someone is asked to come, in a DM.
+    const sloe = await signUp('sloe');
+    await eventually(() => sql("select count(*) > 0 from key_packages k join devices s on s.session = k.session join accounts a on a.id = s.account where a.name = 'sloe'") === 't', 'sloe can get DMs');
+    await say(linden, '/invite @sloe');
+    await linden.getByPlaceholder('Message sloe').waitFor();
+    await button(sloe, 'Direct messages, 1 unread').click();
+    await sloe.locator('.channel.dm button', { hasText: 'linden' }).click();
+    await seen(sloe, 'Come to Bower');
+    // In a DM the server doesn't know what was said before, but this device does.
+    await say(linden, 'A secret pear');
+    await seen(sloe, 'A secret pear');
+    await wait(200);
+    await linden.locator('.composer textarea').press('ArrowUp');
+    await linden.locator('.editor textarea').fill('A secret plum');
+    await linden.locator('.editor textarea').press('Enter');
+    await button(message(sloe, 'A secret plum'), 'edited').click();
+    await sloe.locator('.versions li', { hasText: 'A secret pear' }).waitFor();
+    assert.equal(sql("select count(*) from message_versions where text like '%secret%'"), '0');
+    await sloe.keyboard.press('Escape');
+
+    await linden.goBack();
+    await linden.getByPlaceholder('Message #general').waitFor();
+    await say(linden, '/kick @alder for now');
+    await linden.getByText('alder is removed.').waitFor();
+    await eventually(() => sql("select count(*) from members m join accounts a on a.id = m.account where a.name = 'alder'") === '0', 'gone');
   },
 
   // News that is shown once, a channel that asks first, and things put in order by dragging.
@@ -2221,99 +2363,99 @@ const parts = {
 
   // The calendar of a Space, and messages that come back.
   async calendar() {
-    const [juniper, sorrel] = await Promise.all(['juniper', 'sorrel'].map((name) => signUp(name)));
-    await makeSpace(juniper, 'Cinema');
-    await join_(sorrel, await invite(juniper));
-    await sorrel.getByPlaceholder('Message #general').waitFor();
-    await button(juniper, 'New channel').first().click();
-    await field(juniper, 'Name').fill('sofa');
-    await button(juniper, 'Make it').click();
-    await juniper.locator('.channels .channel', { hasText: 'sofa' }).waitFor();
+    const [cowslip, bryony] = await Promise.all(['cowslip', 'bryony'].map((name) => signUp(name)));
+    await makeSpace(cowslip, 'Cinema');
+    await join_(bryony, await invite(cowslip));
+    await bryony.getByPlaceholder('Message #general').waitFor();
+    await button(cowslip, 'New channel').first().click();
+    await field(cowslip, 'Name').fill('sofa');
+    await button(cowslip, 'Make it').click();
+    await cowslip.locator('.channels .channel', { hasText: 'sofa' }).waitFor();
 
     // Planned for tomorrow evening, wherever this runs.
     const local = (at) => { const there = new Date(at - new Date(at).getTimezoneOffset() * 60_000); return there.toISOString().slice(0, 16); };
     const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate() + 1); tomorrow.setHours(20, 0, 0, 0);
-    await button(juniper, 'Events').click();
-    await juniper.getByText('Nothing is planned yet.').waitFor();
-    await button(juniper, 'New event').click();
-    await field(juniper, 'Title').fill('Film night');
-    await field(juniper, 'Starts').fill(local(tomorrow.getTime()));
-    await field(juniper, 'Ends (optional)').fill(local(tomorrow.getTime() - 60_000));
-    await button(juniper, 'Create event').click();
-    await juniper.getByText('The end has to be after the start.').waitFor();
-    await field(juniper, 'Ends (optional)').fill(local(tomorrow.getTime() + 7_200_000));
-    await field(juniper, 'Where').selectOption({ label: '#sofa' });
-    await field(juniper, 'Announce in a channel (optional)').selectOption({ label: '#general' });
-    await shot(juniper, 'calendar-new');
-    await button(juniper, 'Create event').click();
+    await button(cowslip, 'Events').click();
+    await cowslip.getByText('Nothing is planned yet.').waitFor();
+    await button(cowslip, 'New event').click();
+    await field(cowslip, 'Title').fill('Film night');
+    await field(cowslip, 'Starts').fill(local(tomorrow.getTime()));
+    await field(cowslip, 'Ends (optional)').fill(local(tomorrow.getTime() - 60_000));
+    await button(cowslip, 'Create event').click();
+    await cowslip.getByText('The end has to be after the start.').waitFor();
+    await field(cowslip, 'Ends (optional)').fill(local(tomorrow.getTime() + 7_200_000));
+    await field(cowslip, 'Where').selectOption({ label: '#sofa' });
+    await field(cowslip, 'Announce in a channel (optional)').selectOption({ label: '#general' });
+    await shot(cowslip, 'calendar-new');
+    await button(cowslip, 'Create event').click();
     const event = (page) => page.getByRole('article', { name: 'Film night' });
-    await event(juniper).getByText('Tomorrow at 20:00 to 22:00').waitFor();
+    await event(cowslip).getByText('Tomorrow at 20:00 to 22:00').waitFor();
 
     // Told of in the channel, as it is now.
-    await event(sorrel).waitFor();
-    await event(sorrel).getByRole('button', { name: 'Going' }).click();
-    await event(juniper).getByText('1 going').waitFor();
-    await event(juniper).getByRole('button', { name: 'Interested', exact: true }).click();
-    await event(sorrel).getByText('1 going · 1 interested').click();
-    await sorrel.getByRole('dialog').getByText('juniper').waitFor();
-    await sorrel.keyboard.press('Escape');
-    await shot(sorrel, 'calendar-told');
-    await button(event(juniper), 'Edit').click();
-    await field(juniper, 'What is it about? (optional)').fill('Bring a cushion');
-    await button(juniper, 'Save').click();
-    await event(sorrel).getByText('Bring a cushion').waitFor();
-    assert.equal(await event(sorrel).getByRole('button', { name: 'Edit' }).count(), 0, 'only who may changes it');
+    await event(bryony).waitFor();
+    await event(bryony).getByRole('button', { name: 'Going' }).click();
+    await event(cowslip).getByText('1 going').waitFor();
+    await event(cowslip).getByRole('button', { name: 'Interested', exact: true }).click();
+    await event(bryony).getByText('1 going · 1 interested').click();
+    await bryony.getByRole('dialog').getByText('cowslip').waitFor();
+    await bryony.keyboard.press('Escape');
+    await shot(bryony, 'calendar-told');
+    await button(event(cowslip), 'Edit').click();
+    await field(cowslip, 'What is it about? (optional)').fill('Bring a cushion');
+    await button(cowslip, 'Save').click();
+    await event(bryony).getByText('Bring a cushion').waitFor();
+    assert.equal(await event(bryony).getByRole('button', { name: 'Edit' }).count(), 0, 'only who may changes it');
 
-    await button(event(sorrel), 'Show the calendar').click();
-    const saving = sorrel.waitForEvent('download');
-    await button(sorrel, 'Export').click();
+    await button(event(bryony), 'Show the calendar').click();
+    const saving = bryony.waitForEvent('download');
+    await button(bryony, 'Export').click();
     const file = readFileSync(await (await saving).path(), 'utf8');
     assert.match(file, /^BEGIN:VCALENDAR\r\n[^]*SUMMARY:Film night\r\n[^]*LOCATION:#sofa in Cinema\r\n[^]*END:VCALENDAR\r\n$/);
-    await button(sorrel, 'Month').click();
-    if (tomorrow.getMonth() !== new Date().getMonth()) await button(sorrel, 'Next month').click();
-    await sorrel.locator('.day-box:not([data-other])', { hasText: 'Film night' }).click();
-    await event(sorrel).waitFor();
-    await shot(sorrel, 'calendar-month');
+    await button(bryony, 'Month').click();
+    if (tomorrow.getMonth() !== new Date().getMonth()) await button(bryony, 'Next month').click();
+    await bryony.locator('.day-box:not([data-other])', { hasText: 'Film night' }).click();
+    await event(bryony).waitFor();
+    await shot(bryony, 'calendar-month');
 
     // It begins: who goes is told wherever they are, and one press takes them there.
-    await sorrel.goto(origin + '/activity');
-    await button(event(juniper), 'Edit').click();
-    await field(juniper, 'Starts').fill(local(Date.now() - 60_000));
-    await field(juniper, 'Ends (optional)').fill(local(Date.now() + 7_200_000));
-    await button(juniper, 'Save').click();
-    await event(juniper).getByText('On now').waitFor({ timeout: 20_000 });
-    await sorrel.locator('.due .card', { hasText: 'It begins now' }).waitFor({ timeout: 30_000 });
-    await sorrel.getByText('Loading…').waitFor({ state: 'detached' });
+    await bryony.goto(origin + '/activity');
+    await button(event(cowslip), 'Edit').click();
+    await field(cowslip, 'Starts').fill(local(Date.now() - 60_000));
+    await field(cowslip, 'Ends (optional)').fill(local(Date.now() + 7_200_000));
+    await button(cowslip, 'Save').click();
+    await event(cowslip).getByText('On now').waitFor({ timeout: 20_000 });
+    await bryony.locator('.due .card', { hasText: 'It begins now' }).waitFor({ timeout: 30_000 });
+    await bryony.getByText('Loading…').waitFor({ state: 'detached' });
     await wait(400);
-    await shot(sorrel, 'calendar-due');
-    await button(sorrel.locator('.due'), 'Dismiss').click();
-    await sorrel.reload();
-    await sorrel.locator('.shell').waitFor();
-    await button(juniper, 'Cancel event').click();
-    await juniper.getByRole('dialog').getByRole('button', { name: 'Cancel event' }).click();
-    await juniper.getByText('Nothing is planned yet.').waitFor();
+    await shot(bryony, 'calendar-due');
+    await button(bryony.locator('.due'), 'Dismiss').click();
+    await bryony.reload();
+    await bryony.locator('.shell').waitFor();
+    await button(cowslip, 'Cancel event').click();
+    await cowslip.getByRole('dialog').getByRole('button', { name: 'Cancel event' }).click();
+    await cowslip.getByText('Nothing is planned yet.').waitFor();
 
     // A message that comes back.
-    await sorrel.goto(origin + new URL(juniper.url()).pathname.replace(/events$/, ''));
-    await sorrel.getByPlaceholder('Message #general').waitFor();
-    await sorrel.getByText('New event: Film night').waitFor();
-    await button(juniper.locator('.channels'), 'general').click();
-    await say(juniper, 'Water the plants');
-    await seen(sorrel, 'Water the plants');
-    await message(sorrel, 'Water the plants').hover();
-    await message(sorrel, 'Water the plants').getByRole('button', { name: 'Remind me' }).click();
-    await button(sorrel, 'In 1 hour').click();
-    await you(sorrel, 'Reminders');
-    await sorrel.getByRole('dialog').getByText('Water the plants').waitFor();
-    await shot(sorrel, 'reminders');
-    await sorrel.keyboard.press('Escape');
+    await bryony.goto(origin + new URL(cowslip.url()).pathname.replace(/events$/, ''));
+    await bryony.getByPlaceholder('Message #general').waitFor();
+    await bryony.getByText('New event: Film night').waitFor();
+    await button(cowslip.locator('.channels'), 'general').click();
+    await say(cowslip, 'Water the plants');
+    await seen(bryony, 'Water the plants');
+    await message(bryony, 'Water the plants').hover();
+    await message(bryony, 'Water the plants').getByRole('button', { name: 'Remind me' }).click();
+    await button(bryony, 'In 1 hour').click();
+    await you(bryony, 'Reminders');
+    await bryony.getByRole('dialog').getByText('Water the plants').waitFor();
+    await shot(bryony, 'reminders');
+    await bryony.keyboard.press('Escape');
     await eventually(() => sql('select count(*) from reminders') === '1', 'the server knows');
-    assert.equal(await sorrel.locator('.due').count(), 0, 'not yet');
-    await sorrel.clock.install();
-    await sorrel.clock.fastForward(3_700_000);
-    await sorrel.locator('.due .card', { hasText: 'Water the plants' }).waitFor({ timeout: 20_000 });
-    await button(sorrel.locator('.due'), 'Open').click();
-    await sorrel.locator('.row.found', { hasText: 'Water the plants' }).waitFor();
+    assert.equal(await bryony.locator('.due').count(), 0, 'not yet');
+    await bryony.clock.install();
+    await bryony.clock.fastForward(3_700_000);
+    await bryony.locator('.due .card', { hasText: 'Water the plants' }).waitFor({ timeout: 20_000 });
+    await button(bryony.locator('.due'), 'Open').click();
+    await bryony.locator('.row.found', { hasText: 'Water the plants' }).waitFor();
     await eventually(() => sql('select count(*) from reminders') === '0', 'done with');
   },
 
@@ -2395,7 +2537,7 @@ const parts = {
 
   // A program that writes into a channel.
   async webhooks() {
-    const fig = await signUp('toadflax');
+    const fig = await signUp('tormentil');
     await makeSpace(fig, 'Workshop');
     const sage = await signUp('brooklime');
     await join_(sage, await invite(fig));
@@ -2408,7 +2550,7 @@ const parts = {
     await fig.getByText('crane.png', { exact: true }).waitFor();
     await button(fig, 'Make the webhook').click();
     const address = await fig.locator('.made-hook .address').textContent();
-    await fig.locator('.hook', { hasText: 'made by toadflax' }).waitFor();
+    await fig.locator('.hook', { hasText: 'made by tormentil' }).waitFor();
     await shot(fig, 'webhooks-made');
     const post = (body, to = address) => fetch(to, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     assert(address.startsWith(origin), address);
@@ -3476,7 +3618,8 @@ const parts = {
     await sage.waitForFunction(() => document.querySelector('.composer textarea').value === 'hello :blob: ');
     await box.press('Enter');
     await rue.locator('.line .emote img[alt=":blob:"]').waitFor();
-    await button(sage, 'Emotes').click();
+    await button(sage, 'Emoji').click();
+    await sage.getByRole('tab', { name: 'Emotes' }).click();
     await button(sage, 'blob').click();
     await sage.waitForFunction(() => document.querySelector('.composer textarea').value === ':blob: ');
     await box.press('Enter');
@@ -3489,7 +3632,7 @@ const parts = {
     await sage.locator('.editor textarea').press('Escape');
 
     await settings();
-    await button(sage, 'Rename blob').click();
+    await button(sage, 'Change blob').click();
     await field(sage, 'New name').fill('round');
     await button(sage, 'Save').click();
     await rue.locator('.line .emote img[alt=":round:"]').first().waitFor();
@@ -3940,6 +4083,86 @@ const parts = {
     const about = reports.getByRole('listitem').filter({ hasText: 'a profile' });
     await about.getByRole('button', { name: 'Dismiss', exact: true }).click();
     await about.waitFor({ state: 'detached' });
+  },
+
+  /** Emotes for everyone, badges and bug reports: what people do with them, and what admins do. */
+  async everyone() {
+    const larch = await signUp('larch');
+    sql("update accounts set admin = true where name = 'larch'");
+    await makeSpace(larch, 'Ridge');
+    const link = await invite(larch);
+    const aspen = await signUp('aspen', phone);
+    await joinOnPhone(aspen, link);
+
+    // Someone shares an emote, and it can be used at once.
+    const channel = aspen.url();
+    await aspen.goto(origin);
+    await you(aspen, 'Settings');
+    await aspen.getByRole('tab', { name: 'Emotes' }).click();
+    const chooser = aspen.waitForEvent('filechooser');
+    await button(aspen, 'Choose a picture').click();
+    await (await chooser).setFiles({ name: 'rustle.png', mimeType: 'image/png', buffer: png(64, 64) });
+    await button(aspen, 'Add the emote').click();
+    await aspen.getByRole('list', { name: 'Emotes you share' }).getByText(':rustle:').waitFor();
+    await shot(aspen, 'everyone-share');
+    // What is known is put away a moment later.
+    await wait(1500);
+    await aspen.goto(channel);
+    await sayOnPhone(aspen, 'Hear me :rustle:');
+    await message(larch, 'Hear me').locator('.emote img').waitFor();
+    await message(aspen, 'Hear me').locator('.emote img').waitFor();
+
+    // An admin makes a badge and gives it.
+    await larch.goto(`${origin}/admin/badges`);
+    await field(larch, 'New badge').fill('TREE');
+    await button(larch, 'Make the badge').click();
+    const badge = larch.getByRole('listitem', { name: 'TREE' });
+    await badge.getByLabel('Give it to').fill('aspen');
+    await badge.getByLabel('Give it to').press('Enter');
+    await button(badge, 'Take TREE back from aspen').waitFor();
+    await shot(larch, 'everyone-badges');
+    await larch.goto(channel);
+    await larch.locator('.line .badge', { hasText: 'TREE' }).first().waitFor();
+    await larch.getByRole('complementary', { name: 'Members' }).locator('.badge', { hasText: 'TREE' }).waitFor();
+    await shot(larch, 'everyone-chat');
+
+    // Who has it chooses whether to wear it.
+    await aspen.goto(`${origin}/u/aspen`);
+    await button(aspen, 'Edit profile').click();
+    await button(aspen, "Don't wear TREE").click();
+    await button(aspen, 'Wear TREE').waitFor();
+    await aspen.locator('.own-badges').scrollIntoViewIfNeeded();
+    await shot(aspen, 'everyone-own-badges');
+    await button(aspen, 'Wear TREE').click();
+    await button(aspen, "Don't wear TREE").waitFor();
+
+    // A bug report goes to the admins, and never into the channel.
+    await say(larch, '!bug');
+    await larch.getByText('Write it as !bug project what is wrong.').waitFor();
+    await larch.locator('.composer textarea').fill('');
+    await say(larch, '!bug purrlor The leaves fall off');
+    await larch.getByText('Bug report sent to the admins, filed under purrlor.').waitFor();
+    assert.equal(await larch.locator('.line', { hasText: 'The leaves' }).count(), 0);
+    await larch.goto(`${origin}/admin/bugs`);
+    const bug = larch.locator('.bugs li', { hasText: 'The leaves fall off' });
+    await bug.getByText('Ridge, browser').waitFor();
+    await shot(larch, 'everyone-bugs');
+    await button(bug, 'Resolve').click();
+    await larch.getByRole('dialog').getByLabel(/^Why/).fill('It is autumn');
+    await button(larch.getByRole('dialog'), 'Resolved').click();
+    await bug.waitFor({ state: 'detached' });
+    await larch.getByLabel('Only open ones').click();
+    await bug.getByText('It is autumn').waitFor();
+
+    // And an admin hides an emote, for everyone.
+    await larch.goto(`${origin}/admin/emotes`);
+    await button(larch, 'Hide rustle').click();
+    await button(larch, 'Show rustle').waitFor();
+    await shot(larch, 'everyone-emotes');
+    await aspen.goto(origin);
+    await you(aspen, 'Settings');
+    await aspen.getByRole('tab', { name: 'Emotes' }).click();
+    await aspen.getByText('You share 0 of 50.').waitFor();
   },
 
   /** What is NOT SAFE FOR WORK: marked by whoever wrote it, by a moderator, or by someone for themselves, and posts that are hidden. */

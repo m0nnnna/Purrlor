@@ -246,6 +246,12 @@ all use it, so they can't come to disagree. An event that isn't newer than the m
   and votes together.
 - **One message:** `get message { space, channel, message }` answers `messages` with that one, also an answer in a
   thread, for who can see it: what an app goes by when a report or a list points at something it doesn't hold.
+- **What it said before:** an edited message's earlier texts are kept: the first and the newest 50 after it. `get versions { space,
+  channel, message }` answers `versions { versions: [{ text, at }] }`, oldest first, the last being what it says now, for whoever
+  can read the message. `at` is 0 when that isn't known. They go when the message is deleted. Of a DM the server knows none: an app
+  has those that it saw itself.
+- **What someone does:** a message that begins with `/me ` is one. It is drawn as the author's name and the rest. Everything else
+  that people write with `/` is the app's own, and the server sees only what comes of it.
 - **Pins:** `message.pin { message, pinned }`, with `message.pin`. 100 in a channel. `get pins { space, channel }` answers
   `messages`, newest first.
 - **Saved messages:** `message.save { space, channel, message, saved }` puts a message on a list of one's own, or takes it off.
@@ -1178,12 +1184,37 @@ an account may see it, as with a profile's: lists of Spaces to join and invites 
 ## Emotes
 
 A Space has up to 200 custom emotes, each with an ID, a name (2 to 32 of `a-z`, `0-9` and `_`, unique in the
-Space) and a picture of at most 512 KB. With `emote.manage`: `emote.add { space, emote, name, media }`,
-`emote.rename { space, emote, name }` and `emote.delete { space, emote }`. They are Space state like roles
+Space) and a picture of at most 512 KB. With `emote.manage`: `emote.add { space, emote, name, media, used? }`,
+`emote.rename { space, emote, name, used? }` and `emote.delete { space, emote }`. They are Space state like roles
 (`emote.changed`, `emote.deleted`, and in snapshots), and each change is in the audit log.
 
 In a message an emote is `<:name:hash>`. It is drawn if the Space has an emote with that file, whatever it
 is now called, and otherwise as `:name:`. A message of nothing but up to 27 emotes draws them larger.
+
+`used` is `emote`, `sticker` or `both`, and `emote` when it is left out. A sticker isn't offered among the emotes but by itself. It is
+sent as a message of nothing but `<:name:hash>`, and drawn large. An app that doesn't know of stickers draws it as an emote.
+
+## For everyone
+
+What a server has for everyone is in no log. `get directory { known }` answers with `mark`, the `directory` if `mark` isn't the one
+that is `known`, what the one who asks was `given`, and whether they may `share` emotes. An app keeps the directory and asks again
+every ten minutes, and when it meets an emote it doesn't know. The directory has:
+
+- `emotes`, each with whose it is (`by`). Anyone can use them everywhere, as `<:name:hash>`, and react with them. `emote.share { emote, name,
+  media, used }` adds one to those of the whole server and `emote.unshare { emote }` takes out one's own. A name is there once. One
+  that an admin hid is in no directory, its file is shown to nobody for it, and its owner can neither take it out nor share that
+  picture again (`forbidden`). An admin can also stop someone from sharing.
+- `badges` (`id`, `text` of up to 4 letters, digits or `!?*+$#&`, `color`) and `worn`: who wears which, in their order. Only the admins make
+  and give them. `badges.wear { badges }` puts one's own in order; those left out aren't worn.
+- `projects`: what bugs can be reported of.
+
+Of two emotes with one name the Space's is meant, then the server's own, then those of other servers.
+
+`bug.report { report, space?, project, text, app }` tells the admins of a bug: of the server whose Space it is, or else of one's own.
+They get a notice. It is in no channel. `app` is what the app says of itself. A project that isn't one is `not_found`.
+
+Servers ask each other for theirs the same way (`PeerAsk::Directory`), at most every ten minutes, and only when someone here asks. Of
+another server only its own people, badges and emotes are believed. Admins can hide an emote of another server here.
 
 ## Between servers
 
@@ -1385,6 +1416,9 @@ and deletes what was copied from it.
 | Stories | 10 per person, then 3 a minute; 30 at a time, 200 characters |
 | Files in a message, embeds of a message | 10, 3 |
 | Custom emotes in a Space, size of one | 200, 512 KB |
+| Emotes for everyone | 50 per person, 1,000 on a server, 512 KB each |
+| Badges | 200 on a server, 5 per person |
+| Bug reports | 2,000 characters; as many as reports |
 | A Space's news | 10,000 characters |
 | Events coming up in a Space; characters of a title, of what it is about, of a place | 200; 200, 4,000, 500 |
 | Reminders of one person | 200 |

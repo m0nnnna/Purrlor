@@ -88,7 +88,7 @@ mod tests {
     #[test]
     fn emotes_go_to_their_long_form_and_back() {
         let hash = "1a".repeat(32);
-        let emotes = [Emote { id: Id::new(), name: "blep".into(), media: format!("purr.example/{hash}") }];
+        let emotes = [Emote { id: Id::new(), name: "blep".into(), media: format!("purr.example/{hash}"), used: Default::default() }];
         let long = format!("<:blep:{hash}>");
         assert_eq!(with_emotes(":blep: a::blep: `:blep:` :nope: 10:30", &emotes), format!("{long} a:{long} `:blep:` :nope: 10:30"));
         assert_eq!(with_emotes("```\n:blep:\n```\nit's ` :blep:", &emotes), format!("```\n:blep:\n```\nit's ` {long}"));

@@ -221,6 +221,8 @@ pub enum Open {
     GoLive,
     /// A channel's pinned messages.
     Pins(Id, Id),
+    /// What a message said before it was edited.
+    Versions(Id, Id, Id),
     /// Telling the moderators about something: what it is called, and for a DM's message what it said, which the
     /// server can't read.
     Report(Reported, String, Option<String>),
@@ -283,6 +285,7 @@ pub struct App {
     /// Someone is asked to confirm it's them.
     pub confirming: Signal<Option<Confirming>>,
     pub fresh: Signal<Fresh>,
+    pub everyone: Signal<Rc<crate::everyone::Everyone>>,
 }
 
 /// Secrets that were just made, are shown once, and have to be kept somewhere else. They are here and not in the
@@ -360,6 +363,7 @@ impl App {
             members: use_signal(|| true),
             confirming: use_signal(|| None),
             fresh: use_signal(Fresh::default),
+            everyone: use_signal(Default::default),
         };
         use_context_provider(|| app)
     }

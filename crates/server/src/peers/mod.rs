@@ -30,7 +30,7 @@ use sqlx::{PgPool, types::Uuid};
 use tokio::{sync::{Mutex as Turn, Notify, watch}, task::AbortHandle, time::Instant};
 
 pub use copy::{held, reach};
-pub use files::{Brought, bring};
+pub use files::{Brought, bring, note as note_file};
 pub use people::{find_elsewhere, find_here, spaces_elsewhere, keys_of, look_again, person};
 pub use send::{Route, answer, ask, for_here, forward, missing_keys, ready, route, route_query, tell};
 
@@ -121,7 +121,7 @@ impl Peer {
     }
 
     /// Whether this is how someone of that server is called.
-    fn owns(&self, name: &str) -> bool {
+    pub fn owns(&self, name: &str) -> bool {
         name.split_once(':').is_some_and(|(_, server)| server == self.domain)
     }
 
@@ -215,7 +215,7 @@ impl Peers {
         self.all.read().unwrap_or_else(PoisonError::into_inner).get(domain).cloned()
     }
 
-    fn list(&self) -> Vec<Arc<Peer>> {
+    pub fn list(&self) -> Vec<Arc<Peer>> {
         self.all.read().unwrap_or_else(PoisonError::into_inner).values().cloned().collect()
     }
 
@@ -333,6 +333,7 @@ pub async fn look(app: &App) -> Result<()> {
         if removed {
             end(app, &domain);
             copy::forget_server(app, &domain).await?;
+            crate::directory::forget(&mut *app.db.acquire().await?, &domain).await?;
             sqlx::query("delete from peers where id = $1").bind(id).execute(&app.db).await?;
             tracing::info!("{domain} is no peer any more");
             changed = true;

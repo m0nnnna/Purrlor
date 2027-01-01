@@ -35,7 +35,8 @@ makes the secrets, builds, starts, makes your admin account and offers a nightly
 
 **In the app**, an admin has **Server admin** (the button with your name, at the bottom left). There one switches sign-ups, calls and
 live streams on and off, sets the size limits, the address for OBS and how long replays stay, makes accounts and gives new
-passwords, approves other servers and relays, and sees what the admins did. It takes effect at once, without a restart, and
+passwords, approves other servers and relays, looks after the emotes people share with everyone, makes and gives badges, reads bug
+reports (`!bug` in a channel), and sees what the admins did. It takes effect at once, without a restart, and
 wins over what `.env` says. The rest is done on the server.
 
 `sudo purrlor help` lists everything. The ones you'll want:

@@ -174,7 +174,7 @@ pub(crate) fn Head(profile: Rc<Theirs>, own: bool, #[props(default)] trying: boo
                 Face { person: person.clone() }
             }
             div { class: "names",
-                h3 { {called(&person)} }
+                h3 { {called(&person)} " " {crate::everyone::badges(app, &person.name)} }
                 p { class: "quiet", "@{handle(&person.name, &home(app))}" }
             }
             if !trying {

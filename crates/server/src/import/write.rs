@@ -2,6 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use purrlor_protocol::{
+    Badge, MAX_GIVEN, Used, is_project,
     CalendarEvent, Coming, MAX_EVENT_PLACE, MAX_EVENT_TEXT, MAX_EVENT_TITLE, MAX_NEWS, Party, Plan, playable,
     Audience, File, Id, LogId, MAX_BIO, MAX_VOICE, MAX_WAVE, Voice, Hook, MAX_HOOK_NAME, hash_of, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_EMOTES, MAX_FOLLOWS, MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_CAPTION, MAX_FRIENDS, MAX_LINE_LENGTH, MAX_PAGE_SPACES, MAX_PEOPLE, MAX_PINS, MAX_REACTIONS, MAX_SIGNATURE, MAX_TAGS, MAX_TEXT, MAX_TITLE, MAX_WAIT, MAX_WORD, MAX_WORDS,
     Album, Background, Border, Effect, Fit, Font, Marks, Mentions, Page, PageBlock, PageLink, PageSpace, PageStyle, Permission, Person, Piece, Poll, Reaction, Record, Replies, Shows, Side, Stroke, Track, encode, is_color, is_page_link, is_reaction, shows,
@@ -15,6 +16,7 @@ use super::{Kept, Tally, id, old::{Event, Room, World, text}, say::{self, Words}
 use crate::{App, calendar, error::{Error, Result}, media, pages};
 
 pub const EMOTES: &str = "im.ponies.room_emotes";
+pub const LIBRARY: &str = "xyz.nekous.emote_library";
 const POST: &str = "xyz.nekous.post";
 const COMMENT: &str = "xyz.nekous.comment";
 const FILES: &str = "xyz.nekous.attachments";
@@ -33,6 +35,10 @@ pub struct Said<'a> {
     pub event: &'a Event,
     pub content: &'a Value,
     edited: bool,
+    /// What it said before, the first first, with when that was written.
+    before: Vec<(i64, &'a Value)>,
+    /// When the last was.
+    at: i64,
 }
 
 /// What is there to see, oldest first.
@@ -46,9 +52,24 @@ pub fn latest(history: &[Event]) -> Vec<Said<'_>> {
     let shown = history.iter().filter(|event| !event.gone && event.key.is_none() && event.about("m.replace").is_none());
     shown.map(|event| {
         let mine = edits.get(event.id.as_str()).into_iter().flatten().filter(|edit| edit.by == event.by && edit.kind == event.kind);
-        let edit = mine.max_by_key(|edit| edit.at).map(|edit| &edit.content["m.new_content"]).filter(|content| content.is_object());
-        Said { event, content: edit.unwrap_or(&event.content), edited: edit.is_some() }
+        let mut all: Vec<(i64, &Value)> = mine.map(|edit| (edit.at, &edit.content["m.new_content"])).filter(|(_, content)| content.is_object()).collect();
+        all.sort_by_key(|(at, _)| *at);
+        let edited = !all.is_empty();
+        all.insert(0, (event.at, &event.content));
+        let (at, content) = all.pop().unwrap_or((event.at, &event.content));
+        Said { event, content, edited, before: all, at }
     }).collect()
+}
+
+/// Without a use of its own an emote has its pack's, and without that it is both.
+fn used_for(picture: &Value, pack: &Event) -> Used {
+    let uses = [&picture["usage"], &pack.content["pack"]["usage"]].into_iter().find_map(|uses| uses.as_array().filter(|uses| !uses.is_empty()));
+    let has = |what: &str| uses.is_none_or(|uses| uses.iter().any(|one| one == what));
+    match (has("emoticon"), has("sticker")) {
+        (true, true) => Used::Both,
+        (false, true) => Used::Sticker,
+        _ => Used::Emote,
+    }
 }
 
 struct Writer<'a> {
@@ -85,6 +106,9 @@ pub async fn everything(app: &App, was: &str, world: &World, files: &HashMap<Str
     to.pages(kept).await?;
     to.posts(&kept.views, thumbnail).await?;
     to.pinned_posts().await?;
+    to.library().await?;
+    to.badges().await?;
+    to.bugs(&kept.bugs).await?;
     to.count().await?;
     let counts = tally.json();
     sqlx::query("insert into old_imports (counts, feed) select $1, last from feed_clock on conflict (only_row) do update set counts = $1, feed = excluded.feed, at = now()").bind(counts).execute(&mut *tx).await?;
@@ -118,6 +142,9 @@ struct Line<'a> {
     gone: bool,
     marks: Marks,
     hook: Option<Hook>,
+    /// What it said before it was edited, and when it was last.
+    before: Vec<(i64, String)>,
+    edited_at: i64,
 }
 
 impl<'a> Writer<'a> {
@@ -214,7 +241,7 @@ impl<'a> Writer<'a> {
     async fn clear(&mut self) -> Result<()> {
         sqlx::query("delete from spaces using old_spaces where old_spaces.space = spaces.id").execute(&mut *self.db).await?;
         let people: Vec<Uuid> = self.people.values().map(|(id, _)| id.0).collect();
-        for table in ["posts", "follows", "blocks", "profile_media", "profiles", "guestbook", "old_data", "statuses", "saved", "reminders"] {
+        for table in ["posts", "follows", "blocks", "profile_media", "profiles", "guestbook", "old_data", "statuses", "saved", "reminders", "server_emotes", "badge_given"] {
             sqlx::query(sqlx::AssertSqlSafe(format!("delete from {table} where account = any($1)"))).bind(&people).execute(&mut *self.db).await?;
         }
         Ok(())
@@ -487,6 +514,119 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    /// The room of a kind that the old server itself vouches for. Anyone could make another.
+    fn own_room(&self, kind: &str, alias: &str) -> Option<&'a Room> {
+        let alias = format!("#{alias}:{}", self.was);
+        self.world.rooms.values().find(|room| room.set("m.room.create")["type"] == kind && room.set("m.room.canonical_alias")["alias"] == alias.as_str())
+    }
+
+    /// Emotes for everyone on the server.
+    async fn library(&mut self) -> Result<()> {
+        let Some(room) = self.own_room(LIBRARY, "purrlor-emotes") else { return Ok(()) };
+        for (who, level) in room.set("m.room.power_levels")["users"].as_object().into_iter().flatten() {
+            if level.as_i64().is_some_and(|level| level < 0) && let Some(account) = self.local(who) {
+                sqlx::query("update accounts set may_share = false where id = $1").bind(account).execute(&mut *self.db).await?;
+            }
+        }
+        let hidden: HashSet<&str> = room.set("xyz.nekous.emote_moderation")["hidden"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        // Who took a name first keeps it.
+        let mut all: Vec<(i64, &Event, &String, &Value)> = room.all(EMOTES).into_iter().filter(|event| event.key.as_deref() == Some(&event.by)).flat_map(|event| event.content["images"].as_object().into_iter().flatten().map(move |(name, picture)| (picture["xyz.nekous.added_at"].as_i64().unwrap_or(event.at), event, name, picture))).collect();
+        all.sort_by_key(|(at, event, name, _)| (*at, &event.by, *name));
+        let mut taken = HashSet::new();
+        for (at, event, name, picture) in all {
+            const WHAT: &str = "emotes for everyone";
+            self.tally.found(WHAT, 1);
+            let address = picture["url"].as_str().unwrap_or_default();
+            let Some(account) = self.local(&event.by) else {
+                self.tally.left(WHAT, self.missing(&event.by));
+                continue;
+            };
+            let Some(file) = self.file(address).filter(|file| shows(&file.kind) == Shows::Picture) else {
+                self.tally.left(WHAT, "their picture is lost");
+                continue;
+            };
+            let fine = say::emote_name(name);
+            let free = (1..).map(|number| if number == 1 { fine.clone() } else { format!("{}_{number}", &fine[..fine.len().min(28)]) }).find(|name| !taken.contains(name)).unwrap_or_default();
+            sqlx::query("insert into server_emotes (id, account, by, name, media, used, hidden, at) values ($1, $2, $3, $4, $5, $6, $7, $8)")
+                .bind(uuid(&format!("emote for everyone {free}"))).bind(account).bind(self.full(&event.by)).bind(&free).bind(file.hash()).bind(crate::read::used_as(used_for(picture, event))).bind(hidden.contains(address)).bind(at).execute(&mut *self.db).await?;
+            taken.insert(free);
+        }
+        Ok(())
+    }
+
+    /// The small signs that only the admins could give.
+    async fn badges(&mut self) -> Result<()> {
+        const WHAT: &str = "badges given";
+        let Some(room) = self.own_room("xyz.nekous.badges", "purrlor-badges") else { return Ok(()) };
+        // Only what the service that made the room said there.
+        let said = |kind: &str| room.all(kind).into_iter().filter(|event| event.by == room.maker()).collect::<Vec<_>>();
+        let mut badges = HashMap::new();
+        for event in said("xyz.nekous.badge") {
+            let Some(old) = event.key.as_deref().filter(|old| !old.is_empty()) else { continue };
+            let badge = Badge { id: id(&format!("badge {old}")), text: text(&event.content, &["text"]).into(), color: text(&event.content, &["color"]).to_lowercase() };
+            if badge.is_fine() {
+                sqlx::query("insert into badges (id, text, color, at) values ($1, $2, $3, $4) on conflict (id) do update set text = $2, color = $3").bind(badge.id.0).bind(&badge.text).bind(&badge.color).bind(event.at).execute(&mut *self.db).await?;
+                badges.insert(old, badge.id);
+            }
+        }
+        for event in said("xyz.nekous.badge_grant") {
+            let who = event.key.as_deref().unwrap_or_default();
+            let mut given = Vec::new();
+            for badge in event.content["badges"].as_array().into_iter().flatten().filter_map(|old| badges.get(old.as_str()?)) {
+                if !given.contains(badge) {
+                    given.push(*badge);
+                }
+            }
+            given.truncate(MAX_GIVEN as usize);
+            self.tally.found(WHAT, given.len());
+            let Some(account) = self.local(who) else {
+                for _ in &given {
+                    self.tally.left(WHAT, self.missing(who));
+                }
+                continue;
+            };
+            for (place, badge) in given.iter().enumerate() {
+                sqlx::query("insert into badge_given (badge, account, place) values ($1, $2, $3)").bind(badge.0).bind(account).bind(place as i32 + 1).execute(&mut *self.db).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Bug reports, which the old token server kept in a file, a line for each and for what was done about it.
+    async fn bugs(&mut self, lines: &[Value]) -> Result<()> {
+        const WHAT: &str = "bug reports";
+        // A time as it writes them. Another one is none.
+        const TIME: &str = "case when $2 ~ '^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(\\.\\d+)?Z$' then (extract(epoch from $2::timestamptz) * 1000)::bigint else 0 end";
+        let mut projects = vec!["purrlor".to_owned()];
+        let mut here = 0;
+        for line in lines {
+            let say = |what: &str| line[what].as_str().unwrap_or_default().replace('\0', "");
+            let report = uuid(&format!("bug {}", say("id")));
+            match line["kind"].as_str() {
+                Some(done @ ("resolved" | "reopened")) => {
+                    sqlx::query(sqlx::AssertSqlSafe(format!("update bug_reports set done_at = case when $3 then {TIME} end, done_by = $4, reason = $5 where id = $1"))).bind(report).bind(say("at")).bind(done == "resolved").bind(self.full(&say("by"))).bind(say::cut(&say("note"), 500)).execute(&mut *self.db).await?;
+                }
+                _ if line["reporter"].is_string() => {
+                    self.tally.found(WHAT, 1);
+                    let (project, by) = (say("project"), say("reporter"));
+                    if is_project(&project) && !projects.contains(&project) {
+                        projects.push(project.clone());
+                    }
+                    let from = [say("platform"), say("version")].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ");
+                    sqlx::query(sqlx::AssertSqlSafe(format!("insert into bug_reports (id, at, account, by, project, text, app, space) values ($1, {TIME}, $3, $4, $5, $6, $7, $8) on conflict (id) do nothing")))
+                        .bind(report).bind(say("at")).bind(self.local(&by)).bind(self.full(&by)).bind(project).bind(say("text")).bind(from).bind(say("spaceName")).execute(&mut *self.db).await?;
+                    here += 1;
+                }
+                _ => {}
+            }
+        }
+        if here > 0 {
+            self.tally.0.entry(WHAT).or_default().here = here;
+            sqlx::query("update settings set bug_projects = coalesce(bug_projects, $1)").bind(projects.join(", ")).execute(&mut *self.db).await?;
+        }
+        Ok(())
+    }
+
     async fn emotes(&mut self, space: Id, room: &Room, channels: &[&Room]) -> Result<()> {
         let mut taken = HashSet::new();
         for event in room.all(EMOTES).into_iter().chain(channels.iter().flat_map(|channel| channel.all(EMOTES))) {
@@ -502,7 +642,7 @@ impl<'a> Writer<'a> {
                 }
                 let fine = say::emote_name(name);
                 let free = (1..).map(|number| if number == 1 { fine.clone() } else { format!("{}_{number}", &fine[..fine.len().min(28)]) }).find(|name| !taken.contains(name)).unwrap_or_default();
-                sqlx::query("insert into emotes (id, space, name, media) values ($1, $2, $3, $4)").bind(uuid(&format!("{} emote {free}", room.id))).bind(space.0).bind(&free).bind(file.hash()).execute(&mut *self.db).await?;
+                sqlx::query("insert into emotes (id, space, name, media, used) values ($1, $2, $3, $4, $5)").bind(uuid(&format!("{} emote {free}", room.id))).bind(space.0).bind(&free).bind(file.hash()).bind(crate::read::used_as(used_for(picture, event))).execute(&mut *self.db).await?;
                 taken.insert(free);
             }
         }
@@ -538,6 +678,13 @@ impl<'a> Writer<'a> {
                     .execute(&mut *self.db).await?;
                 if first {
                     let shown: Vec<&str> = line.files.iter().map(File::hash).chain(line.emotes.iter().map(String::as_str)).chain(line.hook.iter().filter_map(|hook| hook.icon.as_deref()).map(hash_of)).collect();
+                    if line.edited {
+                        sqlx::query("update messages set edited_at = $2 where id = $1").bind(message.0).bind(line.edited_at).execute(&mut *self.db).await?;
+                    }
+                    // Only whole ones: a part of one has no history of its own.
+                    for (at, said) in line.before.iter().filter(|(_, said)| parts.len() == 1 && said.chars().count() <= MAX_TEXT) {
+                        sqlx::query("insert into message_versions (message, at, text) values ($1, $2, $3) on conflict do nothing").bind(message.0).bind(at).bind(said).execute(&mut *self.db).await?;
+                    }
                     if !shown.is_empty() {
                         sqlx::query("insert into message_media (message, hash, embed) select $1, unnest($2::text[]), false on conflict do nothing").bind(message.0).bind(shown).execute(&mut *self.db).await?;
                     }
@@ -604,7 +751,7 @@ impl<'a> Writer<'a> {
                 }
             }
             if content["msgtype"] == "m.emote" {
-                text = format!("*{}*", text.trim());
+                text = format!("/me {}", text.trim());
             }
             let profile = &content["com.beeper.per_message_profile"];
             let sender = say::cut(text_of(profile, "displayname"), MAX_HOOK_NAME);
@@ -628,16 +775,17 @@ impl<'a> Writer<'a> {
             let thread = event.about("m.thread");
             let reply = relates["m.in_reply_to"]["event_id"].as_str().filter(|_| relates["is_falling_back"] != true);
             let emotes = say::emotes(text_of(content, "formatted_body")).into_iter().filter_map(|(_, address)| self.file(&address)).map(|file| file.hash().to_owned()).collect();
+            let before = if marks.poll.is_some() || hook.is_some() { vec![] } else { said.before.iter().map(|(at, content)| (*at, self.said(content))).collect() };
             lines.push(Line {
                 event: &event.id, channel, at: event.at, by: if hook.is_some() { Hook::author(&self.app.config.domain) } else { self.full(&event.by) }, hook, text, files: file.into_iter().collect(), emotes,
-                everyone: content["m.mentions"]["room"] == true, reply, thread, edited: said.edited, gone: false, marks,
+                everyone: content["m.mentions"]["room"] == true, reply, thread, edited: said.edited, gone: false, marks, before, edited_at: said.at,
             });
         }
         // What is deleted but has a thread stays as a place for it.
         let there: HashSet<&str> = lines.iter().map(|line| line.event).collect();
         let roots: BTreeSet<&str> = lines.iter().filter_map(|line| line.thread).filter(|root| !there.contains(root)).collect();
         for event in room.history.iter().filter(|event| roots.contains(event.id.as_str()) && event.key.is_none()) {
-            lines.push(Line { event: &event.id, channel, at: event.at, by: self.full(&event.by), text: String::new(), files: vec![], emotes: vec![], everyone: false, reply: None, thread: None, edited: false, gone: true, marks: Marks::default(), hook: None });
+            lines.push(Line { event: &event.id, channel, at: event.at, by: self.full(&event.by), text: String::new(), files: vec![], emotes: vec![], everyone: false, reply: None, thread: None, edited: false, gone: true, marks: Marks::default(), hook: None, before: vec![], edited_at: 0 });
         }
         let at: HashMap<&str, usize> = lines.iter().enumerate().map(|(at, line)| (line.event, at)).collect();
         let inside: Vec<bool> = lines.iter().map(|line| line.thread.is_some()).collect();
@@ -1238,13 +1386,15 @@ impl<'a> Writer<'a> {
 
     /// Counts what is here now, from the tables themselves.
     async fn count(&mut self) -> Result<()> {
-        const HERE: [(&str, &str); 20] = [
+        const HERE: [(&str, &str); 22] = [
             ("accounts", "select count(*) from old_people"),
             ("Spaces", "select count(*) from old_spaces"),
             ("members", "select count(*) from members m join old_spaces o on o.space = m.space"),
             ("bans", "select count(*) from bans b join old_spaces o on o.space = b.space"),
             ("channels", "select count(*) from channels c join old_spaces o on o.space = c.space where c.kind <> 'category'"),
             ("emotes", "select count(*) from emotes e join old_spaces o on o.space = e.space"),
+            ("emotes for everyone", "select count(*) from server_emotes e join old_people o on o.account = e.account"),
+            ("badges given", "select count(*) from badge_given g join old_people o on o.account = g.account"),
             ("messages", "select count(*) from messages m join channels c on c.id = m.channel join old_spaces o on o.space = c.space where not m.deleted"),
             ("pins", "select count(*) from messages m join channels c on c.id = m.channel join old_spaces o on o.space = c.space where m.pinned"),
             ("posts", "select count(*) from posts p join old_people o on o.account = p.account where p.title is null"),

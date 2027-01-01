@@ -64,8 +64,14 @@ pub fn only_tag(words: &str) -> Option<String> {
     }
 }
 
+/// What someone does, of a message that begins with `/me`: it is shown behind their name.
+pub fn doing(text: &str) -> Option<&str> {
+    text.strip_prefix("/me ").map(str::trim_start).filter(|rest| !rest.is_empty())
+}
+
 /// The text in one line without its marks, for a preview. A spoiler stays hidden.
 pub fn plain(text: &str) -> String {
+    let text = doing(text).unwrap_or(text);
     fn add(spans: &[Span], to: &mut String) {
         for span in spans {
             match span {
@@ -506,6 +512,15 @@ mod tests {
             super::links(&text);
             super::has_link(&text);
             super::mentions(&text, &["Éclair", "everyone", "İ"]);
+        }
+    }
+
+    #[test]
+    fn what_someone_does() {
+        assert_eq!(super::doing("/me *waves*"), Some("*waves*"));
+        assert_eq!(super::plain("/me *waves*"), "waves");
+        for text in ["/me", "/me ", "/mean", "a /me b"] {
+            assert_eq!(super::doing(text), None, "{text}");
         }
     }
 

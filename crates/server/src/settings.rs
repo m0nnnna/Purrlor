@@ -2,7 +2,7 @@
 //! started with: `config.rs` says what counts where nothing was set.
 use std::{sync::{Arc, PoisonError, RwLock}, time::Duration};
 
-use purrlor_protocol::Code;
+use purrlor_protocol::{Code, is_project};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgPool};
 
@@ -22,6 +22,7 @@ struct Kept {
     uplink_mbps: Option<i32>,
     replay_hours: Option<i32>,
     replays_gb: Option<i32>,
+    bug_projects: Option<String>,
 }
 
 /// What counts now.
@@ -35,6 +36,8 @@ pub struct Now {
     pub streams: bool,
     /// The MediaMTX there is, whether streams are on or not.
     pub mediamtx: Option<Arc<Mediamtx>>,
+    /// What bugs can be reported of. With none, nobody can report any.
+    pub bug_projects: Vec<String>,
 }
 
 impl Now {
@@ -50,6 +53,7 @@ impl Now {
     }
 
     fn of(config: &Config, kept: Kept) -> Self {
+        let bug_projects = projects(kept.bug_projects.as_deref().unwrap_or(BUGS));
         let bytes = |set: Option<i32>, usual: u64| set.and_then(|set| u64::try_from(set).ok()).map_or(usual, |set| set << 20);
         let mediamtx = config.streams.clone().map(|mut set| {
             let number = |new: Option<i32>, usual: u32| new.and_then(|new| u32::try_from(new).ok()).unwrap_or(usual);
@@ -68,8 +72,23 @@ impl Now {
             calls: config.voice.is_some() && kept.calls.unwrap_or(config.calls_on),
             streams: mediamtx.is_some() && kept.streams.unwrap_or(config.streams_on),
             mediamtx,
+            bug_projects,
         }
     }
+}
+
+/// Where nobody has said anything else.
+const BUGS: &str = "purrlor";
+
+/// Names with commas or spaces between them. What can't be one is left out.
+fn projects(said: &str) -> Vec<String> {
+    let mut all: Vec<String> = Vec::new();
+    for name in said.split([',', ' ', '\n']).map(|name| name.trim().to_lowercase()).filter(|name| is_project(name)) {
+        if !all.contains(&name) && all.len() < 50 {
+            all.push(name);
+        }
+    }
+    all
 }
 
 pub struct Settings {
@@ -89,7 +108,7 @@ impl Settings {
 }
 
 async fn read(config: &Config, db: &PgPool) -> sqlx::Result<Now> {
-    let kept: Kept = sqlx::query_as("select sign_up, upload_mb, video_mb, calls, streams, stream_address, stream_kbps, streams_most, uplink_mbps, replay_hours, replays_gb from settings").fetch_one(db).await?;
+    let kept: Kept = sqlx::query_as("select sign_up, upload_mb, video_mb, calls, streams, stream_address, stream_kbps, streams_most, uplink_mbps, replay_hours, replays_gb, bug_projects from settings").fetch_one(db).await?;
     Ok(Now::of(config, kept))
 }
 
@@ -108,6 +127,7 @@ pub struct Shown {
     pub uplink_mbps: u32,
     pub replay_hours: u32,
     pub replays_gb: u32,
+    pub bug_projects: String,
 }
 
 pub fn shown(app: &App) -> Shown {
@@ -126,6 +146,7 @@ pub fn shown(app: &App) -> Shown {
         uplink_mbps: streams.map_or(0, |set| set.uplink),
         replay_hours: streams.map_or(0, |set| small(set.keep.as_secs() / 3600)),
         replays_gb: streams.map_or(0, |set| small(set.room >> 30)),
+        bug_projects: now.bug_projects.join(", "),
     }
 }
 
@@ -141,7 +162,8 @@ pub async fn change(app: &App, new: serde_json::Map<String, serde_json::Value>, 
     let old = shown(app);
     let mut all = serde_json::to_value(&old).map_err(Error::ours)?;
     all.as_object_mut().into_iter().for_each(|all| all.extend(new.clone()));
-    let new: Shown = serde_json::from_value(all).map_err(|_| Code::BadRequest)?;
+    let mut new: Shown = serde_json::from_value(all).map_err(|_| Code::BadRequest)?;
+    new.bug_projects = projects(&new.bug_projects).join(", ");
     let within = |value: u32, least: u32, most: u32| (least..=most).contains(&value);
     if !within(new.upload_mb, 1, 4096) || !within(new.video_mb, 1, 4096) {
         return Err(Code::BadRequest.into());
@@ -167,6 +189,7 @@ pub async fn change(app: &App, new: serde_json::Map<String, serde_json::Value>, 
     }
     let switched = |on: bool| if on { "on" } else { "off" };
     put!(sign_up, bool, format!("signing up turned {}", switched(new.sign_up)));
+    put!(bug_projects, String, format!("projects for bug reports set to {}", if new.bug_projects.is_empty() { "none" } else { &new.bug_projects }));
     put!(upload_mb, i32, format!("largest file set to {} MB", new.upload_mb));
     put!(video_mb, i32, format!("largest video set to {} MB", new.video_mb));
     if calls {

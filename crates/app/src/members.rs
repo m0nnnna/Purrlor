@@ -57,7 +57,7 @@ pub fn Members(space: Id) -> Element {
                         for member in members {
                             button { key: "{member.account}", class: "member", title: "{member.name}", "data-timeout": if member.timeout > now() { "true" }, onclick: move |_| app.show(Open::Member(space, member.account)),
                                 There { name: member.name.clone(), small: true }
-                                span { class: "name", style: color(&there, &member).map(|color| format!("--name:{color}")), {people::called(&crowd.read(), &member.name)} Words { name: member.name.clone() } }
+                                span { class: "name", style: color(&there, &member).map(|color| format!("--name:{color}")), {people::called(&crowd.read(), &member.name)} {crate::everyone::badges(app, &member.name)} Words { name: member.name.clone() } }
                                 if member.account == owner {
                                     small { "Owner" }
                                 }
@@ -111,7 +111,7 @@ pub fn MemberCard(space: Id, account: Id) -> Element {
     rsx! {
         Dialog { title: short.clone(), onclose: move |()| app.close(),
             div { class: "body",
-                div { class: "who", Avatar { name: member.name.clone() } p { "{member.name}" } }
+                div { class: "who", Avatar { name: member.name.clone() } p { "{member.name} " {crate::everyone::badges(app, &member.name)} } }
                 Standing { name: member.name.clone() }
                 To { at: At::Person(social::handle(&member.name, &social::home(app))), class: "wide", "See their profile" }
                 if !me {

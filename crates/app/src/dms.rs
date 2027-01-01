@@ -158,7 +158,7 @@ pub fn NoDm() -> Element {
 }
 
 /// Someone by their exact name, here or on another server. Says so if there is nobody.
-async fn look_up(app: App, name: &str) -> Option<Account> {
+pub async fn look_up(app: App, name: &str) -> Option<Account> {
     let client = app.now()?;
     match client.get(Query::Profile { name: name.into() }).await {
         Ok(Answer::Profile { profile, .. }) => Some(Account { id: profile.person.account, name: profile.person.name }),

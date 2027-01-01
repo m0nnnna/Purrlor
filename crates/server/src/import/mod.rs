@@ -47,6 +47,8 @@ pub struct Kept {
     off: HashSet<String>,
     /// Files an admin took down, by address.
     blocked: HashSet<String>,
+    /// The bug reports people sent, and what became of them, in the order that happened.
+    bugs: Vec<Value>,
 }
 
 impl Kept {
@@ -67,6 +69,7 @@ impl Kept {
             hidden: lines(read("hidden-pages.txt")?),
             off: lines(read("public-off.txt")?).into_iter().collect(),
             blocked: lines(read("blocked-media.txt")?).into_iter().collect(),
+            bugs: read("bug-reports.jsonl")?.lines().filter_map(|line| serde_json::from_str(line).ok()).collect(),
         })
     }
 }
@@ -336,7 +339,7 @@ fn wanted(world: &World) -> BTreeMap<String, Want> {
     for room in world.rooms.values() {
         // Rooms nobody reads don't come along.
         let ours = world.people.contains_key(room.maker());
-        if ours && (room.is_space() || !room.history.is_empty()) {
+        if (ours && (room.is_space() || !room.history.is_empty())) || room.set("m.room.create")["type"] == write::LIBRARY {
             room.all(write::EMOTES).into_iter().chain(room.all(write::WEBHOOK)).for_each(|event| wants(&event.content, &room.reader, false, &mut all));
         }
         if ours && room.is_space() {

@@ -140,7 +140,7 @@ async fn a_server_that_lies_changes_nothing_that_isnt_its_own(db: PgPool) {
     mochi.ok(Action::ChannelCreate { space, channel: sofa, name: "sofa".into(), kind: Kind::Voice, parent: None, rules: vec![] }).await;
     let picture = upload(&purr, &mochi.token, &png(32, 32, 7)).await;
     let emote = Id::new();
-    mochi.ok(Action::EmoteAdd { space, emote, name: "paw".into(), media: picture.media.clone() }).await;
+    mochi.ok(Action::EmoteAdd { space, emote, name: "paw".into(), media: picture.media.clone(), used: Default::default() }).await;
     mochi.ok(Action::ChannelRole { space, channel: general, role: space, allow: [Permission::MessageSend].into(), deny: Permissions::default(), clear: Permissions::default() }).await;
     let own_role = Id::new();
     mochi.ok(Action::RoleCreate { space, role: own_role, name: "Cats".into(), color: String::new(), can: Permissions::default() }).await;
@@ -204,7 +204,7 @@ async fn a_server_that_lies_changes_nothing_that_isnt_its_own(db: PgPool) {
         ("a Space here goes", ToPeer::Gone { space }),
         ("a role of a Space here", batch(den, next, vec![], Some(with(&|state| state.roles.push(role(own_role)))))),
         ("a channel of a Space here", batch(den, next, vec![], Some(with(&|state| state.channels.push(channel(general)))))),
-        ("an emote of a Space here", batch(den, next, vec![], Some(with(&|state| state.emotes.push(Emote { id: emote, name: "claw".into(), media: picture.media.clone() }))))),
+        ("an emote of a Space here", batch(den, next, vec![], Some(with(&|state| state.emotes.push(Emote { id: emote, name: "claw".into(), media: picture.media.clone(), used: Default::default() }))))),
         ("another Space's state", batch(den, next, vec![], Some(with(&|state| state.space.id = space)))),
         ("a message in a channel here", batch(den, next, vec![event(next, Some(general), Change::MessageNew(words(Id::new(), next)))], None)),
         ("a message from here", batch(den, next, vec![event(next, Some(lair), Change::MessageNew(words(message, next)))], None)),

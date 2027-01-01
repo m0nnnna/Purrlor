@@ -94,7 +94,7 @@ mkdir "$work/give"
 words | sed -n '/local user account/,$p' | sed -n 's/^\(@[^[:space:]]*\)[[:space:]]*$/\1/p' | sort -u \
   | grep -vxF -e "@conduit:$was" -e "@purrlor-import:$was" -e "${bot:-@conduit:$was}" > "$work/give/people" || die "Nobody has an account there."
 mkdir "$work/give/kept"
-for one in watch-views.json hidden-pages.txt public-off.txt blocked-media.txt; do
+for one in watch-views.json hidden-pages.txt public-off.txt blocked-media.txt bug-reports.jsonl; do
   if [ -f "$work/token-server/$one" ]; then cp "$work/token-server/$one" "$work/give/kept/"; fi
 done
 chmod -R u=rwX,go=rX "$work/give"

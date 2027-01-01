@@ -46,6 +46,7 @@ pub fn Me() -> Element {
                         "Look" => rsx! { Look {} },
                         "Notifications" => rsx! { NotifySettings {} },
                         "Calls" => rsx! { VoiceSettings {} },
+                        "Emotes" => rsx! { crate::everyone::SharedEmotes {} },
                         "Blocked" => rsx! { BlockedList {} },
                         "Your data" => rsx! { YourData {} },
                         "Desktop" => desktop_settings(),
@@ -68,7 +69,7 @@ pub fn Me() -> Element {
 }
 
 fn tabs() -> Vec<&'static str> {
-    let mut names = vec!["Signing in", "Devices", "Messages", "Notifications", "Calls", "Look", "Blocked", "Your data"];
+    let mut names = vec!["Signing in", "Devices", "Messages", "Notifications", "Calls", "Emotes", "Look", "Blocked", "Your data"];
     if cfg!(feature = "desktop") {
         names.push("Desktop");
     }

@@ -5,6 +5,7 @@ mod android;
 mod auth;
 mod before;
 mod calendar;
+mod directory;
 mod config;
 mod embed;
 mod error;

@@ -280,7 +280,7 @@ async fn emotes(db: PgPool) {
     let mut den = den(db).await;
     let file = upload(&den.server, &den.mochi.0, &png(64, 64, 1)).await;
     let (space, emote) = (den.space, Id::new());
-    let add = |emote, name: &str, media: &str| Action::EmoteAdd { space, emote, name: name.into(), media: media.into() };
+    let add = |emote, name: &str, media: &str| Action::EmoteAdd { space, emote, name: name.into(), media: media.into(), used: Used::Emote };
     assert_eq!(den.tofu.1.act(add(emote, "blep", &file.media)).await, Err(Code::Forbidden));
     for bad in ["B", "Blep", "a b", "é_é", "<x>"] {
         assert_eq!(den.mochi.1.act(add(Id::new(), bad, &file.media)).await, Err(Code::BadRequest), "{bad}");
@@ -296,13 +296,13 @@ async fn emotes(db: PgPool) {
     den.server.app.tidy().await.unwrap();
     let (_live, mut frames) = den.server.hello(&den.tofu.0, &[], 1).await;
     let Some(FromServer::Snapshot { state: Snapshot::Space { emotes, .. }, .. }) = frames.pop() else { panic!() };
-    assert_eq!(emotes, [Emote { id: emote, name: "blep".into(), media: file.media.clone() }]);
+    assert_eq!(emotes, [Emote { id: emote, name: "blep".into(), media: file.media.clone(), used: Used::Emote }]);
     assert!(den.tofu.1.address(&file.media).await.is_some());
     let outsider = den.server.sign_up("luna").await;
     let (mut luna, _) = den.server.hello(&outsider, &[], 0).await;
     assert_eq!(luna.address(&file.media).await, None);
 
-    den.mochi.1.act(Action::EmoteRename { space, emote, name: "mlem".into() }).await.unwrap();
+    den.mochi.1.act(Action::EmoteRename { space, emote, name: "mlem".into(), used: Some(Used::Sticker) }).await.unwrap();
     assert_eq!(den.tofu.1.act(Action::EmoteDelete { space, emote }).await, Err(Code::Forbidden));
     den.mochi.1.act(Action::EmoteDelete { space, emote }).await.unwrap();
     assert_eq!(den.tofu.1.address(&file.media).await, None);

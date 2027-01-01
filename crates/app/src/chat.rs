@@ -2,11 +2,11 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use purrlor_core::{Place, Shown, now, protocol::{Action, Channel, Code, Id, Kind, MAX_FILES, MAX_TEXT, Level, Message, Permission, Reported}, text::{self, Block, Span}};
+use purrlor_core::{Place, Shown, now, protocol::{Action, Channel, Code, Id, Kind, MAX_FILES, MAX_TEXT, Level, Message, Permission, Reported, hash_of}, text::{self, Block, Span}};
 use serde_json::json;
 
 use crate::{
-    around::{Seen, Standing, Writers, seen, use_around}, call::{CallBar, Stage, use_calls}, dms, embeds::{Embeds, Still}, emotes::{self, Drawn, Emotes, Picker, Suggestions}, files::{self, Files}, hooks,
+    around::{Seen, Standing, Writers, seen, use_around}, call::{CallBar, Stage, use_calls}, code::{self, Hue}, commands::{self, Meant}, dms, embeds::{Embeds, Still}, emotes::{self, Drawn, Emotes, Picker, Suggestions}, everyone, files::{self, Files}, hooks,
     calendar::Told, marks::{self, Picking, Reactions}, mentions::{self, Marks, Offers}, nsfw::{Covers, Plate, Tag, Toggle, use_covers}, page::{self, use_page}, people::use_blocked, polls::{NewPoll, PollCard}, saved::{Kept, use_kept}, shell::icon, social::{To, visiting},
     state::{Ask, At, Found, Open, color, may, use_app, use_crowd}, threads::{ThreadList, ThreadPanel}, ui::{Dialog, Icon}, upload::{Chosen, use_uploads}, voice::Recorder, words,
 };
@@ -161,7 +161,7 @@ pub fn Chat(space: Id, channel: Id) -> Element {
     });
     use_context_provider(|| talk);
     let blocked = use_blocked();
-    let emotes = use_memo(move || app.look(|store| store.emotes(space)));
+    let emotes = use_memo(move || crate::write::emotes_of(app, Some(space)));
     use_context_provider(|| Emotes(emotes));
     use_context_provider(|| Still(Memo::new(move || badge.read().as_ref().is_some_and(|badge| badge.channel.no_players))));
     let rights = use_memo(move || {
@@ -618,6 +618,7 @@ pub fn Row(line: Line) -> Element {
                     span { class: "face", hooks::From { by: message.by.clone(), hook: message.hook.clone() } }
                     div { class: "head",
                         button { class: "name", title: "{message.by}", style: color().map(|color| format!("--name:{color}")), disabled: account.is_none(), onclick: move |_| if let Some(account) = account { app.show(if talk.dm { Open::Dm(talk.space) } else { Open::Member(talk.space, account) }) }, "{called}" }
+                        {everyone::badges(app, &message.by)}
                         if message.hook.is_some() { span { class: "app-tag", "APP" } }
                         time { {words::clock(message.at)} }
                     }
@@ -644,7 +645,7 @@ pub fn Row(line: Line) -> Element {
                     } else if let Some(event) = message.marks.event {
                         Told { space: talk.space, event, Text { text: message.text.clone(), edited: message.edited, marks } }
                     } else if !message.text.is_empty() {
-                        Text { text: message.text.clone(), edited: message.edited, marks }
+                        Text { text: message.text.clone(), edited: message.edited, marks, who: called.clone(), onedited: move |()| app.show(Open::Versions(talk.space, talk.channel, id)) }
                     }
                     if !message.files.is_empty() {
                         Files { files: message.files.clone() }
@@ -960,23 +961,53 @@ fn Sheet(message: Message, root: bool, adding: Signal<bool>, sheet: Signal<bool>
 
 /// Text as it is formatted, in a message or a post.
 #[component]
-pub fn Text(text: String, edited: bool, marks: Option<Rc<Marks>>, #[props(default)] tags: bool) -> Element {
+pub fn Text(
+    text: String, edited: bool, marks: Option<Rc<Marks>>, #[props(default)] tags: bool,
+    /// Who says it, for what begins with `/me`.
+    #[props(default)] who: Option<String>,
+    /// Shows what it said before.
+    #[props(default)] onedited: Option<EventHandler<()>>,
+) -> Element {
     use_context_provider(|| Tags(tags));
-    let blocks = text::parse(&text);
+    let (said, who) = match text::doing(&text).filter(|_| who.is_some()) {
+        Some(doing) => (doing, who),
+        None => (&text[..], None),
+    };
+    let blocks = text::parse(said);
     let large = text::only_emotes(&blocks);
+    // One that is a sticker and stands alone.
+    let sticker = large && match &blocks[..] {
+        [Block::Text(spans)] => match &spans[..] {
+            [Span::Emote { hash, .. }] => try_use_context::<Emotes>().is_some_and(|emotes| emotes.0.read().iter().any(|emote| emote.used.as_sticker() && hash_of(&emote.media) == hash)),
+            _ => false,
+        },
+        _ => false,
+    };
+    let class = if sticker { "text large sticker" } else if large { "text large" } else if who.is_some() { "text doing" } else { "text" };
+    let edited_mark = edited.then(|| match onedited {
+        Some(onedited) => rsx! { " " button { class: "edited", r#type: "button", title: "What it said before", onclick: move |_| onedited.call(()), "edited" } },
+        None => rsx! { small { " edited" } },
+    });
     let (last, ends_in_text) = (blocks.len().saturating_sub(1), matches!(blocks.last(), Some(Block::Text(_))));
     rsx! {
-        div { class: if large { "text large" } else { "text" },
+        div { class,
             for (at, block) in blocks.into_iter().enumerate() {
                 match block {
-                    Block::Text(spans) => rsx! { p { Spans { spans, marks: marks.clone() } if edited && at == last { small { " edited" } } } },
+                    Block::Text(spans) => rsx! { p { if at == 0 && let Some(who) = &who { b { "{who} " } } Spans { spans, marks: marks.clone() } if at == last { {edited_mark.clone()} } } },
                     Block::Quote(spans) => rsx! { blockquote { Spans { spans, marks: marks.clone() } } },
                     Block::List(items) => rsx! { ul { for spans in items { li { Spans { spans, marks: marks.clone() } } } } },
-                    Block::Code { text, .. } => rsx! { pre { code { "{text}" } } },
+                    Block::Code { language, text } => rsx! {
+                        pre { code {
+                            match code::colored(&language, &text) {
+                                Some(pieces) => rsx! { for (hue, piece) in pieces { if hue == Hue::Plain { "{piece}" } else { span { class: hue.class(), "{piece}" } } } },
+                                None => rsx! { "{text}" },
+                            }
+                        } }
+                    },
                 }
             }
-            if edited && !ends_in_text {
-                small { "edited" }
+            if !ends_in_text {
+                {edited_mark}
             }
         }
     }
@@ -1168,10 +1199,46 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
         let field = field.clone();
         move || page::opened(&field)
     });
-    let send = use_callback({
+    let at = commands::Place { app, space, channel, dm: talk.dm };
+    let mut clear = {
         let (field, draft) = (field.clone(), draft.clone());
+        move || {
+            text.set(String::new());
+            app.set_note(&draft, "");
+            writes(false);
+            page::call("fill", &[json!(field), json!("")]);
+        }
+    };
+    // A sticker is a message of its own, and leaves what is being written where it is.
+    let sticker = move |emote: purrlor_core::protocol::Emote| {
+        let text = format!("<:{}:{}>", emote.name, hash_of(&emote.media));
+        app.act(Action::MessageSend { space, channel, message: Id::new(), text, reply: reply.take(), thread: talk.thread, poll: None, files: vec![], secret: None, nsfw: false });
+        mark.set(None);
+        talk.to_newest();
+    };
+    // A message swiped to the right is replied to.
+    use_page("swipe", form.clone(), {
+        let field = field.clone();
+        move |news| if let Some(id) = news["message"].as_str().and_then(|id| id.parse::<Id>().ok()).filter(|id| Some(*id) != talk.thread) {
+            reply.set(Some(id));
+            page::call("focus", &[json!(field)]);
+        }
+    });
+    let send = use_callback({
         move |()| {
-            let now = text::with_emotes(text.peek().trim(), &emotes.peek());
+            // What is written with files is never a command.
+            let written = text.peek().trim().to_owned();
+            let said = match commands::read(at, &written) {
+                Meant::Say(said) => said,
+                _ if !files.peek().is_empty() => written,
+                Meant::Wrong(why) => return app.say_bad(why),
+                Meant::Do(name, rest) => {
+                    commands::run(at, name, rest);
+                    clear();
+                    return;
+                }
+            };
+            let now = text::with_emotes(&said, &emotes.peek());
             if files.peek().iter().any(|one| one.file.is_none()) {
                 return app.say("Wait for the files, or remove them.");
             }
@@ -1181,10 +1248,7 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
             }
             app.act(Action::MessageSend { space, channel, message: Id::new(), text: now, reply: reply.take(), thread: talk.thread, poll: None, files: sent, secret: None, nsfw: nsfw.replace(false) });
             files.write().clear();
-            text.set(String::new());
-            app.set_note(&draft, "");
-            writes(false);
-            page::call("fill", &[json!(field), json!("")]);
+            clear();
             mark.set(None);
             talk.to_newest();
         }
@@ -1194,6 +1258,7 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
     let waiting = files.read().iter().any(|one| one.file.is_none());
     let nothing = text.read().trim().is_empty() && files.read().is_empty();
     let begun = text::emote_begun(&text.read()).map(str::to_owned);
+    let orders = commands::matching(at, &text.read());
     let crowd = use_crowd();
     let offers = move |text: &str| {
         let begun = text::mention_begun(text).filter(|_| !talk.dm)?.to_owned();
@@ -1213,6 +1278,9 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
             }
             if let Some(begun) = begun.clone() {
                 Suggestions { field: field.clone(), begun }
+            }
+            if !orders.is_empty() {
+                commands::Offers { field: field.clone(), begun: text.read().chars().count(), found: commands::places(&orders) }
             }
             if let Some((begun, found)) = offered {
                 Offers { field: field.clone(), begun, found }
@@ -1238,7 +1306,14 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
                     onkeydown: {
                     let field = field.clone();
                     move |event: KeyboardEvent| {
-                        let begun = text::emote_begun(&text.peek()).map(str::to_owned);
+                        let written = text.peek().clone();
+                        // Enter sends one that is written out.
+                        let order = commands::matching(at, &written).into_iter().next().filter(|order| event.key() == Key::Tab || written[1..] != *order.name);
+                        if let Some(order) = order.filter(|_| event.key() == Key::Tab || done(&event, (app.narrow)())) {
+                            event.prevent_default();
+                            return commands::complete(&field, written.chars().count(), order.name);
+                        }
+                        let begun = text::emote_begun(&written).map(str::to_owned);
                         let first = begun.as_deref().and_then(|begun| emotes::matching(&emotes.peek(), begun).into_iter().next());
                         // Enter sends what is written after a bare @, or once a name is written out.
                         let person = offers(&text.peek()).filter(|(begun, found)| event.key() == Key::Tab || (!begun.is_empty() && !found.iter().any(|one| one.write.eq_ignore_ascii_case(begun))));
@@ -1274,7 +1349,7 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
                 if !talk.dm && talk.thread.is_none() {
                     button { class: "tool", r#type: "button", title: "Create a poll", "aria-label": "Create a poll", onclick: move |_| polling.set(true), Icon { name: "poll" } }
                 }
-                Picker { field: field.clone() }
+                Picker { field: field.clone(), onsticker: sticker }
                 if left < 500 {
                     small { class: if left < 0 { "left over" } else { "left" }, "{left}" }
                 }

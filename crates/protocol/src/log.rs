@@ -259,6 +259,14 @@ pub struct SpaceNews {
     pub by: String,
 }
 
+/// What a message said at a time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Version {
+    pub text: String,
+    /// When it was written. 0 if that isn't known.
+    pub at: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Role {
     /// Member, which everyone holds, has the Space's own ID.

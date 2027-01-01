@@ -94,7 +94,7 @@ async fn reactions(db: PgPool) {
     }
     luna.no(react(space, channel, id, ":blep:", true), Code::NotFound).await;
     let (emote, file) = (Id::new(), upload(&server, &mochi.token, &png(40, 40, 9)).await);
-    mochi.ok(Action::EmoteAdd { space, emote, name: "blep".into(), media: file.media }).await;
+    mochi.ok(Action::EmoteAdd { space, emote, name: "blep".into(), media: file.media, used: Default::default() }).await;
     luna.ok(react(space, channel, id, ":blep:", true)).await;
     // Others can join in after the emote is gone.
     mochi.ok(Action::EmoteDelete { space, emote }).await;
@@ -438,4 +438,37 @@ async fn blocking_reaches_over_servers(db: PgPool) {
     luna.no(Action::FollowPerson { account: mochi.id, following: true }, Code::Forbidden).await;
     let dms: i64 = sqlx::query_scalar("select count(*) from spaces where dm is not null").fetch_one(&purr.db).await.unwrap();
     assert_eq!(dms, 0);
+}
+
+/// What a message said before it was edited can be read by whoever can read it, until it is deleted.
+#[sqlx::test]
+async fn earlier_versions(db: PgPool) {
+    let Den { server: _server, space, channel, mut mochi, mut luna, .. } = den(db.clone()).await;
+    let message = Id::new();
+    mochi.ok(send(space, channel, message, "One nap")).await;
+    let all = async |cat: &mut Cat| match cat.live.get(Query::Versions { space, channel, message }).await {
+        Ok(Answer::Versions { versions }) => Ok(versions),
+        Ok(other) => panic!("{other:?}"),
+        Err(code) => Err(code),
+    };
+    assert_eq!(all(&mut luna).await.unwrap().len(), 1);
+    for text in ["Two naps", "Three naps", "Three naps"] {
+        mochi.ok(Action::MessageEdit { space, channel, message, text: text.into(), secret: None }).await;
+    }
+    let versions = all(&mut luna).await.unwrap();
+    assert_eq!(versions.iter().map(|one| &one.text[..]).collect::<Vec<_>>(), ["One nap", "Two naps", "Three naps"]);
+    assert!(versions.is_sorted_by_key(|one| one.at) && versions[0].at > 0);
+    // Only some are kept, the first among them.
+    for count in 0..60 {
+        mochi.ok(Action::MessageEdit { space, channel, message, text: format!("{count} naps"), secret: None }).await;
+    }
+    let versions = all(&mut luna).await.unwrap();
+    assert_eq!((versions.len(), &versions[0].text[..], &versions[51].text[..]), (52, "One nap", "59 naps"));
+    // Not in a channel one can't see, and not once it is gone.
+    mochi.ok(Action::ChannelRole { space, channel, role: space, allow: Permissions::default(), deny: [Permission::ChannelSee].into(), clear: Permissions::default() }).await;
+    assert_eq!(all(&mut luna).await, Err(Code::NotFound));
+    mochi.ok(Action::MessageDelete { space, channel, message }).await;
+    assert_eq!(all(&mut mochi).await, Err(Code::NotFound));
+    let left: i64 = sqlx::query_scalar("select count(*) from message_versions").fetch_one(&db).await.unwrap();
+    assert_eq!(left, 0);
 }

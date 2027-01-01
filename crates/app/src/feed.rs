@@ -191,11 +191,14 @@ pub fn SocialScreen(at: At) -> Element {
 fn Trending() -> Element {
     let app = use_app();
     let mut trends = use_social().trends;
-    use_future(move || async move {
-        let Some(client) = app.now() else { return };
-        if let Ok(Answer::Tags { tags }) = client.get(Query::Tags {}).await {
-            trends.set(Some(tags));
-        }
+    // Again with every connection: there may be none yet.
+    use_effect(move || {
+        let Some(client) = app.now().filter(|_| (app.status)() == Status::Online) else { return };
+        spawn(async move {
+            if let Ok(Answer::Tags { tags }) = client.get(Query::Tags {}).await {
+                trends.set(Some(tags));
+            }
+        });
     });
     let tags = trends();
     rsx! {

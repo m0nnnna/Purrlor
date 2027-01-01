@@ -169,6 +169,7 @@ fn Said(line: Line, mine: bool, streamers: bool, stream: Id, moderator: bool, ag
             p {
                 To { at: profile_of(app, &person), class: "name", b { style: "--name:hsl({words::hue(&person.name)} 65% var(--shade))", {called(&person)} } }
                 " "
+                {crate::everyone::badges(app, &person.name)}
                 if line.deleted {
                     span { class: "gone", "Deleted" }
                 } else {

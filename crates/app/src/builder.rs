@@ -323,6 +323,7 @@ fn Editor(profile: Rc<Theirs>, changed: Signal<bool>, leave: EventHandler<()>) -
                             button { class: "link", r#type: "button", onclick: move |_| { banner.set(None); bannerless.set(true); }, "Remove banner" }
                         }
                     }
+                    crate::everyone::OwnBadges {}
                     PublicSwitch {}
                 } else if at() == LOOK {
                     Look { style }

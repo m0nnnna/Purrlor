@@ -131,6 +131,32 @@ pub struct Emote {
     pub name: String,
     /// `purr.example/<hash>`
     pub media: String,
+    #[serde(default, skip_serializing_if = "Used::is_emote")]
+    pub used: Used,
+}
+
+/// What an emote is for. A sticker is a message of its own, drawn large.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Used {
+    #[default]
+    Emote,
+    Sticker,
+    Both,
+}
+
+impl Used {
+    fn is_emote(&self) -> bool {
+        *self == Self::Emote
+    }
+
+    pub fn as_sticker(self) -> bool {
+        self != Self::Emote
+    }
+
+    pub fn as_emote(self) -> bool {
+        self != Self::Sticker
+    }
 }
 
 /// Whether an emote can be called this.

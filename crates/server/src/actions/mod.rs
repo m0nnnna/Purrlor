@@ -1,6 +1,7 @@
 //! What people do. Each takes its log's lock first, checks, and then writes the change and its event
 //! together. Doing one twice does nothing the second time and gives the same answer.
 mod calendar;
+mod directory;
 mod channels;
 mod dms;
 mod emotes;
@@ -191,6 +192,10 @@ impl Doing<'_> {
             Action::MessagePin { space, channel, message, pinned } => self.message_pin(space, channel, message, pinned).await,
             Action::PollVote { space, channel, message, options } => self.poll_vote(space, channel, message, options).await,
             Action::PollEnd { space, channel, message } => self.poll_end(space, channel, message).await,
+            Action::EmoteShare { emote, name, media, used } => self.emote_share(emote, &name, &media, used).await,
+            Action::EmoteUnshare { emote } => self.emote_unshare(emote).await,
+            Action::BadgesWear { badges } => self.badges_wear(&badges).await,
+            Action::BugReport { report, space, project, text, app } => self.bug_report(report, space, &project, &text, &app).await,
             Action::ReportCreate { report, about, reason, text } => self.report_create(report, about, &reason, &text).await,
             Action::ReportClose { space, report, outcome } => self.report_close(space, report, outcome).await,
             Action::NsfwMark { about, nsfw } => self.nsfw_mark(about, nsfw).await,
@@ -216,8 +221,8 @@ impl Doing<'_> {
             Action::MessageUnembed { space, channel, message, url } => self.message_unembed(space, channel, message, url).await,
             Action::VoiceMute { space, account, muted } => self.voice_mute(space, account, muted).await,
             Action::VoiceMove { space, account, channel } => self.voice_move(space, account, channel).await,
-            Action::EmoteAdd { space, emote, name, media } => self.emote_add(space, emote, name, media).await,
-            Action::EmoteRename { space, emote, name } => self.emote_rename(space, emote, name).await,
+            Action::EmoteAdd { space, emote, name, media, used } => self.emote_add(space, emote, name, media, used).await,
+            Action::EmoteRename { space, emote, name, used } => self.emote_rename(space, emote, name, used).await,
             Action::EmoteDelete { space, emote } => self.emote_delete(space, emote).await,
             Action::MessageEdit { space, channel, message, text, secret } => self.message_edit(space, channel, message, text, secret).await,
             Action::MessageDelete { space, channel, message } => self.message_delete(space, channel, message).await,
@@ -448,6 +453,14 @@ impl Doing<'_> {
         // An edit changes who is mentioned, and never notifies anyone again.
         let found = mentions::find(self.app, self.write.db(), &here, &there, &said).await?;
         let (mentions, mentioned) = found.columns();
+        if secret.is_none() {
+            let now = self.write.at;
+            sqlx::query("insert into message_versions (message, at, text) select id, coalesce(edited_at, at), text from messages where id = $1 on conflict do nothing").bind(id.0).execute(self.write.db()).await?;
+            // The first one stays, and of the others the newest.
+            sqlx::query("delete from message_versions v where message = $1 and at > (select min(at) from message_versions where message = $1) and (select count(*) from message_versions w where w.message = $1 and w.at > v.at) >= $2")
+                .bind(id.0).bind(VERSIONS).execute(self.write.db()).await?;
+            sqlx::query("update messages set edited_at = $2 where id = $1").bind(id.0).bind(now).execute(self.write.db()).await?;
+        }
         sqlx::query("update messages set text = $2, edited = true, linked = $3, mentions = $4, mentioned = $5, secret = $6 where id = $1")
             .bind(id.0).bind(&said).bind(text::has_link(&said)).bind(mentions).bind(mentioned).bind(kept(secret.as_deref())).execute(self.write.db()).await?;
         if !wanted.is_empty() {
@@ -500,6 +513,7 @@ impl Doing<'_> {
         }
         sqlx::query("update messages set text = '', deleted = true, changed = $2, files = null, embeds = null, unembed = '{}', linked = false, mentions = null, mentioned = null, secret = null where id = $1")
             .bind(id.0).bind(last + 1).execute(self.write.db()).await?;
+        sqlx::query("delete from message_versions where message = $1").bind(id.0).execute(self.write.db()).await?;
         let files: Vec<String> = sqlx::query_scalar("delete from message_media where message = $1 returning hash").bind(id.0).fetch_all(self.write.db()).await?;
         // Its writer's upload of them is over too, so that they go now if nothing else shows them.
         let writer = self.app.stored_name(&row.by);
@@ -564,6 +578,9 @@ async fn find(write: &mut Write, id: Id) -> Result<Option<(Id, Stored)>> {
     let row = sqlx::query_as("select * from messages where id = $1").bind(id.0).fetch_one(write.db()).await?;
     Ok(Some((Id(channel), row)))
 }
+
+/// How many earlier versions of a message are kept besides the first.
+const VERSIONS: i64 = 50;
 
 async fn in_there(write: &mut Write, channel: Id, id: Id) -> Result<Stored> {
     let found = find(write, id).await?.filter(|(there, _)| *there == channel);

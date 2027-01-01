@@ -44,6 +44,8 @@ pub enum Job {
     Unseen(Id),
     /// Something was reported, for those who look after its Space and for the server's admins.
     Report(Id),
+    /// Someone found a bug.
+    Bug(Id),
     /// Something someone wanted to be told of at this time: `about` is a message or an event.
     Remind { account: Id, about: Id, notice: Box<Notice> },
     /// `to` is read while the change is made: it may sign those devices out.
@@ -222,6 +224,7 @@ pub fn start(app: App, mut jobs: mpsc::Receiver<Job>) {
                     Ok(())
                 }
                 Job::Report(report) => reported(&deciding, report).await,
+                Job::Bug(bug) => bug_reported(&deciding, bug).await,
                 Job::Remind { account, about, notice } => remind(&deciding, account, about, *notice).await,
                 Job::Security { account, what, session, to } => {
                     security(&deciding, account, &what, session, to);
@@ -493,6 +496,18 @@ async fn reported(app: &App, report: Id) -> Result<()> {
         let Some(ring) = about_report(app, report, space.is_some()).await? else { return Ok(()) };
         let theirs: Vec<Arc<Wire>> = wires.iter().filter(|wire| wire.account.0 == account).cloned().collect();
         ring_for(app, Key { account: Id(account), channel: space, quiet: false, only: None }, &theirs, push.contains(&account), &ring, |seen| What::Reports { report, seen });
+    }
+    Ok(())
+}
+
+/// Tells the admins of a bug report, but for who sent it.
+async fn bug_reported(app: &App, bug: Id) -> Result<()> {
+    let row: Option<(String, String, String, Option<Uuid>)> = sqlx::query_as("select by, project, left(text, 200), account from bug_reports where id = $1 and done_at is null").bind(bug.0).fetch_optional(&app.db).await?;
+    let Some((by, project, text, from)) = row else { return Ok(()) };
+    let ring = Notice { title: format!("Bug report: {project}"), body: format!("{}: {}", app.stored_name(&by), text.replace('\n', " ")), url: "/admin/bugs".into(), tag: "bugs".into(), message: None, quiet: false };
+    let admins: Vec<Uuid> = sqlx::query_scalar("select id from accounts where admin and server is null and id is distinct from $1").bind(from).fetch_all(&app.db).await?;
+    for account in admins {
+        remind(app, Id(account), bug, ring.clone()).await?;
     }
     Ok(())
 }

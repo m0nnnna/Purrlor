@@ -1,5 +1,7 @@
 //! What a server's admins see and set: how things are, what is on, the people, other servers, and what the admins
 //! did. The server checks all of it again, and asks for a confirmation before anything changes.
+mod everyone;
+
 use dioxus::prelude::*;
 use purrlor_core::now;
 use serde_json::{Value, json};
@@ -14,11 +16,14 @@ pub enum Part {
     Features,
     People,
     Servers,
+    Emotes,
+    Badges,
+    Bugs,
     Log,
 }
 
 impl Part {
-    const ALL: [Self; 5] = [Self::Overview, Self::Features, Self::People, Self::Servers, Self::Log];
+    const ALL: [Self; 8] = [Self::Overview, Self::Features, Self::People, Self::Servers, Self::Emotes, Self::Badges, Self::Bugs, Self::Log];
 
     pub fn read(text: &str) -> Self {
         Self::ALL.into_iter().find(|part| part.address() == text).unwrap_or_default()
@@ -30,6 +35,9 @@ impl Part {
             Self::Features => "features",
             Self::People => "people",
             Self::Servers => "servers",
+            Self::Emotes => "emotes",
+            Self::Badges => "badges",
+            Self::Bugs => "bugs",
             Self::Log => "log",
         }
     }
@@ -40,6 +48,9 @@ impl Part {
             Self::Features => "Features",
             Self::People => "People",
             Self::Servers => "Servers",
+            Self::Emotes => "Emotes",
+            Self::Badges => "Badges",
+            Self::Bugs => "Bug reports",
             Self::Log => "Log",
         }
     }
@@ -156,6 +167,9 @@ pub fn Manage(part: Part) -> Element {
                         Part::Features => rsx! { Features {} },
                         Part::People => rsx! { People {} },
                         Part::Servers => rsx! { Servers {} },
+                        Part::Emotes => rsx! { everyone::Emotes {} },
+                        Part::Badges => rsx! { everyone::Badges {} },
+                        Part::Bugs => rsx! { everyone::Bugs {} },
                         Part::Log => rsx! { Log {} },
                     }
                 }
@@ -235,6 +249,7 @@ fn Set(now: Value, onchange: EventHandler<()>) -> Element {
     let (upload, video) = (use_signal(|| shown("upload_mb")), use_signal(|| shown("video_mb")));
     let (address, kbps, most) = (use_signal(|| shown("stream_address")), use_signal(|| shown("stream_kbps")), use_signal(|| shown("streams_most")));
     let (uplink, hours, room) = (use_signal(|| shown("uplink_mbps")), use_signal(|| shown("replay_hours")), use_signal(|| shown("replays_gb")));
+    let projects = use_signal(|| shown("bug_projects"));
     let change = use_callback(move |new: Value| {
         spawn(async move {
             if app.ask("PATCH", "admin/settings", Some(new)).await.is_some() {
@@ -286,6 +301,13 @@ fn Set(now: Value, onchange: EventHandler<()>) -> Element {
                     Field { label: "Largest video, in MB", value: video, numeric: true }
                 }
                 p { class: "quiet", "If nginx or something else is in front of the server, it has to let files of this size through too." }
+                button { class: "wide", "Save" }
+            }
+        }
+        section { "aria-label": "Bug reports",
+            h3 { "Bug reports" }
+            form { onsubmit: move |event: FormEvent| { event.prevent_default(); change.call(json!({ "bug_projects": projects.peek().trim() })); },
+                Field { label: "What people can report bugs of", value: projects, most: 1000, hint: "Names with commas between them, such as purrlor, website. People write !bug purrlor and what is wrong. Leave it empty to take no reports." }
                 button { class: "wide", "Save" }
             }
         }

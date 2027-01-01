@@ -1369,3 +1369,51 @@ button.nsfw:is(:hover, [aria-pressed="true"]) { border-color: var(--danger); bac
 .category[data-drop="in"] { background: var(--high); box-shadow: inset 0 0 0 1px var(--accent); }
 .rail .space[data-drop="before"] { box-shadow: 0 -4px 0 -1px var(--accent); }
 .rail .space[data-drop="after"] { box-shadow: 0 4px 0 -1px var(--accent); }
+
+/* Emoji and stickers, what someone does, code, and what was said before. */
+.picker { flex-direction: column; flex-wrap: nowrap; width: min(360px, calc(100% - 32px)); max-height: min(380px, 60vh); overflow: hidden; }
+.picker > .choices:not(.lately) { overflow-y: auto; }
+.picker .tabs { flex: none; padding: 0; }
+.picker .choices button { width: 38px; height: 38px; }
+.lately { flex: none; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+.emoji-box { display: flex; flex-direction: column; gap: 6px; min-height: 120px; max-height: 300px; overflow: hidden; }
+.emoji-box:empty::before { content: "Loading…"; color: var(--soft); }
+.emoji-box input { flex: none; width: 100%; }
+.emoji-list { overflow-y: auto; overscroll-behavior: contain; }
+.emoji-list section { content-visibility: auto; contain-intrinsic-size: auto 600px; }
+.emoji-list h4 { margin: 6px 4px; color: var(--soft); font: 600 11px/1.4 var(--mono); text-transform: uppercase; letter-spacing: 0.06em; }
+.picker .stickers button, .stickers button { width: 92px; height: 92px; }
+.picker .stickers .emote, .stickers .emote { width: 80px; height: 80px; }
+.text.large.sticker .emote { width: 160px; height: 160px; }
+.text.doing { font-style: italic; }
+.text.doing > p:first-child > b:first-child { font-style: normal; color: var(--soft); }
+.text .edited { padding: 0; color: var(--faint); font-size: 11px; text-decoration: underline dotted; text-underline-offset: 2px; }
+.text .edited:hover { color: var(--text); }
+.code-word { color: var(--accent); }
+.code-text { color: #8fd6a4; }
+.code-number { color: #f0b67f; }
+.code-remark { color: var(--faint); font-style: italic; }
+:root[data-theme="light"] .code-text { color: #1f7a3d; }
+:root[data-theme="light"] .code-number { color: #9a5200; }
+.versions { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.versions li { padding: 10px 12px; border: 1px solid var(--line); }
+.versions small { color: var(--soft); }
+.commands button { display: flex; align-items: baseline; gap: 8px; }
+.commands i { color: var(--faint); }
+.commands small { margin-inline-start: auto; padding-inline-start: 12px; color: var(--soft); text-align: end; }
+.row[data-swiped]::before { content: "↩"; position: absolute; inset-inline-start: -34px; color: var(--accent); font-size: 20px; }
+.composer textarea::placeholder { white-space: nowrap; }
+
+/* What is there for everyone. */
+.badges { display: inline-flex; flex: none; gap: 3px; vertical-align: middle; }
+.badge { display: inline-block; flex: none; padding: 0 5px; border-radius: 3px; font: 700 10px/16px var(--mono); letter-spacing: .04em; white-space: nowrap; }
+.name .badges { margin-inline-start: 6px; }
+.own-badges { flex: none; display: grid; gap: 4px; }
+.things .off { opacity: .45; }
+.things li[data-off] .emote, .things li[data-off] .said-so { opacity: .5; }
+.things .given { align-items: flex-start; }
+.things .given > div { display: grid; gap: 8px; justify-items: start; }
+.things .given .row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px; }
+.chip { min-height: 30px; padding: 0 10px; border: 1px solid var(--line); font-size: 13px; }
+.chip:hover { border-color: var(--accent); }
+.bugs .said-so { margin: 4px 0; white-space: pre-wrap; }

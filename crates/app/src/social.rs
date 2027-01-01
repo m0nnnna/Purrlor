@@ -666,6 +666,7 @@ pub fn Who(person: Person) -> Element {
     rsx! {
         To { at: profile_of(app, &person), class: "who-wrote",
             b { {called(&person)} }
+            {crate::everyone::badges(app, &person.name)}
             span { "@{handle(&person.name, &home(app))}" }
         }
     }

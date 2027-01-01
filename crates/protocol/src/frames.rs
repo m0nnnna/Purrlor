@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Account, AccountKeys, Activity, Addresses, Audience, Audit, Ban, ByteBuf, Coming, Comment, Counts, Device, Event, Feed, File, Id, Invite, Kind, Level, Line, LogId, Member, Message, Muted, MyKeys, Notice, Outcome, Page, PageStyle, Permissions, Person, PersonKeys, Plan, Poll, Position, Post, Profile, Reminder, Report, Reported, Rule, Saved, Secret, Signature, Snapshot, Space, SpaceNews, Starts, StoriesOf, Stream, StreamNow, StreamPage, StreamSetup, Video, VideoChange, Trend, Webhook};
+use crate::{Account, AccountKeys, Activity, Addresses, Audience, Audit, Ban, ByteBuf, Badge, Coming, Comment, Counts, Device, Directory, Event, Feed, File, Id, Invite, Kind, Level, Line, LogId, Member, Message, Muted, MyKeys, Notice, Outcome, Page, PageStyle, Permissions, Person, PersonKeys, Plan, Poll, Position, Post, Profile, Reminder, Report, Reported, Rule, Saved, Secret, Signature, Snapshot, Space, SpaceNews, Used, Version, Starts, StoriesOf, Stream, StreamNow, StreamPage, StreamSetup, Video, VideoChange, Trend, Webhook};
 
 /// What an app sends.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -328,9 +328,9 @@ pub enum Action as ReadAction {
     MessageUnembed { space: Id, channel: Id, message: Id, url: String },
     /// `media` is a picture uploaded before.
     #[serde(rename = "emote.add")]
-    EmoteAdd { space: Id, emote: Id, name: String, media: String },
+    EmoteAdd { space: Id, emote: Id, name: String, media: String, #[serde(default)] used: Used },
     #[serde(rename = "emote.rename")]
-    EmoteRename { space: Id, emote: Id, name: String },
+    EmoteRename { space: Id, emote: Id, name: String, #[serde(default, skip_serializing_if = "Option::is_none")] used: Option<Used> },
     #[serde(rename = "emote.delete")]
     EmoteDelete { space: Id, emote: Id },
     #[serde(rename = "read")]
@@ -345,6 +345,26 @@ pub enum Action as ReadAction {
         reason: String,
         #[serde(default)]
         text: String,
+    },
+    /// Lets everyone use an emote everywhere. The picture is one this account can see.
+    #[serde(rename = "emote.share")]
+    EmoteShare { emote: Id, name: String, media: String, #[serde(default)] used: Used },
+    /// Takes back one's own.
+    #[serde(rename = "emote.unshare")]
+    EmoteUnshare { emote: Id },
+    /// Which of their badges they wear, in this order. The others stay theirs.
+    #[serde(rename = "badges.wear")]
+    BadgesWear { badges: Vec<Id> },
+    /// Tells the server's admins of a bug: of the server of `space`, or else of this one. `app` is what it is sent from.
+    #[serde(rename = "bug.report")]
+    BugReport {
+        report: Id,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space: Option<Id>,
+        project: String,
+        text: String,
+        #[serde(default)]
+        app: String,
     },
     /// Notes what was done about a report. It does nothing else. With `space` one of that Space's.
     #[serde(rename = "report.close")]
@@ -648,7 +668,7 @@ impl Action {
             | Self::MessageSend { space, .. } | Self::MessageEdit { space, .. } | Self::MessageDelete { space, .. } | Self::MessageUnembed { space, .. }
             | Self::EmoteAdd { space, .. } | Self::EmoteRename { space, .. } | Self::EmoteDelete { space, .. } | Self::DmAdd { space, .. }
             | Self::WebhookCreate { space, .. } | Self::WebhookChange { space, .. } | Self::WebhookDelete { space, .. }
-            | Self::EventCreate { space, .. } | Self::EventChange { space, .. } | Self::EventDelete { space, .. } | Self::EventAnswer { space, .. }
+            | Self::EventCreate { space, .. } | Self::EventChange { space, .. } | Self::EventDelete { space, .. } | Self::EventAnswer { space, .. } | Self::BugReport { space: Some(space), .. }
             | Self::NsfwMark { about: Reported::Message { space, .. }, .. } | Self::PostCreate { audience: Audience::Space(space), .. } => Some(space),
             _ => None,
         }
@@ -670,7 +690,7 @@ impl Action {
             Self::MessageSend { files, .. } | Self::CommentCreate { files, .. } => files.iter().map(|file| file.media.as_str()).collect(),
             Self::PostCreate { files, video, .. } => files.iter().chain(video.iter().map(|video| &video.thumbnail)).map(|file| file.media.as_str()).collect(),
             Self::PostEdit { video: Some(video), .. } => video.thumbnail.iter().map(|file| file.media.as_str()).collect(),
-            Self::EmoteAdd { media, .. } | Self::SpaceChange { icon: Some(media), .. } | Self::WebhookCreate { icon: Some(media), .. } | Self::WebhookChange { icon: Some(media), .. } => vec![media],
+            Self::EmoteAdd { media, .. } | Self::EmoteShare { media, .. } | Self::SpaceChange { icon: Some(media), .. } | Self::WebhookCreate { icon: Some(media), .. } | Self::WebhookChange { icon: Some(media), .. } => vec![media],
             _ => Vec::new(),
         }
     }
@@ -861,6 +881,10 @@ pub enum Query {
     /// this server and those it knows, or with `elsewhere` what the servers it knows find among their own people.
     #[serde(rename = "find")]
     Find { text: String, #[serde(default)] elsewhere: bool },
+    /// The emotes and badges for everyone, of this server and those it knows. With the mark of an answer that is here
+    /// already, the same isn't sent again.
+    #[serde(rename = "directory")]
+    Directory { #[serde(default, skip_serializing_if = "String::is_empty")] known: String },
     /// Who and which Spaces they follow.
     #[serde(rename = "follows")]
     Follows {},
@@ -871,6 +895,9 @@ pub enum Query {
     /// What a Space's news says.
     #[serde(rename = "news")]
     News { space: Id },
+    /// What a message said before, the first first.
+    #[serde(rename = "versions")]
+    Versions { space: Id, channel: Id, message: Id },
     /// What others did with their posts and comments, newest first.
     #[serde(rename = "activity")]
     Activity {
@@ -925,6 +952,8 @@ pub enum Answer as ReadAnswer {
     Spaces { spaces: Vec<(Space, i64)>, more: bool },
     #[serde(rename = "news")]
     News { news: Option<SpaceNews> },
+    #[serde(rename = "versions")]
+    Versions { versions: Vec<Version> },
     #[serde(rename = "bans")]
     Bans { bans: Vec<Ban> },
     #[serde(rename = "audit")]
@@ -1005,6 +1034,18 @@ pub enum Answer as ReadAnswer {
     /// Those that fit best first. Nothing here opens their pictures.
     #[serde(rename = "found")]
     Found { people: Vec<Person> },
+    /// `directory` is left out if it is the one they know. `given` are all of this person's badges, those they wear first.
+    #[serde(rename = "directory")]
+    Directory {
+        mark: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        directory: Option<Directory>,
+        #[serde(default)]
+        given: Vec<Badge>,
+        /// Whether they may share emotes.
+        #[serde(default)]
+        share: bool,
+    },
     #[serde(rename = "follows")]
     Follows { people: Vec<Person>, spaces: Vec<Id>, files: Addresses },
     #[serde(rename = "activity")]

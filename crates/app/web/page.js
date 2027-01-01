@@ -1768,7 +1768,64 @@ window.purrlor = (() => {
     };
   };
 
-  const listeners = { sort, keep, feed, player, story, backstep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), play: ongoing('play', lives), onair, talk, press, unlock, tabs, bring, crop, record, spoken, carrying };
+  /** All the emoji, drawn into an element once their file is there. */
+  const emoji = (id, tell) => {
+    let [over, end] = [false, null];
+    (window.purrlorEmoji ? Promise.resolve() : script('emoji.js')).then(() => over || !by(id) || (end = window.purrlorEmoji(by(id), tell)), () => tell({ unfetched: true }));
+    return () => {
+      over = true;
+      end?.();
+    };
+  };
+
+  /**
+   * A message swiped to the right is replied to. It follows the finger, which has to move mostly sideways and not begin
+   * at the edge, where it means going back. `id` is the box that answers go into, and the messages are beside it.
+   */
+  const swipe = (id, tell) => {
+    const place = by(id)?.parentElement;
+    if (!place) return () => {};
+    const [FAR, MOST] = [56, 80];
+    let row = null, from = [0, 0], pull = 0, moving = false;
+    const start = (event) => {
+      const [touch] = event.touches;
+      const on = event.target.closest('.row[id]');
+      row = event.touches.length === 1 && touch.clientX > 24 && !on?.matches('.blocked') && !event.target.closest('pre, input, textarea, audio, video') ? on : null;
+      from = [touch.clientX, touch.clientY];
+      [pull, moving] = [0, false];
+    };
+    const move = (event) => {
+      if (!row) return;
+      const [x, y] = [event.touches[0].clientX - from[0], event.touches[0].clientY - from[1]];
+      if (!moving) {
+        if (Math.abs(x) < 10 && Math.abs(y) < 10) return;
+        if (x <= 0 || Math.abs(y) * 1.5 > x || String(getSelection())) return (row = null);
+        moving = true;
+      }
+      if (event.cancelable) event.preventDefault();
+      const before = pull;
+      pull = Math.max(0, Math.min(MOST, x));
+      row.style.transition = 'none';
+      row.style.translate = `${pull}px`;
+      row.toggleAttribute('data-swiped', pull >= FAR);
+      if (pull >= FAR && before < FAR) navigator.vibrate?.(8);
+    };
+    const end = (event) => {
+      if (!row || !moving) return;
+      row.style.transition = 'translate 0.18s ease';
+      row.style.translate = '';
+      row.removeAttribute('data-swiped');
+      if (pull >= FAR && event.type === 'touchend') tell({ message: row.id.slice(2) });
+      row = null;
+    };
+    const on = [['touchstart', start], ['touchmove', move], ['touchend', end], ['touchcancel', end]];
+    for (const [what, how] of on) place.addEventListener(what, how, { passive: what !== 'touchmove' });
+    return () => {
+      for (const [what, how] of on) place.removeEventListener(what, how);
+    };
+  };
+
+  const listeners = { emoji, swipe, sort, keep, feed, player, story, backstep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), play: ongoing('play', lives), onair, talk, press, unlock, tabs, bring, crop, record, spoken, carrying };
   const stops = new Map();
   let next = 0;
   /** Starts one of the above that go on telling. `tell` gets JSON text. The number is for `stop`. */

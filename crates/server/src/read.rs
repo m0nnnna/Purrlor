@@ -1,7 +1,7 @@
 //! Reading for a connection: where a log is, what a Space looks like now, pages of messages.
 use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 
-use purrlor_protocol::{Account, CalendarEvent, Dm, Channel, Code, Counts, Emote, Event, Id, InCall, Kind, Level, LevelSet, LogId, MAX_JOIN, Member, Message, PAGE, Permission, Permissions, PostsAt, Role, Rule, SecurityNote, Snapshot, Space, Standing, decode};
+use purrlor_protocol::{Account, CalendarEvent, Dm, Channel, Code, Counts, Emote, Event, Id, InCall, Kind, Level, LevelSet, LogId, MAX_JOIN, Member, Message, PAGE, Permission, Permissions, PostsAt, Role, Rule, SecurityNote, Snapshot, Space, Standing, decode, Used};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction, types::Uuid};
 
 use crate::{App, actions::Stored, auth::sessions::Who, error::{Error, Result}, hub::Entry};
@@ -122,8 +122,21 @@ pub async fn floor(db: &mut PgConnection, space: &Space, account: Id) -> Result<
 
 /// A Space's emotes by name.
 pub async fn emotes(app_domain: &str, db: &mut PgConnection, space: Id) -> Result<Vec<Emote>> {
-    let rows: Vec<(Uuid, String, String)> = sqlx::query_as("select id, name, media from emotes where space = $1 order by name").bind(space.0).fetch_all(db).await?;
-    Ok(rows.into_iter().map(|(id, name, hash)| Emote { id: Id(id), name, media: format!("{app_domain}/{hash}") }).collect())
+    let rows: Vec<(Uuid, String, String, String)> = sqlx::query_as("select id, name, media, used from emotes where space = $1 order by name").bind(space.0).fetch_all(db).await?;
+    Ok(rows.into_iter().map(|(id, name, hash, used)| Emote { id: Id(id), name, media: format!("{app_domain}/{hash}"), used: used_of(&used) }).collect())
+}
+
+pub fn used_of(said: &str) -> Used {
+    [Used::Sticker, Used::Both].into_iter().find(|one| used_as(*one) == said).unwrap_or_default()
+}
+
+/// What an emote is for, as the database has it.
+pub fn used_as(used: Used) -> &'static str {
+    match used {
+        Used::Emote => "emote",
+        Used::Sticker => "sticker",
+        Used::Both => "both",
+    }
 }
 
 /// Everyone in a Space's voice channels, hidden ones included.

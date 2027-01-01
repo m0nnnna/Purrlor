@@ -168,9 +168,13 @@ fn every_frame_reads_back() {
         Action::InviteDelete { space, invite: id(5) },
         Action::MessageSend { space, channel, message: message_id, text: "hi".into(), reply: None, thread: None, poll: None, files: vec![a_file()], secret: Some(secret()), nsfw: true },
         Action::MessageUnembed { space, channel, message: message_id, url: "https://a.example".into() },
-        Action::EmoteAdd { space, emote: id(8), name: "blep".into(), media: a_file().media },
-        Action::EmoteRename { space, emote: id(8), name: "blop".into() },
+        Action::EmoteAdd { space, emote: id(8), name: "blep".into(), media: a_file().media, used: Used::Both },
+        Action::EmoteRename { space, emote: id(8), name: "blop".into(), used: Some(Used::Sticker) },
         Action::EmoteDelete { space, emote: id(8) },
+        Action::EmoteShare { emote: id(8), name: "blep".into(), media: a_file().media, used: Used::Emote },
+        Action::EmoteUnshare { emote: id(8) },
+        Action::BadgesWear { badges: vec![id(9)] },
+        Action::BugReport { report: id(7), space: Some(space), project: "purrlor".into(), text: "It broke".into(), app: "browser, 3.0.0".into() },
         Action::MessageEdit { space, channel, message: message_id, text: "hi".into(), secret: None },
         Action::MessageDelete { space, channel, message: message_id },
         Action::Read { space, channel, n: 3 },
@@ -273,7 +277,7 @@ fn every_frame_reads_back() {
     let event = Event { n: 5, at: 7, by: "@mochi:purr.example".into(), channel: Some(channel), kind, data };
     same(FromServer::Welcome { protocol: 1, session: id(5), features: vec![], time: 1, limits: Limits { message: MAX_TEXT, upload: 5, video: 9 } });
     same(FromServer::Batch { log: LogId::Space(space), epoch: 1, from: 5, to: 6, events: vec![event], counts: counts.clone() });
-    let state = Snapshot::Space { space: a_space(), roles: vec![a_role()], me: a_member(), channels: vec![a_channel()], counts, emotes: vec![Emote { id: id(8), name: "blep".into(), media: a_file().media }], calls: vec![in_call()], posts: PostsAt { last: 5, seen: 4, news: 7 }, events: vec![an_event()] };
+    let state = Snapshot::Space { space: a_space(), roles: vec![a_role()], me: a_member(), channels: vec![a_channel()], counts, emotes: vec![Emote { id: id(8), name: "blep".into(), media: a_file().media, used: Used::Sticker }], calls: vec![in_call()], posts: PostsAt { last: 5, seen: 4, news: 7 }, events: vec![an_event()] };
     same(FromServer::Snapshot { log: LogId::Space(space), at: Position { epoch: 1, n: 6 }, state });
     same(FromServer::Gone { log: LogId::Space(space) });
     same(FromServer::Opened { id: 1, channel, at: 6, joined: true, messages: vec![message()] });
@@ -381,7 +385,7 @@ fn everything_between_servers() -> (Vec<FromPeer>, Vec<ToPeer>, Vec<PeerAsk>) {
         ],
         vec![
             PeerAsk::Do { by: by.clone(), session: id(6), action: Action::MessageSend { space: id(1), channel: id(2), message: id(3), text: "hi".into(), reply: None, thread: None, poll: None, files: vec![a_file()], secret: None, nsfw: false }, known: vec![a_file()] },
-            PeerAsk::Get { by, session: id(6), query: Query::Post { post: id(8) } }, PeerAsk::Before { space: id(1), channel: id(2), before: 40 }, PeerAsk::Keys { accounts: vec![id(4)], claim: true },
+            PeerAsk::Get { by, session: id(6), query: Query::Post { post: id(8) } }, PeerAsk::Before { space: id(1), channel: id(2), before: 40 }, PeerAsk::Keys { accounts: vec![id(4)], claim: true }, PeerAsk::Directory { known: "ab".into() },
             PeerAsk::Tell { told }, PeerAsk::Tell { told: Told::Here { people: vec![] } }, PeerAsk::Tell { told: Told::Typing { space: id(1), channel: id(2), name: "@mochi:purr.example".into(), words: String::new(), on: false } }, PeerAsk::Tell { told: Told::Reads { space: id(1), channel: id(2), reads: vec![("@mochi:purr.example".into(), 3)] } }, PeerAsk::Tell { told: Told::Move { account: id(5), space: id(1), channel: id(2) } },
         ],
     )

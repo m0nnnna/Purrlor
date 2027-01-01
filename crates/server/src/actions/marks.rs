@@ -49,7 +49,7 @@ impl Doing<'_> {
                 return Err(Code::TooLarge.into());
             }
             if let Some(name) = what.strip_prefix(':') {
-                let known: bool = sqlx::query_scalar("select exists (select from emotes where space = $1 and name = $2)").bind(space.0).bind(name.trim_end_matches(':')).fetch_one(self.write.db()).await?;
+                let known: bool = sqlx::query_scalar("select exists (select from emotes where space = $1 and name = $2) or exists (select from server_emotes where name = $2 and not hidden)").bind(space.0).bind(name.trim_end_matches(':')).fetch_one(self.write.db()).await?;
                 // One that others reacted with stays, also when the emote is gone.
                 if new && !known {
                     return Err(Code::NotFound.into());

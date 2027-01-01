@@ -2,7 +2,7 @@
 //! it gets us, so stopping at any moment leaves a copy that is behind and never one that is wrong.
 use std::{cell::{Cell, RefCell}, collections::{BTreeMap, HashMap}, fs, path::Path};
 
-use purrlor_protocol::{Account, Action, CalendarEvent, Change as What, Channel, Code, Coming, Counts, Dm, Emote, Hook, Event, Id, InCall, Level, LevelSet, LogId, Marks, Member, Message, Permission, Position, PostsAt, Reminder, Reported, Role, Secret, SecurityNote, Space, Standing, decode, encode};
+use purrlor_protocol::{Account, Action, CalendarEvent, Change as What, Channel, Code, Coming, Counts, Dm, Emote, Hook, Event, Id, InCall, Level, LevelSet, LogId, Marks, Member, Message, Permission, Position, PostsAt, Reminder, Reported, Role, Secret, SecurityNote, Space, Standing, decode, encode, Version};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, config::DbConfig, params};
 use uuid::Uuid;
 
@@ -122,6 +122,8 @@ create index calendar_space on calendar (space);
 create table reminders (message blob primary key, data blob not null) without rowid;
 alter table posts_at add news integer not null default 0;
 create table space_order (space blob primary key, place integer not null) without rowid;
+-- What messages of DMs said before they were edited. The server can't know.
+create table versions (message blob not null, number integer not null, channel blob not null, at integer not null, text text not null, primary key (message, number)) without rowid;
 ";
 
 /// Something waiting to be sent.
@@ -474,6 +476,12 @@ impl Store {
         Ok(place)
     }
 
+    /// What a DM's message said before, as far as this device saw it, and what it says now.
+    pub fn versions(&self, message: Id) -> Result<Vec<Version>> {
+        let mut found = self.db.prepare_cached("select text, at from (select text, at, number from versions where message = ?1 union all select text, case when edited then 0 else at end, 1e9 from messages where id = ?1) order by number")?;
+        found.query_map([message.0], |row| Ok(Version { text: row.get(0)?, at: row.get(1)? }))?.collect()
+    }
+
     /// A Space's custom emotes by name.
     pub fn emotes(&self, space: Id) -> Result<Vec<Emote>> {
         let mut found = self.db.prepare_cached("select data from emotes where space = ?1")?;
@@ -767,7 +775,7 @@ pub fn about(action: &Action) -> (Id, Option<Id>, Option<Id>) {
         Action::Read { space, channel, .. } => (space, Some(channel), None),
         // It is about the account, and waits for nothing else.
         Action::SecuritySeen { .. } | Action::KeysCreate { .. } | Action::KeysDevice { .. } | Action::KeysAsk { .. } | Action::KeysGive { .. } | Action::KeysGot { .. } | Action::OldKeep { .. } | Action::OldDrop {}
-        | Action::ProfileChange { .. } | Action::PostPin { .. } | Action::ActivitySeen { .. } | Action::StatusSet { .. } | Action::SpacesOrder { .. } => (Id(Uuid::nil()), None, None),
+        | Action::ProfileChange { .. } | Action::PostPin { .. } | Action::ActivitySeen { .. } | Action::StatusSet { .. } | Action::SpacesOrder { .. } | Action::BadgesWear { .. } => (Id(Uuid::nil()), None, None),
         // What is done to one post, or about one person, goes in order and holds up nothing else.
         Action::PostCreate { post, .. } | Action::PostEdit { post, .. } | Action::PostAudience { post, .. } | Action::PostDelete { post } | Action::PostUnembed { post, .. } | Action::PostLike { post, .. } | Action::PostView { post }
         | Action::CommentCreate { post, .. } | Action::CommentEdit { post, .. } | Action::CommentDelete { post, .. } | Action::CommentLike { post, .. }
@@ -775,7 +783,8 @@ pub fn about(action: &Action) -> (Id, Option<Id>, Option<Id>) {
         Action::NsfwMine { id, .. } | Action::MessageSave { message: id, .. } | Action::ReminderSet(Reminder { message: id, .. }) | Action::ReminderDrop { message: id } => (id, None, None),
         // Nothing else can be marked.
         Action::NsfwMark { .. } => (Id(Uuid::nil()), None, None),
-        Action::ReportCreate { report, .. } | Action::ReportClose { report, .. } => (report, None, None),
+        Action::EmoteShare { emote, .. } | Action::EmoteUnshare { emote } => (emote, None, None),
+        Action::BugReport { report, .. } | Action::ReportCreate { report, .. } | Action::ReportClose { report, .. } => (report, None, None),
         Action::FollowPerson { account, .. } | Action::PersonBlock { account, .. } | Action::GuestbookSign { account, .. } | Action::GuestbookRemove { account, .. } => (account, None, None),
         Action::StoryCreate { story, .. } | Action::StoryDelete { story } | Action::StorySeen { story } => (story, None, None),
         Action::StreamEnd { stream } | Action::StreamDelete { stream } | Action::StreamSay { stream, .. } | Action::StreamUnsay { stream, .. } | Action::StreamMute { stream, .. } => (stream, None, None),
@@ -883,7 +892,7 @@ impl Change<'_> {
 
     fn erase(&self) -> Result<()> {
         self.1.set(true);
-        for table in ["logs", "spaces", "roles", "channels", "messages", "emotes", "unknown_events", "outbox", "notes", "levels", "security", "calls", "kept", "pins", "posts_at", "blocked", "nsfw_mine", "saved", "calendar", "reminders", "space_order"] {
+        for table in ["logs", "spaces", "roles", "channels", "messages", "emotes", "unknown_events", "outbox", "notes", "levels", "security", "calls", "kept", "pins", "posts_at", "blocked", "nsfw_mine", "saved", "calendar", "reminders", "space_order", "versions"] {
             self.0.execute(&format!("delete from {table}"), [])?;
         }
         Ok(())
@@ -1137,6 +1146,7 @@ impl Change<'_> {
     /// What wasn't sent there goes too: the server wouldn't take it.
     pub fn forget_channel(&self, channel: Id) -> Result<()> {
         self.0.execute("delete from outbox where channel = ?1", [channel.0])?;
+        self.0.execute("delete from versions where channel = ?1", [channel.0])?;
         self.0.execute("delete from messages where channel = ?1", [channel.0])?;
         self.0.execute("delete from levels where target = ?1", [channel.0])?;
         self.0.execute("delete from calls where channel = ?1", [channel.0])?;
@@ -1170,6 +1180,13 @@ impl Change<'_> {
              on conflict do update set n = ?3, changed = ?4, at = ?5, author = ?6, text = ?7, reply = ?8, edited = ?9, deleted = ?10, files = ?11, embeds = ?12, mentions = ?13, secret = ?14, thread = ?16, marks = ?17, hook = ?18 where changed < ?4 or (changed = ?4 and not ?15)",
         )?;
         let Message { id, n, changed, at, by, text, reply, edited, deleted, files, embeds, mentions, secret, thread, marks, hook } = message;
+        if *deleted {
+            self.0.prepare_cached("delete from versions where message = ?1")?.execute([id.0])?;
+        } else if secret.as_ref().is_some_and(|secret| secret.is_open()) && *edited {
+            self.0.prepare_cached(
+                "insert into versions (message, number, channel, at, text) select id, (select count(*) from versions where message = ?1), channel, case when edited then 0 else at end, text from messages where id = ?1 and changed < ?2 and text not in ('', ?3)",
+            )?.execute(params![id.0, changed, text])?;
+        }
         let hook = hook.as_ref().map(|hook| encode::<Hook>(hook));
         let marks = (!marks.is_empty()).then(|| encode(marks));
         let mentions = (!mentions.is_empty()).then(|| encode(mentions));

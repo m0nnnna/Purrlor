@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::{FromRow, types::Uuid};
 
-use crate::{App, admin, auth::sessions::{Admin, Overseer}, error::{Error, Result}, hub::Stop, peers::{self, relay}, settings, streams, voice};
+use crate::{App, admin, directory, auth::sessions::{Admin, Overseer}, error::{Error, Result}, hub::Stop, peers::{self, relay}, settings, streams, voice};
 
 /// So many people or lines of the log at once.
 const PAGE: i64 = 50;
@@ -26,6 +26,14 @@ pub fn routes() -> Router<App> {
         .route("/relay", put(be_relay))
         .route("/relay/{domain}", put(let_in))
         .route("/audit", get(audit))
+        .route("/emotes", get(directory::emotes))
+        .route("/emotes/{emote}", put(directory::hide))
+        .route("/sharing/{name}", put(directory::let_share))
+        .route("/badges", get(directory::badges).post(directory::make_badge))
+        .route("/badges/{badge}", axum::routing::delete(directory::drop_badge))
+        .route("/badges/{badge}/{name}", put(directory::give_badge))
+        .route("/bugs", get(directory::bugs))
+        .route("/bugs/{bug}", put(directory::close_bug))
 }
 
 async fn overview(State(app): State<App>, _: Overseer) -> Result<Json<Value>> {

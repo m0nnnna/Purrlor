@@ -215,7 +215,7 @@ impl Sight {
             }
             return Ok(Some(file));
         }
-        let emote: bool = sqlx::query_scalar("select exists (select from emotes e join members m on m.space = e.space where e.media = $1 and m.account = $2)")
+        let emote: bool = sqlx::query_scalar("select exists (select from emotes e join members m on m.space = e.space where e.media = $1 and m.account = $2) or exists (select from server_emotes where media = $1 and not hidden)")
             .bind(hash).bind(self.account.0).fetch_one(&mut *db).await?;
         if emote {
             return Ok(Some(file));
@@ -543,7 +543,7 @@ pub(crate) fn disposition(how: &str, name: &str) -> String {
 macro_rules! unused {
     () => {
         "not exists (select from uploads where hash = m.hash) and not exists (select from lent where hash = m.hash) and not exists (select from shown where hash = m.hash) and not exists (select from message_media where hash = m.hash)
-         and not exists (select from emotes where media = m.hash) and not exists (select from post_media where hash = m.hash)
+         and not exists (select from emotes where media = m.hash) and not exists (select from server_emotes where media = m.hash) and not exists (select from post_media where hash = m.hash)
          and not exists (select from profile_media where hash = m.hash) and not exists (select from spaces where icon = m.hash) and not exists (select from webhooks where icon = m.hash)
          and not exists (select from stories where hash = m.hash) and not exists (select from old_files where hash = m.hash and keep)
          and not exists (select from old_message_files where hash = m.hash)

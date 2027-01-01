@@ -15,14 +15,15 @@ app keeps data for it, its import (`docs/importing.md`).
 
 ## Chat
 - [x] Reminders for messages, and a page that lists them
-- [ ] Edit history
-- [ ] Colours in code blocks
-- [ ] Swipe to reply on a phone
-- [ ] Slash commands: `/me`, `/shrug`, `/nick`, `/topic`, `/invite`, `/kick`, `/ban`, `/unban`, `/leave`, `/spoiler`
-- [ ] Stickers
-- [ ] Emotes for the whole server, which its moderators can hide, and the ones used lately
-- [ ] `!bug` reports to the admins, by project, open or resolved
-- [ ] One's own word for "typing"
+- [x] Edit history
+- [x] Colours in code blocks
+- [x] Swipe to reply on a phone
+- [x] Slash commands: `/me`, `/shrug`, `/nick`, `/topic`, `/invite`, `/kick`, `/ban`, `/unban`, `/leave`, `/spoiler`
+- [x] Stickers
+- [x] Choosing from every emoji, with search, and the ones used lately
+- [x] Emotes for the whole server, which its moderators can hide
+- [x] `!bug` reports to the admins, by project, open or resolved
+- [x] One's own word for "typing"
 
 ## Notifications
 - [ ] Keywords
@@ -34,7 +35,7 @@ app keeps data for it, its import (`docs/importing.md`).
 ## People and pages
 - [ ] Followers, and whom someone follows
 - [ ] Posts one has liked
-- [ ] Badges: coloured pills that admins give and people arrange
+- [x] Badges: coloured pills that admins give and people arrange
 - [ ] Commissions on a page: offers, requests, and hearing of them
 - [ ] Lists of videos on a page
 - [ ] Tagging people in pictures
@@ -60,7 +61,7 @@ app keeps data for it, its import (`docs/importing.md`).
 ## Running a server
 - [ ] Signing up with a confirmed email address
 - [ ] `purrlor errors` and `purrlor metrics`
-- [ ] Bug reports, badges and the server's emotes in Server admin
+- [x] Bug reports, badges and the server's emotes in Server admin
 
 ## Other programs
 - [ ] The terminal app

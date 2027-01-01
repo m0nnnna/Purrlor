@@ -235,7 +235,7 @@ export async function fill(at) {
   const folder = mkdtempSync(join(tmpdir(), 'purrlor-old-'));
   execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=15:duration=2', '-c:v', 'libvpx', '-b:v', '200k', '-y', join(folder, 'v.webm')]);
   const clip = await mochi.upload(readFileSync(join(folder, 'v.webm')), 'video/webm');
-  const video = { url: clip, mimetype: 'video/webm', size: 1, duration: 2, w: 320, h: 180, title: 'Colours', description: 'They move.', thumbnail: blue, visibility: 'public', uploaded_at: Date.now() - 1000 };
+  const video = { url: clip, mimetype: 'video/webm', size: 1, duration: 2, w: 320, h: 180, title: 'Colours', description: 'They move.', thumbnail: blue, visibility: 'public', uploaded_at: Date.now() - 60_000 };
   const anchor = await mochi.state(mine, 'xyz.nekous.video', video, 'videovideovideo1');
   await mochi.state(mine, 'xyz.nekous.video', { ...video, title: 'Many colours', anchor }, 'videovideovideo1');
   await mochi.state(mine, 'xyz.nekous.video', { ...video, title: 'A secret', visibility: 'private', thumbnail: `mxc://${DOMAIN}/nothumbnail` }, 'videovideovideo2');
@@ -248,6 +248,22 @@ export async function fill(at) {
   ] });
   await luna.send(mine, 'xyz.nekous.guestbook', { body: 'I was here' });
   await luna.keep('xyz.nekous.follows', { users: [mochi.id, `@nobody:${DOMAIN}`, '@friend:other.example'], spaces: [space] });
+
+  // What is there for everyone: emotes by name and whose, badges, and one that someone made up.
+  const library = await mochi.room({ room_alias_name: 'purrlor-emotes', creation_content: { type: 'xyz.nekous.emote_library' }, power_level_content_override: { users: { [felix.id]: -1 }, events: { 'im.ponies.room_emotes': 0 } } });
+  await luna.join(library);
+  await felix.join(library);
+  await luna.state(library, 'im.ponies.room_emotes', { images: { moon: { url: blue, usage: ['emoticon'], 'xyz.nekous.added_at': 2000 }, rude: { url: pink, 'xyz.nekous.added_at': 3000 } } }, luna.id);
+  await mochi.state(library, 'im.ponies.room_emotes', { images: { moon: { url: orange, usage: ['sticker'], 'xyz.nekous.added_at': 1000 } } }, mochi.id);
+  await mochi.state(library, 'xyz.nekous.emote_moderation', { hidden: [pink] });
+  const signs = await mochi.room({ room_alias_name: 'purrlor-badges', creation_content: { type: 'xyz.nekous.badges' } });
+  await luna.join(signs);
+  const fake = await luna.room({ creation_content: { type: 'xyz.nekous.badges' } });
+  for (const [who, room, letters] of [[mochi, signs, 'STAR'], [luna, fake, 'FAKE']]) {
+    await who.state(room, 'xyz.nekous.badge', { text: letters, color: '#FFAA00' }, 'star');
+    await who.state(room, 'xyz.nekous.badge', { text: 'OG', color: '#00aa00' }, 'og');
+    await who.state(room, 'xyz.nekous.badge_grant', { badges: ['og', 'star', 'none', 'og'] }, who.id);
+  }
 
   // A DM, which only the two of them can read.
   const dm = await mochi.room({ preset: 'trusted_private_chat', is_direct: true, invite: [luna.id], initial_state: [{ type: 'm.room.encryption', state_key: '', content: { algorithm: 'm.megolm.v1.aes-sha2' } }] });
@@ -266,5 +282,10 @@ export async function fill(at) {
   writeFileSync(join(kept, 'hidden-pages.txt'), `# Hidden from the public web\n${luna.id}\n@stranger:other.example # not from here\n@nobody:${DOMAIN}\n`);
   writeFileSync(join(kept, 'public-off.txt'), `${felix.id}\n`);
   writeFileSync(join(kept, 'blocked-media.txt'), `${taken}\n`);
+  const bug = (id, more) => ({ id, at: '2026-11-02T10:00:00.000Z', project: 'purrlor', reporter: luna.id, text: 'It broke', version: '1.2.0', platform: 'mobile', spaceName: 'Cat Café', ...more });
+  writeFileSync(join(kept, 'bug-reports.jsonl'), [
+    bug('b1'), bug('b2', { project: 'ultimit', reporter: '@friend:other.example', text: 'Too hard', version: undefined, platform: undefined, spaceName: undefined }),
+    { kind: 'posted', id: 'b1', eventId: '$x' }, { kind: 'resolved', id: 'b1', by: mochi.id, at: '2026-11-03T10:00:00.000Z', cause: '$y', note: 'fixed' },
+  ].map((line) => JSON.stringify(line)).join('\n') + '\n{"broken');
   return { kept, space, general, post };
 }
