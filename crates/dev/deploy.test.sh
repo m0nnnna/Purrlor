@@ -13,7 +13,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK:?}"' EXIT
 REPO="$WORK/repo" VOLS="$WORK/vols" STUBS="$WORK/stubs" BIN="$WORK/bin"
 mkdir -p "$REPO/deploy" "$STUBS" "$BIN" "$WORK/units" "$WORK/state" "$WORK/backups" "$VOLS"
-cp "$HERE/../deploy/purrlor" "$HERE/../deploy/setup.sh" "$HERE/../deploy/compose.yml" "$HERE"/../deploy/terms.* "$REPO/deploy/"
+cp "$HERE/../deploy/purrlor" "$HERE/../deploy/setup.sh" "$HERE/../deploy/compose.yml" "$HERE/../deploy/env.sh" "$HERE"/../deploy/terms.* "$REPO/deploy/"
 TERMS="$REPO/deploy/custom/terms.html"
 
 cat > "$STUBS/docker" <<'FAKE'
@@ -43,11 +43,17 @@ if [ "$1" = run ]; then
     *) exec tar -C "$volume" --exclude=./tmp -cf - . ;;
   esac
 fi
-# What is published: a file for each image, with the commit it is of.
+# What is published: a file for each image, with the commit it is of. So are `label`, the image here, `before`, the one kept
+# from before, and `running`, what the server runs.
 case "$1 $2" in
   "manifest inspect") [ -f "$STAND/registry/${3##*:}" ]; exit ;;
   "pull -q") mkdir -p "$STAND/pulled"; cp "$STAND/registry/${3##*:}" "$STAND/pulled/" 2>/dev/null && exit 0; echo "Error response from daemon: manifest unknown" >&2; exit 1 ;;
-  "image inspect") case "$5" in *:sha-*) cat "$STAND/pulled/${5##*:}" 2>/dev/null ;; *) cat "$STAND/label" 2>/dev/null ;; esac; exit 0 ;;
+  "image inspect") case "$5" in *:sha-*) cat "$STAND/pulled/${5##*:}" 2>/dev/null ;; *:before) cat "$STAND/before" 2>/dev/null ;; *) cat "$STAND/label" 2>/dev/null ;; esac; exit ;;
+  "inspect -f") echo sha256:running; exit 0 ;;
+  "tag sha256:running") cp "$STAND/running" "$STAND/before"; exit ;;
+  "tag "*:latest) cp "$STAND/label" "$STAND/before" 2>/dev/null; exit ;;
+  "tag "*:before) cp "$STAND/before" "$STAND/label"; exit ;;
+  "rmi "*:before) rm -f "$STAND/before"; exit 0 ;;
   "rmi ghcr.io"*) rm -f "$STAND/pulled/${2##*:}"; exit 0 ;;
   "tag ghcr.io"*) cp "$STAND/pulled/${2##*:}" "$STAND/label"; exit 0 ;;
   "load -q") [ -z "${LOAD_FAILS:-}" ] || exit 1; gzip -dc "$4" > "$STAND/loaded"; exit 0 ;;
@@ -63,6 +69,10 @@ shift
 while [ $# -gt 0 ]; do case "$1" in -f|--env-file|--project-directory) shift 2 ;; *) break ;; esac; done
 case "$*" in
   "ps -q --status running purrlor") [ -z "${SERVER_UP:-}" ] || echo abc ;;
+  "ps -q purrlor") [ ! -f "$STAND/running" ] || echo abc ;;
+  build) [ -z "${BUILD_FAILS:-}" ] || exit 1; echo "${PURRLOR_COMMIT:-}" > "$STAND/label" ;;
+  "up -d"*) [ ! -f "$STAND/label" ] || cp "$STAND/label" "$STAND/running" ;;
+  *"from _sqlx_migrations"*) echo "${MIGRATED:-0}" ;;
   *"pg_dump"*) [ -z "${DUMP_FAILS:-}" ] || exit 1; cat "$VOLS/database" ;;
   *"pg_restore --list"*) grep -q DATABASE ;;
   *"pg_restore "*) [ -z "${RESTORE_FAILS:-}" ] || exit 1; cat > "$VOLS/database" ;;
@@ -80,6 +90,8 @@ cat > "$STUBS/curl" <<'FAKE'
 #!/usr/bin/env bash
 echo "curl $*" >> "$LOG"
 [ -z "${CURL_FAILS:-}" ] || exit 1
+# A version that doesn't answer.
+case "$*" in *"/healthz") ! cmp -s "$STAND/running" "$STAND/broken" || exit 1 ;; esac
 case "$*" in
   *"/api/v1/live") printf '%s' "${LIVE:-101}" ;;
   *"/api/v1/server") echo '{"domain":"chat.example"}' ;;
@@ -109,8 +121,8 @@ chmod +x "$STUBS"/*
 
 export WORK STAND="$WORK" VOLS LOG="$WORK/log" PATH="$STUBS:$PATH"
 export PURRLOR_ENV_FILE="$WORK/env" PURRLOR_BACKUP_DIR="$WORK/backups" PURRLOR_STATE_DIR="$WORK/state"
-export PURRLOR_SYSTEMD_DIR="$WORK/units" PURRLOR_CRON_D="$WORK/no-cron" PURRLOR_BIN_DIR="$BIN" PURRLOR_NO_ROOT=1
-export PURRLOR_ALERT_WAIT=0 PURRLOR_ALERT_DISK=101
+export PURRLOR_SYSTEMD_DIR="$WORK/units" PURRLOR_CRON_D="$WORK/no-cron" PURRLOR_PERIODIC="$WORK/no-periodic" PURRLOR_BIN_DIR="$BIN" PURRLOR_NO_ROOT=1
+export PURRLOR_ANSWER_WAIT=0 PURRLOR_ALERT_WAIT=0 PURRLOR_ALERT_DISK=101
 unset COMPOSE_PROJECT_NAME PURRLOR_CUSTOM_DIR
 
 fails=0 passes=0 out=""
@@ -296,6 +308,36 @@ check "an option isn't an address" '[ $code -ne 0 ]'
 run backup schedule off
 check "off" '[ ! -f "$WORK/units/purrlor-next-backup.timer" ]'
 
+# --- without systemd ------------------------------------------------------------------------------
+
+alpine() { out="$(PURRLOR_SYSTEMD_DIR="$WORK/no-units" PURRLOR_PERIODIC="$WORK/periodic" "$REPO/deploy/purrlor" "$@" 2>&1 </dev/null)"; }
+mkdir "$WORK/periodic"
+printf '#!/bin/sh\necho "$(basename "$0") $*" >> "$LOG"\n' > "$STUBS/rc-update"; cp "$STUBS/rc-update" "$STUBS/rc-service"; chmod +x "$STUBS"/rc-*
+reset_log
+alpine backup schedule daily; code=$?
+check "on Alpine, in a folder that its cron runs" '[ $code -eq 0 ] && [ -x "$WORK/periodic/daily/purrlor-next-backup" ] && grep -q "rc-service crond start" "$LOG"'
+alpine backup schedule; check "and it knows" 'grep -q "backups are on" <<<"$out"'
+rm -f "${WORK:?}"/backups/*; "$WORK/periodic/daily/purrlor-next-backup" 2>/dev/null
+check "what lies there makes one" '[ "$(only auto | wc -l)" -eq 1 ] || grep -q "Permission denied\|cannot create\|can.t create" <<<"$("$WORK/periodic/daily/purrlor-next-backup" 2>&1)"'
+alpine alerts https://ntfy.sh/topic; check "alerts as often as that goes" '[ -x "$WORK/periodic/15min/purrlor-next-alerts" ]'
+alpine alerts off; alpine backup schedule off
+check "and off again" '[ -z "$(find "$WORK/periodic" -type f)" ]'
+rm "$STUBS"/rc-*
+
+# --- the settings --------------------------------------------------------------------------------
+
+set_it() { out="$(ENV_FILE="$1" bash -euc 'die() { echo "$*" >&2; exit 1; }; . "$0"; env_set "$1" "$2"' "$REPO/deploy/env.sh" "$2" "$3" 2>&1)"; }
+printf 'A=1\nB=2\n' > "$WORK/kept"; chmod 600 "$WORK/kept"; ln -s "$WORK/kept" "$WORK/linked"
+set_it "$WORK/linked" A 3; check "a link to the settings stays one" '[ -L "$WORK/linked" ] && [ "$(tr "\n" " " < "$WORK/kept")" = "B=2 A=3 " ] && [ "$(stat -c %a "$WORK/kept")" = 600 ]'
+printf 'A=1\n' > "$WORK/kept"; set_it "$WORK/kept" A 2; check "the only one" '[ "$(cat "$WORK/kept")" = A=2 ]'
+# A disk that is full: nothing may be written any more.
+printf '#!/bin/sh\nexit 1\n' > "$STUBS/mv"; chmod +x "$STUBS/mv"
+set_it "$WORK/kept" A 4; code=$?; rm "$STUBS/mv"
+check "what can't be written changes nothing, and leaves nothing" '[ $code -ne 0 ] && grep -q "as it was" <<<"$out" && [ "$(cat "$WORK/kept")" = A=2 ] && [ -z "$(ls "$WORK" | grep "^kept\.")" ]'
+set_it "$WORK/kept" B "$(head -c 20000 /dev/zero | tr '\0' x)"
+cp "$WORK/kept" "$WORK/kept.was"; out="$(trap '' XFSZ; ulimit -f 1; ENV_FILE="$WORK/kept" bash -euc 'die() { echo "$*" >&2; exit 1; }; . "$0"; env_set C 1' "$REPO/deploy/env.sh" 2>&1)"; code=$?
+check "nor does half of it" '[ $code -ne 0 ] && cmp -s "$WORK/kept" "$WORK/kept.was"'
+
 # --- an image from another machine --------------------------------------------------------------
 
 # What is published, the fast machine's checkout and the server's.
@@ -304,7 +346,7 @@ export GIT_CONFIG_GLOBAL="$WORK/gitconfig" GIT_CONFIG_NOSYSTEM=1
 git config --global user.name Test; git config --global user.email test@example.com; git config --global init.defaultBranch main
 git init -q --bare "$PUBLISHED"; git clone -q "$PUBLISHED" "$FAST" 2>/dev/null
 mkdir -p "$FAST/crates/deploy" "$DRIVE"
-cp "$HERE/../deploy/purrlor" "$HERE/../deploy/push.sh" "$HERE/../deploy/update-from-share.sh" "$HERE/../deploy/compose.yml" "$HERE/../deploy/Dockerfile" "$HERE"/../deploy/terms.* "$FAST/crates/deploy/"
+cp "$HERE/../deploy/purrlor" "$HERE/../deploy/push.sh" "$HERE/../deploy/update-from-share.sh" "$HERE/../deploy/compose.yml" "$HERE/../deploy/Dockerfile" "$HERE/../deploy/env.sh" "$HERE"/../deploy/terms.* "$FAST/crates/deploy/"
 printf 'deploy/.push-to\n' > "$FAST/crates/.gitignore"
 commit() { echo "$1" > "$FAST/crates/note"; git -C "$FAST" add -A; git -C "$FAST" commit -qm "$1"; }
 publish() { git -C "$FAST" push -q origin main 2>/dev/null; }
@@ -371,7 +413,10 @@ check "two images are kept, and the new one always" '[ "$(find "$SLOW/images" -n
 mkdir -p "$WORK/registry"
 ready() { git -C "$FAST" rev-parse "$1^{commit}" > "$WORK/registry/sha-$(git -C "$FAST" rev-parse "$1^{commit}")"; }
 on_master() { git -C "$FAST" push -q --tags origin main main:master 2>/dev/null; }
-release() { git -C "$FAST" tag -a "$1" -m "$1"; }
+release() {
+  case "$1" in *-*) ;; *) echo "${1#v}" > "$FAST/VERSION"; git -C "$FAST" add VERSION; git -C "$FAST" commit -q --amend --no-edit ;; esac
+  git -C "$FAST" tag -a "$1" -m "$1"
+}
 setting() { grep -qx "$1=$2" "$WORK/env5"; }
 settled() { slow update --check && grep -q "Up to date" <<<"$out"; }
 slow channel; check "it says what it follows" 'grep -q "the branch it was cloned with: main" <<<"$out"'
@@ -386,7 +431,7 @@ slow update --check --stable; code=$?; check "only looking changes no settings" 
 slow update --stable; code=$?
 check "the release, downloaded and not built" '[ $code -eq 0 ] && setting PURRLOR_CHANNEL stable && [ "$(head_of "$SLOW")" = "$(git -C "$FAST" rev-parse "v2.0.0^{commit}")" ] && grep -qx "$(head_of "$SLOW")" "$WORK/label" && grep -q "up -d" "$LOG" && ! grep -q " build" "$LOG" && [ "$(grep -c "docker pull" "$LOG")" -eq 1 ] && [ -z "$(ls -A "$WORK/pulled")" ]'
 check "and not what came after" 'settled'
-slow update; code=$?; check "again: nothing to download" '[ $code -eq 0 ] && ! grep -q "docker pull\|docker tag" "$LOG"'
+slow update; code=$?; check "again: nothing to download" '[ $code -eq 0 ] && ! grep -q "docker pull\|docker tag ghcr" "$LOG"'
 slow channel; check "it says so" 'grep -q "Purrlor 2.0.0" <<<"$out" && grep -q "the releases" <<<"$out" && grep -q "downloaded" <<<"$out"'
 slow update --edge; code=$?; check "every change" '[ $code -eq 0 ] && setting PURRLOR_CHANNEL edge && [ "$(head_of "$SLOW")" = "$(head_of "$FAST")" ] && grep -qx "$(head_of "$FAST")" "$WORK/label"'
 slow update --stable; code=$?; check "back to releases, but never to an older one" '[ $code -eq 0 ] && grep -q "newer than the newest release (2.0.0)" <<<"$out" && setting PURRLOR_CHANNEL stable && [ "$(head_of "$SLOW")" = "$(head_of "$FAST")" ]'
@@ -400,10 +445,77 @@ slow update --stable --from "$DRIVE/images"; code=$?; check "not two places at o
 ready HEAD; commit eleven; publish; git -C "$SLOW" -c advice.detachedHead=false checkout -q --detach HEAD~1; push_it; on_master; rm -f "$WORK/label"
 slow update --from "$DRIVE/images"; code=$?; check "from the drive again" '[ $code -eq 0 ] && setting PURRLOR_CHANNEL "" && [ "$(head_of "$SLOW")" = "$(head_of "$FAST")" ] && grep -q "docker load" "$LOG"'
 
+# When an update isn't all well.
+at() { [ "$(head_of "$SLOW")" = "$(git -C "$FAST" rev-parse "$1^{commit}")" ]; }
+runs() { [ "$(cat "$WORK/running")" = "$(git -C "$FAST" rev-parse "$1^{commit}")" ]; }
+change_database() { mkdir -p "$FAST/crates/server/migrations"; echo "$2" > "$FAST/crates/server/migrations/$1.sql"; }
+change_database 0001_first one; commit one-more; ready HEAD; on_master
+slow update --edge; check "nothing is kept of a version that was followed by one that answers" 'at HEAD && runs HEAD && [ ! -e "$WORK/before" ]'
+commit built-here; on_master
+slow update --build; check "an image built here says what it is of" '[ "$(cat "$WORK/label")" = "$(head_of "$FAST")" ]'
+slow update --edge; code=$?; check "so a channel takes it, published or not" '[ $code -eq 0 ] && ! grep -q "docker pull\| build" "$LOG" && setting PURRLOR_IMAGES ""'
+: > "$WORK/label"; cp "$WORK/label" "$WORK/running"
+slow update --stable; code=$?; check "one from before they said so stays too, and the channel is kept" '[ $code -eq 0 ] && grep -q "already stays" <<<"$out" && setting PURRLOR_CHANNEL stable && ! grep -q " build\|docker tag ghcr" "$LOG" && grep -q "up -d" "$LOG"'
+rm "$WORK/label"; slow update; code=$?; check "but not if there is none at all" '[ $code -ne 0 ] && grep -q "update --build" <<<"$out"'
+git -C "$SLOW" rev-parse HEAD~1 > "$WORK/label"
+slow update --check; code=$?; check "an update that stopped halfway isn't up to date" '[ $code -eq 10 ] && grep -q "stopped halfway" <<<"$out"'
+ready HEAD; slow update; code=$?; check "and is finished" '[ $code -eq 0 ] && runs HEAD && slow update --check'
+slow channel edge; commit broken; ready HEAD; on_master; head_of "$FAST" > "$WORK/broken"
+slow update; code=$?; check "one that doesn't answer: how to go back" '[ $code -ne 0 ] && grep -q "update --back" <<<"$out" && [ "$(cat "$WORK/before")" = "$(git -C "$FAST" rev-parse HEAD~1)" ] && ! grep -q "image prune" "$LOG"'
+slow update; check "trying again doesn't forget the one that did" '[ "$(cat "$WORK/before")" = "$(git -C "$FAST" rev-parse HEAD~1)" ]'
+MIGRATED=2 slow update --back; code=$?; check "not back to one that can't read the database any more" '[ $code -ne 0 ] && grep -q "isn.t possible" <<<"$out" && grep -q "Nothing is lost" <<<"$out" && at HEAD && ! grep -q "up -d --remove" "$LOG"'
+MIGRATED=1 slow update --back; code=$?; check "back" '[ $code -eq 0 ] && at HEAD~1 && runs HEAD~1 && [ ! -e "$WORK/before" ]'
+slow update --back; code=$?; check "and no further" '[ $code -ne 0 ] && grep -q "nothing to go back to" <<<"$out"'
+slow update --check; code=$?; check "the newest is offered again" '[ $code -eq 10 ]'
+commit mended; ready HEAD; on_master; slow update; code=$?; check "until one mends it" '[ $code -eq 0 ] && runs HEAD'
+commit unbuildable; on_master; BUILD_FAILS=1 slow update --build; code=$?; check "a build that fails stops nothing" '[ $code -ne 0 ] && grep -q "goes on running" <<<"$out" && ! grep -q "up -d" "$LOG" && runs HEAD~1'
+MIGRATED=1 slow update --back; code=$?; check "and can be gone back from" '[ $code -eq 0 ] && at HEAD~1 && runs HEAD~1'
+ready HEAD; slow update --edge
+
+# Tags that are moved, taken back or wrong, and a history that was written anew.
+commit next; release v2.2.0; ready HEAD; on_master; slow update --check --stable
+check "a release is offered" 'grep -q "on v2.2.0" <<<"$out"'
+git -C "$FAST" push -q origin :refs/tags/v2.2.0; git -C "$FAST" tag -d v2.2.0 >/dev/null
+slow update --check --stable; code=$?; check "and not once it was taken back" '[ $code -eq 0 ] && grep -q "newest release (2.0.1)" <<<"$out" && [ -z "$(git -C "$SLOW" tag -l v2.2.0)" ]'
+git -C "$FAST" tag v9.9.9; on_master
+slow update --check --stable; code=$?; check "nor a tag that VERSION doesn't know" '[ $code -eq 0 ] && grep -q "newest release (2.0.1)" <<<"$out"'
+git -C "$FAST" push -q origin :refs/tags/v9.9.9; git -C "$FAST" tag -d v9.9.9 >/dev/null
+slow update; git -C "$FAST" reset -q --hard HEAD~1; commit anew; ready HEAD; git -C "$FAST" push -q -f origin main:master
+slow update; code=$?; check "a history written anew: what to do" '[ $code -ne 0 ] && grep -q "reset --keep origin/master" <<<"$out"'
+git -C "$SLOW" reset -q --keep origin/master; slow update; code=$?; check "which works" '[ $code -eq 0 ] && runs HEAD'
+change_database 0002_second two; commit changes; ready HEAD; git -C "$FAST" push -q origin main:master; slow update
+git -C "$FAST" reset -q --hard HEAD~1; change_database 0002_second other; commit otherwise; ready HEAD; git -C "$FAST" push -q -f origin main:master
+slow update; code=$?; check "unless the database has moved on" '[ $code -ne 0 ] && grep -q "changed the database" <<<"$out" && ! grep -q "reset --keep" <<<"$out"'
+git -C "$SLOW" reset -q --hard origin/master; slow update
+
+# A backup of a newer version.
+mkdir -p "$VOLS/purrlor_keys" "$VOLS/purrlor_media"
+slow backup "$WORK/of-new"; NEWER="$(ls "$WORK"/of-new/*.tar.gz)"
+check "a backup says which version can read it" 'tar -xzOf "$NEWER" ./MANIFEST | grep -qx "commit $(head_of "$FAST")"'
+git -C "$SLOW" reset -q --hard HEAD~1; head_of "$SLOW" > "$WORK/label"
+slow restore "$NEWER" --yes; code=$?
+check "one that can't read it refuses before it touches anything" '[ $code -ne 0 ] && grep -q "needs Purrlor" <<<"$out" && grep -q "update --edge" <<<"$out" && ! grep -q "drop schema\| stop\|pg_dump" "$LOG"'
+slow update; slow restore "$NEWER" --yes; code=$?; check "after the update it goes" '[ $code -eq 0 ] && grep -q "drop schema" "$LOG"'
+commit same-database; ready HEAD; on_master; slow update; rm -r "$WORK/of-new"; slow backup "$WORK/of-new"; NEWER="$(ls "$WORK"/of-new/*.tar.gz)"
+git -C "$SLOW" reset -q --hard HEAD~1; head_of "$SLOW" > "$WORK/label"
+slow restore "$NEWER" --yes; code=$?; check "nor is it needed if nothing was done to the database since" '[ $code -eq 0 ]'
+mkdir "$WORK/undated" && tar -xzf "$NEWER" -C "$WORK/undated" && sed -i /^commit/d "$WORK/undated/MANIFEST" && (cd "$WORK/undated" && rm SHA256SUMS && sha256sum -- * > SHA256SUMS) && tar -czf "$WORK/undated.tar.gz" -C "$WORK/undated" .
+slow restore "$WORK/undated.tar.gz" --yes; code=$?; check "one from before they said so: with a warning" '[ $code -eq 0 ] && grep -q "can.t be told" <<<"$out"'
+head_of "$SLOW" > "$WORK/broken"
+slow restore "$NEWER" --yes; code=$?; check "if it doesn't answer then, how to go back" '[ $code -ne 0 ] && grep -q "Go back to how things were with: .*before-restore" <<<"$out"'
+rm "$WORK/broken"; slow update
+
+# An image that came along and isn't taken doesn't stay.
+commit dirty; ready HEAD; on_master; echo changed >> "$SLOW/crates/note"
+slow update; code=$?; check "changed here: nothing moves, and the image goes again" '[ $code -ne 0 ] && grep -q "local changes" <<<"$out" && [ -z "$(ls -A "$WORK/pulled")" ]'
+git -C "$SLOW" checkout -q -- .; slow update
+git -C "$FAST" push -q -f origin main
+slow update --from "$DRIVE/images" --stable; code=$?; check "not two places at once, whichever comes first" '[ $code -ne 0 ] && grep -q Usage <<<"$out"'
+
 # A new server, from a clone.
 NEW="$WORK/new"; cp "$HERE/../deploy/setup.sh" "$FAST/crates/deploy/"; commit twelve; release v2.1.0; ready HEAD; commit thirteen; ready HEAD; on_master
 new_one() {
-  rm -rf "${NEW:?}" "${BIN:?}/purrlor" "$WORK/env6" "$WORK/label"; git clone -q -b "${1:-master}" "$PUBLISHED" "$NEW" 2>/dev/null; reset_log
+  rm -rf "${NEW:?}" "${BIN:?}/purrlor" "$WORK/env6" "$WORK/label" "$WORK/running" "$WORK/before"; git clone -q -b "${1:-master}" "$PUBLISHED" "$NEW" 2>/dev/null; reset_log
   out="$(env PURRLOR_ENV_FILE="$WORK/env6" SETUP_DOMAIN=new.example SETUP_HTTPS=front SETUP_CALLS=no SETUP_STREAMS=no SETUP_RELAY=none SETUP_ADMIN=luna \
     SETUP_ADMIN_PASSWORD=password1 SETUP_BACKUPS=no SETUP_FIREWALL=no "${@:2}" bash "$NEW/crates/deploy/setup.sh" 2>&1 </dev/null)"
 }

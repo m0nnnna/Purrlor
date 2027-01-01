@@ -47,7 +47,7 @@ cp "$WORK/image.txt" "$TO/image.txt"
 cp "$WORK/deploy/update-from-share.sh" "$PART"
 mv -f "$PART" "$TO/update-from-share.sh"
 # The one before stays, for whoever is reading it or wants it back. Older ones go.
-# shellcheck disable=SC2012 # the names are the ones above
+# shellcheck disable=SC2010,SC2012 # the names are the ones above
 { ls -t "$TO"/purrlor-server-*.tar.gz | grep -vF "/purrlor-server-${COMMIT:0:12}.tar.gz" | tail -n +2 | while IFS= read -r old; do rm -f "$old"; done; } || true
 
 printf '\n  ok   %s, %s MB\n' "$TO" "$(($(stat -c %s "$WORK/image.tar.gz") / 1000000))"

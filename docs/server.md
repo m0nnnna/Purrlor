@@ -71,6 +71,7 @@ wins over what `.env` says. The rest is done on the server.
 | `purrlor update` | The newest Purrlor, downloaded and started (`--check` only looks: exit code 10 means that one is waiting) |
 | `purrlor update --stable`, `--edge` | The same, and from then on it follows the releases, or every change |
 | `purrlor channel` | What it follows, and where its images come from |
+| `purrlor update --back` | Back to the version before, while the new one doesn't answer: see below |
 | `purrlor update --from <folder>` | The same, with an image built on another machine: see below |
 | `purrlor alerts <url>` | A message (ntfy, Discord, Slack) when it is down, the disk is filling or a backup failed |
 | `purrlor user list`, `add`, `reset-password`, `remove-second`, `deactivate`, `admin` | People |
@@ -120,7 +121,18 @@ takes about half an hour until its image is there. Until then `purrlor update` l
 Going from `edge` to `stable` never goes back to something older, since an older server can't read what a newer one did to
 the database. It stays as it is until the next release. `purrlor update --build` builds the image on the server instead, now and from
 then on, and `--stable` or `--edge` goes back to downloading. A fork publishes its own images: put where into
-`crates/deploy/.env`, as `PURRLOR_IMAGE_REPO=ghcr.io/you/purrlor-server`. More in [releases.md](releases.md).
+`crates/deploy/.env`, as `PURRLOR_IMAGE_REPO=ghcr.io/you/purrlor-server` (in small letters). More in [releases.md](releases.md).
+
+**If a new version doesn't answer**, `purrlor update` says so, and `purrlor logs purrlor` shows why. The version before is kept until the new
+one has answered once. `sudo purrlor update --back` goes back to it, with its scripts and settings. The next `purrlor update` takes the newest again, so wait
+until there is one that mends it.
+
+**Going back isn't always possible.** Some versions change the database when they first start, and what came before can't read it then. `--back`
+looks, says so, and changes nothing. Nothing is lost in that case either, but the server stands still until there is a version that mends
+it. An older backup doesn't help: it brings back older data, not an older Purrlor. Once a new version has answered, there is no going back with
+this command at all.
+
+An update that was interrupted (`purrlor update --check` and `purrlor status` say so) is finished by running it again.
 
 ## Building on another machine
 
@@ -187,10 +199,14 @@ sudo purrlor backup copy-to me@host:/path   # and a copy elsewhere, by scp with 
 sudo purrlor restore crates/deploy/backups/<file>
 ```
 
-A restore checks the file first, saves how things are now as `...before-restore...`, and then puts back the
+On Alpine, which has no timers, the time is the one that its cron has for every night: two o'clock. Alerts are looked for every 15 minutes there
+instead of every 5.
+
+A restore checks the file first, and whether this version can read it: a backup of a newer Purrlor than the one that runs here is refused, and it says which
+version it needs. Then it saves how things are now as `...before-restore...`, and then puts back the
 database, the files, your terms and the settings, except what belongs to this machine (ports, addresses, the database's
-password, alerts). Every app then fetches everything again. On a new machine: install with the same name, then
-restore.
+password, alerts). Every app then fetches everything again. On a new machine: install with the same name, and let it
+follow the same as the old one did (`stable` or `edge`), then restore.
 
 ## Moving in from the Matrix Purrlor
 

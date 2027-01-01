@@ -18,6 +18,8 @@ ENV_FILE="${PURRLOR_ENV_FILE:-$DIR/.env}"
 BIN_DIR="${PURRLOR_BIN_DIR:-/usr/local/bin}"
 # shellcheck source=terms.sh
 . "$DIR/terms.sh"
+# shellcheck source=env.sh
+. "$DIR/env.sh"
 # Where new servers find the others, unless whoever sets one up says something else.
 DEFAULT_RELAY=purr.meowops.net
 
@@ -42,17 +44,6 @@ ask() {
 yes_to() {
   ask "$1" "$2 (yes/no)" "$3"
   case "${!1}" in y|yes|Y|Yes) return 0 ;; n|no|N|No) return 1 ;; *) die "$1 is yes or no, not '${!1}'." ;; esac
-}
-
-env_get() { [ -f "$ENV_FILE" ] || return 0; sed -n "s/^$1=//p" "$ENV_FILE" | tail -n1; }
-
-env_set() {
-  local tmp
-  tmp="$(mktemp)"
-  grep -v "^$1=" "$ENV_FILE" > "$tmp" || true
-  printf '%s=%s\n' "$1" "$2" >> "$tmp"
-  cat "$tmp" > "$ENV_FILE"
-  rm -f "${tmp:?}"
 }
 
 # secret KEY -> a new one, unless there is one: running this again keeps what there is.
@@ -92,10 +83,12 @@ for tool in curl openssl git; do have "$tool" || install_packages "$tool" ca-cer
 git_() { git -c safe.directory='*' -C "$DIR" "$@"; }
 CHANNEL="$(env_get PURRLOR_CHANNEL)"
 if [ -z "$(env_get PURRLOR_DOMAIN)" ] && [ -z "${SETUP_IMAGES:-}" ]; then
-  # The newest release that has this server in it.
+  # The newest release that has this server in it, as purrlor looks for it.
   RELEASE=""
   while IFS= read -r tag; do
-    ! git_ cat-file -e "$tag:crates/deploy/setup.sh" 2>/dev/null || { RELEASE="$tag"; break; }
+    git_ cat-file -e "$tag:crates/deploy/setup.sh" 2>/dev/null && [ "v$(git_ show "$tag:VERSION" 2>/dev/null)" = "$tag" ] || continue
+    RELEASE="$tag"
+    break
   done < <(git_ tag -l 'v[0-9]*' --sort=-v:refname 2>/dev/null | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' || true)
   BRANCH="$(git_ rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
   if [ -n "${SETUP_CHANNEL:-}" ] || [ "$BRANCH" = master ] || { [ "$BRANCH" = HEAD ] && [ -n "$RELEASE" ]; }; then
@@ -358,7 +351,7 @@ chmod +x "$DIR/purrlor"
 ln -sfn "$DIR/purrlor" "$BIN_DIR/$NAME"
 echo "  ok   $BIN_DIR/$NAME"
 if yes_to SETUP_BACKUPS "Back up every night?" yes; then
-  "$BIN_DIR/$NAME" backup schedule daily
+  "$BIN_DIR/$NAME" backup schedule daily || warn "Nothing is backed up by itself yet (the reason is above). Everything else is set up."
 fi
 
 say "Done: Purrlor is at $(env_get PURRLOR_ORIGIN)"

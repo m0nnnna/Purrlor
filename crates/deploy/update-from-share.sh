@@ -50,7 +50,7 @@ echo "  ok   $(git_ log -1 --format='%h %s')"
 
 # This one and the one before stay; older ones go. If that fails it is no reason to stop. BusyBox's find, on Alpine,
 # can't say how old a file is.
-# shellcheck disable=SC2012 # push.sh chose the names
+# shellcheck disable=SC2010,SC2012 # push.sh chose the names
 { ls -t "$IMAGES"/purrlor-server-*.tar.gz | grep -vF "/$file" | tail -n +2 | while IFS= read -r old; do rm -f "$old"; done; } || true
 
 exec "$DEPLOY/purrlor" update --from "$IMAGES"

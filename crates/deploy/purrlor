@@ -16,9 +16,14 @@ BACKUP_DIR="${PURRLOR_BACKUP_DIR:-$DIR/backups}"
 STATE_DIR="${PURRLOR_STATE_DIR:-/var/lib/purrlor-next}"
 SYSTEMD_DIR="${PURRLOR_SYSTEMD_DIR:-/etc/systemd/system}"
 CRON_D="${PURRLOR_CRON_D:-/etc/cron.d}"
+PERIODIC="${PURRLOR_PERIODIC:-/etc/periodic}"
 UNIT=purrlor-next
+# How long a server that was just started may take to answer.
+ANSWER_WAIT="${PURRLOR_ANSWER_WAIT:-120}"
 # shellcheck source=terms.sh
 . "$DIR/terms.sh"
+# shellcheck source=env.sh
+. "$DIR/env.sh"
 BACKUP_FORMAT=1
 
 # Settings that describe this machine rather than the server. A restore keeps this one's own, so that a backup from
@@ -35,19 +40,6 @@ die() { warn "$*"; exit 1; }
 
 need_root() {
   [ -n "${PURRLOR_NO_ROOT:-}" ] || [ "$(id -u)" -eq 0 ] || die "This one needs root: sudo $NAME $*"
-}
-
-# env_get KEY -> what .env says, or nothing.
-env_get() { [ -f "$ENV_FILE" ] || return 0; sed -n "s/^$1=//p" "$ENV_FILE" | tail -n1; }
-
-env_set() {
-  local tmp
-  tmp="$(mktemp)"
-  grep -v "^$1=" "$ENV_FILE" > "$tmp" || true
-  printf '%s=%s\n' "$1" "$2" >> "$tmp"
-  cat "$tmp" > "$ENV_FILE"
-  rm -f "${tmp:?}"
-  chmod 600 "$ENV_FILE"
 }
 
 project() { local p; p="${COMPOSE_PROJECT_NAME:-$(env_get COMPOSE_PROJECT_NAME)}"; printf '%s' "${p:-purrlor-next}"; }
@@ -137,6 +129,7 @@ purrlor — look after this Purrlor server
                              downloaded, ready to run
   purrlor update --from DIR  use an image that push.sh put into DIR on a faster machine, now and from then on
   purrlor update --build     build the image on this machine, now and from then on
+  purrlor update --back      go back to the version before, if the new one doesn't answer
   purrlor channel [stable|edge]   what this server follows, or what it follows from the next update on
   purrlor version            the version this server runs
   purrlor doctor             check it from the outside, the way a browser would
@@ -207,6 +200,7 @@ cmd_status() {
   need_root status
   local grace="${1:-0}" lk
   echo "Purrlor $(version_string)"
+  ! halfway || echo "  but the image is still of $(version_string "$(running_commit)"): an update stopped halfway. Finish it: sudo $NAME update"
   compose ps
   echo
   if answers "http://$(here):$(port)/healthz" "$grace"; then echo "  ok   purrlor"; else echo "  FAIL purrlor ('$NAME logs purrlor' shows why)"; return 1; fi
@@ -284,17 +278,21 @@ downloads() { [ -n "$(channel)" ] && [ -z "$(images)" ]; }
 # remote_image COMMIT -> what the image of exactly that commit is called where they are published.
 remote_image() { local repo; repo="$(env_get PURRLOR_IMAGE_REPO)"; printf '%s:sha-%s' "${repo:-$IMAGE_REPO_DEFAULT}" "$1"; }
 
-# newest_release -> the newest one that has this server in it: those before are of the Purrlor before this one.
+# newest_release -> the newest one that has this server in it: those before are of the Purrlor before this one. A tag that
+# isn't what VERSION says is a mistake, of which no release was made either.
 newest_release() {
   local tag
   while IFS= read -r tag; do
-    ! git_ cat-file -e "$tag:crates/deploy/purrlor" 2>/dev/null || { printf '%s' "$tag"; return 0; }
+    git_ cat-file -e "$tag:crates/deploy/purrlor" 2>/dev/null && [ "v$(git_ show "$tag:VERSION" 2>/dev/null)" = "$tag" ] || continue
+    printf '%s' "$tag"
+    return 0
   done < <(git_ tag -l 'v[0-9]*' --sort=-v:refname | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' || true)
 }
 
 fetch_updates() {
   if [ -n "$(channel)" ] || ! git_ symbolic-ref -q HEAD >/dev/null; then
-    git_ fetch --quiet --tags --force origin "+refs/heads/$EDGE:refs/remotes/origin/$EDGE"
+    # A release that was taken back is forgotten here too.
+    git_ fetch --quiet --prune origin "+refs/heads/$EDGE:refs/remotes/origin/$EDGE" '+refs/tags/v*:refs/tags/v*'
   else
     git_ fetch --quiet
   fi || die "Couldn't reach $(git_ remote get-url origin 2>/dev/null || echo origin) to look for updates."
@@ -347,12 +345,41 @@ pull_image() {
   [ "$(image_commit "$image")" != "$1" ] || return 0
   echo "  $image"
   said="$(docker pull -q "$image" 2>&1)" || { warn "Couldn't download it: $(tail -n1 <<<"$said")"; return 1; }
-  [ "$(image_commit "$image")" = "$1" ] || { warn "$image isn't of the commit that it is named after."; return 1; }
+  [ "$(image_commit "$image")" = "$1" ] || { warn "$image isn't of the commit that it is named after."; drop_pulled "$1"; return 1; }
+}
+# Its published name goes, and with it the image, unless it runs here under its own.
+drop_pulled() { docker rmi "$(remote_image "$1")" >/dev/null 2>&1 || true; }
+
+# halfway -> whether the image here is of another version than the scripts and settings. One that doesn't say, or that
+# comes from a folder, can't be told.
+halfway() {
+  local runs head
+  runs="$(running_commit)"; head="$(git_ rev-parse HEAD 2>/dev/null || true)"
+  ! folder && [ -n "$runs" ] && [ -n "$head" ] && [ "$runs" != "$head" ]
+}
+
+# What each version did to the database. An older one can't read what a newer one did.
+MIGRATIONS=crates/server/migrations
+# fits FROM TO -> whether the version TO can go on with a database that FROM had: it knows all that was done to it.
+fits() {
+  local from to
+  from="$(git_ ls-tree --full-tree "$1:$MIGRATIONS" 2>/dev/null)" && to="$(git_ ls-tree --full-tree "$2:$MIGRATIONS" 2>/dev/null)" || return 1
+  ! grep -qvxF -f <(printf '%s\n' "$to") <<<"$from"
+}
+
+# diverged TARGET UPSTREAM -> says what there is to do for a checkout that can't simply move on.
+diverged() {
+  warn "This checkout has commits that $2 doesn't have, so it can't simply move there. 'git -C $DIR log $2..' shows them."
+  if fits HEAD "$1"; then
+    die "If none of them is yours, $2 can go on with this server's database. Make a backup, then: git -C $DIR reset --keep $1, and the same update again."
+  fi
+  die "They changed the database in a way that $2 doesn't know, so it can't run here. This server can move on once there is a version that has them."
 }
 
 cmd_update() {
-  local check=0 upstream target commit usage="Usage: $NAME update [--check] [--stable | --edge] [--build | --from <folder with an image from push.sh>]"
+  local check=0 from="" keep="" upstream target commit usage="Usage: $NAME update [--check] [--stable | --edge] [--build | --from <folder with an image from push.sh>] | --back"
   need_root update
+  [ "$*" != --back ] || { cmd_back; return; }
   while [ $# -gt 0 ]; do
     case "$1" in
       --check) check=1 ;;
@@ -361,12 +388,15 @@ cmd_update() {
       --from)
         case "${2:-}" in /*) ;; *) die "$usage (the folder's full path)" ;; esac
         [ -f "$2/image.txt" ] || die "There's no image in $2. Is the drive connected? crates/deploy/push.sh puts one there, on a faster machine."
-        [ -z "${CHANNEL+x}${IMAGES+x}" ] || die "$usage"
-        IMAGES="${2%/}" CHANNEL=""; shift ;;
+        from="${2%/}"; shift ;;
       *) die "$usage" ;;
     esac
     shift
   done
+  if [ -n "$from" ]; then
+    [ -z "${CHANNEL+x}${IMAGES+x}" ] || die "$usage"
+    IMAGES="$from" CHANNEL=""
+  fi
   fetch_updates
   upstream="$(upstream)" || exit 1
   target="$upstream"
@@ -377,6 +407,10 @@ cmd_update() {
     git_ merge-base --is-ancestor "$target" "$upstream" 2>/dev/null || die "The image is of ${target:0:12}, which isn't on $upstream. Push that branch first."
   fi
   if git_ merge-base --is-ancestor "$target" HEAD; then
+    if [ "$check" -eq 1 ] && halfway; then
+      echo "An update stopped halfway: the image here is of Purrlor $(version_string "$(running_commit)"), and everything else of $(version_string). Finish it: sudo $NAME update"
+      return 10
+    fi
     if [ "$target" = "$upstream" ] || [ "$target" = "$(running_commit)" ]; then
       if [ "$(channel)" = stable ] && ! git_ merge-base --is-ancestor HEAD "$target"; then
         # What a newer one did to the database, an older one can't read.
@@ -393,7 +427,7 @@ cmd_update() {
     fi
     commit="$(git_ rev-parse HEAD)"
   else
-    git_ merge-base --is-ancestor HEAD "$target" || die "This checkout has commits that $upstream doesn't have, so it can't move there. 'git log $upstream..' in $DIR shows them."
+    git_ merge-base --is-ancestor HEAD "$target" || diverged "$target" "$upstream"
     commit="$(git_ rev-parse "$target^{commit}")"
     if [ "$check" -eq 1 ]; then
       if downloads && ! image_ready "$commit"; then
@@ -408,7 +442,15 @@ cmd_update() {
   # Before anything here changes. An image takes a while to be made after each commit.
   if downloads && [ "$commit" != "$(running_commit)" ]; then
     say "Downloading Purrlor $(version_string "$commit")"
-    pull_image "$commit" || die "Nothing was changed. If that version is new, its image may still be being made: try again in half an hour. To build it here instead: $NAME update --build"
+    if ! pull_image "$commit"; then
+      # There is nothing to move to, and what was built here before images said what they are of is as good.
+      if [ "$commit" = "$(git_ rev-parse HEAD)" ] && image_here latest && [ -z "$(running_commit)" ]; then
+        warn "So the image that is here already stays. It was built on this machine."
+        keep=keep
+      else
+        die "Nothing was changed. If that version is new, its image may still be being made: try again in half an hour. To build it here instead: $NAME update --build"
+      fi
+    fi
   fi
   if [ "$commit" != "$(git_ rev-parse HEAD)" ]; then
     if [ -n "$(channel)" ]; then
@@ -416,16 +458,17 @@ cmd_update() {
       git_ -c advice.detachedHead=false checkout --quiet --detach "$commit"
     else
       git_ merge --quiet --ff-only "$target"
-    fi || die "Couldn't move to $target: there are local changes. Check 'git status'."
+    fi || { ! downloads || drop_pulled "$commit"; die "Couldn't move to $target: there are local changes. Check 'git -C $DIR status'."; }
   fi
   [ -z "${CHANNEL+x}" ] || env_set PURRLOR_CHANNEL "$CHANNEL"
   [ -z "${IMAGES+x}" ] || env_set PURRLOR_IMAGES "$IMAGES"
   # This very script may just have been replaced, so carry on in the fresh copy.
-  exec "$DIR/purrlor" update-apply
+  exec "$DIR/purrlor" update-apply $keep
 }
 
-# running_commit -> what the image here was made from, if it came from push.sh or was downloaded.
+# running_commit -> what the image here was made from, if it says so. Those built here do since 2027.
 running_commit() { image_commit "$(project)-purrlor"; }
+image_here() { docker image inspect -f '{{.Id}}' "$(project)-purrlor:$1" >/dev/null 2>&1; }
 image_commit() { docker image inspect -f '{{index .Config.Labels "purrlor.commit"}}' "$1" 2>/dev/null || true; }
 
 # The image that compose would build, made on another machine.
@@ -466,12 +509,12 @@ cmd_get_image() {
     echo "  ok   Purrlor $(version_string) is here already"
   elif downloads && say "The server, already built" && pull_image "$commit"; then
     docker tag "$(remote_image "$commit")" "$(project)-purrlor:latest"
-    docker rmi "$(remote_image "$commit")" >/dev/null 2>&1 || true
+    drop_pulled "$commit"
     echo "  ok   Purrlor $(version_string)"
   else
     ! downloads || warn "Building it on this machine instead, which needs about 4 GB of memory and swap together."
     say "Building (the first time takes a while)"
-    compose build
+    PURRLOR_COMMIT="$commit" compose build || die "Couldn't build it (the error is above). If a server ran here, it goes on running."
   fi
 }
 
@@ -498,17 +541,68 @@ add_streams() {
   echo "  They use the ports $(env_get PURRLOR_RTMP_PORT)/tcp (OBS) and $(env_get PURRLOR_WEBRTC_PORT)/udp (browsers)."
 }
 
+# The image that last answered gets a name of its own, `before`, until the next one answers.
+keep_before() {
+  local runs=""
+  if answers "http://$(here):$(port)/healthz" 0; then
+    # What runs, which isn't what is next if an update stopped halfway. Docker may not know it any more then, and the
+    # name given by that update stays.
+    runs="$(docker inspect -f '{{.Image}}' "$(compose ps -q purrlor 2>/dev/null | head -n1)" 2>/dev/null || true)"
+  elif image_here before; then
+    return 0
+  fi
+  # Before it is replaced: Docker forgets an image that has no name left.
+  docker tag "${runs:-$(project)-purrlor:latest}" "$(project)-purrlor:before" 2>/dev/null || true
+}
+drop_before() {
+  docker rmi "$(project)-purrlor:before" >/dev/null 2>&1 || true
+  docker image prune -f >/dev/null
+}
+
+update_failed() {
+  warn "The new version doesn't answer: '$NAME logs purrlor' shows why."
+  image_here before || exit 1
+  die "The one before is still here. To go back to it, if the database allows that: sudo $NAME update --back"
+}
+
+# update-apply [keep] -> starts what was updated to. With `keep`, the image that is here stays.
 cmd_update_apply() {
   need_root update
-  cmd_get_image
+  keep_before
+  [ "${1:-}" = keep ] || cmd_get_image
   add_streams
   terms_ready
   say "Restarting"
-  compose up -d --remove-orphans
+  compose up -d --remove-orphans || update_failed
+  answers "http://$(here):$(port)/healthz" "$ANSWER_WAIT" || update_failed
   say "Removing images the update left behind"
-  docker image prune -f >/dev/null
+  drop_before
   ! terms_sample || { say "Terms of Service"; terms_say; }
-  cmd_status 120
+  cmd_status
+}
+
+# After an update that doesn't answer: the version before, with its scripts and settings.
+cmd_back() {
+  local before did knew
+  image_here before || die "There is nothing to go back to: the version before is kept only until the new one has answered."
+  before="$(image_commit "$(project)-purrlor:before")"
+  [ -n "$before" ] || die "The image before this one doesn't say which version it is of, so it can't be gone back to."
+  [ "$before" != "$(git_ rev-parse HEAD)" ] || [ "$before" != "$(running_commit)" ] || die "The version before is the same one, so going back wouldn't help. '$NAME logs purrlor' shows what is wrong."
+  git_ merge-base --is-ancestor "$before" HEAD 2>/dev/null || die "The version before (${before:0:12}) isn't one that this checkout came from."
+  database_up
+  did="$(compose exec -T postgres psql -U postgres -tAc 'select coalesce(max(version), 0) from _sqlx_migrations' </dev/null)" || die "Couldn't ask the database how far it is (the error is above). Nothing was changed."
+  knew="$(git_ ls-tree --full-tree --name-only "$before:$MIGRATIONS" | sed -n 's/^0*\([0-9][0-9]*\)_.*/\1/p' | sort -n | tail -n1)"
+  [ "$did" -le "${knew:-0}" ] || die "Going back isn't possible: the new version has changed the database already (step $did), and Purrlor $(version_string "$before") only knows it up to step ${knew:-0}.
+Nothing is lost, and nothing was changed now. Look at '$NAME logs purrlor', and get the next version once there is one: sudo $NAME update"
+  say "Going back to Purrlor $(version_string "$before")"
+  # A branch is moved back, and what follows a channel too. Neither loses anything of one's own.
+  git_ reset --quiet --keep "$before" || die "Couldn't: there are local changes. Check 'git -C $DIR status'."
+  docker tag "$(project)-purrlor:before" "$(project)-purrlor:latest"
+  compose up -d --remove-orphans
+  answers "http://$(here):$(port)/healthz" "$ANSWER_WAIT" || die "It doesn't answer either, so it isn't the version. '$NAME logs purrlor' shows what is wrong."
+  drop_before
+  cmd_status
+  echo "  The next '$NAME update' goes to the newest version again. Wait until there is one that mends it."
 }
 
 # ---------------------------------------------------------------------------
@@ -578,7 +672,9 @@ backup_make() {
     echo "$UNIT-backup $BACKUP_FORMAT"
     echo "created $(date -u +%Y-%m-%dT%H:%M:%SZ)"
     echo "server $(env_get PURRLOR_DOMAIN)"
-    echo "version $(version_string)"
+    echo "version $(version_string "$(runs_here)")"
+    # Whoever restores it needs at least this one.
+    echo "commit $(runs_here)"
   } > "$WORK/MANIFEST"
   (cd "$WORK" && sha256sum -- * > SHA256SUMS)
   # Written under another name and renamed once checked, so a half-written file (a full disk) is never taken for a
@@ -639,6 +735,16 @@ timer_put() {
       "$*" "$calendar" > "$SYSTEMD_DIR/$unit.timer"
     systemctl daemon-reload
     systemctl enable --now "$unit.timer" >/dev/null
+  elif [ -d "$PERIODIC" ]; then
+    # Alpine. Its cron runs what lies in these folders: at two in the morning, or every 15 minutes at most.
+    local period=daily
+    case "$cron" in '*/'*) period=15min ;; esac
+    mkdir -p "$PERIODIC/$period"
+    printf '#!/bin/sh\n# Written by purrlor. Change it with purrlor (purrlor help), not here.\nexport PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n%s"%s" %s >> /var/log/%s.log 2>&1\n' \
+      "${PURRLOR_ENV_FILE:+PURRLOR_ENV_FILE=\"$ENV_FILE\" }" "$DIR/purrlor" "$*" "$UNIT" > "$PERIODIC/$period/$unit"
+    chmod 755 "$PERIODIC/$period/$unit"
+    ! command -v rc-update >/dev/null 2>&1 || { rc-update add crond default && rc-service crond start; } >/dev/null 2>&1 \
+      || warn "Couldn't start cron, so this won't run until it is: rc-update add crond default && rc-service crond start"
   elif [ -d "$CRON_D" ]; then
     printf '# Written by purrlor.\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n%s root "%s" %s >> /var/log/%s.log 2>&1\n' \
       "$cron" "$DIR/purrlor" "$*" "$UNIT" > "$CRON_D/$unit"
@@ -647,7 +753,9 @@ timer_put() {
     die "There's neither systemd nor cron here to run it."
   fi
 }
-timer_has() { [ -f "$SYSTEMD_DIR/$UNIT-$1.timer" ] || [ -f "$CRON_D/$UNIT-$1" ]; }
+# timer_file WHAT -> the file that has it run, if there is one.
+timer_file() { local f; for f in "$SYSTEMD_DIR/$UNIT-$1.timer" "$CRON_D/$UNIT-$1" "$PERIODIC"/*/"$UNIT-$1"; do [ ! -f "$f" ] || { printf '%s' "$f"; return 0; }; done; }
+timer_has() { [ -n "$(timer_file "$1")" ]; }
 timer_drop() {
   local unit="$UNIT-$1"
   if [ -f "$SYSTEMD_DIR/$unit.timer" ]; then
@@ -655,7 +763,7 @@ timer_drop() {
     rm -f "${SYSTEMD_DIR:?}/${unit:?}.timer" "${SYSTEMD_DIR:?}/${unit:?}.service"
     systemctl daemon-reload
   fi
-  rm -f "${CRON_D:?}/${unit:?}"
+  rm -f "${CRON_D:?}/${unit:?}" "${PERIODIC:?}"/*/"${unit:?}"
 }
 
 backup_keep() { local k; k="$(env_get PURRLOR_BACKUP_KEEP)"; echo "${k:-7}"; }
@@ -758,13 +866,31 @@ cmd_backup_copy_to() {
 
 # restore_env FROM -> .env from the backup's settings, except this machine's own.
 restore_env() {
-  local pattern tmp
+  local pattern theirs ours
   pattern="^($(IFS='|'; echo "${MACHINE_KEYS[*]}"))="
-  tmp="$(mktemp)"
-  { grep -vE "$pattern" "$1" || true; grep -E "$pattern" "$ENV_FILE" || true; } > "$tmp"
-  cat "$tmp" > "$ENV_FILE"
-  rm -f "${tmp:?}"
-  chmod 600 "$ENV_FILE"
+  theirs="$(grep -vE "$pattern" "$1")" || [ $? -eq 1 ] || die "Couldn't read the settings in the backup."
+  ours="$(grep -E "$pattern" "$ENV_FILE")" || [ $? -eq 1 ] || die "Couldn't read $ENV_FILE."
+  env_put "$theirs
+$ours"
+}
+
+# runs_here -> the commit of what runs here, as far as anyone can tell.
+runs_here() { local runs; runs="$(running_commit)"; printf '%s' "${runs:-$(git_ rev-parse HEAD 2>/dev/null || true)}"; }
+
+# restore_reads FOLDER -> only if this version can read the database of the backup that is unpacked there.
+restore_reads() {
+  local theirs ours version
+  theirs="$(awk '$1 == "commit" { print $2 }' "$1/MANIFEST")"
+  version="$(awk '$1 == "version" { print $2 }' "$1/MANIFEST")"
+  ours="$(runs_here)"
+  if [ -z "$theirs" ] || [ -z "$ours" ]; then
+    warn "It can't be told whether this backup (of Purrlor ${version:-unknown}) was made by a newer version than the one here ($(version_string)). If it was, Purrlor won't start with it until it is updated."
+    return 0
+  fi
+  ! git_ merge-base --is-ancestor "$theirs" "$ours" 2>/dev/null || return 0
+  ! fits "$theirs" "$ours" || return 0
+  die "This backup needs Purrlor $version or newer (commit ${theirs:0:12}), and $(version_string "$ours") runs here, which can't read its database. Nothing was changed.
+Update this server first: sudo $NAME update. If that isn't new enough, since the backup is of a server that follows every change: sudo $NAME update --edge. Then restore it."
 }
 
 cmd_restore() {
@@ -782,6 +908,7 @@ cmd_restore() {
   format="$(awk -v n="$UNIT-backup" '$1 == n { print $2 }' "$UNPACKED/MANIFEST" 2>/dev/null || true)"
   [ -n "$format" ] || die "$file isn't a backup of this kind of server. One of the Matrix Purrlor goes in with: $NAME import"
   [ "$format" -le "$BACKUP_FORMAT" ] 2>/dev/null || die "This backup was made by a newer Purrlor. Update this one first: sudo $NAME update"
+  restore_reads "$UNPACKED"
   created="$(awk '$1 == "created" { print $2 }' "$UNPACKED/MANIFEST")"
   from="$(awk '$1 == "server" { print $2 }' "$UNPACKED/MANIFEST")"
   database_up
@@ -830,7 +957,7 @@ offline while it runs. How things are now is backed up first, so you can come ba
 
   say "Starting Purrlor"
   compose up -d
-  cmd_status 120
+  cmd_status "$ANSWER_WAIT" || die "Purrlor doesn't answer with what was put back. Go back to how things were with: sudo $NAME restore $undo"
   say "Restored from $file."
   echo "   If something's wrong, go back to how things were: sudo $NAME restore $undo"
 }
@@ -899,7 +1026,7 @@ alert_problems() {
     # Missed altogether: measured from the newest nightly backup, or from when they were turned on.
     newest="$(find "$BACKUP_DIR" -maxdepth 1 -name "$UNIT-auto-*.tar.gz" 2>/dev/null | sort -r | head -n1 || true)"
     ref="$newest"
-    [ -n "$ref" ] || { ref="$SYSTEMD_DIR/$UNIT-backup.timer"; [ -f "$ref" ] || ref="$CRON_D/$UNIT-backup"; }
+    [ -n "$ref" ] || ref="$(timer_file backup)"
     [ -z "$(find "$ref" -mmin +2160 2>/dev/null)" ] || echo "no nightly backup for over a day and a half"
   fi
   if has_profile https; then
@@ -1275,7 +1402,7 @@ main() {
     start) need_root start; compose up -d ;;
     stop) need_root stop; compose stop ;;
     update) cmd_update "$@" ;;
-    update-apply) cmd_update_apply ;;
+    update-apply) cmd_update_apply "$@" ;;
     get-image) cmd_get_image ;;
     channel) cmd_channel "$@" ;;
     version) version_string; echo ;;

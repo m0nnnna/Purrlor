@@ -38,7 +38,8 @@
 name: purrlor-next
 services:
   purrlor:
-    build: { context: .., dockerfile: deploy/Dockerfile, args: { JOBS: "${PURRLOR_BUILD_JOBS:-default}" } }
+    # What it is built from is said by `purrlor`, which looks at it before an update.
+    build: { context: .., dockerfile: deploy/Dockerfile, args: { JOBS: "${PURRLOR_BUILD_JOBS:-default}" }, labels: { purrlor.commit: "${PURRLOR_COMMIT:-}" } }
     restart: unless-stopped
     depends_on: { postgres: { condition: service_healthy } }
     environment:
