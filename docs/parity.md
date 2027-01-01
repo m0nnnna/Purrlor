@@ -126,3 +126,19 @@ The old app's code was gone through once more, screen by screen. What the list a
 
 A background that stays where it is while scrolling is how every picture behind a page is here. Links to a live stream of the
 old app lead to the person's page, since live streams don't come along.
+
+## The fourth comparison (2027-01-01)
+
+### Pages, music, stories and going live
+
+- [x] Songs, albums, pictures, links, friends, Spaces, lists of videos and commissions in the order one likes: by buttons, by
+  Alt and the arrow keys, or by dragging; a song or a picture also goes into another album
+- [x] A stream from the browser shows a picture of itself on cards and in link previews, a new one every minute, until one is chosen
+- [x] Going live starts with the microphone off, and it can be turned on at any time
+- [x] Only the pictures of an album that have a certain tag
+- [x] A link to a whole album of music or pictures, also where old links to albums lead
+- [x] How long an album is, one button that plays it, and a song that pauses when it is pressed again
+- [x] "Fix it" for colours that are hard to read, and the guestbook's count of letters and time until the next
+- [x] A chosen video shows before it is a story, and a video on WATCH is called what its file is called
+- [x] The card of a call on Home joins it, and says that a screen is shared; so does the list of who is in a call
+- [x] As many links, albums and videos in lists on a page as the old app took, texts with all their marks, and songs in AAC or WebM
