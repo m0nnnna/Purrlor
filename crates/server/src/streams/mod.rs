@@ -1091,7 +1091,7 @@ pub async fn public_page(app: &App, db: &mut PgConnection, id: Id) -> Result<Str
     let stream = row.stream(app, &set);
     let said: Vec<Said> = sqlx::query_as(lines!("not l.deleted and not a.public_hidden and a.gone is null order by l.n desc limit $2")).bind(id.0).bind(LINES as i64).fetch_all(&mut *db).await?;
     let (watch, full, replay) = ways(app, &set, db, &stream, Watcher { id: Id::new(), guest: true }).await?;
-    Ok(StreamPage { stream, watch, full, replay, lines: plain(app, said), more: false, at, moderator: false, muted: None, files: Addresses::default() })
+    Ok(StreamPage { stream, watch, full, replay, lines: plain(app, said), more: false, at, moderator: false, muted: None, worn: Vec::new(), files: Addresses::default() })
 }
 
 pub async fn page(app: &App, db: &mut PgConnection, who: &Who, id: Id) -> Result<Answer> {
@@ -1106,7 +1106,7 @@ pub async fn page(app: &App, db: &mut PgConnection, who: &Who, id: Id) -> Result
     let muted = muted.filter(|_| !moderator).map(|until| until.map_or(0, |until| ((until - now()) / 1000).max(1) as u64));
     let (watch, full, replay) = ways(app, &set, db, &stream, Watcher::account(who.account)).await?;
     let lines = lines(app, std::mem::take(&mut said), &mut opens);
-    Ok(Answer::Stream(Box::new(StreamPage { stream, watch, full, replay, lines, more, at, moderator, muted, files: opens.done() })))
+    Ok(Answer::Stream(Box::new(StreamPage { stream, watch, full, replay, lines, more, at, moderator, muted, worn: Vec::new(), files: opens.done() })))
 }
 
 /// The newest lines before a number, newest first, and whether there are more.

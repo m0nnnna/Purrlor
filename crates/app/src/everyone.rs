@@ -124,6 +124,16 @@ pub fn badges(app: App, name: &str) -> Element {
     }
 }
 
+/// What someone who isn't signed in is told of badges: those of the people on the page they look at.
+pub fn wear(app: App, worn: &[(String, Vec<Badge>)]) {
+    let mut all = app.everyone;
+    if worn.iter().any(|(name, badges)| all.peek().worn.get(name) != Some(badges)) {
+        let now = all.peek().clone();
+        let worn = now.worn.clone().into_iter().chain(worn.iter().cloned()).collect();
+        all.set(Rc::new(Everyone { worn, ..Everyone::default() }));
+    }
+}
+
 /// One's own badges: which are worn, and in what order. Nothing for who has none.
 #[component]
 pub fn OwnBadges() -> Element {

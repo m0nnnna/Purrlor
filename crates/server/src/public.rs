@@ -3,7 +3,7 @@
 //!
 //! Everything here is asked of the database again for every request, so that hiding, deleting and switching off
 //! act at once. Every reason for not showing something gives the same answer, that there is nothing.
-use std::{collections::{BTreeMap, HashSet}, path::Path};
+use std::{collections::{BTreeMap, HashMap, HashSet}, path::Path};
 
 use axum::{
     Json,
@@ -11,13 +11,14 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
-use purrlor_protocol::{Address as Opens, Addresses, Code, Embed, File, Id, POSTS, Page, PageBlock, PageStyle, Post, Profile, PublicPosts, PublicProfile, PublicStreams, Online, Shows, Stream, decode, is_hash, shows};
+use purrlor_protocol::{Address as Opens, Addresses, Badge, Code, Embed, File, Id, POSTS, Page, PageBlock, PageStyle, Person, Post, Profile, PublicPosts, PublicProfile, PublicStreams, Online, Shows, Stream, decode, is_hash, shows};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgConnection, types::Uuid};
 
 use crate::{
     App,
     auth::sessions::{Address, SignedIn},
+    directory,
     error::Result,
     pages, posts::{self, Someone, shared, stays},
     read, streams, takedown};
@@ -70,10 +71,28 @@ async fn open(app: &App, db: &mut PgConnection, ids: &[Uuid]) -> Result<Vec<Post
 }
 
 /// Takes out what is for people who are signed in: who was mentioned and is in the pictures, and what someone did themselves.
+/// That it is on top of a profile only the profile says, since that may be off.
 fn bare(post: &mut Post) {
-    (post.liked, post.reposted) = (false, None);
+    (post.liked, post.reposted, post.pinned) = (false, None, false);
     post.mentions.clear();
     post.files.iter_mut().for_each(|file| file.people.clear());
+}
+
+/// Gives these people the colour each chose for their name, and says which badges they wear: what shows beside their
+/// names for people who are signed in.
+async fn dress<'a>(app: &App, db: &mut PgConnection, people: impl IntoIterator<Item = &'a mut Person>) -> Result<Vec<(String, Vec<Badge>)>> {
+    let people: Vec<&mut Person> = people.into_iter().collect();
+    let accounts: Vec<Uuid> = people.iter().map(|person| person.account.0).collect();
+    let colors: HashMap<Uuid, String> = sqlx::query_as("select account, color from profiles where account = any($1) and color <> ''").bind(&accounts).fetch_all(&mut *db).await?.into_iter().collect();
+    for person in people {
+        person.color = colors.get(&person.account.0).cloned();
+    }
+    directory::worn(app, db, &accounts).await
+}
+
+/// Who wrote these posts and what they repost.
+fn writers<'a>(posts: impl IntoIterator<Item = &'a mut Post>) -> impl Iterator<Item = &'a mut Person> {
+    posts.into_iter().flat_map(|post| std::iter::once(&mut post.by).chain(post.original.as_mut().map(|original| &mut original.by)))
 }
 
 /// Addresses that open files for anyone, each named after what shows it.
@@ -113,10 +132,11 @@ impl Files {
     }
 }
 
-fn answer(posts: Vec<Post>, more: bool) -> PublicPosts {
+async fn answer(app: &App, db: &mut PgConnection, mut posts: Vec<Post>, more: bool) -> Result<PublicPosts> {
+    let worn = dress(app, db, writers(&mut posts)).await?;
     let mut files = Files::default();
     posts.iter().for_each(|post| files.post(post));
-    PublicPosts { posts, more, files: files.done() }
+    Ok(PublicPosts { posts, more, worn, files: files.done() })
 }
 
 #[derive(Deserialize)]
@@ -140,7 +160,7 @@ pub async fn feed(State(app): State<App>, Address(address): Address, Query(asked
     let more = ids.len() > POSTS;
     ids.truncate(POSTS);
     let posts = open(&app, &mut db, &ids).await?;
-    Ok(fresh(answer(posts, more)))
+    Ok(fresh(answer(&app, &mut db, posts, more).await?))
 }
 
 async fn one(app: &App, db: &mut PgConnection, id: &str) -> Result<Post> {
@@ -153,7 +173,7 @@ pub async fn post(State(app): State<App>, Address(address): Address, Parts(id): 
     limit(&app, &address)?;
     let mut db = read::still(&app.db).await?;
     let post = one(&app, &mut db, &id).await?;
-    Ok(fresh(answer(vec![post], false)))
+    Ok(fresh(answer(&app, &mut db, vec![post], false).await?))
 }
 
 /// `GET /api/v1/public/online`: how many people of this server have the app open. Never who.
@@ -170,10 +190,11 @@ pub async fn streams(State(app): State<App>, Address(address): Address, Query(as
         Some(name) => Some(found(&app, &mut db, name).await?.person.account),
         None => None,
     };
-    let live = streams::public_list(&app, &mut db, author).await?;
+    let mut live = streams::public_list(&app, &mut db, author).await?;
+    let worn = dress(&app, &mut db, live.iter_mut().map(|stream| &mut stream.by)).await?;
     let mut files = Files::default();
     live.iter().for_each(|stream| files.stream(stream));
-    Ok(fresh(PublicStreams { live, files: files.done() }))
+    Ok(fresh(PublicStreams { live, worn, files: files.done() }))
 }
 
 /// `GET /api/v1/public/streams/<id>`: everything for a stream's page, as `get stream` gives it.
@@ -182,6 +203,7 @@ pub async fn stream(State(app): State<App>, Address(address): Address, Parts(id)
     let id: Id = id.parse().map_err(|_| Code::NotFound)?;
     let mut db = read::still(&app.db).await?;
     let mut page = streams::public_page(&app, &mut db, id).await?;
+    page.worn = dress(&app, &mut db, std::iter::once(&mut page.stream.by).chain(page.lines.iter_mut().map(|line| &mut line.by))).await?;
     let mut files = Files::default();
     files.stream(&page.stream);
     page.lines.iter().for_each(|line| files.add(&line.by.avatar, &format!("stream={id}")));
@@ -198,13 +220,14 @@ struct Found {
     banner: Option<Vec<u8>>,
     page: Option<Vec<u8>>,
     style: Option<Vec<u8>>,
+    pinned: Option<Uuid>,
 }
 
 /// The one question whether there is a page to show, so that nobody of a name and someone who hasn't switched
 /// theirs on take the same work to answer.
 async fn found(app: &App, db: &mut PgConnection, name: &str) -> Result<Found> {
     let found: Option<Found> = sqlx::query_as(concat!(
-        "select a.id as account, a.name, o.display, o.avatar, o.bio, o.color, o.banner, o.page, o.style
+        "select a.id as account, a.name, o.display, o.avatar, o.bio, o.color, o.banner, o.page, o.style, o.pinned
          from accounts a left join profiles o on o.account = a.id where a.name = $1 and ", opted_in!(),
     )).bind(app.stored_name(name)).fetch_optional(db).await?;
     Ok(found.ok_or(Code::NotFound)?)
@@ -213,13 +236,17 @@ async fn found(app: &App, db: &mut PgConnection, name: &str) -> Result<Found> {
 async fn shown(app: &App, db: &mut PgConnection, name: &str) -> Result<PublicProfile> {
     let row = found(app, db, name).await?;
     let banner: Option<File> = row.banner.and_then(|bytes| decode(&bytes).ok());
-    let person = row.person.person(app);
+    let mut person = row.person.person(app);
+    // Of what they have on top there is only what anyone may see, or nothing.
+    let mut pinned = open(app, db, row.pinned.as_slice()).await?.pop().map(|post| Box::new(Post { pinned: true, ..post }));
+    let worn = dress(app, db, std::iter::once(&mut person).chain(writers(pinned.as_deref_mut()))).await?;
     let (page, style) = pages::read(row.page, row.style);
     let mut page = page.for_visitors();
     pages::fill(app, db, person.account, None, &mut page).await?;
     let (mut files, query) = (Files::default(), format!("of={}", person.name.trim_start_matches('@').split(':').next().unwrap_or_default()));
     files.add(&person.avatar, &query);
     files.files(&banner, &query);
+    pinned.iter().for_each(|post| files.post(post));
     files.files(page.files().chain(style.as_deref().and_then(PageStyle::picture)), &query);
     for block in &page.0 {
         if let PageBlock::Friends { people, .. } = block {
@@ -228,8 +255,8 @@ async fn shown(app: &App, db: &mut PgConnection, name: &str) -> Result<PublicPro
             }
         }
     }
-    let profile = Profile { person, bio: row.bio.unwrap_or_default(), color: row.color.unwrap_or_default(), banner, page, style, brought: false, following: false, followers: None, follows: None, waiting: false, pinned: None };
-    Ok(PublicProfile { profile, files: files.done() })
+    let profile = Profile { person, bio: row.bio.unwrap_or_default(), color: row.color.unwrap_or_default(), banner, page, style, brought: false, following: false, followers: None, follows: None, waiting: false, pinned };
+    Ok(PublicProfile { profile, worn, files: files.done() })
 }
 
 /// `GET /api/v1/public/profiles/<name>`
