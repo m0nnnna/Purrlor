@@ -74,12 +74,12 @@ function reader(program, at) {
 
 /** The program without the section that holds its functions' names. */
 function nameless(program) {
-  return Buffer.concat([program.subarray(0, 8), ...sections(program).filter(({ name }) => name !== 'name').map(({ from, end }) => program.subarray(from, end))]);
+  return Buffer.concat([program.subarray(0, 8), ...[...sections(program)].filter(({ name }) => name !== 'name').map(({ from, end }) => program.subarray(from, end))]);
 }
 
 /** Makes sure that no two pieces of data share bytes. */
 function apart(program) {
-  const linking = sections(program).find(({ name }) => name === 'linking');
+  const linking = [...sections(program)].find(({ name }) => name === 'linking');
   const read = reader(program, linking.at);
   read.number();
   const pieces = [];
