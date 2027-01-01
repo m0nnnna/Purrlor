@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AccountKeys, Activity, Addresses, Audience, Audit, Ban, ByteBuf, Comment, Counts, Device, Event, Feed, File, Id, Invite, Kind, Level, Line, LogId, Member, Message, Muted, MyKeys, Notice, Outcome, Page, PageStyle, Permissions, Person, PersonKeys, Poll, Position, Post, Profile, Report, Reported, Rule, Saved, Secret, Signature, Snapshot, Space, Starts, StoriesOf, Stream, StreamNow, StreamPage, StreamSetup, Video, VideoChange};
+use crate::{AccountKeys, Activity, Addresses, Audience, Audit, Ban, ByteBuf, Comment, Counts, Device, Event, Feed, File, Id, Invite, Kind, Level, Line, LogId, Member, Message, Muted, MyKeys, Notice, Outcome, Page, PageStyle, Permissions, Person, PersonKeys, Poll, Position, Post, Profile, Report, Reported, Rule, Saved, Secret, Signature, Snapshot, Space, Starts, StoriesOf, Stream, StreamNow, StreamPage, StreamSetup, Video, VideoChange, Webhook};
 
 /// What an app sends.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -348,6 +348,31 @@ pub enum Action as ReadAction {
     /// The same for this person only. Nobody else is told, and not the author either.
     #[serde(rename = "nsfw.mine")]
     NsfwMine { id: Id, nsfw: bool },
+    /// An address at which something that isn't a person writes into a channel. The app makes the secret in it
+    /// and gives only its SHA-256.
+    #[serde(rename = "webhook.create")]
+    WebhookCreate {
+        space: Id,
+        channel: Id,
+        webhook: Id,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        icon: Option<String>,
+        token: ByteBuf,
+    },
+    /// An empty `icon` takes the picture away.
+    #[serde(rename = "webhook.change")]
+    WebhookChange {
+        space: Id,
+        channel: Id,
+        webhook: Id,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        icon: Option<String>,
+    },
+    #[serde(rename = "webhook.delete")]
+    WebhookDelete { space: Id, channel: Id, webhook: Id },
     /// Puts a message on this person's own list of them, or takes it off. Nobody else is told.
     #[serde(rename = "message.save")]
     MessageSave { space: Id, channel: Id, message: Id, saved: bool },
@@ -578,6 +603,7 @@ impl Action {
             | Self::SpaceWords { space, .. } | Self::MemberNick { space, .. } | Self::MessageReact { space, .. } | Self::MessagePin { space, .. } | Self::PollVote { space, .. } | Self::PollEnd { space, .. } | Self::ReportClose { space: Some(space), .. }
             | Self::MessageSend { space, .. } | Self::MessageEdit { space, .. } | Self::MessageDelete { space, .. } | Self::MessageUnembed { space, .. }
             | Self::EmoteAdd { space, .. } | Self::EmoteRename { space, .. } | Self::EmoteDelete { space, .. } | Self::DmAdd { space, .. }
+            | Self::WebhookCreate { space, .. } | Self::WebhookChange { space, .. } | Self::WebhookDelete { space, .. }
             | Self::NsfwMark { about: Reported::Message { space, .. }, .. } | Self::PostCreate { audience: Audience::Space(space), .. } => Some(space),
             _ => None,
         }
@@ -599,7 +625,7 @@ impl Action {
             Self::MessageSend { files, .. } | Self::CommentCreate { files, .. } => files.iter().map(|file| file.media.as_str()).collect(),
             Self::PostCreate { files, video, .. } => files.iter().chain(video.iter().map(|video| &video.thumbnail)).map(|file| file.media.as_str()).collect(),
             Self::PostEdit { video: Some(video), .. } => video.thumbnail.iter().map(|file| file.media.as_str()).collect(),
-            Self::EmoteAdd { media, .. } | Self::SpaceChange { icon: Some(media), .. } => vec![media],
+            Self::EmoteAdd { media, .. } | Self::SpaceChange { icon: Some(media), .. } | Self::WebhookCreate { icon: Some(media), .. } | Self::WebhookChange { icon: Some(media), .. } => vec![media],
             _ => Vec::new(),
         }
     }
@@ -633,6 +659,9 @@ pub enum Query {
     /// A channel's pinned messages, newest first.
     #[serde(rename = "pins")]
     Pins { space: Id, channel: Id },
+    /// A channel's webhooks, for who may change the channel.
+    #[serde(rename = "webhooks")]
+    Webhooks { space: Id, channel: Id },
     /// The messages this person has saved, last saved first. `before` is the last one's ID of the page before.
     #[serde(rename = "saved")]
     Saved {
@@ -847,6 +876,8 @@ pub enum Answer as ReadAnswer {
     Messages { messages: Vec<Message>, more: bool },
     #[serde(rename = "saved")]
     Saved { saved: Vec<Saved>, more: bool },
+    #[serde(rename = "webhooks")]
+    Webhooks { webhooks: Vec<Webhook> },
     /// `None` if there is none.
     #[serde(rename = "old")]
     Old {

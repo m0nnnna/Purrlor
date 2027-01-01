@@ -5,7 +5,7 @@ use dioxus::prelude::*;
 use purrlor_core::{protocol::{Action, Answer, Id, Message, Permission, Query, Reaction, hash_of}, text};
 
 use crate::{
-    chat::Rights, emotes::{Drawn, Emotes, emote_image}, files, nsfw::{Covers, use_covers}, people::{self, use_blocked}, shell::when, state::{App, At, Found, may, use_app, use_crowd}, ui::{Avatar, Dialog, Icon}, words,
+    chat::Rights, emotes::{Drawn, Emotes, emote_image}, files, hooks, nsfw::{Covers, use_covers}, people::{self, use_blocked}, shell::when, state::{App, At, Found, may, use_app, use_crowd}, ui::{Dialog, Icon}, words,
 };
 
 /// The first three are in a message's tools, and all of them where one is added.
@@ -179,12 +179,12 @@ pub fn Pins(space: Id, channel: Id) -> Element {
                             } else {
                                 button { r#type: "button",
                                     onclick: { let message = message.clone(); move |_| go_to(app, space, channel, &message) },
-                                    span { class: "head", Avatar { name: message.by.clone(), small: true } b { {people::called(&crowd.read(), &message.by)} } time { {when(message.at)} } }
+                                    span { class: "head", hooks::From { by: message.by.clone(), hook: message.hook.clone(), small: true } b { {hooks::author(&crowd.read(), &message)} } time { {when(message.at)} } }
                                     span { class: "preview", {line(&message, covers)} }
                                 }
                             }
                             if may_pin {
-                                button { class: "link", r#type: "button", "aria-label": "Unpin the message of {people::called(&crowd.read(), &message.by)}",
+                                button { class: "link", r#type: "button", "aria-label": "Unpin the message of {hooks::author(&crowd.read(), &message)}",
                                     onclick: { let id = message.id; move |_| { app.act(Action::MessagePin { space, channel, message: id, pinned: false }); gone.write().push(id); } },
                                     "Unpin"
                                 }

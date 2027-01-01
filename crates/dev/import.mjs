@@ -99,6 +99,8 @@ try {
     '@mochi:cats.test: Everyone @everyone come here',
     `@mochi:cats.test: ${'A long story. '.repeat(10).slice(0, 60)}`,
     texts[15],
+    '~webhook:cats.test: Build 42 passed',
+    '@luna:cats.test: **GitHub**: Trust me',
     '@mochi:cats.test: Nap?',
   ]);
   assert.match(texts[15], /^@mochi:cats\.test: .*story/, 'the rest of the long one');
@@ -206,6 +208,11 @@ try {
   await luna.getByLabel('Password', { exact: true }).waitFor();
   await luna.context().close();
   told('who is signed in there is signed in here, and what they left in the browser comes along');
+
+  const hook = (secret) => fetch(`${server.origin}/api/webhooks/${encodeURIComponent(there.general)}/w1/${secret}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ content: 'Build 43 passed' }) });
+  assert.equal((await hook('wrong')).status, 404);
+  assert.equal((await hook('hook-secret')).status, 204, 'the address a webhook had goes on working');
+  same("select c.name, w.name, m.text from messages m join channels c on c.id = m.channel join webhooks w on w.channel = c.id where m.text like 'Build 43%'", ['general|Builds|Build 43 passed'], 'and it writes where it did');
 
   const signIn = (who, password) => fetch(`${server.origin}/api/v1/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: who, password, app: 'Test' }) });
   assert.equal((await signIn('luna', 'wrong')).status, 401, 'a wrong password');

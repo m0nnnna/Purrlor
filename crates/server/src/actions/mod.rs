@@ -3,6 +3,7 @@
 mod channels;
 mod dms;
 mod emotes;
+mod hooks;
 mod marks;
 mod members;
 mod mentions;
@@ -43,6 +44,7 @@ pub struct Stored {
     pub secret: Option<Vec<u8>>,
     pub thread: Option<Uuid>,
     pub marks: Option<Vec<u8>>,
+    pub hook: Option<Vec<u8>>,
 }
 
 pub fn list<T: serde::de::DeserializeOwned>(bytes: Option<Vec<u8>>) -> Vec<T> {
@@ -51,9 +53,9 @@ pub fn list<T: serde::de::DeserializeOwned>(bytes: Option<Vec<u8>>) -> Vec<T> {
 
 impl From<Stored> for Message {
     fn from(row: Stored) -> Self {
-        let Stored { id, n, changed, at, by, text, reply, edited, deleted, files, embeds, mentions, secret, thread, marks } = row;
+        let Stored { id, n, changed, at, by, text, reply, edited, deleted, files, embeds, mentions, secret, thread, marks, hook } = row;
         let marks = marks.and_then(|bytes| decode(&bytes).ok()).unwrap_or_default();
-        Self { id: Id(id), n, changed, at, by, text, reply: reply.map(Id), thread: thread.map(Id), marks, edited, deleted, files: list(files), embeds: list(embeds), mentions: mentions.and_then(|bytes| decode(&bytes).ok()).unwrap_or_default(), secret: secret.and_then(|bytes| decode(&bytes).ok()) }
+        Self { id: Id(id), n, changed, at, by, text, reply: reply.map(Id), thread: thread.map(Id), marks, edited, deleted, files: list(files), embeds: list(embeds), mentions: mentions.and_then(|bytes| decode(&bytes).ok()).unwrap_or_default(), secret: secret.and_then(|bytes| decode(&bytes).ok()), hook: hook.and_then(|bytes| decode(&bytes).ok()) }
     }
 }
 
@@ -188,6 +190,9 @@ impl Doing<'_> {
             Action::ReportCreate { report, about, reason, text } => self.report_create(report, about, &reason, &text).await,
             Action::ReportClose { space, report, outcome } => self.report_close(space, report, outcome).await,
             Action::NsfwMark { about, nsfw } => self.nsfw_mark(about, nsfw).await,
+            Action::WebhookCreate { space, channel, webhook, name, icon, token } => self.webhook_create(space, channel, webhook, name, icon, &token).await,
+            Action::WebhookChange { space, channel, webhook, name, icon } => self.webhook_change(space, channel, webhook, name, icon).await,
+            Action::WebhookDelete { space, channel, webhook } => self.webhook_delete(space, channel, webhook).await,
             Action::NsfwMine { id, nsfw } => self.nsfw_mine(id, nsfw).await,
             Action::MessageSave { space, channel, message, saved } => self.message_save(space, channel, message, saved).await,
             Action::PostHide { post, hidden } => self.post_hide(post, hidden).await,
@@ -195,7 +200,7 @@ impl Doing<'_> {
             Action::StatusSet { status } => self.status_set(status).await,
             Action::MessageSend { space, channel, message, text, reply, thread, poll, files, secret, nsfw } => {
                 let marks = Marks { poll: poll.map(|poll| *poll), nsfw, ..Marks::default() };
-                let new = Message { id: message, n: 0, changed: 0, at: 0, by: self.who.name.clone(), text, reply, thread, marks, edited: false, deleted: false, files, mentions: Default::default(), embeds: Vec::new(), secret };
+                let new = Message { hook: None, id: message, n: 0, changed: 0, at: 0, by: self.who.name.clone(), text, reply, thread, marks, edited: false, deleted: false, files, mentions: Default::default(), embeds: Vec::new(), secret };
                 self.message_send(space, channel, new).await
             }
             Action::MessageUnembed { space, channel, message, url } => self.message_unembed(space, channel, message, url).await,

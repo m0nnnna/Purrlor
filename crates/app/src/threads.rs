@@ -4,7 +4,7 @@ use purrlor_core::{Shown, protocol::{Answer, Id, Message, Query}};
 use serde_json::json;
 
 use crate::{
-    chat::{Composer, Row, Talk, lines}, marks, page::{self, use_page}, people::{self, use_blocked}, state::{use_app, use_crowd}, ui::{Avatar, Dialog, Icon}, words,
+    chat::{Composer, Row, Talk, lines}, hooks, marks, page::{self, use_page}, people::use_blocked, state::{use_app, use_crowd}, ui::{Dialog, Icon}, words,
 };
 
 #[component]
@@ -155,7 +155,7 @@ pub fn ThreadList(space: Id, channel: Id, mark: Option<i64>, onclose: EventHandl
                                         if blocked.read().contains(&message.by) {
                                             span { class: "preview", "Message from someone you blocked" }
                                         } else {
-                                            span { class: "head", Avatar { name: message.by.clone(), small: true } b { {people::called(&crowd.read(), &message.by)} } }
+                                            span { class: "head", hooks::From { by: message.by.clone(), hook: message.hook.clone(), small: true } b { {hooks::author(&crowd.read(), &message)} } }
                                             span { class: "preview", {if message.deleted { "Deleted".into() } else { marks::line(&message, covers) }} }
                                         }
                                         if let Some(replies) = &message.marks.replies {

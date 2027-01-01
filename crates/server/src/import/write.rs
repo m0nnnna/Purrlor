@@ -2,10 +2,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use purrlor_protocol::{
-    Audience, File, Id, LogId, MAX_BIO, MAX_VOICE, MAX_WAVE, Voice, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_EMOTES, MAX_FOLLOWS, MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_CAPTION, MAX_FRIENDS, MAX_LINE_LENGTH, MAX_PAGE_SPACES, MAX_PEOPLE, MAX_PINS, MAX_REACTIONS, MAX_SIGNATURE, MAX_TAGS, MAX_TEXT, MAX_TITLE, MAX_WAIT, MAX_WORD, MAX_WORDS,
+    Audience, File, Id, LogId, MAX_BIO, MAX_VOICE, MAX_WAVE, Voice, Hook, MAX_HOOK_NAME, hash_of, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_EMOTES, MAX_FOLLOWS, MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_CAPTION, MAX_FRIENDS, MAX_LINE_LENGTH, MAX_PAGE_SPACES, MAX_PEOPLE, MAX_PINS, MAX_REACTIONS, MAX_SIGNATURE, MAX_TAGS, MAX_TEXT, MAX_TITLE, MAX_WAIT, MAX_WORD, MAX_WORDS,
     Album, Background, Border, Effect, Fit, Font, Marks, Mentions, Page, PageBlock, PageLink, PageSpace, PageStyle, Permission, Person, Piece, Poll, Reaction, Record, Replies, Shows, Side, Stroke, Track, encode, is_color, is_page_link, is_reaction, shows,
     text::{self as written, Mention},
 };
+use data_encoding::HEXLOWER_PERMISSIVE;
 use serde_json::Value;
 use sqlx::{PgConnection, types::Uuid};
 
@@ -17,6 +18,7 @@ const POST: &str = "xyz.nekous.post";
 const COMMENT: &str = "xyz.nekous.comment";
 const FILES: &str = "xyz.nekous.attachments";
 const SPOILER: &str = "page.codeberg.everypizza.msc4193.spoiler";
+pub const WEBHOOK: &str = "xyz.nekous.webhook";
 const MODERATOR: i64 = 50;
 const ADMIN: i64 = 100;
 
@@ -57,6 +59,8 @@ struct Writer<'a> {
     /// What the old server was called. This one may have another name, and then everyone has.
     was: &'a str,
     spaces: HashMap<String, Id>,
+    /// What wrote for webhooks in the old one: the accounts that Spaces had for calls.
+    hooks: HashSet<&'a str>,
     tally: &'a mut Tally,
 }
 
@@ -64,8 +68,9 @@ pub async fn everything(app: &App, was: &str, world: &World, files: &HashMap<Str
     let thumbnail = thumbnail(app).await?;
     // Files that nothing refers to yet aren't cleared out meanwhile.
     let _keeping = app.files.keeping.read().await;
+    let hooks = world.rooms.values().filter(|room| room.is_space() && world.people.contains_key(room.maker())).filter_map(|room| room.set("xyz.nekous.voice_server")["botUserId"].as_str()).collect();
     let mut tx = app.db.begin().await?;
-    let mut to = Writer { app, db: &mut tx, world, files, people: BTreeMap::new(), was, spaces: HashMap::new(), tally };
+    let mut to = Writer { app, db: &mut tx, world, files, people: BTreeMap::new(), was, spaces: HashMap::new(), hooks, tally };
     to.accounts().await?;
     to.clear().await?;
     for room in world.rooms.values().filter(|room| room.is_space()) {
@@ -109,6 +114,7 @@ struct Line<'a> {
     edited: bool,
     gone: bool,
     marks: Marks,
+    hook: Option<Hook>,
 }
 
 impl<'a> Writer<'a> {
@@ -344,6 +350,7 @@ impl<'a> Writer<'a> {
             }
         }
         self.emotes(space, room, &all).await?;
+        self.webhooks(&all).await?;
         self.messages(space, &all).await
     }
 
@@ -410,6 +417,25 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    /// With the secrets they had, of which only the hashes are known: the addresses go on working.
+    async fn webhooks(&mut self, channels: &[&Room]) -> Result<()> {
+        for room in channels {
+            for event in room.all(WEBHOOK) {
+                let (key, name) = (event.key.as_deref().unwrap_or_default(), say::cut(text_of(&event.content, "name"), MAX_HOOK_NAME));
+                // Taking everything out of one is how it was deleted.
+                let Ok(token) = HEXLOWER_PERMISSIVE.decode(text_of(&event.content, "token_sha256").as_bytes()) else { continue };
+                if name.is_empty() || token.len() != 32 {
+                    continue;
+                }
+                self.tally.found("webhooks", 1);
+                let icon = self.picture(&event.content["avatar_url"]);
+                sqlx::query("insert into webhooks (id, channel, name, icon, token, made_by, at) values ($1, $2, $3, $4, $5, $6, $7)")
+                    .bind(super::webhook_of(&room.id, key).0).bind(uuid(&room.id)).bind(name).bind(icon.as_ref().map(File::hash)).bind(token).bind(self.local(&event.by)).bind(event.at).execute(&mut *self.db).await?;
+            }
+        }
+        Ok(())
+    }
+
     async fn emotes(&mut self, space: Id, room: &Room, channels: &[&Room]) -> Result<()> {
         let mut taken = HashSet::new();
         for event in room.all(EMOTES).into_iter().chain(channels.iter().flat_map(|channel| channel.all(EMOTES))) {
@@ -455,12 +481,12 @@ impl<'a> Writer<'a> {
                 let (mentions, mentioned) = self.mentions(space, &members, said, line.everyone);
                 let files = (first && !line.files.is_empty()).then(|| encode(&line.files));
                 let marks = first.then_some(&line.marks).filter(|marks| !marks.is_empty());
-                sqlx::query("insert into messages (id, channel, n, changed, at, by, text, reply, edited, deleted, files, linked, mentions, mentioned, thread, marks, pinned, replied) values ($1, $2, $3, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)")
+                sqlx::query("insert into messages (id, channel, n, changed, at, by, text, reply, edited, deleted, files, linked, mentions, mentioned, thread, marks, pinned, replied, hook) values ($1, $2, $3, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)")
                     .bind(message.0).bind(line.channel.0).bind(n).bind(line.at).bind(&line.by).bind(said).bind(line.reply.filter(|_| first).map(uuid)).bind(line.edited).bind(line.gone).bind(files)
-                    .bind(written::has_link(said)).bind(mentions).bind(mentioned).bind(line.thread.map(uuid)).bind(marks.map(encode)).bind(marks.is_some_and(|marks| marks.pinned)).bind(marks.and_then(|marks| marks.replies).map(|replies| replies.at))
+                    .bind(written::has_link(said)).bind(mentions).bind(mentioned).bind(line.thread.map(uuid)).bind(marks.map(encode)).bind(marks.is_some_and(|marks| marks.pinned)).bind(marks.and_then(|marks| marks.replies).map(|replies| replies.at)).bind(line.hook.as_ref().map(encode))
                     .execute(&mut *self.db).await?;
                 if first {
-                    let shown: Vec<&str> = line.files.iter().map(File::hash).chain(line.emotes.iter().map(String::as_str)).collect();
+                    let shown: Vec<&str> = line.files.iter().map(File::hash).chain(line.emotes.iter().map(String::as_str)).chain(line.hook.iter().filter_map(|hook| hook.icon.as_deref()).map(hash_of)).collect();
                     if !shown.is_empty() {
                         sqlx::query("insert into message_media (message, hash, embed) select $1, unnest($2::text[]), false on conflict do nothing").bind(message.0).bind(shown).execute(&mut *self.db).await?;
                     }
@@ -529,9 +555,13 @@ impl<'a> Writer<'a> {
             if content["msgtype"] == "m.emote" {
                 text = format!("*{}*", text.trim());
             }
-            let sender = text_of(&content["com.beeper.per_message_profile"], "displayname");
-            if !sender.is_empty() {
-                text = format!("**{}**: {text}", say::cut(sender, 80).replace('*', ""));
+            let profile = &content["com.beeper.per_message_profile"];
+            let sender = say::cut(text_of(profile, "displayname"), MAX_HOOK_NAME);
+            // Anyone could put such a name on what they say. Only what wrote for webhooks is believed.
+            let hook = Some(&event.by).filter(|by| self.hooks.contains(by.as_str()) && !sender.is_empty())
+                .map(|_| Hook { id: super::webhook_of(&room.id, text_of(content, WEBHOOK)), name: sender.clone(), icon: self.picture(&profile["avatar_url"]).map(|file| file.media) });
+            if hook.is_none() && !sender.is_empty() {
+                text = format!("**{}**: {text}", sender.replace('*', ""));
             }
             // A picture that was covered there stays covered here.
             let mut marks = Marks { nsfw: poll.is_none() && file.is_some() && content[SPOILER] == true, ..Marks::default() };
@@ -545,7 +575,7 @@ impl<'a> Writer<'a> {
             let reply = relates["m.in_reply_to"]["event_id"].as_str().filter(|_| relates["is_falling_back"] != true);
             let emotes = say::emotes(text_of(content, "formatted_body")).into_iter().filter_map(|(_, address)| self.file(&address)).map(|file| file.hash().to_owned()).collect();
             lines.push(Line {
-                event: &event.id, channel, at: event.at, by: self.full(&event.by), text, files: file.into_iter().collect(), emotes,
+                event: &event.id, channel, at: event.at, by: if hook.is_some() { Hook::author(&self.app.config.domain) } else { self.full(&event.by) }, hook, text, files: file.into_iter().collect(), emotes,
                 everyone: content["m.mentions"]["room"] == true, reply, thread, edited: said.edited, gone: false, marks,
             });
         }
@@ -553,7 +583,7 @@ impl<'a> Writer<'a> {
         let there: HashSet<&str> = lines.iter().map(|line| line.event).collect();
         let roots: BTreeSet<&str> = lines.iter().filter_map(|line| line.thread).filter(|root| !there.contains(root)).collect();
         for event in room.history.iter().filter(|event| roots.contains(event.id.as_str()) && event.key.is_none()) {
-            lines.push(Line { event: &event.id, channel, at: event.at, by: self.full(&event.by), text: String::new(), files: vec![], emotes: vec![], everyone: false, reply: None, thread: None, edited: false, gone: true, marks: Marks::default() });
+            lines.push(Line { event: &event.id, channel, at: event.at, by: self.full(&event.by), text: String::new(), files: vec![], emotes: vec![], everyone: false, reply: None, thread: None, edited: false, gone: true, marks: Marks::default(), hook: None });
         }
         let at: HashMap<&str, usize> = lines.iter().enumerate().map(|(at, line)| (line.event, at)).collect();
         let inside: Vec<bool> = lines.iter().map(|line| line.thread.is_some()).collect();
@@ -1117,7 +1147,7 @@ impl<'a> Writer<'a> {
 
     /// Counts what is here now, from the tables themselves.
     async fn count(&mut self) -> Result<()> {
-        const HERE: [(&str, &str); 16] = [
+        const HERE: [(&str, &str); 17] = [
             ("accounts", "select count(*) from old_people"),
             ("Spaces", "select count(*) from old_spaces"),
             ("members", "select count(*) from members m join old_spaces o on o.space = m.space"),
@@ -1132,6 +1162,7 @@ impl<'a> Writer<'a> {
             ("comments", "select count(*) from comments c join posts p on p.id = c.post join old_people o on o.account = p.account"),
             ("follows", "select count(*) from follows f join old_people o on o.account = f.account"),
             ("blocks", "select count(*) from blocks b join old_people o on o.account = b.account"),
+            ("webhooks", "select count(*) from webhooks w join channels c on c.id = w.channel join old_spaces o on o.space = c.space"),
             ("saved messages", "select count(*) from saved s join old_people o on o.account = s.account"),
             ("files", "select count(*) from old_files where address = any($1)"),
         ];

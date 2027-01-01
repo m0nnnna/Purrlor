@@ -186,7 +186,7 @@ async fn a_server_that_lies_changes_nothing_that_isnt_its_own(db: PgPool) {
 
     // Now it lies. After each, the Space of its own is begun again, in case that was given up.
     let by = rogue.eve();
-    let words = |id: Id, n: i64| Message { id, n, changed: n, at: now() * 1000, by: "@mochi:purr.example".into(), text: "a lie".into(), reply: None, edited: false, thread: None, marks: Default::default(), deleted: false, files: vec![], mentions: Mentions::default(), embeds: vec![], secret: None };
+    let words = |id: Id, n: i64| Message { hook: None, id, n, changed: n, at: now() * 1000, by: "@mochi:purr.example".into(), text: "a lie".into(), reply: None, edited: false, thread: None, marks: Default::default(), deleted: false, files: vec![], mentions: Mentions::default(), embeds: vec![], secret: None };
     let event = |n: i64, channel: Option<Id>, change: Change| {
         let (kind, data) = change.parts();
         Event { n, at: now() * 1000, by: by.name.clone(), channel, kind, data }
@@ -418,7 +418,7 @@ async fn what_a_server_says_twice_or_out_of_date_counts_once(db: PgPool) {
     begin(&mut rogue).await;
 
     let (id, name) = (Id::new(), rogue.eve.name.clone());
-    let message = |changed: i64, text: &str| Message { thread: None, marks: Default::default(), id, n: 11, changed, at: now() * 1000, by: name.clone(), text: text.into(), reply: None, edited: changed > 11, deleted: false, files: vec![], mentions: Mentions::default(), embeds: vec![], secret: None };
+    let message = |changed: i64, text: &str| Message { hook: None, thread: None, marks: Default::default(), id, n: 11, changed, at: now() * 1000, by: name.clone(), text: text.into(), reply: None, edited: changed > 11, deleted: false, files: vec![], mentions: Mentions::default(), embeds: vec![], secret: None };
     let event = |n: i64, change: Change| {
         let (kind, data) = change.parts();
         Event { n, at: now() * 1000, by: name.clone(), channel: Some(lair), kind, data }

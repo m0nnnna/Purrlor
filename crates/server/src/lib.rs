@@ -9,6 +9,7 @@ mod embed;
 mod error;
 mod guard;
 mod here;
+mod hooks;
 mod hub;
 mod import;
 mod live;
@@ -226,6 +227,8 @@ impl App {
             .route("/api/v1/streams/whip/{account}", post(streams::whip).options(streams::preflight))
             .route("/api/v1/streams/whip/{account}/{session}", patch(streams::whip_on).delete(streams::whip_on).options(streams::preflight))
             .nest("/api/v1/push", push::routes())
+            .route("/api/v1/webhooks/{id}/{token}", post(hooks::post))
+            .route("/api/webhooks/{room}/{id}/{token}", post(hooks::post_old))
             .route("/api/v1/media", post(media::upload).options(media::preflight))
             .route("/media/{server}/{hash}", get(media::serve))
             .merge(peers::routes())

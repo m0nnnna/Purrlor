@@ -1113,7 +1113,7 @@ impl Engine {
                 && let Some(account) = change.account()?
                 && change.held(*channel)?.is_some_and(|held| held.start || n >= held.low)
             {
-                let message = Message { id: *id, n, changed: n, at: pending.at, by: account.name, text: text.clone(), reply: *reply, thread: *root, marks: Marks { poll: poll.as_deref().cloned(), nsfw: *nsfw, ..Marks::default() }, edited: false, deleted: false, files: files.clone(), embeds: Vec::new(), mentions: Default::default(), secret: secret.clone() };
+                let message = Message { hook: None, id: *id, n, changed: n, at: pending.at, by: account.name, text: text.clone(), reply: *reply, thread: *root, marks: Marks { poll: poll.as_deref().cloned(), nsfw: *nsfw, ..Marks::default() }, edited: false, deleted: false, files: files.clone(), embeds: Vec::new(), mentions: Default::default(), secret: secret.clone() };
                 if let Some(thread) = thread {
                     thread.add(&message);
                 }

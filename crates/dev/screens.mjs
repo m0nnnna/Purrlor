@@ -2099,6 +2099,43 @@ const parts = {
     await mira.locator('.members section[data-out] .member').filter({ hasText: 'nori' }).waitFor({ timeout: 15_000 });
   },
 
+  // A program that writes into a channel.
+  async webhooks() {
+    const fig = await signUp('figwort');
+    await makeSpace(fig, 'Workshop');
+    const sage = await signUp('speedwell');
+    await join_(sage, await invite(fig));
+    await button(fig, 'Settings of general').click();
+    await fig.getByRole('tab', { name: 'Webhooks' }).click();
+    await field(fig, "A new webhook's name").fill('Builds');
+    const chooser = fig.waitForEvent('filechooser');
+    await button(fig, 'Choose a picture (optional)').click();
+    await (await chooser).setFiles({ name: 'crane.png', mimeType: 'image/png', buffer: png(64, 64) });
+    await fig.getByText('crane.png', { exact: true }).waitFor();
+    await button(fig, 'Make the webhook').click();
+    const address = await fig.locator('.made-hook .address').textContent();
+    await fig.locator('.hook', { hasText: 'made by figwort' }).waitFor();
+    await shot(fig, 'webhooks-made');
+    const post = (body, to = address) => fetch(to, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    assert(address.startsWith(origin), address);
+    assert.equal((await post({ content: 'x' }, `${address}0`)).status, 404);
+    assert.equal((await post({ content: 'Build **42** passed' })).status, 204);
+    assert.equal((await post({ content: 'Build 43 passed' })).status, 204);
+    assert.equal((await post({ text: 'A new star', username: 'speedwell' })).status, 204);
+    // It says what wrote it, also when that calls itself what somebody here is called.
+    const star = sage.locator('.line', { hasText: 'A new star' });
+    await star.locator('.app-tag').waitFor();
+    assert.equal(await sage.locator('.line .app-tag').count(), 2, 'those of one name are together');
+    await star.hover();
+    assert.equal(await star.getByRole('button', { name: /^(Edit|Delete|Report)$/ }).count(), 0);
+    await shot(sage, 'webhooks-said');
+    await sage.reload();
+    await star.locator('.app-tag').waitFor();
+    await button(fig, 'Delete Builds').click();
+    await button(fig, 'Delete the webhook').click();
+    await eventually(async () => (await post({ content: 'x' })).status === 404, 'its address is dead');
+  },
+
   // Voice messages, and sending messages on: between channels, into a DM and out of one.
   async spoken() {
     const on = await chromium.launch({ channel: 'chromium', args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--mute-audio'] });

@@ -14,7 +14,7 @@ struct Test {
 }
 
 fn message(n: i64, text: &str) -> Message {
-    Message { id: Id::new(), n, changed: n, at: n, by: "@luna:purr.example".into(), text: text.into(), reply: None, edited: false, thread: None, marks: Default::default(), deleted: false, files: vec![], embeds: vec![], mentions: Mentions::default(), secret: None }
+    Message { hook: None, id: Id::new(), n, changed: n, at: n, by: "@luna:purr.example".into(), text: text.into(), reply: None, edited: false, thread: None, marks: Default::default(), deleted: false, files: vec![], embeds: vec![], mentions: Mentions::default(), secret: None }
 }
 
 fn role(id: Id, position: i64, can: &[Permission]) -> Role {
@@ -672,7 +672,7 @@ fn a_saved_copy_from_before_files_is_brought_up_to_date() {
     drop(Store::open(&path).unwrap());
     // As version 1 left it.
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; alter table messages drop column thread; alter table messages drop column marks; alter table messages drop column secret; drop table kept; drop table pins; drop table posts_at; alter table messages drop column files; alter table messages drop column embeds; drop table emotes; alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; drop table calls; pragma user_version = 1; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; alter table messages drop column hook; alter table messages drop column thread; alter table messages drop column marks; alter table messages drop column secret; drop table kept; drop table pins; drop table posts_at; alter table messages drop column files; alter table messages drop column embeds; drop table emotes; alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; drop table calls; pragma user_version = 1; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     let store = Store::open(&path).unwrap();
     assert_eq!(store.note("at").unwrap().as_deref(), Some("here"));
@@ -686,7 +686,7 @@ fn a_saved_copy_from_before_calls_is_brought_up_to_date() {
     let path = folder.path().join("store.db");
     drop(Store::open(&path).unwrap());
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; alter table messages drop column thread; alter table messages drop column marks; alter table messages drop column secret; drop table kept; drop table pins; drop table posts_at; drop table calls; pragma user_version = 3; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; alter table messages drop column hook; alter table messages drop column thread; alter table messages drop column marks; alter table messages drop column secret; drop table kept; drop table pins; drop table posts_at; drop table calls; pragma user_version = 3; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     let mut store = Store::open(&path).unwrap();
     assert_eq!(store.note("at").unwrap().as_deref(), Some("here"));
@@ -736,7 +736,7 @@ fn a_saved_copy_from_before_notifications_is_brought_up_to_date() {
     drop(Store::open(&path).unwrap());
     // As version 2 left it.
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; alter table messages drop column thread; alter table messages drop column marks; alter table messages drop column secret; drop table kept; drop table pins; drop table posts_at; alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; drop table calls; pragma user_version = 2; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; alter table messages drop column hook; alter table messages drop column thread; alter table messages drop column marks; alter table messages drop column secret; drop table kept; drop table pins; drop table posts_at; alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; drop table calls; pragma user_version = 2; insert into notes values ('at', 'here')").unwrap();
     db.execute("insert into messages (id, channel, n, changed, at, author, text, edited, deleted) values (?1, ?2, 1, 1, 1, '@luna:x', 'old', 0, 0)", [vec![1u8; 16], vec![2u8; 16]]).unwrap();
     drop(db);
     let mut store = Store::open(&path).unwrap();
@@ -828,7 +828,7 @@ fn a_saved_copy_from_before_posts_is_brought_up_to_date() {
     let space = Id::new();
     drop(Store::open(&path).unwrap());
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; alter table messages drop column thread; alter table messages drop column marks; drop table posts_at; pragma user_version = 5; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; alter table messages drop column hook; alter table messages drop column thread; alter table messages drop column marks; drop table posts_at; pragma user_version = 5; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     let store = Store::open(&path).unwrap();
     assert_eq!(store.note("at").unwrap().as_deref(), Some("here"), "nothing was thrown away");
@@ -925,7 +925,7 @@ fn a_saved_copy_from_before_threads_is_brought_up_to_date() {
     let path = dir.path().join("purrlor.db");
     drop(Store::open(&path).unwrap());
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; alter table messages drop column thread; alter table messages drop column marks; pragma user_version = 6; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; alter table messages drop column hook; alter table messages drop column thread; alter table messages drop column marks; pragma user_version = 6; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     let store = Store::open(&path).unwrap();
     assert_eq!(store.note("at").unwrap().as_deref(), Some("here"), "nothing was thrown away");
@@ -938,7 +938,7 @@ fn a_saved_copy_from_before_covers_is_brought_up_to_date() {
     let path = dir.path().join("purrlor.db");
     drop(Store::open(&path).unwrap());
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop table nsfw_mine; drop table saved; pragma user_version = 7; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("drop table nsfw_mine; drop table saved; alter table messages drop column hook; pragma user_version = 7; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     for _ in 0..2 {
         let store = Store::open(&path).unwrap();
@@ -1083,7 +1083,7 @@ fn a_saved_copy_from_before_saved_messages_is_brought_up_to_date() {
     let path = folder.path().join("purrlor.db");
     drop(Store::open(&path).unwrap());
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop table saved; pragma user_version = 8; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("drop table saved; alter table messages drop column hook; pragma user_version = 8; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     let store = Store::open(&path).unwrap();
     assert_eq!(store.note("at").unwrap().as_deref(), Some("here"), "nothing was thrown away");

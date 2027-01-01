@@ -301,6 +301,28 @@ a post or comment in that Space that has one of them is refused with `blocked_wo
 which. Capitals, accents and what stands between the words of a phrase don't matter, and only whole words count. Who may
 delete messages may say them. `get words` answers those who may change them, and nobody else is told of the list.
 
+### Webhooks
+
+An address at which something that isn't a person, such as GitHub or a monitor, writes into a channel:
+
+```sh
+curl -H 'Content-Type: application/json' -d '{"content": "Build 42 passed", "username": "GitHub"}' \
+  https://purr.example/api/v1/webhooks/<webhook>/<secret>
+```
+
+It takes Discord's shape (`content`, and a `username` for this one message) or Slack's (`text`), so what posts to either works.
+Nothing else of theirs is read. The answer is `204`, `400` for nothing to say, `413` for more than a message can hold,
+`404` for a wrong address or secret alike, and `429` after 10 at once or 30 a minute.
+
+- `webhook.create { space, channel, webhook, name, icon?, token }`, `webhook.change { …, name?, icon? }` and `webhook.delete`,
+  with `channel.manage` there. The app draws the secret and sends only its SHA-256 as `token`, so nobody can read an address
+  later, and the app shows it once. `get webhooks { space, channel }` answers those who may change them. A Space on another server has
+  its webhooks there. Not in a DM: what comes in isn't encrypted.
+- Its messages have `hook { id, name, icon? }`, and `by` is `~webhook:purr.example`, which can't be anyone's name. So nobody can edit
+  them, and whoever may delete others' messages can delete them. Apps mark them, so that one named like a person isn't taken for one.
+- They count as unread, and mention and ring nobody.
+- A webhook of the old Purrlor goes on at the address it had: `/api/webhooks/<room>/<webhook>/<token>`.
+
 ### Reports
 
 `report.create { report, about, reason, text }` tells those who look after a place of something in it: `about` is a
@@ -1305,6 +1327,8 @@ and deletes what was copied from it.
 | Stories | 10 per person, then 3 a minute; 30 at a time, 200 characters |
 | Files in a message, embeds of a message | 10, 3 |
 | Custom emotes in a Space, size of one | 200, 512 KB |
+| Webhooks of a channel, characters in a webhook's name | 10, 80 |
+| Messages of a webhook | 10, then 30 a minute |
 | Searches | 1 a second per person, bursts of 10 |
 | People and roles one message mentions | 25, 10 |
 | Push subscriptions of one person, of one session | 10, 1 |

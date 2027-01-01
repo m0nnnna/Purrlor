@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use ciborium::Value;
 use serde::{Deserialize, Serialize};
 
-use crate::{Dm, Embed, Emote, File, Id, Level, LevelSet, Marks, Mentions, Permissions, PostsAt, Secret, SecurityNote, again, can::Standing};
+use crate::{Dm, Embed, Emote, File, Hook, Id, Level, LevelSet, Marks, Mentions, Permissions, PostsAt, Secret, SecurityNote, again, can::Standing};
 
 /// How far along a log an app is. The epoch goes up when a server is restored from a backup, which makes
 /// the old numbers mean something else.
@@ -338,7 +338,7 @@ pub struct Account {
 }
 
 /// A message as it is now.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     pub id: Id,
     /// Where it stands in its log. Messages are ordered by this and nothing else.
@@ -373,6 +373,9 @@ pub struct Message {
     /// here couldn't be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<Box<Secret>>,
+    /// What wrote it, if no person did. `by` is nobody's name then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hook: Option<Box<Hook>>,
 }
 
 impl Message {

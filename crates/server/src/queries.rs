@@ -1,7 +1,7 @@
 //! What people can look up: lists that aren't kept on every device.
 use std::collections::BTreeMap;
 
-use purrlor_protocol::{Account, AccountKeys, Address, Answer, Asking, Audit, Ban, ByteBuf, Closed, Code, Device, DeviceKeys, Hit, Id, Invite, MAX_PINS, MAX_SEARCH, Message, MyKeys, Outcome, PAGE, Permission, PersonKeys, Query, Report, Reported, Saved, Starts, decode, hash_of, is_hash};
+use purrlor_protocol::{Account, AccountKeys, Address, Answer, Asking, Audit, Ban, ByteBuf, Closed, Code, Device, DeviceKeys, Hit, Id, Invite, MAX_PINS, MAX_SEARCH, Message, MyKeys, Outcome, PAGE, Permission, PersonKeys, Query, Report, Reported, Saved, Starts, Webhook, decode, hash_of, is_hash};
 use sqlx::{FromRow, PgConnection, Postgres, QueryBuilder, types::Uuid};
 
 use crate::{App, actions::Stored, auth::sessions::Who, error::Result, log::now, media, peers, posts::{self, Only}, read::{self, FITS, Here}, stories, streams};
@@ -156,6 +156,15 @@ pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
             let rows = sqlx::query_as("select * from messages where channel = $1 and pinned and n > $2 and not deleted order by n desc limit $3").bind(channel.0).bind(floor).bind(MAX_PINS).fetch_all(&mut *db).await?;
             let (messages, whole) = read::fit(rows, usize::MAX, FITS);
             Ok(Answer::Messages { messages, more: !whole })
+        }
+        Query::Webhooks { space, channel } => {
+            let here = Here::find(app, &mut db, who, space, now()).await?;
+            let there = here.channel(&mut db, channel).await?;
+            here.need(Permission::ChannelManage, Some(&there))?;
+            type Row = (Uuid, String, Option<String>, Option<String>, i64);
+            let rows: Vec<Row> = sqlx::query_as("select w.id, w.name, w.icon, a.name, w.at from webhooks w left join accounts a on a.id = w.made_by where w.channel = $1 order by w.at, w.id").bind(channel.0).fetch_all(&mut *db).await?;
+            let webhook = |(id, name, icon, by, at): Row| Webhook { id: Id(id), name, icon: icon.map(|hash| app.media_name(&hash)), by: by.map(|by| app.full_name(&by)).unwrap_or_default(), at };
+            Ok(Answer::Webhooks { webhooks: rows.into_iter().map(webhook).collect() })
         }
         Query::Saved { before } => {
             let rows: Vec<(Uuid, Uuid, Uuid, i64)> = sqlx::query_as(

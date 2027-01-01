@@ -79,6 +79,11 @@ fn id(what: &str) -> Id {
     Id(uuid::Builder::from_custom_bytes(bytes).into_uuid())
 }
 
+/// The webhook that one of the Purrlor before this one has become, from what its address says.
+pub fn webhook_of(room: &str, key: &str) -> Id {
+    id(&format!("{room} webhook {key}"))
+}
+
 /// The invite that a public Space's join link has become: such a link names the Space's room.
 pub fn invite_of(room: &str) -> Id {
     id(&format!("{room} link"))
@@ -332,7 +337,7 @@ fn wanted(world: &World) -> BTreeMap<String, Want> {
         // Rooms nobody reads don't come along.
         let ours = world.people.contains_key(room.maker());
         if ours && (room.is_space() || !room.history.is_empty()) {
-            room.all(write::EMOTES).into_iter().for_each(|event| wants(&event.content, &room.reader, false, &mut all));
+            room.all(write::EMOTES).into_iter().chain(room.all(write::WEBHOOK)).for_each(|event| wants(&event.content, &room.reader, false, &mut all));
         }
         if ours && room.is_space() {
             wants(room.set("m.room.avatar"), &room.reader, false, &mut all);

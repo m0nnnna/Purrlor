@@ -3,6 +3,7 @@
 mod around;
 mod client;
 mod engine;
+mod hooks;
 mod keys;
 mod net;
 mod old;
@@ -14,6 +15,7 @@ pub mod text;
 pub use around::Writer;
 pub use client::{Client, Options, Status, ThreadShown};
 pub use engine::{Engine, Privacy, Recovery, Verdict};
+pub use hooks::new_secret;
 pub use net::{now, sleep, within};
 pub use old::{OldLine, OldPart, OldPiece, OldShelf, OldTalk, old_id};
 pub use room::Room;

@@ -1309,3 +1309,23 @@ async fn who_is_there_between_servers(db: PgPool) {
     drop((luna, there));
     here.sees("@luna:meow.example", Presence::Offline).await;
 }
+
+#[sqlx::test]
+async fn what_a_webhook_says_is_seen_elsewhere(db: PgPool) {
+    use sha2::{Digest, Sha256};
+    let two = Two::new(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let (space, channel) = mochi.live.space().await;
+    luna.join(space, PURR).await;
+    let icon = upload(&two.purr, &mochi.token, &png(20, 20, 1)).await;
+    let (hook, token) = (Id::new(), Sha256::digest("secret").to_vec());
+    mochi.ok(Action::WebhookCreate { space, channel, webhook: hook, name: "Builds".into(), icon: Some(icon.media.clone()), token: token.into() }).await;
+    let said = reqwest::Client::new().post(format!("http://{}/api/v1/webhooks/{hook}/secret", two.purr.address)).json(&serde_json::json!({ "content": "It is done" })).send().await.unwrap();
+    assert_eq!(said.status().as_u16(), 204);
+    let id = soon("the message", || async { sqlx::query_scalar::<_, sqlx::types::Uuid>("select id from messages where text = 'It is done' and hook is not null").fetch_optional(&two.meow.db).await.unwrap() }).await;
+    let Ok(Answer::Messages { messages, .. }) = luna.live.get(Query::Message { space, channel, message: Id(id) }).await else { panic!() };
+    assert_eq!(messages[0].hook.as_ref().map(|hook| hook.name.as_str()), Some("Builds"));
+    let query = luna.live.address(&icon.media).await.expect("an address");
+    assert_eq!(two.meow.fetch(&icon.media, &query).await.status().as_u16(), 200);
+}

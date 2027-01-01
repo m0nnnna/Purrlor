@@ -163,6 +163,13 @@ export async function fill(at) {
   await mochi.say(general, 'Everyone @room come here', { 'm.mentions': { room: true } });
   await mochi.say(general, `${'A long story. '.repeat(700)}The end.`);
   await luna.keep('xyz.nekous.saved_messages', { items: [{ roomId: general, eventId: sunset, savedAt: 1700000000000 }, { roomId: general, eventId: '$nothing', savedAt: 1700000000001 }] });
+  // A webhook, one that was deleted, and somebody who would like to pass for one.
+  await mochi.state(space, 'xyz.nekous.voice_server', { botUserId: felix.id });
+  await mochi.state(general, 'xyz.nekous.webhook', { name: 'Builds', token_sha256: createHash('sha256').update('hook-secret').digest('hex'), avatar_url: orange }, 'w1');
+  await mochi.state(general, 'xyz.nekous.webhook', {}, 'w2');
+  const named = (displayname) => ({ 'xyz.nekous.webhook': 'w1', 'com.beeper.per_message_profile': { id: 'w1', displayname, avatar_url: orange } });
+  await felix.send(general, 'm.room.message', { msgtype: 'm.notice', body: 'Build 42 passed', ...named('GitHub') });
+  await luna.send(general, 'm.room.message', { msgtype: 'm.notice', body: 'Trust me', ...named('GitHub') });
   const poll = await mochi.send(general, 'org.matrix.msc3381.poll.start', { 'org.matrix.msc1767.text': 'Nap?', 'org.matrix.msc3381.poll.start': { question: { 'org.matrix.msc1767.text': 'Nap?' }, kind: 'org.matrix.msc3381.poll.disclosed', max_selections: 1, answers: [{ id: 'y', 'org.matrix.msc1767.text': 'Yes' }, { id: 'n', 'org.matrix.msc1767.text': 'No' }] } });
   const vote = (who, answers) => who.send(general, 'org.matrix.msc3381.poll.response', { ...about('m.reference', poll), 'org.matrix.msc3381.poll.response': { answers } });
   await vote(luna, ['n']);

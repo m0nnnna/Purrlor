@@ -5,7 +5,7 @@ use dioxus::prelude::*;
 use purrlor_core::{Place, now, protocol::{Action, Answer, Audit, Ban, Channel, Code, Id, Invite, Kind, Permission, Permissions, Query, Role}};
 use serde_json::json;
 
-use crate::{builder::{Arriving, Choose, Got}, emotes::EmoteSettings, social::Emblem, host, notify::LevelPick, reports::Words, page, shell::{Under, when}, state::{Ask, Open, may, use_app}, ui::{Dialog, Field, Icon, Pick, Switch, Tabs, named}, words};
+use crate::{builder::{Arriving, Choose, Got}, emotes::EmoteSettings, social::Emblem, hooks::Webhooks, host, notify::LevelPick, reports::Words, page, shell::{Under, when}, state::{Ask, Open, may, use_app}, ui::{Dialog, Field, Icon, Pick, Switch, Tabs, named}, words};
 
 #[component]
 pub fn SpaceSettings(space: Id) -> Element {
@@ -352,7 +352,13 @@ pub fn ChannelSettings(space: Id, channel: Id) -> Element {
     let (Some(place), Some(there)) = (place(), there) else {
         return rsx! { Dialog { title: "Gone", onclose: move |()| app.close(), p { class: "body", "This channel isn't there any more, or you can't see it." } } };
     };
-    let tabs = if may(&place, Permission::RoleManage, None) { vec!["Overview", "Who may do what"] } else { vec!["Overview"] };
+    let mut tabs = vec!["Overview"];
+    if may(&place, Permission::RoleManage, None) {
+        tabs.push("Who may do what");
+    }
+    if there.kind != Kind::Category && may(&place, Permission::ChannelManage, Some(&there)) {
+        tabs.push("Webhooks");
+    }
     rsx! {
         Dialog { title: there.name.clone(), wide: true, onclose: move |()| app.close(),
             div { class: "settings",
@@ -362,6 +368,8 @@ pub fn ChannelSettings(space: Id, channel: Id) -> Element {
                 div { class: "body",
                     if at() == "Overview" {
                         ChannelForm { space, channel: there, all: all() }
+                    } else if at() == "Webhooks" {
+                        Webhooks { space: place.space.clone(), channel: there }
                     } else {
                         ChannelRoles { place, channel: there }
                     }

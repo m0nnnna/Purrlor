@@ -9,7 +9,7 @@ fn id(n: u128) -> Id {
 }
 
 fn message() -> Message {
-    Message { id: id(9), n: 5, changed: 6, at: 7, by: "@mochi:purr.example".into(), text: "hi".into(), reply: Some(id(8)), edited: true, thread: None, marks: Default::default(), deleted: false, files: vec![a_file()], mentions: Mentions { people: vec!["@tom:purr.example".into()], roles: vec![id(6)], everyone: true }, embeds: vec![an_embed()], secret: Some(secret()) }
+    Message { hook: Some(Box::new(Hook { id: id(5), name: "GitHub".into(), icon: Some("purr.example/x".into()) })), id: id(9), n: 5, changed: 6, at: 7, by: "@mochi:purr.example".into(), text: "hi".into(), reply: Some(id(8)), edited: true, thread: None, marks: Default::default(), deleted: false, files: vec![a_file()], mentions: Mentions { people: vec!["@tom:purr.example".into()], roles: vec![id(6)], everyone: true }, embeds: vec![an_embed()], secret: Some(secret()) }
 }
 
 fn bytes() -> ByteBuf {
@@ -137,6 +137,8 @@ fn every_frame_reads_back() {
     for action in [
         Action::SpaceCreate { space, name: "Cats".into() },
         Action::SpaceChange { space, name: None, description: Some("Meow".into()), public: Some(true), icon: None },
+        Action::WebhookCreate { space, channel: id(2), webhook: id(5), name: "GitHub".into(), icon: None, token: bytes() }, Action::WebhookChange { space, channel: id(2), webhook: id(5), name: None, icon: Some(String::new()) }, Action::WebhookDelete { space, channel: id(2), webhook: id(5) },
+        Action::MessageSave { space, channel: id(2), message: id(9), saved: true },
         Action::SpaceGive { space, account: id(4) },
         Action::SpaceDelete { space },
         Action::SpaceJoin { space, invite: Some(id(5)), server: None },

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use dioxus::prelude::*;
 use purrlor_core::protocol::{Action, Answer, Id, Message, Query, Saved};
 
-use crate::{dms, marks, nsfw::use_covers, people::{self, use_blocked}, shell::when, state::{use_app, use_crowd}, ui::{Avatar, Dialog}, words};
+use crate::{dms, hooks, marks, nsfw::use_covers, people::use_blocked, shell::when, state::{use_app, use_crowd}, ui::Dialog, words};
 
 /// Which ones are saved, for the buttons of a message.
 #[derive(Clone, Copy)]
@@ -88,7 +88,7 @@ pub fn SavedMessages() -> Element {
                                 Some(message) => rsx! {
                                     button { r#type: "button",
                                         onclick: { let message = message.clone(); move |_| marks::go_to(app, one.space, one.channel, &message) },
-                                        span { class: "head", Avatar { name: message.by.clone(), small: true } b { {people::called(&crowd.read(), &message.by)} } time { {when(message.at)} } }
+                                        span { class: "head", hooks::From { by: message.by.clone(), hook: message.hook.clone(), small: true } b { {hooks::author(&crowd.read(), &message)} } time { {when(message.at)} } }
                                         span { class: "where", "{place}" }
                                         span { class: "preview", {marks::line(&message, covers)} }
                                     }

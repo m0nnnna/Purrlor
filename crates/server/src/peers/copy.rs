@@ -3,7 +3,7 @@
 use std::{collections::{BTreeMap, BTreeSet}, sync::Arc, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
-use purrlor_protocol::{Account, Change, Channel, Code, Emote, Event, File, FromPeer, FromServer, Id, InCall, Kind, LogId, MAX_DISPLAY, MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_PEER_FRAME, MAX_REACTIONS, MAX_TEXT, Marks, Member, Mentions, Message, PAGE, PEER_PROTOCOL, PeerAsk, Placed, Position, Rule, Space, State, ToPeer, decode, encode, hash_of, is_hash, is_reaction, text};
+use purrlor_protocol::{Account, Change, Channel, Code, Emote, Event, File, FromPeer, FromServer, Hook, Id, InCall, Kind, LogId, MAX_DISPLAY, MAX_HOOK_NAME, MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_PEER_FRAME, MAX_REACTIONS, MAX_TEXT, Marks, Member, Mentions, Message, PAGE, PEER_PROTOCOL, PeerAsk, Placed, Position, Rule, Space, State, ToPeer, decode, encode, hash_of, is_hash, is_reaction, text};
 use sqlx::{PgConnection, types::Uuid};
 use tokio::time::{Instant, sleep, timeout};
 use tokio_tungstenite::{client_async_tls_with_config, connect_async_with_config, tungstenite::{Message as Frame, client::IntoClientRequest, protocol::WebSocketConfig}};
@@ -408,6 +408,7 @@ pub async fn forget_space(app: &App, domain: &str, space: Id) -> Result<()> {
 /// What of a message can be stored here, and the files it shows.
 pub fn sane(message: &Message) -> bool {
     message.n > 0 && message.changed >= message.n && message.text.chars().count() <= MAX_TEXT && message.files.len() <= 20 && message.embeds.len() <= 20 && message.by.len() <= 400 && sane_marks(&message.marks)
+        && message.hook.as_ref().is_none_or(|hook| hook.name.chars().count() <= MAX_HOOK_NAME && hook.icon.as_ref().is_none_or(|icon| icon.len() <= 400))
 }
 
 fn sane_marks(marks: &Marks) -> bool {
@@ -444,17 +445,18 @@ async fn store_message(app: &App, db: &mut PgConnection, peer: &Peer, space: Id,
         mls.starts = None;
     }
     let done = sqlx::query(
-        "insert into messages (id, channel, n, changed, at, by, text, reply, edited, deleted, files, embeds, linked, mentions, mentioned, secret, thread, marks, pinned, replied) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+        "insert into messages (id, channel, n, changed, at, by, text, reply, edited, deleted, files, embeds, linked, mentions, mentioned, secret, thread, marks, pinned, replied, hook) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
          on conflict (id) do update set changed = $4, text = $7, edited = $9, deleted = $10, files = $11, embeds = $12, linked = $13, mentions = $14, mentioned = $15, secret = $16, marks = $18, pinned = $19, replied = $20
          where messages.channel = $2 and messages.changed < $4",
     ).bind(message.id.0).bind(channel.0).bind(message.n).bind(message.changed).bind(message.at).bind(&message.by).bind(&message.text).bind(message.reply.map(|id| id.0)).bind(message.edited).bind(message.deleted)
         .bind((!message.files.is_empty()).then(|| encode(&message.files))).bind((!message.embeds.is_empty()).then(|| encode(&message.embeds))).bind(text::has_link(&message.text))
         .bind(any.then(|| encode(&message.mentions))).bind(any.then_some(to)).bind(secret.map(|secret| encode(&secret)))
-        .bind(message.thread.map(|id| id.0)).bind(actions::marks(message)).bind(message.marks.pinned).bind(message.marks.replies.map(|replies| replies.at)).execute(&mut *db).await?;
+        .bind(message.thread.map(|id| id.0)).bind(actions::marks(message)).bind(message.marks.pinned).bind(message.marks.replies.map(|replies| replies.at)).bind(message.hook.as_ref().map(|hook| encode::<Hook>(hook))).execute(&mut *db).await?;
     if done.rows_affected() == 0 {
         return Ok(false);
     }
-    show(app, db, peer, message.id, &message.files, false).await?;
+    let icon = message.hook.iter().filter_map(|hook| hook.icon.clone()).map(|media| File { media, kind: "image/png".into(), ..File::default() });
+    show(app, db, peer, message.id, &message.files.iter().cloned().chain(icon).collect::<Vec<_>>(), false).await?;
     show(app, db, peer, message.id, &message.embeds.iter().flat_map(|embed| embed.files()).cloned().collect::<Vec<_>>(), true).await?;
     Ok(true)
 }

@@ -6,9 +6,9 @@ use purrlor_core::{Place, Shown, now, protocol::{Action, Channel, Code, Id, Kind
 use serde_json::json;
 
 use crate::{
-    around::{Seen, Standing, Writers, seen, use_around}, call::{CallBar, Stage, use_calls}, dms, embeds::Embeds, emotes::{self, Drawn, Emotes, Picker, Suggestions}, files::{self, Files},
-    marks::{self, Picking, Reactions}, mentions::{self, Marks, Offers}, nsfw::{Covers, Plate, Tag, Toggle, use_covers}, page::{self, use_page}, people::{self, use_blocked}, polls::{NewPoll, PollCard}, saved::{Kept, use_kept}, shell::icon,
-    state::{Ask, At, Found, Open, color, may, use_app, use_crowd}, threads::{ThreadList, ThreadPanel}, ui::{Avatar, Dialog, Icon}, upload::{Chosen, use_uploads}, voice::Recorder, words,
+    around::{Seen, Standing, Writers, seen, use_around}, call::{CallBar, Stage, use_calls}, dms, embeds::Embeds, emotes::{self, Drawn, Emotes, Picker, Suggestions}, files::{self, Files}, hooks,
+    marks::{self, Picking, Reactions}, mentions::{self, Marks, Offers}, nsfw::{Covers, Plate, Tag, Toggle, use_covers}, page::{self, use_page}, people::use_blocked, polls::{NewPoll, PollCard}, saved::{Kept, use_kept}, shell::icon,
+    state::{Ask, At, Found, Open, color, may, use_app, use_crowd}, threads::{ThreadList, ThreadPanel}, ui::{Dialog, Icon}, upload::{Chosen, use_uploads}, voice::Recorder, words,
 };
 
 /// Drawn before a channel shows. The rest comes once it is on the screen.
@@ -298,7 +298,7 @@ pub fn lines(all: Vec<Shown>, first: bool, mark: Option<i64>) -> Vec<Line> {
         let new_day = before.map_or(first, |before| words::day(before.at) != day);
         // What isn't sent yet has no number, and is one's own.
         let new = mark.is_some_and(|mark| message.n > mark && before.is_some_and(|before| before.n <= mark && before.n > 0));
-        let near = before.is_some_and(|before| before.by == message.by && !before.deleted && (0..TOGETHER).contains(&(message.at - before.at)));
+        let near = before.is_some_and(|before| before.by == message.by && before.hook == message.hook && !before.deleted && (0..TOGETHER).contains(&(message.at - before.at)));
         let follows = near && !new_day && !new && message.reply.is_none();
         let answered = message.marks.replies.as_ref().is_some_and(|replies| read.is_some_and(|read| replies.at > read));
         lines.push(Line { follows, day: new_day.then(|| words::day_name(day, today)), new, answered, seen: Vec::new(), shown });
@@ -552,7 +552,7 @@ pub fn Row(line: Line) -> Element {
     let sheet = use_signal(|| false);
     let mut chosen = talk.chosen;
     let account = crowd.read().0.get(&message.by).map(|member| member.account);
-    let called = people::called(&crowd.read(), &message.by);
+    let called = hooks::author(&crowd.read(), &message);
     let me = app.account().map(|account| account.name).unwrap_or_default();
     let mine = me == message.by;
     let row = talk.row(id);
@@ -614,9 +614,10 @@ pub fn Row(line: Line) -> Element {
                     Quoted { message: reply }
                 }
                 if !follows {
-                    span { class: "face", Avatar { name: message.by.clone() } }
+                    span { class: "face", hooks::From { by: message.by.clone(), hook: message.hook.clone() } }
                     div { class: "head",
                         button { class: "name", title: "{message.by}", style: color().map(|color| format!("--name:{color}")), disabled: account.is_none(), onclick: move |_| if let Some(account) = account { app.show(if talk.dm { Open::Dm(talk.space) } else { Open::Member(talk.space, account) }) }, "{called}" }
+                        if message.hook.is_some() { span { class: "app-tag", "APP" } }
                         time { {words::clock(message.at)} }
                     }
                 } else {
@@ -723,19 +724,19 @@ pub fn Quoted(message: Id) -> Element {
             if hidden {
                 span { "A message from someone you blocked" }
             } else if let Some(message) = found().filter(is_closed) {
-                b { {people::called(&crowd.read(), &message.by)} }
+                b { {hooks::author(&crowd.read(), &message)} }
                 span { "A message this device can't open" }
-            } else if let Some(Message { by, text, deleted, files, .. }) = found() {
-                b { {people::called(&crowd.read(), &by)} }
+            } else if let Some(message) = found() {
+                b { {hooks::author(&crowd.read(), &message)} }
                 span {
-                    if deleted {
+                    if message.deleted {
                         "Deleted"
                     } else if covered {
                         "NSFW"
-                    } else if text.is_empty() {
-                        {files::list(&files)}
+                    } else if message.text.is_empty() {
+                        {files::list(&message.files)}
                     } else {
-                        {text::plain(&text).chars().take(120).collect::<String>()}
+                        {text::plain(&message.text).chars().take(120).collect::<String>()}
                     }
                 }
             } else {
@@ -824,7 +825,8 @@ fn deeds(app: crate::state::App, covers: Covers, talk: Talk, message: &Message, 
         (Deed::Nsfw, marks),
         (Deed::NsfwMine, covers.is_mine(message.id) || !(marks || mine || message.marks.nsfw)),
         (Deed::Delete, mine || can(Permission::MessageDelete)),
-        (Deed::Report, !mine),
+        // There is nobody to report.
+        (Deed::Report, !mine && message.hook.is_none()),
     ];
     all.into_iter().filter_map(|(deed, may)| may.then_some(deed)).collect()
 }
@@ -879,7 +881,7 @@ impl Doing {
             // The server can't read a DM, so what it said goes with the report.
             Deed::Report => app.show(Open::Report(
                 Reported::Message { space, channel, message: id },
-                format!("a message from {}", people::called(&crowd.peek(), &message.by)),
+                format!("a message from {}", hooks::author(&crowd.peek(), message)),
                 talk.dm.then(|| [message.text.clone(), files::list(&message.files)].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n")),
             )),
         }

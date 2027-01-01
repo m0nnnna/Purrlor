@@ -209,7 +209,7 @@ async fn a_server_from_the_future_is_understood(db: PgPool) {
 
     // Events of a kind that doesn't exist, among ones that do.
     mochi.live.open(den, lair, 0).await;
-    let message = |id: Id, n: i64, words: &str| Message { thread: None, marks: Default::default(), id, n, changed: n, at: now() * 1000, by: eve.name.clone(), text: words.into(), reply: None, edited: false, deleted: false, files: vec![], mentions: Mentions::default(), embeds: vec![], secret: None };
+    let message = |id: Id, n: i64, words: &str| Message { hook: None, thread: None, marks: Default::default(), id, n, changed: n, at: now() * 1000, by: eve.name.clone(), text: words.into(), reply: None, edited: false, deleted: false, files: vec![], mentions: Mentions::default(), embeds: vec![], secret: None };
     let event = |n: i64, words: &str| {
         let (kind, data) = Change::MessageNew(message(Id::new(), n, words)).parts();
         Event { n, at: now() * 1000, by: eve.name.clone(), channel: Some(lair), kind, data }

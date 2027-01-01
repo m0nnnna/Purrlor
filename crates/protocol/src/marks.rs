@@ -197,7 +197,7 @@ mod tests {
     const LUNA: &str = "@luna:purr.example";
 
     fn message(n: i64) -> Message {
-        Message { id: Id::new(), n, changed: n, at: n, by: MOCHI.into(), text: "nap?".into(), reply: None, thread: None, edited: false, deleted: false, files: vec![], mentions: Default::default(), embeds: vec![], marks: Marks::default(), secret: None }
+        Message { hook: None, id: Id::new(), n, changed: n, at: n, by: MOCHI.into(), text: "nap?".into(), reply: None, thread: None, edited: false, deleted: false, files: vec![], mentions: Default::default(), embeds: vec![], marks: Marks::default(), secret: None }
     }
 
     #[test]

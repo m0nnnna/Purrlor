@@ -23,6 +23,7 @@ mod files;
 mod forward;
 mod golive;
 mod home;
+mod hooks;
 mod host;
 #[cfg(all(feature = "desktop", not(target_family = "wasm")))]
 mod installed;

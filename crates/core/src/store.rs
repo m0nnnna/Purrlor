@@ -2,7 +2,7 @@
 //! it gets us, so stopping at any moment leaves a copy that is behind and never one that is wrong.
 use std::{cell::{Cell, RefCell}, collections::HashMap, fs, path::Path};
 
-use purrlor_protocol::{Account, Action, Change as What, Channel, Code, Counts, Dm, Emote, Event, Id, InCall, Level, LevelSet, LogId, Marks, Member, Message, Permission, Position, PostsAt, Reported, Role, Secret, SecurityNote, Space, Standing, decode, encode};
+use purrlor_protocol::{Account, Action, Change as What, Channel, Code, Counts, Dm, Emote, Hook, Event, Id, InCall, Level, LevelSet, LogId, Marks, Member, Message, Permission, Position, PostsAt, Reported, Role, Secret, SecurityNote, Space, Standing, decode, encode};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, config::DbConfig, params};
 use uuid::Uuid;
 
@@ -110,9 +110,10 @@ create table blocked (account blob primary key, name text not null) without rowi
 const TO_8: &str = "
 create table nsfw_mine (id blob primary key) without rowid;
 ";
-/// What a copy from before version 9 lacks: which messages are saved.
+/// What a copy from before version 9 lacks: which messages are saved, and what wrote those that no person did.
 const TO_9: &str = "
 create table saved (id blob primary key) without rowid;
+alter table messages add hook blob;
 ";
 
 /// Something waiting to be sent.
@@ -608,7 +609,7 @@ impl Store {
                 // It may be here already, with "done" still to come.
                 Action::MessageSend { message: id, text, reply, thread, poll, files, nsfw, .. } if end == Some(thread) && !all.iter().any(|old| old.message.id == id) => {
                     let marks = Marks { poll: poll.map(|poll| *poll), nsfw, ..Marks::default() };
-                    let mut new = shown(Message { id, n: 0, changed: 0, at, by: me.clone(), text, reply, thread, marks, edited: false, deleted: false, files, embeds: Vec::new(), mentions: Default::default(), secret: None });
+                    let mut new = shown(Message { hook: None, id, n: 0, changed: 0, at, by: me.clone(), text, reply, thread, marks, edited: false, deleted: false, files, embeds: Vec::new(), mentions: Default::default(), secret: None });
                     mark(&mut new);
                     all.push(new);
                 }
@@ -739,6 +740,7 @@ pub fn about(action: &Action) -> (Id, Option<Id>, Option<Id>) {
         Action::SpaceCreate { space, .. } | Action::SpaceChange { space, .. } | Action::SpaceGive { space, .. } | Action::SpaceDelete { space } | Action::SpaceJoin { space, .. } | Action::SpaceLeave { space }
         | Action::ChannelCreate { space, .. } | Action::ChannelChange { space, .. } | Action::ChannelMove { space, .. } | Action::ChannelRole { space, .. } | Action::ChannelDelete { space, .. }
         | Action::RoleCreate { space, .. } | Action::RoleChange { space, .. } | Action::RoleOrder { space, .. } | Action::RoleDelete { space, .. }
+        | Action::WebhookCreate { space, .. } | Action::WebhookChange { space, .. } | Action::WebhookDelete { space, .. }
         | Action::SpaceWords { space, .. } | Action::MemberNick { space, .. } | Action::MemberRole { space, .. } | Action::MemberTimeout { space, .. } | Action::MemberKick { space, .. } | Action::MemberBan { space, .. } | Action::MemberUnban { space, .. }
         | Action::InviteCreate { space, .. } | Action::InviteDelete { space, .. } | Action::EmoteAdd { space, .. } | Action::EmoteRename { space, .. } | Action::EmoteDelete { space, .. }
         | Action::VoiceMute { space, .. } | Action::VoiceMove { space, .. } | Action::DmStart { space, .. } | Action::DmAdd { space, .. }
@@ -789,6 +791,7 @@ fn message(row: &Row) -> Result<Message> {
         embeds: list(row, "embeds")?,
         mentions: row.get::<_, Option<Vec<u8>>>("mentions")?.and_then(|bytes| decode(&bytes).ok()).unwrap_or_default(),
         secret: row.get::<_, Option<Vec<u8>>>("secret")?.and_then(|bytes| decode(&bytes).ok()),
+        hook: row.get::<_, Option<Vec<u8>>>("hook")?.and_then(|bytes| decode(&bytes).ok()),
     })
 }
 
@@ -1063,10 +1066,11 @@ impl Change<'_> {
     /// Stores a message as it is now, unless what is there is newer.
     pub fn set_message(&self, channel: Id, message: &Message) -> Result<()> {
         let mut set = self.0.prepare_cached(
-            "insert into messages (id, channel, n, changed, at, author, text, reply, edited, deleted, files, embeds, mentions, secret, thread, marks) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?16, ?17)
-             on conflict do update set n = ?3, changed = ?4, at = ?5, author = ?6, text = ?7, reply = ?8, edited = ?9, deleted = ?10, files = ?11, embeds = ?12, mentions = ?13, secret = ?14, thread = ?16, marks = ?17 where changed < ?4 or (changed = ?4 and not ?15)",
+            "insert into messages (id, channel, n, changed, at, author, text, reply, edited, deleted, files, embeds, mentions, secret, thread, marks, hook) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?16, ?17, ?18)
+             on conflict do update set n = ?3, changed = ?4, at = ?5, author = ?6, text = ?7, reply = ?8, edited = ?9, deleted = ?10, files = ?11, embeds = ?12, mentions = ?13, secret = ?14, thread = ?16, marks = ?17, hook = ?18 where changed < ?4 or (changed = ?4 and not ?15)",
         )?;
-        let Message { id, n, changed, at, by, text, reply, edited, deleted, files, embeds, mentions, secret, thread, marks } = message;
+        let Message { id, n, changed, at, by, text, reply, edited, deleted, files, embeds, mentions, secret, thread, marks, hook } = message;
+        let hook = hook.as_ref().map(|hook| encode::<Hook>(hook));
         let marks = (!marks.is_empty()).then(|| encode(marks));
         let mentions = (!mentions.is_empty()).then(|| encode(mentions));
         // One that can't be opened doesn't take the place of the same one opened.
@@ -1074,7 +1078,7 @@ impl Change<'_> {
         let secret = secret.as_ref().map(|secret| encode::<Secret>(secret));
         let files = (!files.is_empty()).then(|| encode(files));
         let embeds = (!embeds.is_empty()).then(|| encode(embeds));
-        set.execute(params![id.0, channel.0, n, changed, at, by, text, reply.map(|id| id.0), edited, deleted, files, embeds, mentions, secret, closed, thread.map(|id| id.0), marks]).map(|_| ())
+        set.execute(params![id.0, channel.0, n, changed, at, by, text, reply.map(|id| id.0), edited, deleted, files, embeds, mentions, secret, closed, thread.map(|id| id.0), marks, hook]).map(|_| ())
     }
 
     /// Stores our own message when the server took it, before its event says the same. That event, or a later

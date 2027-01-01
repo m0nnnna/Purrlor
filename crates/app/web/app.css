@@ -326,6 +326,11 @@ time { font: 12px/1.4 var(--mono); color: var(--faint); }
 .things li { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .things li > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .things small { display: block; }
+.things .hook { flex-wrap: wrap; }
+.things .hook .grow { flex: 1; min-width: 120px; overflow-wrap: anywhere; }
+.made-hook { display: grid; gap: 10px; justify-items: start; margin-block: 12px; padding: 12px; border: 1px solid var(--accent); }
+.made-hook .address { overflow-wrap: anywhere; user-select: all; }
+.app-tag { padding: 0 5px; border: 1px solid var(--line); color: var(--faint); font-size: 10px; letter-spacing: .08em; line-height: 16px; }
 .codes { display: grid; gap: 12px; padding: 16px; background: var(--raised); }
 .codes ol { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; font-size: 16px; }
 .qr { width: 220px; max-width: 100%; }
