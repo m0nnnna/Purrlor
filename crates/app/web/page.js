@@ -1334,6 +1334,13 @@ window.purrlor = (() => {
 
   /** One video or sound at a time. The pictures of a call go on whatever else plays. */
   addEventListener('play', (event) => 'who' in event.target.dataset || document.querySelectorAll('video:not([data-who]), audio').forEach((other) => other !== event.target && other.pause()), true);
+  /** A file that plays in a message or a post stops once it is scrolled away. Voice messages go on. */
+  const passing = new IntersectionObserver((all) => all.forEach(({ isIntersecting, target }) => {
+    if (isIntersecting || target === document.pictureInPictureElement) return;
+    target.pause();
+    passing.unobserve(target);
+  }));
+  addEventListener('play', ({ target }) => target.matches('video.video, .sound audio') && passing.observe(target), true);
 
   // --- Videos and stories -------------------------------------------------------------------------------------
   const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
