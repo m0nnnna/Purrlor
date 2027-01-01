@@ -65,7 +65,7 @@ impl Unread {
 fn unread(app: App, me: Id, blocked: &std::collections::BTreeSet<String>) -> Vec<Unread> {
     app.look(|store| {
         let mut all = Vec::new();
-        for (space, badge) in store.dms()? {
+        for (space, badge) in store.listed_dms()? {
             if badge.counts.unread > 0 && store.level(space.id)? != Some(Level::Nothing) && !dms::shut(&space, blocked) {
                 all.push(Unread { space: space.id, channel: badge.channel.id, name: dms::title(&space, me), of: None, count: badge.counts.unread });
             }

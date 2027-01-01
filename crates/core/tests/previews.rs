@@ -33,7 +33,7 @@ impl Side {
         let mut side = Self { engine: Engine::new(Store::in_memory().unwrap(), "test"), me: me.clone(), session: Id::new(), keys: keys.clone(), dm, people: people.to_vec(), looks: vec![], sent: vec![], now: 1000 };
         side.engine.hello(None).unwrap();
         side.take(FromServer::Welcome { protocol: PROTOCOL, session: side.session, features: vec![], time: 0, limits: Limits { message: MAX_TEXT, upload: 1, video: 1 } });
-        let state = Snapshot::Account { account: me.clone(), spaces: vec![dm.0], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![], order: vec![], previews };
+        let state = Snapshot::Account { account: me.clone(), spaces: vec![dm.0], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![], order: vec![], previews, away: BTreeMap::new() };
         side.take(FromServer::Snapshot { log: LogId::Account(me.id), at: Position { epoch: 1, n: 1 }, state });
         let state = Snapshot::Space {
             space: Space { id: dm.0, name: String::new(), description: String::new(), owner: Id::new(), public: false, dm: Some(Dm { pair: true, people: people.to_vec() }), server: None, icon: None, news: 0 },

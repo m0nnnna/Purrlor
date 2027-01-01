@@ -155,6 +155,9 @@ pub enum Action as ReadAction {
     /// The order in which someone wants their Spaces.
     #[serde(rename = "spaces.order")]
     SpacesOrder { spaces: Vec<Id> },
+    /// Takes a DM off one's own list, until something newer than `n`, its newest message, is written in it.
+    #[serde(rename = "dm.away")]
+    DmAway { space: Id, n: i64 },
     /// What someone wants of links, on all their devices.
     #[serde(rename = "previews.set")]
     PreviewsSet(Previews),

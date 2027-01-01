@@ -152,6 +152,9 @@ pub enum Change as ReadChange {
     /// The order in which they want their Spaces. Those that aren't in it come after.
     #[serde(rename = "spaces.ordered")]
     SpacesOrdered { spaces: Vec<Id> },
+    /// They took a DM off their list, until something newer than `n` is in it.
+    #[serde(rename = "dm.away")]
+    DmAway { space: Id, n: i64 },
     /// What they chose about links.
     #[serde(rename = "previews.set")]
     PreviewsSet(Previews),
@@ -500,6 +503,9 @@ pub enum Snapshot as ReadSnapshot {
         order: Vec<Id>,
         #[serde(default)]
         previews: Previews,
+        /// DMs that are off their list, and up to which message.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        away: BTreeMap<Id, i64>,
     },
     /// Only the channels this person can see. `me` is their own membership.
     Space {

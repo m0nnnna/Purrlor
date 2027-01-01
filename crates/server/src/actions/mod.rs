@@ -199,6 +199,7 @@ impl Doing<'_> {
             Action::NewsWrite { space, text, tell } => self.news_write(space, &text, tell).await,
             Action::NewsSeen { space, at } => self.news_seen(space, at).await,
             Action::SpacesOrder { spaces } => self.spaces_order(spaces).await,
+            Action::DmAway { space, n } => self.dm_away(space, n).await,
             Action::PreviewsSet(previews) => self.previews_set(previews).await,
             Action::MessageReact { space, channel, message, what, on } => self.message_react(space, channel, message, what, on).await,
             Action::MessagePin { space, channel, message, pinned } => self.message_pin(space, channel, message, pinned).await,

@@ -243,6 +243,7 @@ fn every_frame_reads_back() {
         Action::NewsWrite { space, text: "Meow".into(), tell: true },
         Action::NewsSeen { space, at: 7 },
         Action::SpacesOrder { spaces: vec![space] },
+        Action::DmAway { space, n: 7 },
         Action::PreviewsSet(Previews { show: LinksAs::Cards, dms: true }),
         Action::ActivitySeen { n: 5 },
         Action::VoiceMove { space, account: id(4), channel: Some(channel) },
@@ -319,7 +320,7 @@ fn every_frame_reads_back() {
     same(FromApp::Typing { space, channel, on: true });
     same(FromApp::Do { id: 1, action: Action::StatusSet { status: Status { state: Presence::Offline, text: "Napping".into(), typing: "purring".into(), receipts: false } } });
     same(FromServer::Notice(Notice { title: "t".into(), body: "b".into(), url: "/s".into(), tag: "c".into(), message: Some(message_id), quiet: true }));
-    let state = Snapshot::Account { account: Account { id: id(4), name: "@mochi:purr.example".into() }, spaces: vec![space], levels: vec![LevelSet { space, channel: None, level: Level::Nothing }], security: vec![SecurityNote { n: 1, at: 2, what: "password".into(), session: None }], blocked: vec![], nsfw: vec![id(21)], saved: vec![], reminders: vec![a_reminder()], order: vec![space], previews: Previews { show: LinksAs::Links, dms: true } };
+    let state = Snapshot::Account { account: Account { id: id(4), name: "@mochi:purr.example".into() }, spaces: vec![space], levels: vec![LevelSet { space, channel: None, level: Level::Nothing }], security: vec![SecurityNote { n: 1, at: 2, what: "password".into(), session: None }], blocked: vec![], nsfw: vec![id(21)], saved: vec![], reminders: vec![a_reminder()], order: vec![space], previews: Previews { show: LinksAs::Links, dms: true }, away: [(space, 7)].into() };
     same(FromServer::Snapshot { log: LogId::Account(id(4)), at: Position { epoch: 1, n: 1 }, state });
 }
 
@@ -357,6 +358,7 @@ fn every_change_reads_back() {
         Change::PostsSeen { space: id(1), n: 5 },
         Change::NewsSeen { space: id(1), at: 7 },
         Change::SpacesOrdered { spaces: vec![id(1)] },
+        Change::DmAway { space: id(1), n: 7 },
         Change::PreviewsSet(Previews { show: LinksAs::Links, dms: false }),
         Change::Level { space: id(1), channel: Some(id(2)), level: None },
     ] {

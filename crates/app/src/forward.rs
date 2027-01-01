@@ -21,7 +21,7 @@ struct Place {
 fn places(app: App, files: bool, blocked: &BTreeSet<String>) -> Places {
     let me = app.account().map(|account| account.id).unwrap_or_default();
     let (mut all, mut direct) = (Places::new(), Vec::new());
-    for space in app.look(|store| store.spaces()).into_iter().chain(app.look(|store| store.dms()).into_iter().map(|(space, ..)| space)) {
+    for space in app.look(|store| store.spaces()).into_iter().chain(app.look(|store| store.listed_dms()).into_iter().map(|(space, ..)| space)) {
         let Some(place) = app.place(space.id) else { continue };
         let fits = |channel: &Channel| channel.kind == Kind::Text && may(&place, Permission::MessageSend, Some(channel)) && (!files || may(&place, Permission::MessageFiles, Some(channel)));
         let dm = space.dm.is_some();

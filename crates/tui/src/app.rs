@@ -348,7 +348,7 @@ impl App {
         self.blocked = client.blocked().unwrap_or_default().into_iter().map(|person| person.name).collect();
         self.covered = client.store(|store| store.nsfw_mine()).unwrap_or_default().into_iter().collect();
         let unread = client.store(|store| store.unread()).unwrap_or_default();
-        let dms = client.store(|store| store.dms()).unwrap_or_default();
+        let dms = client.store(|store| store.listed_dms()).unwrap_or_default();
         let wanted = |space: Id| unread.get(&space).copied().unwrap_or_default();
         let written: i64 = dms.iter().map(|(space, _)| wanted(space.id).0).sum();
         self.groups = vec![Group { space: None, name: "Direct".into(), unread: written > 0, mentions: written }];

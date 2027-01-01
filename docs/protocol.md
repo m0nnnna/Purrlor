@@ -795,7 +795,9 @@ is in `crates/protocol/src/secret.rs`; `crates/core/src/secret.rs` and `keys.rs`
 
 **A DM is a Space without a home for others:** it has `dm: { pair, people }`, one text channel, no roles and nobody
 who runs it. So it is numbered, caught up with, counted and read like everything else. One between two people
-exists once, can't be left and nobody can be added. A group can be named, added to and left by anyone in it. To
+exists once, can't be left and nobody can be added. Someone can take it off their own list, `dm.away { space, n }` in their
+account's log and `away` in its state: `n` is its newest message, and an app lists it again once there is a newer one, by
+either. Nobody else hears of that, and nothing is deleted. A group can be named, added to and left by anyone in it. To
 start one, the people must have keys; otherwise the answer is `not_found`. Sharing a Space isn't needed: whoever knows
 someone's name can write to them (`get profile { name }` says who that is, also on another server, and `get find` finds
 people as a name is typed), but for people they blocked. There is no list of everyone, and starting DMs is limited to about one a minute after the first 20.

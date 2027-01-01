@@ -1035,7 +1035,7 @@ impl Engine {
 
     fn snapshot(&mut self, log: LogId, at: Position, state: Snapshot) -> Stored<()> {
         match state {
-            Snapshot::Account { account, spaces, levels, security, blocked, nsfw, saved, reminders, order, previews } => {
+            Snapshot::Account { account, spaces, levels, security, blocked, nsfw, saved, reminders, order, previews, away } => {
                 self.store.write(|change| {
                     // First, since it leaves nothing of someone who was here before.
                     change.set_account(&account)?;
@@ -1048,6 +1048,7 @@ impl Engine {
                     change.set_all_saved(&saved)?;
                     change.set_all_reminders(&reminders)?;
                     change.set_space_order(&order)?;
+                    change.set_all_away(&away)?;
                     change.move_to(log, at)
                 })?;
                 self.listed = true;
@@ -1199,6 +1200,7 @@ fn apply(change: &Change, log: LogId, event: &Event, what: Option<What>) -> Stor
             What::PostsSeen { space, n } => change.set_posts_at(space, PostsAt { seen: n, ..PostsAt::default() }),
             What::NewsSeen { space, at } => change.set_posts_at(space, PostsAt { news: at, ..PostsAt::default() }),
             What::SpacesOrdered { spaces } => change.set_space_order(&spaces),
+            What::DmAway { space, n } => change.set_away(space, n),
             What::PreviewsSet(previews) => change.set_previews(previews),
             What::SpaceJoined { space } => change.set_coming(space, true),
             What::SpaceGone { space } => change.set_coming(space, false),

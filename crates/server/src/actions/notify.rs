@@ -42,6 +42,21 @@ impl Doing<'_> {
         self.done().await
     }
 
+    /// Only their own list: whoever else is in it isn't told, and nothing is deleted.
+    pub(super) async fn dm_away(&mut self, space: Id, n: i64) -> Done {
+        let (mine, account, at) = (LogId::Account(self.who.account), self.who.account.0, self.write.at);
+        if Here::find(self.app, self.write.db(), self.who, space, at).await?.space.dm.is_none() {
+            return Err(Code::BadRequest.into());
+        }
+        let last = self.write.lock(mine).await?;
+        let changed = sqlx::query("insert into dm_away as old (space, account, n) values ($1, $2, $3) on conflict (space, account) do update set n = $3 where old.n < $3")
+            .bind(space.0).bind(account).bind(n).execute(self.write.db()).await?;
+        if changed.rows_affected() == 0 {
+            return Ok((mine, last));
+        }
+        Ok((mine, self.write.add(mine, &self.who.name, None, |_| Change::DmAway { space, n }).await?))
+    }
+
     pub(super) async fn notify_level(&mut self, space: Id, channel: Option<Id>, level: Option<Level>) -> Done {
         let (mine, account, at) = (LogId::Account(self.who.account), self.who.account.0, self.write.at);
         let here = Here::find(self.app, self.write.db(), self.who, space, at).await?;

@@ -96,7 +96,7 @@ pub async fn route(app: &App, who: &Who, action: &Action) -> Result<Route> {
         }
         Action::FollowPerson { account, .. } | Action::CommissionAgree { account, .. } | Action::CommissionWait { account, .. } | Action::GuestbookSign { account, .. } | Action::GuestbookRemove { account, .. } => of_person(app, *account).await,
         // These are about something here, which may be a copy that is still coming.
-        Action::FollowSpace { space, .. } | Action::PostsSeen { space, .. } | Action::NewsSeen { space, .. } | Action::Read { space, .. } | Action::NotifyLevel { space, .. } => Ok(match of_space(app, *space).await? {
+        Action::FollowSpace { space, .. } | Action::PostsSeen { space, .. } | Action::NewsSeen { space, .. } | Action::Read { space, .. } | Action::NotifyLevel { space, .. } | Action::DmAway { space, .. } => Ok(match of_space(app, *space).await? {
             Route::Unknown => Route::Unknown,
             _ => Route::Here,
         }),
