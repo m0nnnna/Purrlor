@@ -272,6 +272,9 @@ How it hangs together:
   GStreamer (`sound.rs`, which mixes everyone and takes the echo out), and pictures reach the page as JPEGs that it
   asks for (`pictures.rs`), no larger than they are shown. The feature `made-up-camera` puts a drawn picture in
   place of the camera, for tests.
+- **Watching and listening together:** `app/src/together.rs` decides what is on and tells the other apps through the call;
+  `app/web/together.js` plays it, and is fetched when a call first has something. YouTube's player is driven by the messages its own
+  script would send: that script may not run here.
 
 - **What others do to a message:** `app/src/marks.rs` (reactions and pins), `polls.rs` and `threads.rs` draw them, and
   `chat.rs` asks for them from the row's tools (on a phone most are behind "More"). What a person may do is looked up
@@ -307,7 +310,7 @@ nothing in the app would run.
 Purrlor again may flash it in the taskbar rather than raise it. Screen sharing goes through the desktop's portal
 (LiveKit's library does that); this hasn't been tried on a real Wayland desktop.
 
-**Keys and privacy** (`installed/hotkeys.rs`): keys are watched only in a call and only while some are bound. Each
+**Keys and privacy** (`hotkeys.rs`, `keys.rs`): keys are watched only in a call and only while some are bound. Each
 press is compared where it is read and forgotten, none is swallowed, nothing is logged. Windows uses low-level
 hooks (which see nothing typed into a program run as administrator), X11 XInput's raw events, Wayland the desktop's
 GlobalShortcuts portal. Without that portal they work only while Purrlor is in front, and Settings says so.

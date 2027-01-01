@@ -1342,35 +1342,65 @@ window.purrlor = (() => {
     };
   };
 
-  /** Says while the key to talk is held. A letter typed into a field is a letter. */
-  function talk(code, tell) {
-    let held = false;
-    const say = (now) => held !== now && tell({ held: (held = now) });
-    const typing = (event) => event.key.length === 1 && event.target.closest?.('input, textarea, [contenteditable]');
-    const down = (event) => event.code === code && !typing(event) && say(true);
-    const up = (event) => event.code === code && say(false);
-    const away = () => say(false);
-    addEventListener('keydown', down, true);
-    addEventListener('keyup', up, true);
-    addEventListener('blur', away);
-    return () => {
-      removeEventListener('keydown', down, true);
-      removeEventListener('keyup', up, true);
-      removeEventListener('blur', away);
+  const side = (event) => (event.button === 3 ? 'Mouse4' : event.button === 4 ? 'Mouse5' : '');
+  const listening = (on) => {
+    for (const [what, then] of on) addEventListener(what, then, true);
+    return () => on.forEach(([what, then]) => removeEventListener(what, then, true));
+  };
+  /** Says when one of these keys goes down or up, and keeps a mouse's side buttons from going back and forward. */
+  function hotkeys(about, tell) {
+    const codes = new Set(JSON.parse(about));
+    const say = (code, event, down) => codes.has(code) && tell({ code, down, ctrl: event.ctrlKey, alt: event.altKey, shift: event.shiftKey });
+    const key = (event) => event.repeat || say(event.code, event, event.type === 'keydown');
+    const mouse = (event) => {
+      const code = side(event);
+      if (!codes.has(code)) return;
+      event.preventDefault();
+      if (event.type !== 'auxclick') say(code, event, event.type === 'mousedown');
     };
+    // Nothing held is let go of here once another window has the keys.
+    const away = (event) => event.target === window && tell({ away: true });
+    const focus = () => setTimeout(() => tell({ typing: !!document.activeElement?.closest?.('input, textarea, select, [contenteditable]') }));
+    focus();
+    return listening([['keydown', key], ['keyup', key], ['mousedown', mouse], ['mouseup', mouse], ['auxclick', mouse], ['focusin', focus], ['focusout', focus], ['blur', away]]);
   }
-  /** The next key pressed, whatever it would do otherwise. Escape is for changing one's mind. */
-  function press(_, tell) {
-    const down = (event) => {
+  /** The next key or side button, whatever it would do otherwise. A modifier alone is a key, such as Right Ctrl; with
+   *  `combos` it waits for the key it goes with. Escape is for changing one's mind. */
+  function press(combos, tell) {
+    const modifier = (event) => /^(Control|Alt|Shift|Meta)/.test(event.code);
+    let done = false;
+    const finish = (key) => done || tell({ key: ((done = true), key) });
+    const stop = (event) => {
       event.preventDefault();
       event.stopImmediatePropagation();
-      tell({ key: event.code === 'Escape' ? '' : event.code });
     };
-    addEventListener('keydown', down, true);
-    return () => removeEventListener('keydown', down, true);
+    const down = (event) => {
+      stop(event);
+      if (event.code === 'Escape') return finish('');
+      if (combos && modifier(event)) return;
+      finish(combos ? [event.ctrlKey && 'Ctrl', event.altKey && 'Alt', event.shiftKey && 'Shift', event.code].filter(Boolean).join('+') : event.code);
+    };
+    const up = (event) => {
+      stop(event);
+      if (combos && modifier(event)) finish(event.code);
+    };
+    const mouse = (event) => {
+      if (!side(event)) return;
+      stop(event);
+      if (event.type === 'mousedown') finish(side(event));
+    };
+    return listening([['keydown', down], ['keyup', up], ['mousedown', mouse], ['mouseup', mouse], ['auxclick', mouse]]);
   }
   /** Lets an element have the whole screen, or gives it back. */
   const whole = (id) => (document.fullscreenElement ? document.exitFullscreen() : by(id)?.requestFullscreen?.())?.catch(() => {});
+
+  // What a call plays together is in together.js.
+  let shared = null;
+  const sharing = () => (shared ??= (window.purrlorTogether ? Promise.resolve() : script('together.js')).then(() => window.purrlorTogether({ by })).catch((error) => {
+    shared = null;
+    throw error;
+  }));
+  const together = (what, ...about) => void sharing().then((all) => all[what](...about), () => {});
 
   // --- Live streams -----------------------------------------------------------------------------------------
   // The player and streaming from here are in live.js, fetched when someone first needs them.
@@ -1847,7 +1877,7 @@ window.purrlor = (() => {
     };
   };
 
-  const listeners = { spot, emoji, swipe, sort, keep, feed, player, story, backstep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), play: ongoing('play', lives), onair, talk, press, unlock, tabs, bring, crop, record, spoken, carrying };
+  const listeners = { spot, emoji, swipe, sort, keep, feed, player, story, backstep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), play: ongoing('play', lives), onair, hotkeys, press, playing: ongoing('playing', sharing), test: ongoing('test'), unlock, tabs, bring, crop, record, spoken, carrying };
   const stops = new Map();
   let next = 0;
   /** Starts one of the above that go on telling. `tell` gets JSON text. The number is for `stop`. */
@@ -1866,5 +1896,5 @@ window.purrlor = (() => {
     stops.delete(number);
   }
 
-  return { listen, stop, recorded, speak, speakFrom, carry, unpick, cropped, bringPiece, bringFile, bringMoved, dropMoved, oldSession, oldTaken, isOld, upload, still, source, sound, ring, pauseStory, insert, bottom, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, copy, hold, call, early, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, whole, download, saveText, tellTabs, persist };
+  return { listen, stop, recorded, speak, speakFrom, carry, unpick, cropped, bringPiece, bringFile, bringMoved, dropMoved, oldSession, oldTaken, isOld, upload, still, source, sound, ring, pauseStory, insert, bottom, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, copy, hold, call, early, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, together, whole, download, saveText, tellTabs, persist };
 })();

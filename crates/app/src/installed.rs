@@ -1,8 +1,6 @@
 //! What the desktop app is as a program of this computer: one copy, its window, the tray, starting at sign-in,
 //! keys that work everywhere (`hotkeys`), and updates. `settings.json` beside the data holds what was chosen.
 mod autostart;
-pub mod hotkeys;
-pub mod keys;
 mod settings;
 mod single;
 mod tray;
@@ -270,7 +268,7 @@ pub fn Desktop() -> Element {
                 window.window.set_focus();
             }
             tray::start(|heard| command(Command::Tray(heard)));
-            spawn(hotkeys::find_reach());
+            spawn(crate::hotkeys::find_reach());
             // The screen it was on may be gone.
             let screens: Vec<Bounds> = window.window.available_monitors().map(|screen| {
                 let (at, size) = (screen.position().to_logical::<f64>(screen.scale_factor()), screen.size().to_logical::<f64>(screen.scale_factor()));
@@ -433,7 +431,7 @@ pub fn Desktop() -> Element {
         }
     });
 
-    rsx! { hotkeys::CallKeys {} }
+    rsx! {}
 }
 
 /// The count on the app's button in the taskbar (Windows) or the dock (Ubuntu and others).

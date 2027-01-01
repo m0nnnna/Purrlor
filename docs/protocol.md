@@ -1164,6 +1164,15 @@ microphone on: they do that. `voice.move { space, account, channel? }` sends the
 `channel` it takes them out. They have to be allowed into the channel themselves. Both go in the audit log, and
 neither works on someone at or above one's own role.
 
+**Playing something together.** Apps in a call tell each other what everyone watches or listens to, as LiveKit data with the
+topic `purrlor.together`: JSON, either `"ask"` or `{ "now": { step, by, play? } }` with
+`play: { link, listen, playing, at }`. The server isn't asked and keeps nothing; it lets those send data who have `voice.speak`
+and aren't muted. Each app plays the link itself, and `at` is where it is, in seconds, when the message is sent: whoever
+gets it counts on from there, so no clocks are compared. A change has a `step` one higher than the one before; of two with the same
+step the higher `by` counts, so everyone ends with the same. Without `play` it was stopped. Whoever has something on tells each
+person who joins, and `ask` is for someone who was away for a moment. A link is a YouTube video, or a file of any site over `https`, which an
+app fetches only after its person agreed to that site. An app refuses anything else.
+
 Calls are encrypted between each device and LiveKit, and not beyond it: the server's owner could listen in.
 
 ## Media

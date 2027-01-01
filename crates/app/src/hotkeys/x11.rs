@@ -8,7 +8,7 @@ use x11rb::{
 };
 
 use super::{Heard, Tell};
-use crate::installed::keys::{Modifiers, Watcher, from_evdev};
+use crate::keys::{Modifiers, Watcher, from_evdev};
 
 pub struct Listening {
     connection: Arc<RustConnection>,

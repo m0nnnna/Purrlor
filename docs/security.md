@@ -35,7 +35,9 @@ there, including what it says that they reacted to or voted for.
   and after each redirect (`guard.rs`).
 - **Files** come from the app's own address with `nosniff` and a policy that runs nothing. Only fixed kinds of pictures, videos
   and sound are shown in a page. Where and with what a picture was taken is removed from it.
-- **The page** runs only its own scripts, and loads frames of seven players, when someone presses play.
+- **The page** runs only its own scripts, and loads frames of seven players, when someone presses play. In a call, a YouTube video that
+  someone there starts plays for everyone, so YouTube sees the addresses of those in the call. A file from any other site is fetched
+  only by who agreed to that site. For those, the page's policy allows sound and video from any `https` address.
 - **Names aren't secret:** whoever is signed in can find people by a part of their name, here and on the servers this one knows,
   and so can those servers. Only names, what people like to be called and nothing else are told, at a limited rate.
 - **Between servers:** each request is signed with method, address, contents, time and a number that works once. An admin compares

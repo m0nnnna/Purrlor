@@ -5,7 +5,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use gio::glib::{Variant, variant::{ObjectPath, ToVariant}};
 
 use super::{Heard, Tell};
-use crate::installed::keys::{Action, Binding};
+use crate::keys::{Action, Binding};
 
 const NAME: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";

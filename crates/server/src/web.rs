@@ -7,9 +7,9 @@ use crate::config::Livekit;
 use tower_http::{services::{ServeDir, ServeFile}, set_header::SetResponseHeaderLayer};
 
 /// Only our own code runs, and nobody can put the app inside their page. `wasm-unsafe-eval` allows WebAssembly
-/// and nothing else.
+/// and nothing else. Sound and video may come from any site, for a file that a call plays together: the app asks first.
 const POLICY: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; \
-    media-src 'self' blob:; connect-src 'self'{calls}; {frames} manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+    media-src 'self' blob: https:; connect-src 'self'{calls}; {frames} manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 /// The players of link embeds are the only pages that may be put inside ours, and only these.
 pub fn policy(calls: Option<&Livekit>, others: &[String]) -> HeaderValue {

@@ -6,7 +6,7 @@ app keeps data for it, its import (`docs/importing.md`).
 
 ## Spaces
 - [x] Calendar: events, who is going, month view, `.ics` files, announcing in a channel, a reminder 15 minutes before
-- [ ] Watch parties: an event with something to play, its start reminder, countdown and "Join now"
+- [x] Watch parties: an event with something to play, its start reminder, countdown and "Join now"
 - [x] News page, shown once to everyone after it changes, with its own permission
 - [x] NSFW channels: a tag in the list, and a warning the first time
 - [x] Dragging channels and categories, and one's own order of Spaces on the rail
@@ -44,11 +44,11 @@ app keeps data for it, its import (`docs/importing.md`).
 - [ ] A link to one picture, song or kind of commission on a page
 
 ## Calls
-- [ ] Watch Together and Listen Together
-- [ ] Mic test
-- [ ] Switches for noise suppression, echo cancellation and automatic volume, and one volume for everyone
-- [ ] Keys for mute and deafen in the browser
-- [ ] A shared screen in a window of its own
+- [x] Watch Together and Listen Together
+- [x] Mic test
+- [x] Switches for noise suppression, echo cancellation and automatic volume, and one volume for everyone
+- [x] Keys for mute and deafen in the browser
+- [x] A shared screen in a window of its own
 
 ## Look
 - [ ] One's own CSS, with the old themes to start from

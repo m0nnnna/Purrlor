@@ -130,8 +130,9 @@ pub fn way_in(app: &App, here: &Here, channel: &Channel) -> Result<Answer> {
     }
     here.need(Permission::VoiceJoin, Some(channel))?;
     let sources = sources(|permission| here.can(permission, Some(channel)), here.me.muted);
-    // An empty list of sources would mean all of them.
-    let grant = json!({ "roomJoin": true, "room": channel.id.to_string(), "canSubscribe": true, "canPublish": !sources.is_empty(), "canPublishSources": sources, "canPublishData": false });
+    // Who may speak may also say what is played together. An empty list of sources would mean all of them.
+    let says = sources.contains(&"microphone");
+    let grant = json!({ "roomJoin": true, "room": channel.id.to_string(), "canSubscribe": true, "canPublish": !sources.is_empty(), "canPublishSources": sources, "canPublishData": says });
     let token = token(livekit, json!({ "sub": here.me.account.to_string(), "name": here.me.name, "video": grant }));
     Ok(Answer::Voice { address: livekit.address.as_str().trim_end_matches('/').into(), token })
 }
@@ -441,7 +442,7 @@ async fn settle(app: &App, channel: Id, gone: Option<&str>) -> Result<()> {
     }
     for (account, wanted) in allowed {
         let sources: Vec<String> = wanted.iter().map(|source| source.to_uppercase()).collect();
-        let permission = json!({ "can_subscribe": true, "can_publish": !sources.is_empty(), "can_publish_data": false, "can_publish_sources": sources });
+        let permission = json!({ "can_subscribe": true, "can_publish": !sources.is_empty(), "can_publish_data": wanted.contains("microphone"), "can_publish_sources": sources });
         heed("changing what someone may send", ask(app, livekit, "UpdateParticipant", admin.clone(), json!({ "room": room, "identity": account.to_string(), "permission": permission })).await);
     }
     Ok(())

@@ -11,7 +11,7 @@ const DAY: i64 = 24 * 60 * MINUTE;
 const PER_DAY: usize = 2;
 
 /// The time now, again and again: each second when `quick`, and else often enough for minutes.
-fn use_clock(quick: bool) -> Signal<i64> {
+pub fn use_clock(quick: bool) -> Signal<i64> {
     let mut clock = use_signal(purrlor_core::now);
     let mut quick_now = use_signal(|| quick);
     if *quick_now.peek() != quick {

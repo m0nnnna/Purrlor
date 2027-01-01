@@ -142,7 +142,7 @@ impl Den {
         let mut fake = self.fake.lock().unwrap();
         fake.clock += 1;
         let (who, video, at) = (claims["sub"].as_str().unwrap().to_owned(), &claims["video"], fake.clock);
-        assert_eq!((&video["roomJoin"], &video["canPublishData"]), (&json!(true), &json!(false)));
+        assert_eq!((&video["roomJoin"], &video["canPublishData"]), (&json!(true), &json!(video["canPublishSources"].as_array().unwrap().contains(&json!("microphone")))));
         let person = json!({ "sid": format!("PA_{at}"), "identity": who, "state": "ACTIVE", "joined_at": at.to_string(), "permission": { "can_publish": video["canPublish"], "can_publish_sources": upper(&video["canPublishSources"]) } });
         fake.rooms.entry(video["room"].as_str().unwrap().into()).or_default().insert(who, person);
     }

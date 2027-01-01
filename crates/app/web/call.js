@@ -40,10 +40,10 @@ window.purrlorCalls = ({ script, tell }) => {
   const changed = () => (soon ||= setTimeout(report, 30));
 
   /** Why something of theirs couldn't be used, in the few words Rust has for it. */
+  const cause = (error) => ({ NotAllowedError: 'denied', SecurityError: 'denied', NotFoundError: 'none', OverconstrainedError: 'none', NotReadableError: 'busy', AbortError: 'busy' })[error?.name] ?? 'failed';
   const no = (what, error) => {
     console.info(`no ${what}:`, error?.name, error?.message);
-    const why = { NotAllowedError: 'denied', SecurityError: 'denied', NotFoundError: 'none', OverconstrainedError: 'none', NotReadableError: 'busy', AbortError: 'busy' }[error?.name];
-    tell({ call: now?.id, no: what, why: why ?? 'failed' });
+    tell({ call: now?.id, no: what, why: cause(error) });
   };
 
   // --- Pictures and sound ----------------------------------------------------------------------------------
@@ -58,6 +58,15 @@ window.purrlorCalls = ({ script, tell }) => {
       if ((tile.track = track)) track.attach(element);
       else element.srcObject = null;
     }
+    if (!apart) return;
+    const track = now?.room?.remoteParticipants.get(apart.who)?.getTrackPublication('screen_share')?.videoTrack;
+    if (track === apart.track) return;
+    unlook();
+    // They stopped, or the call is over.
+    if (!track) return closeWindow();
+    apart.track = track;
+    apart.video.srcObject = new MediaStream([track.mediaStreamTrack]);
+    track.observeElementInfo(apart.info);
   }
   function tile(id) {
     const element = document.getElementById(id);
@@ -73,15 +82,54 @@ window.purrlorCalls = ({ script, tell }) => {
   /** Everyone's sound: how loud each one is here, and nothing at all while deafened. */
   function sound() {
     for (const person of now?.room?.remoteParticipants.values() ?? []) {
-      const loud = volumes[person.identity] ?? 1;
+      const loud = ((volumes[person.identity] ?? 1) * (now.chosen.loud ?? 100)) / 100;
       person.setVolume(loud);
       person.setVolume(loud, lk.Track.Source.ScreenShareAudio);
       for (const shown of person.audioTrackPublications.values()) for (const element of shown.track?.attachedElements ?? []) element.muted = deaf;
     }
   }
 
+  /** What apps in a call say to each other: what is played together. The words are Rust's. */
+  const TOPIC = 'purrlor.together';
+  const say = ({ to, text }) => now?.room?.localParticipant.publishData(new TextEncoder().encode(text), { reliable: true, topic: TOPIC, destinationIdentities: to ? [to] : undefined }).catch((error) => console.info('not said:', error?.message));
+
+  // --- A shared screen in a window of its own -----------------------------------------------------------------
+  /** `{ who, window, video, track, info }`. One at a time. */
+  let apart = null;
+  function unlook() {
+    if (!apart?.track) return;
+    apart.track.stopObservingElementInfo(apart.info);
+    apart.track = null;
+    apart.video.srcObject = null;
+  }
+  function inWindow(who) {
+    const same = apart?.who === who && !apart.window.closed;
+    closeWindow();
+    if (same) return;
+    const window = open('', 'purrlor-screen', 'width=960,height=540');
+    if (!window) return tell({ call: now?.id, no: 'window', why: 'failed' });
+    window.document.title = 'Shared screen · Purrlor';
+    Object.assign(window.document.body.style, { margin: 0, background: '#000', overflow: 'hidden' });
+    const video = window.document.createElement('video');
+    Object.assign(video, { autoplay: true, muted: true });
+    Object.assign(video.style, { width: '100vw', height: '100vh', objectFit: 'contain' });
+    window.document.body.replaceChildren(video);
+    // LiveKit sends a picture as large as it is shown, and none that isn't seen. It can't look into another window.
+    const info = { element: video, width: () => window.innerWidth * devicePixelRatio, height: () => window.innerHeight * devicePixelRatio, visible: true, pictureInPicture: true, visibilityChangedAt: undefined, observe() {}, stopObserving() {} };
+    window.addEventListener('resize', () => info.handleResize?.());
+    window.addEventListener('pagehide', () => apart?.window === window && (unlook(), (apart = null)));
+    apart = { who, window, video, track: null, info };
+    hang();
+  }
+  function closeWindow() {
+    const before = apart;
+    unlook();
+    apart = null;
+    before?.window.close();
+  }
+
   // --- The call --------------------------------------------------------------------------------------------
-  const HEARING = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+  const hearing = ({ echo = true, noise = true, gain = true, input }) => ({ echoCancellation: echo, noiseSuppression: noise, autoGainControl: gain, ...device(input) });
   const device = (id) => (id ? { deviceId: { ideal: id } } : {});
   /** The codec computers can make on their graphics card, for screens. */
   const h264 = () => RTCRtpSender.getCapabilities?.('video')?.codecs.some((codec) => codec.mimeType === 'video/H264');
@@ -155,7 +203,7 @@ window.purrlorCalls = ({ script, tell }) => {
       const room = (call.room = new lk.Room({
         adaptiveStream: true,
         dynacast: true,
-        audioCaptureDefaults: { ...HEARING, ...device(chosen.input) },
+        audioCaptureDefaults: hearing(chosen),
         videoCaptureDefaults: { ...device(chosen.camera), resolution: lk.VideoPresets.h720.resolution },
         audioOutput: chosen.output ? { deviceId: chosen.output } : undefined,
       }));
@@ -174,6 +222,9 @@ window.purrlorCalls = ({ script, tell }) => {
         if (now === call) sound();
       });
       room.on(RoomEvent.TrackUnsubscribed, (track) => track.kind === 'audio' && track.detach());
+      room.on(RoomEvent.DataReceived, (data, person, _, topic) => {
+        if (now === call && person && topic === TOPIC && data.length <= 8000) tell({ call: id, who: person.identity, said: new TextDecoder().decode(data) });
+      });
       room.on(RoomEvent.Disconnected, (reason) => {
         if (now !== call) return;
         now = null;
@@ -230,7 +281,7 @@ window.purrlorCalls = ({ script, tell }) => {
         if (shown) await (done ? shown.unmute() : shown.mute());
         else {
           // Silent from the start, so that nothing is heard before it should be.
-          const track = await lk.createLocalAudioTrack({ ...HEARING, ...device(call.chosen.input) });
+          const track = await lk.createLocalAudioTrack(hearing(call.chosen));
           await track.mute();
           if (now !== call) {
             track.stop();
@@ -342,12 +393,55 @@ window.purrlorCalls = ({ script, tell }) => {
     now.chosen = chosen;
     const { room } = now;
     if (!room) return;
+    sound();
+    // A microphone listens otherwise only once it is opened anew.
+    if (['echo', 'noise', 'gain'].some((part) => before[part] !== chosen[part])) {
+      room.options.audioCaptureDefaults = hearing(chosen);
+      const mic = room.localParticipant.getTrackPublication(lk.Track.Source.Microphone)?.track;
+      await mic?.restartTrack(hearing(chosen)).catch((error) => no('mic', error));
+    }
     for (const [part, kind, what] of [['input', 'audioinput', 'mic'], ['output', 'audiooutput', 'speaker'], ['camera', 'videoinput', 'camera']]) {
       if (before[part] !== chosen[part]) await room.switchActiveDevice(kind, chosen[part] || 'default', false).catch((error) => no(what, error));
     }
   }
 
+  /** How loud the microphone is, ten times a second, and, with `hear`, its sound as others get it. */
+  function test(about, tell) {
+    const { chosen, hear } = JSON.parse(about);
+    let [over, end] = [false, () => {}];
+    (async () => {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: hearing(chosen) });
+      const context = new AudioContext();
+      const meter = context.createAnalyser();
+      context.createMediaStreamSource(stream).connect(meter);
+      const wave = new Float32Array(meter.fftSize);
+      const often = setInterval(() => {
+        meter.getFloatTimeDomainData(wave);
+        // As an ear hears it: half as many decibels are half as loud. Silence is at -60.
+        const power = Math.sqrt(wave.reduce((sum, one) => sum + one * one, 0) / wave.length);
+        tell({ level: Math.max(0, 1 + Math.log10(Math.max(power, 1e-6)) / 3) });
+      }, 100);
+      const sound = hear && document.createElement('audio');
+      end = () => {
+        clearInterval(often);
+        if (sound) sound.srcObject = null;
+        stream.getTracks().forEach((track) => track.stop());
+        context.close();
+      };
+      if (over) return end();
+      if (!sound) return;
+      if (chosen.output) await sound.setSinkId?.(chosen.output).catch(() => {});
+      sound.srcObject = stream;
+      await sound.play();
+    })().catch((error) => over || tell({ no: cause(error) }));
+    return () => {
+      over = true;
+      end();
+    };
+  }
+
   return {
+    test, say, apart: inWindow,
     tile, devices, names, join, leave, microphone, camera, screen, choose,
     deafen(on) {
       deaf = on;

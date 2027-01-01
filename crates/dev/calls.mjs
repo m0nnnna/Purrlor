@@ -41,6 +41,42 @@ writeFileSync(join(folder, 'voice.wav'), voice());
 
 // The camera is a moving test picture. The tab itself is what gets shared.
 const browser = await chromium.launch({ channel: 'chromium', args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', `--use-file-for-fake-audio-capture=${join(folder, 'voice.wav')}`, '--auto-select-tab-capture-source-by-title=Purrlor'] });
+// Another site with something to play: a song, and YouTube's player, by the messages its own script goes by.
+const song = (() => {
+  const [rate, seconds] = [8000, 120];
+  const data = Buffer.alloc(44 + rate * seconds, 128);
+  data.write('RIFF');
+  data.writeUInt32LE(36 + rate * seconds, 4);
+  data.write('WAVEfmt ', 8);
+  [[16, 16], [24, rate], [28, rate], [40, rate * seconds]].forEach(([at, value]) => data.writeUInt32LE(value, at));
+  [[20, 1], [22, 1], [32, 1], [34, 8]].forEach(([at, value]) => data.writeUInt16LE(value, at));
+  data.write('data', 36);
+  return data;
+})();
+const TUBE = `<!doctype html><title>a player</title><script>
+  let [at, since, state, volume] = [+new URLSearchParams(location.search).get('start'), Date.now(), 1, 100];
+  const now = () => at + (state === 1 ? (Date.now() - since) / 1000 : 0);
+  const say = (event, info) => parent.postMessage(JSON.stringify({ event, info, id: 1 }), '*');
+  const tell = () => say('infoDelivery', { currentTime: now(), duration: 300, playerState: state, videoData: { title: 'Cats for five minutes' } });
+  const set = (to, place = now()) => { [at, since, state] = [place, Date.now(), to]; tell(); };
+  window.player = () => ({ at: now(), state, volume });
+  let asked = false;
+  addEventListener('message', ({ data }) => {
+    const { event, func, args } = JSON.parse(data);
+    if (event === 'listening' && !asked) { asked = true; say('onReady'); setInterval(tell, 500); }
+    if (func === 'playVideo') set(1);
+    if (func === 'pauseVideo') set(2);
+    if (func === 'seekTo') set(state, args[0]);
+    if (func === 'setVolume') volume = args[0];
+  });
+</script>`;
+const elsewhere = async (context) => {
+  await context.route('https://www.youtube-nocookie.com/embed/**', (route) => route.fulfill({ contentType: 'text/html', body: TUBE }));
+  await context.route('https://cats.example/**', (route) => {
+    const from = Number(/bytes=(\d+)/.exec(route.request().headers().range ?? '')?.[1] ?? 0);
+    return route.fulfill({ status: 206, contentType: 'audio/wav', headers: { 'accept-ranges': 'bytes', 'content-range': `bytes ${from}-${song.length - 1}/${song.length}` }, body: song.subarray(from) });
+  });
+};
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 /** While LiveKit is restarted, its library says that it can't be reached. */
 let fallen = false;
@@ -84,6 +120,7 @@ async function device(name, options = {}) {
       return element;
     };
   });
+  await elsewhere(context);
   const page = await context.newPage();
   page.on('pageerror', (error) => wrong.push(`${name}: ${error.message}`));
   page.on('console', (line) => {
@@ -198,13 +235,107 @@ try {
   const size = await moving(ada, "bo's screen");
   await ada.locator('.tile[data-big][data-screen]').waitFor();
   await shot(ada, 'call-screen');
+  // In a window of its own, also while the call itself isn't on the screen.
+  const [own] = await Promise.all([ada.context().waitForEvent('page'), button(ada, 'In a window of its own').click()]);
+  await open(ada, 'general');
+  const played = () => own.evaluate(() => document.querySelector('video')?.getVideoPlaybackQuality().totalVideoFrames ?? 0);
+  const before = await played();
+  await eventually(async () => (await played()) > before + 5, 'it moves there');
+  await open(ada, 'Lounge');
+  await moving(ada, "bo's screen");
   // Small ones are sent small.
   await eventually(async () => (await moving(ada, 'bo'))[0] <= 640, 'a small picture is a small stream');
   await button(ada, "Show everyone the same size").click();
   await ada.locator('.tile[data-big]').waitFor({ state: 'detached' });
   await control(bo, 'Stop sharing').click();
   await tile(ada, "bo's screen").waitFor({ state: 'detached' });
+  await eventually(() => own.isClosed(), 'its window goes with it');
   step(`cameras and a shared screen (${size.join(' by ')})`);
+
+  // A video for everyone. Nothing of it goes through the call.
+  const together = async (page, link) => {
+    await control(page, 'Play something together').click();
+    await field(page, 'Link').fill(link);
+    await page.locator('dialog .main').click();
+  };
+  const film = (page) => page.getByRole('region', { name: 'Watching together' });
+  const player = (page) => page.frames().find((frame) => frame.url().startsWith('https://www.youtube-nocookie.com/embed/'))?.evaluate(() => window.player?.()).catch(() => null);
+  const plays = (page, good, what) => eventually(async () => { const now = await player(page); return now && good(now); }, what);
+  await together(ada, 'https://youtu.be/');
+  await ada.getByText("That isn't a link to a YouTube video or to a file.").waitFor();
+  await field(ada, 'Link').fill('https://youtu.be/dQw4w9WgXcQ');
+  await button(ada, 'Start watching').click();
+  await Promise.all([ada, bo].map((page) => film(page).getByText('Cats for five minutes').waitFor()));
+  await Promise.all([ada, bo].map((page) => plays(page, ({ at, state }) => state === 1 && at > 0.5, 'it plays')));
+  await shot(bo, 'call-film');
+  await film(bo).getByLabel('Where it is, for everyone').fill('100');
+  await plays(ada, ({ at }) => at >= 99 && at < 110, 'moved for everyone');
+  await film(bo).getByRole('button', { name: 'Pause for everyone' }).click();
+  await plays(ada, ({ state }) => state === 2, 'paused for everyone');
+  await film(ada).getByLabel('How loud it is for you').fill('40');
+  await plays(ada, ({ volume }) => volume === 40, 'quieter here');
+  await plays(bo, ({ volume }) => volume === 100, 'and only here');
+  // Who comes later is told.
+  await enter(cy, 'Lounge');
+  await plays(cy, ({ at, state }) => state === 2 && at >= 99 && at < 115, 'the same for who joins');
+  await film(ada).getByRole('button', { name: 'Play for everyone' }).click();
+  await plays(cy, ({ state }) => state === 1, 'and on it goes');
+  await film(cy).getByRole('button', { name: 'Stop watching together' }).click();
+  await Promise.all([ada, bo, cy].map((page) => film(page).waitFor({ state: 'detached' })));
+  step('a video together');
+
+  // A song, from another site: nobody's browser goes there before they say so.
+  const music = (page) => page.getByRole('region', { name: 'Listening together' });
+  const listens = (page) => page.evaluate(() => window.sounds.filter((sound) => sound.src.startsWith('https://cats.example/')).map((sound) => ({ at: sound.currentTime, paused: sound.paused, loud: sound.volume, muted: sound.muted })).at(-1));
+  await together(ada, 'https://cats.example/My%20song.wav');
+  await eventually(async () => (await listens(ada))?.at > 1, 'it plays for who chose it');
+  await music(bo).getByText('cats.example').waitFor();
+  assert.equal(await listens(bo), undefined, 'not yet');
+  await shot(bo, 'call-song-ask');
+  await music(bo).getByRole('button', { name: 'Play it' }).click();
+  await eventually(async () => { const [one, two] = await Promise.all([listens(bo), listens(ada)]); return one && !one.paused && one.loud === 0.6 && Math.abs(one.at - two.at) < 1.5; }, 'at the same point, and not too loud');
+  // It goes on while one writes elsewhere.
+  await open(bo, 'general');
+  await bo.locator('.composer textarea').fill('what a song');
+  const then = (await listens(bo)).at;
+  await wait(1000);
+  assert((await listens(bo)).at > then + 0.5, 'it goes on');
+  await music(bo).getByText('My song.wav').waitFor();
+  await shot(bo, 'call-song');
+  await button(bo, 'Deafen: hear nobody').first().click();
+  await eventually(async () => (await listens(bo)).muted, 'deafened to that too');
+  await button(bo, 'Hear the call again').first().click();
+  await bo.locator('.composer textarea').fill('');
+  await open(bo, 'Lounge');
+  await button(cy, 'Leave the call').first().click();
+  await music(cy).waitFor({ state: 'detached' });
+  await music(bo).getByRole('button', { name: 'Stop listening together' }).click();
+  await music(ada).waitFor({ state: 'detached' });
+  await insideIs(ada, 'Lounge', ['ada', 'bo']);
+  step('a song together');
+
+  // A watch party that is on: whoever is there can start it with one press.
+  const local = (at) => new Date(at - new Date(at).getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+  await button(ada, 'Events').click();
+  await button(ada, 'New event').click();
+  await field(ada, 'Title').fill('Film night');
+  await field(ada, 'Starts').fill(local(Date.now() - 120_000));
+  await field(ada, 'Ends (optional)').fill(local(Date.now() + 3_600_000));
+  await field(ada, 'Where').selectOption({ label: '#Lounge' });
+  await field(ada, 'Play something together').selectOption({ label: 'Watch together (video in the call)' });
+  await field(ada, 'Link to play').fill('https://youtu.be/dQw4w9WgXcQ');
+  await button(ada, 'Create event').click();
+  await open(ada, 'Lounge');
+  await bo.locator('.party', { hasText: 'Film night is on now.' }).waitFor();
+  await shot(bo, 'call-party');
+  await button(bo, 'Start watching').click();
+  await plays(ada, ({ state }) => state === 1, 'it plays for everyone');
+  assert.equal(await bo.locator('.party').count(), 0);
+  await film(ada).getByRole('button', { name: 'Stop watching together' }).click();
+  await button(ada, 'Not now').click();
+  await bo.locator('.party').waitFor();
+  await button(bo, 'Not now').click();
+  step('a watch party');
 
   await member(ada, 'bo');
   await ada.getByRole('switch', { name: 'Muted by a moderator' }).click();
@@ -232,10 +363,23 @@ try {
   await bo.getByRole('tab', { name: 'Calls' }).click();
   await field(bo, 'Microphone').waitFor();
   await bo.getByRole('switch', { name: 'Hold a key to talk' }).click();
-  await button(bo, 'Change the key').click();
+  await button(bo, 'Hold to talk: change the key').click();
   await bo.keyboard.press('KeyG');
-  await bo.locator('dialog b', { hasText: /^G$/ }).waitFor();
+  await bo.locator('dialog kbd', { hasText: /^G$/ }).waitFor();
+  // The made-up microphone is heard, and with other switches too.
+  const level = () => bo.getByRole('meter', { name: 'How loud you are' }).getAttribute('aria-valuenow').then(Number).catch(() => 0);
+  await button(bo, 'Test the microphone').click();
+  await eventually(async () => (await level()) > 20, 'the meter moves');
+  await bo.getByRole('switch', { name: 'Take out noise' }).click();
+  await bo.getByRole('switch', { name: 'Hear myself' }).click();
+  await eventually(async () => (await level()) > 20, 'and again with other choices');
+  await eventually(() => bo.evaluate(() => window.sounds.some((sound) => sound.srcObject && !sound.paused && !sound.muted)) , 'they hear themselves');
   await shot(bo, 'call-settings');
+  await button(bo, 'Stop the test').click();
+  await button(bo, 'Deafen / undeafen: change the key').click();
+  await bo.keyboard.press('Control+KeyH');
+  await bo.locator('dialog kbd', { hasText: 'Ctrl+H' }).waitFor();
+  await field(bo, 'How loud everyone is').fill('50');
   await bo.keyboard.press('Escape');
   await enter(bo, 'Lounge');
   await tile(ada, 'bo').getByLabel('Muted').waitFor();
@@ -247,7 +391,12 @@ try {
   await tile(ada, 'bo').getByLabel('Muted').waitFor();
   await bo.locator('.composer textarea').press('KeyG');
   assert.equal(await bo.locator('.composer textarea').inputValue(), 'g', 'a letter in a message is a letter');
-  step('a key to talk');
+  await bo.keyboard.press('Control+KeyH');
+  await control(bo, 'Hear the call again').waitFor();
+  await bo.keyboard.press('Control+KeyH');
+  await control(bo, 'Deafen: hear nobody').waitFor();
+  await eventually(() => bo.evaluate(() => window.sounds.some((sound) => Math.abs(sound.volume - 0.5) < 0.01)), 'everyone is quieter');
+  step('a key to talk, one to deafen, and the microphone tried');
 
   // The same person on another device.
   const second = await bo.context().newPage();
@@ -350,7 +499,8 @@ try {
   await ada.keyboard.press('Escape');
   await button(ada, 'Leave the call').click();
   await insideIs(ada, 'Lounge', []);
-  assert.equal(sql('select count(*) from calls'), '0');
+  // LiveKit may still name them for a moment.
+  await eventually(() => sql('select count(*) from calls') === '0', 'nobody is kept in the call');
   step('put out when they may not be there any more, and leaving');
 
   // On a phone.

@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel}, task::JoinHandle, time::{Instant, sleep_until, timeout}};
 
-use self::{devices::{Camera, Screen}, pictures::Tile, sound::{Mic, Speakers}};
+use self::{devices::{Camera, Screen}, pictures::Tile, sound::{Hearing, Mic, Speakers}};
 
 /// How long LiveKit gets to take or give back something this device sends.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -93,13 +93,51 @@ pub fn no_tile(id: String) {
     let _ = WORDS.send(Word::Tile(id, None));
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+/// How loud the microphone is, for as long as the component is there, and its sound as others get it with `hear`.
+pub fn use_test(chosen: &crate::call::Chosen, hear: bool, mut on: impl FnMut(Value) + 'static) {
+    let chosen = use_hook(|| serde_json::to_value(chosen).ok().and_then(|chosen| Chosen::deserialize(chosen).ok()).unwrap_or_default());
+    use_hook(|| {
+        spawn(async move {
+            let (tell, mut levels) = unbounded_channel();
+            // Kept until the component goes, and the microphone is closed with it.
+            let _open = match sound::Test::open(&chosen.input, &chosen.output, chosen.hearing(), hear, tell).await {
+                Ok(test) => test,
+                Err(why) => return on(json!({ "no": why })),
+            };
+            while let Some(level) = levels.recv().await {
+                on(json!({ "level": level }));
+            }
+        });
+    });
+}
+
+#[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 struct Chosen {
     input: String,
     output: String,
     camera: String,
+    echo: bool,
+    noise: bool,
+    gain: bool,
+    /// Everyone together, in percent.
+    loud: u8,
 }
+
+impl Default for Chosen {
+    fn default() -> Self {
+        Self { input: String::new(), output: String::new(), camera: String::new(), echo: true, noise: true, gain: true, loud: 100 }
+    }
+}
+
+impl Chosen {
+    fn hearing(&self) -> Hearing {
+        Hearing { echo: self.echo, noise: self.noise, gain: self.gain }
+    }
+}
+
+/// What apps in a call say to each other, as in `web/call.js`.
+const TOPIC: &str = "purrlor.together";
 
 #[derive(Deserialize)]
 struct Join {
@@ -162,6 +200,7 @@ impl Carrier {
                 "screen" => self.screen(about["on"] == true).await,
                 "source" => self.share(about.as_str().and_then(devices::source)),
                 "choose" => self.choose(Chosen::deserialize(&about).unwrap_or_default()).await,
+                "say" => self.say(&about),
                 "deafen" => {
                     if let Some(now) = &self.now {
                         now.speakers.deafen(about == true);
@@ -219,7 +258,7 @@ impl Carrier {
         self.said = Value::Null;
         self.now = Some(Now {
             run: join.call,
-            speakers: Speakers::new(&join.chosen.output, join.deaf, join.volumes),
+            speakers: Speakers::new(&join.chosen.output, join.deaf, join.volumes, f32::from(join.chosen.loud) / 100.0, join.chosen.hearing()),
             chosen: join.chosen,
             room: None,
             mic: None,
@@ -236,6 +275,17 @@ impl Carrier {
             options.dynacast = true;
             let joined = Room::connect(&join.address, &join.token, options).await;
             let _ = words.send(Word::Joined(join.call, joined));
+        });
+    }
+
+    fn say(&self, about: &Value) {
+        let (Some((_, me)), Some(text)) = (self.me(), about["text"].as_str()) else { return };
+        let to = about["to"].as_str().map(|to| ParticipantIdentity(to.to_owned()));
+        let data = DataPacket { payload: text.as_bytes().to_vec(), topic: Some(TOPIC.into()), reliable: true, destination_identities: to.into_iter().collect() };
+        tokio::spawn(async move {
+            if let Err(error) = me.publish_data(data).await {
+                eprintln!("not said: {error}");
+            }
         });
     }
 
@@ -267,6 +317,9 @@ impl Carrier {
                 DisconnectReason::RoomDeleted => "gone",
                 _ => "lost",
             }),
+            RoomEvent::DataReceived { payload, topic: Some(topic), participant: Some(person), .. } if topic == TOPIC && payload.len() <= 8000 => {
+                return tell(json!({ "call": now.run, "who": person.identity().as_str(), "said": String::from_utf8_lossy(&payload) }));
+            }
             RoomEvent::TrackSubscribed { track: RemoteTrack::Audio(track), participant, .. } => now.speakers.add(track.sid(), track.rtc_track(), participant.identity().to_string()),
             RoomEvent::TrackUnsubscribed { track: RemoteTrack::Audio(track), .. } => now.speakers.remove(&track.sid()),
             // The server took it back: they may not send it any more.
@@ -453,6 +506,10 @@ impl Carrier {
     async fn choose(&mut self, chosen: Chosen) {
         let Some(now) = &mut self.now else { return };
         let before = std::mem::replace(&mut now.chosen, chosen.clone());
+        now.speakers.all(f32::from(chosen.loud) / 100.0);
+        if before.hearing() != chosen.hearing() {
+            now.speakers.hearing(chosen.hearing());
+        }
         if before.output != chosen.output {
             now.speakers.choose(&chosen.output);
         }

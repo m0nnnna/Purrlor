@@ -2715,6 +2715,8 @@ const parts = {
     await moss.goto(`${origin}/everyone`);
     await moss.locator('.trending .hashtag', { hasText: '#woods' }).waitFor();
     await shot(moss, 'found-trending');
+    // The posts of other stories may have pushed it off the first page there.
+    await moss.goto(`${origin}/u/maidenhair`);
     await post(moss, 'see #fungi').locator('.hashtag', { hasText: '#Woods' }).click();
     await moss.getByText('Posts with #woods').waitFor();
     assert.equal(new URL(moss.url()).pathname, '/search/%23woods');

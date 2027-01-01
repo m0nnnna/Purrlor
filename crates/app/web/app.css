@@ -1,28 +1,28 @@
 /* Purrlor · Ultimit orbital glass */
-@font-face { font-family: "Chakra Petch"; font-weight: 400; font-display: swap; src: url("fonts/chakra-petch-latin-400-normal.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
-@font-face { font-family: "Chakra Petch"; font-weight: 600; font-display: swap; src: url("fonts/chakra-petch-latin-600-normal.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
-@font-face { font-family: "Chakra Petch"; font-weight: 400; font-display: swap; src: url("fonts/chakra-petch-latin-ext-400-normal.woff2") format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+1E00-1E9F, U+1EF2-1EFF, U+2C60-2C7F; }
-@font-face { font-family: "Chakra Petch"; font-weight: 600; font-display: swap; src: url("fonts/chakra-petch-latin-ext-600-normal.woff2") format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+1E00-1E9F, U+1EF2-1EFF, U+2C60-2C7F; }
-@font-face { font-family: "Michroma"; font-weight: 400; font-display: swap; src: url("fonts/michroma-latin-400-normal.woff2") format("woff2"); }
-@font-face { font-family: "Share Tech Mono"; font-weight: 400; font-display: swap; src: url("fonts/share-tech-mono-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "Chakra Petch"; font-weight: 400; font-display: swap; src: url("../87a75c1c7a27/chakra-petch-latin-400-normal.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Chakra Petch"; font-weight: 600; font-display: swap; src: url("../87a75c1c7a27/chakra-petch-latin-600-normal.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Chakra Petch"; font-weight: 400; font-display: swap; src: url("../87a75c1c7a27/chakra-petch-latin-ext-400-normal.woff2") format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+1E00-1E9F, U+1EF2-1EFF, U+2C60-2C7F; }
+@font-face { font-family: "Chakra Petch"; font-weight: 600; font-display: swap; src: url("../87a75c1c7a27/chakra-petch-latin-ext-600-normal.woff2") format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+1E00-1E9F, U+1EF2-1EFF, U+2C60-2C7F; }
+@font-face { font-family: "Michroma"; font-weight: 400; font-display: swap; src: url("../87a75c1c7a27/michroma-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "Share Tech Mono"; font-weight: 400; font-display: swap; src: url("../87a75c1c7a27/share-tech-mono-latin-400-normal.woff2") format("woff2"); }
 /* For the pages people make. A browser fetches one only for a page that is written in it. */
-@font-face { font-family: "Figtree"; font-weight: 400; font-display: swap; src: url("fonts/figtree-latin-400-normal.woff2") format("woff2"); }
-@font-face { font-family: "Figtree"; font-weight: 700; font-display: swap; src: url("fonts/figtree-latin-700-normal.woff2") format("woff2"); }
-@font-face { font-family: "Dela Gothic One"; font-weight: 400; font-display: swap; src: url("fonts/dela-gothic-one-latin-400-normal.woff2") format("woff2"); }
-@font-face { font-family: "Pixelify Sans"; font-weight: 400; font-display: swap; src: url("fonts/pixelify-sans-latin-400-normal.woff2") format("woff2"); }
-@font-face { font-family: "Pixelify Sans"; font-weight: 700; font-display: swap; src: url("fonts/pixelify-sans-latin-700-normal.woff2") format("woff2"); }
-@font-face { font-family: "Caveat"; font-weight: 400; font-display: swap; src: url("fonts/caveat-latin-400-normal.woff2") format("woff2"); }
-@font-face { font-family: "Caveat"; font-weight: 700; font-display: swap; src: url("fonts/caveat-latin-700-normal.woff2") format("woff2"); }
-@font-face { font-family: "Lora"; font-weight: 400; font-display: swap; src: url("fonts/lora-latin-400-normal.woff2") format("woff2"); }
-@font-face { font-family: "Lora"; font-weight: 700; font-display: swap; src: url("fonts/lora-latin-700-normal.woff2") format("woff2"); }
-@font-face { font-family: "JetBrains Mono"; font-weight: 400; font-display: swap; src: url("fonts/jetbrains-mono-latin-400-normal.woff2") format("woff2"); }
-@font-face { font-family: "JetBrains Mono"; font-weight: 700; font-display: swap; src: url("fonts/jetbrains-mono-latin-700-normal.woff2") format("woff2"); }
-@font-face { font-family: "Nunito"; font-weight: 400; font-display: swap; src: url("fonts/nunito-latin-400-normal.woff2") format("woff2"); }
-@font-face { font-family: "Nunito"; font-weight: 700; font-display: swap; src: url("fonts/nunito-latin-700-normal.woff2") format("woff2"); }
-@font-face { font-family: "Special Elite"; font-weight: 400; font-display: swap; src: url("fonts/special-elite-latin-400-normal.woff2") format("woff2"); }
-@font-face { font-family: "Comic Neue"; font-weight: 400; font-display: swap; src: url("fonts/comic-neue-latin-400-normal.woff2") format("woff2"); }
-@font-face { font-family: "Comic Neue"; font-weight: 700; font-display: swap; src: url("fonts/comic-neue-latin-700-normal.woff2") format("woff2"); }
-@font-face { font-family: "Bebas Neue"; font-weight: 400; font-display: swap; src: url("fonts/bebas-neue-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "Figtree"; font-weight: 400; font-display: swap; src: url("../87a75c1c7a27/figtree-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "Figtree"; font-weight: 700; font-display: swap; src: url("../87a75c1c7a27/figtree-latin-700-normal.woff2") format("woff2"); }
+@font-face { font-family: "Dela Gothic One"; font-weight: 400; font-display: swap; src: url("../87a75c1c7a27/dela-gothic-one-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "Pixelify Sans"; font-weight: 400; font-display: swap; src: url("../87a75c1c7a27/pixelify-sans-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "Pixelify Sans"; font-weight: 700; font-display: swap; src: url("../87a75c1c7a27/pixelify-sans-latin-700-normal.woff2") format("woff2"); }
+@font-face { font-family: "Caveat"; font-weight: 400; font-display: swap; src: url("../87a75c1c7a27/caveat-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "Caveat"; font-weight: 700; font-display: swap; src: url("../87a75c1c7a27/caveat-latin-700-normal.woff2") format("woff2"); }
+@font-face { font-family: "Lora"; font-weight: 400; font-display: swap; src: url("../87a75c1c7a27/lora-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "Lora"; font-weight: 700; font-display: swap; src: url("../87a75c1c7a27/lora-latin-700-normal.woff2") format("woff2"); }
+@font-face { font-family: "JetBrains Mono"; font-weight: 400; font-display: swap; src: url("../87a75c1c7a27/jetbrains-mono-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "JetBrains Mono"; font-weight: 700; font-display: swap; src: url("../87a75c1c7a27/jetbrains-mono-latin-700-normal.woff2") format("woff2"); }
+@font-face { font-family: "Nunito"; font-weight: 400; font-display: swap; src: url("../87a75c1c7a27/nunito-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "Nunito"; font-weight: 700; font-display: swap; src: url("../87a75c1c7a27/nunito-latin-700-normal.woff2") format("woff2"); }
+@font-face { font-family: "Special Elite"; font-weight: 400; font-display: swap; src: url("../87a75c1c7a27/special-elite-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "Comic Neue"; font-weight: 400; font-display: swap; src: url("../87a75c1c7a27/comic-neue-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "Comic Neue"; font-weight: 700; font-display: swap; src: url("../87a75c1c7a27/comic-neue-latin-700-normal.woff2") format("woff2"); }
+@font-face { font-family: "Bebas Neue"; font-weight: 400; font-display: swap; src: url("../87a75c1c7a27/bebas-neue-latin-400-normal.woff2") format("woff2"); }
 
 :root {
   color-scheme: dark;
@@ -486,6 +486,41 @@ audio { width: min(360px, 100%); height: 40px; }
 .controls .plain[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
 .controls .leave { display: flex; align-items: center; gap: 8px; min-height: 42px; padding: 0 16px; background: var(--danger); color: var(--bg); font-weight: 600; }
 input[type="range"] { min-height: 0; padding: 0; background: none; border: 0; accent-color: var(--accent); }
+
+/* Watched and listened to together, and the microphone's test */
+.together { display: flex; flex-direction: column; min-width: 0; }
+.together .frame { position: relative; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-height: 0; background: #000; }
+.together .frame > div { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-width: 0; min-height: 0; }
+.together :is(iframe, video) { display: block; width: 100%; height: 100%; border: 0; object-fit: contain; }
+.together .frame > .main { position: absolute; inset: 0; margin: auto; width: fit-content; height: fit-content; }
+.together .ask { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px; padding: 12px; }
+.together .ask p { flex: 1 1 260px; font-size: 14px; }
+.together > .quiet { padding: 12px; }
+.film { flex: 3 1 220px; min-height: 0; }
+.film .frame, .film .ask, .film > .quiet { flex: 1; }
+.film .ask { align-content: center; }
+.film ~ .tiles { flex: 1 2 110px; }
+.song { grid-column: 1 / -1; grid-row: 4; position: relative; background: var(--side); border-top: 1px solid var(--line); }
+/* YouTube wants its player seen, and no smaller than this. */
+.song .frame:not(.unseen) { position: absolute; z-index: 5; inset: auto 12px 100% auto; width: 356px; height: 200px; border: 1px solid var(--line); }
+.song .unseen { background: none; }
+.song .unseen > .main { position: static; margin: 8px auto; }
+.knobs { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px max(10px, env(safe-area-inset-right)) 6px 10px; font-size: 13px; }
+.knobs .title { flex: 0 1 220px; min-width: 60px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.knobs .seek { flex: 1 1 120px; min-width: 60px; }
+.knobs .time { color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.knobs .loud { display: flex; align-items: center; gap: 6px; }
+.knobs .loud input { width: 80px; }
+.party { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px; padding: 10px; background: var(--raised); }
+.tile > .apart-window { position: absolute; inset: 6px auto auto 6px; background: rgb(0 0 0 / 0.6); color: #fff; }
+.level { flex: 1; min-width: 120px; height: 10px; background: var(--bg); border: 1px solid var(--line); overflow: hidden; }
+.level i { display: block; height: 100%; background: var(--success); transition: width 80ms linear; }
+@media (max-width: 700px) {
+  .song .frame:not(.unseen) { position: relative; inset: auto; width: 100%; border: 0; }
+  .knobs { flex-wrap: wrap; }
+  .knobs .title { flex: 1; }
+  .knobs .seek { order: 1; flex-basis: 100%; }
+}
 
 /* Feeds, posts and profiles */
 .social { grid-column: 2 / -1; grid-row: 2; display: flex; flex-direction: column; min-width: 0; min-height: 0; }

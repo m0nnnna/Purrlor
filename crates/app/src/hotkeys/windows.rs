@@ -12,7 +12,7 @@ use windows_sys::Win32::{
 };
 
 use super::{Heard, Tell};
-use crate::installed::keys::{Modifiers, Watcher, from_scan};
+use crate::keys::{Modifiers, Watcher, from_scan};
 
 struct Here {
     watcher: Watcher,

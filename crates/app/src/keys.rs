@@ -57,6 +57,7 @@ impl Binding {
     }
 
     /// As the desktop's shortcut portal wants it. Mouse buttons can't be asked for there.
+    #[cfg(any(feature = "desktop", test))]
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn trigger(&self) -> Option<String> {
         let key = match self.code.as_str() {
@@ -138,9 +139,11 @@ impl Watcher {
 }
 
 /// The modifiers that are down, from the keys themselves.
+#[cfg(any(feature = "desktop", test))]
 #[derive(Debug, Default)]
 pub struct Modifiers(BTreeSet<&'static str>);
 
+#[cfg(any(feature = "desktop", test))]
 impl Modifiers {
     pub fn hear(&mut self, code: &'static str, down: bool) -> Mods {
         if ["ControlLeft", "ControlRight", "AltLeft", "AltRight", "ShiftLeft", "ShiftRight"].contains(&code) {
@@ -152,6 +155,7 @@ impl Modifiers {
 }
 
 /// Keys 1 to 88, which the scan codes of a PC and Linux's own numbers agree on.
+#[cfg(any(feature = "desktop", test))]
 const COMMON: [&str; 89] = [
     "", "Escape", "Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7", "Digit8", "Digit9", "Digit0", "Minus", "Equal", "Backspace", "Tab",
     "KeyQ", "KeyW", "KeyE", "KeyR", "KeyT", "KeyY", "KeyU", "KeyI", "KeyO", "KeyP", "BracketLeft", "BracketRight", "Enter", "ControlLeft", "KeyA", "KeyS",
@@ -160,9 +164,11 @@ const COMMON: [&str; 89] = [
     "F6", "F7", "F8", "F9", "F10", "NumLock", "ScrollLock", "Numpad7", "Numpad8", "Numpad9", "NumpadSubtract", "Numpad4", "Numpad5", "Numpad6", "NumpadAdd", "Numpad1",
     "Numpad2", "Numpad3", "Numpad0", "NumpadDecimal", "", "", "IntlBackslash", "F11", "F12",
 ];
+#[cfg(any(feature = "desktop", test))]
 const FUNCTION: [&str; 12] = ["F13", "F14", "F15", "F16", "F17", "F18", "F19", "F20", "F21", "F22", "F23", "F24"];
 
 /// Linux's number of a key (an X11 keycode less 8).
+#[cfg(any(feature = "desktop", test))]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn from_evdev(number: u32) -> Option<&'static str> {
     let code = match number {
@@ -193,6 +199,7 @@ pub fn from_evdev(number: u32) -> Option<&'static str> {
 }
 
 /// A PC keyboard's scan code, and whether it is one of the extra keys, as Windows says them.
+#[cfg(any(feature = "desktop", test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn from_scan(scan: u32, extended: bool) -> Option<&'static str> {
     let code = match (scan, extended) {

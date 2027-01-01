@@ -1,39 +1,42 @@
-//! The call's keys in the desktop app. In a call, and only while keys are bound, they are watched everywhere,
-//! so that they work with a game in front. Each press is compared with the bound keys where it is read, and
-//! forgotten: only a bound action starting or ending goes further. Nothing is swallowed, and nothing is logged.
+//! A call's keys: holding one to talk, mute and deafen. They count in a call, and only while they are bound. Each press
+//! is compared with the bound keys where it is read, and forgotten: only a bound action starting or ending goes further.
+//! Nothing is swallowed, and nothing is logged.
+//!
+//! In a browser they work while Purrlor is in front. The desktop app watches them everywhere, so that they work with a
+//! game in front.
 //!
 //! Windows: low-level hooks. X11: XInput's raw events. Wayland lets no program watch keys, so there it is the
 //! desktop's shortcut portal, where there is one. Where none of these can, the page listens, and the keys work
 //! while Purrlor is in front. A press is only ever heard from one of the two.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "desktop"))]
 mod portal;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "desktop"))]
 mod windows;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "desktop"))]
 mod x11;
 
-use dioxus::{document::eval, prelude::*};
+use dioxus::prelude::*;
 use futures_channel::mpsc::{UnboundedSender, unbounded};
 use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::keys::{Action, Binding, Mods, Watcher, label};
-use crate::{call::{Calls, use_calls}, ui::Switch};
+use crate::{call::{Calls, use_calls}, keys::{Action, Binding, Mods, Watcher, label}, page::use_page, ui::Switch};
 
 /// What can hear keys beyond our own window.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Reach {
+    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
     Everywhere,
     /// Through the desktop, which asks what each key is to be.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[cfg_attr(not(all(target_os = "linux", feature = "desktop")), allow(dead_code))]
     Portal,
     /// Only while Purrlor is in front.
     Front,
 }
 
 /// Which the system gives. Asked once; on Wayland the answer comes a little later.
-pub static REACH: GlobalSignal<Reach> = Signal::global(|| if cfg!(windows) || cfg!(target_os = "linux") && !wayland() { Reach::Everywhere } else { Reach::Front });
+pub static REACH: GlobalSignal<Reach> = Signal::global(|| if cfg!(feature = "desktop") && (cfg!(windows) || cfg!(target_os = "linux") && !wayland()) { Reach::Everywhere } else { Reach::Front });
 /// Someone is choosing a key. No key does anything meanwhile.
 static CHOOSING: GlobalSignal<bool> = Signal::global(|| false);
 
@@ -42,6 +45,7 @@ pub fn wayland() -> bool {
 }
 
 /// Call once, at the start.
+#[cfg(feature = "desktop")]
 pub async fn find_reach() {
     #[cfg(target_os = "linux")]
     if wayland() && portal::there().await {
@@ -50,11 +54,12 @@ pub async fn find_reach() {
 }
 
 /// What a source of keys says.
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 enum Heard {
     /// An action starts or ends.
     Action(Action, bool),
     /// Which actions it hears, once it knows.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[cfg_attr(not(all(target_os = "linux", feature = "desktop")), allow(dead_code))]
     Hears(Vec<Action>),
 }
 
@@ -62,15 +67,15 @@ type Tell = UnboundedSender<Heard>;
 
 /// Listens beyond our own window until what it gives back is dropped. `None` if it can't.
 fn listen(bound: &[(Action, Binding)], tell: Tell) -> Option<Box<dyn std::any::Any>> {
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "desktop"))]
     return windows::listen(Watcher::new(bound.to_vec()), tell).map(|held| Box::new(held) as Box<dyn std::any::Any>);
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", feature = "desktop"))]
     return match REACH() {
         Reach::Everywhere => x11::listen(Watcher::new(bound.to_vec()), tell).map(|held| Box::new(held) as Box<dyn std::any::Any>),
         Reach::Portal => Some(Box::new(portal::listen(bound, tell))),
         Reach::Front => None,
     };
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(all(any(windows, target_os = "linux"), feature = "desktop")))]
     {
         let _ = (bound, tell);
         None
@@ -161,29 +166,6 @@ struct Pressed {
     typing: Option<bool>,
 }
 
-/// Sends the bound keys, and keeps a mouse's side buttons from going back and forward.
-const PAGE: &str = r#"
-const codes = new Set(await dioxus.recv());
-const typing = () => !!document.activeElement?.closest?.('input, textarea, select, [contenteditable]');
-const say = (code, event, down) => codes.has(code) && dioxus.send({ code, down, ctrl: event.ctrlKey, alt: event.altKey, shift: event.shiftKey });
-const key = (event) => { if (!event.repeat) say(event.code, event, event.type === 'keydown'); };
-const mouse = (event) => {
-  const code = event.button === 3 ? 'Mouse4' : event.button === 4 ? 'Mouse5' : '';
-  if (!codes.has(code)) return;
-  event.preventDefault();
-  if (event.type !== 'auxclick') say(code, event, event.type === 'mousedown');
-};
-const away = () => dioxus.send({ away: true });
-const focus = () => setTimeout(() => dioxus.send({ typing: typing() }));
-const on = [['keydown', key], ['keyup', key], ['mousedown', mouse], ['mouseup', mouse], ['auxclick', mouse], ['focusin', focus], ['focusout', focus]];
-for (const [what, then] of on) addEventListener(what, then, true);
-addEventListener('blur', away);
-focus();
-await dioxus.recv();
-for (const [what, then] of on) removeEventListener(what, then, true);
-removeEventListener('blur', away);
-"#;
-
 #[component]
 fn Listening(bound: Vec<(Action, Binding)>) -> Element {
     let calls = use_calls();
@@ -234,128 +216,61 @@ fn Listening(bound: Vec<(Action, Binding)>) -> Element {
     });
     let _ = &source;
 
-    let page = use_hook(|| {
-        let page = eval(PAGE);
-        let _ = page.send(json!(bound.iter().map(|(_, binding)| &binding.code).collect::<Vec<_>>()));
-        page
-    });
-    use_future({
-        let bound = bound.clone();
-        move || {
-            let (mut page, mut watcher, mut typing) = (page, Watcher::new(bound.clone()), false);
-            async move {
-                while let Ok(pressed) = page.recv::<Pressed>().await {
-                    if let Some(now) = pressed.typing {
-                        typing = now;
-                        continue;
-                    }
-                    let changes = if pressed.away {
-                        watcher.release()
-                    } else {
-                        watcher.hear(&pressed.code, Mods { ctrl: pressed.ctrl, alt: pressed.alt, shift: pressed.shift }, pressed.down)
-                    };
-                    for (action, down) in changes {
-                        // A letter typed into a field is a letter, unless it is what someone holds to talk.
-                        let letter = typing && down && action != Action::Talk && watcher.binding(action).is_some_and(Binding::types);
-                        if !system.peek().contains(&action) && !letter {
-                            act((action, down));
-                        }
-                    }
-                }
+    let codes = use_hook(|| json!(bound.iter().map(|(_, binding)| &binding.code).collect::<Vec<_>>()).to_string());
+    let (mut watcher, mut typing) = (use_hook(|| CopyValue::new(Watcher::new(bound.clone()))), use_hook(|| CopyValue::new(false)));
+    use_page("hotkeys", codes, move |news| {
+        let Ok(pressed) = Pressed::deserialize(&news) else { return };
+        if let Some(now) = pressed.typing {
+            return typing.set(now);
+        }
+        let changes = if pressed.away {
+            watcher.write().release()
+        } else {
+            watcher.write().hear(&pressed.code, Mods { ctrl: pressed.ctrl, alt: pressed.alt, shift: pressed.shift }, pressed.down)
+        };
+        for (action, down) in changes {
+            // A letter typed into a field is a letter, unless it is what someone holds to talk.
+            let letter = *typing.peek() && down && action != Action::Talk && watcher.peek().binding(action).is_some_and(Binding::types);
+            if !system.peek().contains(&action) && !letter {
+                act((action, down));
             }
         }
-    });
-    use_drop(move || {
-        let _ = page.send(json!(null));
     });
     rsx! {}
 }
 
-/// The next key or side button, whatever it would do otherwise. A modifier alone is a key, such as Right Ctrl;
-/// with `combos` it waits for the key it goes with.
-const CHOOSE: &str = r#"
-const combos = await dioxus.recv();
-const modifier = /^(Control|Alt|Shift|Meta)/;
-const whole = (event) => modifier.test(event.code) ? event.code : [event.ctrlKey && 'Ctrl', event.altKey && 'Alt', event.shiftKey && 'Shift', event.code].filter(Boolean).join('+');
-let done = false;
-const finish = (binding) => {
-  if (done) return;
-  done = true;
-  for (const [what, then] of on) removeEventListener(what, then, true);
-  dioxus.send(binding);
-};
-const stop = (event) => { event.preventDefault(); event.stopImmediatePropagation(); };
-const down = (event) => {
-  stop(event);
-  if (event.code === 'Escape') return finish(null);
-  if (combos && modifier.test(event.code)) return;
-  finish(combos ? whole(event) : event.code);
-};
-const up = (event) => { stop(event); if (combos && modifier.test(event.code)) finish(event.code); };
-const mouse = (event) => {
-  const code = event.button === 3 ? 'Mouse4' : event.button === 4 ? 'Mouse5' : '';
-  if (!code) return;
-  stop(event);
-  if (event.type === 'mousedown') finish(code);
-};
-const on = [['keydown', down], ['keyup', up], ['mousedown', mouse], ['mouseup', mouse], ['auxclick', mouse]];
-for (const [what, then] of on) addEventListener(what, then, true);
-dioxus.recv().then(() => finish(null));
-"#;
+/// Waits for the next key or side button, whatever it would do otherwise. Holding to talk is one key; the others can be
+/// with modifiers, so as not to go off while typing.
+#[component]
+fn Next(combos: bool, onkey: EventHandler<Option<String>>) -> Element {
+    use_page("press", if combos { "combos" } else { "" }, move |news| onkey.call(news["key"].as_str().filter(|key| !key.is_empty()).map(Into::into)));
+    // Leaving the screen in the middle of choosing mustn't leave every key asleep.
+    use_hook(|| *CHOOSING.write() = true);
+    use_drop(|| *CHOOSING.write() = false);
+    rsx! {}
+}
 
 #[component]
-fn Row(action: Action, label_: &'static str, clearable: bool) -> Element {
+fn Row(action: Action, name: &'static str, clearable: bool) -> Element {
     let calls = use_calls();
-    let mut choosing = use_signal(|| false);
-    let mut wrong = use_signal(|| "");
+    let (mut choosing, mut wrong) = (use_signal(|| false), use_signal(|| ""));
     let key = calls.keys().of(action).to_owned();
-    let mut asked = use_hook(|| CopyValue::new(None));
-    let stop = move || {
-        if let Some(page) = asked.write().take() {
-            let page: dioxus::document::Eval = page;
-            let _ = page.send(json!(null));
-        }
-        choosing.set(false);
-        *CHOOSING.write() = false;
-    };
-    let choose = {
-        let mut stop = stop;
-        move |_| {
-            if choosing() {
-                return stop();
-            }
-            wrong.set("");
-            choosing.set(true);
-            *CHOOSING.write() = true;
-            let mut page = eval(CHOOSE);
-            // Holding to talk is one key; the others can be with modifiers, so as not to go off while typing.
-            let _ = page.send(json!(action != Action::Talk));
-            asked.set(Some(page));
-            spawn(async move {
-                if let Ok(Some(key)) = page.recv::<Option<String>>().await {
-                    wrong.set(calls.bind(action, key).err().unwrap_or_default());
-                }
-                asked.set(None);
-                choosing.set(false);
-                *CHOOSING.write() = false;
-            });
-        }
-    };
-    // Leaving the screen in the middle of choosing mustn't leave every key asleep.
-    use_drop(move || {
-        if *choosing.peek() {
-            let mut stop = stop;
-            stop();
-        }
-    });
     rsx! {
         div { class: "row keybind",
-            p { "{label_}" }
+            p { "{name}" }
             kbd { if choosing() { "Press a key…" } else { {label(&key)} } }
-            button { class: "wide", r#type: "button", "aria-label": "{label_}: change the key", onclick: choose, if choosing() { "Cancel" } else { "Change" } }
+            button { class: "wide", r#type: "button", "aria-label": "{name}: change the key", onclick: move |_| { wrong.set(""); choosing.toggle(); }, if choosing() { "Cancel" } else { "Change" } }
             if clearable && !key.is_empty() && !choosing() {
-                button { class: "wide", r#type: "button", "aria-label": "{label_}: no key", onclick: move |_| { wrong.set(calls.bind(action, String::new()).err().unwrap_or_default()); }, "Clear" }
+                button { class: "wide", r#type: "button", "aria-label": "{name}: no key", onclick: move |_| { wrong.set(calls.bind(action, String::new()).err().unwrap_or_default()); }, "Clear" }
             }
+        }
+        if choosing() {
+            Next { combos: action != Action::Talk, onkey: move |key| {
+                choosing.set(false);
+                if let Some(key) = key {
+                    wrong.set(calls.bind(action, key).err().unwrap_or_default());
+                }
+            } }
         }
         if !wrong().is_empty() {
             p { class: "wrong", role: "alert", "{wrong}" }
@@ -372,16 +287,17 @@ pub fn KeySettings() -> Element {
         Reach::Everywhere if cfg!(windows) => "These work while you're in a call, even when Purrlor isn't the window in front, like in a game. Purrlor only notices the keys set here. Over a program that runs as administrator they don't. A mouse's side buttons work as well.",
         Reach::Everywhere => "These work while you're in a call, even when Purrlor isn't the window in front, like in a game. Purrlor only notices the keys set here. A mouse's side buttons work as well.",
         Reach::Portal => "Wayland lets no program watch the keyboard, so your desktop does it: when you join a call it may ask you which keys to use, and yours may differ from these there. A mouse's buttons only work while Purrlor is in front.",
+        Reach::Front if !cfg!(feature = "desktop") => "These work while you're in a call and Purrlor is the window in front. A mouse's side buttons work as well.",
         Reach::Front => "This desktop lets no program watch the keyboard, so these only work while Purrlor is the window in front. A mouse's side buttons work as well.",
     };
     rsx! {
         h3 { "Keys" }
         Switch { label: "Hold a key to talk", hint: "You are only heard while you hold it.", on: keys.talk, onchange: move |on| calls.set_talk(on) }
         if keys.talk {
-            Row { action: Action::Talk, label_: "Hold to talk", clearable: false }
+            Row { action: Action::Talk, name: "Hold to talk", clearable: false }
         }
-        Row { action: Action::Mute, label_: "Mute / unmute", clearable: true }
-        Row { action: Action::Deafen, label_: "Deafen / undeafen", clearable: true }
+        Row { action: Action::Mute, name: "Mute / unmute", clearable: true }
+        Row { action: Action::Deafen, name: "Deafen / undeafen", clearable: true }
         p { class: "quiet", "{how}" }
     }
 }

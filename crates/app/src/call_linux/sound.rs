@@ -32,6 +32,23 @@ const ROUND: i32 = 100;
 /// Takes what the speakers play out of what the microphone hears, and noise with it.
 pub type Echo = Arc<Mutex<AudioProcessingModule>>;
 
+/// What is done to the microphone's sound.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hearing {
+    pub echo: bool,
+    pub noise: bool,
+    pub gain: bool,
+}
+
+impl Hearing {
+    fn module(self) -> AudioProcessingModule {
+        AudioProcessingModule::new(self.echo, self.gain, true, self.noise)
+    }
+}
+
+/// Is given what the microphone hears, 10 ms at a time, as it is sent.
+type Tap = Box<dyn Fn(&[i16]) + Send>;
+
 fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
     what.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -53,6 +70,8 @@ impl Drop for Voice {
 struct Mix {
     voices: HashMap<TrackSid, Voice>,
     volumes: HashMap<String, f32>,
+    /// How much quieter everyone is than they could be, from 0 to 1.
+    less: f32,
     deaf: bool,
     /// Which device, and that it is another one now.
     device: String,
@@ -66,7 +85,7 @@ impl Mix {
         for voice in self.voices.values_mut() {
             voice.going = voice.waiting.len() >= if voice.going { STEP * 2 } else { START };
             if voice.going {
-                let loud = self.volumes.get(&voice.who).copied().unwrap_or(1.0);
+                let loud = self.volumes.get(&voice.who).copied().unwrap_or(1.0) * (1.0 - self.less);
                 for (sum, one) in all.iter_mut().zip(voice.waiting.drain(..STEP * 2)) {
                     *sum += f32::from(one) * loud;
                 }
@@ -84,9 +103,9 @@ pub struct Speakers {
 }
 
 impl Speakers {
-    pub fn new(device: &str, deaf: bool, volumes: HashMap<String, f32>) -> Self {
-        let mix = Arc::new(Mutex::new(Mix { volumes, deaf, device: device.to_owned(), ..Mix::default() }));
-        let echo = Arc::new(Mutex::new(AudioProcessingModule::new(true, true, true, true)));
+    pub fn new(device: &str, deaf: bool, volumes: HashMap<String, f32>, loud: f32, hearing: Hearing) -> Self {
+        let mix = Arc::new(Mutex::new(Mix { volumes, deaf, less: 1.0 - loud, device: device.to_owned(), ..Mix::default() }));
+        let echo = Arc::new(Mutex::new(hearing.module()));
         let over = Arc::new(AtomicBool::new(false));
         let (theirs, heard, done) = (mix.clone(), echo.clone(), over.clone());
         thread::spawn(move || play(&theirs, &heard, &done));
@@ -103,6 +122,15 @@ impl Speakers {
 
     pub fn volume(&self, who: &str, loud: f32) {
         lock(&self.mix).volumes.insert(who.to_owned(), loud);
+    }
+
+    /// How loud everyone is together.
+    pub fn all(&self, loud: f32) {
+        lock(&self.mix).less = 1.0 - loud;
+    }
+
+    pub fn hearing(&self, hearing: Hearing) {
+        *lock(&self.echo) = hearing.module();
     }
 
     pub fn choose(&self, device: &str) {
@@ -219,7 +247,7 @@ pub struct Mic {
 impl Mic {
     pub async fn open(device: String, echo: Echo) -> Result<Self, &'static str> {
         let source = NativeAudioSource::new(AudioSourceOptions::default(), RATE, 1, 0);
-        let over = listen(device, source.clone(), echo.clone()).await?;
+        let over = listen(device, source.clone(), echo.clone(), None).await?;
         Ok(Self { source, echo, over })
     }
 
@@ -229,7 +257,7 @@ impl Mic {
 
     pub async fn choose(&mut self, device: String) -> Result<(), &'static str> {
         self.over.store(true, Relaxed);
-        self.over = listen(device, self.source.clone(), self.echo.clone()).await?;
+        self.over = listen(device, self.source.clone(), self.echo.clone(), None).await?;
         Ok(())
     }
 }
@@ -238,6 +266,50 @@ impl Drop for Mic {
     fn drop(&mut self) {
         self.over.store(true, Relaxed);
     }
+}
+
+/// The microphone outside of a call, to see that it works. Over when it is dropped.
+pub struct Test {
+    _mic: Mic,
+    _speakers: Option<Speakers>,
+}
+
+impl Test {
+    /// Tells how loud it is ten times a second, from 0 to 1. With `hear` the speakers play it.
+    pub async fn open(input: &str, output: &str, hearing: Hearing, hear: bool, tell: tokio::sync::mpsc::UnboundedSender<f64>) -> Result<Self, &'static str> {
+        let speakers = hear.then(|| Speakers::new(output, false, HashMap::new(), 1.0, hearing));
+        let echo = speakers.as_ref().map_or_else(|| Arc::new(Mutex::new(hearing.module())), Speakers::echo);
+        let mix = speakers.as_ref().map(|speakers| speakers.mix.clone());
+        if let (Some(mix), Ok(me)) = (&mix, TrackSid::try_from("TR_me".to_owned())) {
+            lock(mix).voices.insert(me, Voice { who: String::new(), waiting: VecDeque::new(), going: false, listening: tokio::spawn(async {}).abort_handle() });
+        }
+        let waiting = Mutex::new(Vec::new());
+        let tap: Tap = Box::new(move |step| {
+            if let Some(mix) = &mix {
+                for voice in lock(mix).voices.values_mut() {
+                    voice.waiting.extend(step.iter().flat_map(|one| [*one; 2]));
+                    if voice.waiting.len() > MOST {
+                        voice.waiting.drain(..voice.waiting.len() - START);
+                    }
+                }
+            }
+            let mut waiting = lock(&waiting);
+            waiting.extend_from_slice(step);
+            if waiting.len() >= STEP * 10 {
+                let _ = tell.send(level(&waiting));
+                waiting.clear();
+            }
+        });
+        let source = NativeAudioSource::new(AudioSourceOptions::default(), RATE, 1, 0);
+        let over = listen(input.to_owned(), source.clone(), echo.clone(), Some(tap)).await?;
+        Ok(Self { _mic: Mic { source, echo, over }, _speakers: speakers })
+    }
+}
+
+/// As an ear hears it: half as many decibels are half as loud. Silence is at -60. The same as in `web/call.js`.
+fn level(sound: &[i16]) -> f64 {
+    let power = sound.iter().map(|one| (f64::from(*one) / 32768.0).powi(2)).sum::<f64>() / sound.len().max(1) as f64;
+    (1.0 + power.sqrt().max(1e-6).log10() / 3.0).clamp(0.0, 1.0)
 }
 
 /// Without a microphone, the system may give what the speakers play for one, and that is nobody else's business.
@@ -262,7 +334,7 @@ fn microphone(device: &str) -> Option<(Line, AppSink, gst::Sample)> {
 }
 
 /// Starts to listen, and answers once something is heard. If the microphone goes away, it waits for another.
-async fn listen(device: String, source: NativeAudioSource, echo: Echo) -> Result<Arc<AtomicBool>, &'static str> {
+async fn listen(device: String, source: NativeAudioSource, echo: Echo, tap: Option<Tap>) -> Result<Arc<AtomicBool>, &'static str> {
     let over = Arc::new(AtomicBool::new(false));
     let done = over.clone();
     let (tell, told) = tokio::sync::oneshot::channel();
@@ -273,7 +345,7 @@ async fn listen(device: String, source: NativeAudioSource, echo: Echo) -> Result
         };
         let _ = tell.send(Ok(()));
         loop {
-            hear(now, &source, &echo, &done);
+            hear(now, &source, &echo, tap.as_ref(), &done);
             now = loop {
                 if done.load(Relaxed) {
                     return;
@@ -289,7 +361,7 @@ async fn listen(device: String, source: NativeAudioSource, echo: Echo) -> Result
 }
 
 /// Sends what a microphone hears until it is over, or the microphone is gone.
-fn hear((line, to, first): (Line, AppSink, gst::Sample), source: &NativeAudioSource, echo: &Mutex<AudioProcessingModule>, over: &AtomicBool) {
+fn hear((line, to, first): (Line, AppSink, gst::Sample), source: &NativeAudioSource, echo: &Mutex<AudioProcessingModule>, tap: Option<&Tap>, over: &AtomicBool) {
     let mut heard: VecDeque<i16> = VecDeque::new();
     let mut next = Some(first);
     while !over.load(Relaxed) && !line.broke() {
@@ -309,6 +381,9 @@ fn hear((line, to, first): (Line, AppSink, gst::Sample), source: &NativeAudioSou
                 let mut echo = lock(echo);
                 let _ = echo.set_stream_delay_ms(ROUND);
                 let _ = echo.process_stream(&mut step, RATE as i32, 1);
+            }
+            if let Some(tap) = tap {
+                tap(&step);
             }
             let frame = AudioFrame { data: step.into(), sample_rate: RATE, num_channels: 1, samples_per_channel: STEP as u32 };
             // Without a queue in the source this never waits.
@@ -333,15 +408,25 @@ mod tests {
     #[tokio::test]
     async fn everyone_is_as_loud_as_chosen() {
         let mut mix = Mix { volumes: [("bo".to_owned(), 0.5)].into(), ..Mix::default() };
-        mix.voices.insert(sid("bo"), voice("bo", 1000, 4));
-        mix.voices.insert(sid("cy"), voice("cy", 100, 4));
+        mix.voices.insert(sid("bo"), voice("bo", 1000, 5));
+        mix.voices.insert(sid("cy"), voice("cy", 100, 5));
         assert_eq!(mix.next(), vec![600; STEP * 2]);
+        mix.less = 0.5;
+        assert_eq!(mix.next(), vec![300; STEP * 2]);
+        mix.less = 0.0;
         mix.volumes.insert("bo".into(), 0.0);
         assert_eq!(mix.next(), vec![100; STEP * 2]);
         mix.deaf = true;
         assert_eq!(mix.next(), vec![0; STEP * 2]);
         // What was said meanwhile is gone, and doesn't come late.
         assert!(mix.voices.values().all(|voice| voice.waiting.len() == STEP * 2));
+    }
+
+    #[test]
+    fn the_meter_shows_what_an_ear_hears() {
+        assert_eq!(level(&[0; 480]), 0.0);
+        assert!((level(&[i16::MAX; 480]) - 1.0).abs() < 0.001);
+        assert!((0.3..0.4).contains(&level(&[327; 480])), "a hundredth of the most is a third");
     }
 
     #[tokio::test]
