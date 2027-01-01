@@ -324,12 +324,18 @@ pub enum Link {
     Thing(String, String, String),
 }
 
-/// A picture or a song on a page, by the beginning of its file's hash, as the app's links have it: what it is called,
+fn or<'a>(title: &'a str, otherwise: &'a str) -> &'a str {
+    if title.is_empty() { otherwise } else { title }
+}
+
+/// A picture, a song or an album of them on a page, by the beginning of its file's hash, as the app's links have it: what it is called,
 /// what is said of it, and what to show. Mature pictures and what an artist takes aren't on a page for visitors.
 fn thing<'a>(page: &'a Page, what: &str, key: &str) -> Option<(&'a str, &'a str, Option<&'a File>)> {
     let is = |file: &File| key.len() == 16 && file.hash().starts_with(key);
     page.0.iter().find_map(|block| match block {
         PageBlock::Gallery { albums, .. } if what == "art" => albums.iter().flat_map(|album| &album.pieces).find(|piece| is(&piece.file)).map(|piece| (piece.title.as_str(), piece.about.as_str(), Some(&piece.file))),
+        PageBlock::Gallery { albums, .. } if what == "art-album" => albums.iter().find(|album| album.pieces.iter().any(|piece| is(&piece.file))).map(|album| (or(&album.title, "Pictures"), album.about.as_str(), album.pieces.first().map(|piece| &piece.file))),
+        PageBlock::Music { records, .. } if what == "music-album" => records.iter().find(|record| record.tracks.iter().any(|track| is(&track.file))).map(|record| (or(&record.title, "Songs"), record.about.as_str(), record.cover.as_ref())),
         PageBlock::Music { records, .. } if what == "music" => records.iter().find_map(|record| record.tracks.iter().find(|track| is(&track.file)).map(|track| (track.title.as_str(), track.artist.as_str(), record.cover.as_ref()))),
         _ => None,
     })
