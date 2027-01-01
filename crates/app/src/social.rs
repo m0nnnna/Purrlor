@@ -644,6 +644,7 @@ pub fn provide() {
     use_context_provider(|| social);
 
     // Kept on the device, once they have been still for a moment.
+    let whose = use_hook(|| app.account().map(|account| account.id));
     let mut writing = use_hook(|| CopyValue::new(0_u32));
     use_effect(move || {
         let _ = social.feeds.read();
@@ -655,7 +656,8 @@ pub fn provide() {
         }
         spawn(async move {
             sleep(CALM).await;
-            if *writing.peek() == turn && let Some(client) = app.now() {
+            // The store may be another person's by now.
+            if *writing.peek() == turn && let Some(client) = app.now() && client.store(|store| store.account()).ok().flatten().map(|account| account.id) == whose {
                 client.set_note("feeds", &saved(&social.feeds.peek(), &social.asked.peek()));
             }
         });

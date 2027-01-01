@@ -36,7 +36,7 @@ node dev/mixed.mjs
 `cargo test` includes `core/tests/network.rs`, which cuts the network 1,000 times and takes about 40 seconds,
 and `core/tests/roles.rs`, which changes roles and channels at random and takes about 20. Who may do what is
 decided by `protocol/src/can.rs` alone, and `server/tests/roles.rs` tries to get around it.
-`dev/passkeys.mjs`, `screens`, `calls`, `streams`, `live`, `peers`, `import` and `switch` need `npm ci` in `apps/web`, for Playwright. `dev/screens.mjs` plays fifty-six stories with the real
+`dev/passkeys.mjs`, `screens`, `calls`, `streams`, `live`, `peers`, `import` and `switch` need `npm ci` in `apps/web`, for Playwright. `dev/screens.mjs` plays sixty stories with the real
 screens (one of them needs Playwright's whole Chromium, since the headless shell shows no notifications); give it one's name to run only that, and `SHOTS=folder` for pictures. `dev/speed.mjs` measures the app
 against the plan's targets: run it on the full build, with nothing else going on.
 

@@ -4316,6 +4316,50 @@ const parts = {
     await inside.locator('.title').waitFor();
   },
 
+  /** Somebody signs in where another's session has ended, without that one having signed out: nothing of theirs is there. */
+  async whose() {
+    const other = await signUp('campion');
+    await other.context().close();
+    const page = await signUp('speedwell');
+    await makeSpace(page, 'Attic of secrets');
+    await page.goto(`${origin}/following`);
+    await write(page, 'For nobody else to read', 'Only me');
+    await eventually(() => sql("select count(*) from posts where text = 'For nobody else to read'") === '1', 'posted');
+    await post(page, 'For nobody else to read').waitFor();
+    await page.goto(`${origin}/everyone`);
+    await page.locator('.column > .writer').waitFor();
+    // Kept a moment later.
+    await wait(2500);
+
+    sql("delete from sessions where account = (select id from accounts where name = 'speedwell')");
+    await page.reload();
+    await button(page, 'Sign in').click();
+    await field(page, 'Password').waitFor();
+    await page.evaluate(() => {
+      window.leaked = [];
+      const look = () => window.leaked.push(...['For nobody else to read', 'Attic of secrets'].filter((text) => document.body.innerHTML.includes(text)));
+      new MutationObserver(look).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+    });
+    await field(page, 'Name').fill('campion');
+    await field(page, 'Password').fill(password);
+    await button(page, 'Sign in').last().click();
+    await page.locator('.shell .column > .writer').waitFor();
+    await write(page, 'Campion was here', 'Everyone');
+    await post(page, 'Campion was here').waitFor();
+    await wait(2500);
+    assert.deepEqual(await page.evaluate(() => window.leaked), [], 'not even for a moment');
+
+    // Nor was it kept for her.
+    let blocked = true;
+    await page.context().routeWebSocket(/live/, (socket) => (blocked ? socket.close() : socket.connectToServer()));
+    await page.goto(`${origin}/following`);
+    await page.getByText("You're offline, and this feed wasn't opened here lately").waitFor();
+    assert.equal(await post(page, 'For nobody else to read').count(), 0);
+    await page.goto(`${origin}/everyone`);
+    await post(page, 'Campion was here').waitFor();
+    blocked = false;
+  },
+
   /** The service worker in browsers that other stories don't have: it has to start in each, and take what is shared. */
   async worker() {
     const source = readFileSync(join(web, 'sw.js'), 'utf8');

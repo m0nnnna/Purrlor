@@ -94,6 +94,7 @@ mod yours;
 
 use dioxus::prelude::*;
 use purrlor_core::{Status, Store, protocol::Code};
+use serde_json::json;
 
 use crate::{later::{Later, What}, page::use_page, sign_in::{Confirm, Gate}, state::{App, At}, ui::{Notes, Spinner}};
 
@@ -199,7 +200,11 @@ fn Root() -> Element {
     // The same store goes on, with whatever was still to be sent, if it is the same person.
     let again = use_callback(move |()| {
         spawn(async move {
-            let (store, _) = host::open_again(app.now()).await;
+            let (mut store, _) = host::open_again(app.now()).await;
+            // Of whoever was here before, nothing is shown to somebody else, not even until the server says who this is.
+            if let Ok(Some(before)) = store.account() && let Ok(me) = host::request("GET", "auth/me", None).await && me["account"] != json!(before.id) {
+                let _ = store.erase();
+            }
             start.call(store);
         });
     });
@@ -246,7 +251,8 @@ fn Root() -> Element {
         },
         _ if !known => rsx! { Spinner {} },
         _ if (app.at)() == At::Connect => rsx! { Later { what: What::Connect } },
-        _ => rsx! { shell::Shell {} },
+        // A list of one, so that nothing the screens hold of one person is there for the next.
+        _ => rsx! { for id in account.iter().map(|account| account.id) { shell::Shell { key: "{id}" } } },
     };
     rsx! {
         {screen}
