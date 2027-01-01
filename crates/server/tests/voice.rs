@@ -192,7 +192,7 @@ async fn heard(cat: &mut Cat, count: usize) -> Vec<Change> {
 }
 
 fn joined(channel: Id, cat: &Cat) -> Change {
-    Change::VoiceJoined(InCall { channel, account: cat.id, name: cat.name.clone(), muted: false, deaf: false })
+    Change::VoiceJoined(InCall { channel, account: cat.id, name: cat.name.clone(), muted: false, deaf: false, screen: false })
 }
 
 #[sqlx::test]
@@ -200,21 +200,23 @@ async fn everyone_sees_who_is_muted(db: PgPool) {
     let mut den = Den::new(db).await;
     let (space, talk) = (den.space, den.talk);
     let mut mochi = std::mem::replace(&mut den.mochi, cat(&den.server, "spare").await);
-    let say = |muted, deaf| Action::VoiceState { space, channel: talk, muted, deaf };
+    let state = |muted, deaf, screen| Action::VoiceState { space, channel: talk, muted, deaf, screen };
+    let say = |muted, deaf| state(muted, deaf, false);
     assert_eq!(mochi.live.act(say(true, false)).await, Err(Code::NotFound), "in no call");
     den.enter(&mut mochi, talk).await;
     assert_eq!(heard(&mut den.luna, 1).await, [joined(talk, &mochi)]);
-    let now = |muted, deaf| Change::VoiceJoined(InCall { channel: talk, account: mochi.id, name: mochi.name.clone(), muted, deaf });
-    let (muted, deaf) = (now(true, false), now(true, true));
+    let now = |muted, deaf, screen| Change::VoiceJoined(InCall { channel: talk, account: mochi.id, name: mochi.name.clone(), muted, deaf, screen });
+    let (muted, deaf, shares) = (now(true, false, false), now(true, true, false), now(true, true, true));
     mochi.live.act(say(true, false)).await.expect("they say so themself");
     // Said twice it is no news.
     mochi.live.act(say(true, false)).await.expect("nothing to do");
     mochi.live.act(say(true, true)).await.expect("and hear nobody");
-    assert_eq!(heard(&mut den.luna, 2).await, [muted, deaf]);
+    mochi.live.act(state(true, true, true)).await.expect("and shares a screen");
+    assert_eq!(heard(&mut den.luna, 3).await, [muted, deaf, shares]);
     // Whoever comes later is told too.
     let (_live, mut frames) = den.server.hello(&den.luna.token, &[], 1).await;
     let Some(FromServer::Snapshot { state: Snapshot::Space { calls, .. }, .. }) = frames.pop() else { panic!() };
-    assert_eq!(calls.iter().map(|person| (person.muted, person.deaf)).collect::<Vec<_>>(), [(true, true)]);
+    assert_eq!(calls.iter().map(|person| (person.muted, person.deaf, person.screen)).collect::<Vec<_>>(), [(true, true, true)]);
     // Nobody says it for a call they aren't in, and the next call begins anew.
     assert_eq!(den.luna.live.act(say(true, false)).await, Err(Code::NotFound));
     den.leave(&mochi.token).await;

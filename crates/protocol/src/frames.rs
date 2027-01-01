@@ -269,7 +269,14 @@ pub enum Action as ReadAction {
     },
     /// Whether this person is muted or deafened in the call they are in, for others to see.
     #[serde(rename = "voice.state")]
-    VoiceState { space: Id, channel: Id, muted: bool, deaf: bool },
+    VoiceState {
+        space: Id,
+        channel: Id,
+        muted: bool,
+        deaf: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        screen: bool,
+    },
     #[serde(rename = "member.kick")]
     MemberKick { space: Id, account: Id, #[serde(default)] reason: String },
     /// Also for someone who isn't in the Space.
