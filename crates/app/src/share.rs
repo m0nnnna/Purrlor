@@ -60,7 +60,8 @@ struct Target {
     field: String,
 }
 
-fn targets(app: App) -> Vec<Target> {
+/// `files`: whether there are any, which some channels take from nobody but a few.
+fn targets(app: App, files: bool) -> Vec<Target> {
     let me = app.account().map(|account| account.id).unwrap_or(Id(Default::default()));
     let talk = |space: Id, channel: Id, name: String| Target { at: At::Space(space, Some(channel)), name, form: format!("compose-{channel}"), field: format!("write-{channel}") };
     let mut found = vec![Target { at: At::Feed(purrlor_core::protocol::Feed::Home), name: "A new post".into(), form: "post-new".into(), field: "post-new-text".into() }];
@@ -69,7 +70,7 @@ fn targets(app: App) -> Vec<Target> {
     for space in app.look(|store| store.spaces()) {
         let Some(place) = app.place(space.id) else { continue };
         for badge in app.channels(space.id) {
-            if badge.channel.kind == Kind::Text && may(&place, Permission::MessageSend, Some(&badge.channel)) {
+            if badge.channel.kind == Kind::Text && may(&place, Permission::MessageSend, Some(&badge.channel)) && (!files || may(&place, Permission::MessageFiles, Some(&badge.channel))) {
                 found.push(talk(space.id, badge.channel.id, format!("#{} · {}", badge.channel.name, space.name)));
             }
         }
@@ -100,7 +101,7 @@ pub fn ShareTo() -> Element {
                     p { class: "quiet", if count == 1 { "1 file" } else { "{count} files" } }
                 }
                 ul { class: "things",
-                    for target in targets(app) {
+                    for target in targets(app, count > 0) {
                         li { key: "{target.form}",
                             button { class: "wide", r#type: "button", onclick: { let target = target.clone(); move |_| pick.call(target.clone()) }, "{target.name}" }
                         }

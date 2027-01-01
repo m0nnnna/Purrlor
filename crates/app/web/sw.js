@@ -60,16 +60,18 @@ addEventListener('pushsubscriptionchange', (event) => {
 });
 
 // Something was shared into the installed app (share_target in manifest.webmanifest). The page takes it from the cache and
-// asks where it is to go.
+// asks where it is to go. Who installed the Purrlor before this one shares to its address, with its names, until their
+// browser looks at the manifest again.
+const SHARES = ['/share', '/share-target'];
 const SHARED = 'purrlor-shared';
 const takeShared = async (request) => {
   try {
     const form = await request.formData();
-    const field = (name) => String(form.get(name) ?? '').trim().slice(0, 20_000);
+    const field = (name) => String(form.get(name) ?? form.get(`share_${name}`) ?? '').trim().slice(0, 20_000);
     const [subject, said, url] = ['title', 'text', 'url'].map(field);
     // Many put the link into the text as well.
     const text = [said, said.includes(url) ? '' : url].filter(Boolean).join('\n');
-    const files = form.getAll('files').filter((file) => file instanceof File && /^(image|video)\//.test(file.type)).slice(0, 10);
+    const files = [...form.getAll('files'), ...form.getAll('share_media')].filter((file) => file instanceof File && /^(image|video)\//.test(file.type)).slice(0, 10);
     await caches.delete(SHARED);
     const cache = await caches.open(SHARED);
     await Promise.all(files.map((file, at) => cache.put(`/share/${at}`, new Response(file, { headers: { 'content-type': file.type } }))));
@@ -80,8 +82,10 @@ const takeShared = async (request) => {
   }
   return Response.redirect('/', 303);
 };
-if ('addRoutes' in InstallEvent.prototype) {
+// Firefox has no InstallEvent at all, nor has Safari before 27, and naming it there would keep this whole worker from
+// starting: then nothing shows notifications.
+if (self.InstallEvent && 'addRoutes' in InstallEvent.prototype) {
   addEventListener('fetch', (event) => {
-    if (event.request.method === 'POST' && new URL(event.request.url).pathname === '/share') event.respondWith(takeShared(event.request));
+    if (event.request.method === 'POST' && SHARES.includes(new URL(event.request.url).pathname)) event.respondWith(takeShared(event.request));
   });
 }

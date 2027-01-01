@@ -14,6 +14,7 @@ import { availableParallelism, tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { createContext, runInContext } from 'node:vm';
 import { crc32, deflateSync } from 'node:zlib';
 import { everything, chromium, passkeyDevice, seed, mailbox, start } from './server.mjs';
 
@@ -2265,16 +2266,37 @@ const parts = {
     await wait(2000);
     const context = page.context();
     let blocked = true;
-    let live;
+    // What the server says of the post, while it isn't to arrive yet.
+    let held = null;
     await context.routeWebSocket(/live/, (socket) => {
       if (blocked) return socket.close();
-      live = socket.connectToServer();
+      const server = socket.connectToServer();
+      server.onMessage((news) => (held && Buffer.from(news).includes('Before the fog') ? held.push(() => socket.send(news)) : socket.send(news)));
     });
     await page.reload();
     // What was there is kept, and opens. What was never opened here isn't.
     await post(page, 'Before the fog').waitFor();
     await post(page, 'Before the fog').getByRole('link', { name: 'Comments' }).click();
     await page.getByText('No comments yet.').waitFor();
+    // Back again, while the server takes its time: it stays, and nobody says that it is gone.
+    await page.evaluate(() => {
+      window.said = false;
+      new MutationObserver(() => (window.said ||= document.body.textContent.includes("This post isn't there any more"))).observe(document.body, { subtree: true, childList: true, characterData: true });
+    });
+    held = [];
+    blocked = false;
+    await wait(1200);
+    await page.evaluate(() => dispatchEvent(new Event('online')));
+    await eventually(() => held.length, 'the server has answered');
+    await wait(500);
+    assert.equal(await post(page, 'Before the fog').count(), 1, 'it is still there');
+    const late = held;
+    held = null;
+    late.forEach((send) => send());
+    await wait(500);
+    assert.equal(await post(page, 'Before the fog').count(), 1);
+    assert.equal(await page.evaluate(() => window.said), false, 'never said to be gone');
+    blocked = true;
     await page.goto(`${origin}/everyone`);
     await page.getByText("You're offline, and this feed wasn't opened here lately").waitFor();
     await page.goto(`${origin}/following`);
@@ -4571,6 +4593,94 @@ const parts = {
     await inside.locator('.title').waitFor();
   },
 
+  /** Somebody signs in where another's session has ended, without that one having signed out: nothing of theirs is there. */
+  async whose() {
+    const other = await signUp('campion');
+    await other.context().close();
+    const page = await signUp('speedwell');
+    await makeSpace(page, 'Attic of secrets');
+    await page.goto(`${origin}/following`);
+    await write(page, 'For nobody else to read', 'Only me');
+    await eventually(() => sql("select count(*) from posts where text = 'For nobody else to read'") === '1', 'posted');
+    await post(page, 'For nobody else to read').waitFor();
+    await page.goto(`${origin}/everyone`);
+    await page.locator('.column > .writer').waitFor();
+    // Kept a moment later.
+    await wait(2500);
+
+    sql("delete from sessions where account = (select id from accounts where name = 'speedwell')");
+    await page.reload();
+    await button(page, 'Sign in').click();
+    await field(page, 'Password').waitFor();
+    await page.evaluate(() => {
+      window.leaked = [];
+      const look = () => window.leaked.push(...['For nobody else to read', 'Attic of secrets'].filter((text) => document.body.innerHTML.includes(text)));
+      new MutationObserver(look).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+    });
+    await field(page, 'Name').fill('campion');
+    await field(page, 'Password').fill(password);
+    await button(page, 'Sign in').last().click();
+    await page.locator('.shell .column > .writer').waitFor();
+    await write(page, 'Campion was here', 'Everyone');
+    await post(page, 'Campion was here').waitFor();
+    await wait(2500);
+    assert.deepEqual(await page.evaluate(() => window.leaked), [], 'not even for a moment');
+
+    // Nor was it kept for her.
+    let blocked = true;
+    await page.context().routeWebSocket(/live/, (socket) => (blocked ? socket.close() : socket.connectToServer()));
+    await page.goto(`${origin}/following`);
+    await page.getByText("You're offline, and this feed wasn't opened here lately").waitFor();
+    assert.equal(await post(page, 'For nobody else to read').count(), 0);
+    await page.goto(`${origin}/everyone`);
+    await post(page, 'Campion was here').waitFor();
+    blocked = false;
+  },
+
+  /** The service worker in browsers that other stories don't have: it has to start in each, and take what is shared. */
+  async worker() {
+    const source = readFileSync(join(web, 'sw.js'), 'utf8');
+    /** What it listens to, in a browser with only this. */
+    const begin = (more) => {
+      const [heard, kept, shown] = [new Map(), new Map(), []];
+      class Answer extends Response {
+        static redirect = (to, status) => ({ to, status });
+      }
+      const cache = { put: async (path, answer) => void kept.set(path, answer) };
+      const scope = createContext({
+        URL, File, Response: Answer, console, location: { origin: 'https://purr.example' }, skipWaiting() {}, clients: {},
+        registration: { showNotification: async (title, options) => void shown.push([title, options.data.url]) },
+        caches: { open: async () => cache, delete: async () => kept.clear() },
+        addEventListener: (what, then) => heard.set(what, then), ...more,
+      });
+      scope.self = scope;
+      runInContext(source, scope);
+      return { heard, kept, shown };
+    };
+    // Firefox, and Safari before 27. An error at the start would be the end of all notifications.
+    const fire = begin({});
+    await new Promise((done) => fire.heard.get('push')({ data: { json: () => ({ title: 'mochi', url: '/s/1/2' }) }, waitUntil: (shown) => done(shown) }));
+    assert.deepEqual(fire.shown, [['mochi', '/s/1/2']]);
+    fire.heard.get('install')({ waitUntil() {} });
+    assert.equal(fire.heard.has('fetch'), false, 'no request waits for it');
+    // Chromium.
+    class InstallEvent {
+      addRoutes() {}
+    }
+    const chrome = begin({ InstallEvent });
+    for (const [path, prefix, files] of [['/share', '', 'files'], ['/share-target', 'share_', 'share_media']]) {
+      const form = new FormData();
+      for (const [name, value] of [['title', 'A pond'], ['text', 'Look'], ['url', 'https://pond.example/']]) form.append(prefix + name, value);
+      form.append(files, new File(['x'], 'pond.png', { type: 'image/png' }));
+      form.append(files, new File(['x'], 'pond.html', { type: 'text/html' }));
+      const answer = await new Promise((done) => chrome.heard.get('fetch')({ request: { method: 'POST', url: `https://purr.example${path}`, formData: async () => form }, respondWith: done }));
+      assert.deepEqual(answer, { to: '/', status: 303 });
+      const { subject, text, files: pictures } = await chrome.kept.get('/share/words').json();
+      assert.deepEqual([subject, text, pictures.map(({ name }) => name)], ['A pond', 'Look\nhttps://pond.example/', ['pond.png']], path);
+    }
+    chrome.heard.get('fetch')({ request: { method: 'POST', url: 'https://purr.example/api/v1/auth/login' }, respondWith: () => assert.fail('not its business') });
+  },
+
   /** Installed from the browser: the button for it, the number on its icon, and what other apps share into it. */
   async installed() {
     const reed = await signUp('reed');
@@ -4622,17 +4732,19 @@ const parts = {
       await rush.goto(`${origin}/other-app`);
       await post(...what);
     };
-    const post = (title, text, url, picture) => rush.evaluate(({ title, text, url, picture }) => {
-      const form = Object.assign(document.createElement('form'), { method: 'POST', action: '/share', enctype: 'multipart/form-data' });
-      for (const [name, value] of Object.entries({ title, text, url })) form.append(Object.assign(document.createElement('input'), { name, value }));
-      const files = Object.assign(document.createElement('input'), { type: 'file', name: 'files' });
+    // To where the Purrlor before this one had it, too, with its names.
+    let old = false;
+    const post = (title, text, url, picture) => rush.evaluate(({ title, text, url, picture, old }) => {
+      const form = Object.assign(document.createElement('form'), { method: 'POST', action: old ? '/share-target' : '/share', enctype: 'multipart/form-data' });
+      for (const [name, value] of Object.entries({ title, text, url })) form.append(Object.assign(document.createElement('input'), { name: old ? `share_${name}` : name, value }));
+      const files = Object.assign(document.createElement('input'), { type: 'file', name: old ? 'share_media' : 'files' });
       const data = new DataTransfer();
       if (picture) data.items.add(new File([Uint8Array.from(atob(picture), (letter) => letter.charCodeAt(0))], 'pond.png', { type: 'image/png' }));
       files.files = data.files;
       form.append(files);
       document.body.append(form);
       form.submit();
-    }, { title, text, url, picture });
+    }, { title, text, url, picture, old });
     await share('A pond', 'Look at this', 'https://pond.example/1', png(60, 40).toString('base64'));
     const to = rush.getByRole('dialog', { name: 'Share to' });
     await to.getByText('https://pond.example/1').waitFor();
@@ -4651,7 +4763,34 @@ const parts = {
     await to.getByText('Never mind').waitFor();
     await rush.keyboard.press('Escape');
     await to.waitFor({ state: 'detached' });
-    await eventually(() => rush.evaluate(async () => !(await caches.has('purrlor-shared'))), 'nothing is left of it');
+    // Signing out may open the page again, just then.
+    const empty = () => eventually(() => rush.evaluate(async () => !(await caches.has('purrlor-shared'))).catch(() => false), 'nothing is left of it');
+    await empty();
+    old = true;
+    await share('', 'From the old one', 'https://pond.example/2', png(60, 40).toString('base64'));
+    await to.getByText('https://pond.example/2').waitFor();
+    await to.getByText('1 file').waitFor();
+
+    // Files are offered no channel that wouldn't take them from her. Words are.
+    await button(to, '#general · Marsh').waitFor();
+    await reed.locator('.channels .title').click();
+    await reed.getByRole('tab', { name: 'Roles' }).click();
+    await reed.getByRole('switch', { name: 'Send files' }).uncheck();
+    await button(to, '#general · Marsh').waitFor({ state: 'detached' });
+    await button(to, 'A new post').waitFor();
+    await share('', 'Only words', '');
+    await button(to, '#general · Marsh').waitFor();
+
+    // Nothing of it waits for whoever signs in after her.
+    await rush.evaluate(() => caches.open('purrlor-shared').then((cache) => cache.put('/share/0', new Response('a picture'))));
+    await rush.keyboard.press('Escape');
+    await to.waitFor({ state: 'detached' });
+    await empty();
+    await rush.evaluate(() => caches.open('purrlor-shared').then((cache) => cache.put('/share/words', Response.json({ at: Date.now(), subject: '', text: 'Hers alone', files: [] }))));
+    await you(rush, 'Settings');
+    await button(rush, 'Sign out').click();
+    await button(rush, 'Sign in').waitFor();
+    await empty();
   },
 
   /** Music from a page: one song after the other, in any order, again, and by the keys of the device. */
@@ -4729,6 +4868,41 @@ const parts = {
     assert.equal((await sound()).loud, 0.4);
     await button(page, 'What is playing: one').click();
     assert.equal(await window_.getByRole('button', { name: 'Shuffle' }).getAttribute('aria-pressed'), 'true');
+    await window_.getByRole('button', { name: 'Shuffle' }).click();
+
+    // As quiet as they want it, by the player's own control too.
+    await page.evaluate(() => (document.getElementById('music').volume = 0));
+    await eventually(async () => (await window_.getByLabel('How loud it is for you').inputValue()) === '0', 'silent');
+    await wait(500);
+    assert.equal((await sound()).loud, 0);
+    await window_.getByLabel('How loud it is for you').fill('30');
+    await eventually(async () => (await sound()).loud === 0.3, 'heard again');
+
+    // A song whose address never comes: the one before doesn't go on under its name, and the next one plays.
+    const made = Buffer.from(sql("select encode(page, 'hex') from profiles p join accounts a on a.id = p.account where a.name = 'lilac'"), 'hex').toString('latin1');
+    const [, hash] = made.match(/([0-9a-f]{64})[^]{0,12}two\.wav/);
+    const address = new RegExp(`${hash}(?=[^]{1,12}a=[^&]+&until=)`, 'g');
+    let lost = 0;
+    await page.context().routeWebSocket(/live/, (socket) => {
+      socket.connectToServer().onMessage((news) => socket.send(typeof news === 'string' ? news : Buffer.from(news.toString('latin1').replace(address, () => (lost++, '0'.repeat(64))), 'latin1')));
+    });
+    // And on an iPhone, which lets no page say how loud it is.
+    await page.addInitScript(() => Object.defineProperty(HTMLMediaElement.prototype, 'volume', { get: () => 1, set() {} }));
+    await page.reload();
+    await button(page, 'Play one').click();
+    await plays('one');
+    await button(page, 'The next song').click();
+    await button(page, 'What is playing: two').waitFor();
+    // Not only once it is over by itself.
+    await page.waitForFunction(() => document.getElementById('music').paused, null, { timeout: 5000 });
+    assert(lost > 0, 'the address was taken out');
+    await page.locator('.tunes').getByText("This song can't be played.").waitFor();
+    await button(page, 'The next song').click();
+    await plays('three');
+    assert.equal(await page.getByText("This song can't be played.").count(), 0);
+    await button(page, 'What is playing: three').click();
+    await window_.getByLabel('Where it is in the song').waitFor();
+    assert.equal(await window_.getByLabel('How loud it is for you').count(), 0, 'nothing that does nothing');
   },
 
   /** Finding an old message and being taken to it, in the middle of a long channel. */

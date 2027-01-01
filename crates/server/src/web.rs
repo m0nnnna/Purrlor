@@ -49,10 +49,13 @@ pub fn files<S: Clone + Send + Sync + 'static>(folder: &Path, policy: impl Fn() 
         Some(HeaderValue::from_static(if page { "no-cache" } else { "public, max-age=3600" }))
     };
     let hashed = Router::new().fallback_service(ServeDir::new(folder.join("app")).precompressed_br()).layer(header(header::CACHE_CONTROL, "public, max-age=31536000, immutable"));
+    let home = || get(async || Redirect::to("/")).post(async || Redirect::to("/"));
     Router::new()
         .nest_service("/app", hashed)
         // What is shared into an installed app goes to its service worker (sw.js). It comes here if that is gone.
-        .route("/share", get(async || Redirect::to("/")).post(async || Redirect::to("/")))
+        .route("/share", home())
+        // Where the Purrlor before this one had it: an app that was installed from that goes on sharing to there for a while.
+        .route("/share-target", home())
         .fallback_service(ServeDir::new(folder).precompressed_br().fallback(app))
         .layer(map_request(whole))
         .layer(SetResponseHeaderLayer::if_not_present(header::CACHE_CONTROL, keep))

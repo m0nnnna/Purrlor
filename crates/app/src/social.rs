@@ -123,6 +123,10 @@ fn saved(feeds: &[(Which, Kept)], asked: &[(Which, i64)]) -> String {
     let feeds: Vec<Saved> = feeds.iter().filter(|((feed, show), _)| *show == Show::All && !matches!(feed, Feed::Hidden | Feed::Unknown)).filter_map(|(which, kept)| {
         let when = asked.iter().find(|(there, _)| there == which)?.1;
         let posts: Vec<Post> = kept.posts.iter().take(SAVED.0.min(room)).map(|post| (**post).clone()).collect();
+        // One there is no room for would look as if it had nothing in it.
+        if posts.is_empty() && !kept.posts.is_empty() {
+            return None;
+        }
         room -= posts.len();
         Some(Saved { feed: which.0, when, at: kept.at, more: kept.more || posts.len() < kept.posts.len(), posts })
     }).collect();
@@ -654,6 +658,7 @@ pub fn provide() {
     use_context_provider(|| social);
 
     // Kept on the device, once they have been still for a moment.
+    let whose = use_hook(|| app.account().map(|account| account.id));
     let mut writing = use_hook(|| CopyValue::new(0_u32));
     use_effect(move || {
         let _ = social.feeds.read();
@@ -665,7 +670,8 @@ pub fn provide() {
         }
         spawn(async move {
             sleep(CALM).await;
-            if *writing.peek() == turn && let Some(client) = app.now() {
+            // The store may be another person's by now.
+            if *writing.peek() == turn && let Some(client) = app.now() && client.store(|store| store.account()).ok().flatten().map(|account| account.id) == whose {
                 client.set_note("feeds", &saved(&social.feeds.peek(), &social.asked.peek()));
             }
         });
@@ -877,6 +883,10 @@ mod tests {
         let shape: Vec<_> = back.iter().map(|(which, kept, when)| (*which, kept.posts.len(), kept.more, kept.at, *when)).collect();
         assert_eq!(shape, [(home, 100, true, 9, week), (space, 2, false, 9, week)]);
         assert_eq!(back[0].1.posts[..], feeds[0].1.posts[..100]);
+        // One more than there is room for isn't kept as if it were empty.
+        let many: Vec<(Which, Kept)> = (0..4).map(|_| ((Feed::Space(Id::new()), Show::All), feed(100))).chain([((Feed::Watch, Show::All), feed(0))]).collect();
+        let asked: Vec<(Which, i64)> = many.iter().map(|(which, _)| (*which, week)).collect();
+        assert_eq!(read_saved(&saved(&many, &asked), week).iter().map(|(_, kept, _)| kept.posts.len()).collect::<Vec<_>>(), [100, 100, 100, 0]);
         assert!(read_saved("else", 0).is_empty() && read_saved("", 0).is_empty() && saved(&[], &[]).is_empty());
     }
 
