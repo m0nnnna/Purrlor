@@ -1453,10 +1453,32 @@ const parts = {
     };
     const picture = { name: 'p.png', mimeType: 'image/png', buffer: png(900, 600) };
     await mochi.getByLabel('Behind everything').selectOption('A picture');
+    // Someone goes on in another tab while it is on its way. It arrives all the same.
+    const media = /\/api\/v1\/media/;
+    const slowly = async (route) => {
+      if (route.request().method() === 'POST') await wait(1000);
+      // The window may be closed by then.
+      await route.continue().catch(() => {});
+    };
+    await mochi.route(media, slowly);
     await pick('Choose the picture', picture);
+    await mochi.getByRole('tab', { name: 'Your page' }).click();
+    await dialog.getByText('Waiting for what you chose to arrive').waitFor();
     await preview.locator('img.backdrop').waitFor();
+    // And one that can't be taken says so wherever they are.
+    await mochi.unroute(media);
+    await mochi.route(media, async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      await wait(700);
+      await route.fulfill({ status: 400, json: { code: 'bad_request' } });
+    });
+    await pick('Add a picture', { ...picture, name: 'torn.png' });
+    await mochi.getByRole('tab', { name: 'Look' }).click();
+    await mochi.locator('.note.bad', { hasText: 'torn.png didn\'t arrive' }).waitFor();
+    await mochi.unroute(media);
 
     await mochi.getByRole('tab', { name: 'Your page' }).click();
+    await button(mochi, 'Remove torn.png').click();
     await button(mochi, 'Add text').click();
     const part = (name) => dialog.locator('.parts > li').filter({ has: mochi.locator('header b', { hasText: name }) });
     await part('Text').getByLabel('Heading').fill('Welcome');
@@ -1475,8 +1497,17 @@ const parts = {
     await part('Music').getByLabel('By', { exact: true }).fill('The Pears');
     assert.equal(await part('Music').getByLabel('Song 1', { exact: true }).inputValue(), 'pear song');
     await button(mochi, 'Add a gallery').click();
+    // Another album beside it meanwhile changes nothing about them.
+    await mochi.route(media, slowly);
     await pick('Add pictures', [picture, { ...picture, buffer: png(500, 500) }], part('Gallery'));
+    await part('Gallery').locator('.chosen li').first().waitFor();
+    await button(mochi, 'Add an album').last().click();
+    assert(await button(mochi, 'Remove this album').last().isDisabled(), 'not before they are there');
     await part('Gallery').locator('.picked li').nth(1).waitFor();
+    await mochi.unroute(media);
+    await button(mochi, 'Remove this album').last().click();
+    await eventually(async () => (await button(mochi, 'Remove this album').count()) === 0, 'one album');
+    assert.equal(await part('Gallery').locator('.picked li').count(), 2);
     await part('Gallery').getByText('About picture 2').click();
     await part('Gallery').getByRole('switch', { name: /Mature/ }).click();
     await button(mochi, 'Add a guestbook').click();
@@ -1499,6 +1530,16 @@ const parts = {
     await field(mochi, 'About you').waitFor();
     await mochi.keyboard.press('Escape');
     await dialog.waitFor({ state: 'detached' });
+    // What is still on its way does.
+    await button(mochi, 'Edit profile').click();
+    await mochi.route(media, slowly);
+    await pick('Change banner', picture);
+    await button(mochi, 'Use this part').click();
+    await dialog.getByText('Waiting for what you chose to arrive').waitFor();
+    await mochi.keyboard.press('Escape');
+    await button(mochi, 'Throw them away').click();
+    await dialog.waitFor({ state: 'detached' });
+    await mochi.unroute(media);
 
     // As someone else sees it.
     await pepper.reload();

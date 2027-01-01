@@ -287,7 +287,8 @@ How it hangs together:
   don't leave out what it is for with an early `return`: make it a component of its own.
 - A field's own text counts while someone types. Don't bind `value` to a signal: in the desktop app an answer to
   one letter can come after the next letter.
-- What a component spawns ends with it, so close a window last.
+- What a component spawns ends with it, so close a window last. So do its uploads, which is why the profile editor's
+  tabs stay, hidden, once they were opened (`Panel` in `builder.rs`).
 - **Notifications:** `app/src/notify.rs` says how the app is used and shows what the server sends; `system.rs` is
   what differs: in a browser `page.js` and the service worker `app/web/sw.js` (which does nothing else, and caches
   nothing), and in the desktop app `desktop.rs` (the freedesktop service over D-Bus, or Windows toasts). On Windows

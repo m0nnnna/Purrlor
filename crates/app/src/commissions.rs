@@ -7,7 +7,7 @@ use purrlor_core::{Status, protocol::{
 }};
 
 use crate::{
-    builder::{Choose, Got, Line, Parts, change}, dms, files::{self, Picture}, profile::ask, social::{called, handle, home, use_social},
+    builder::{Arriving, Choose, Got, Line, Parts, change}, dms, files::{self, Picture}, profile::ask, social::{called, handle, home, use_social},
     state::{App, Open, use_app}, themed::{CopyLink, OFFERS, On, spot, use_point}, ui::{Dialog, Field, Icon, Pick, Switch},
 };
 
@@ -271,6 +271,8 @@ fn inside(parts: Parts, id: u32, work: impl FnOnce(Inside)) {
 pub fn EditCommissions(id: u32, parts: Parts, taking: Taking, note: String, offers: Vec<Offer>, stages: Vec<String>, jobs: Vec<Commission>) -> Element {
     let field = |name: &str| format!("part-{id}-{name}");
     let (many, more) = (offers.len(), jobs.len());
+    // As with albums: an example may be on its way while another type is added.
+    let removed = use_signal(|| 0);
     let lines = stages.join("\n");
     rsx! {
         Pick { label: "Commissions are", at: name_of(taking), options: [Taking::Open, Taking::Waitlist, Taking::Closed].map(|one| (name_of(one).to_owned(), name_of(one).to_lowercase())).to_vec(),
@@ -278,7 +280,7 @@ pub fn EditCommissions(id: u32, parts: Parts, taking: Taking, note: String, offe
         Line { id: field("note"), label: "A note", value: note, most: MAX_CAPTION, oninput: move |new| inside(parts, id, |it| *it.note = new) }
         h4 { "Price sheet" }
         for (at, offer) in offers.into_iter().enumerate() {
-            section { key: "{many}-{at}", class: "album", OneOffer { id, parts, at, offer } }
+            section { key: "{removed}-{at}", class: "album", OneOffer { id, parts, at, offer, removed } }
         }
         if many < MAX_OFFERS {
             button { class: "link", r#type: "button", onclick: move |_| inside(parts, id, |it| it.offers.push(Offer::default())), "Add a type" }
@@ -296,7 +298,9 @@ pub fn EditCommissions(id: u32, parts: Parts, taking: Taking, note: String, offe
 }
 
 #[component]
-fn OneOffer(id: u32, parts: Parts, at: usize, offer: Offer) -> Element {
+fn OneOffer(id: u32, parts: Parts, at: usize, offer: Offer, removed: Signal<u32>) -> Element {
+    let mut removed = removed;
+    let arriving = use_context::<Arriving>();
     let field = |name: &str| format!("part-{id}-offer-{at}-{name}");
     let with = move |work: &dyn Fn(&mut Offer)| inside(parts, id, |it| if let Some(offer) = it.offers.get_mut(at) { work(offer) });
     let count = |text: &str| text.trim().parse::<u32>().unwrap_or(0).min(MAX_PLACES.into()) as u8;
@@ -327,7 +331,7 @@ fn OneOffer(id: u32, parts: Parts, at: usize, offer: Offer) -> Element {
             if offer.example.is_some() {
                 button { class: "link", r#type: "button", onclick: move |_| with(&|offer| offer.example = None), "No example" }
             }
-            button { class: "link", r#type: "button", onclick: move |_| inside(parts, id, |it| drop(it.offers.remove(at))), "Remove this type" }
+            button { class: "link", r#type: "button", disabled: arriving.is_for(id), onclick: move |_| { removed += 1; inside(parts, id, |it| drop(it.offers.remove(at))); }, "Remove this type" }
         }
     }
 }
