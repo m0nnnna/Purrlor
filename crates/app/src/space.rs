@@ -2,7 +2,7 @@
 use std::collections::BTreeSet;
 
 use dioxus::prelude::*;
-use purrlor_core::{Place, now, protocol::{Action, Answer, Audit, Ban, Channel, Code, Id, Invite, Kind, Permission, Permissions, Query, Role}};
+use purrlor_core::{Place, now, protocol::{Account, Action, Answer, Audit, Ban, Channel, Code, Id, Invite, Kind, Permission, Permissions, Query, Role}};
 use serde_json::json;
 
 use crate::{builder::{Arriving, Choose, Got}, emotes::EmoteSettings, social::Emblem, hooks::Webhooks, host, notify::LevelPick, reports::Words, page, shell::{ChannelPicture, Under, when}, state::{Ask, Open, may, use_app}, ui::{Dialog, Field, Icon, Pick, Switch, Tabs, named}, words};
@@ -253,7 +253,25 @@ fn Invites(space: Id) -> Element {
             copy(invite);
         }
     };
+    let mut chosen = use_signal(Vec::<Account>::new);
+    let ask = move |_| async move {
+        let mut asked = Vec::new();
+        for person in chosen() {
+            if app.settle(Action::MemberInvite { space, invite: Id::new(), name: person.name.clone() }).await {
+                asked.push(words::short(&person.name).to_owned());
+                chosen.write().retain(|one| one.id != person.id);
+            }
+        }
+        again += 1;
+        if !asked.is_empty() {
+            app.say(format!("{} can accept it under Notifications.", asked.join(", ")));
+        }
+    };
+    let here: Vec<Id> = app.crowd(space).0.values().map(|member| member.account).collect();
     rsx! {
+        crate::dms::People { chosen, except: here, word: "Invite" }
+        button { class: "main", disabled: chosen.read().is_empty(), onclick: ask, Icon { name: "people" } "Invite them" }
+        p { class: "quiet", "Or make a link for anyone who has it:" }
         div { class: "row",
             Pick { label: "Ends after", at: hours().to_string(), options: named([(1, "1 hour"), (24, "1 day"), (168, "1 week"), (0, "Never")]), onpick: move |to: String| hours.set(to.parse().unwrap_or(168)) }
             Pick { label: "Can be used", at: uses().to_string(), options: named([(0, "Any number of times"), (1, "Once"), (5, "5 times"), (25, "25 times")]), onpick: move |to: String| uses.set(to.parse().unwrap_or(0)) }
@@ -263,13 +281,20 @@ fn Invites(space: Id) -> Element {
             for invite in all {
                 li { key: "{invite.id}",
                     div {
-                        b { "By {words::short(&invite.by)}" }
+                        if let Some(to) = &invite.to {
+                            b { "For {words::short(to)}" }
+                        } else {
+                            b { "By {words::short(&invite.by)}" }
+                        }
                         small {
+                            if invite.to.is_some() { "By {words::short(&invite.by)}, not answered yet" } else
                             if let Some(uses) = invite.uses { "Used {invite.used} of {uses} times" } else { "Used {invite.used} times" }
                             if let Some(until) = invite.until { ", until {words::moment(until, now())}" }
                         }
                     }
-                    button { class: "plain", title: "Copy the link", "aria-label": "Copy the link", onclick: move |_| copy(invite.id), Icon { name: "copy" } }
+                    if invite.to.is_none() {
+                        button { class: "plain", title: "Copy the link", "aria-label": "Copy the link", onclick: move |_| copy(invite.id), Icon { name: "copy" } }
+                    }
                     button { class: "plain danger", title: "Withdraw it", "aria-label": "Withdraw this invite", onclick: move |_| async move {
                         app.settle(Action::InviteDelete { space, invite: invite.id }).await;
                         again += 1;

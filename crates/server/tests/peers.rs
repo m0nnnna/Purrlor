@@ -1590,3 +1590,41 @@ async fn each_server_tells_its_own_people(db: PgPool) {
     mochi.ok(Action::PostMute { post, muted: true }).await;
     assert!(mochi.one(post).await.unwrap().0.muted);
 }
+
+#[sqlx::test]
+async fn someone_elsewhere_is_invited_by_name(db: PgPool) {
+    let two = Two::new(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let mut nori = Cat::new(&two.meow, "nori").await;
+    let (space, _) = mochi.live.space().await;
+    mochi.ok(Action::SpaceChange { space, name: None, description: None, public: Some(false), icon: None }).await;
+    let ask = |name: &str| (Id::new(), name.to_owned());
+    let (invite, name) = ask("@luna:meow.example");
+    mochi.no(Action::MemberInvite { space, invite, name: "@nobody:meow.example".into() }, Code::NotFound).await;
+    // Nobody of purr has heard of her before.
+    mochi.ok(Action::MemberInvite { space, invite, name }).await;
+    let told = first(&mut luna).await;
+    assert_eq!((told.what, told.by.name.as_str(), told.about, told.space, told.server.as_deref(), told.text.as_str()), (Happened::Invited, "@mochi:purr.example", Some(invite), Some(space), Some(PURR), "Cats"));
+    assert!(luna.sees(&two.meow, space).await.is_none(), "told, and not put into it");
+    let join = || Action::SpaceJoin { space, invite: Some(invite), server: Some(PURR.into()) };
+    nori.no(join(), Code::NotFound).await;
+    luna.ok(join()).await;
+    luna.ok(Action::InviteDrop { invite }).await;
+    assert!(luna.activity().await.is_empty());
+
+    // From a member there, to somebody of their own server, who doesn't want to.
+    let (invite, name) = ask("@nori:meow.example");
+    luna.ok(Action::MemberInvite { space, invite, name }).await;
+    let told = first(&mut nori).await;
+    assert_eq!((told.by.name.as_str(), told.server.as_deref()), ("@luna:meow.example", Some(PURR)));
+    nori.ok(Action::InviteDrop { invite }).await;
+    let left = async || sqlx::query_scalar::<_, i64>("select count(*) from invites where person is not null and used = 0").fetch_one(&two.purr.db).await.unwrap();
+    soon("purr knows", || async { (left().await == 0).then_some(()) }).await;
+    // Again, and withdrawn.
+    let (invite, name) = ask("@nori:meow.example");
+    mochi.ok(Action::MemberInvite { space, invite, name }).await;
+    first(&mut nori).await;
+    mochi.ok(Action::InviteDelete { space, invite }).await;
+    soon("it is off", || async { (sqlx::query_scalar::<_, i64>("select count(*) from activity where what = 'invited'").fetch_one(&two.meow.db).await.unwrap() == 0).then_some(()) }).await;
+}

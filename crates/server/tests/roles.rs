@@ -507,3 +507,38 @@ async fn spaces_are_in_the_order_someone_wants(db: PgPool) {
     assert_eq!(kept, [two.0, one.0]);
     mochi.no(Action::SpacesOrder { spaces: (0..2001).map(|_| Id::new()).collect() }, Code::TooLarge).await;
 }
+
+#[sqlx::test]
+async fn one_person_is_invited_by_name(db: PgPool) {
+    let mut den = Den::new(db).await;
+    let space = den.space;
+    den.mochi.ok(Action::SpaceChange { space, name: None, description: None, public: Some(false), icon: None }).await;
+    let mut miso = Cat::new(&den.server, "miso", 0).await;
+    let mut nori = Cat::new(&den.server, "nori", 0).await;
+    let (old, invite) = (Id::new(), Id::new());
+    let ask = |invite, name: &str| Action::MemberInvite { space, invite, name: name.into() };
+    for invite in [old, invite] {
+        den.luna.ok(ask(invite, "miso")).await;
+    }
+    den.luna.no(ask(Id::new(), "@tofu:purr.example"), Code::Conflict).await;
+    den.luna.no(ask(Id::new(), "nobody"), Code::NotFound).await;
+    let Ok(Answer::Activity { activity, .. }) = miso.live.get(Query::Activity { before: None }).await else { panic!() };
+    assert_eq!(activity.iter().map(|one| (one.what, one.about, one.space, one.text.as_str())).collect::<Vec<_>>(), [(Happened::Invited, Some(invite), Some(space), "Cats")], "once, and the newest");
+    assert!(matches!(den.luna.live.get(Query::Invites { space }).await, Ok(Answer::Invites { invites }) if invites.len() == 1 && invites[0].to.as_deref() == Some("@miso:purr.example")));
+    let join = |invite| Action::SpaceJoin { space, invite: Some(invite), server: None };
+    nori.no(join(invite), Code::NotFound).await;
+    miso.no(join(old), Code::NotFound).await;
+    miso.ok(join(invite)).await;
+    miso.ok(Action::InviteDrop { invite }).await;
+    assert!(matches!(miso.live.get(Query::Activity { before: None }).await, Ok(Answer::Activity { activity, .. }) if activity.is_empty()));
+
+    // Not someone who is banned, or who has blocked them. Whoever declines can't come with it after all.
+    den.mochi.ok(Action::MemberBan { space, account: miso.id, reason: String::new() }).await;
+    den.mochi.no(ask(Id::new(), "miso"), Code::Forbidden).await;
+    let invite = Id::new();
+    den.luna.ok(ask(invite, "nori")).await;
+    nori.ok(Action::InviteDrop { invite }).await;
+    nori.no(join(invite), Code::NotFound).await;
+    nori.ok(Action::PersonBlock { account: den.luna.id, blocked: true }).await;
+    den.luna.no(ask(Id::new(), "nori"), Code::Forbidden).await;
+}

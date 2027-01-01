@@ -12,6 +12,7 @@ fn did(what: Happened, comment: bool) -> &'static str {
         Happened::Open => "takes commissions again",
         Happened::Called => "mentioned you in",
         Happened::Answered => "answered you in",
+        Happened::Invited => "invites you to",
         Happened::Word => "said a word you listen for in",
         Happened::Like if comment => "liked your comment",
         Happened::Like => "liked your post",
@@ -156,6 +157,7 @@ pub fn Row(one: Activity, new: bool, #[props(default)] small: bool) -> Element {
             let name = app.channels(space).into_iter().find(|badge| badge.channel.id == channel).map(|badge| format!(" #{}", badge.channel.name));
             (At::Space(space, Some(channel)), name.unwrap_or_else(|| " a channel".into()))
         }
+        (None, Happened::Invited) => (At::Person(handle(&one.by.name, &home(app))), format!(" {words}")),
         (None, Happened::Follow | Happened::Open) => (At::Person(handle(&one.by.name, &home(app))), String::new()),
         (None, _) => (At::Post(one.post), String::new()),
     };
@@ -168,7 +170,7 @@ pub fn Row(one: Activity, new: bool, #[props(default)] small: bool) -> Element {
                     b { {called(&one.by)} }
                     if !small { " @{handle(&one.by.name, &home(app))}" }
                     " {did(one.what, one.about.is_some())}{place}"
-                    if !words.is_empty() {
+                    if !words.is_empty() && one.what != Happened::Invited {
                         small { "{words}" }
                     }
                     time { "{words::moment(one.at, now())}" }
@@ -177,6 +179,38 @@ pub fn Row(one: Activity, new: bool, #[props(default)] small: bool) -> Element {
                     span { class: "dot", role: "img", "aria-label": "New" }
                 }
             }
+            if let (Happened::Invited, Some(space), Some(invite), false) = (one.what, one.space, one.about, small) {
+                Invited { space, invite, server: one.server.clone() }
+            }
+        }
+    }
+}
+
+/// What someone who is invited to a Space can say to that.
+#[component]
+fn Invited(space: Id, invite: Id, server: Option<String>) -> Element {
+    let app = use_app();
+    let mut list = use_social().activity;
+    let mut busy = use_signal(|| false);
+    let answer = use_callback(move |joins: bool| {
+        let server = server.clone();
+        spawn(async move {
+            busy.set(true);
+            let there = app.look(|store| store.spaces()).iter().any(|one| one.id == space);
+            let joined = joins && (there || app.settle(Action::SpaceJoin { space, invite: Some(invite), server }).await);
+            if (joined || !joins) && app.settle(Action::InviteDrop { invite }).await && let Some((all, _)) = &mut *list.write() {
+                all.retain(|one| one.about != Some(invite));
+            }
+            if joined {
+                app.go_when_there(space, None).await;
+            }
+            busy.set(false);
+        });
+    });
+    rsx! {
+        div { class: "row answer",
+            button { class: "main", r#type: "button", disabled: busy(), onclick: move |_| answer.call(true), "Accept" }
+            button { class: "wide", r#type: "button", disabled: busy(), onclick: move |_| answer.call(false), "Decline" }
         }
     }
 }

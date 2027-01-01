@@ -155,6 +155,7 @@ async fn is_away(app: &App, who: &Who, away: &Away, action: &Action) -> bool {
         Ok(Route::Unknown) => away.waiting.load(Ordering::Relaxed) > 0,
         Ok(Route::There(_) | Route::Lost) => true,
         // Done here, once the keys of those elsewhere that it takes have come.
+        Ok(Route::Here) if peers::stranger(app, action).is_some() => true,
         Ok(Route::Here) => peers::missing_keys(app, who, action).await.is_ok_and(|missing| !missing.is_empty()),
         Err(_) => false,
     }

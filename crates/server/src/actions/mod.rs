@@ -177,6 +177,8 @@ impl Doing<'_> {
             Action::SpaceJoin { space, invite, .. } => self.space_join(space, invite).await,
             Action::SpaceLeave { space } => self.space_leave(space).await,
             Action::InviteCreate { space, invite, uses, hours } => self.invite_create(space, invite, uses, hours).await,
+            Action::MemberInvite { space, invite, name } => self.member_invite(space, invite, &name).await,
+            Action::InviteDrop { invite } => self.invite_drop(invite).await,
             Action::InviteDelete { space, invite } => self.invite_delete(space, invite).await,
             Action::ChannelCreate { space, channel, name, kind, parent, rules } => {
                 self.channel_create(space, Channel { id: channel, name, kind, parent, position: 0, topic: String::new(), slowmode: 0, nsfw: false, no_players: false, icon: None, rules }).await

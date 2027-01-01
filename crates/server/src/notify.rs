@@ -492,6 +492,8 @@ async fn about_post(app: &App, account: Id, post: Option<Id>, from: i64, quiet: 
             99.. => format!("{by} and 99+ others {did}"),
             _ => format!("{by} and {others} others {did}"),
         }
+    } else if newest.what == Happened::Invited {
+        said(newest, &by)
     } else if post.is_none() && count > 1 {
         format!("{by} and {} others take commissions", count - 1)
     } else if count > 1 {
@@ -501,8 +503,9 @@ async fn about_post(app: &App, account: Id, post: Option<Id>, from: i64, quiet: 
     };
     let Some(post) = post else {
         // To their profile, or to all of them.
-        let url = if count == 1 { format!("/u/{by}") } else { "/activity".into() };
-        return Ok(Some(Notice { title, body: String::new(), url, tag: if quiet { "follows".into() } else { "commissions".into() }, message: Some(newest.id), quiet }));
+        let invited = newest.what == Happened::Invited;
+        let url = if count == 1 && !invited { format!("/u/{by}") } else { "/activity".into() };
+        return Ok(Some(Notice { title, body: String::new(), url, tag: if quiet { "follows".into() } else if invited { format!("invite-{}", newest.id) } else { "commissions".into() }, message: Some(newest.id), quiet }));
     };
     let text = if newest.text.is_empty() { "A picture or video".into() } else { newest.text.clone() };
     let body = if !quiet && count > 1 { format!("{by}: {text}") } else { text };
@@ -515,6 +518,7 @@ fn said(what: &Activity, by: &str) -> String {
         (Happened::Reply, _) => format!("{by} replied to your comment"),
         (Happened::Tagged, Some(_)) => format!("{by} tagged you in a picture in a comment"),
         (Happened::Tagged, None) => format!("{by} tagged you in a picture"),
+        (Happened::Invited, _) => format!("{by} invites you to {}", what.text),
         (Happened::Open, _) => format!("{by} takes commissions again"),
         (Happened::Mention, Some(_)) => format!("{by} mentioned you in a comment"),
         (Happened::Mention, None) => format!("{by} mentioned you in a post"),

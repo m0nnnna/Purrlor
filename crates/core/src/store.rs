@@ -810,6 +810,7 @@ pub fn about(action: &Action) -> (Id, Option<Id>, Option<Id>) {
         Action::EmoteShare { emote, .. } | Action::EmoteUnshare { emote } => (emote, None, None),
         Action::BugReport { report, .. } | Action::ReportCreate { report, .. } | Action::ReportClose { report, .. } => (report, None, None),
         Action::FollowPerson { account, .. } | Action::PersonBlock { account, .. } | Action::GuestbookSign { account, .. } | Action::CommissionAgree { account, .. } | Action::CommissionWait { account, .. } | Action::GuestbookRemove { account, .. } => (account, None, None),
+        Action::InviteDrop { invite } => (invite, None, None),
         Action::StoryCreate { story, .. } | Action::StoryDelete { story } | Action::StorySeen { story } => (story, None, None),
         Action::StreamEnd { stream } | Action::StreamDelete { stream } | Action::StreamSay { stream, .. } | Action::StreamUnsay { stream, .. } | Action::StreamMute { stream, .. } => (stream, None, None),
         // How someone streams is about their account too.
@@ -822,7 +823,7 @@ pub fn about(action: &Action) -> (Id, Option<Id>, Option<Id>) {
         | Action::WebhookCreate { space, .. } | Action::WebhookChange { space, .. } | Action::WebhookDelete { space, .. }
         | Action::EventCreate { space, .. } | Action::EventChange { space, .. } | Action::EventDelete { space, .. } | Action::EventAnswer { space, .. }
         | Action::SpaceWords { space, .. } | Action::MemberNick { space, .. } | Action::MemberRole { space, .. } | Action::MemberTimeout { space, .. } | Action::MemberKick { space, .. } | Action::MemberBan { space, .. } | Action::MemberUnban { space, .. }
-        | Action::InviteCreate { space, .. } | Action::InviteDelete { space, .. } | Action::EmoteAdd { space, .. } | Action::EmoteRename { space, .. } | Action::EmoteDelete { space, .. }
+        | Action::MemberInvite { space, .. } | Action::InviteCreate { space, .. } | Action::InviteDelete { space, .. } | Action::EmoteAdd { space, .. } | Action::EmoteRename { space, .. } | Action::EmoteDelete { space, .. }
         | Action::VoiceMute { space, .. } | Action::VoiceMove { space, .. } | Action::VoiceState { space, .. } | Action::DmStart { space, .. } | Action::DmAdd { space, .. } | Action::DmAway { space, .. }
         | Action::NewsWrite { space, .. } | Action::NewsSeen { space, .. }
         | Action::FollowSpace { space, .. } | Action::PostsSeen { space, .. } => (space, None, None),

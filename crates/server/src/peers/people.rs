@@ -6,7 +6,7 @@ use purrlor_protocol::{Account, AccountKeys, Answer, Code, FromServer, Id, MAX_D
 use sqlx::{PgConnection, types::Uuid};
 use tokio::time::Instant;
 
-use super::{Peer, send, sign::is_domain};
+use super::{PATIENCE, Peer, send, sign::is_domain};
 use crate::{App, auth::sessions::Who, error::Result, log::Write};
 
 /// `@luna:other.example` as its two parts, if it is a name at all.
@@ -280,6 +280,24 @@ pub fn look_again<'a>(app: &App, names: impl Iterator<Item = &'a str>) {
             }
         });
     }
+}
+
+/// Makes sure that someone of another server is known here, by asking theirs.
+pub async fn meet(app: &App, name: &str) -> Result<()> {
+    let stored = app.stored_name(name);
+    let Some((_, server)) = stored.split_once(':') else { return Ok(()) };
+    let known: bool = sqlx::query_scalar("select exists (select from accounts where name = $1 and vouched)").bind(&stored).fetch_one(&app.db).await?;
+    if known {
+        return Ok(());
+    }
+    let peer = app.peers.find(server).ok_or(Code::NotFound)?;
+    let full = app.full_name(&stored);
+    if let FromServer::Got { answer: Answer::Found { people }, .. } = send::ask(app, &peer, &PeerAsk::Faces { names: vec![full.clone()] }, PATIENCE).await?
+        && let Some(person) = people.into_iter().find(|person| person.name == full)
+    {
+        keep_face(app, &peer, &person).await?;
+    }
+    Ok(())
 }
 
 fn forget(app: &App, names: &[String]) {

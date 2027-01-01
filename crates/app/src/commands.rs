@@ -2,7 +2,7 @@
 use dioxus::prelude::*;
 use purrlor_core::protocol::{Action, Answer, Code, Id, MAX_BUG, MAX_DISPLAY, Permission, Query};
 
-use crate::{dms, everyone, host, state::{App, Ask, Open, may}, words};
+use crate::{dms, everyone, state::{App, Ask, Open, may}, words};
 
 pub struct Command {
     pub name: &'static str,
@@ -29,7 +29,7 @@ const ALL: [Command; 11] = [
     any("nick", "name", "Change what you are called here"),
     any("bug", "project what is wrong", "Tell the admins of a bug. Nobody else sees it"),
     there("topic", "text", "Change this channel's topic", Some(Permission::ChannelManage)),
-    there("invite", "@name", "Invite someone to this Space, in a DM", Some(Permission::InviteCreate)),
+    there("invite", "@name", "Invite someone to this Space", Some(Permission::InviteCreate)),
     there("kick", "@name reason", "Remove someone from this Space", Some(Permission::MemberKick)),
     there("ban", "@name reason", "Remove someone, and keep them out", Some(Permission::MemberBan)),
     there("unban", "@name", "Let someone come back", Some(Permission::MemberBan)),
@@ -188,7 +188,7 @@ pub fn run(at: Place, name: &'static str, rest: String) {
     });
 }
 
-/// A link of their own for someone, sent to them in a DM.
+/// Someone is told that they are invited, and can accept or decline.
 async fn invite(at: Place, who: &str) {
     let Place { app, space, .. } = at;
     let Some(place) = app.place(space) else { return };
@@ -196,16 +196,8 @@ async fn invite(at: Place, who: &str) {
     if app.crowd(space).0.values().any(|member| member.account == person.id) {
         return app.say(format!("{who} is in {} already.", place.space.name));
     }
-    let invite = Id::new();
-    // First the DM, so that no link is left over when there can't be one.
-    if !dms::write_to(app, vec![person.id]).await || !app.settle(Action::InviteCreate { space, invite, uses: Some(1), hours: Some(168) }).await {
-        return;
-    }
-    let pair = app.look(|store| store.dms()).into_iter().find(|(dm, _)| dm.dm.as_ref().is_some_and(|dm| dm.pair && dm.people.iter().any(|one| one.id == person.id)));
-    if let Some((dm, badge)) = pair {
-        let server = place.space.server.map(|server| format!("@{server}")).unwrap_or_default();
-        let text = format!("Come to {}: {}/invite/{invite}{server}", place.space.name, host::origin());
-        app.act(Action::MessageSend { space: dm.id, channel: badge.channel.id, message: Id::new(), text, reply: None, thread: None, poll: None, files: vec![], secret: None, nsfw: false });
+    if app.settle(Action::MemberInvite { space, invite: Id::new(), name: person.name }).await {
+        app.say(format!("{who} can accept it under Notifications."));
     }
 }
 

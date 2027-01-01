@@ -692,6 +692,9 @@ two groups is written to the Space's audit log. Details:
 - A channel under a category doesn't follow its rules: the app copies them when it makes the channel.
 - A timeout is up to 28 days, and leaving and coming back doesn't end it. Coming back does cost the roles.
 - An invite can have a number of uses and an end. Those of someone who is kicked or banned go with them.
+  `member.invite { space, invite, name }` is for one person, here or on another server: only they can use it, and they are told of
+  it (`invited`, below [Posts and feeds](#posts-and-feeds)). `invite.drop { invite }`, from them, says that they came or don't want to.
+  Inviting is limited like starting DMs, and not possible if one of the two has blocked the other.
   Without an invite only a public Space can be joined. `get spaces { text? }` finds those that one isn't in, with
   the most people first: 30 `spaces`, each with its number of members, and whether there are `more`.
   With `elsewhere` it asks the servers this one knows for theirs instead, which takes longer. They come with their `server`, which
@@ -975,6 +978,9 @@ notes how far, and `{ "t": "now", "activity": 4 }` says how many are unseen, on 
 Notices and pushes go by [the same decision](#unread-counts-and-notifications) as a message's: comments, replies
 and mentions like a message, with the post's page as the address. Likes and reposts make no sound, are gathered for
 twenty times as long, and hold up nothing else. An edit tells nobody. New followers make no sound either.
+
+`invited` is an invite to a Space: `about` is the invite, `space` and `server` say where, and the text is the Space's name. It stays until it
+is answered or withdrawn, also after 90 days.
 
 Messages in channels are there too: one that mentions somebody by name (`called`), answers them (`answered`) or has a word they
 listen for (`word`), with `space`, `channel`, and the message as `about`. One that mentions everyone or a role isn't.
@@ -1481,6 +1487,8 @@ has this in it, without saying who looks; a server that doesn't know it answers 
 - `happened { id, account, what, by, at, post, about?, text }`: someone commented on, answered, liked, reposted or
   mentioned one of yours. The `id` counts once, however often it is told.
 - `open { account, by, at }`: an artist one of yours waits for takes commissions again.
+- `invited { account, invite, space, name, by, at }`: someone invites one of yours to a Space of the server that tells. `uninvited { account,
+  invite }`: that is off, because it was withdrawn, or declined by the one it was for.
 - `move { account, space, channel }`: a moderator moves someone in a call.
 
 `tell` waits in a queue, one for each server, for up to 7 days. The others don't: they answer `home_offline`.

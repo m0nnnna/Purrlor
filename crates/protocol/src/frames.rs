@@ -292,6 +292,12 @@ pub enum Action as ReadAction {
     },
     #[serde(rename = "invite.delete")]
     InviteDelete { space: Id, invite: Id },
+    /// Invites someone by their full name, here or on another server: they are told, and it is for them alone.
+    #[serde(rename = "member.invite")]
+    MemberInvite { space: Id, invite: Id, name: String },
+    /// Someone who was invited has joined, or doesn't want to.
+    #[serde(rename = "invite.drop")]
+    InviteDrop { invite: Id },
     #[serde(rename = "message.send")]
     MessageSend {
         space: Id,
@@ -699,7 +705,7 @@ impl Action {
             | Self::ChannelCreate { space, .. } | Self::ChannelChange { space, .. } | Self::ChannelMove { space, .. } | Self::ChannelRole { space, .. } | Self::ChannelDelete { space, .. }
             | Self::RoleCreate { space, .. } | Self::RoleChange { space, .. } | Self::RoleOrder { space, .. } | Self::RoleDelete { space, .. }
             | Self::MemberRole { space, .. } | Self::MemberTimeout { space, .. } | Self::MemberKick { space, .. } | Self::MemberBan { space, .. } | Self::MemberUnban { space, .. }
-            | Self::InviteCreate { space, .. } | Self::InviteDelete { space, .. } | Self::VoiceMute { space, .. } | Self::VoiceMove { space, .. } | Self::VoiceState { space, .. }
+            | Self::MemberInvite { space, .. } | Self::InviteCreate { space, .. } | Self::InviteDelete { space, .. } | Self::VoiceMute { space, .. } | Self::VoiceMove { space, .. } | Self::VoiceState { space, .. }
             | Self::SpaceWords { space, .. } | Self::NewsWrite { space, .. } | Self::MemberNick { space, .. } | Self::MessageReact { space, .. } | Self::MessagePin { space, .. } | Self::PollVote { space, .. } | Self::PollEnd { space, .. } | Self::ReportClose { space: Some(space), .. }
             | Self::MessageSend { space, .. } | Self::MessageEdit { space, .. } | Self::MessageDelete { space, .. } | Self::MessageUnembed { space, .. }
             | Self::EmoteAdd { space, .. } | Self::EmoteRename { space, .. } | Self::EmoteDelete { space, .. } | Self::DmAdd { space, .. }

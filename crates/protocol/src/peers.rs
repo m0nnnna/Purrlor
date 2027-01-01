@@ -252,6 +252,10 @@ pub enum Told {
     },
     /// Someone this account waits for takes commissions again.
     Open { account: Id, by: Person, at: i64 },
+    /// This account was invited to a Space of the server that tells.
+    Invited { account: Id, invite: Id, space: Id, name: String, by: Account, at: i64 },
+    /// Such an invite is off: declined, or withdrawn.
+    Uninvited { account: Id, invite: Id },
     /// A moderator wants this person in another voice channel.
     Move { account: Id, space: Id, channel: Id },
     /// How its own people are that are in Spaces here.

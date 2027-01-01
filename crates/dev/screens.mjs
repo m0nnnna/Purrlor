@@ -3167,14 +3167,26 @@ const parts = {
     await alder.locator('.replying', { hasText: 'Four pears' }).waitFor();
     await shot(alder, 'swiped');
 
-    // Someone is asked to come, in a DM.
+    // Someone is asked to come, and says yes.
     const sloe = await signUp('sloe');
     await eventually(() => sql("select count(*) > 0 from key_packages k join devices s on s.session = k.session join accounts a on a.id = s.account where a.name = 'sloe'") === 't', 'sloe can get DMs');
+    const bower = new URL(linden.url()).pathname;
     await say(linden, '/invite @sloe');
+    await linden.getByText('can accept it under Notifications').waitFor();
+    await sloe.getByRole('button', { name: /^Notifications, 1 new/ }).click();
+    await sloe.locator('.activity li', { hasText: 'invites you to Bower' }).waitFor();
+    await shot(sloe, 'invited');
+    await button(sloe, 'Accept').click();
+    await sloe.getByPlaceholder('Message #general').waitFor();
+    await button(linden, 'Direct messages').click();
+    await button(linden, 'New message').click();
+    await linden.getByRole('switch', { name: 'sloe' }).click();
+    await button(linden, 'Write to them').click();
     await linden.getByPlaceholder('Message sloe').waitFor();
+    await say(linden, 'Hello sloe');
     await button(sloe, 'Direct messages, 1 unread').click();
     await sloe.locator('.channel.dm button', { hasText: 'linden' }).click();
-    await seen(sloe, 'Come to Bower');
+    await seen(sloe, 'Hello sloe');
     // In a DM the server doesn't know what was said before, but this device does.
     await say(linden, 'A secret pear');
     await seen(sloe, 'A secret pear');
@@ -3187,7 +3199,7 @@ const parts = {
     assert.equal(sql("select count(*) from message_versions where text like '%secret%'"), '0');
     await sloe.keyboard.press('Escape');
 
-    await linden.goBack();
+    await linden.goto(origin + bower);
     await linden.getByPlaceholder('Message #general').waitFor();
     await say(linden, '/kick @alder for now');
     await linden.getByText('alder is removed.').waitFor();
@@ -4859,6 +4871,67 @@ const parts = {
     await button(anise, 'Delete it').click();
     await dill.locator('.text.gone').waitFor();
     assert.equal((await dill.request.get(new URL(address, origin).href)).status(), 404);
+  },
+
+  /** Inviting by name in a Space's settings, a DM that is taken off the list, and keeping a file from one. */
+  async asked() {
+    const [una, umber] = [await signUp('una'), await signUp('umber')];
+    await makeSpace(una, 'Urn');
+    const ask = async () => {
+      await una.locator('.channels .title').click();
+      await una.getByRole('tab', { name: 'Invites' }).click();
+      await field(una, 'Find someone').fill('umb');
+      await una.locator('.found-person', { hasText: '@umber' }).click();
+      await una.getByText('Invite: umber').waitFor();
+      await button(una, 'Invite them').click();
+      await una.locator('.things li', { hasText: 'For umber' }).waitFor();
+      await shot(una, 'inviting');
+      await una.keyboard.press('Escape');
+    };
+    await ask();
+    await umber.getByRole('button', { name: /^Notifications, 1 new/ }).click();
+    const asked = umber.locator('.activity li', { hasText: 'invites you to Urn' });
+    await button(asked, 'Decline').click();
+    await asked.waitFor({ state: 'detached' });
+    assert.equal(sql("select count(*) from invites i join accounts a on a.id = i.person where a.name = 'umber'"), '0');
+    await ask();
+    await umber.getByRole('button', { name: /^Notifications, 1 new/ }).waitFor();
+    await umber.reload();
+    await button(asked, 'Accept').click();
+    await umber.getByPlaceholder('Message #general').waitFor();
+
+    // A DM with a sound in it, which can be kept though only the two can read it.
+    await button(una, 'Direct messages').click();
+    await button(una, 'New message').click();
+    await una.getByRole('switch', { name: 'umber' }).click();
+    await button(una, 'Write to them').click();
+    await una.getByPlaceholder('Message umber').waitFor();
+    const chooser = una.waitForEvent('filechooser');
+    await button(una, 'Attach files').click();
+    const sound = wav();
+    await (await chooser).setFiles([{ name: 'purr.wav', mimeType: 'audio/wav', buffer: sound }]);
+    await una.locator('.chosen li', { hasText: 'purr.wav' }).locator('small').waitFor();
+    await say(una, 'Hear this');
+    await button(umber, 'Direct messages, 1 unread').click();
+    const dm = (page, name) => page.locator('.channel.dm button', { hasText: name });
+    await dm(umber, 'una').click();
+    await seen(umber, 'Hear this');
+    const saved = umber.waitForEvent('download');
+    await button(message(umber, 'Hear this'), 'Save purr.wav').click();
+    assert.equal(readFileSync(await (await saved).path()).equals(sound), true, 'as it was');
+    await shot(umber, 'kept');
+
+    // Off the list, here only, until someone writes.
+    await button(umber, 'Who is in this').click();
+    await button(umber, 'Take it off the list').click();
+    await dm(umber, 'una').waitFor({ state: 'detached' });
+    await umber.reload();
+    await umber.getByText("You haven't written to anyone yet.").waitFor();
+    assert.equal(await dm(una, 'umber').count(), 1);
+    await say(una, 'Still there?');
+    await dm(umber, 'una').click();
+    await seen(umber, 'Hear this');
+    await seen(umber, 'Still there?');
   },
 
   /** A Space's own emotes: added, written, chosen, renamed and deleted. */
