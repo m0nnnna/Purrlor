@@ -916,6 +916,7 @@ const parts = {
     await mochi.goto(`${origin}/u/bogbean`);
     await button(mochi, 'Edit profile').click();
     await field(mochi, 'About you').fill('I count frogs.');
+    await mochi.locator('#profile-color').fill('#2e7d32');
     await button(mochi, 'Save').click();
     await mochi.locator('.dialog').waitFor({ state: 'detached' });
     await button(mochi, 'Edit profile').click();
@@ -932,10 +933,43 @@ const parts = {
     assert.equal(await visitor.getByText('Fen news for followers').count(), 0);
     await shot(visitor, 'public-profile');
 
+    // The badge somebody wears, the colour of their name and the post they have on top show as they do to members.
+    sql("with made as (insert into badges (id, text, color, at) values (gen_random_uuid(), 'FROG', '#aa66ff', 0) returning id) insert into badge_given (badge, account, place) select made.id, a.id, 1 from made, accounts a where a.name = 'bogbean'");
+    await mochi.goto(`${origin}/everyone`);
+    await write(mochi, 'Fen footnote', 'Everyone');
+    await mochi.goto(`${origin}/u/bogbean`);
+    const pin = async (text) => {
+      await post(mochi, text).first().getByRole('button', { name: 'More' }).click();
+      await button(mochi, 'Pin to your profile').click();
+      await mochi.getByText("It's on top of your profile now.").first().waitFor();
+    };
+    await pin('Fen news for the whole web');
+    await visitor.reload();
+    await visitor.locator('.pinned-post').waitFor();
+    await post(visitor, 'Fen footnote').waitFor();
+    assert.deepEqual(await visitor.locator('article.post .text').allTextContents(), ['Fen news for the whole web', 'Fen footnote'], 'on top, and only there');
+    await loaded();
+    await visitor.locator('.profile h3 .badge', { hasText: 'FROG' }).waitFor();
+    const dressed = async (page, text) => {
+      const name = post(page, text).locator('.who-wrote').first();
+      await name.locator('.badge', { hasText: 'FROG' }).waitFor();
+      assert.match(await name.locator('b').evaluate((name) => getComputedStyle(name).color), /^oklch/, 'the colour they chose');
+    };
+    await dressed(visitor, 'Fen footnote');
+    await shot(visitor, 'public-pinned');
+    // One that isn't for everyone is as if there were none.
+    await pin('Fen news for followers');
+    await eventually(() => sql("select count(*) from profiles where pinned = (select id from posts where text = 'Fen news for followers')") === '1', 'pinned');
+    await visitor.reload();
+    await post(visitor, 'Fen news for the whole web').waitFor();
+    assert.deepEqual(await visitor.locator('article.post .text').allTextContents(), ['Fen footnote', 'Fen news for the whole web']);
+    assert.equal(await visitor.locator('.pinned-post').count(), 0);
+
     await visitor.goto(`${origin}/p/${id}`);
     await post(visitor, 'Fen news for the whole web').waitFor();
     await loaded();
     await visitor.getByRole('button', { name: 'Copy the link' }).waitFor();
+    await dressed(visitor, 'Fen news for the whole web');
     await shot(visitor, 'public-post');
 
     // What another site asks for when the link is pasted there.
@@ -3110,6 +3144,21 @@ const parts = {
     await moss.getByRole('searchbox', { name: 'Search posts' }).fill('zzyzx');
     await moss.getByRole('searchbox', { name: 'Search posts' }).press('Enter');
     await moss.getByText('No posts you can see have that.').waitFor();
+
+    // A repost is found by the words of what it quotes.
+    await moss.goto(`${origin}/u/maidenhair`);
+    await post(moss, 'chanterelles').getByRole('button', { name: 'Repost' }).click();
+    await button(moss, 'Repost with your words').click();
+    const quoting = moss.getByRole('dialog', { name: 'Repost with your words' });
+    await quoting.locator('textarea').fill('Dinner is saved');
+    await quoting.getByRole('button', { name: /^(Post|Repost)$/ }).click();
+    await quoting.waitFor({ state: 'detached' });
+    await eventually(() => sql("select count(*) from posts where text = 'Dinner is saved'") === '1', 'reposted');
+    await fern.goto(`${origin}/search/dinner%20chanterelles`);
+    await post(fern, 'Dinner is saved').waitFor();
+    assert.equal(await fern.locator('article.post').count(), 1);
+    await shot(fern, 'found-quote');
+    await fern.goto(`${origin}/u/maidenhair`);
 
     await post(fern, 'A walk in').getByRole('button', { name: 'More' }).click();
     await button(fern, 'Pin to your profile').click();
