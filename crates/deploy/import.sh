@@ -9,6 +9,8 @@
 #
 # The copy stays: whoever signs in here for the first time uses their old password, and it is asked whether that is
 # right. Set OLD_IMAGE to the old server's image if it isn't the newest one.
+#
+# IMPORT_ROOM=skip: don't look first whether there is room on the disk.
 set -eu
 umask 077
 say() { printf '\n%s\n' "$*"; }
@@ -25,7 +27,8 @@ compose() { docker compose --profile old "$@"; }
 set_env() { # NAME VALUE, in .env
   if grep -q "^$1=" .env; then sed -i "s|^$1=.*|$1=$2|" .env; else printf '%s=%s\n' "$1" "$2" >> .env; fi
 }
-domain=$(sed -n 's/^PURRLOR_DOMAIN=//p' .env | tail -1)
+env_here() { sed -n "s/^$1=//p" .env | tail -1; }
+domain=$(env_here PURRLOR_DOMAIN)
 
 work=$(mktemp -d "$PWD/.import.XXXXXX")
 looking=
@@ -36,22 +39,40 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' INT TERM
 
+# room KB HAS FOR WHERE: stops if that much isn't there, and says how much is missing.
+room() {
+  [ "${IMPORT_ROOM:-}" != skip ] || return 0
+  [ "$2" -ge "$1" ] || die "$(awk -v kb="$(($1 - $2))" 'BEGIN { printf "%.1f", kb / 1048576 }') GB are missing for $3 on $4. Nothing was changed here. If you know better: IMPORT_ROOM=skip"
+}
+free_kb() { df -Pk "$1" | awk 'NR == 2 { print $4 }'; }
+room "$(($(wc -c < "$backup") / 1024 * 11 / 10 + 10240))" "$(free_kb "$work")" "unpacking the backup" "the disk with $DIR"
+
 say "Unpacking the backup"
 tar -xzf "$backup" -C "$work"
 [ -f "$work/matrix-db.tar.gz" ] || die "That isn't a backup made by 'purrlor backup', or it has no homeserver in it."
-was=$(sed -n 's/^MATRIX_SERVER_NAME=//p' "$work/env" | tail -1 | tr -d "\"'")
+env_there() { sed -n "s/^$1=//p" "$work/env" | tail -1 | tr -d "\"'"; }
+was=$(env_there MATRIX_SERVER_NAME)
 [ -n "$was" ] || die "The backup doesn't say what its server was called."
 [ "$was" = "$domain" ] || say "Everyone is called @name:$domain from now on, and no longer @name:$was."
 # What the copy of the old server is called.
 set_env PURRLOR_OLD_NAME "$was"
-bot=$(sed -n 's/^MATRIX_BOT_USER_ID=//p' "$work/env" | tail -1 | tr -d "\"'")
+bot=$(env_there MATRIX_BOT_USER_ID)
+
+# Once as the copy of the old server, and once as what comes along. What is there from the last time makes way for it.
+say "Looking whether there is room"
+holds=$(($(gzip -dc "$work/matrix-db.tar.gz" | wc -c) / 1024))
+compose create old >/dev/null
+data=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/continuwuity"}}{{.Name}}{{end}}{{end}}' "$(compose ps -aq old)")
+[ -n "$data" ] || die "The old server has no volume here."
+# shellcheck disable=SC2046 # two numbers
+set -- $(docker run --rm -v "$data:/old" postgres:18-alpine sh -c 'du -sk /old | cut -f1; df -Pk /old | awk "NR == 2 { print \$4 }"')
+[ "$1" -gt 1024 ] && had=$holds || had=0
+room "$((holds * 2 - $1 - had + 524288))" "$2" "the copy of the old server and its files" "Docker's disk"
 
 say "Stopping Purrlor here"
 compose stop purrlor old
 compose rm -f old
 compose create old
-data=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/continuwuity"}}{{.Name}}{{end}}{{end}}' "$(compose ps -aq old)")
-[ -n "$data" ] || die "The old server has no volume here."
 docker run --rm -v "$data:/old" -v "$work:/from:ro" postgres:18-alpine sh -c 'find /old -mindepth 1 -delete && tar -xzf /from/matrix-db.tar.gz -C /old'
 
 say "Starting the old server on that copy"
@@ -71,7 +92,9 @@ namespaces:
   rooms: []
   aliases: []
 \`\`\`"
-words() { docker logs "$looking" 2>&1 | sed 's/\x1b\[[0-9;]*m//g'; }
+# Not every sed knows a name for the character that colours begin with.
+colours=$(printf '\033')
+words() { docker logs "$looking" 2>&1 | sed "s/$colours\[[0-9;]*m//g"; }
 # Closed accounts too, so that nobody gets their names. Older versions list them anyway, and don't know the option.
 list='users list-users --show-deactivated'
 start() { looking=$(compose run -d --use-aliases old /sbin/conduwuit --execute "$look" --execute "$list" | tail -1); }
@@ -121,6 +144,33 @@ looking=
 set_env PURRLOR_OLD_SERVER http://old:8008
 profiles=$(sed -n 's/^COMPOSE_PROFILES=//p' .env | tail -1)
 case ",$profiles," in *,old,*) ;; *) set_env COMPOSE_PROFILES "${profiles:+$profiles,}old" ;; esac
+say "Settings"
+# take THERE HERE [UNIT]: what was set there, unless something is set here. Numbers are in bytes there and in MB here.
+take() {
+  said=$(env_there "$1")
+  [ -n "$said" ] || return 0
+  if [ -n "${3:-}" ]; then
+    case $said in *[!0-9]*) return 0 ;; esac
+    said=$((said / $3))
+    [ "$said" -ge 1 ] || return 0
+    # The most that there is here.
+    [ "$said" -le 4096 ] || said=4096
+  fi
+  if [ -z "$(env_here "$2")" ]; then set_env "$2" "$said"; echo "  $2=$said, from $1 there"
+  elif [ "$(env_here "$2")" != "$said" ]; then echo "  $2 stays $(env_here "$2"). There, $1 was $said."; fi
+}
+take MATRIX_MAX_UPLOAD_BYTES PURRLOR_UPLOAD_LIMIT 1048576
+take WATCH_MAX_BYTES PURRLOR_VIDEO_LIMIT 1048576
+take PURRLOR_ANDROID_PACKAGE PURRLOR_ANDROID_PACKAGE
+take PURRLOR_ANDROID_CERT_SHA256 PURRLOR_ANDROID_CERT_SHA256
+take STREAM_UPLINK_MBPS PURRLOR_UPLINK_MBPS
+# Not taken: while this one is only tried, nobody is to hear of it, and its backups aren't to lie among the others'.
+for one in PURRLOR_ALERT_URL:"alerts <url>" PURRLOR_BACKUP_COPY_TO:"backup copy-to <where>" PURRLOR_BACKUP_KEEP:"backup schedule daily <how many>"; do
+  [ -z "$(env_there "${one%%:*}")" ] || [ -n "$(env_here "${one%%:*}")" ] || echo "  ${one%%:*} is set there, and not here. To have it here too: purrlor ${one#*:}"
+done
+for one in BUG_REPORT_ADMINS STREAM_MAX_LIVE STREAM_MAX_HOURS STREAM_REPLAY_HOURS STREAM_VIEWER_CAP OUTBOUND_PROXY MATRIX_REGISTRATION_TOKEN; do
+  [ -z "$(env_there "$one")" ] || echo "  $one is set there. What is like it here is in the app, under Server admin, or in docs/server.md, \"Settings\"."
+done
 say "Terms of Service"
 terms_bring "$work/terms.html"
-say "Done. Start Purrlor again with: docker compose up -d"
+say "Done. Start Purrlor again with: docker compose up -d (purrlor import does it by itself)"
