@@ -1703,7 +1703,10 @@ window.purrlor = (() => {
   /** Asks who is signed in while the program still comes. Only without a saved copy: with one the app doesn't ask. */
   async function early() {
     const size = await files().then((all) => done(all.transaction(PIECES).objectStore(PIECES).get('size'))).catch(() => 0);
-    if (!size) asked = call('GET', 'auth/me');
+    if (size) return;
+    asked = call('GET', 'auth/me');
+    // What someone sees who isn't signed in is in the part that others need later (later.js). This only warms the cache.
+    if (JSON.parse(await asked).status === 401) fetch(new URL('later.wasm', from)).catch(() => {});
   }
 
   async function save(size, numbers, pieces, count) {
@@ -1893,11 +1896,13 @@ window.purrlor = (() => {
     const begin = () => {
       moving = true;
       held.setAttribute('data-held', '');
+      document.documentElement.setAttribute('data-moving', '');
     };
     const end = () => {
       clearTimeout(wait);
       clear();
       held?.removeAttribute('data-held');
+      document.documentElement.removeAttribute('data-moving');
       held = null;
       moving = false;
     };

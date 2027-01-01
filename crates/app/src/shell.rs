@@ -4,9 +4,9 @@ use purrlor_core::{Badge, Status, now, protocol::{Action, Answer, Channel, Feed,
 use serde_json::json;
 
 use crate::{
-    around, builder::EditProfile, call::{CallBar, ChooseSource, Inside, use_voice}, card::{AudienceWindow, RepostWindow}, chat::Chat, dms::{DmPeople, Dms, KeysWindow, NewDm, NoDm}, forward::Forward, feed::SocialScreen, files::Viewer, host, golive::{self, AirBar, EndAsk, GoLive}, home::Home, live, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify}, old::{self, Bringing, OLD_APP, OldList, OldTalkView, use_beside}, page::{self, use_page},
-    calendar::{DueCards, EventWindow, Events, RemindWindow}, manage::{Manage, Part}, likes::LikedBy, marks::{Pins, Versions}, nsfw, people, profile::Following, reports::{ReportWindow, Reports}, saved::{self, SavedMessages}, search::Search, social, space::{ChannelSettings, SpaceSettings},
-    state::{App, Ask, At, Open, Watching, invite_in, may, provide_crowd, use_app}, stories::{NewStory, StoryViewer}, ui::{Avatar, Dialog, Field, Icon, Pick, Spinner, Switch}, video::{Edit as EditVideo, Upload}, words,
+    around, call::{CallBar, ChooseSource, Inside, use_voice}, calendar::DueCards, chat::Chat, dms::{Dms, NoDm}, feed::SocialScreen, golive::{self, AirBar, EndAsk}, home::Home, host, later::{Later, What, use_later}, live,
+    manage::Part, members::Members, notify::{SecurityAlert, use_notify}, nsfw, old::{self, Bringing, OLD_APP, use_beside}, page::{self, use_page}, people, saved, social,
+    state::{App, Ask, At, Open, Watching, invite_in, may, provide_crowd, use_app}, stories::StoryViewer, ui::{Avatar, Dialog, Field, Icon, Pick, Spinner, Switch}, words,
 };
 
 #[component]
@@ -22,6 +22,7 @@ pub fn Shell() -> Element {
     use_notify();
     use_voice();
     golive::use_air_keeper();
+    use_later();
     use_page("sort", "", move |news| sorted(app, &news));
     let spaces = use_memo(move || app.look(|store| store.spaces()));
     let at = (app.at)();
@@ -71,8 +72,9 @@ pub fn Shell() -> Element {
     let coming = channel.zip(space).is_some_and(|(channel, space)| !app.sure(Some(space)) && !app.channels(space).iter().any(|badge| badge.channel.id == channel));
     let social = matches!(at, At::Feed(_) | At::Found(_) | At::Post(_) | At::Person(_) | At::Activity | At::Watch(_) | At::Live(_));
     let dm = space.is_some_and(|space| app.look(|store| store.dm(space)).is_some());
+    let members = !coming && !dm && (app.members)() && channel.is_some_and(|channel| (app.thread)().is_none_or(|(there, _)| there != channel));
     rsx! {
-        div { class: "shell", "data-pane": if channel.is_some() || social || matches!(at, At::Old(Some(_)) | At::Reports(_) | At::Events(_) | At::News(_) | At::Manage(_)) { "chat" } else { "list" },
+        div { class: "shell", "data-members": members.then_some(""), "data-pane": if channel.is_some() || social || matches!(at, At::Old(Some(_)) | At::Reports(_) | At::Events(_) | At::News(_) | At::Manage(_)) { "chat" } else { "list" },
             div { class: "tops",
                 {update_pill()}
                 Offline {}
@@ -84,25 +86,25 @@ pub fn Shell() -> Element {
                 Dms { open: space }
             }
             if let At::Old(open) = at {
-                OldList { open }
+                Later { what: What::Old(open) }
                 // A list of one, for the key.
                 for talk in open {
-                    OldTalkView { key: "{talk}", at: talk }
+                    Later { key: "{talk}", what: What::OldTalk(talk) }
                 }
                 if open.is_none() && !(app.narrow)() {
                     main { class: "empty", h1 { "Old messages" } p { "What you brought from the old Purrlor. Only you can read it." } }
                 }
             } else if let At::Manage(part) = at {
-                Manage { part }
+                Later { what: What::Manage(part) }
             } else if let At::Events(of) = at {
                 Channels { key: "{of}", space: of, open: None }
                 for of in [of] {
-                    Events { key: "{of}", space: of }
+                    Later { key: "{of}", what: What::Events(of) }
                 }
             } else if let At::News(of) = at {
                 Channels { key: "{of}", space: of, open: None }
                 for of in [of] {
-                    crate::news::News { key: "{of}", space: of }
+                    Later { key: "{of}", what: What::News(of) }
                 }
             } else if let At::Reports(of) = at {
                 if let Some(space) = of {
@@ -110,7 +112,7 @@ pub fn Shell() -> Element {
                 }
                 // A list of one, for the key.
                 for of in [of] {
-                    Reports { key: "{of:?}", space: of }
+                    Later { key: "{of:?}", what: What::Reports(of) }
                 }
             } else if social {
                 if let Some(space) = space {
@@ -132,7 +134,7 @@ pub fn Shell() -> Element {
                     for channel in [channel] {
                         nsfw::Door { key: "{channel}", space, channel, Chat { space, channel } }
                     }
-                    if (app.members)() && !dm && (app.thread)().is_none_or(|(there, _)| there != channel) {
+                    if members {
                         Members { key: "{space}", space }
                     }
                 } else if !(app.narrow)() {
@@ -147,44 +149,10 @@ pub fn Shell() -> Element {
             crate::together::Song {}
         }
         if let At::Invite(invite, ref server) = at {
-            Invited { key: "{invite}", invite, server: server.clone() }
+            Later { key: "{invite}", what: What::Invited(invite, server.clone()) }
         }
-        match (app.open)() {
-            Some(Open::NewSpace) => rsx! { NewSpace {} },
-            Some(Open::NewChannel(space, parent)) => rsx! { NewChannel { space, parent } },
-            Some(Open::Space(space)) => rsx! { SpaceSettings { space } },
-            Some(Open::Channel(space, channel)) => rsx! { ChannelSettings { space, channel } },
-            Some(Open::Member(space, account)) => rsx! { MemberCard { space, account } },
-            Some(Open::Notify(space, channel)) => rsx! { ChannelNotify { space, channel } },
-            Some(Open::Me) => rsx! { Me {} },
-            Some(Open::Welcome) => rsx! { crate::welcome::Welcome {} },
-            Some(Open::Status) => rsx! { around::StatusWindow {} },
-            Some(Open::NewDm) => rsx! { NewDm {} },
-            Some(Open::Saved) => rsx! { SavedMessages {} },
-            Some(Open::Reminders) => rsx! { SavedMessages { reminders: true } },
-            Some(Open::Remind(space, channel, message)) => rsx! { RemindWindow { space, channel, message } },
-            Some(Open::Event(space, event)) => rsx! { EventWindow { space, event } },
-            Some(Open::Dm(space)) => rsx! { DmPeople { key: "{space}", space } },
-            Some(Open::Keys) => rsx! { KeysWindow {} },
-            Some(Open::Ask(ask)) => rsx! { Asked { ask } },
-            Some(Open::Forward(message, from)) => rsx! { Forward { message: *message, from } },
-            Some(Open::View(file)) => rsx! { Viewer { key: "{file.media}", file } },
-            Some(Open::Search(space, channel)) => rsx! { Search { space, channel } },
-            Some(Open::Repost(post)) => rsx! { RepostWindow { key: "{post.id}", post } },
-            Some(Open::Audience(post)) => rsx! { AudienceWindow { key: "{post.id}", post } },
-            Some(Open::EditProfile) => rsx! { EditProfile {} },
-            Some(Open::EditPage) => rsx! { EditProfile { page: true } },
-            Some(Open::Circle(person, following)) => rsx! { crate::circle::Circle { key: "{person.account}-{following}", person, following } },
-            Some(Open::Following) => rsx! { Following {} },
-            Some(Open::Likes(post, comment)) => rsx! { LikedBy { post, comment } },
-            Some(Open::Upload) => rsx! { Upload {} },
-            Some(Open::EditVideo(post)) => rsx! { EditVideo { key: "{post.id}", post } },
-            Some(Open::NewStory) => rsx! { NewStory {} },
-            Some(Open::GoLive) => rsx! { GoLive {} },
-            Some(Open::Pins(space, channel)) => rsx! { Pins { key: "{channel}", space, channel } },
-        Some(Open::Versions(space, channel, message)) => rsx! { Versions { space, channel, message } },
-            Some(Open::Report(about, what, text)) => rsx! { ReportWindow { about, what, text } },
-            None => rsx! {},
+        if let Some(open) = (app.open)() {
+            Later { what: What::Window(open) }
         }
         StoryViewer {}
         DueCards {}
@@ -455,7 +423,7 @@ pub fn icon(kind: &Kind, rules: &[Rule], everyone: Id) -> &'static str {
 }
 
 #[component]
-fn NewSpace() -> Element {
+pub fn NewSpace() -> Element {
     let app = use_app();
     let (name, link) = (use_signal(String::new), use_signal(String::new));
     let make = move |event: FormEvent| async move {
@@ -497,7 +465,7 @@ fn NewSpace() -> Element {
 }
 
 #[component]
-fn Invited(invite: Id, server: Option<String>) -> Element {
+pub fn Invited(invite: Id, server: Option<String>) -> Element {
     let app = use_app();
     let mut busy = use_signal(|| false);
     let to = use_hook(|| CopyValue::new(server.clone()));
@@ -545,7 +513,7 @@ fn Invited(invite: Id, server: Option<String>) -> Element {
 }
 
 #[component]
-fn NewChannel(space: Id, parent: Option<Id>) -> Element {
+pub fn NewChannel(space: Id, parent: Option<Id>) -> Element {
     let app = use_app();
     let place = use_memo(move || app.place(space));
     let mut parent = use_signal(|| parent);
@@ -631,7 +599,7 @@ pub fn Under(categories: Vec<Channel>, parent: Option<Id>, onpick: EventHandler<
 }
 
 #[component]
-fn Asked(ask: Ask) -> Element {
+pub fn Asked(ask: Ask) -> Element {
     let app = use_app();
     let posts = social::use_social();
     let mut busy = use_signal(|| false);

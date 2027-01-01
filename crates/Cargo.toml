@@ -54,7 +54,8 @@ opt-level = "z"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
-strip = true
+# dev/web.mjs cuts the program in two by the names in it, and takes them out afterwards.
+strip = false
 
 # The same while working on it: built sooner, and larger.
 [profile.web-quick]

@@ -127,7 +127,7 @@ input[type="color"] { width: 48px; height: 34px; padding: 2px; background: var(-
 /* The frame */
 .splash .quiet { max-width: 260px; text-align: center; }
 /* The made-up server says over everything that it is one (tour.js). */
-body:has(> .tour) { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+body[data-tour] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
 .tour { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 2px 14px; padding: 4px 12px; background: var(--accent); color: var(--on-accent); font-size: 13px; font-weight: 600; }
 .tour button { min-height: 28px; padding: 0 10px; color: inherit; text-decoration: underline; }
 .shell { height: 100%; display: grid; grid-template: auto minmax(0, 1fr) / 64px 240px minmax(0, 1fr) auto; }
@@ -1464,7 +1464,7 @@ button.nsfw:is(:hover, [aria-pressed="true"]) { border-color: var(--danger); bac
 .embed .still { display: block; }
 [data-drag] { -webkit-touch-callout: none; }
 [data-held] { opacity: 0.45; }
-:root:has([data-held]) { cursor: grabbing; user-select: none; }
+[data-moving] { cursor: grabbing; user-select: none; }
 .category[data-drop="before"], .channel[data-drop="before"] { box-shadow: inset 0 2px var(--accent); }
 .category[data-drop="after"], .channel[data-drop="after"] { box-shadow: inset 0 -2px var(--accent); }
 .category[data-drop="in"] { background: var(--high); box-shadow: inset 0 0 0 1px var(--accent); }
@@ -1523,10 +1523,11 @@ button.nsfw:is(:hover, [aria-pressed="true"]) { border-color: var(--danger); bac
 .behind { position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; }
 .behind::after { content: ""; position: absolute; inset: 0; background: var(--bg); opacity: var(--dimmed); }
 .behind img { width: 100%; height: 100%; object-fit: cover; }
-.feed-wrap:has(> .behind) > :not(.behind) { position: relative; z-index: 1; }
-.feed-wrap:has(> .behind) > .fresh { position: absolute; z-index: 2; }
-.feed-wrap:has(> .behind) :is(.writer, .trending) { padding: 12px; background-color: color-mix(in srgb, var(--panel) 88%, transparent); }
-.feed-wrap:has(> .behind) .post { background-color: color-mix(in srgb, var(--panel) 88%, transparent); padding-inline: 12px; }
+/* Not with :has(), nor for the clock below: it made the browser look again at all there is whenever a row was drawn. */
+.behind ~ * { position: relative; z-index: 1; }
+.behind ~ .fresh { position: absolute; z-index: 2; }
+.behind ~ * :is(.writer, .trending) { padding: 12px; background-color: color-mix(in srgb, var(--panel) 88%, transparent); }
+.behind ~ * .post { background-color: color-mix(in srgb, var(--panel) 88%, transparent); padding-inline: 12px; }
 
 /* The clock, above the members or else below the rail. */
 .clock { display: grid; gap: 1px; padding: 10px 14px 9px; border-bottom: 1px solid var(--line); font: 11px/1.5 var(--mono); letter-spacing: .1em; color: var(--faint); text-transform: uppercase; }
@@ -1534,7 +1535,7 @@ button.nsfw:is(:hover, [aria-pressed="true"]) { border-color: var(--danger); bac
 .clock span { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .clock span > i { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-style: normal; }
 .rail > .clock { padding: 6px 0 0; border: 0; text-align: center; letter-spacing: .04em; }
-.shell:has(> .members) .rail > .clock { display: none; }
+.shell[data-members] .rail > .clock { display: none; }
 @media (max-width: 1000px) { .members > .clock { display: none; } }
 
 /* Everything tighter, after IRC. Each message has its time before it. */

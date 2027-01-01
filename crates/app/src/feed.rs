@@ -198,8 +198,11 @@ fn Trending() -> Element {
     use_effect(move || {
         let Some(client) = app.now().filter(|_| (app.status)() == Status::Online) else { return };
         spawn(async move {
-            if let Ok(Answer::Tags { tags }) = client.get(Query::Tags {}).await {
-                trends.set(Some(tags));
+            for wait in [1, 3, 10, 30] {
+                if let Ok(Answer::Tags { tags }) = client.get(Query::Tags {}).await {
+                    return trends.set(Some(tags));
+                }
+                purrlor_core::sleep(std::time::Duration::from_secs(wait)).await;
             }
         });
     });

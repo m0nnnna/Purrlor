@@ -38,6 +38,7 @@ mod hotkeys;
 #[cfg(all(feature = "desktop", not(target_family = "wasm")))]
 mod installed;
 mod keys;
+mod later;
 mod likes;
 mod live;
 mod look;
@@ -87,9 +88,7 @@ mod yours;
 use dioxus::prelude::*;
 use purrlor_core::{Status, Store, protocol::Code};
 
-#[cfg(target_family = "wasm")]
-use crate::sign_in::SignIn;
-use crate::{page::use_page, sign_in::{Connect, Confirm, Gate}, state::{App, At}, ui::{Notes, Spinner}};
+use crate::{later::{Later, What}, page::use_page, sign_in::{Confirm, Gate}, state::{App, At}, ui::{Notes, Spinner}};
 
 fn main() {
     #[cfg(feature = "desktop")]
@@ -220,12 +219,12 @@ fn Root() -> Element {
     let screen = match (signed_in(), status) {
         // Public posts and pages need no account.
         #[cfg(target_family = "wasm")]
-        (Some(false), _) | (_, Status::Stopped(Code::SignedOut)) if visitor::shows(&(app.at)()) => rsx! { visitor::Public { onin: move |()| again.call(()) } },
+        (Some(false), _) | (_, Status::Stopped(Code::SignedOut)) if visitor::shows(&(app.at)()) => rsx! { Later { what: What::Visitor(EventHandler::new(move |()| again.call(()))) } },
         #[cfg(not(target_family = "wasm"))]
         (Some(false), _) | (_, Status::Stopped(Code::SignedOut)) => rsx! { sign_in::PickServer { onin: move |()| again.call(()) } },
         #[cfg(target_family = "wasm")]
-        (Some(false), _) | (_, Status::Stopped(Code::SignedOut)) => rsx! { SignIn { onin: move |()| again.call(()) } },
-        (_, Status::Stopped(Code::NeedsSecond)) => rsx! { me::SetUp { ondone: move |()| again.call(()) } },
+        (Some(false), _) | (_, Status::Stopped(Code::SignedOut)) => rsx! { Later { what: What::SignIn(EventHandler::new(move |()| again.call(()))) } },
+        (_, Status::Stopped(Code::NeedsSecond)) => rsx! { Later { what: What::SetUp(EventHandler::new(move |()| again.call(()))) } },
         (_, Status::Stopped(code)) => rsx! {
             Gate { title: if code == Code::TooOld { "Purrlor was updated" } else { "Purrlor stopped" },
                 p { {words::why(code)} }
@@ -233,7 +232,7 @@ fn Root() -> Element {
             }
         },
         _ if !known => rsx! { Spinner {} },
-        _ if (app.at)() == At::Connect => rsx! { Connect {} },
+        _ if (app.at)() == At::Connect => rsx! { Later { what: What::Connect } },
         _ => rsx! { shell::Shell {} },
     };
     rsx! {

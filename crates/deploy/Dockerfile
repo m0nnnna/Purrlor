@@ -2,12 +2,13 @@
 FROM rust:1-slim-trixie AS build
 RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libssl-dev clang nodejs && rustup target add wasm32-unknown-unknown
 WORKDIR /src
-COPY . .
 # How much of the machine the build may take, as `cargo -j`.
 ARG JOBS=default
 ENV CARGO_BUILD_JOBS=$JOBS
-# The web app is put together by the version of wasm-bindgen that it was written against.
-RUN cargo install --locked --root /tools wasm-bindgen-cli --version "$(grep -A1 'name = "wasm-bindgen"' Cargo.lock | sed -n 's/version = "\(.*\)"/\1/p')"
+# The web app is put together by the versions of these that it was written against.
+COPY Cargo.lock dev/web-tools.sh /versions/
+RUN sh /versions/web-tools.sh /versions/Cargo.lock --root /tools
+COPY . .
 RUN PATH="/tools/bin:$PATH" node dev/web.mjs /web
 RUN cargo build --release --locked -p purrlor-server
 

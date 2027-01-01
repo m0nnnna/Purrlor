@@ -40,10 +40,18 @@ decided by `protocol/src/can.rs` alone, and `server/tests/roles.rs` tries to get
 screens (one of them needs Playwright's whole Chromium, since the headless shell shows no notifications); give it one's name to run only that, and `SHOTS=folder` for pictures. `dev/speed.mjs` measures the app
 against the plan's targets: run it on the full build, with nothing else going on.
 
-Three things keep it there. `App::look` runs again whenever anything at all changed, so nothing that is drawn many
+The browser gets the program in two parts. What nobody needs in the first moment (windows, settings, server admin, the
+sign-in and visitors' pages, a Space's calendar, news and reports, and what came from the old Purrlor) is reached through
+`app/src/later.rs` only, and `dev/web.mjs` cuts it out into `later.wasm`, a fifth of the download, which is fetched a second
+after the first screen is there. Anything that is also named elsewhere stays in the first part, so a new window or a page
+that few begin with belongs in `later.rs`. The cut needs a program linked in one particular way; `dev/web.mjs` stops if it isn't.
+
+Three more things keep it there. `App::look` runs again whenever anything at all changed, so nothing that is drawn many
 times, such as a message or a post, may use it: `App::account` and `App::place` only look again when those changed. A plain
 answer from the server changes nothing, so it wakes nobody but who asked. And the large enums of the protocol are read by
-`protocol/src/tagged.rs`, since what serde makes for them was a tenth of the download.
+`protocol/src/tagged.rs`, since what serde makes for them was a tenth of the download. In `app.css`, no `:has()` near the
+root that says something about what is deep inside it (`.shell:has(> .members) .rail …`): the browser then looks at all of it
+again whenever a row is drawn, which cost up to 15 % of the frames when scrolling fast. An attribute does the same.
 
 `dev/calls.mjs` makes real calls between browsers with made-up cameras and microphones, through the LiveKit of
 `dev/compose.yml`, which tells whatever server listens on port 57883: one run at a time.
@@ -243,8 +251,8 @@ and adding one). The player and the viewer are run by `page.js` (`player`, `stor
 ## The app
 
 **Web:** `node dev/web.mjs` puts it in `target/web`, and the server gives it out when `PURRLOR_WEB` says where it
-is. `--quick` builds sooner and larger. It needs clang, and the `wasm-bindgen`
-program in the version `Cargo.lock` has.
+is. `--quick` builds sooner and larger. It needs clang, and two programs in the versions `Cargo.lock` has, which
+`sh dev/web-tools.sh` installs.
 
 **Desktop:** `cargo run --release -p purrlor-app --features desktop`. Linux needs the WebKitGTK 4.1, libsoup 3 and
 libxdo development packages, and for calls clang and those of GStreamer (`libgstreamer1.0-dev`,

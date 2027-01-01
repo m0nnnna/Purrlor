@@ -85,7 +85,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/bin/wasm-bindgen
+            ~/web-tools
             ~/.cargo/registry
             ~/.cargo/git
             crates/target
@@ -95,10 +95,10 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo clippy --locked -p purrlor-app --features web --target wasm32-unknown-unknown -- -D warnings
-      - name: wasm-bindgen, in the version of Cargo.lock
+      - name: What the web app is put together with
         run: |
-          version=$(grep -A1 'name = "wasm-bindgen"' Cargo.lock | sed -n 's/version = "\(.*\)"/\1/p')
-          wasm-bindgen --version | grep -qw "$version" || cargo install --locked --force wasm-bindgen-cli --version "$version"
+          sh dev/web-tools.sh Cargo.lock --root ~/web-tools
+          echo "$HOME/web-tools/bin" >> "$GITHUB_PATH"
       - run: node dev/web.mjs
       # With what the tests need to reach their own pages for link previews, and then the server as it is.
       - run: cargo build --locked -p purrlor-server --features test-sites --example test-server && cargo build --locked -p purrlor-server

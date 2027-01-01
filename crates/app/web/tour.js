@@ -591,6 +591,7 @@ window.purrlorTour = (leave) => {
   out.onclick = leave;
   bar.append(words_, out);
   document.body.prepend(bar);
+  document.body.setAttribute('data-tour', '');
   let back;
   /** Something that only a real server can do. */
   function needs() {

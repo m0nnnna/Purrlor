@@ -64,6 +64,9 @@ const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 /** How long a story waits for something. A GitHub machine is a slow one, and speed is measured by speed.mjs. */
 const PATIENCE = process.env.CI ? 25_000 : 8000;
 const wrong = [];
+/** Whose page is made to fail on purpose. */
+const meant = new Set();
+const spoke = new Map();
 // What a story stopped waiting for because something else in it failed. It mustn't end the others.
 process.on('unhandledRejection', (error) => wrong.push(`nobody waited for: ${error.message}`));
 /** A second browser, which the story about notifications needs. */
@@ -82,10 +85,17 @@ async function device(name, { on = browser, ...options } = {}) {
   return page;
 }
 function listen(name, page) {
-  page.on('pageerror', (error) => wrong.push(`${name}: ${error.message}`));
+  page.on('pageerror', (error) => meant.has(name) || wrong.push(`${name}: ${error.message} (${(error.stack ?? '').split('\n').filter((line) => /^\s+at /.test(line)).slice(0, 12).map((line) => line.trim().replace(/https?:\S*\//, '')).join(' < ')})`));
+  // When something last went over its connection, for `settled`.
+  page.on('domcontentloaded', () => spoke.delete(page));
+  page.on('websocket', (socket) => {
+    const now = () => spoke.set(page, Date.now());
+    now();
+    socket.on('framesent', now).on('framereceived', now);
+  });
   page.on('console', (line) => {
     const text = line.text();
-    if (['error', 'warning'].includes(line.type()) && !/Failed to load resource|WebSocket connection|preload/.test(text)) wrong.push(`${name}: ${text}`);
+    if (['error', 'warning'].includes(line.type()) && !/Failed to load resource|WebSocket connection|WebSocket is already|preload/.test(text) && !meant.has(name)) wrong.push(`${name}: ${text}`);
   });
 }
 const shot = async (page, name) => process.env.SHOTS && page.screenshot({ path: join(process.env.SHOTS, `${name}.png`) });
@@ -170,6 +180,8 @@ const notifications = (page) => page.evaluate(async () => {
   const registration = await navigator.serviceWorker.getRegistration();
   return ((await registration?.getNotifications()) ?? []).map(({ title, body, tag, data }) => ({ title, body, tag, url: data?.url }));
 });
+/** Waits until a page has told the server what it wants to hear of, and has heard the rest. */
+const settled = (page) => eventually(() => Date.now() - (spoke.get(page) ?? Infinity) > 500, 'the connection is quiet');
 const eventually = async (look, what) => {
   for (let tries = 0; tries < 200; tries++) {
     const found = await look();
@@ -1968,7 +1980,7 @@ const parts = {
     await eventually(() => sql("select count(*) from posts where text = 'A small thistle'") === '1', 'posted');
     const id = sql("select id from posts where text = 'A small thistle'");
     await lookAway(mochi, true);
-    await wait(300);
+    await settled(mochi);
 
     await pepper.goto(`${origin}/p/${id}`);
     await post(pepper, 'A small thistle').getByRole('button', { name: /^Like/ }).click();
@@ -2302,7 +2314,7 @@ const parts = {
     const address = pepper.url();
 
     await lookAway(pepper, true);
-    await wait(300);
+    await settled(pepper);
     await say(mochi, 'Are you there, @hyssop?');
     const [shown] = await eventually(async () => ((await notifications(pepper)).length ? notifications(pepper) : null), 'a notification is shown');
     assert.equal(shown.title, 'tansy in #general · Herbs');
@@ -2494,7 +2506,7 @@ const parts = {
     await wait(1500);
     await saxifrage.goto(`${origin}/following`);
     await ear(saxifrage);
-    await wait(500);
+    await settled(saxifrage);
     await say(milkwort, 'Who wants honeycomb?');
     assert.deepEqual(await heard(milkwort), ['marimba false 0.5'], 'her own message');
     await eventually(async () => (await heard(saxifrage)).join() === 'glass true 0.5', 'it came');
@@ -2966,6 +2978,8 @@ const parts = {
     await bryony.keyboard.press('Escape');
     await eventually(() => sql('select count(*) from reminders') === '1', 'the server knows');
     assert.equal(await bryony.locator('.due').count(), 0, 'not yet');
+    // Timers from before it can't be stopped any more, which the page then complains about.
+    meant.add('bryony');
     await bryony.clock.install();
     await bryony.clock.fastForward(3_700_000);
     await bryony.locator('.due .card', { hasText: 'Water the plants' }).waitFor({ timeout: 20_000 });
@@ -3915,7 +3929,7 @@ const parts = {
     });
     await luna.reload();
     await button(luna, 'Make a recovery key').click();
-    await button(luna, 'Make a recovery key').last().click();
+    await luna.getByRole('dialog').getByRole('button', { name: 'Make a recovery key' }).click();
     const words = await luna.locator('.words li').allTextContents();
     assert.equal(words.length, 12);
     // Away to another app to write them down: a phone cuts the connection. They are still there afterwards, also
@@ -4702,6 +4716,7 @@ const parts = {
     })), message);
     await page.goto(`${origin}/u/dropwort`);
     await post(page, 'A stolen picture').waitFor();
+    meant.add('dropwort');
     await trip('dropwort tripped over 12 cats');
     await trip('dropwort tripped over 12 cats');
     await trip('Failed to fetch');
