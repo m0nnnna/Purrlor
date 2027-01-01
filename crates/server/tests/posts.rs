@@ -579,6 +579,35 @@ async fn people_hear_once_what_concerns_them(db: PgPool) {
     assert!(luna.activity().await.iter().all(|each| each.post != post));
 }
 
+/// Who wrote in a thread of comments hears of the next one there, and nobody else does.
+#[sqlx::test]
+async fn a_thread_tells_who_wrote_in_it(db: PgPool) {
+    let Den { server, mut mochi, mut luna, mut tofu, .. } = den(db).await;
+    let (mut felix, mut nova) = (Cat::new(&server, "felix").await, Cat::new(&server, "nova").await);
+    let post = mochi.post(Audience::Public, "hello").await;
+    let first = luna.comment(post, "one", None).await;
+    let second = tofu.comment(post, "two", Some(first)).await;
+    felix.comment(post, "elsewhere", None).await;
+    for cat in [&mut mochi, &mut luna, &mut tofu, &mut felix] {
+        let n = cat.activity().await.first().map_or(0, |one| one.n);
+        cat.ok(Action::ActivitySeen { n }).await;
+    }
+    let new = async |cat: &mut Cat| cat.activity().await.into_iter().filter(|one| !one.seen).map(|one| (one.what, one.text)).collect::<Vec<_>>();
+    // An answer to the answer, which is in the thread of the first one.
+    nova.comment(post, "three", Some(second)).await;
+    assert_eq!(new(&mut tofu).await, [(Happened::Reply, "three".into())]);
+    assert_eq!(new(&mut luna).await, [(Happened::Thread, "three".into())]);
+    assert_eq!(new(&mut mochi).await, [(Happened::Comment, "three".into())]);
+    assert!(new(&mut felix).await.is_empty() && new(&mut nova).await.is_empty());
+    // Being named counts for more, and who muted the post, or blocked whoever writes, hears nothing.
+    tofu.ok(Action::PostMute { post, muted: true }).await;
+    nova.ok(Action::PersonBlock { account: luna.id, blocked: true }).await;
+    luna.comment(post, "four @mochi", Some(first)).await;
+    assert_eq!(new(&mut mochi).await[0], (Happened::Mention, "four @mochi".into()));
+    assert!(new(&mut nova).await.is_empty() && new(&mut tofu).await.is_empty());
+    assert_eq!(new(&mut luna).await.len(), 1, "nothing of their own");
+}
+
 #[sqlx::test]
 async fn edits_mention_without_telling(db: PgPool) {
     let Den { server: _server, mut mochi, mut luna, .. } = den(db).await;

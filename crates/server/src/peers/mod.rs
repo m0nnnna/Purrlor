@@ -114,7 +114,7 @@ impl Peer {
     }
 
     /// Whether it knows something that was added later.
-    fn knows(&self, what: &str) -> bool {
+    pub fn knows(&self, what: &str) -> bool {
         lock(&self.knows).iter().any(|one| one == what)
     }
 

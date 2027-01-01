@@ -17,6 +17,8 @@ pub const PEER_PAGE: i64 = 200;
 /// Said in `knows` by a server that keeps posts for people who are signed in from everyone else. To one that doesn't
 /// say it, such a post doesn't exist.
 pub const SIGNED_IN: &str = "signed_in";
+/// The same of an answer in a thread of comments that someone wrote in.
+pub const THREAD: &str = "thread";
 
 /// `GET /.well-known/purrlor`: what an admin elsewhere is shown before approving a server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

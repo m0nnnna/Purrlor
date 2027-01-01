@@ -957,9 +957,10 @@ where `at` came with the page. The server tells it of newer posts by others with
 A Space's log has `space.posts { last }` when someone posts there, and `posts.seen { space, n }` notes how far one has
 looked, on all devices, so that a Space can show that it has new posts.
 
-**What others did** (`like`, `repost`, `comment`, `reply`, `mention`, `tagged`, `follow`, and `open`, [an artist one waits for](#pages)) is `get activity { before? }`, 50 at a
+**What others did** (`like`, `repost`, `comment`, `reply`, `thread`, `mention`, `tagged`, `follow`, and `open`, [an artist one waits for](#pages)) is `get activity { before? }`, 50 at a
 time, and kept for 90 days. It is only there while it is so: an unlike or a deletion takes it away. Each thing is
-told once, as what concerns the person most (a reply, then a mention, then a comment). `activity.seen { n }`
+told once, as what concerns the person most (a reply, then a mention, then `thread`, then a comment). `thread` is an answer in a thread of comments
+that they wrote in: a comment, its answers and theirs. Up to 50 hear of it, those who wrote there last. `activity.seen { n }`
 notes how far, and `{ "t": "now", "activity": 4 }` says how many are unseen, on connecting if there are any and when it changes.
 Notices and pushes go by [the same decision](#unread-counts-and-notifications) as a message's: comments, replies
 and mentions like a message, with the post's page as the address. Likes and reposts make no sound, are gathered for
@@ -1411,7 +1412,7 @@ has a copy of, and in the list of changes to other things. From then on only the
   again.
 - `knows` names things that were added later. `signed_in`: it keeps posts with that audience from people who aren't signed in.
   A follower that doesn't say so never gets such a post, and if it had the post from when more people could see it, it gets
-  `post_gone`. So the post isn't on that server at all.
+  `post_gone`. So the post isn't on that server at all. `thread`: it can be told that `thread` happened, and hears `reply` otherwise.
 - A post of an [open Space](#open-spaces) goes to a server with nobody in that Space as one for `signed_in`, with `open` to name the
   Space, and with everything that this asks of the server. Only posts of the Space's own server's people do: for those of others
   it can't speak there. It goes to peers that share everyone's posts, and to those with someone who follows the author or the Space.

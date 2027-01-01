@@ -433,6 +433,8 @@ pub enum Happened {
     Comment,
     /// To a comment of theirs.
     Reply,
+    /// To someone else's comment, in a thread of comments that they wrote in.
+    Thread,
     /// In a post or a comment.
     Mention,
     /// Someone follows them now.
@@ -452,7 +454,7 @@ pub enum Happened {
 }
 
 impl Happened {
-    pub const ALL: &[Self] = &[Self::Like, Self::Repost, Self::Comment, Self::Reply, Self::Mention, Self::Follow, Self::Tagged, Self::Open, Self::Called, Self::Answered, Self::Word];
+    pub const ALL: &[Self] = &[Self::Like, Self::Repost, Self::Comment, Self::Reply, Self::Thread, Self::Mention, Self::Follow, Self::Tagged, Self::Open, Self::Called, Self::Answered, Self::Word];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -460,6 +462,7 @@ impl Happened {
             Self::Repost => "repost",
             Self::Comment => "comment",
             Self::Reply => "reply",
+            Self::Thread => "thread",
             Self::Mention => "mention",
             Self::Follow => "follow",
             Self::Tagged => "tagged",

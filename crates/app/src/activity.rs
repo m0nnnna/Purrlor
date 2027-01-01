@@ -18,6 +18,7 @@ fn did(what: Happened, comment: bool) -> &'static str {
         Happened::Repost => "reposted your post",
         Happened::Comment => "commented on your post",
         Happened::Reply => "answered your comment",
+        Happened::Thread => "answered in a thread you’re in",
         Happened::Mention => "mentioned you",
         Happened::Unknown => "did something",
     }

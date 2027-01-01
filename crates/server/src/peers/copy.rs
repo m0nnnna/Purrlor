@@ -3,7 +3,7 @@
 use std::{collections::{BTreeMap, BTreeSet}, sync::Arc, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
-use purrlor_protocol::{Account, Attending, CalendarEvent, Change, Channel, Code, Coming, Emote, Event, File, FromPeer, FromServer, Hook, Id, InCall, Kind, LogId, MAX_DISPLAY, MAX_HOOK_NAME, MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_PEER_FRAME, MAX_REACTIONS, MAX_TEXT, Marks, Member, Mentions, Message, PAGE, PEER_PROTOCOL, PeerAsk, Placed, Position, Rule, SIGNED_IN, Space, State, ToPeer, decode, encode, hash_of, is_hash, is_reaction, text};
+use purrlor_protocol::{Account, Attending, CalendarEvent, Change, Channel, Code, Coming, Emote, Event, File, FromPeer, FromServer, Hook, Id, InCall, Kind, LogId, MAX_DISPLAY, MAX_HOOK_NAME, MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_PEER_FRAME, MAX_REACTIONS, MAX_TEXT, Marks, Member, Mentions, Message, PAGE, PEER_PROTOCOL, PeerAsk, Placed, Position, Rule, SIGNED_IN, THREAD, Space, State, ToPeer, decode, encode, hash_of, is_hash, is_reaction, text};
 use sqlx::{PgConnection, types::Uuid};
 use tokio::time::{Instant, sleep, timeout};
 use tokio_tungstenite::{client_async_tls_with_config, connect_async_with_config, tungstenite::{Message as Frame, client::IntoClientRequest, protocol::WebSocketConfig}};
@@ -74,7 +74,7 @@ async fn run(app: &App, peer: &Arc<Peer>) -> Result<()> {
     let rows: Vec<(Uuid, i32, i64)> = sqlx::query_as("select s.id, s.epoch, l.last from spaces s join logs l on l.id = 's/' || s.id where s.home = $1").bind(&peer.domain).fetch_all(&app.db).await?;
     let spaces = rows.into_iter().map(|(id, epoch, n)| (Id(id), Position { epoch, n })).collect();
     let (epoch, n): (i32, i64) = sqlx::query_as("select epoch, news from peers where id = $1").bind(peer.id.0).fetch_optional(&app.db).await?.ok_or(Code::NotFound)?;
-    let hello = FromPeer::Hello { protocol: PEER_PROTOCOL, everyone: peer.everyone, calls: own_calls(app), spaces, news: Position { epoch, n }, knows: vec![SIGNED_IN.into()] };
+    let hello = FromPeer::Hello { protocol: PEER_PROTOCOL, everyone: peer.everyone, calls: own_calls(app), spaces, news: Position { epoch, n }, knows: vec![SIGNED_IN.into(), THREAD.into()] };
     socket.send(Frame::binary(encode(&hello))).await.map_err(|_| Code::HomeOffline)?;
 
     // Members of a Space that is on its way whole.

@@ -472,7 +472,7 @@ async fn happened(app: &App, account: Id, post: Option<Id>, n: i64, what: Happen
     drop(db);
     let wanted = match what {
         Happened::Like | Happened::Repost => wants.likes,
-        Happened::Comment => wants.comments,
+        Happened::Comment | Happened::Thread => wants.comments,
         Happened::Follow => wants.follows,
         _ => true,
     };
@@ -526,6 +526,7 @@ async fn about_post(app: &App, account: Id, post: Option<Id>, from: i64, quiet: 
 fn said(what: &Activity, by: &str) -> String {
     match (what.what, what.about) {
         (Happened::Reply, _) => format!("{by} replied to your comment"),
+        (Happened::Thread, _) => format!("{by} replied in a thread you’re in"),
         (Happened::Tagged, Some(_)) => format!("{by} tagged you in a picture in a comment"),
         (Happened::Tagged, None) => format!("{by} tagged you in a picture"),
         (Happened::Open, _) => format!("{by} takes commissions again"),

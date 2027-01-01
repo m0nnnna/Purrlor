@@ -560,7 +560,7 @@ pub async fn heard(app: &App, peer: &Arc<Peer>, told: Told) -> Result<()> {
             let name: Option<String> = sqlx::query_scalar("select name from accounts where id = $1 and server is null").bind(account.0).fetch_optional(&app.db).await?;
             let name = app.full_name(&name.ok_or(Code::NotFound)?);
             // The rest happens on no post of theirs, and is noted here.
-            if !matches!(what, Happened::Like | Happened::Repost | Happened::Comment | Happened::Reply | Happened::Mention | Happened::Tagged) {
+            if !matches!(what, Happened::Like | Happened::Repost | Happened::Comment | Happened::Reply | Happened::Thread | Happened::Mention | Happened::Tagged) {
                 return Ok(());
             }
             let there: bool = sqlx::query_scalar("select exists (select from posts where id = $1 and home = $2)").bind(post.0).bind(&peer.domain).fetch_one(&app.db).await?;

@@ -1,7 +1,7 @@
 //! Posts, comments, likes, follows and profiles.
 use std::collections::{BTreeMap, BTreeSet};
 
-use purrlor_protocol::{Audience, Background, Happened, MAX_BIO, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_FOLLOWS, MAX_PEOPLE, MAX_POST_FILES, MAX_SIGNATURE, MAX_TITLE, MAX_VIDEOS, MAX_WARNING, Nsfw, Page, PageBlock, PageStyle, Person, Shows, TAG_SCALE, Tagged, MAX_TAGGED, Taking, Told, Video, VideoChange, text::Mention};
+use purrlor_protocol::{Audience, Background, Happened, MAX_BIO, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_FOLLOWS, MAX_PEOPLE, MAX_POST_FILES, MAX_SIGNATURE, MAX_TITLE, MAX_VIDEOS, MAX_WARNING, Nsfw, Page, PageBlock, PageStyle, Person, Shows, TAG_SCALE, THREAD, Tagged, MAX_TAGGED, Taking, Told, Video, VideoChange, text::Mention};
 
 use super::*;
 use crate::{pages, posts::{audience, heeds, seen, sees}};
@@ -65,6 +65,9 @@ pub(super) struct Cover {
     pub(super) nsfw: bool,
     pub(super) warning: String,
 }
+
+/// The most people who hear of an answer because they wrote in the same thread.
+const MAX_THREAD: i64 = 50;
 
 /// People by account and name.
 type People = Vec<(Uuid, String)>;
@@ -193,6 +196,8 @@ impl Doing<'_> {
         )).bind(post.0).bind(&to).bind(about.filter(|_| !repost).map(|id| id.0)).fetch_all(self.write.db()).await?;
         if let (false, Some(by)) = (away.is_empty(), crate::peers::person(self.app, self.write.db(), self.who.account).await?) {
             for (account, server, text) in away {
+                // One from before there were threads says it in the nearest words it has.
+                let what = if what == Happened::Thread && !self.app.peers.find(&server).is_some_and(|peer| peer.knows(THREAD)) { Happened::Reply } else { what };
                 let told = Told::Happened { id: Id::new(), account: Id(account), what, by: by.clone(), at: self.write.at, post, about, text: crate::posts::preview(&text) };
                 crate::peers::tell(self.app, self.write.db(), &server, &told).await?;
             }
@@ -706,13 +711,32 @@ impl Doing<'_> {
         // Each is told once, of what concerns them most.
         let mut to = BTreeMap::from([(there.account, Happened::Comment)]);
         to.extend(pictured.into_iter().map(|account| (account, Happened::Tagged)));
+        let thread = match reply.filter(|_| answered.is_some()) {
+            Some(reply) => self.wrote_there(reply).await?,
+            None => Vec::new(),
+        };
+        to.extend(thread.into_iter().map(|account| (account, Happened::Thread)));
         to.extend(people.into_iter().map(|(account, _)| (account, Happened::Mention)));
         to.extend(answered.map(|account| (account, Happened::Reply)));
-        for what in [Happened::Comment, Happened::Tagged, Happened::Mention, Happened::Reply] {
+        for what in [Happened::Comment, Happened::Tagged, Happened::Thread, Happened::Mention, Happened::Reply] {
             let to: Vec<Uuid> = to.iter().filter(|(_, theirs)| **theirs == what).map(|(account, _)| *account).collect();
             self.happened(what, &to, post, Some(id), None).await?;
         }
         self.done().await
+    }
+
+    /// Who wrote in the thread a comment is of: what one comment on the post was answered with, and what those answers
+    /// were. Those who wrote last, if they are many.
+    async fn wrote_there(&mut self, comment: Id) -> Result<Vec<Uuid>> {
+        Ok(sqlx::query_scalar(
+            "with recursive up as (
+                select id, reply from comments where id = $1
+                union select c.id, c.reply from comments c join up on c.id = up.reply
+             ), thread as (
+                select c.id, c.account, c.n from comments c join up on up.id = c.id where up.reply is null
+                union select c.id, c.account, c.n from comments c join thread t on c.reply = t.id
+             ) select account from thread where account <> $2 and not exists (select from blocks b where b.account = $2 and b.blocked = thread.account) group by account order by max(n) desc limit $3",
+        ).bind(comment.0).bind(self.who.account.0).bind(MAX_THREAD).fetch_all(self.write.db()).await?)
     }
 
     pub(super) async fn comment_edit(&mut self, post: Id, id: Id, said: String) -> Done {
