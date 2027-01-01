@@ -532,7 +532,15 @@ async fn second_steps_admins_and_accounts_from_the_command_line(db: PgPool) {
     hung_up(&mut live).await;
     assert_eq!(me(&server, &token).await, StatusCode::OK);
 
-    let said = admin::status(&db).await.unwrap();
+    // The server notices a moment after the app that the connection is gone.
+    let mut said = admin::status(&db).await.unwrap();
+    for _ in 0..50 {
+        if said.contains("connected  0") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        said = admin::status(&db).await.unwrap();
+    }
     assert!(said.contains("people     2") && said.contains("admins     1") && said.contains("connected  0"), "{said}");
     assert_eq!(admin::people(&db).await.unwrap().len(), 2);
 }

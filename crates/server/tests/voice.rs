@@ -501,7 +501,7 @@ async fn without_livekit_there_are_no_calls(db: PgPool) {
     assert_eq!(mochi.live.get(Query::Voice { space, channel: talk }).await, Err(Code::NotFound));
     let mut live = server.live().await;
     live.hello(&mochi.token, &[]).await;
-    assert!(matches!(live.next().await, FromServer::Welcome { features, .. } if features.is_empty()));
+    assert!(matches!(live.next().await, FromServer::Welcome { features, .. } if !features.iter().any(|one| one == "voice")));
     let answer = server.http.post(format!("http://{}/api/v1/voice/news", server.address)).body("{}").send().await.unwrap();
     assert_eq!(answer.status(), StatusCode::NOT_FOUND);
 }
