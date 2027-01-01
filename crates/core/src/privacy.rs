@@ -116,7 +116,7 @@ impl Engine {
         let said = if let Action::MessageSend { text, .. } | Action::MessageEdit { text, .. } = &action { text.clone() } else { String::new() };
         let Some(embeds) = self.looked_up(pending.seq, &said, now)? else { return Ok(None) };
         let Some(known) = self.known.get_mut(&space) else { return Ok(None) };
-        let inside = match &action {
+        let mut inside = match &action {
             Action::MessageSend { text, reply, files, .. } => Inside { text: text.clone(), reply: *reply, files: files.clone(), embeds },
             Action::MessageEdit { text, .. } => {
                 let past = self.past.iter().flat_map(|past| &past.messages).find(|message| message.id == id).cloned();
@@ -128,6 +128,11 @@ impl Engine {
             }
             _ => return Ok(Some(action)),
         };
+        inside.fit();
+        // What is shown here once it is sent is what the others see.
+        if let Some(Looked::Done(embeds)) = self.looked.get_mut(&pending.seq) {
+            embeds.clone_from(&inside.embeds);
+        }
         let Some((mut closed, key)) = self.keys.close(Stands { space, channel, message: id, edited }, &inside, session, &known.people) else {
             self.store.fail(pending.seq, Some(Code::Unknown))?;
             return Ok(None);
@@ -181,10 +186,10 @@ impl Engine {
         }
     }
 
-    /// The server has looked, or couldn't.
+    /// The server has looked, or couldn't. Too late, and the message has gone without.
     pub(super) fn links_came(&mut self, seq: i64, embeds: Vec<Embed>, now: i64) -> Stored<()> {
-        if let Some(waiting) = self.looked.get_mut(&seq) {
-            *waiting = Looked::Done(embeds);
+        if self.looked.get(&seq).is_some_and(|looked| matches!(looked, Looked::Until(then) if *then > now)) {
+            self.looked.insert(seq, Looked::Done(embeds));
             self.later.remove(&seq);
         }
         self.flush(now)

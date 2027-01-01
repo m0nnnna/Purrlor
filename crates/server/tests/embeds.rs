@@ -42,7 +42,9 @@ async fn answer(State((seen, private)): State<(Seen, SocketAddr)>, uri: Uri, hea
         "/html-as-picture" => kind("image/png", b"<html><script>alert(1)</script>".to_vec()),
         "/big.png" => kind("image/png", vec![0; 9 * 1024 * 1024]),
         "/direct.png" => kind("image/png", png(50, 50, 4)),
-        "/slow" => {
+        "/clip.mp4" => kind("video/mp4", vec![0; 3 * 1024 * 1024]),
+        "/gif" => html("<head><title>A nap</title><meta property=og:image content='/cat.png'><meta property=og:video content='/slow.mp4'></head>".into()),
+        "/slow" | "/slow.mp4" => {
             tokio::time::sleep(Duration::from_secs(60)).await;
             html(PAGE.into())
         }
@@ -57,7 +59,8 @@ async fn site(server: &Server) -> Seen {
     let behind = private.local_addr().unwrap();
     for (listener, known) in [(TcpListener::bind("127.0.0.1:0").await.unwrap(), true), (private, false)] {
         if known {
-            server.app.add_test_site("cats.test", listener.local_addr().unwrap());
+            // The other name is one whose pages are about the video in them.
+            ["cats.test", "giphy.com"].iter().for_each(|name| server.app.add_test_site(name, listener.local_addr().unwrap()));
         }
         let app = Router::new().fallback(answer).with_state((seen.clone(), behind));
         tokio::spawn(async move { axum::serve(listener, app).await });
@@ -267,7 +270,37 @@ async fn links_for_a_dm_are_looked_up_and_not_kept(db: PgPool) {
     assert!(!asked(&den.seen).iter().any(|path| path == "/secret" || path == "/other"), "nothing private, and three links at most");
     let kept: i64 = sqlx::query_scalar("select count(*) from media").fetch_one(&den.server.db).await.unwrap();
     assert_eq!(kept, 0);
+    // A message can't carry what plays or the writer's picture, so nobody waits for them.
+    let Ok(Answer::LinksLook { embeds }) = den.mochi.get(look(&["http://giphy.com/gif", "http://cats.test/clip.mp4"])).await else { panic!() };
+    let [gif, clip] = &embeds[..] else { panic!("{embeds:?}") };
+    assert_eq!((gif.title.as_str(), gif.kind, gif.image.is_some(), clip.title.as_str(), clip.kind), ("A nap", EmbedKind::Card, true, "clip.mp4", EmbedKind::Card));
+    assert!(!asked(&den.seen).iter().any(|path| path == "/slow.mp4"));
     // The choice is there on their other devices, and said once.
     let (_, state) = den.server.hello(&den.token, &[], 0).await;
     assert!(format!("{state:?}").contains("Previews { show: Cards, dms: true }"), "{state:?}");
+}
+
+/// Sites that answer slowly cost only whoever links to them.
+#[sqlx::test]
+async fn one_persons_slow_links_hold_up_nobody_else(db: PgPool) {
+    let den = den(db).await;
+    let other = den.server.sign_up("luna").await;
+    let (mut luna, _) = den.server.hello(&other, &[], 0).await;
+    let wants = Action::PreviewsSet(Previews { show: LinksAs::All, dms: true });
+    let mut devices = Vec::new();
+    for _ in 0..4 {
+        devices.push(den.server.hello(&den.token, &[], 0).await.0);
+    }
+    devices[0].act(wants.clone()).await.unwrap();
+    luna.act(wants).await.unwrap();
+    let slow = Query::LinksLook { links: (0..3).map(|n| format!("http://cats.test/slow?{n}")).collect() };
+    let all = futures_util::future::join_all(devices.iter_mut().map(|device| device.get(slow.clone())));
+    let hers = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let from = Instant::now();
+        let Ok(Answer::LinksLook { embeds }) = luna.get(Query::LinksLook { links: vec!["http://cats.test/page".into()] }).await else { panic!() };
+        assert!(embeds.len() == 1 && from.elapsed() < Duration::from_secs(3), "{} after {:?}", embeds.len(), from.elapsed());
+    };
+    let (answers, ()) = tokio::join!(all, hers);
+    assert!(answers.iter().all(|answer| matches!(answer, Ok(Answer::LinksLook { embeds }) if embeds.is_empty())), "{answers:?}");
 }

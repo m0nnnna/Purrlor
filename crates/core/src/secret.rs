@@ -6,7 +6,7 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use hkdf::Hkdf;
 use openmls_rust_crypto::RustCrypto;
 use openmls_traits::{crypto::OpenMlsCrypto, types::{HpkeAeadType, HpkeCiphertext, HpkeConfig, HpkeKdfType, HpkeKemType, HpkeKeyPair}};
-use purrlor_protocol::{AccountKeys, ByteBuf, Device, Embed, File, Id, Seal, Secret, decode, encode};
+use purrlor_protocol::{AccountKeys, ByteBuf, Device, Embed, File, Id, MAX_BODY, Seal, Secret, decode, encode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -17,6 +17,8 @@ const HPKE: HpkeConfig = HpkeConfig(HpkeKemType::DhKem25519, HpkeKdfType::HkdfSh
 const POINT: usize = 32;
 /// The smallest body. Larger ones are the next power of two, so their size says little.
 const PAD: usize = 256;
+/// The most that fits into a message. Anything more is padded to [`MAX_BODY`], and with the lock's own bytes that is too much.
+const ROOM: usize = MAX_BODY / 2 - 4;
 
 pub fn random() -> Key {
     rand::random()
@@ -152,6 +154,18 @@ pub struct Inside {
     pub embeds: Vec<Embed>,
 }
 
+impl Inside {
+    /// Leaves out so much of the previews that the server takes the message: the pictures first, from the last one on.
+    pub fn fit(&mut self) {
+        while !self.embeds.is_empty() && encode(self).len() > ROOM {
+            match self.embeds.iter_mut().rev().find(|embed| embed.image.is_some()) {
+                Some(embed) => embed.image = None,
+                None => drop(self.embeds.pop()),
+            }
+        }
+    }
+}
+
 /// Where a message stands, which its writer signs too: it can't be passed off as another one.
 #[derive(Clone, Copy)]
 pub struct Stands {
@@ -258,6 +272,23 @@ pub fn compare(mine: &[u8], theirs: &[u8]) -> String {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn previews_make_room_for_the_message() {
+        let picture = |length: usize| Some(File { media: "x".repeat(length), ..File::default() });
+        let with = |text: usize, pictures: &[usize]| Inside { text: "x".repeat(text), reply: None, files: vec![], embeds: pictures.iter().map(|length| Embed { title: "A cat".into(), image: picture(*length), ..Embed::default() }).collect() };
+        let whole = Whole(random());
+        let device = SigningKey::from_bytes(&random());
+        let at = Stands { space: Id::new(), channel: Id::new(), message: Id::new(), edited: false };
+        // How many previews are left, and how many of them with a picture.
+        for (text, pictures, left) in [(100, &[40_000; 3][..], (3, 1)), (100, &[18_000; 3], (3, 3)), (32_000, &[40_000], (1, 0)), (100, &[], (0, 0)), (65_500, &[10], (0, 0))] {
+            let mut inside = with(text, pictures);
+            inside.fit();
+            assert_eq!((inside.embeds.len(), inside.embeds.iter().filter(|embed| embed.image.is_some()).count()), left, "{text} {pictures:?}");
+            let (secret, _) = close(at, &inside, whole.vouch(Id::new(), Id::new(), &device), &device, &[]).unwrap();
+            assert!(secret.body.len() <= MAX_BODY, "{text} {pictures:?}");
+        }
+    }
 
     #[test]
     fn a_message_opens_for_whom_it_is_and_only_as_it_was_written() {

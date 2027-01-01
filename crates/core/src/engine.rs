@@ -1011,8 +1011,9 @@ impl Engine {
         match state {
             Snapshot::Account { account, spaces, levels, security, blocked, nsfw, saved, reminders, order, previews } => {
                 self.store.write(|change| {
-                    change.set_previews(previews)?;
+                    // First, since it leaves nothing of someone who was here before.
                     change.set_account(&account)?;
+                    change.set_previews(previews)?;
                     change.set_spaces(&spaces)?;
                     change.set_levels(&levels)?;
                     change.set_security(&security)?;

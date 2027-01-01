@@ -13,10 +13,10 @@ use std::{
     time::Duration,
 };
 
-use purrlor_protocol::{Change, Code, Embed, EmbedKind, File, Id, LinksAs, LogId, MAX_EMBEDS, Previews, Shows, carried, shows, text};
+use purrlor_protocol::{Change, Code, Embed, EmbedKind, File, Id, LinksAs, LogId, MAX_CARRIED, MAX_EMBEDS, Previews, Shows, carried, shows, text};
 use reqwest::Url;
 use sqlx::{PgConnection, types::Uuid};
-use tokio::{sync::Semaphore, time::timeout};
+use tokio::{sync::{Semaphore, SemaphorePermit}, time::{Instant, timeout, timeout_at}};
 
 use crate::{App, error::{Error, Result}, log::Write, media};
 use crate::guard::{self, TestSites};
@@ -56,33 +56,54 @@ pub enum On {
     Post(Id),
 }
 
-/// Reads the links of something in the background, and adds what they say when that is done.
-pub fn later(app: &App, account: Id, on: On) {
-    let turns = {
+/// One message of someone that waits for its links to be read, until this is dropped.
+struct Waiting {
+    app: App,
+    account: Id,
+    turns: Arc<Semaphore>,
+}
+
+impl Waiting {
+    /// `None` if that person has enough waiting already.
+    fn new(app: &App, account: Id) -> Option<Self> {
         let mut people = app.embeds.people.lock().unwrap_or_else(PoisonError::into_inner);
         let (turns, waiting) = people.entry(account).or_insert_with(|| (Arc::new(Semaphore::new(AT_ONCE_EACH)), 0));
         if *waiting >= WAITING_EACH {
-            return;
+            return None;
         }
         *waiting += 1;
-        turns.clone()
-    };
-    let app = app.clone();
+        Some(Self { app: app.clone(), account, turns: turns.clone() })
+    }
+
+    /// Waits for its turn, among this person's own first. It is its turn for as long as these are held.
+    async fn turn(&self) -> Result<[SemaphorePermit<'_>; 2]> {
+        let mine = self.turns.acquire().await.map_err(Error::ours)?;
+        Ok([mine, self.app.embeds.running.acquire().await.map_err(Error::ours)?])
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        let mut people = self.app.embeds.people.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, waiting)) = people.get_mut(&self.account) {
+            *waiting -= 1;
+            if *waiting == 0 {
+                people.remove(&self.account);
+            }
+        }
+    }
+}
+
+/// Reads the links of something in the background, and adds what they say when that is done.
+pub fn later(app: &App, account: Id, on: On) {
+    let Some(waiting) = Waiting::new(app, account) else { return };
     tokio::spawn(async move {
         let done = async {
-            let _mine = turns.acquire().await.map_err(Error::ours)?;
-            let _one = app.embeds.running.acquire().await.map_err(Error::ours)?;
-            add(&app, account, on).await
+            let _turn = waiting.turn().await?;
+            add(&waiting.app, account, on).await
         }.await;
         if let Err(error) = done {
             tracing::warn!("an embed: {error:?}");
-        }
-        let mut people = app.embeds.people.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, waiting)) = people.get_mut(&account) {
-            *waiting -= 1;
-            if *waiting == 0 {
-                people.remove(&account);
-            }
         }
     });
 }
@@ -115,7 +136,7 @@ async fn add(app: &App, account: Id, on: On) -> Result<()> {
     let Some((said, unembed)) = row else { return Ok(()) };
     let mut links = wanted(&said, &unembed);
     links.retain(|_| app.buckets.take(format!("embed {account}"), app.config.limits.embeds).is_ok());
-    let all = futures_util::future::join_all(links.iter().map(|link| async move { timeout(TIME, resolve(app, link)).await.ok().flatten() }));
+    let all = futures_util::future::join_all(links.iter().map(|link| async move { timeout(TIME, resolve(app, link, true)).await.ok().flatten() }));
     let made: Vec<Made> = all.await.into_iter().flatten().collect();
     match on {
         On::Message { space, message } => store(app, space, message, &said, made).await,
@@ -140,20 +161,26 @@ pub async fn chosen(db: &mut PgConnection, account: Id) -> Result<Previews> {
 
 /// For one message in a DM, all its links: whoever wrote it waits.
 const SOON: Duration = Duration::from_secs(5);
+/// For the pictures of one message in a DM together. 64 KB is the most that goes into one, with its text.
+const CARRIED: usize = 56 * 1024;
 
 /// What links say, for a message that this server can't read and its writer wants them shown in. Nothing of it is kept.
 pub async fn look(app: &App, account: Id, mut links: Vec<String>) -> Result<Vec<Embed>> {
     if !chosen(&mut *app.db.acquire().await?, account).await?.dms {
         return Err(Code::Forbidden.into());
     }
+    let by = Instant::now() + SOON;
     links.truncate(MAX_EMBEDS);
     links.retain(|_| app.buckets.take(format!("embed {account}"), app.config.limits.embeds).is_ok());
+    let Some(waiting) = Waiting::new(app, account).filter(|_| !links.is_empty()) else { return Ok(Vec::new()) };
+    let Ok(turn) = timeout_at(by, waiting.turn()).await else { return Ok(Vec::new()) };
+    let _turn = turn?;
+    let most = MAX_CARRIED.min(CARRIED / links.len());
     let all = futures_util::future::join_all(links.iter().map(|link| async move {
-        timeout(SOON, async {
-            let _one = app.embeds.running.acquire().await.ok()?;
-            let made = resolve(app, link).await?;
+        timeout_at(by, async {
+            let made = resolve(app, link, false).await?;
             let image = match &made.image {
-                Some(image) => image.inline(app).await.map(|(media, width, height)| File { media, width, height, kind: "image/jpeg".into(), ..File::default() }),
+                Some(image) => image.inline(app, most).await.map(|(media, width, height)| File { media, width, height, kind: "image/jpeg".into(), ..File::default() }),
                 None => None,
             };
             Some(Embed { image, ..made.embed })
@@ -251,19 +278,20 @@ async fn playable(app: &App, from: Option<&str>) -> Option<media::Ready> {
 }
 
 /// What one link says about itself: the site's own answer if there is one, else the page, else the file it is.
-async fn resolve(app: &App, link: &str) -> Option<Made> {
+/// `whole` is with everything that plays and the writer's picture. A message in a DM can't carry those.
+async fn resolve(app: &App, link: &str, whole: bool) -> Option<Made> {
     let url = guard::address(link)?;
     let fetch = &app.embeds.fetch;
     let mut draft = None;
     if let Some(site) = providers::site(&url) {
         draft = providers::resolve(fetch, &url, &site).await;
         if draft.is_none() && let Some(base) = providers::fallback(&site) {
-            draft = page(app, &url, Some(base)).await;
+            draft = page(app, &url, Some(base), whole).await;
         }
     }
     let mut draft = match draft {
         Some(draft) => draft,
-        None => page(app, &url, None).await?,
+        None => page(app, &url, None, whole).await?,
     };
     draft.embed.url = link.to_owned();
     let kind = draft.embed.kind;
@@ -275,20 +303,22 @@ async fn resolve(app: &App, link: &str) -> Option<Made> {
     let (image, media) = match (kind, own) {
         (EmbedKind::Image, Some(bytes)) => (file(app, bytes, |is| is == Shows::Picture).await, None),
         (EmbedKind::Video | EmbedKind::Audio, Some(bytes)) => (None, file(app, bytes, |is| matches!(is, Shows::Video | Shows::Audio)).await),
-        _ => (picture(app, draft.image.as_deref()).await, playable(app, draft.media.as_deref()).await),
+        _ => (picture(app, draft.image.as_deref()).await, playable(app, draft.media.as_deref().filter(|_| whole)).await),
     };
     // A kind that is a file is nothing without it.
-    if (kind == EmbedKind::Image && image.is_none()) || (matches!(kind, EmbedKind::Video | EmbedKind::Audio) && media.is_none()) {
+    if (kind == EmbedKind::Image && image.is_none()) || (whole && matches!(kind, EmbedKind::Video | EmbedKind::Audio) && media.is_none()) {
         return None;
     }
-    let avatar = picture(app, draft.avatar.as_deref()).await;
+    let avatar = picture(app, draft.avatar.as_deref().filter(|_| whole)).await;
     Some(Made { embed: draft.embed, image, media, avatar })
 }
 
 /// A page, or the file the link turns out to be. `base` is what is known already.
-async fn page(app: &App, url: &Url, base: Option<Draft>) -> Option<Draft> {
+async fn page(app: &App, url: &Url, base: Option<Draft>, whole: bool) -> Option<Draft> {
     let accept = "text/html,application/xhtml+xml,image/*,video/*,audio/*;q=0.8";
-    let answer = app.embeds.fetch.get(url, accept, fetch::page_or_file).await?;
+    // What plays is only named then, like a file that is too large.
+    let limit = |kind: &str| if whole || fetch::is_page(kind) || shows(kind) == Shows::Picture { fetch::page_or_file(kind) } else { fetch::page_or_file(kind).min(1) };
+    let answer = app.embeds.fetch.get(url, accept, limit).await?;
     let host = answer.url.host_str()?.to_owned();
     let bare = host.strip_prefix("www.").unwrap_or(&host).to_owned();
     if !fetch::is_page(&answer.kind) {

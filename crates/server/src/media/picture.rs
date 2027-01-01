@@ -5,7 +5,6 @@
 //! The picture itself isn't encoded again, so it loses nothing and an animation stays one.
 use std::io::Cursor;
 
-use purrlor_protocol::MAX_CARRIED;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, metadata::Orientation};
 
 /// The largest picture taken, in bytes: it is read into memory whole.
@@ -100,8 +99,8 @@ pub fn prepare(kind: &str, file: &[u8]) -> Option<Picture> {
     Some(Picture { bytes, width, height, blur, thumb, animated })
 }
 
-/// A cleaned picture so small that it fits into a message, as an address that holds it.
-pub fn inline(kind: &str, bytes: &[u8]) -> Option<(String, u32, u32)> {
+/// A cleaned picture so small that it fits into a message, as an address that holds it, of at most that length.
+pub fn inline(kind: &str, bytes: &[u8], longest: usize) -> Option<(String, u32, u32)> {
     let format = match kind {
         "image/png" => ImageFormat::Png,
         "image/jpeg" => ImageFormat::Jpeg,
@@ -122,7 +121,7 @@ pub fn inline(kind: &str, bytes: &[u8]) -> Option<(String, u32, u32)> {
         let mut out = Vec::new();
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality).encode_image(&small).ok()?;
         let address = format!("data:image/jpeg;base64,{}", data_encoding::BASE64.encode(&out));
-        (address.len() <= MAX_CARRIED).then(|| (address, small.width(), small.height()))
+        (address.len() <= longest).then(|| (address, small.width(), small.height()))
     })
 }
 
@@ -439,6 +438,19 @@ mod tests {
         assert!(picture.blur.len() == 28 && picture.thumb.is_none());
         let again = prepare("image/jpeg", &picture.bytes).expect("still a picture");
         assert_eq!((again.width, again.height), (20, 40));
+    }
+
+    #[test]
+    fn a_small_one_fits_into_a_message() {
+        // Like a photo: every dot is another one.
+        let noise = image::RgbImage::from_fn(900, 900, |x, y| image::Rgb([(x * 7 + y * 13) as u8 ^ (x * y) as u8, (x * x + y) as u8, (y * 31) as u8]));
+        let mut photo = Cursor::new(Vec::new());
+        noise.write_to(&mut photo, ImageFormat::Png).expect("it can be written");
+        for most in [purrlor_protocol::MAX_CARRIED, 18 * 1024] {
+            let (address, width, height) = inline("image/png", photo.get_ref(), most).expect("there is a size that fits");
+            assert!(address.len() <= most && purrlor_protocol::is_carried(&address), "{} {width} {height}", address.len());
+        }
+        assert!(inline("image/png", photo.get_ref(), 100).is_none());
     }
 
     #[test]
