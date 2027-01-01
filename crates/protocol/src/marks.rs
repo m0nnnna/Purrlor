@@ -1,5 +1,7 @@
 //! What others did to a message: reactions, a pin, answers in its thread, votes. It is kept with the message,
 //! and [`Message::follow`] is the one place that says what an event does to it.
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{Change, Id, Message, is_emote_name};
@@ -109,12 +111,45 @@ impl Poll {
         (2..=MAX_OPTIONS).contains(&self.options.len()) && self.options.iter().all(said) && (1..=self.options.len()).contains(&(self.most as usize)) && !self.ended && self.votes.is_empty()
     }
 
+    /// What the server gets of a poll in a DM: that it is one. What it asks and its options are encrypted, and how many
+    /// there are isn't said either.
+    pub fn sealed() -> Self {
+        Self { options: vec![String::new(); MAX_OPTIONS], most: MAX_OPTIONS as u32, hidden: false, ended: false, votes: Vec::new() }
+    }
+
+    /// Whether it is one of those, with whatever votes.
+    pub fn is_sealed(&self) -> bool {
+        self.options.len() == MAX_OPTIONS && self.options.iter().all(String::is_empty)
+    }
+
+    /// The poll that was encrypted, with the votes the server has for it. `None` if there can't be one like it.
+    pub fn opened(&self, inside: Self) -> Option<Self> {
+        let mut poll = Self { ended: false, votes: Vec::new(), ..inside };
+        if !poll.is_fine() {
+            return None;
+        }
+        let mut chosen: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
+        for (at, by) in self.votes.iter().enumerate() {
+            by.iter().for_each(|name| chosen.entry(name).or_default().push(at as u32));
+        }
+        poll.votes = self.votes.iter().take(poll.options.len()).map(|by| by.iter().filter(|name| chosen.get(name.as_str()).is_some_and(|options| poll.allows(options))).cloned().collect()).collect();
+        poll.ended = self.ended;
+        Some(poll)
+    }
+
+    /// Whether someone can choose these. The server checks it too, but of an encrypted poll it doesn't know.
+    fn allows(&self, options: &[u32]) -> bool {
+        options.len() <= self.most as usize && options.iter().enumerate().all(|(at, option)| (*option as usize) < self.options.len() && !options[..at].contains(option))
+    }
+
     /// What someone chose.
     pub fn of(&self, name: &str) -> Vec<u32> {
         self.votes.iter().enumerate().filter(|(_, by)| by.iter().any(|other| other == name)).map(|(at, _)| at as u32).collect()
     }
 
+    /// One that makes no sense is none.
     fn vote(&mut self, name: &str, options: &[u32]) {
+        let options = if self.allows(options) { options } else { &[] };
         self.votes.resize(self.options.len(), Vec::new());
         for (at, by) in self.votes.iter_mut().enumerate() {
             by.retain(|other| other != name);
@@ -297,6 +332,36 @@ mod tests {
         assert!(asks.follow(3, 3, LUNA, &one) && asks.follow(4, 4, MOCHI, &one) && asks.marks.count() == 2);
         assert!(asks.follow(5, 5, LUNA, &none) && asks.marks.poll.as_ref().unwrap().of(LUNA).is_empty());
         assert!(asks.follow(6, 6, MOCHI, &Change::PollEnded { id: asks.id }) && asks.marks.poll.unwrap().ended);
+    }
+
+    #[test]
+    fn an_encrypted_poll_counts_only_votes_that_make_sense() {
+        let options = || ["bed", "sofa", "box"].map(String::from).to_vec();
+        let inside = Poll { options: options(), most: 2, hidden: true, ended: false, votes: vec![] };
+        // To the server all of these could be chosen.
+        let votes: [(&str, &[u32]); 5] = [(LUNA, &[2, 0]), (MOCHI, &[1]), ("@tofu:a", &[0, 1, 2]), ("@kiki:a", &[7]), ("@biscuit:a", &[1, 19])];
+        let (mut theirs, mut live) = (message(1), message(1));
+        (theirs.marks.poll, live.marks.poll) = (Some(Poll::sealed()), Poll::sealed().opened(inside.clone()));
+        assert_eq!(live.marks.poll, Some(inside.clone()));
+        for (at, (name, options)) in votes.into_iter().enumerate() {
+            let n = at as i64 + 2;
+            for message in [&mut theirs, &mut live] {
+                let vote = Change::PollVoted { id: message.id, options: options.into() };
+                assert!(message.follow(n, n, name, &vote));
+            }
+        }
+        let server = theirs.marks.poll.unwrap();
+        assert!(server.is_sealed() && server.votes.iter().map(Vec::len).sum::<usize>() == 9);
+        let counted = server.opened(inside.clone()).unwrap();
+        assert_eq!(counted.votes, [vec![LUNA.to_owned()], vec![MOCHI.into()], vec![LUNA.into()]]);
+        assert_eq!(Some(counted), live.marks.poll, "the same, whether one saw the votes come or reads them later");
+        assert!(Poll { ended: true, ..Poll::sealed() }.opened(inside.clone()).unwrap().ended);
+        // What is inside says nothing of votes, and has to be a poll.
+        let claimed = Poll { ended: true, votes: vec![vec![LUNA.into()]], ..inside.clone() };
+        assert_eq!(Poll::sealed().opened(claimed), Some(inside.clone()));
+        for wrong in [Poll { options: vec!["bed".into()], ..inside.clone() }, Poll { most: 9, ..inside.clone() }, Poll { options: vec![String::new(); 3], ..inside }] {
+            assert_eq!(Poll::sealed().opened(wrong), None);
+        }
     }
 
     #[test]

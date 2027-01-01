@@ -290,7 +290,7 @@ impl Look<'_> {
             return Vec::new();
         }
         let mut out = Vec::new();
-        if let Some(poll) = &message.marks.poll {
+        if let Some(poll) = message.marks.poll.as_ref().filter(|poll| !poll.is_sealed()) {
             let hidden = poll.hidden && !poll.ended;
             for (at, option) in poll.options.iter().enumerate() {
                 let votes = poll.votes.get(at).map(Vec::as_slice).unwrap_or_default();

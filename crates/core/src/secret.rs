@@ -6,7 +6,7 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use hkdf::Hkdf;
 use openmls_rust_crypto::RustCrypto;
 use openmls_traits::{crypto::OpenMlsCrypto, types::{HpkeAeadType, HpkeCiphertext, HpkeConfig, HpkeKdfType, HpkeKemType, HpkeKeyPair}};
-use purrlor_protocol::{AccountKeys, ByteBuf, Device, Embed, File, Id, MAX_BODY, Seal, Secret, decode, encode};
+use purrlor_protocol::{AccountKeys, ByteBuf, Device, Embed, File, Id, MAX_BODY, Poll, Seal, Secret, decode, encode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -142,7 +142,7 @@ pub fn vouched(device: &Device) -> bool {
 }
 
 /// What is inside a message.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Inside {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -152,6 +152,12 @@ pub struct Inside {
     /// What its links show, if its writer wants that. See [`purrlor_protocol::carried`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub embeds: Vec<Embed>,
+    /// Whose thread it is in. The server is told too, so that it can count them, but this is what is believed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<Id>,
+    /// What the text asks, without votes: those the server counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll: Option<Poll>,
 }
 
 impl Inside {
@@ -276,7 +282,7 @@ mod tests {
     #[test]
     fn previews_make_room_for_the_message() {
         let picture = |length: usize| Some(File { media: "x".repeat(length), ..File::default() });
-        let with = |text: usize, pictures: &[usize]| Inside { text: "x".repeat(text), reply: None, files: vec![], embeds: pictures.iter().map(|length| Embed { title: "A cat".into(), image: picture(*length), ..Embed::default() }).collect() };
+        let with = |text: usize, pictures: &[usize]| Inside { text: "x".repeat(text), embeds: pictures.iter().map(|length| Embed { title: "A cat".into(), image: picture(*length), ..Embed::default() }).collect(), ..Inside::default() };
         let whole = Whole(random());
         let device = SigningKey::from_bytes(&random());
         let at = Stands { space: Id::new(), channel: Id::new(), message: Id::new(), edited: false };
@@ -297,7 +303,7 @@ mod tests {
         let device = SigningKey::from_bytes(&random());
         let from = mochi.vouch(me, Id::new(), &device);
         let at = Stands { space: Id::new(), channel: Id::new(), message: Id::new(), edited: false };
-        let inside = Inside { text: "a nap at three".into(), reply: Some(Id::new()), files: vec![], embeds: vec![] };
+        let inside = Inside { text: "a nap at three".into(), reply: Some(Id::new()), ..Inside::default() };
         let people = [mochi.public(me).unwrap(), luna.public(her).unwrap()];
         assert!(people.iter().all(genuine) && vouched(&from));
         let (secret, key) = close(at, &inside, from, &device, &people).unwrap();
@@ -330,7 +336,7 @@ mod tests {
         let (me, device) = (Id::new(), SigningKey::from_bytes(&random()));
         let at = Stands { space: Id::new(), channel: Id::new(), message: Id::new(), edited: false };
         let size = |count| {
-            let inside = Inside { text: "x".repeat(count), reply: None, files: vec![], embeds: vec![] };
+            let inside = Inside { text: "x".repeat(count), ..Inside::default() };
             close(at, &inside, whole.vouch(me, Id::new(), &device), &device, &[]).unwrap().0.body.len() - 16
         };
         assert_eq!([size(1), size(200), size(300), size(4000)], [256, 256, 512, 4096]);

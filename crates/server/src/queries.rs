@@ -1,7 +1,7 @@
 //! What people can look up: lists that aren't kept on every device.
 use std::{collections::BTreeMap, time::Instant};
 
-use purrlor_protocol::{Account, AccountKeys, Address, Answer, Asking, Audit, Ban, ByteBuf, Closed, Code, Device, DeviceKeys, FeedPicture, Hit, Id, Invite, MAX_PINS, MAX_SEARCH, Message, MyKeys, Outcome, PAGE, Permission, PersonKeys, Query, Report, Reported, Saved, Space, SpaceNews, Starts, Trend, Webhook, decode, hash_of, is_hash, Version};
+use purrlor_protocol::{Account, AccountKeys, Address, Answer, Asking, Audit, Ban, ByteBuf, Closed, Code, Device, DeviceKeys, FeedPicture, Hit, Id, Invite, MAX_PINS, MAX_SEARCH, Marks, Message, MyKeys, Outcome, PAGE, Permission, PersonKeys, Query, Report, Reported, Saved, Space, SpaceNews, Starts, Trend, Webhook, decode, hash_of, is_hash, Version};
 use purrlor_protocol::text::only_tag;
 use sqlx::{FromRow, PgConnection, Postgres, QueryBuilder, types::Uuid};
 
@@ -257,18 +257,21 @@ async fn find(app: &App, who: &Who, query: Query) -> Result<Answer> {
             Ok(Answer::Attending { going, interested })
         }
         Query::Thread { space, channel, message, before } => {
-            look(app, &mut db, who, space, channel).await?;
+            let (floor, _) = look(app, &mut db, who, space, channel).await?;
             let root: Option<Stored> = sqlx::query_as("select * from messages where id = $1 and channel = $2 and thread is null").bind(message.0).bind(channel.0).fetch_optional(&mut *db).await?;
-            let root = Box::new(root.ok_or(Code::NotFound)?.into());
-            let rows = sqlx::query_as("select * from messages where thread = $1 and channel = $2 and n < $3 and not deleted order by n desc limit $4").bind(message.0).bind(channel.0).bind(before.unwrap_or(i64::MAX)).bind(PAGE + 1).fetch_all(&mut *db).await?;
+            let root = Box::new(veiled(root.ok_or(Code::NotFound)?.into(), floor));
+            let rows = sqlx::query_as("select * from messages where thread = $1 and channel = $2 and n < $3 and n > $5 and not deleted order by n desc limit $4").bind(message.0).bind(channel.0).bind(before.unwrap_or(i64::MAX)).bind(PAGE + 1).bind(floor).fetch_all(&mut *db).await?;
             let (mut messages, whole) = read::fit(rows, PAGE as usize, FITS);
             messages.reverse();
             Ok(Answer::Thread { root, messages, more: !whole })
         }
         Query::Threads { space, channel, before } => {
-            look(app, &mut db, who, space, channel).await?;
-            let rows = sqlx::query_as("select * from messages where channel = $1 and replied < $2 order by replied desc, id limit $3").bind(channel.0).bind(before.unwrap_or(i64::MAX)).bind(PAGE + 1).fetch_all(&mut *db).await?;
+            let (floor, _) = look(app, &mut db, who, space, channel).await?;
+            let rows = sqlx::query_as(
+                "select * from messages m where channel = $1 and replied < $2 and (n > $4 or exists (select from messages a where a.thread = m.id and a.n > $4 and not a.deleted)) order by replied desc, id limit $3",
+            ).bind(channel.0).bind(before.unwrap_or(i64::MAX)).bind(PAGE + 1).bind(floor).fetch_all(&mut *db).await?;
             let (messages, whole) = read::fit(rows, PAGE as usize, FITS);
+            let messages = messages.into_iter().map(|message| veiled(message, floor)).collect();
             Ok(Answer::Messages { messages, more: !whole })
         }
         Query::Old { id } => {
@@ -323,6 +326,15 @@ async fn find(app: &App, who: &Who, query: Query) -> Result<Answer> {
 }
 
 /// Where a member can read from in a channel they can see, and the channel.
+/// What a thread is about, for someone who came to a DM after it was written: that it is there, and not what it is.
+fn veiled(message: Message, floor: i64) -> Message {
+    if message.n > floor {
+        return message;
+    }
+    let marks = Marks { replies: message.marks.replies, ..Marks::default() };
+    Message { text: String::new(), reply: None, files: Vec::new(), embeds: Vec::new(), mentions: Default::default(), secret: None, marks, ..message }
+}
+
 async fn look(app: &App, db: &mut PgConnection, who: &Who, space: Id, channel: Id) -> Result<(i64, purrlor_protocol::Channel)> {
     let here = Here::find(app, db, who, space, now()).await?;
     let there = here.channel(db, channel).await?;

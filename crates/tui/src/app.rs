@@ -896,7 +896,7 @@ impl App {
 
     fn vote(&mut self, message: &Message, option: u32) {
         let (Some(poll), Some((space, channel)), Some(me)) = (&message.marks.poll, self.open, &self.me) else { return };
-        if poll.ended || option as usize >= poll.options.len() {
+        if poll.ended || poll.is_sealed() || option as usize >= poll.options.len() {
             return;
         }
         let mut chosen: Vec<u32> = (0..).zip(&poll.votes).filter(|(_, by)| by.contains(&me.name)).map(|(at, _)| at).collect();

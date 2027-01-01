@@ -2,7 +2,7 @@
 //! network or a clock itself, so everything it does can be tested.
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use purrlor_protocol::{STORY_LIFE, Account, AccountKeys, Action, Addresses, Answer, Asking, ByteBuf, Change as What, Code, Counts, Device, Event, Feed, File, FromApp, FromServer, Id, Line, LogId, Marks, Embed, LOW_PACKAGES, MAX_EMBEDS, carried, Member, Message, MyKeys, Notice, PersonKeys, Position, PostsAt, PROTOCOL, Query, Secret, SecurityNote, Snapshot, Starts, StreamPage};
+use purrlor_protocol::{STORY_LIFE, Account, AccountKeys, Action, Addresses, Answer, Asking, ByteBuf, Change as What, Code, Counts, Device, Event, Feed, File, FromApp, FromServer, Id, Line, LogId, Marks, Embed, Poll, LOW_PACKAGES, MAX_EMBEDS, carried, Member, Message, MyKeys, Notice, PersonKeys, Position, PostsAt, PROTOCOL, Query, Secret, SecurityNote, Snapshot, Starts, StreamPage};
 type Stored<T> = rusqlite::Result<T>;
 
 #[path = "privacy.rs"]
@@ -80,7 +80,8 @@ enum Asked {
     Open(Id),
     History { space: Id, channel: Id, before: i64 },
     Do(Pending),
-    Get,
+    /// Something a screen wants to know, and the channel it is about if there is one.
+    Get(Option<(Id, Id)>),
     /// Something that is done now or never.
     Now,
     People { space: Id, after: Option<Id> },
@@ -163,6 +164,8 @@ pub struct Engine {
     voice: bool,
     /// And live streams.
     streams: bool,
+    /// Whether it takes threads and polls in DMs.
+    dm_threads: bool,
     /// Where a moderator wants this person to be: a Space and its voice channel.
     moved: Option<(Id, Id)>,
     /// People who look different now.
@@ -248,6 +251,7 @@ impl Engine {
             notices: Vec::new(),
             voice: false,
             streams: false,
+            dm_threads: false,
             moved: None,
             faces: Vec::new(),
             looked: BTreeMap::new(),
@@ -382,6 +386,11 @@ impl Engine {
     /// Whether it has live streams.
     pub fn streams(&self) -> bool {
         self.streams
+    }
+
+    /// Whether the server takes threads and polls in DMs. Older ones don't.
+    pub fn dm_threads(&self) -> bool {
+        self.dm_threads
     }
 
     /// Where to go on with the call, if a moderator asked for that since last looked.
@@ -586,8 +595,16 @@ impl Engine {
         true
     }
 
-    fn thread_came(&mut self, root: Message, before: Option<i64>, page: Vec<Message>, more: bool) {
-        let Some(thread) = self.thread.as_mut().filter(|thread| thread.root == root.id) else { return };
+    fn thread_came(&mut self, mut root: Message, before: Option<i64>, mut page: Vec<Message>, more: bool, now: i64) -> Stored<()> {
+        let Some((space, channel)) = self.thread.as_ref().filter(|thread| thread.root == root.id).map(|thread| (thread.space, thread.channel)) else { return Ok(()) };
+        if self.store.dm(space)?.is_some() {
+            self.read_all(space, channel, std::slice::from_mut(&mut root), now)?;
+            self.read_all(space, channel, &mut page, now)?;
+            // Of an encrypted one it is its writer who says that it belongs here.
+            page.retain(|message| message.thread == Some(root.id));
+            self.keep_keys()?;
+        }
+        let Some(thread) = &mut self.thread else { return Ok(()) };
         (thread.asked, thread.more) = (false, more);
         if thread.about.as_ref().is_none_or(|about| about.changed < root.changed) {
             thread.about = Some(root);
@@ -596,6 +613,7 @@ impl Engine {
         let from = page.last().map_or(0, |last| last.n);
         let kept: Vec<Message> = std::mem::take(&mut thread.messages).into_iter().filter(|message| before.is_some() || message.n > from).collect();
         thread.messages = page.into_iter().chain(kept).collect();
+        Ok(())
     }
 
     fn follow_thread(&mut self, event: &Event, change: &What) {
@@ -615,7 +633,11 @@ impl Engine {
         if !self.greeted {
             return None;
         }
-        let id = self.ask(Asked::Get);
+        let place = match &query {
+            Query::Message { space, channel, .. } | Query::Pins { space, channel } | Query::Threads { space, channel, .. } => Some((*space, *channel)),
+            _ => None,
+        };
+        let id = self.ask(Asked::Get(place));
         self.out.push(FromApp::Get { id, query });
         Some(id)
     }
@@ -770,6 +792,7 @@ impl Engine {
                 self.store.set_note("video limit", &limits.video.to_string())?;
                 self.voice = features.iter().any(|feature| feature == "voice");
                 self.streams = features.iter().any(|feature| feature == "streams");
+                self.dm_threads = features.iter().any(|feature| feature == "dm-threads");
                 self.greeted = true;
                 self.session = Some(session);
                 self.store.set_session(session)?;
@@ -802,12 +825,15 @@ impl Engine {
                 _ => {}
             },
             FromServer::Got { id, answer } => match (self.asked.remove(&id), answer) {
-                (Some(Asked::Get), answer) => self.got.push((id, Ok(answer))),
+                (Some(Asked::Get(place)), mut answer) => {
+                    self.read_answer(place, &mut answer, now)?;
+                    self.got.push((id, Ok(answer)));
+                }
                 (Some(Asked::Keys), Answer::Keys(mine)) => self.keys_came(mine, now)?,
                 (Some(Asked::DmKeys { space, claim }), Answer::DmKeys { people, group, starts }) => self.dm_keys_came(space, claim, people, group, starts, now)?,
                 (Some(Asked::Links(seq)), Answer::LinksLook { embeds }) => self.links_came(seq, embeds, now)?,
                 (Some(Asked::Links(seq)), _) => self.links_came(seq, Vec::new(), now)?,
-                (Some(Asked::Thread { before, .. }), Answer::Thread { root, messages, more }) => self.thread_came(*root, before, messages, more),
+                (Some(Asked::Thread { before, .. }), Answer::Thread { root, messages, more }) => self.thread_came(*root, before, messages, more, now)?,
                 (Some(Asked::People { space, .. }), Answer::Members { members, more }) => self.came(space, members, more),
                 _ => {}
             },
@@ -838,7 +864,7 @@ impl Engine {
                     }
                     self.flush(now)?;
                 }
-                Some(Asked::Get | Asked::Now) => self.got.push((id, Err(failure.code))),
+                Some(Asked::Get(_) | Asked::Now) => self.got.push((id, Err(failure.code))),
                 // Another device was first, so it is as that one made it.
                 Some(Asked::KeysDo | Asked::Packages) if matches!(failure.code, Code::Conflict | Code::NotFound) => self.ask_keys(),
                 // What there still is to do shows from how the keys stand.

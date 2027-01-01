@@ -10,7 +10,7 @@ are in [protocol.md](protocol.md). **Nobody outside the project has reviewed thi
 | Someone without an account | See what is served to everybody, try to sign in | See anything of a Space, a DM or a profile through the app's own interface |
 | Someone with one | What their roles in each Space allow, and everyone's public posts | Learn that a channel they can't see exists, or do anything as someone else |
 | Moderators | What their role says, on people and roles below their own | Read DMs. They do see what is reported to them, with a few words of it and its author, also from a channel hidden from them |
-| The server and its admins | Read channels, posts and files; see who writes to whom in DMs, when, roughly how much, group names, reactions and pins | Read what DMs say |
+| The server and its admins | Read channels, posts and files; see who writes to whom in DMs, when, roughly how much, which messages are in a thread or a poll, group names, reactions, pins, and the number of the option someone votes for | Read what DMs say, or what a poll there asks and its options |
 | Another server, approved or through a relay | Read what its people may see here, and speak for its own people and its own Spaces | Change or speak for anything here, or for a third server |
 | A relay | Name servers to those that use it, and part them from those they have from it. It sees which servers use it | Pass one server off as another, see or change anything people write, or bring back a server that an admin here removed |
 | Whoever has the account **and** the recovery key | Read all old DMs. That is what the archive is for | |
@@ -65,8 +65,9 @@ others (Dioxus, OpenMLS and the like).
 - **An open relay lets anyone's server in**, and with automatic joining that is the usual case. Its people count as strangers, like anyone
   who signs up here where that is open. Someone who takes over a server's domain and is asked for the first time is taken for it.
 - **Links in DMs.** Who turns previews on for them lets their own server look those links up, so it learns of them. That is off at first.
-- **DMs.** The server can keep a message back, or hand out an older version of an edited one; it can't write one. Reactions
-  and pins in DMs are what the server says they are. A report about a DM holds what the reporter says was written, which nobody can check.
+- **DMs.** The server can keep a message back, or hand out an older version of an edited one; it can't write one. Reactions,
+  pins, votes and the count of answers in a thread are what the server says they are: it could make them up or leave some out. Whoever
+  made a poll could write other options with an edit after people voted, as the votes are only numbers; the app doesn't offer that. A report about a DM holds what the reporter says was written, which nobody can check.
 - **Devices.** What was opened is stored unencrypted on the device, like all other messages. Someone who copied a device's
   keys can go on reading the DMs it could read, also after it is signed out.
 - **"Followers"** isn't private: anyone can follow anyone.

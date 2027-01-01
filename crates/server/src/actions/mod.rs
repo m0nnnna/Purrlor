@@ -323,7 +323,8 @@ impl Doing<'_> {
         if new.files.len() > MAX_FILES {
             return Err(Code::TooLarge.into());
         }
-        let fine = |poll: &Poll| poll.is_fine() && new.thread.is_none() && new.secret.is_none() && !new.text.trim().is_empty();
+        // Of one in a DM the server sees only that it is there.
+        let fine = |poll: &Poll| new.thread.is_none() && if new.secret.is_some() { *poll == Poll::sealed() } else { poll.is_fine() && !new.text.trim().is_empty() };
         if !new.marks.poll.as_ref().is_none_or(fine) {
             return Err(Code::BadRequest.into());
         }
@@ -338,7 +339,7 @@ impl Doing<'_> {
         }
         here.need(Permission::MessageSend, Some(&there))?;
         if let Some(dm) = &here.space.dm {
-            if new.thread.is_some() || new.marks.poll.is_some() || new.marks.nsfw {
+            if new.marks.nsfw {
                 return Err(Code::BadRequest.into());
             }
             if dm.pair {

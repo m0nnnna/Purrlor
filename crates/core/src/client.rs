@@ -354,6 +354,11 @@ impl Client {
         self.shared.engine().streams()
     }
 
+    /// See [`Engine::dm_threads`].
+    pub fn dm_threads(&self) -> bool {
+        self.shared.engine().dm_threads()
+    }
+
     /// See [`Engine::enter`].
     pub fn enter(&self, page: Option<&StreamPage>) {
         self.shared.engine().enter(page);

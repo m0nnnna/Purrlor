@@ -39,8 +39,8 @@ impl Engine {
         }
         // Nothing the server says of what is in it counts.
         (message.embeds, message.mentions) = (Vec::new(), Default::default());
-        // Reactions and pins are its word. There are no threads and polls here, so one would be something it made up.
-        (message.thread, message.marks.replies, message.marks.poll) = (None, None, None);
+        // Reactions, pins, votes and how much there is in a thread are its word. What a poll asks isn't.
+        message.marks.poll = message.marks.poll.take().filter(Poll::is_sealed);
         let Some(secret) = message.secret.take() else {
             // Nobody writes in the clear here, so whoever this is from, it isn't from them.
             message.text.clear();
@@ -69,8 +69,33 @@ impl Engine {
         }
         message.embeds = carried(inside.embeds, &inside.text);
         (message.text, message.reply, message.files) = (inside.text, inside.reply, inside.files);
+        // An app that knows no threads in DMs leaves it out when it edits one.
+        message.thread = inside.thread.or(message.thread.filter(|_| message.edited));
+        message.marks.poll = message.marks.poll.take().zip(inside.poll).and_then(|(known, poll)| known.opened(poll));
         message.secret = Some(Box::new(secret.opened()));
         Ok(())
+    }
+
+    /// Opens what the server answered a question with, wherever it is of a DM. `place` is what was asked about.
+    pub(super) fn read_answer(&mut self, place: Option<(Id, Id)>, answer: &mut Answer, now: i64) -> Stored<()> {
+        let all: Vec<(Id, Id, &mut [Message])> = match (answer, place) {
+            (Answer::Messages { messages, .. }, Some((space, channel))) => vec![(space, channel, messages)],
+            (Answer::Saved { saved, .. }, _) => saved.iter_mut().map(|one| (one.space, one.channel, one.message.as_mut_slice())).collect(),
+            _ => return Ok(()),
+        };
+        let mut secret = false;
+        for (space, channel, messages) in all {
+            if self.store.dm(space)?.is_some() {
+                secret = true;
+                self.read_all(space, channel, messages, now)?;
+            }
+        }
+        if secret { self.keep_keys() } else { Ok(()) }
+    }
+
+    /// Stores what reading changed about the keys, where nothing else is stored.
+    pub(super) fn keep_keys(&mut self) -> Stored<()> {
+        write(&mut self.store, &mut self.keys, |_| Ok(()))
     }
 
     /// Tries what couldn't be opened again: now there is a key.
@@ -78,6 +103,20 @@ impl Engine {
         let mut all = self.store.closed()?;
         for (space, channel, message) in &mut all {
             self.read(*space, *channel, message, false, now)?;
+        }
+        // What is on the screen and not stored.
+        let is_closed = |message: &&mut Message| message.secret.as_ref().is_some_and(|secret| !secret.is_open());
+        if let Some(mut past) = self.past.take() {
+            for message in past.messages.iter_mut().filter(is_closed) {
+                self.read(past.space, past.channel, message, false, now)?;
+            }
+            self.past = Some(past);
+        }
+        if let Some(mut thread) = self.thread.take() {
+            for message in thread.messages.iter_mut().chain(&mut thread.about).filter(is_closed) {
+                self.read(thread.space, thread.channel, message, false, now)?;
+            }
+            self.thread = Some(thread);
         }
         write(&mut self.store, &mut self.keys, |change| all.iter().try_for_each(|(_, channel, message)| change.set_message(*channel, message)))
     }
@@ -117,14 +156,16 @@ impl Engine {
         let Some(embeds) = self.looked_up(pending.seq, &said, now)? else { return Ok(None) };
         let Some(known) = self.known.get_mut(&space) else { return Ok(None) };
         let mut inside = match &action {
-            Action::MessageSend { text, reply, files, .. } => Inside { text: text.clone(), reply: *reply, files: files.clone(), embeds },
+            Action::MessageSend { text, reply, files, thread, poll, .. } => Inside { text: text.clone(), reply: *reply, files: files.clone(), embeds, thread: *thread, poll: poll.as_deref().cloned() },
             Action::MessageEdit { text, .. } => {
-                let past = self.past.iter().flat_map(|past| &past.messages).find(|message| message.id == id).cloned();
+                let held = self.past.iter().flat_map(|past| &past.messages).chain(self.thread.iter().flat_map(|thread| thread.messages.iter().chain(&thread.about)));
+                let past = held.into_iter().find(|message| message.id == id).cloned();
                 let Some(old) = self.store.message(id)?.or(past) else {
                     self.store.fail(pending.seq, Some(Code::NotFound))?;
                     return Ok(None);
                 };
-                Inside { text: text.clone(), reply: old.reply, files: old.files, embeds }
+                let poll = old.marks.poll.map(|poll| Poll { ended: false, votes: Vec::new(), ..poll });
+                Inside { text: text.clone(), reply: old.reply, files: old.files, embeds, thread: old.thread, poll }
             }
             _ => return Ok(Some(action)),
         };
@@ -148,8 +189,9 @@ impl Engine {
             }
         }
         match &mut action {
-            Action::MessageSend { text, reply, files, secret, .. } => {
+            Action::MessageSend { text, reply, files, poll, secret, .. } => {
                 (*text, *reply, *secret) = (String::new(), None, Some(Box::new(closed)));
+                *poll = poll.take().map(|_| Box::new(Poll::sealed()));
                 // Only which they are, so that they stay as long as the message does.
                 *files = files.iter().map(|file| File { media: file.media.clone(), ..File::default() }).collect();
             }
