@@ -231,7 +231,7 @@ pub fn use_social() -> Social {
 /// The post something in the outbox is about.
 pub fn about(action: &Action) -> Option<Id> {
     match *action {
-        Action::PostCreate { post, .. } | Action::PostEdit { post, .. } | Action::PostAudience { post, .. } | Action::PostDelete { post } | Action::PostUnembed { post, .. } | Action::PostLike { post, .. } | Action::PostView { post }
+        Action::PostCreate { post, .. } | Action::PostEdit { post, .. } | Action::PostWarning { post, .. } | Action::PostAudience { post, .. } | Action::PostDelete { post } | Action::PostUnembed { post, .. } | Action::PostLike { post, .. } | Action::PostView { post }
         | Action::CommentCreate { post, .. } | Action::CommentEdit { post, .. } | Action::CommentDelete { post, .. } | Action::CommentLike { post, .. }
         | Action::PostHide { post, .. } | Action::PostMute { post, .. } | Action::NsfwMark { about: Reported::Post { post } | Reported::Comment { post, .. }, .. } => Some(post),
         _ => None,
@@ -274,7 +274,16 @@ pub fn apply(post: &mut Post, action: &Action) {
             }
         }
         // What a moderator marked is unmarked only by one, and then the author's own word stays.
-        Action::NsfwMark { about: Reported::Post { post: of }, nsfw } if *of == id => (post.nsfw, post.nsfw_forced) = (*nsfw || post.nsfw_own, *nsfw && post.nsfw_forced),
+        Action::NsfwMark { about: Reported::Post { post: of }, nsfw } if *of == id => {
+            (post.nsfw, post.nsfw_forced) = (*nsfw || post.nsfw_own, *nsfw && post.nsfw_forced);
+            if !post.nsfw {
+                post.warning.clear();
+            }
+        }
+        Action::PostWarning { post: of, text } if *of == id => {
+            post.nsfw |= !text.is_empty();
+            post.warning = text.clone();
+        }
         Action::PostHide { post: of, hidden } if *of == id => post.hidden = *hidden,
         Action::PostMute { post: of, muted } if *of == id => post.muted = *muted,
         Action::PostAudience { post: of, audience } if *of == id => post.audience = *audience,
@@ -868,7 +877,7 @@ mod tests {
 
     fn post() -> Post {
         let by = Person { account: Id::new(), name: "@mochi:x".into(), display: String::new(), avatar: None, color: None };
-        Post { pinned: false, muted: false, id: Id::new(), n: 5, at: 0, by, audience: Audience::Public, video: None, text: "hi".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 2, comments: 1, reposts: 0, liked: false, reposted: None, repost: false, original: None, nsfw: false, nsfw_forced: false, nsfw_own: false, hidden: false }
+        Post { pinned: false, muted: false, id: Id::new(), n: 5, at: 0, by, audience: Audience::Public, video: None, text: "hi".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 2, comments: 1, reposts: 0, liked: false, reposted: None, repost: false, original: None, nsfw: false, nsfw_forced: false, nsfw_own: false, warning: String::new(), hidden: false }
     }
 
     #[test]
@@ -912,7 +921,7 @@ mod tests {
 
         // A repost counts on what it shows, and taking it back too.
         let repost = Id::new();
-        let bare = waits(Action::PostCreate { post: repost, audience: Audience::Public, text: String::new(), files: vec![], repost: Some(id), video: None, nsfw: false }, None);
+        let bare = waits(Action::PostCreate { post: repost, audience: Audience::Public, text: String::new(), files: vec![], repost: Some(id), video: None, nsfw: false, warning: String::new() }, None);
         let reposted = with_waiting(&original, &[bare]).expect("it stays");
         assert_eq!((reposted.reposts, reposted.reposted), (1, Some(repost)));
         let back = with_waiting(&reposted, &[waits(Action::PostDelete { post: repost }, None)]).expect("it stays");

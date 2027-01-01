@@ -6,7 +6,7 @@ use purrlor_core::{protocol::{Action, Audience, File, Id, MAX_POST_FILES, MAX_TE
 use serde_json::{Value, json};
 
 use crate::{
-    chat::done, emotes::{self, Emotes, Picker, Suggestions}, mentions::{self, Offer, Offers}, nsfw::Toggle, page, social::{allowed, audience_name, audiences, handle, home, timed_out, use_social},
+    chat::done, emotes::{self, Emotes, Picker, Suggestions}, mentions::{self, Offer, Offers}, nsfw::{self, Toggle, Warn}, page, social::{allowed, audience_name, audiences, handle, home, timed_out, use_social},
     state::{App, use_app}, tags::Tagger, ui::{Field, Icon, Pick}, upload::{Chosen, Sending, limit, use_uploads_checked},
     video::{ThumbChoice, is_playable, part, use_thumbnail},
 };
@@ -245,7 +245,21 @@ pub fn Compose(#[props(default)] space: Option<Id>, repost: Option<Rc<Post>>, on
     // One video alone can go on WATCH too, which asks for a title and nothing else.
     let mut attached = use_signal(Vec::<Sending>::new);
     let mut watched = use_signal(|| false);
-    let mut nsfw = use_signal(|| false);
+    let mut marked = use_signal(|| false);
+    let id = match (space, original) {
+        (_, Some((post, _))) => format!("repost-{post}"),
+        (Some(space), _) => format!("post-in-{space}"),
+        _ => "post-new".into(),
+    };
+    // Kept with the text, or what was begun with a warning could go out without it.
+    let kept = use_hook(|| format!("draft warning {id}"));
+    let mut warning = use_signal(|| app.note(&kept).filter(|warning| !warning.is_empty()));
+    use_effect(move || {
+        let now = warning.read().clone().unwrap_or_default();
+        if app.note(&kept).unwrap_or_default() != now {
+            app.set_note(&kept, &now);
+        }
+    });
     let mut title = use_signal(String::new);
     let thumb = use_hook(|| format!("watch-thumb-{}", Id::new()));
     let mut thumbnail = use_thumbnail(thumb.clone());
@@ -275,6 +289,9 @@ pub fn Compose(#[props(default)] space: Option<Id>, repost: Option<Rc<Post>>, on
             app.say_bad("You can't attach files there.");
             return false;
         }
+        if nsfw::lacks(app, warning.peek().as_deref()) {
+            return false;
+        }
         let one = watchable(&attached.peek()).filter(|_| *watched.peek());
         let video = match one {
             Some(one) => {
@@ -294,7 +311,7 @@ pub fn Compose(#[props(default)] space: Option<Id>, repost: Option<Rc<Post>>, on
             }
             None => None,
         };
-        social.act(app, Action::PostCreate { post: Id::new(), audience, text, files, repost: original.map(|(post, _)| post), video, nsfw: nsfw.replace(false) });
+        social.act(app, Action::PostCreate { post: Id::new(), audience, text, files, repost: original.map(|(post, _)| post), video, nsfw: marked.replace(false), warning: nsfw::warned(warning.replace(None).as_deref()) });
         watched.set(false);
         title.set(String::new());
         if let Some(onsent) = onsent {
@@ -302,11 +319,6 @@ pub fn Compose(#[props(default)] space: Option<Id>, repost: Option<Rc<Post>>, on
         }
         true
     });
-    let id = match (space, original) {
-        (_, Some((post, _))) => format!("repost-{post}"),
-        (Some(space), _) => format!("post-in-{space}"),
-        _ => "post-new".into(),
-    };
     if let Some(space) = space {
         if let Some(until) = timed_out(app, Audience::Space(space)) {
             return rsx! { p { class: "quiet closed", "{until}" } };
@@ -333,7 +345,8 @@ pub fn Compose(#[props(default)] space: Option<Id>, repost: Option<Rc<Post>>, on
                     attached.set(now);
                 }
             },
-            Toggle { on: nsfw }
+            Toggle { on: marked }
+            Warn { text: warning }
             if audience == Audience::Public && repost.is_none() {
                 p { class: "quiet reach", "Anyone on the web can see this, even without signing in." }
             }
@@ -371,7 +384,7 @@ pub fn Compose(#[props(default)] space: Option<Id>, repost: Option<Rc<Post>>, on
 
 /// A post or a comment being changed, and whether it is marked if that can be changed too.
 #[component]
-pub fn Edit(id: String, text: String, most: usize, empty: bool, mark: Option<Signal<bool>>, onsave: EventHandler<String>, oncancel: EventHandler<()>) -> Element {
+pub fn Edit(id: String, text: String, most: usize, empty: bool, mark: Option<Signal<bool>>, #[props(default)] warning: Option<Signal<Option<String>>>, onsave: EventHandler<String>, oncancel: EventHandler<()>) -> Element {
     let app = use_app();
     let emotes = use_memo(move || emotes_of(app, None));
     let first = use_hook(|| text::without_emotes(&text, &emotes.peek()));
@@ -406,6 +419,9 @@ pub fn Edit(id: String, text: String, most: usize, empty: bool, mark: Option<Sig
             div { class: "row",
                 if let Some(mark) = mark {
                     Toggle { on: mark }
+                }
+                if let Some(text) = warning {
+                    Warn { text }
                 }
                 button { class: "link", r#type: "button", onclick: move |_| oncancel.call(()), "Cancel" }
                 button { class: "link", r#type: "button", onclick: move |_| save.call(()), "Save" }

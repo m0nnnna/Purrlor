@@ -55,7 +55,7 @@ async fn an_author_marks_a_post_and_a_moderator_can_insist(db: PgPool) {
     let Den { server, space, mut mochi, mut luna, mut tofu, mut momo, .. } = den(db).await;
     // From the start, and changed later.
     let post = Id::new();
-    tofu.ok(Action::PostCreate { post, audience: Audience::Public, text: "claws".into(), files: vec![], repost: None, video: None, nsfw: true }).await;
+    tofu.ok(Action::PostCreate { post, audience: Audience::Public, text: "claws".into(), files: vec![], repost: None, video: None, nsfw: true, warning: String::new() }).await;
     assert_eq!(marks(&mut luna, post).await, (true, false));
     tofu.ok(mark(Reported::Post { post }, false)).await;
     assert_eq!(marks(&mut luna, post).await, (false, false));
@@ -123,6 +123,51 @@ async fn an_author_marks_a_post_and_a_moderator_can_insist(db: PgPool) {
 }
 
 #[sqlx::test]
+async fn an_author_warns_in_their_own_words(db: PgPool) {
+    let Den { server: _server, space, mut mochi, mut luna, mut tofu, mut momo, .. } = den(db).await;
+    let warned = |post, audience, text: &str, warning: &str| Action::PostCreate { post, audience, text: text.into(), files: vec![], repost: None, video: None, nsfw: false, warning: warning.into() };
+    async fn there(cat: &mut Cat, post: Id) -> (bool, String) {
+        let (post, _) = cat.one(post).await.unwrap();
+        (post.nsfw, post.warning)
+    }
+    let post = Id::new();
+    tofu.ok(warned(post, Audience::Public, "eight legs, @luna", " spiders ")).await;
+    // Marked too, for apps that don't know of warnings.
+    assert_eq!(there(&mut luna, post).await, (true, "spiders".into()));
+    // What luna hears of it says no more than the warning. Tofu hears of their own post as it is.
+    assert_eq!(luna.activity().await.iter().map(|one| (one.what, one.text.as_str())).collect::<Vec<_>>(), [(Happened::Mention, "Content warning: spiders")]);
+    luna.ok(Action::PostLike { post, liked: true }).await;
+    assert_eq!(tofu.activity().await[0].text, "eight legs, @luna");
+    let quote = Id::new();
+    luna.ok(Action::PostCreate { post: quote, audience: Audience::Public, text: "a web of lies".into(), files: vec![], repost: Some(post), video: None, nsfw: false, warning: "lies".into() }).await;
+    assert_eq!(tofu.activity().await[0].text, "Content warning: lies");
+    assert_eq!(luna.one(quote).await.unwrap().0.original.map(|original| original.warning), Some("spiders".into()));
+
+    // Only the author changes it. Without words the mark stays, and without the mark there are no words.
+    mochi.no(Action::PostWarning { post, text: "nothing".into() }, Code::Forbidden).await;
+    tofu.ok(Action::PostWarning { post, text: "spiders and webs".into() }).await;
+    assert_eq!(there(&mut luna, post).await, (true, "spiders and webs".into()));
+    tofu.ok(Action::PostWarning { post, text: String::new() }).await;
+    assert_eq!(there(&mut luna, post).await, (true, String::new()));
+    tofu.ok(Action::PostWarning { post, text: "spiders".into() }).await;
+    // A moderator's mark on top of it, and off again.
+    momo.ok(mark(Reported::Post { post }, true)).await;
+    momo.ok(mark(Reported::Post { post }, false)).await;
+    assert_eq!(there(&mut luna, post).await, (true, "spiders".into()));
+    tofu.ok(mark(Reported::Post { post }, false)).await;
+    assert_eq!(there(&mut luna, post).await, (false, String::new()));
+    tofu.ok(Action::PostWarning { post, text: "spiders".into() }).await;
+    assert_eq!(there(&mut luna, post).await, (true, "spiders".into()));
+
+    tofu.no(Action::PostWarning { post, text: "x".repeat(MAX_WARNING + 1) }, Code::TooLarge).await;
+    tofu.no(Action::PostWarning { post, text: "two\nlines".into() }, Code::BadRequest).await;
+    tofu.no(warned(Id::new(), Audience::Public, "hi", &"x".repeat(MAX_WARNING + 1)), Code::TooLarge).await;
+    // A Space's words go for it as well.
+    mochi.ok(Action::SpaceWords { space, words: vec!["catnip".into()] }).await;
+    assert_eq!(tofu.live.act(warned(Id::new(), Audience::Space(space), "hi", "Catnip!")).await.err(), Some(Code::BlockedWord));
+}
+
+#[sqlx::test]
 async fn a_message_is_marked_in_the_log(db: PgPool) {
     let Den { server: _server, space, channel, mut mochi, mut luna, mut tofu, mut momo, .. } = den(db).await;
     let message = Id::new();
@@ -182,11 +227,11 @@ async fn a_hidden_post_is_gone_for_everyone_else(db: PgPool) {
     let mut milo = Cat::new(&server, "milo").await;
     let file = upload(&server, &tofu.token, &png(30, 20, 3)).await;
     let post = Id::new();
-    tofu.ok(Action::PostCreate { post, audience: Audience::Public, text: "claws".into(), files: vec![file.clone()], repost: None, video: None, nsfw: false }).await;
+    tofu.ok(Action::PostCreate { post, audience: Audience::Public, text: "claws".into(), files: vec![file.clone()], repost: None, video: None, nsfw: false, warning: String::new() }).await;
     milo.ok(Action::FollowPerson { account: tofu.id, following: true }).await;
     let (bare, quoting) = (Id::new(), Id::new());
     for (id, text) in [(bare, ""), (quoting, "look")] {
-        mochi.ok(Action::PostCreate { post: id, audience: Audience::Public, text: text.into(), files: vec![], repost: Some(post), video: None, nsfw: false }).await;
+        mochi.ok(Action::PostCreate { post: id, audience: Audience::Public, text: text.into(), files: vec![], repost: Some(post), video: None, nsfw: false, warning: String::new() }).await;
     }
     tofu.no(Action::PostHide { post, hidden: true }, Code::Forbidden).await;
     luna.no(Action::PostHide { post, hidden: true }, Code::Forbidden).await;
@@ -228,7 +273,7 @@ async fn a_hidden_post_is_gone_for_everyone_else(db: PgPool) {
 async fn a_link_to_something_marked_gives_nothing_away(db: PgPool) {
     let Den { server, mut tofu, .. } = den(db).await;
     let post = Id::new();
-    tofu.ok(Action::PostCreate { post, audience: Audience::Public, text: "claws".into(), files: vec![], repost: None, video: None, nsfw: true }).await;
+    tofu.ok(Action::PostCreate { post, audience: Audience::Public, text: "claws".into(), files: vec![], repost: None, video: None, nsfw: true, warning: String::new() }).await;
     let page = server.http.get(format!("http://{}/p/{post}", server.address)).send().await.unwrap().text().await.unwrap();
     assert!(!page.contains("claws"), "{page}");
 }

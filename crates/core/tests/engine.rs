@@ -893,7 +893,7 @@ fn what_is_done_to_a_post_goes_in_order_and_holds_up_nothing_else() {
     let mut test = Test::new();
     dos(test.engine.outgoing());
     let (post, other) = (Id::new(), Id::new());
-    let make = |post| Action::PostCreate { post, audience: Audience::Public, text: "hi".into(), files: vec![], repost: None, video: None, nsfw: false };
+    let make = |post| Action::PostCreate { post, audience: Audience::Public, text: "hi".into(), files: vec![], repost: None, video: None, nsfw: false, warning: String::new() };
     test.engine.act(make(post), 1).unwrap();
     test.engine.act(Action::PostLike { post, liked: true }, 1).unwrap();
     test.engine.act(make(other), 1).unwrap();
@@ -912,7 +912,7 @@ fn a_story_that_waited_a_day_is_not_sent_as_new() {
     test.engine.hello(None).unwrap();
     test.engine.act(story("yesterday's"), 1_000).unwrap();
     test.engine.act(story("just now"), STORY_LIFE).unwrap();
-    test.engine.act(Action::PostCreate { post: Id::new(), audience: Audience::Public, text: "posts keep".into(), files: vec![], repost: None, video: None, nsfw: false }, 1_000).unwrap();
+    test.engine.act(Action::PostCreate { post: Id::new(), audience: Audience::Public, text: "posts keep".into(), files: vec![], repost: None, video: None, nsfw: false, warning: String::new() }, 1_000).unwrap();
     assert!(dos(test.engine.outgoing()).is_empty(), "not greeted yet");
     let welcome = FromServer::Welcome { protocol: 1, session: Id::new(), features: vec![], time: 0, limits: Limits { message: MAX_TEXT, upload: 1, video: 1 } };
     test.engine.receive(welcome, STORY_LIFE + 1_000).unwrap();

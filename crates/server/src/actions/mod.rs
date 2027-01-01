@@ -253,13 +253,11 @@ impl Doing<'_> {
             Action::KeysGot { recovered } => self.keys_got(recovered).await,
             Action::OldKeep { id, sealed, files } => self.old_keep(id, sealed, files).await,
             Action::OldDrop {} => self.old_drop().await,
-            Action::PostCreate { post, audience, text, files, repost, video, nsfw } => {
-                let done = self.post_create(post, audience, text, files, repost, video).await?;
-                if nsfw {
-                    sqlx::query("update posts set nsfw = true where id = $1 and account = $2").bind(post.0).bind(self.who.account.0).execute(self.write.db()).await?;
-                }
-                Ok(done)
+            Action::PostCreate { post, audience, text, files, repost, video, nsfw, warning } => {
+                let cover = posts::Cover { nsfw, warning };
+                self.post_create(post, audience, (text, files, cover), repost, video).await
             }
+            Action::PostWarning { post, text } => self.post_warning(post, &text).await,
             Action::PostEdit { post, text, video } => self.post_edit(post, text, video).await,
             Action::PostView { post } => self.post_view(post).await,
             Action::StoryCreate { story, text, file } => self.story_create(story, text, file).await,

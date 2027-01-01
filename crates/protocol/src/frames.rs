@@ -494,6 +494,9 @@ pub enum Action as ReadAction {
         video: Option<Box<Video>>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         nsfw: bool,
+        /// As in [`Post::warning`]. One line.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        warning: String,
     },
     #[serde(rename = "post.edit")]
     PostEdit {
@@ -560,6 +563,9 @@ pub enum Action as ReadAction {
     /// `streamer` is whose chats it is about.
     #[serde(rename = "stream.unmute")]
     StreamUnmute { streamer: Id, account: Id },
+    /// What the author warns of, in their own words, which marks it too. Empty takes the words away and leaves the mark.
+    #[serde(rename = "post.warning")]
+    PostWarning { post: Id, text: String },
     /// Once others have commented, only to fewer people.
     #[serde(rename = "post.audience")]
     PostAudience { post: Id, audience: Audience },
@@ -702,7 +708,7 @@ impl Action {
     /// The post it is done to, which belongs to that post's server.
     pub fn post(&self) -> Option<Id> {
         match *self {
-            Self::PostEdit { post, .. } | Self::PostAudience { post, .. } | Self::PostDelete { post } | Self::PostUnembed { post, .. } | Self::PostLike { post, .. } | Self::PostView { post }
+            Self::PostEdit { post, .. } | Self::PostWarning { post, .. } | Self::PostAudience { post, .. } | Self::PostDelete { post } | Self::PostUnembed { post, .. } | Self::PostLike { post, .. } | Self::PostView { post }
             | Self::CommentCreate { post, .. } | Self::CommentEdit { post, .. } | Self::CommentDelete { post, .. } | Self::CommentLike { post, .. }
             | Self::PostHide { post, .. } | Self::NsfwMark { about: Reported::Post { post } | Reported::Comment { post, .. }, .. } => Some(post),
             _ => None,

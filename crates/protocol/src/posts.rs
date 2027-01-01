@@ -27,6 +27,8 @@ pub const MAX_DURATION: u32 = 7 * 24 * 60 * 60;
 /// A story's words, in characters, and how many one person can have at a time.
 pub const MAX_STORY: usize = 200;
 pub const MAX_STORIES: i64 = 30;
+/// What a post is warned of, in characters.
+pub const MAX_WARNING: usize = 200;
 /// Posts, comments and messages one person can have covered for themselves.
 pub const MAX_NSFW: i64 = 5000;
 /// How long a story lives, in milliseconds from when the server got it.
@@ -227,6 +229,10 @@ pub struct Post {
     /// Its author says so too, which stays when a moderator takes back theirs. Only said beside `nsfw_forced`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nsfw_own: bool,
+    /// What its author warns of, in their own words: shown in the place of the post until someone opens it. Such a post
+    /// is always `nsfw` too, so that an app or server that doesn't know of this covers it as well.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub warning: String,
     /// A moderator has hidden it. Only the author and moderators still get it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
@@ -289,7 +295,7 @@ impl Post {
     pub fn weight(&self) -> usize {
         let embed = |embed: &Embed| [&embed.url, &embed.title, &embed.description, &embed.author, &embed.author_url].iter().map(|text| text.len()).sum::<usize>() + 400 + embed.files().count() * 500;
         // Each file comes with its address.
-        900 + self.text.len() + self.files.iter().map(|file| 500 + file.name.len()).sum::<usize>() + self.embeds.iter().map(embed).sum::<usize>()
+        900 + self.text.len() + self.warning.len() + self.files.iter().map(|file| 500 + file.name.len()).sum::<usize>() + self.embeds.iter().map(embed).sum::<usize>()
             + self.mentions.iter().map(|name| name.len() + 4).sum::<usize>() + self.video.as_ref().map_or(0, |video| 600 + video.title.len()) + self.original.as_ref().map_or(0, |original| original.weight())
     }
 }

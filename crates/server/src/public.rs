@@ -359,7 +359,9 @@ async fn card(app: &App, link: &Link) -> Result<Card> {
             let post = one(app, &mut db, id).await?;
             if post.nsfw || post.original.as_ref().is_some_and(|original| original.nsfw && post.text.is_empty()) {
                 let title = format!("{} on Purrlor", called(&post.by.display, &post.by.name));
-                return Ok(Card { title, description: "This post is marked NSFW.".into(), at: Some(format!("{origin}/p/{}", post.id)), image: None, color: None });
+                let warning = if post.nsfw { &post.warning } else { post.original.as_ref().map_or(&post.warning, |original| &original.warning) };
+                let description = if warning.is_empty() { "This post is marked NSFW.".into() } else { format!("Content warning: {warning}") };
+                return Ok(Card { title, description, at: Some(format!("{origin}/p/{}", post.id)), image: None, color: None });
             }
             let picture = post.files.iter().find(|file| shows(&file.kind) == Shows::Picture).or(post.video.as_ref().map(|video| &video.thumbnail));
             let image = picture.map(|file| &file.media).or(post.by.avatar.as_ref()).map(|media| format!("{origin}/media/{media}?post={}", post.id));

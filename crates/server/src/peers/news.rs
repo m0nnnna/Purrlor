@@ -2,7 +2,7 @@
 //! tell. Posts of other servers are stored as they come, so that reading a feed waits for nobody.
 use std::{collections::BTreeSet, time::Duration};
 
-use purrlor_protocol::{Account, Answer, Audience, Code, Embed, File, Id, MAX_BIO, MAX_BLOCKS, MAX_DISPLAY, MAX_POST_FILES, MAX_STORY, MAX_TEXT, MAX_TITLE, News, Page, PageBlock, PageStyle, Person, Post, Profile, SIGNED_IN, STORY_LIFE, Shows, encode, hash_of, is_color, is_hash};
+use purrlor_protocol::{Account, Answer, Audience, Code, Embed, File, Id, MAX_BIO, MAX_BLOCKS, MAX_DISPLAY, MAX_POST_FILES, MAX_STORY, MAX_TEXT, MAX_TITLE, MAX_WARNING, News, Page, PageBlock, PageStyle, Person, Post, Profile, SIGNED_IN, STORY_LIFE, Shows, encode, hash_of, is_color, is_hash};
 use sqlx::{PgConnection, types::Uuid};
 use tokio::time::timeout;
 
@@ -301,7 +301,7 @@ pub async fn store_profile(app: &App, db: &mut PgConnection, peer: &Peer, profil
 }
 
 fn sane(post: &Post) -> bool {
-    post.text.chars().count() <= MAX_TEXT && post.files.len() <= MAX_POST_FILES && post.files.iter().all(File::has_sane_people) && post.embeds.len() <= 20 && post.mentions.len() <= 100 && post.at > 0
+    post.text.chars().count() <= MAX_TEXT && post.files.len() <= MAX_POST_FILES && post.files.iter().all(File::has_sane_people) && post.embeds.len() <= 20 && post.mentions.len() <= 100 && post.at > 0 && post.warning.chars().count() <= MAX_WARNING
         && post.video.as_ref().is_none_or(|video| video.title.chars().count() <= MAX_TITLE && !video.title.trim().is_empty())
 }
 
@@ -351,9 +351,9 @@ pub async fn store_post(app: &App, db: &mut PgConnection, peer: &Peer, post: &Po
         sqlx::query("insert into posts (id, account, n, at, audience, space, text, repost, bare, home) values ($1, $2, $3, $4, $5, $6, '', $7, $8, $9)")
             .bind(post.id.0).bind(post.by.account.0).bind(n).bind(post.at.min(now())).bind(name).bind(space).bind(post.repost).bind(post.repost && post.text.trim().is_empty() && post.files.is_empty()).bind(&peer.domain).execute(&mut *db).await?;
     }
-    sqlx::query("update posts set audience = $2, space = $3, text = $4, edited = $5, files = $6, embeds = $7, mentions = $8, original = coalesce($9, original), likes = $10, comments = $11, reposts = $12, title = $13, duration = $14, thumbnail = $15, views = $16, nsfw = $18, hidden_there = $19 where id = $1 and account = $17")
+    sqlx::query("update posts set audience = $2, space = $3, text = $4, edited = $5, files = $6, embeds = $7, mentions = $8, original = coalesce($9, original), likes = $10, comments = $11, reposts = $12, title = $13, duration = $14, thumbnail = $15, views = $16, nsfw = $18, hidden_there = $19, warning = $20 where id = $1 and account = $17")
         .bind(post.id.0).bind(name).bind(space).bind(&post.text).bind(post.edited).bind(kept).bind(embeds).bind(mentions).bind(original.filter(|_| post.repost)).bind(likes).bind(comments).bind(reposts)
-        .bind(title).bind(duration).bind(thumbnail).bind(views).bind(post.by.account.0).bind(post.nsfw).bind(post.hidden).execute(&mut *db).await?;
+        .bind(title).bind(duration).bind(thumbnail).bind(views).bind(post.by.account.0).bind(post.nsfw || !post.warning.is_empty()).bind(post.hidden).bind(post.warning.trim()).execute(&mut *db).await?;
     let shown: Vec<&File> = post.files.iter().chain(post.video.iter().map(|video| &video.thumbnail)).chain(post.embeds.iter().flat_map(Embed::files)).collect();
     files::show(app, db, &peer.domain, post.id.0, &shown, false).await?;
     Ok(there.is_none())

@@ -98,3 +98,4 @@ The old app's code was gone through once more, screen by screen. What the list a
 ## The third comparison (2027-01-01)
 
 - [x] Videos and posts that only people who are signed in can see, here and on other servers
+- [x] A content warning in one's own words on a post, shown in its place until someone opens it

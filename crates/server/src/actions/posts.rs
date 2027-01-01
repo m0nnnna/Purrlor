@@ -1,7 +1,7 @@
 //! Posts, comments, likes, follows and profiles.
 use std::collections::{BTreeMap, BTreeSet};
 
-use purrlor_protocol::{Audience, Background, Happened, MAX_BIO, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_FOLLOWS, MAX_PEOPLE, MAX_POST_FILES, MAX_SIGNATURE, MAX_TITLE, MAX_VIDEOS, Nsfw, Page, PageBlock, PageStyle, Person, Shows, TAG_SCALE, Tagged, MAX_TAGGED, Taking, Told, Video, VideoChange, text::Mention};
+use purrlor_protocol::{Audience, Background, Happened, MAX_BIO, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_FOLLOWS, MAX_PEOPLE, MAX_POST_FILES, MAX_SIGNATURE, MAX_TITLE, MAX_VIDEOS, MAX_WARNING, Nsfw, Page, PageBlock, PageStyle, Person, Shows, TAG_SCALE, Tagged, MAX_TAGGED, Taking, Told, Video, VideoChange, text::Mention};
 
 use super::*;
 use crate::{pages, posts::{audience, heeds, seen, sees}};
@@ -49,6 +49,21 @@ fn title(said: &str) -> Result<&str> {
         return Err(Code::TooLarge.into());
     }
     if said.is_empty() || said.chars().any(char::is_control) { Err(Code::BadRequest.into()) } else { Ok(said) }
+}
+
+/// What someone is warned of before they open a post: one line, or nothing.
+fn warning(said: &str) -> Result<&str> {
+    let said = said.trim();
+    if said.chars().count() > MAX_WARNING {
+        return Err(Code::TooLarge.into());
+    }
+    if said.chars().any(char::is_control) { Err(Code::BadRequest.into()) } else { Ok(said) }
+}
+
+/// How its author has a new post covered.
+pub(super) struct Cover {
+    pub(super) nsfw: bool,
+    pub(super) warning: String,
 }
 
 /// People by account and name.
@@ -167,7 +182,8 @@ impl Doing<'_> {
     async fn told_away(&mut self, what: Happened, to: Vec<Uuid>, post: Id, about: Option<Id>, repost: bool) -> Result<Vec<Uuid>> {
         type Row = (Uuid, String, String);
         let away: Vec<Row> = sqlx::query_as(concat!(
-            "select a.id, a.server, coalesce(nullif((select c.text from comments c where c.id = $3), ''), nullif(p.text, ''), p.title, '')
+            "select a.id, a.server, case when $3 is null and p.account <> a.id and p.warning <> '' then 'Content warning: ' || p.warning when $3 is null and p.account <> a.id and (p.nsfw or p.nsfw_forced) then 'Marked NSFW'
+                else coalesce(nullif((select c.text from comments c where c.id = $3), ''), nullif(p.text, ''), p.title, '') end
              from posts p join accounts a on a.id = any($2) where p.id = $1 and p.home is null and a.server is not null and ", seen!("p", "a.id")
         )).bind(post.0).bind(&to).bind(about.filter(|_| !repost).map(|id| id.0)).fetch_all(self.write.db()).await?;
         if let (false, Some(by)) = (away.is_empty(), crate::peers::person(self.app, self.write.db(), self.who.account).await?) {
@@ -211,7 +227,7 @@ impl Doing<'_> {
         if file.shown_as() == Shows::Picture { Ok(file) } else { Err(Code::BadRequest.into()) }
     }
 
-    pub(super) async fn post_create(&mut self, id: Id, to: Audience, said: String, mut files: Vec<File>, repost: Option<Id>, video: Option<Box<Video>>) -> Done {
+    pub(super) async fn post_create(&mut self, id: Id, to: Audience, (said, mut files, cover): (String, Vec<File>, Cover), repost: Option<Id>, video: Option<Box<Video>>) -> Done {
         if said.chars().count() > MAX_TEXT {
             return Err(Code::TooLarge.into());
         }
@@ -219,13 +235,15 @@ impl Doing<'_> {
         if bare && repost.is_none() {
             return Err(Code::BadRequest.into());
         }
+        // There is nothing to cover on a repost without a word.
+        let warned = if bare { "" } else { warning(&cover.warning)? };
         let me = self.who.account.0;
         let here = match to {
             Audience::Space(space) => {
                 let (here, _) = self.enter(space).await?;
                 here.need(Permission::PostCreate, None)?;
                 let title = video.as_ref().map_or("", |video| &video.title);
-                self.allowed(&here, None, &[&said, title]).await?;
+                self.allowed(&here, None, &[&said, title, warned]).await?;
                 Some(here)
             }
             _ => None,
@@ -280,9 +298,9 @@ impl Doing<'_> {
             Some((heading, duration, thumbnail)) => (Some(heading), Some(*duration), Some(thumbnail)),
             None => (None, None, None),
         };
-        let made = sqlx::query("insert into posts (id, account, n, at, audience, space, text, files, repost, original, bare, title, duration, thumbnail) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) on conflict (id) do nothing")
+        let made = sqlx::query("insert into posts (id, account, n, at, audience, space, text, files, repost, original, bare, title, duration, thumbnail, nsfw, warning) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) on conflict (id) do nothing")
             .bind(id.0).bind(me).bind(n).bind(at).bind(name).bind(space).bind(&said).bind(kept).bind(original.is_some()).bind(original.map(|(id, _)| id.0)).bind(bare)
-            .bind(heading).bind(duration).bind(thumbnail.map(encode)).execute(self.write.db()).await?;
+            .bind(heading).bind(duration).bind(thumbnail.map(encode)).bind(cover.nsfw || !warned.is_empty()).bind(warned).execute(self.write.db()).await?;
         if made.rows_affected() == 0 {
             return Err(Code::Conflict.into());
         }
@@ -502,8 +520,26 @@ impl Doing<'_> {
             if !mine {
                 self.moderate(id, &there, here.as_ref(), if nsfw { "post.nsfw" } else { "post.nsfw_off" }, there.account).await?;
             }
-            sqlx::query("update posts set nsfw = $2, nsfw_forced = $3 where id = $1").bind(id.0).bind(new.author).bind(new.moderator).execute(self.write.db()).await?;
+            sqlx::query("update posts set nsfw = $2, nsfw_forced = $3, warning = case when $2 then warning else '' end where id = $1").bind(id.0).bind(new.author).bind(new.moderator).execute(self.write.db()).await?;
         }
+        self.done().await
+    }
+
+    /// What the author warns of, which marks it too.
+    pub(super) async fn post_warning(&mut self, id: Id, said: &str) -> Done {
+        let (there, here) = self.visible(id).await?;
+        if there.account != self.who.account.0 {
+            return Err(Code::Forbidden.into());
+        }
+        if there.bare {
+            return Err(Code::BadRequest.into());
+        }
+        let said = warning(said)?;
+        if let Some(here) = &here {
+            here.need(Permission::PostCreate, None)?;
+            self.allowed(here, None, &[said]).await?;
+        }
+        sqlx::query("update posts set warning = $2, nsfw = nsfw or $2 <> '' where id = $1 and warning <> $2").bind(id.0).bind(said).execute(self.write.db()).await?;
         self.done().await
     }
 

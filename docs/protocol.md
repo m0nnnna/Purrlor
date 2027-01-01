@@ -301,6 +301,10 @@ or a search hit says "NSFW" instead of the text. Whoever wrote it sees it as it 
 
 - **By its author:** `nsfw` in `message.send` and `post.create`, or `nsfw.mark { about, nsfw }` at any time, where `about` is
   as in a [report](#reports): `message`, `post` or `comment`.
+- **With a warning:** `warning` in `post.create`, or `post.warning { post, text }`, is what the author warns of in their own words, one line of
+  up to 200 characters. An app shows it on the plate. A post with one is always `nsfw` too, so that an app or a server that doesn't know
+  of warnings covers it as well. Taking the words away (an empty `text`) leaves the mark, and taking the author's mark away takes the
+  words along. Only posts have them.
 - **By a moderator,** with the same action: who has `message.delete` in the Space, the server's admins for what is in no
   Space, and a post's author for the comments on it. It is noted in the audit log, `nsfw_forced` says so, and the
   author can't take it back. That goes also for what its author has marked already: then `nsfw_own` says that both have.
@@ -312,8 +316,8 @@ or a search hit says "NSFW" instead of the text. Whoever wrote it sees it as it 
 - **For oneself:** `nsfw.mine { id, nsfw }` covers any of these for one person, on all their devices, and nobody else is
   told. It is an event of the account's log, and the snapshot has them all as `nsfw`. At most 5,000. This is the only one
   there is in a DM, where the server is told nothing about a message.
-- A notification of something marked says so instead of what it says, and so does the card that other sites show for
-  a link to it.
+- A notification of something marked says so, or what its author warns of, instead of what it says. So does the card that
+  other sites show for a link to it.
 
 `post.hide { post, hidden }` is the step before deleting: a moderator, as above, takes someone else's post out of
 everyone's sight. Only its author and those who could show it again still get it, with `hidden: true`. For all others it

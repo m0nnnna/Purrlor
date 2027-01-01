@@ -33,13 +33,13 @@ impl Cat {
 
     async fn post(&mut self, audience: Audience, text: &str, files: Vec<File>) -> Id {
         let post = Id::new();
-        self.ok(Action::PostCreate { post, audience, text: text.into(), files, repost: None, video: None, nsfw: false }).await;
+        self.ok(Action::PostCreate { post, audience, text: text.into(), files, repost: None, video: None, nsfw: false, warning: String::new() }).await;
         post
     }
 
     async fn repost(&mut self, text: &str, of: Id) -> Id {
         let post = Id::new();
-        self.ok(Action::PostCreate { post, audience: Audience::Public, text: text.into(), files: vec![], repost: Some(of), video: None, nsfw: false }).await;
+        self.ok(Action::PostCreate { post, audience: Audience::Public, text: text.into(), files: vec![], repost: Some(of), video: None, nsfw: false, warning: String::new() }).await;
         post
     }
 
@@ -405,6 +405,12 @@ async fn links_say_only_what_anyone_may_see(db: PgPool) {
     let page = answer.text().await.unwrap();
     assert!(!page.contains("<script>alert") && page.contains("&lt;script&gt;alert") && page.contains("og:title"), "{page}");
     assert!(page.contains("Mochi &lt;3 (@mochi:purr.example) on Purrlor"), "{page}");
+
+    // Of a post with a warning, the warning alone.
+    let warned = Id::new();
+    mochi.ok(Action::PostCreate { post: warned, audience: Audience::Public, text: "eight legs".into(), files: vec![], repost: None, video: None, nsfw: false, warning: "<spiders>".into() }).await;
+    let (_, page) = visit(&server, &format!("/p/{warned}")).await;
+    assert!(page.contains("Content warning: &lt;spiders&gt;") && !page.contains("eight legs"), "{page}");
 
     let none = visit(&server, &format!("/p/{}", Id::new())).await;
     assert!(none.0 == StatusCode::OK && none.1.contains("Sign in to see this page"), "{none:?}");

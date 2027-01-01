@@ -132,7 +132,7 @@ async fn what_is_taken_down_is_given_to_nobody(db: PgPool) {
         files.push(upload(&server, &mochi.token, bytes).await);
     }
     let [posted, private, hung, said] = &files[..] else { panic!() };
-    let create = |post: Id, audience: Audience, file: &File| Action::PostCreate { post, audience, text: "look".into(), files: vec![file.clone()], repost: None, video: None, nsfw: false };
+    let create = |post: Id, audience: Audience, file: &File| Action::PostCreate { post, audience, text: "look".into(), files: vec![file.clone()], repost: None, video: None, nsfw: false, warning: String::new() };
     let post = Id::new();
     mochi.live.act(create(post, Audience::Public, posted)).await.unwrap();
     mochi.live.act(create(Id::new(), Audience::OnlyMe, private)).await.unwrap();

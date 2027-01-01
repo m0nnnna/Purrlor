@@ -87,8 +87,8 @@ fn a_story() -> Story {
 }
 
 fn a_post() -> Post {
-    let original = Post { pinned: true, muted: true, id: id(20), n: 4, at: 7, by: a_person(), audience: Audience::Public, text: "meow".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 0, comments: 0, reposts: 1, liked: false, reposted: None, repost: false, original: None, video: None, nsfw: false, nsfw_forced: false, nsfw_own: false, hidden: false };
-    Post { id: id(21), n: 5, audience: Audience::Space(id(1)), edited: true, files: vec![a_file()], embeds: vec![an_embed()], mentions: vec!["@tom:purr.example".into()], likes: 3, comments: 2, liked: true, reposted: Some(id(22)), repost: true, original: Some(Box::new(original.clone())), video: Some(Box::new(a_video())), nsfw: true, nsfw_forced: true, nsfw_own: true, hidden: true, ..original }
+    let original = Post { pinned: true, muted: true, id: id(20), n: 4, at: 7, by: a_person(), audience: Audience::Public, text: "meow".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 0, comments: 0, reposts: 1, liked: false, reposted: None, repost: false, original: None, video: None, nsfw: false, nsfw_forced: false, nsfw_own: false, warning: String::new(), hidden: false };
+    Post { id: id(21), n: 5, audience: Audience::Space(id(1)), edited: true, files: vec![a_file()], embeds: vec![an_embed()], mentions: vec!["@tom:purr.example".into()], likes: 3, comments: 2, liked: true, reposted: Some(id(22)), repost: true, original: Some(Box::new(original.clone())), video: Some(Box::new(a_video())), nsfw: true, nsfw_forced: true, nsfw_own: true, warning: "spiders".into(), hidden: true, ..original }
 }
 
 fn a_comment() -> Comment {
@@ -196,9 +196,10 @@ fn every_frame_reads_back() {
         Action::OldKeep { id: id(3), sealed: bytes(), files: vec!["purr.example/abc".into()] },
         Action::OldDrop {},
         Action::VoiceMute { space, account: id(4), muted: true },
-        Action::PostCreate { post: id(21), audience: Audience::Space(space), text: "meow".into(), files: vec![a_file()], repost: Some(id(20)), video: None, nsfw: false },
-        Action::PostCreate { post: id(21), audience: Audience::Public, text: String::new(), files: vec![a_file()], repost: None, video: Some(Box::new(a_video())), nsfw: false },
+        Action::PostCreate { post: id(21), audience: Audience::Space(space), text: "meow".into(), files: vec![a_file()], repost: Some(id(20)), video: None, nsfw: false, warning: String::new() },
+        Action::PostCreate { post: id(21), audience: Audience::Public, text: String::new(), files: vec![a_file()], repost: None, video: Some(Box::new(a_video())), nsfw: false, warning: String::new() },
         Action::PostEdit { post: id(21), text: "mew".into(), video: None },
+        Action::PostWarning { post: id(21), text: "spiders".into() },
         Action::NsfwMark { about: Reported::Post { post: id(21) }, nsfw: true },
         Action::NsfwMark { about: Reported::Message { space, channel, message: message_id }, nsfw: false },
         Action::NsfwMine { id: id(21), nsfw: true },
@@ -454,7 +455,7 @@ fn version_1_still_reads() {
     // Posts from before there were videos.
     let post = "00000000-0000-0000-0000-000000000003";
     let sent = cbor!({ "t" => "do", "id" => 32, "action" => "post.create", "data" => { "post" => post, "audience" => "public", "text" => "hi" } }).expect("a value");
-    let action = Action::PostCreate { post: id(3), audience: Audience::Public, text: "hi".into(), files: vec![], repost: None, video: None, nsfw: false };
+    let action = Action::PostCreate { post: id(3), audience: Audience::Public, text: "hi".into(), files: vec![], repost: None, video: None, nsfw: false, warning: String::new() };
     assert_eq!(decode::<FromApp>(&encode(&sent)), Ok(FromApp::Do { id: 32, action }));
     let sent = cbor!({ "t" => "do", "id" => 33, "action" => "post.edit", "data" => { "post" => post, "text" => "ho" } }).expect("a value");
     assert_eq!(decode::<FromApp>(&encode(&sent)), Ok(FromApp::Do { id: 33, action: Action::PostEdit { post: id(3), text: "ho".into(), video: None } }));

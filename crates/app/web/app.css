@@ -1590,6 +1590,12 @@ button.nsfw:is(:hover, [aria-pressed="true"]) { border-color: var(--danger); bac
 .nsfw-plate:hover { border-color: var(--accent); color: var(--text); }
 .nsfw-plate .icon { flex: none; width: 20px; height: 20px; }
 .nsfw-plate b { color: var(--danger); font: 600 13px/1 var(--mono); }
+.nsfw-plate strong { color: var(--text); overflow-wrap: anywhere; }
+.warn-of:empty { display: none; }
+.warn-of { order: 8; flex: 1 1 100%; display: flex; }
+.warn-of input { flex: 1; min-width: 0; }
+.warned { overflow-wrap: anywhere; }
+.thumb .no-cover b.words { max-height: 3em; padding-inline: 8px; overflow: hidden; color: var(--text); font-family: inherit; line-height: 1.5; overflow-wrap: anywhere; }
 .row .nsfw-plate { max-width: 420px; min-height: 64px; }
 .thumb .no-cover:has(b) { align-content: center; gap: 4px; }
 .thumb .no-cover b { color: var(--danger); font: 600 13px/1 var(--mono); }

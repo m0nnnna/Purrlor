@@ -186,10 +186,10 @@ async fn about(app: &App, me: Uuid, name: &str, named: &mut Named) -> Result<Val
 }
 
 async fn posts(app: &App, me: Uuid, named: &mut Named) -> Result<Value> {
-    type Row = (Uuid, i64, String, Option<String>, String, bool, Option<Vec<u8>>, Option<Uuid>, Option<String>, bool, i64);
-    let rows: Vec<Row> = sqlx::query_as("select p.id, p.at, p.audience, s.name, p.text, p.edited, p.files, p.original, p.title, p.nsfw, p.likes from posts p left join spaces s on s.id = p.space where p.account = $1 order by p.n").bind(me).fetch_all(&app.db).await?;
-    let posts: Vec<Value> = rows.into_iter().map(|(id, at, audience, space, text, edited, files, repost, title, nsfw, likes)| json!({
-        "id": Id(id), "at": at, "for": audience, "space": space, "title": title, "text": text, "edited": edited, "repost_of": repost.map(Id), "nsfw": nsfw, "likes": likes, "files": named.see(list(files)),
+    type Row = (Uuid, i64, String, Option<String>, String, bool, Option<Vec<u8>>, Option<Uuid>, Option<String>, bool, String, i64);
+    let rows: Vec<Row> = sqlx::query_as("select p.id, p.at, p.audience, s.name, p.text, p.edited, p.files, p.original, p.title, p.nsfw, p.warning, p.likes from posts p left join spaces s on s.id = p.space where p.account = $1 order by p.n").bind(me).fetch_all(&app.db).await?;
+    let posts: Vec<Value> = rows.into_iter().map(|(id, at, audience, space, text, edited, files, repost, title, nsfw, warning, likes)| json!({
+        "id": Id(id), "at": at, "for": audience, "space": space, "title": title, "text": text, "edited": edited, "repost_of": repost.map(Id), "nsfw": nsfw, "warning": warning, "likes": likes, "files": named.see(list(files)),
     })).collect();
     let stories: Vec<(Uuid, i64, String, Option<Vec<u8>>)> = sqlx::query_as("select id, at, text, file from stories where account = $1 order by at").bind(me).fetch_all(&app.db).await?;
     let stories: Vec<Value> = stories.into_iter().map(|(id, at, text, file)| {

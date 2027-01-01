@@ -5,7 +5,7 @@ use purrlor_protocol::{
     Commission, MAX_JOBS, MAX_OFFER, MAX_OFFERS, MAX_OFFER_ABOUT, MAX_PLACES, MAX_PRICE, MAX_STAGE, MAX_STAGES, MAX_TAGGED, Offer, TAG_SCALE, Tagged, Taking, VideoList,
     Badge, Level, MAX_DIM, MAX_GIVEN, MAX_KEYWORD, MAX_KEYWORDS, Used, is_project,
     CalendarEvent, Coming, MAX_EVENT_PLACE, MAX_EVENT_TEXT, MAX_EVENT_TITLE, MAX_NEWS, Party, Plan, playable,
-    Audience, File, Id, LogId, MAX_BIO, MAX_VOICE, MAX_WAVE, Voice, Hook, MAX_HOOK_NAME, hash_of, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_EMOTES, MAX_FOLLOWS, MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_CAPTION, MAX_FRIENDS, MAX_LINE_LENGTH, MAX_PAGE_SPACES, MAX_PEOPLE, MAX_PINS, MAX_REACTIONS, MAX_SIGNATURE, MAX_TAGS, MAX_TEXT, MAX_TITLE, MAX_WAIT, MAX_WORD, MAX_WORDS,
+    Audience, File, Id, LogId, MAX_BIO, MAX_VOICE, MAX_WAVE, Voice, Hook, MAX_HOOK_NAME, hash_of, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_EMOTES, MAX_FOLLOWS, MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_CAPTION, MAX_FRIENDS, MAX_LINE_LENGTH, MAX_PAGE_SPACES, MAX_PEOPLE, MAX_PINS, MAX_REACTIONS, MAX_SIGNATURE, MAX_TAGS, MAX_TEXT, MAX_TITLE, MAX_WAIT, MAX_WARNING, MAX_WORD, MAX_WORDS,
     Album, Background, Border, Effect, Fit, Font, Marks, Mentions, Page, PageBlock, PageLink, PageSpace, PageStyle, Permission, Person, Piece, Poll, Reaction, Record, Replies, Shows, Side, Stroke, Track, encode, is_color, is_page_link, is_reaction, shows,
     text::{self as written, Mention},
 };
@@ -1355,13 +1355,9 @@ impl<'a> Writer<'a> {
     fn post(&self, content: &Value, post: Id, by: Uuid, at: i64, to: Audience) -> Post {
         let mut post = Post::new(post, by, at, to);
         post.text = self.said(content);
-        let warning = say::cut(text_of(content, "xyz.nekous.content_warning"), 200);
-        let warned = if !warning.is_empty() { format!("Content warning: {warning}") } else { String::new() };
+        post.warning = crate::embed::html::line(text_of(content, "xyz.nekous.content_warning"), MAX_WARNING);
         // It was covered there, so it stays covered here.
-        post.nsfw = !warned.is_empty() || content["xyz.nekous.sensitive"] == true;
-        if !warned.is_empty() {
-            post.text = format!("{warned}\n\n{}", post.text).trim_end().to_owned();
-        }
+        post.nsfw = !post.warning.is_empty() || content["xyz.nekous.sensitive"] == true;
         self.attached(content, &mut post.text, &mut post.files);
         post.emotes = say::emotes(text_of(content, "formatted_body")).into_iter().filter_map(|(_, address)| self.file(&address)).map(|file| file.hash().to_owned()).collect();
         post
@@ -1398,9 +1394,9 @@ impl<'a> Writer<'a> {
         };
         let mut files = post.files.clone();
         let video = post.video.as_ref().map(|(title, duration, thumbnail, views)| (title, duration, thumbnail.clone().unwrap_or(blank.clone()), views));
-        sqlx::query("insert into posts (id, account, n, at, audience, space, text, edited, files, mentions, repost, title, duration, thumbnail, views, nsfw) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)")
+        sqlx::query("insert into posts (id, account, n, at, audience, space, text, edited, files, mentions, repost, title, duration, thumbnail, views, nsfw, warning) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)")
             .bind(post.id.0).bind(post.by).bind(n).bind(post.at).bind(name).bind(space).bind(say::cut(&post.text, MAX_TEXT)).bind(post.edited).bind((!files.is_empty()).then(|| encode(&files))).bind(self.named(&post.text)).bind(post.of.is_some())
-            .bind(video.as_ref().map(|video| video.0)).bind(video.as_ref().map(|video| video.1)).bind(video.as_ref().map(|video| encode(&video.2))).bind(video.as_ref().map_or(0, |video| *video.3)).bind(post.nsfw).execute(&mut *self.db).await?;
+            .bind(video.as_ref().map(|video| video.0)).bind(video.as_ref().map(|video| video.1)).bind(video.as_ref().map(|video| encode(&video.2))).bind(video.as_ref().map_or(0, |video| *video.3)).bind(post.nsfw).bind(&post.warning).execute(&mut *self.db).await?;
         files.extend(video.map(|video| video.2));
         let shown: BTreeSet<&str> = files.iter().map(File::hash).chain(post.emotes.iter().map(String::as_str)).collect();
         sqlx::query("insert into post_media (post, hash, embed) select $1, unnest($2::text[]), false").bind(post.id.0).bind(shown.into_iter().collect::<Vec<_>>()).execute(&mut *self.db).await?;
@@ -1550,11 +1546,12 @@ struct Post {
     /// Title, seconds, picture and views.
     video: Option<(String, i32, Option<File>, i64)>,
     nsfw: bool,
+    warning: String,
 }
 
 impl Post {
     fn new(id: Id, by: Uuid, at: i64, to: Audience) -> Self {
-        Self { id, by, at, to, text: String::new(), files: vec![], emotes: vec![], edited: false, of: None, original: None, video: None, nsfw: false }
+        Self { id, by, at, to, text: String::new(), files: vec![], emotes: vec![], edited: false, of: None, original: None, video: None, nsfw: false, warning: String::new() }
     }
 
     /// A repost without a word.

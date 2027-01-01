@@ -19,7 +19,7 @@ async fn cat(server: &Server, name: &str) -> (Id, String, Live) {
 
 async fn post(live: &mut Live, audience: Audience, text: &str, files: Vec<File>) -> Id {
     let post = Id::new();
-    live.act(Action::PostCreate { post, audience, text: text.into(), files, repost: None, video: None, nsfw: false }).await.unwrap();
+    live.act(Action::PostCreate { post, audience, text: text.into(), files, repost: None, video: None, nsfw: false, warning: String::new() }).await.unwrap();
     post
 }
 

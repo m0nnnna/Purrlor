@@ -224,7 +224,7 @@ async fn hidden_channels_keep_their_embeds_to_themselves(db: PgPool) {
 async fn links_in_posts_have_embeds_too(db: PgPool) {
     let Den { server, mut mochi, seen, .. } = den(db).await;
     let post = Id::new();
-    mochi.act(Action::PostCreate { post, audience: Audience::Public, text: "see http://cats.test/page and http://cats.test/other".into(), files: vec![], repost: None, video: None, nsfw: false }).await.unwrap();
+    mochi.act(Action::PostCreate { post, audience: Audience::Public, text: "see http://cats.test/page and http://cats.test/other".into(), files: vec![], repost: None, video: None, nsfw: false, warning: String::new() }).await.unwrap();
     let mut read = async || {
         let Ok(Answer::Post { post, files, .. }) = mochi.get(Query::Post { post }).await else { panic!() };
         (post.embeds, files)

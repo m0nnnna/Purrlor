@@ -118,6 +118,7 @@ struct Row {
     views: i64,
     nsfw: bool,
     nsfw_forced: bool,
+    warning: String,
     shut: bool,
     pinned: bool,
     muted: bool,
@@ -176,7 +177,7 @@ fn post(app: &App, row: Row) -> (Post, Option<Uuid>) {
         id: Id(row.id), n: row.n, at: row.at, by: row.by.person(app), audience: audience(&row.audience, row.space), text: row.text, edited: row.edited,
         files: list(row.files), embeds: list(row.embeds), mentions: list(row.mentions), likes: row.likes, comments: row.comments, reposts: row.reposts,
         liked: row.liked, reposted: row.reposted.map(Id), repost: row.repost, original: None, video,
-        nsfw: row.nsfw || row.nsfw_forced, nsfw_forced: row.nsfw_forced, nsfw_own: row.nsfw && row.nsfw_forced, hidden: row.shut, pinned: row.pinned, muted: row.muted,
+        nsfw: row.nsfw || row.nsfw_forced, nsfw_forced: row.nsfw_forced, nsfw_own: row.nsfw && row.nsfw_forced, warning: row.warning, hidden: row.shut, pinned: row.pinned, muted: row.muted,
     };
     (post, row.original)
 }
@@ -564,7 +565,9 @@ macro_rules! happened {
         concat!(
             "select x.n, x.id, x.at, x.what, x.by as account, a.name, o.display, o.avatar, coalesce(x.post, x.id) as post, coalesce(x.comment, x.repost, x.message, x.about) as about, x.space, x.channel,
                 case when x.said is not null then x.said
+                    when c.id is null and p.account <> x.account and p.warning <> '' then 'Content warning: ' || p.warning
                     when (c.id is not null and c.account <> x.account and (c.nsfw or c.nsfw_forced)) or (c.id is null and p.account <> x.account and (p.nsfw or p.nsfw_forced)) then 'Marked NSFW'
+                    when c.id is null and r.warning <> '' then 'Content warning: ' || r.warning when c.id is null and (r.nsfw or r.nsfw_forced) then 'Marked NSFW'
                     when c.id is not null then c.text when r.text <> '' then r.text else coalesce(nullif(p.text, ''), p.title, '') end as text, x.seen
              from activity x join accounts a on a.id = x.by left join posts p on p.id = x.post left join profiles o on o.account = x.by
              left join comments c on c.id = x.comment left join posts r on r.id = x.repost
