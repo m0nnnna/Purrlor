@@ -4485,6 +4485,56 @@ const parts = {
     await button(dill, 'Look at wall.png').click();
     await dill.waitForFunction(() => document.querySelector('.viewer img')?.naturalWidth === 800);
     await shot(dill, 'viewer');
+    // Closer with the wheel, where the mouse is, and around with the mouse.
+    const near = () => dill.evaluate(() => {
+      const [stage, img] = [document.querySelector('.viewer .closer'), document.querySelector('.viewer img')].map((part) => part.getBoundingClientRect());
+      return { scale: Number(document.querySelector('.viewer img').dataset.zoom ?? 1), stage: [stage.left, stage.top, stage.width, stage.height], img: [img.left, img.top, img.width, img.height] };
+    });
+    await wait(500);
+    const far = await near();
+    const [left, top, width, height] = far.stage;
+    const spot = [left + width / 4, top + height / 4];
+    await dill.mouse.move(...spot);
+    await dill.mouse.wheel(0, -400);
+    await eventually(async () => (await near()).scale > 2, 'closer');
+    const closer = await near();
+    const part = (at) => [(spot[0] - at.img[0]) / at.img[2], (spot[1] - at.img[1]) / at.img[3]];
+    const same = (at) => part(at).every((value, way) => Math.abs(value - part(far)[way]) < 0.01);
+    assert.ok(same(closer), `what the mouse points at stays there: ${JSON.stringify([far, closer])}`);
+    await shot(dill, 'viewer-closer');
+    await dill.mouse.down();
+    await dill.mouse.move(spot[0] + 60, spot[1] + 30, { steps: 3 });
+    await dill.mouse.up();
+    const around = await near();
+    assert.deepEqual([around.img[0] - closer.img[0], around.img[1] - closer.img[1]].map(Math.round), [60, 30], `moved around: ${JSON.stringify([closer, around])}`);
+    await dill.mouse.down();
+    await dill.mouse.move(left + width - 2, top + height - 2, { steps: 3 });
+    await dill.mouse.up();
+    const edge = await near();
+    assert.ok(edge.img[0] <= left + 1 && edge.img[1] <= top + 1, 'never past its edge');
+    await dill.mouse.wheel(0, 2000);
+    await eventually(async () => (await near()).scale === 1, 'and back');
+    await dill.mouse.dblclick(...spot);
+    await eventually(async () => (await near()).scale === 2.5, 'two clicks');
+    await dill.mouse.dblclick(...spot);
+    await eventually(async () => (await near()).scale === 1, 'and two more');
+    // Two fingers: what was between them stays there.
+    await dill.evaluate(([x, y]) => {
+      const stage = document.querySelector('.viewer .closer');
+      const finger = (type, pointerId, x) => stage.dispatchEvent(new PointerEvent(type, { pointerId, clientX: x, clientY: y, bubbles: true, cancelable: true, pointerType: 'touch' }));
+      stage.setPointerCapture = () => {};
+      finger('pointerdown', 11, x - 20);
+      finger('pointerdown', 12, x + 20);
+      for (const apart of [30, 50, 60]) {
+        finger('pointermove', 11, x - apart);
+        finger('pointermove', 12, x + apart);
+      }
+      finger('pointerup', 11, x - 60);
+      finger('pointerup', 12, x + 60);
+    }, spot);
+    const pinched = await near();
+    assert.equal(pinched.scale, 3);
+    assert.ok(same(pinched), 'what is between the fingers stays there');
     await dill.keyboard.press('Escape');
     await dill.locator('dialog').waitFor({ state: 'detached' });
 

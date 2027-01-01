@@ -493,6 +493,80 @@ window.purrlor = (() => {
     };
   }
 
+  /** Looks closer at the picture in an element: the wheel (also a trackpad's two fingers, which are a wheel with Ctrl), two
+   *  fingers, or two taps or clicks. One finger or the mouse moves it around. Its middle is the element's, and `x` and `y`
+   *  are how far it was moved from there. */
+  function zoom(id) {
+    const stage = by(id);
+    if (!stage) return () => {};
+    const [MOST, TWICE, SOON, APART, STILL] = [5, 2.5, 300, 30, 6];
+    let now = { scale: 1, x: 0, y: 0 };
+    let [began, moved, tapped] = [null, false, null];
+    const fingers = new Map();
+    const set = ({ scale, x, y }) => {
+      const picture = stage.querySelector('img');
+      if (!picture) return;
+      scale = Math.min(MOST, Math.max(1, scale));
+      // Never so far that its edge comes in past the element's.
+      const room = (size, all) => Math.max(0, (size * scale - all) / 2);
+      const [wide, high] = [room(picture.offsetWidth, stage.clientWidth), room(picture.offsetHeight, stage.clientHeight)];
+      now = scale <= 1.001 ? { scale: 1, x: 0, y: 0 } : { scale, x: Math.min(wide, Math.max(-wide, x)), y: Math.min(high, Math.max(-high, y)) };
+      picture.style.transform = now.scale > 1 ? `translate(${now.x}px, ${now.y}px) scale(${now.scale})` : '';
+      if (now.scale > 1) picture.dataset.zoom = now.scale.toFixed(2);
+      else delete picture.dataset.zoom;
+    };
+    const point = (event) => {
+      const { left, top, width, height } = stage.getBoundingClientRect();
+      return { x: event.clientX - left - width / 2, y: event.clientY - top - height / 2 };
+    };
+    /** As large as this, with what was under one point under another. */
+    const closer = (from, scale, under, to = under) => {
+      scale = Math.min(MOST, Math.max(1, scale));
+      const more = scale / from.scale;
+      return { scale, x: to.x - (under.x - from.x) * more, y: to.y - (under.y - from.y) * more };
+    };
+    const held = () => {
+      const [a, b] = [...fingers.values()];
+      return b ? { spread: Math.hypot(b.x - a.x, b.y - a.y), middle: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } } : { spread: 0, middle: a };
+    };
+    // Each move is reckoned from where it began, so that no errors pile up.
+    const begin = () => (began = fingers.size ? { from: now, ...held() } : null);
+    const on = {
+      pointerdown: (event) => {
+        if (event.button) return;
+        moved = fingers.size > 0;
+        fingers.set(event.pointerId, point(event));
+        stage.setPointerCapture(event.pointerId);
+        begin();
+      },
+      pointermove: (event) => {
+        if (!fingers.has(event.pointerId)) return;
+        fingers.set(event.pointerId, point(event));
+        const { spread, middle } = held();
+        const [x, y] = [middle.x - began.middle.x, middle.y - began.middle.y];
+        if (Math.hypot(x, y) > STILL) moved = true;
+        if (spread && began.spread) set(closer(began.from, began.from.scale * (spread / began.spread), began.middle, middle));
+        else if (began.from.scale > 1) set({ ...began.from, x: began.from.x + x, y: began.from.y + y });
+      },
+      pointerup: (event) => {
+        const at = fingers.get(event.pointerId);
+        if (!fingers.delete(event.pointerId)) return;
+        begin();
+        if (fingers.size || moved) return;
+        const soon = tapped && event.timeStamp - tapped.when < SOON && Math.hypot(at.x - tapped.at.x, at.y - tapped.at.y) < APART;
+        tapped = soon ? null : { when: event.timeStamp, at };
+        if (soon) set(now.scale > 1 ? { scale: 1, x: 0, y: 0 } : closer(now, TWICE, at));
+      },
+      pointercancel: (event) => fingers.delete(event.pointerId) && begin(),
+      wheel: (event) => {
+        event.preventDefault();
+        set(closer(now, now.scale * Math.exp(-event.deltaY * (event.ctrlKey ? 0.01 : 0.002)), point(event)));
+      },
+    };
+    for (const [what, then] of Object.entries(on)) stage.addEventListener(what, then, { passive: false });
+    return () => Object.entries(on).forEach(([what, then]) => stage.removeEventListener(what, then));
+  }
+
   /** Where a picture is pressed, as parts of its width and height. */
   function spot(id, tell) {
     const box = by(id);
@@ -2343,7 +2417,7 @@ window.purrlor = (() => {
     }
   }
 
-  const listeners = { music, installed, shared: takeShared, spot, emoji, swipe, sort, keep, feed, player, story, backstep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), play: ongoing('play', lives), onair, hotkeys, press, wardrobe, putOn, playing: ongoing('playing', sharing), test: ongoing('test'), unlock, tabs, bring, crop, record, spoken, carrying };
+  const listeners = { music, installed, shared: takeShared, spot, zoom, emoji, swipe, sort, keep, feed, player, story, backstep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), play: ongoing('play', lives), onair, hotkeys, press, wardrobe, putOn, playing: ongoing('playing', sharing), test: ongoing('test'), unlock, tabs, bring, crop, record, spoken, carrying };
   const stops = new Map();
   let next = 0;
   /** Starts one of the above that go on telling. `tell` gets JSON text. The number is for `stop`. */

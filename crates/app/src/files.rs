@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use data_encoding::BASE64;
 use dioxus::prelude::*;
-use purrlor_core::{Status, now, protocol::{Answer, File, Query, Shows, is_carried}};
+use purrlor_core::{Status, now, protocol::{Answer, File, Id, Query, Shows, is_carried}};
 use serde_json::json;
 
 use crate::{host, page::{self, use_page}, state::{App, Open, use_app}, tags::InPicture, ui::{Dialog, Icon}, voice::Player};
@@ -383,11 +383,13 @@ fn Shown(file: File) -> Element {
     }
 }
 
-/// A picture as large as the window has room for.
+/// A picture as large as the window has room for, and closer with the wheel, two fingers or a double click.
 #[component]
 pub fn Viewer(file: File) -> Element {
     let app = use_app();
     let (src, open, failed) = use_file(&file, true);
+    let closer = use_hook(|| format!("closer-{}", Id::new()));
+    use_page("zoom", closer.clone(), |_| {});
     let secret = file.key.is_some();
     let name = if file.name.is_empty() { "Picture".to_owned() } else { file.name.clone() };
     let size = format!("{} x {}, {}", file.width, file.height, bytes(file.size));
@@ -398,8 +400,10 @@ pub fn Viewer(file: File) -> Element {
                 if failed {
                     p { class: "wrong", "This picture can't be opened." }
                 }
-                if let Some(src) = src.clone() {
-                    img { src: "{src}", alt: "{name}" }
+                div { id: "{closer}", class: "closer",
+                    if let Some(src) = src.clone() {
+                        img { src: "{src}", alt: "{name}", draggable: false }
+                    }
                 }
                 p { class: "quiet",
                     "{size}"

@@ -435,8 +435,11 @@ audio { width: min(360px, 100%); height: 40px; }
 .download:is(button) { text-align: start; }
 .download.later { max-width: 100%; }
 .cannot { display: grid; place-items: center; height: 100%; padding: 8px; text-align: center; }
-.viewer { display: grid; justify-items: center; gap: 10px; padding: 14px; overflow: auto; min-height: 0; }
-.viewer img { max-width: 100%; max-height: calc(100dvh - 170px); object-fit: contain; }
+.dialog.large:has(.viewer) { width: fit-content; min-width: min(420px, calc(100vw - 24px)); max-width: calc(100vw - 24px); max-height: calc(100dvh - 24px); }
+.viewer { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; gap: 10px; padding: 14px; overflow: auto; min-height: 0; }
+.closer { display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; width: 100%; min-height: min(280px, 40dvh); overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; }
+.closer img { max-width: 100%; max-height: calc(100dvh - 170px); object-fit: contain; }
+.closer [data-zoom] { cursor: grab; }
 .emote { display: inline-block; width: 22px; height: 22px; vertical-align: text-bottom; }
 .emote img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .text.large .emote { width: 44px; height: 44px; }
