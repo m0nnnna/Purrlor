@@ -697,7 +697,8 @@ async fn a_hundred_thousand_posts_are_no_slower(db: PgPool) {
         // One in ten quotes an older one.
         "insert into posts (id, account, n, at, audience, text, repost, original) select gen_random_uuid(), q.account, 100000 + q.n, 100000 + q.n, 'public', 'look ' || q.n, true, q.id from posts q where q.n % 10 = 1 and q.audience = 'public' and q.text like 'meow %'",
         "insert into follows (account, person) select l.id, k.id from accounts l, (select id from accounts where name like 'kitten%' limit 500) k where l.name = 'luna'",
-        "analyze",
+        // As PostgreSQL does by itself after so many: until then each search also reads a list of what isn't in its index yet.
+        "vacuum analyze",
     ] {
         sqlx::query(query).execute(&server.db).await.unwrap();
     }

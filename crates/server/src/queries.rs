@@ -535,6 +535,9 @@ async fn posts_with(app: &App, db: &mut PgConnection, who: &Who, words: Vec<Stri
         matches(&mut query, word.clone());
         query.push(" or account = any(").push_bind(authors).push(") limit ").push_bind(FEW as i64 + 1);
         let have: Vec<Uuid> = query.build_query_scalar().fetch_all(&mut *db).await?;
+        if have.is_empty() {
+            return posts::page(app, db, who, Vec::new(), at).await;
+        }
         if have.len() <= rare.as_ref().map_or(FEW, Vec::len) {
             rare = Some(have);
         }
