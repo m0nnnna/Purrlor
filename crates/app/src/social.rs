@@ -102,6 +102,8 @@ pub struct Kept {
 /// this many posts of each and of all together, for a week.
 const SAVED: (usize, usize) = (100, 300);
 const SAVED_FOR: i64 = 7 * 24 * 60 * 60 * 1000;
+/// Posts that may be on the screen and a little below it.
+const BELOW: usize = 15;
 /// Feeds change often while someone reads.
 const CALM: Duration = Duration::from_millis(500);
 
@@ -360,6 +362,14 @@ impl Social {
     /// been deleted since.
     pub fn old(&self, which: Which) -> Option<Kept> {
         if self.stale.peek().contains(&which) { None } else { self.kept(which) }
+    }
+
+    /// The number of a post some way below the one at the top of the screen, while a feed is shown as this device kept it.
+    pub fn reading(&self, which: Which) -> Option<i64> {
+        let kept = self.stale.peek().contains(&which).then(|| self.kept(which))??;
+        let (post, _) = self.spot(which).post?;
+        let at = kept.posts.iter().position(|there| there.id == post)?;
+        kept.posts.get(at + BELOW).or(kept.posts.last()).map(|post| post.n)
     }
 
     /// One of its posts, without a connection.

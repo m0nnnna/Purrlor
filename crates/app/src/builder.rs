@@ -248,7 +248,7 @@ fn Editor(profile: Rc<Theirs>, changed: Signal<bool>, leave: EventHandler<()>, p
         let mut changed = changed;
         move || {
             let now = display() != old.person.display || bio() != old.bio || color() != old.color || avatar().is_some() || banner().is_some() || bannerless()
-                || style.read().as_ref() != old.style.as_deref() || saved(&parts.read()) != *first;
+                || style.read().as_ref() != old.style.as_deref() || saved(&parts.read()) != *first || !arriving.read().is_empty();
             if *changed.peek() != now {
                 changed.set(now);
             }
@@ -306,8 +306,8 @@ fn Editor(profile: Rc<Theirs>, changed: Signal<bool>, leave: EventHandler<()>, p
                 Tabs { names: vec![ABOUT, LOOK, PAGE], at }
                 button { class: "wide to-preview", r#type: "button", onclick: move |_| previewing.toggle(), if previewing() { "Edit" } else { "Preview" } }
             }
-            div { class: "builder-fields", role: "tabpanel", "aria-label": at(),
-                if at() == ABOUT {
+            div { class: "builder-fields",
+                Panel { name: ABOUT, at,
                     Field { label: "Name", value: display, most: MAX_DISPLAY as i64, hint: "What you like to be called. Your account name shows beside it.", focus: true }
                     Line { id: "profile-bio", label: "About you", long: true, most: MAX_BIO, value: bio.peek().clone(), oninput: move |new| bio.set(new) }
                     div { class: "row",
@@ -349,11 +349,9 @@ fn Editor(profile: Rc<Theirs>, changed: Signal<bool>, leave: EventHandler<()>, p
                     }
                     crate::everyone::OwnBadges {}
                     PublicSwitch {}
-                } else if at() == LOOK {
-                    Look { style }
-                } else {
-                    PageParts { parts }
                 }
+                Panel { name: LOOK, at, Look { style } }
+                Panel { name: PAGE, at, PageParts { parts } }
             }
             Preview { shown: Rc::new(shown) }
             div { class: "row builder-foot",
@@ -364,6 +362,25 @@ fn Editor(profile: Rc<Theirs>, changed: Signal<bool>, leave: EventHandler<()>, p
                 button { class: "main", disabled: busy() || !arriving.read().is_empty(), "Save" }
             }
         }
+    }
+}
+
+/// Whether a tab isn't the one on the screen.
+#[derive(Clone, Copy)]
+struct Away(Memo<bool>);
+
+/// What is in one tab. Once opened it stays there, out of sight: what was chosen in it is still on its way to the server.
+#[component]
+fn Panel(name: &'static str, at: Signal<&'static str>, children: Element) -> Element {
+    let away = use_memo(move || at() != name);
+    use_context_provider(|| Away(away));
+    let mut opened = use_hook(|| CopyValue::new(false));
+    if away() && !opened() {
+        return rsx! {};
+    }
+    opened.set(true);
+    rsx! {
+        div { role: "tabpanel", "aria-label": name, hidden: away(), {children} }
     }
 }
 
@@ -546,6 +563,7 @@ fn PageParts(parts: Parts) -> Element {
         put(&mut parts.write(), key, block);
         page::call("enter", &[json!(format!("part-{key}"))]);
     };
+    let arriving = use_context::<Arriving>();
     let all = parts();
     let count = all.len();
     let has = |wanted: fn(&PageBlock) -> bool| all.iter().any(|(_, block)| wanted(block));
@@ -564,7 +582,7 @@ fn PageParts(parts: Parts) -> Element {
                         header {
                             b { {name_of(&block)} }
                             if block != PageBlock::Unknown {
-                                button { class: "link", r#type: "button", "aria-label": "Move part {at + 1} to the other side",
+                                button { class: "link", r#type: "button", "aria-label": "Move part {at + 1} to the other side", disabled: arriving.is_for(key),
                                     onclick: move |_| {
                                         let mut parts = parts.write();
                                         let (key, mut block) = parts.remove(at);
@@ -719,14 +737,17 @@ fn tags(text: &str) -> Vec<String> {
 
 #[component]
 fn Albums(id: u32, parts: Parts, albums: Vec<Album>) -> Element {
+    let arriving = use_context::<Arriving>();
+    // Their fields are filled anew when one is removed, and not when one is added: pictures may be on their way.
+    let mut removed = use_signal(|| 0);
     let count = albums.len();
     rsx! {
         for (at, album) in albums.into_iter().enumerate() {
-            section { key: "{count}-{at}", class: "album",
+            section { key: "{removed}-{at}", class: "album",
                 div { class: "link-row",
                     Line { id: "part-{id}-album-{at}", label: "Name of the album", value: album.title, oninput: move |new| albums_of(parts, id, |albums| albums[at].title = new) }
                     if count > 1 {
-                        button { class: "plain", r#type: "button", "aria-label": "Remove this album", title: "Remove this album", onclick: move |_| albums_of(parts, id, |albums| drop(albums.remove(at))), Icon { name: "close" } }
+                        button { class: "plain", r#type: "button", "aria-label": "Remove this album", title: "Remove this album", disabled: arriving.is_for(id), onclick: move |_| { removed += 1; albums_of(parts, id, |albums| drop(albums.remove(at))); }, Icon { name: "close" } }
                     }
                 }
                 Line { id: "part-{id}-album-about-{at}", label: "About it", value: album.about, most: MAX_CAPTION, oninput: move |new| albums_of(parts, id, |albums| albums[at].about = new) }
@@ -774,16 +795,18 @@ fn song_name(file: &str) -> String {
 
 #[component]
 fn Records(id: u32, parts: Parts, records: Vec<Record>) -> Element {
+    let arriving = use_context::<Arriving>();
+    let mut removed = use_signal(|| 0);
     let count = records.len();
     rsx! {
         p { class: "quiet", "Songs of your own, or ones you may share." }
         for (at, record) in records.into_iter().enumerate() {
-            section { key: "{count}-{at}", class: "album",
+            section { key: "{removed}-{at}", class: "album",
                 div { class: "link-row",
                     Line { id: "part-{id}-record-{at}", label: "Name of the album", value: record.title, oninput: move |new| records_of(parts, id, |records| records[at].title = new) }
                     Line { id: "part-{id}-year-{at}", label: "Year", value: record.year.map(|year| year.to_string()).unwrap_or_default(), oninput: move |new: String| records_of(parts, id, |records| records[at].year = new.trim().parse().ok().filter(|year| (1000..=2200).contains(year))) }
                     if count > 1 {
-                        button { class: "plain", r#type: "button", "aria-label": "Remove this album", title: "Remove this album", onclick: move |_| records_of(parts, id, |records| drop(records.remove(at))), Icon { name: "close" } }
+                        button { class: "plain", r#type: "button", "aria-label": "Remove this album", title: "Remove this album", disabled: arriving.is_for(id), onclick: move |_| { removed += 1; records_of(parts, id, |records| drop(records.remove(at))); }, Icon { name: "close" } }
                     }
                 }
                 Line { id: "part-{id}-record-about-{at}", label: "About it", value: record.about, most: MAX_CAPTION, oninput: move |new| records_of(parts, id, |records| records[at].about = new) }
@@ -873,6 +896,14 @@ pub struct Got {
 #[derive(Clone, Copy)]
 pub struct Arriving(pub Signal<BTreeSet<String>>);
 
+impl Arriving {
+    /// Whether something is for this part of the page. What would take its button away waits until it is there.
+    pub fn is_for(self, part: u32) -> bool {
+        let start = format!("part-{part}-");
+        self.0.read().iter().any(|there| there.starts_with(&start))
+    }
+}
+
 /// A button that picks pictures or songs and hands each on once the server has it. With `crop`, a width by height and
 /// the most it is wide, someone chooses a part of it first.
 #[component]
@@ -880,6 +911,16 @@ pub fn Choose(id: &'static str, label: &'static str, #[props(default)] many: boo
     let app = use_app();
     let id = if element.is_empty() { id.to_owned() } else { element };
     let (mut files, cropping) = use_uploads_cropped(id.clone(), if many { 10 } else { 1 });
+    // One that fails says so beside the button. Who is in another tab by then hears of it too.
+    let away = try_use_context::<Away>();
+    let mut told = use_hook(|| CopyValue::new(BTreeSet::<u64>::new()));
+    use_effect(move || {
+        for (key, name, why) in files.read().iter().filter_map(|one| Some((one.key, &one.name, one.failed.as_ref()?))) {
+            if told.write().insert(key) && away.is_some_and(|Away(away)| *away.peek()) {
+                app.say_bad(format!("{name} didn't arrive: {why}"));
+            }
+        }
+    });
     let mut arriving = use_context::<Arriving>().0;
     use_effect({
         let id = id.clone();
