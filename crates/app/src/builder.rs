@@ -669,7 +669,10 @@ fn Look(style: Signal<Option<PageStyle>>) -> Element {
         }
         if let Some(now) = now.clone() {
             if contrast(&now.text, &now.block) < 4.5 || contrast(&now.link, &now.block) < 3.0 {
-                p { class: "wrong", role: "status", "Your text or links are hard to read on the parts. Pick colours that are further apart." }
+                p { class: "wrong", role: "status",
+                    "Your text or links are hard to read on the parts. Pick colours that are further apart. "
+                    button { class: "link", r#type: "button", onclick: move |_| set(&|style| readable(style)), "Fix it" }
+                }
             }
             div { class: "colors",
                 Color { id: "look-back", label: "Background", value: now.back.clone(), oninput: move |new: String| set(&|style| style.back.clone_from(&new)) }
@@ -695,6 +698,17 @@ fn Look(style: Signal<Option<PageStyle>>) -> Element {
         } else {
             p { class: "quiet", "Your page looks like the rest of the app. Pick a look to begin with, then change what you like about it." }
         }
+    }
+}
+
+/// Black or white for what is hard to read on the parts, whichever is further from them.
+fn readable(style: &mut PageStyle) {
+    let best = if contrast("#111111", &style.block) >= contrast("#ffffff", &style.block) { "#111111" } else { "#ffffff" };
+    if contrast(&style.text, &style.block) < 4.5 {
+        style.text = best.into();
+    }
+    if contrast(&style.link, &style.block) < 3.0 {
+        style.link = best.into();
     }
 }
 
@@ -932,6 +946,7 @@ fn links_of(parts: Parts, id: u32, work: impl FnOnce(&mut Vec<PageLink>)) {
 #[component]
 fn Links(id: u32, parts: Parts, links: Vec<PageLink>) -> Element {
     let count = links.len();
+    let moved = use_context::<Moved>().times(id);
     rsx! {
         // Keyed by how many there are, so that the fields are filled again after one is removed.
         for (at, link) in links.into_iter().enumerate() {
@@ -941,12 +956,12 @@ fn Links(id: u32, parts: Parts, links: Vec<PageLink>) -> Element {
                 Paint { value: link.color, onpick: move |new| links_of(parts, id, |links| links[at].color = new) }
                 ChooseEmote { at: link.emote.map(|file| file.media).unwrap_or_default(), onpick: move |new: Option<File>| links_of(parts, id, |links| links[at].emote = new) }
                 button { class: "plain", r#type: "button", "aria-label": "Remove this link", title: "Remove this link", onclick: move |_| links_of(parts, id, |links| drop(links.remove(at))), Icon { name: "close" } }
+                Order { parts, part: id, kind: "link", at: (0, at), all: vec![count], name: "link {at + 1}" }
             }
         }
         if count < MAX_PAGE_LINKS {
             button { class: "link", r#type: "button", onclick: move |_| links_of(parts, id, |links| links.push(no_link())), "Add a link" }
         }
-    let moved = use_context::<Moved>().times(id);
     }
 }
 
@@ -956,7 +971,6 @@ fn ChooseEmote(at: String, #[props(default)] open: bool, onpick: EventHandler<Op
     let app = use_app();
     let mut open = use_signal(|| open && at.is_empty());
     let all = use_memo(move || {
-                Order { parts, part: id, kind: "link", at: (0, at), all: vec![count], name: "link {at + 1}" }
         app.changed();
         emotes_of(app, None).into_iter().filter(|emote| emote.used.as_emote()).collect::<Vec<Emote>>()
     });
@@ -1021,6 +1035,9 @@ fn Albums(id: u32, parts: Parts, albums: Vec<Album>) -> Element {
     // Their fields are filled anew when one is removed, and not when one is added: pictures may be on their way.
     let mut removed = use_signal(|| 0);
     let count = albums.len();
+    let moved = use_context::<Moved>().times(id);
+    let pieces: Vec<usize> = albums.iter().map(|album| album.pieces.len()).collect();
+    let names: Vec<String> = albums.iter().enumerate().map(|(at, album)| name_or(&album.title, at)).collect();
     rsx! {
         for (at, album) in albums.into_iter().enumerate() {
             section { key: "{moved}-{removed}-{at}", class: "album", "data-drag": "album-{id}", "data-takes": "piece-{id}", "data-id": "0/{at}",
@@ -1029,15 +1046,13 @@ fn Albums(id: u32, parts: Parts, albums: Vec<Album>) -> Element {
                     if count > 1 {
                         button { class: "plain", r#type: "button", "aria-label": "Remove this album", title: "Remove this album", disabled: arriving.is_for(id), onclick: move |_| { removed += 1; albums_of(parts, id, |albums| drop(albums.remove(at))); }, Icon { name: "close" } }
                     }
+                    Order { parts, part: id, kind: "album", at: (0, at), all: vec![count], name: "album {at + 1}" }
                 }
                 Line { id: "part-{id}-album-about-{at}", label: "About it", value: album.about, most: MAX_CAPTION, oninput: move |new| albums_of(parts, id, |albums| albums[at].about = new) }
                 ul { class: "picked",
                     for (place, piece) in album.pieces.iter().cloned().enumerate() {
                         li { key: "{album.pieces.len()}-{place}-{piece.file.media}", "data-drag": "piece-{id}", "data-id": "{at}/{place}", OnePiece { id, parts, at, place, piece, pieces: pieces.clone(), names: names.clone() } }
                     }
-    let moved = use_context::<Moved>().times(id);
-    let pieces: Vec<usize> = albums.iter().map(|album| album.pieces.len()).collect();
-    let names: Vec<String> = albums.iter().enumerate().map(|(at, album)| name_or(&album.title, at)).collect();
                 }
                 Choose { id: "gallery", element: "part-{id}-pictures-{at}", label: "Add pictures", many: true, onpicked: move |got: Got| albums_of(parts, id, |albums| if let Some(album) = albums.get_mut(at) { album.pieces.push(Piece { file: got.file, title: String::new(), about: String::new(), tags: vec![], mature: false }) }) }
             }
@@ -1046,7 +1061,6 @@ fn Albums(id: u32, parts: Parts, albums: Vec<Album>) -> Element {
             button { class: "link", r#type: "button", onclick: move |_| albums_of(parts, id, |albums| albums.push(no_album())), "Add an album" }
         }
     }
-                    Order { parts, part: id, kind: "album", at: (0, at), all: vec![count], name: "album {at + 1}" }
 }
 
 #[component]
@@ -1062,28 +1076,14 @@ fn OnePiece(id: u32, parts: Parts, at: usize, place: usize, piece: Piece, pieces
             Line { id: field("tags"), label: "Tags, with commas between", value: piece.tags.join(", "), oninput: move |new: String| with(&|piece| piece.tags = tags(&new)) }
             Switch { label: "Mature", hint: "Covered until someone presses it, and hidden from people who aren't signed in.", on: piece.mature, onchange: move |on| with(&|piece| piece.mature = on) }
         }
-        button { class: "link", r#type: "button", "aria-label": "Remove picture {place + 1}", onclick: move |_| albums_of(parts, id, |albums| drop(albums[at].pieces.remove(place))), "Remove" }
-    }
-}
-
-fn records_of(parts: Parts, id: u32, work: impl FnOnce(&mut Vec<Record>)) {
-    change(parts, id, |block| if let PageBlock::Music { records, .. } = block { work(records) });
-}
-
-/// What a song is called by its file: without the ending and what players put for spaces.
-fn song_name(file: &str) -> String {
-    let name = file.rsplit_once('.').map_or(file, |(name, _)| name).replace('_', " ");
-    let name: String = name.trim().chars().take(MAX_LINE_LENGTH).collect();
-    if name.is_empty() { "A song".into() } else { name }
-}
         div { class: "row",
             InAlbum { id, parts, kind: "piece", at: (at, place), names, label: "Album of picture {place + 1}" }
             Order { parts, part: id, kind: "piece", at: (at, place), all: pieces, name: "picture {place + 1}" }
         }
+        button { class: "link", r#type: "button", "aria-label": "Remove picture {place + 1}", onclick: move |_| albums_of(parts, id, |albums| drop(albums[at].pieces.remove(place))), "Remove" }
+    }
+}
 
-#[component]
-fn Records(id: u32, parts: Parts, records: Vec<Record>) -> Element {
-    let arriving = use_context::<Arriving>();
 /// What an album is called where one is chosen.
 fn name_or(title: &str, at: usize) -> String {
     if title.trim().is_empty() { format!("Album {}", at + 1) } else { title.trim().to_owned() }
@@ -1107,8 +1107,25 @@ fn InAlbum(id: u32, parts: Parts, kind: &'static str, at: (usize, usize), names:
     }
 }
 
+fn records_of(parts: Parts, id: u32, work: impl FnOnce(&mut Vec<Record>)) {
+    change(parts, id, |block| if let PageBlock::Music { records, .. } = block { work(records) });
+}
+
+/// What a song is called by its file: without the ending and what players put for spaces.
+fn song_name(file: &str) -> String {
+    let name = file.rsplit_once('.').map_or(file, |(name, _)| name).replace('_', " ");
+    let name: String = name.trim().chars().take(MAX_LINE_LENGTH).collect();
+    if name.is_empty() { "A song".into() } else { name }
+}
+
+#[component]
+fn Records(id: u32, parts: Parts, records: Vec<Record>) -> Element {
+    let arriving = use_context::<Arriving>();
     let mut removed = use_signal(|| 0);
     let count = records.len();
+    let moved = use_context::<Moved>().times(id);
+    let songs: Vec<usize> = records.iter().map(|record| record.tracks.len()).collect();
+    let names: Vec<String> = records.iter().enumerate().map(|(at, record)| name_or(&record.title, at)).collect();
     rsx! {
         p { class: "quiet", "Songs of your own, or ones you may share." }
         for (at, record) in records.into_iter().enumerate() {
@@ -1119,13 +1136,11 @@ fn InAlbum(id: u32, parts: Parts, kind: &'static str, at: (usize, usize), names:
                     if count > 1 {
                         button { class: "plain", r#type: "button", "aria-label": "Remove this album", title: "Remove this album", disabled: arriving.is_for(id), onclick: move |_| { removed += 1; records_of(parts, id, |records| drop(records.remove(at))); }, Icon { name: "close" } }
                     }
+                    Order { parts, part: id, kind: "record", at: (0, at), all: vec![count], name: "album {at + 1}" }
                 }
                 Line { id: "part-{id}-record-about-{at}", label: "About it", value: record.about, most: MAX_CAPTION, oninput: move |new| records_of(parts, id, |records| records[at].about = new) }
                 div { class: "row",
                     if let Some(cover) = record.cover.clone() {
-    let moved = use_context::<Moved>().times(id);
-    let songs: Vec<usize> = records.iter().map(|record| record.tracks.len()).collect();
-    let names: Vec<String> = records.iter().enumerate().map(|(at, record)| name_or(&record.title, at)).collect();
                         Picture { key: "{cover.media}", file: cover, wide: 56, high: 56 }
                     }
                     Choose { id: "cover", element: "part-{id}-cover-{at}", label: "Choose a cover", crop: (1.0, 600), onpicked: move |got: Got| records_of(parts, id, |records| if let Some(record) = records.get_mut(at) { record.cover = Some(got.file) }) }
@@ -1136,10 +1151,11 @@ fn InAlbum(id: u32, parts: Parts, kind: &'static str, at: (usize, usize), names:
                 ol { class: "songs",
                     for (place, track) in record.tracks.iter().cloned().enumerate() {
                         li { key: "{record.tracks.len()}-{place}-{track.file.media}", class: "link-row", "data-drag": "song-{id}", "data-id": "{at}/{place}",
-                    Order { parts, part: id, kind: "record", at: (0, at), all: vec![count], name: "album {at + 1}" }
                             Line { id: "part-{id}-{at}-song-{place}", label: "Song {place + 1}", value: track.title, oninput: move |new| records_of(parts, id, |records| records[at].tracks[place].title = new) }
                             Line { id: "part-{id}-{at}-by-{place}", label: "By", value: track.artist, oninput: move |new| records_of(parts, id, |records| records[at].tracks[place].artist = new) }
                             button { class: "plain", r#type: "button", "aria-label": "Remove song {place + 1}", title: "Remove this song", onclick: move |_| records_of(parts, id, |records| drop(records[at].tracks.remove(place))), Icon { name: "close" } }
+                            InAlbum { id, parts, kind: "song", at: (at, place), names: names.clone(), label: "Album of song {place + 1}" }
+                            Order { parts, part: id, kind: "song", at: (at, place), all: songs.clone(), name: "song {place + 1}" }
                         }
                     }
                 }
@@ -1154,8 +1170,6 @@ fn InAlbum(id: u32, parts: Parts, kind: &'static str, at: (usize, usize), names:
 }
 
 #[component]
-                            InAlbum { id, parts, kind: "song", at: (at, place), names: names.clone(), label: "Album of song {place + 1}" }
-                            Order { parts, part: id, kind: "song", at: (at, place), all: songs.clone(), name: "song {place + 1}" }
 fn Friends(id: u32, parts: Parts, people: Vec<Person>) -> Element {
     let known = use_hook(|| Rc::new(people.clone()));
     let chosen = use_signal(|| people.iter().map(|person| Account { id: person.account, name: person.name.clone() }).collect::<Vec<_>>());
@@ -1170,6 +1184,7 @@ fn Friends(id: u32, parts: Parts, people: Vec<Person>) -> Element {
             people.extend(new);
         });
     });
+    let word = if people.len() > 1 { "" } else { "On your page" };
     rsx! {
         p { class: "quiet", "Up to {MAX_FRIENDS}. Others see those who follow you back." }
         InOrder { parts, part: id, kind: "friend", names: people.iter().map(called).collect::<Vec<_>>() }
@@ -1185,7 +1200,6 @@ fn Spaces(id: u32, parts: Parts, spaces: Vec<PageSpace>) -> Element {
     let mut all = spaces.clone();
     for space in app.look(|store| store.spaces()).into_iter().filter(|space| space.public) {
         if all.iter().all(|there| there.space != space.id) {
-    let word = if people.len() > 1 { "" } else { "On your page" };
             all.push(PageSpace { space: space.id, name: space.name, server: space.server.filter(|server| *server != home) });
         }
     }
@@ -1194,6 +1208,7 @@ fn Spaces(id: u32, parts: Parts, spaces: Vec<PageSpace>) -> Element {
         if all.is_empty() {
             p { class: "quiet", "You're in no public Space." }
         }
+        InOrder { parts, part: id, kind: "space", names: spaces.iter().map(|space| space.name.clone()).collect::<Vec<_>>() }
         for space in all {
             Switch { key: "{space.space}", label: space.name.clone(), on: spaces.iter().any(|there| there.space == space.space),
                 onchange: move |on| change(parts, id, |block| if let PageBlock::Spaces { spaces, .. } = block {
@@ -1208,7 +1223,6 @@ fn Spaces(id: u32, parts: Parts, spaces: Vec<PageSpace>) -> Element {
 }
 
 // --- What the fields are made of ----------------------------------------------------------------------------
-        InOrder { parts, part: id, kind: "space", names: spaces.iter().map(|space| space.name.clone()).collect::<Vec<_>>() }
 
 /// A file that the server has, and how long it plays.
 #[derive(Debug, Clone, PartialEq)]
@@ -1356,6 +1370,15 @@ mod tests {
     fn every_look_is_sane_and_reads_well() {
         for (name, look) in looks() {
             assert!(look.is_sane() && contrast(&look.text, &look.block) >= 4.5 && contrast(&look.link, &look.block) >= 3.0, "{name}");
+        }
+    }
+
+    #[test]
+    fn any_look_can_be_made_to_read_well() {
+        for block in ["#000000", "#777777", "#808080", "#ff0000", "#ffffff", "#5ab0ff"] {
+            let mut look = PageStyle { block: block.into(), text: block.into(), link: block.into(), ..PageStyle::default() };
+            readable(&mut look);
+            assert!(contrast(&look.text, block) >= 4.5 && contrast(&look.link, block) >= 3.0, "{block}");
         }
     }
 
