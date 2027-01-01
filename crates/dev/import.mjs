@@ -63,6 +63,13 @@ try {
   server = await start('import', { PURRLOR_DOMAIN: 'cats.test', PURRLOR_OLD_NAME: DOMAIN, PURRLOR_OLD_APP: 'on', PURRLOR_OLD_SERVER: old, PURRLOR_OLD_TOKEN: token, PURRLOR_WEB: join(import.meta.dirname, '../target/web') });
   assert.match(bring().said, /the server is running/, 'it leaves a running server alone');
   await server.down();
+  // Someone signed up under a name from there. docs/importing.md has these two lines, under "If a name is taken".
+  server.sql("insert into accounts (id, name, password) values (gen_random_uuid(), 'nova', 'x'); insert into server_audit (by, action, about) select null, 'account created', id from accounts where name = 'nova'");
+  const clash = bring();
+  assert(!clash.fine);
+  assert.match(clash.said, new RegExp(`somebody made an account here with them: nova \\(is @nova:${DOMAIN} there\\)`), 'it says which name, and whose it is');
+  server.sql("delete from server_audit where by = (select id from accounts where name = 'nova') or about = (select id from accounts where name = 'nova')");
+  server.sql("delete from accounts where name = 'nova'");
   const first = bring();
   console.log(first.said);
   assert(first.fine, 'the numbers add up');
@@ -136,7 +143,28 @@ try {
   same(`select a.name, p.text from post_mutes m join accounts a on a.id = m.account join posts p on p.id = m.post`, ['mochi|My very first post'], 'muted posts');
   same(`select a.name, m.text, r.at > 1790000000000 from reminders r join accounts a on a.id = r.account join messages m on m.id = r.message`, ['luna|Look, a sunset|t'], 'reminders');
   same(`select a.name, p.name from follows f join accounts a on a.id = f.account join accounts p on p.id = f.person order by 2, 1`, ['ghost|mochi', 'luna|mochi'], 'follows');
-  same(`select s.state, s.typing, s.receipts from statuses s join accounts a on a.id = s.account`, ['online|purring|t'], 'what one does in place of typing');
+  same(`select a.name, s.state, s.text, s.typing, s.receipts from statuses s join accounts a on a.id = s.account order by 1`, ['luna|online|Chasing a moth||t', 'mochi|online||purring|t'], 'what one says of oneself, and does in place of typing');
+  same(`select a.name, b.name from blocks k join accounts a on a.id = k.account join accounts b on b.id = k.blocked`, ['luna|nova'], 'blocks');
+  same(`select r.reason, a.name, r.author_name, r.author = (select id from accounts where '@' || name || ':cats.test' = r.author_name), r.place, r.text, r.done_by, r.outcome, r.done_at > r.at, s.name from reports r join accounts a on a.id = r.by join spaces s on s.id = r.space where r.at = 1790000000000 order by 1`, [
+    'Because of comment|mochi|@luna:cats.test|t|a comment · everyone|So cute|@mochi:cats.test|dismissed|t|Cat Café',
+    'Because of open|felix_cat|@luna:cats.test|t|#general · Cat Café|Thank you so much!||||Cat Café',
+    'Because of over|felix_cat|@luna:cats.test|t|#general · Cat Café|A typo|@luna:cats.test|deleted|t|Cat Café',
+    'Because of post|luna|@mochi:cats.test|t|a post · everyone|||||Cat Café',
+    'Found by the list of blocked words: Because of word|mochi|@luna:cats.test|t|#general · Cat Café|catnip!||||Cat Café',
+  ], 'reports: open ones are open, and settled ones say who did what');
+  // They lead to what was reported: these are the IDs in what each is about.
+  same(`select r.reason from reports r where exists (select from messages m where position(m.id::text::bytea in r.about) > 0) or exists (select from comments c where position(c.id::text::bytea in r.about) > 0 and position(c.post::text::bytea in r.about) > 0) or exists (select from posts p where p.title = 'Many colours' and position(p.id::text::bytea in r.about) > 0) order by 1`, ['Because of comment', 'Because of open', 'Because of post', 'Found by the list of blocked words: Because of word'], 'what they are about is here');
+  const counted = (what, there, here, ...why) => {
+    const lines = first.said.split('\n');
+    const at = lines.findIndex((line) => line.startsWith(what.padEnd(22)));
+    const end = lines.findIndex((line, index) => index > at && !/^ +-?\+?\d+  /.test(line));
+    assert.deepEqual([lines[at]?.slice(what.length).trim().split(/ +/).slice(0, 2), lines.slice(at + 1, end).map((line) => line.trim())], [[`${there}`, `${here}`], why], what);
+  };
+  counted('DMs and groups', 3, 0, '-1  channels taken out of their Space: people bring them along themselves', '-2  people bring theirs along themselves');
+  counted('reports', 8, 5, '-1  of people of other servers', '-1  put there by someone who is no moderator', '-1  there twice');
+  counted('posts', 9, 6, '-1  reposts of a comment without a word of their own: only posts can be reposted here', '-1  reposts of what is gone or on another server', '-1  reposts of what was posted in a Space, outside of it and without a word of their own: here it stays in there');
+  counted('status texts', 1, 1);
+  counted('page drafts', 1, 1);
   same(`select display, bio, color, avatar is not null, banner is not null, page is not null from profiles p join accounts a on a.id = p.account where a.name = 'mochi'`, ['Mochi the Cat|Naps a lot.|#ffb547|t|t|t'], 'the profile');
   same(`select name, public_page, public_hidden from accounts where public_page or public_hidden or name like 'felix%' order by name`, ['felix_cat|f|f', 'luna|t|t', 'mochi|t|f'], 'whose page is public, and who is hidden');
   same(`select a.name, c.likes from comment_likes l join accounts a on a.id = l.account join comments c on c.id = l.comment`, ['felix_cat|1'], 'a like of a comment');
@@ -156,11 +184,66 @@ try {
   const dump = () => server.sql(`select 'account', id, name from accounts union all select 'space', id, name from spaces union all select 'role', id, name from roles union all select 'channel', id, name from channels
     union all select 'emote', id, name from emotes union all select 'message ' || n || by, id, md5(text || coalesce(encode(marks, 'hex'), '') || coalesce(encode(files, 'hex'), '')) from messages union all select 'post ' || n, id, text from posts union all select 'comment ' || n, id, text from comments order by 1, 2`);
   const before = dump();
+  // What happens by itself as people look around is no reason not to.
+  server.sql(`update accounts set welcomed = true; update posts set views = views + 1; update reminders set rung = true;
+    insert into sessions (id, account, token, app) select gen_random_uuid(), id, '\\x00', 'Test' from accounts where name = 'luna'`);
   const second = bring();
   assert(second.fine, second.said);
   assert.equal(second.said, first.said, 'the same numbers');
   assert.equal(dump(), before, 'and the same of everything');
+  server.sql('delete from sessions');
   told('imported again, with the same result');
+
+  // ---- After people did something ----
+  const id = (name) => `(select id from accounts where name = '${name}')`;
+  for (const [what, done, undone] of [
+    ['comments', `update comments set text = text || '!'`, `update comments set text = left(text, -1)`],
+    ['likes', `insert into comment_likes (comment, account, at) select id, ${id('nova')}, 1 from comments`, `delete from comment_likes where account = ${id('nova')}`],
+    ['profiles and pages', `update profiles set bio = bio || '!'`, `update profiles set bio = left(bio, -1)`],
+    ['profiles and pages', `update accounts set public_page = false where name = 'mochi'`, `update accounts set public_page = true where name = 'mochi'`],
+    ['guestbooks', `insert into guestbook (id, account, by, text, at) select gen_random_uuid(), ${id('mochi')}, ${id('nova')}, 'Me too', 1`, `delete from guestbook where text = 'Me too'`],
+    ['whom they follow', `insert into follows values (${id('nova')}, ${id('mochi')})`, `delete from follows where account = ${id('nova')}`],
+    ['whom they no longer block', `delete from blocks`, `insert into blocks values (${id('luna')}, ${id('nova')}, true)`],
+    ['status texts', `update statuses set text = text || '!'`, `update statuses set text = left(text, -1)`],
+    ['saved messages and reminders', `update reminders set at = at + 1`, `update reminders set at = at - 1`],
+    ['what they chose in the settings', `update accounts set preview_dms = not preview_dms`, `update accounts set preview_dms = not preview_dms`],
+    ['commissions', `insert into commission_waits (account, artist) values (${id('nova')}, ${id('mochi')})`, `delete from commission_waits where account = ${id('nova')}`],
+    ['emotes for everyone and badges', `update server_emotes set hidden = not hidden`, `update server_emotes set hidden = not hidden`],
+    ['reports', `update reports set outcome = 'hidden' where done_at is null`, `update reports set outcome = null where done_at is null`],
+    ['what was written and changed in the Spaces that came along', `insert into space_audit (space, at, by, action, about, detail) select id, 1, '', 'space.words', '', '' from spaces`, `delete from space_audit`],
+    ['posts', `update posts set text = text || '!' where title is not null`, `update posts set text = left(text, -1) where title is not null`],
+  ]) {
+    server.sql(done);
+    const { fine, said } = bring();
+    // It is a server that has taken the old one's place, where nothing makes it do it.
+    assert(!fine && said.includes(`would take what they did since: ${what}. `), `${what}: ${said}`);
+    server.sql(undone);
+  }
+  server.sql(`update profiles set bio = 'Written here'; insert into blocks (account, blocked) values (${id('mochi')}, ${id('luna')}); update accounts set public_page = false where name = 'mochi'; update reports set done_at = 1, done_by = '@luna:cats.test', outcome = 'hidden' where done_at is null`);
+  assert.match(bring('again').said, /PURRLOR_OLD_APP is on/, 'not even when told to, once people live here');
+  server.set({ PURRLOR_OLD_APP: 'off' });
+  assert.match(bring().said, /say `again`/);
+  const third = bring('again');
+  assert(third.fine, third.said);
+  assert.equal(dump(), before, 'everything is as it was there');
+  same(`select bio from profiles p join accounts a on a.id = p.account where a.name = 'mochi'`, ['Naps a lot.'], 'what was done here is gone');
+  same(`select count(*), count(done_at) from reports`, ['5|2'], 'and open reports are open again');
+  const stays = () => {
+    same(`select a.name, b.name from blocks k join accounts a on a.id = k.account join accounts b on b.id = k.blocked order by 1`, ['luna|nova', 'mochi|luna'], 'but who was blocked here is blocked');
+    same(`select a.name, p.name from follows f join accounts a on a.id = f.account join accounts p on p.id = f.person`, ['ghost|mochi'], 'and follows nobody who did that');
+    same(`select name from accounts where public_page`, ['luna'], 'and a page that was switched off here is off');
+  };
+  stays();
+  assert.match(third.said, /-1  ended by a block made here/);
+  const fourth = bring();
+  assert.equal(fourth.said, third.said, 'nobody did anything since');
+  stays();
+  server.sql(`delete from blocks where not brought; update accounts set public_page = true where name = 'mochi'`);
+  const fifth = bring('again');
+  assert.equal(fifth.said.slice(fifth.said.indexOf('accounts ')), first.said.slice(first.said.indexOf('accounts ')), 'without those it is all as the first time');
+  same(`select name from accounts where public_page order by 1`, ['luna', 'mochi'], 'and a page that was switched on again is on');
+  server.set({ PURRLOR_OLD_APP: 'on' });
+  told('people did something, and that stops it, or stays where it has to');
 
   // ---- People come ----
   await server.up();
@@ -235,6 +318,14 @@ try {
   await luna.getByLabel('Password', { exact: true }).waitFor();
   await luna.context().close();
   told('who is signed in there is signed in here, and what they left in the browser comes along');
+
+  // Signing in and looking around is nothing that an import takes away.
+  await server.down();
+  const looked = bring();
+  assert(looked.fine, looked.said);
+  await server.up();
+  server.sql('update accounts set welcomed = true');
+  told('and imported once more after that');
 
   const hook = (secret) => fetch(`${server.origin}/api/webhooks/${encodeURIComponent(there.general)}/w1/${secret}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ content: 'Build 43 passed' }) });
   assert.equal((await hook('wrong')).status, 404);

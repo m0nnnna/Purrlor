@@ -5,7 +5,8 @@
 #
 # The old server isn't touched: a second one starts here on a copy of its data, which nobody else can reach. It can be
 # run again with a newer backup, and replaces what the last run brought. Once people have used this server, that takes
-# `again` after the backup, since what they did in what came along is lost.
+# `again` after the backup, since what they did in what came along is lost. Never do that after the switch: from then on
+# people write here only.
 #
 # The copy stays: whoever signs in here for the first time uses their old password, and it is asked whether that is
 # right. Set OLD_IMAGE to the old server's image if it isn't the newest one.

@@ -306,6 +306,7 @@ say "The first admin"
 # ---------------------------------------------------------------------------
 
 if compose exec -T purrlor purrlor-server status </dev/null | grep -Eq '^admins +0$'; then
+  echo "  If people are to come over from the Matrix Purrlor: a name that nobody has there, yours neither."
   ask SETUP_ADMIN "Name for your account (2 to 32 of a-z, 0-9, dot, dash, underscore)"
   if [ -z "${SETUP_ADMIN_PASSWORD:-}" ]; then
     [ -t 0 ] || die "Set SETUP_ADMIN_PASSWORD, or run this at a terminal."

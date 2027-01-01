@@ -44,7 +44,8 @@ and use the same relay, they find each other by themselves.
 3. **Read your Terms of Service.** `custom/terms.html` comes along with the backup, into `crates/deploy/custom/terms.html`. It was written about
    the old Purrlor, and some of it isn't so any more: private channels aren't end-to-end encrypted here, only DMs are. `crates/deploy/terms.html`, the sample, says what this one does. Once you
    have changed the terms here, no import touches them again; until then, each brings the old server's newest.
-4. Do both again some days later, with a new backup (`./import.sh <backup> again`, since people signed in). The first
+4. Do both again some days later, with a new backup (`./import.sh <backup>`, and with `again` after it if it says that people did
+   something here: it takes that away). The first
    numbers have to be at least as large as last time, and it shows how long the real one will take.
 
 Only go on when two of these were right. Note down how long the backup and the import took.
@@ -55,9 +56,10 @@ Only go on when two of these were right. Note down how long the backup and the i
    `deploy/setup.sh` sets it up: `crates/deploy/old/closing.conf` says where its two files go; then
    `nginx -t && systemctl reload nginx`. People can still read, sign in and move their messages, and get told why
    nothing can be written. **It stays closed from now on.**
-2. `sudo purrlor backup`, `./import.sh <backup> again`. The old server is away for a second or two while the copy is taken.
+2. `sudo purrlor backup`, `./import.sh <backup> again`: `again` takes away what was done here while trying it. The old server is away for a second or two while the copy is taken.
    **Compare** as before. If it isn't right, open the old server again (below) and find out why first.
 3. Set `PURRLOR_ORIGIN` of the new server to the address people know and `PURRLOR_OLD_APP=on`, and `docker compose up -d`.
+   **From here on never import `again`**: it would delete everything people do on the new server from now on. It refuses while that is on.
 4. **Point the address at the new server**: in the proxy, everything of that name goes to the port of the new one,
    with `X-Forwarded-For` set, connections that stay open, no buffering and bodies of 9 MB. Take away the locations of
    today's Purrlor below it (`/api/livekit/`, `/api/push/`, `/api/public/`, `/@…`), and include `crates/deploy/old/beside.conf` in their
@@ -83,7 +85,7 @@ separate downloads until the release that replaces them.
 Until people write on the new server, going back loses nothing: point the address at the old one again, take the
 `include` of `purrlor-closed.conf` out of its two server blocks, and reload nginx. Whoever had the new one open reloads the page. The old server was only ever read.
 After that, what was written on the new one stays there and doesn't come back to the old one. So decide within the
-first hours, not days.
+first hours, not days. To try again later, set `PURRLOR_OLD_APP=off` and import `again`: what was written on the new one meanwhile is gone then.
 
 ## Afterwards
 

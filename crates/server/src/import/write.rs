@@ -5,6 +5,7 @@ use purrlor_protocol::{
     Commission, MAX_JOBS, MAX_OFFER, MAX_OFFERS, MAX_OFFER_ABOUT, MAX_PLACES, MAX_PRICE, MAX_STAGE, MAX_STAGES, MAX_TAGGED, Offer, TAG_SCALE, Tagged, Taking, VideoList,
     Badge, Level, MAX_DIM, MAX_GIVEN, MAX_KEYWORD, MAX_KEYWORDS, Used, is_project,
     CalendarEvent, Coming, MAX_EVENT_PLACE, MAX_EVENT_TEXT, MAX_EVENT_TITLE, MAX_NEWS, Party, Plan, playable,
+    Account, MAX_REASON, MAX_STATUS, MAX_TYPING, Outcome, Reported,
     Addresses, Audience, File, Id, LogId, MAX_BIO, MAX_VOICE, MAX_WAVE, Voice, Hook, MAX_HOOK_NAME, hash_of, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_EMOTES, MAX_FOLLOWS, MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_CAPTION, MAX_FRIENDS, MAX_LINE_LENGTH, MAX_PAGE_SPACES, MAX_PEOPLE, MAX_PINS, MAX_REACTIONS, MAX_SIGNATURE, MAX_TAGS, MAX_TEXT, MAX_TITLE, MAX_WAIT, MAX_WORD, MAX_WORDS,
     Album, Background, Border, Effect, Fit, Font, Marks, Mentions, Page, PageBlock, PageDraft, PageLink, PageSpace, PageStyle, Permission, Person, Piece, Poll, Reaction, Record, Replies, Shows, Side, Stroke, Track, encode, is_color, is_page_link, is_reaction, shows,
     text::{self as written, Mention},
@@ -14,7 +15,7 @@ use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Value;
 use sqlx::{PgConnection, types::Uuid};
 
-use super::{Kept, Tally, id, old::{Event, RULES, Room, World, text}, say::{self, Words}, uuid};
+use super::{Kept, Tally, again, id, old::{self, Event, RULES, Room, World, text}, say::{self, Words}, uuid};
 use crate::{App, calendar, drafts, error::{Error, Result}, media, pages};
 
 pub const EMOTES: &str = "im.ponies.room_emotes";
@@ -25,6 +26,8 @@ const FILES: &str = "xyz.nekous.attachments";
 const SPOILER: &str = "page.codeberg.everypizza.msc4193.spoiler";
 pub const WEBHOOK: &str = "xyz.nekous.webhook";
 const EVENT: &str = "xyz.nekous.calendar_event";
+/// A page someone was changing and hadn't published.
+pub const DRAFT: &str = "xyz.nekous.profile_page_draft";
 const MODERATOR: i64 = 50;
 const ADMIN: i64 = 100;
 
@@ -86,7 +89,26 @@ struct Writer<'a> {
     spaces: HashMap<String, Id>,
     /// What wrote for webhooks in the old one: the accounts that Spaces had for calls.
     hooks: HashSet<&'a str>,
+    /// Who blocked whom here, and not in the old one.
+    blocked: HashSet<(Uuid, Uuid)>,
     tally: &'a mut Tally,
+}
+
+/// What everyone is called here. Those who can keep their name come first.
+pub fn names<'a>(people: impl IntoIterator<Item = &'a String>, was: &str) -> Vec<(&'a String, String)> {
+    let mut names: Vec<(&String, String)> = people.into_iter().map(|who| (who, say::name(who[1..].split(':').next().unwrap_or_default()))).collect();
+    names.sort_by_key(|(who, name)| (**who != format!("@{name}:{was}"), (*who).clone()));
+    let mut taken: HashSet<String> = HashSet::new();
+    for (_, name) in &mut names {
+        let mut number = 2;
+        while !taken.insert(name.clone()) {
+            let end = format!("_{number}");
+            name.truncate(32 - end.len());
+            name.push_str(&end);
+            number += 1;
+        }
+    }
+    names
 }
 
 pub async fn everything(app: &App, was: &str, world: &World, files: &HashMap<String, File>, kept: &Kept, tally: &mut Tally) -> Result<()> {
@@ -95,7 +117,7 @@ pub async fn everything(app: &App, was: &str, world: &World, files: &HashMap<Str
     let _keeping = app.files.keeping.read().await;
     let hooks = world.rooms.values().filter(|room| room.is_space() && world.people.contains_key(room.maker())).filter_map(|room| room.set("xyz.nekous.voice_server")["botUserId"].as_str()).collect();
     let mut tx = app.db.begin().await?;
-    let mut to = Writer { app, db: &mut tx, world, files, people: BTreeMap::new(), was, spaces: HashMap::new(), hooks, tally };
+    let mut to = Writer { app, db: &mut tx, world, files, people: BTreeMap::new(), was, spaces: HashMap::new(), hooks, blocked: HashSet::new(), tally };
     to.accounts().await?;
     to.clear().await?;
     for room in world.rooms.values().filter(|room| room.is_space()) {
@@ -108,13 +130,15 @@ pub async fn everything(app: &App, was: &str, world: &World, files: &HashMap<Str
     to.pages(kept).await?;
     to.posts(&kept.views, thumbnail).await?;
     to.pinned_posts().await?;
+    to.reports().await?;
     to.hearing().await?;
     to.library().await?;
     to.badges().await?;
     to.bugs(&kept.bugs).await?;
     to.count().await?;
     let counts = tally.json();
-    sqlx::query("insert into old_imports (counts, feed) select $1, last from feed_clock on conflict (only_row) do update set counts = $1, feed = excluded.feed, at = now()").bind(counts).execute(&mut *tx).await?;
+    let made = again::marks(&mut tx).await?;
+    sqlx::query("insert into old_imports (counts, feed, made) select $1, last, $2 from feed_clock on conflict (only_row) do update set counts = $1, feed = excluded.feed, made = $2, at = now()").bind(counts).bind(made).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -200,19 +224,7 @@ impl<'a> Writer<'a> {
     }
 
     async fn accounts(&mut self) -> Result<()> {
-        let mut taken: HashSet<String> = HashSet::new();
-        // Those who can keep their name come first.
-        let mut names: Vec<(&String, String)> = self.world.people.keys().map(|who| (who, say::name(who[1..].split(':').next().unwrap_or_default()))).collect();
-        names.sort_by_key(|(who, name)| (**who != format!("@{name}:{}", self.was), (*who).clone()));
-        for (who, name) in names {
-            let mut name = name;
-            let mut number = 2;
-            while !taken.insert(name.clone()) {
-                let end = format!("_{number}");
-                name.truncate(32 - end.len());
-                name.push_str(&end);
-                number += 1;
-            }
+        for (who, name) in names(self.world.people.keys(), self.was) {
             if format!("@{name}:{}", self.was) != *who {
                 tracing::warn!("{who} is called {name} here, since names have other rules");
             }
@@ -220,13 +232,8 @@ impl<'a> Writer<'a> {
         }
         self.tally.found("accounts", self.people.len());
         for (who, (account, name)) in &self.people.clone() {
-            let there: Option<Uuid> = sqlx::query_scalar("select id from accounts where name = $1 and id <> $2").bind(name).bind(account.0).fetch_optional(&mut *self.db).await?;
-            if there.is_some() {
-                // Whoever signed up as this here must not get what belongs to someone else.
-                return Err(Error::ours(format!("someone signed up here as {name}, which is a name of the old server. Import into a server nobody has used.")));
-            }
             sqlx::query("insert into accounts (id, name, password) values ($1, $2, '') on conflict (id) do update set name = $2").bind(account.0).bind(name).execute(&mut *self.db).await?;
-            sqlx::query("insert into old_people (account, name) values ($1, $2) on conflict (account) do nothing").bind(account.0).bind(who).execute(&mut *self.db).await?;
+            sqlx::query("insert into old_people (account, name, page_on) values ($1, $2, false) on conflict (account) do nothing").bind(account.0).bind(who).execute(&mut *self.db).await?;
             self.log(LogId::Account(*account), 0).await?;
         }
         Ok(())
@@ -242,11 +249,16 @@ impl<'a> Writer<'a> {
 
     /// Takes out what an earlier run brought.
     async fn clear(&mut self) -> Result<()> {
+        // Before those go: a report of no Space is one for the admins.
+        sqlx::query("delete from reports using old_spaces where old_spaces.space = reports.space").execute(&mut *self.db).await?;
         sqlx::query("delete from spaces using old_spaces where old_spaces.space = spaces.id").execute(&mut *self.db).await?;
         let people: Vec<Uuid> = self.people.values().map(|(id, _)| id.0).collect();
-        for table in ["posts", "follows", "commission_waits", "commission_agreed", "blocks", "profile_media", "profiles", "guestbook", "old_data", "statuses", "saved", "reminders", "hearing", "feed_pictures", "post_mutes", "server_emotes", "badge_given", "page_drafts", "draft_media", "old_links"] {
+        for table in ["posts", "follows", "commission_waits", "commission_agreed", "profile_media", "profiles", "guestbook", "old_data", "statuses", "saved", "reminders", "hearing", "feed_pictures", "post_mutes", "server_emotes", "badge_given", "page_drafts", "draft_media", "old_links"] {
             sqlx::query(sqlx::AssertSqlSafe(format!("delete from {table} where account = any($1)"))).bind(&people).execute(&mut *self.db).await?;
         }
+        // Whoever blocked someone here goes on not seeing them, and being left alone by them.
+        sqlx::query("delete from blocks where brought").execute(&mut *self.db).await?;
+        self.blocked = sqlx::query_as("select account, blocked from blocks").fetch_all(&mut *self.db).await?.into_iter().collect();
         Ok(())
     }
 
@@ -437,7 +449,7 @@ impl<'a> Writer<'a> {
 
     async fn channel(&mut self, space: Id, parent: &Room, room: &Room, category: Option<Id>, position: i64, roles: &[(i64, Id)]) -> Result<()> {
         let channel = id(&room.id);
-        let voice = room.set("xyz.nekous.channel_type")["type"] == "voice" || room.set("m.room.create")["type"] == "org.matrix.msc3417.call";
+        let voice = room.set("xyz.nekous.channel_type")["type"] == "voice" || room.set("m.room.create")["type"] == old::CALL;
         let settings = room.set("xyz.nekous.channel_settings");
         let name = Some(say::cut(text(room.set("m.room.name"), &["name"]), 100)).filter(|name| !name.is_empty()).unwrap_or("channel".into());
         // The same channel can be in two Spaces, and goes to the first.
@@ -889,16 +901,9 @@ impl<'a> Writer<'a> {
 
     /// The rooms that are neither a Space's nor someone's posts: DMs and groups.
     fn others(&mut self) {
-        let mut linked: HashSet<&str> = HashSet::new();
-        for space in self.world.rooms.values().filter(|room| room.is_space()) {
-            linked.extend(space.all("m.space.child").into_iter().filter_map(|link| link.key.as_deref()));
-        }
-        for room in self.world.rooms.values().filter(|room| !room.is_space() && room.feed().is_none() && !linked.contains(room.id.as_str())) {
-            // Reports are kept in one of these too, and the server has one for its admins.
-            if room.set("m.room.create")["type"].is_null() && !room.maker().starts_with("@conduit:") {
-                self.tally.found("DMs and groups", 1);
-                self.tally.left("DMs and groups", "people bring theirs along themselves");
-            }
+        for (_, once) in self.world.apart() {
+            self.tally.found("DMs and groups", 1);
+            self.tally.left("DMs and groups", if once { "channels taken out of their Space: people bring them along themselves" } else { "people bring theirs along themselves" });
         }
     }
 
@@ -914,6 +919,7 @@ impl<'a> Writer<'a> {
             self.tally.found("follows", people.len());
             for (count, who) in people.into_iter().enumerate() {
                 match self.local(who) {
+                    Some(them) if self.blocked.contains(&(me, them)) || self.blocked.contains(&(them, me)) => self.tally.left("follows", "ended by a block made here"),
                     Some(them) if them != me && (count as i64) < MAX_FOLLOWS => self.pair("insert into follows (account, person) values ($1, $2) on conflict do nothing", me, them).await?,
                     _ => self.tally.left("follows", self.missing(who)),
                 }
@@ -930,7 +936,8 @@ impl<'a> Writer<'a> {
             for who in person.kept["m.ignored_user_list"]["ignored_users"].as_object().into_iter().flatten().map(|(who, _)| who) {
                 self.tally.found("blocks", 1);
                 match self.local(who) {
-                    Some(them) if them != me => self.pair("insert into blocks (account, blocked) values ($1, $2) on conflict do nothing", me, them).await?,
+                    Some(them) if self.blocked.contains(&(me, them)) => self.tally.left("blocks", "made here too, and that one stays"),
+                    Some(them) if them != me => self.pair("insert into blocks (account, blocked, brought) values ($1, $2, true) on conflict do nothing", me, them).await?,
                     _ => self.tally.left("blocks", self.missing(who)),
                 }
             }
@@ -1061,19 +1068,28 @@ impl<'a> Writer<'a> {
             sqlx::query("insert into profiles (account, display, bio, color, avatar, banner, page, style, brought) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)")
                 .bind(me).bind(crate::embed::html::line(text_of(profile, "displayname"), MAX_DISPLAY)).bind(say::cut(text_of(profile, "xyz.nekous.bio"), MAX_BIO)).bind(color)
                 .bind(avatar.as_ref().map(File::hash)).bind(banner.as_ref().map(encode)).bind((!page.0.is_empty()).then(|| encode(&page))).bind(style.as_ref().map(encode)).bind(brought).execute(&mut *self.db).await?;
-            let typing = crate::embed::html::line(text_of(profile, "xyz.nekous.typing_verb"), purrlor_protocol::MAX_TYPING);
-            if !typing.is_empty() {
-                sqlx::query("insert into statuses (account, state, text, typing, receipts) values ($1, 'online', '', $2, true)").bind(me).bind(typing).execute(&mut *self.db).await?;
+            let typing = crate::embed::html::line(text_of(profile, "xyz.nekous.typing_verb"), MAX_TYPING);
+            let status = crate::embed::html::line(&person.status, MAX_STATUS);
+            self.tally.found("status texts", usize::from(!status.is_empty()));
+            if !typing.is_empty() || !status.is_empty() {
+                sqlx::query("insert into statuses (account, state, text, typing, receipts) values ($1, 'online', $2, $3, true)").bind(me).bind(status).bind(typing).execute(&mut *self.db).await?;
             }
             let shown = pages::files_of(avatar.as_ref().map(File::hash), banner.as_ref(), &page, style.as_ref());
             pages::keep_files(&mut *self.db, me, &shown).await?;
             // What they were still building, unless it is what everyone sees.
-            let draft = &person.kept["xyz.nekous.profile_page_draft"];
+            let draft = &person.kept[DRAFT];
+            if draft["page"].is_object() {
+                self.tally.found("page drafts", 1);
+            }
             if let Some(room) = last.filter(|_| draft["page"]["version"].is_number()) {
                 let draft = PageDraft { page: self.page(&draft["page"], room), style: self.style(&draft["page"]["style"]).map(Box::new), at: draft["updated_ts"].as_i64().unwrap_or(0).max(0), files: Addresses::default() };
                 if draft.page != page || draft.style.as_deref() != style.as_ref() {
                     drafts::keep(self.app, &mut *self.db, Id(me), &draft).await?;
+                } else {
+                    self.tally.left("page drafts", "the same as the page everyone sees");
                 }
+            } else if draft["page"].is_object() {
+                self.tally.left("page drafts", "of someone without a page, or made by another app");
             }
         }
         Ok(())
@@ -1126,6 +1142,85 @@ impl<'a> Writer<'a> {
         self.people.values().find(|(id, _)| id.0 == account).map(|(_, name)| name.trim_start_matches('@').split(':').next().unwrap_or_default().to_owned()).unwrap_or_default()
     }
 
+    /// What was reported to the moderators of a Space, and what they did about it.
+    async fn reports(&mut self) -> Result<()> {
+        const WHAT: &str = "reports";
+        let world = self.world;
+        for list in world.rooms.values().filter(|room| room.is_reports()) {
+            let of = world.rooms.values().find(|room| room.is_space() && room.set("xyz.nekous.moderation")["review_room"] == list.id.as_str());
+            let space = of.and_then(|room| self.spaces.get(&room.id)).copied();
+            let space_name: Option<String> = match space {
+                Some(space) => sqlx::query_scalar("select name from spaces where id = $1").bind(space.0).fetch_optional(&mut *self.db).await?,
+                None => None,
+            };
+            // Only what moderators put in there was shown.
+            let counts = |event: &Event| !event.gone && list.level(&event.by) >= MODERATOR;
+            // The last word on each counts.
+            let mut done: HashMap<&str, (Outcome, &Event)> = HashMap::new();
+            for event in list.history.iter().filter(|event| event.kind == "xyz.nekous.report_resolution" && counts(event)) {
+                let outcome = Outcome::from_name(text_of(&event.content, "action"));
+                if let Some(report) = event.about("m.reference").filter(|_| outcome != Outcome::Unknown) {
+                    done.insert(report, (outcome, event));
+                }
+            }
+            let mut seen = HashSet::new();
+            for event in list.history.iter().filter(|event| event.kind == "xyz.nekous.report" && !event.gone) {
+                self.tally.found(WHAT, 1);
+                let said = &event.content;
+                let (Some(space), Some(space_name)) = (space, &space_name) else {
+                    self.tally.left(WHAT, if of.is_some() { "of Spaces that aren't here" } else { "in a list that no Space has any more" });
+                    continue;
+                };
+                if !counts(event) {
+                    self.tally.left(WHAT, "put there by someone who is no moderator");
+                    continue;
+                }
+                // Each moderator's app could file the same one.
+                if !seen.insert(text_of(said, "report_id")) {
+                    self.tally.left(WHAT, "there twice");
+                    continue;
+                }
+                let from = said["reporter"].as_str().unwrap_or(&event.by);
+                let Some(by) = self.local(from) else {
+                    self.tally.left(WHAT, self.missing(from));
+                    continue;
+                };
+                let (room, about) = (text_of(said, "room_id"), text_of(said, "event_id"));
+                let feed = world.rooms.get(room).filter(|room| room.feed().is_some());
+                // A video is known by the first version of it.
+                let post = |event: &str| feed.and_then(|room| {
+                    let video = room.all("xyz.nekous.video").into_iter().find(|video| video.id == event || video.content["anchor"] == event)?;
+                    Some(video_id(room, video.key.as_deref().unwrap_or_default()))
+                }).unwrap_or_else(|| id(event));
+                let whose = || feed.and_then(|room| self.spaces.get(text(room.set("xyz.nekous.feed"), &["spaceId"]))).map_or("everyone", |_| space_name);
+                let (about, place) = match text_of(said, "content_kind") {
+                    "comment" => (Reported::Comment { post: post(text_of(said, "post_id")), comment: id(about) }, format!("a comment · {}", whose())),
+                    kind if kind == "post" || feed.is_some() => (Reported::Post { post: post(about) }, format!("a post · {}", whose())),
+                    _ => {
+                        let channel: Option<String> = sqlx::query_scalar("select name from channels where id = $1").bind(uuid(room)).fetch_optional(&mut *self.db).await?;
+                        let channel = channel.map_or_else(|| "a channel that isn't here".into(), |name| format!("#{name}"));
+                        (Reported::Message { space, channel: id(room), message: id(about) }, format!("{channel} · {space_name}"))
+                    }
+                };
+                let who = text_of(said, "reported_user");
+                let author = Account { id: self.local(who).map_or_else(|| id(who), Id), name: self.full(who) };
+                let reason = text_of(said, "reason");
+                let reason = if said["automod"].is_object() { format!("Found by the list of blocked words: {reason}") } else { reason.to_owned() };
+                let at = said["reported_at"].as_i64().filter(|at| *at > 0 && *at <= event.at).unwrap_or(event.at);
+                let done = done.get(event.id.as_str());
+                // It can be here without its Space, if that was deleted here.
+                sqlx::query("delete from reports where id = $1").bind(uuid(&event.id)).execute(&mut *self.db).await?;
+                let new = sqlx::query("insert into reports (id, space, at, by, about, author, author_name, place, text, reason, done_by, done_at, outcome) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) on conflict do nothing")
+                    .bind(uuid(&event.id)).bind(space.0).bind(at).bind(by).bind(encode(&about)).bind(author.id.0).bind(author.name).bind(place).bind(say::cut(text_of(said, "excerpt"), 501)).bind(say::cut(&reason, MAX_REASON))
+                    .bind(done.map(|(_, event)| self.full(&event.by))).bind(done.map(|(_, event)| event.at)).bind(done.map(|(outcome, _)| outcome.name())).execute(&mut *self.db).await?;
+                if new.rows_affected() == 0 {
+                    self.tally.left(WHAT, "there twice");
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The post on top of a profile, once posts are there.
     async fn pinned_posts(&mut self) -> Result<()> {
         for (name, person) in &self.world.people {
@@ -1143,7 +1238,13 @@ impl<'a> Writer<'a> {
         for name in world.people.keys() {
             let Some(me) = self.local(name) else { continue };
             let on = !kept.off.contains(name) && world.rooms.values().any(|room| room.feed() == Some(name) && room.set("xyz.nekous.public_web")["enabled"] == true);
-            sqlx::query("update accounts set public_page = $2 where id = $1").bind(me).bind(on).execute(&mut *self.db).await?;
+            // Whoever had it from the last import and switched it off here has it off for good. An older import didn't
+            // note whether it was on, and then one that is off stays so.
+            let off: bool = sqlx::query_scalar("update old_people o set page_off = (o.page_off or coalesce(o.page_on, true)) and not a.public_page from accounts a where a.id = o.account and a.id = $1 returning o.page_off").bind(me).fetch_one(&mut *self.db).await?;
+            if on && off {
+                tracing::info!("the page of {name} stays off for people who aren't signed in, as it was here");
+            }
+            sqlx::query("with last as (update old_people set page_on = $2 where account = $1) update accounts set public_page = $2 where id = $1").bind(me).bind(on && !off).execute(&mut *self.db).await?;
         }
         for name in &kept.hidden {
             if let Some(them) = self.local(name) {
@@ -1323,7 +1424,8 @@ impl<'a> Writer<'a> {
                 post.edited = said.edited;
                 if copy.is_object() {
                     // What was under someone's post can't be reposted here.
-                    post.of = Some(if copy["commentOn"].is_null() { text_of(copy, "eventId").to_owned() } else { String::new() });
+                    post.of_comment = copy["commentOn"].is_object();
+                    post.of = Some(if post.of_comment { String::new() } else { text_of(copy, "eventId").to_owned() });
                 }
                 known.insert(said.event.id.clone(), all.len());
                 all.push(post);
@@ -1370,12 +1472,16 @@ impl<'a> Writer<'a> {
             if let Some(there) = original.filter(|there| all[*there].is_bare()) {
                 original = all[there].of.as_ref().and_then(|of| known.get(of)).copied().filter(|there| !all[*there].is_bare());
             }
-            let original = original.filter(|there| all[at].to.may_repost(all[*there].to) && *there != at);
-            all[at].original = original.map(|there| all[there].id);
+            let may = original.filter(|there| all[at].to.may_repost(all[*there].to) && *there != at);
+            all[at].original = may.map(|there| all[there].id);
             if all[at].is_bare() {
                 leave[at] = match all[at].original {
                     None => {
-                        self.tally.left("posts", "reposts of what is gone or on another server");
+                        self.tally.left("posts", match original {
+                            _ if all[at].of_comment => "reposts of a comment without a word of their own: only posts can be reposted here",
+                            Some(_) => "reposts of what was posted in a Space, outside of it and without a word of their own: here it stays in there",
+                            None => "reposts of what is gone or on another server",
+                        });
                         true
                     }
                     Some(original) => {
@@ -1555,7 +1661,7 @@ impl<'a> Writer<'a> {
 
     /// Counts what is here now, from the tables themselves.
     async fn count(&mut self) -> Result<()> {
-        const HERE: [(&str, &str); 23] = [
+        const HERE: [(&str, &str); 25] = [
             ("accounts", "select count(*) from old_people"),
             ("Spaces", "select count(*) from old_spaces"),
             ("members", "select count(*) from members m join old_spaces o on o.space = m.space"),
@@ -1571,7 +1677,9 @@ impl<'a> Writer<'a> {
             ("likes", "select count(*) from post_likes l join posts p on p.id = l.post join old_people o on o.account = p.account"),
             ("comments", "select count(*) from comments c join posts p on p.id = c.post join old_people o on o.account = p.account"),
             ("follows", "select count(*) from follows f join old_people o on o.account = f.account"),
-            ("blocks", "select count(*) from blocks b join old_people o on o.account = b.account"),
+            ("blocks", "select count(*) from blocks b join old_people o on o.account = b.account where b.brought"),
+            ("reports", "select count(*) from reports r join old_spaces o on o.space = r.space"),
+            ("status texts", "select count(*) from statuses s join old_people o on o.account = s.account where s.text <> ''"),
             ("likes of comments", "select count(*) from comment_likes l join comments c on c.id = l.comment join posts p on p.id = c.post join old_people o on o.account = p.account"),
             ("webhooks", "select count(*) from webhooks w join channels c on c.id = w.channel join old_spaces o on o.space = c.space"),
             ("events", "select count(*) from calendar c join old_spaces o on o.space = c.space"),
@@ -1606,6 +1714,8 @@ struct Post {
     edited: bool,
     /// The event it reposts, if it does, and the post that is here.
     of: Option<String>,
+    /// That is a comment.
+    of_comment: bool,
     original: Option<Id>,
     /// Title, seconds, picture and views.
     video: Option<(String, i32, Option<File>, i64)>,
@@ -1614,7 +1724,7 @@ struct Post {
 
 impl Post {
     fn new(id: Id, by: Uuid, at: i64, to: Audience) -> Self {
-        Self { id, by, at, to, text: String::new(), files: vec![], emotes: vec![], edited: false, of: None, original: None, video: None, nsfw: false }
+        Self { id, by, at, to, text: String::new(), files: vec![], emotes: vec![], edited: false, of: None, of_comment: false, original: None, video: None, nsfw: false }
     }
 
     /// A repost without a word.
@@ -1759,6 +1869,13 @@ mod tests {
         assert_eq!((strict.level("@a:b"), strict.level("@m:b")), (0, 50));
         let newer = Room::of("!r", vec![set("m.room.create", json!({ "room_version": "12", "additional_creators": ["@c:b"] })), set("m.room.power_levels", json!({}))]);
         assert_eq!((newer.level("@a:b"), newer.level("@c:b"), newer.level("@d:b")), (i64::MAX, i64::MAX, 0));
+    }
+
+    #[test]
+    fn two_names_that_become_one_stay_two() {
+        let people = ["@felix=cat:b", "@felix_cat:b", "@Mochi:b"].map(str::to_owned);
+        let named: Vec<(&str, String)> = names(&people, "b").into_iter().map(|(who, name)| (who.as_str(), name)).collect();
+        assert_eq!(named, [("@felix_cat:b", "felix_cat".into()), ("@Mochi:b", "mochi".into()), ("@felix=cat:b", "felix_cat_2".into())]);
     }
 
     #[test]

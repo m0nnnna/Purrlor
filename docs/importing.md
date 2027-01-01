@@ -8,19 +8,43 @@ The rebuilt Purrlor (`crates/`) doesn't speak Matrix. `purrlor-server import` br
 1. On the old server: `sudo purrlor backup`. It stops for a second or two and writes `backups/purrlor-….tar.gz`.
 2. Set the new one up (`crates/deploy/setup.sh`), with the address people open as its name. That needn't be the old
    `MATRIX_SERVER_NAME`: `@mochi:matrix.purr.example` becomes `@mochi:purr.example`, everywhere it stands. The old name goes into
-   `.env` as `PURRLOR_OLD_NAME`, for old links and for signing in the first time.
+   `.env` as `PURRLOR_OLD_NAME`, for old links and for signing in the first time. **The first admin it asks for needs a name that nobody
+   has on the old server**, yours neither: your account comes along by itself, and step 4 makes it an admin.
 3. `./import.sh /path/to/purrlor-….tar.gz`. It says how much there was of everything, how much is here, and why the
    rest isn't. If the numbers don't add up, it says so and fails.
 4. `docker compose up -d`, and `docker compose exec purrlor purrlor-server admin <name>` for whoever ran the old one.
 
 **It can be repeated** with a newer backup, for a trial and then for real. The same message, person or Space gets the
 same ID every time, and what an earlier run brought is replaced. Files that are here already aren't fetched again. If
-people have used the new server meanwhile, it stops, because what they did in the Spaces that came along would be
-lost: `./import.sh <backup> again` does it all the same. Passwords and second steps set here stay.
+people have used the new server meanwhile, it stops and says what would be lost: what they wrote and changed in the Spaces that
+came along, and of everyone who came along their posts with the comments and likes, profile, page and guestbook, follows, status text,
+saved messages, reminders, choices in the settings, commissions, emotes for everyone, and what moderators did about reports.
+`./import.sh <backup> again` does it all the same. These stay, whatever the backup says: passwords and second steps set here,
+old messages people brought themselves, **whom they blocked here**, and that a page is **off** for people who aren't signed in if its
+owner switched it off here. A block that came along and was undone here comes back. An account that was closed here stays closed, but
+what it had on the old server is here again: close it there too. Signing in and looking around is no use in this sense.
+
+**Never `again` after the switch.** From then on people write here only, and nothing brings back what it takes away. With
+`PURRLOR_OLD_APP=on`, which [switching.md](switching.md) sets on that day, the importer refuses once anyone has done anything here.
 
 Everything is written in one go. If it fails halfway, the server is as it was.
 
 The order to do it in on a server that people use, and the way back: [switching.md](switching.md).
+
+### If a name is taken
+
+It stops if somebody made an account here with a name that belongs to someone of the old server, and says which: they must not get what is
+somebody else's. Mostly that is the first admin of step 2. If that account has done nothing yet, take it away and import then; this fails,
+and changes nothing, if it owns a Space (in `crates/deploy`, twice the name):
+
+```
+docker compose exec postgres psql -U postgres -1 -v ON_ERROR_STOP=1 \
+  -c "delete from server_audit where by = (select id from accounts where name = 'mochi') or about = (select id from accounts where name = 'mochi')" \
+  -c "delete from accounts where name = 'mochi'"
+```
+
+What an account has written in chats stays under its name, so for one that was really used that is no way out. Then people have used this
+server already, and it can only be brought to an empty one.
 
 ## What people notice
 
@@ -48,7 +72,9 @@ The order to do it in on a server that people use, and the way back: [switching.
 | Roles | the levels become Moderator and Admin and the Space's own roles, each allowed what its level was |
 | Channels | order, categories, topics, slowmode, NSFW, no players, who can see and write. Someone let into a private channel gets a role for it |
 | Messages | with their date, author, edits and what they said before, replies, threads, reactions, pins, polls with votes, mentions, files and voice messages |
-| Posts | with pictures, likes, who is in them, comments and their likes, reposts, and who can see them; the one pinned to a profile; private posts; videos with their views |
+| Posts | with pictures, likes, who is in them, comments and their likes, reposts, and who can see them; the one pinned to a profile; private posts; videos with their views. What was written with a repost of a comment, or with one of a Space's post outside of it, comes without what it was about |
+| Reports to a Space's moderators | open ones as open, and settled ones with who did what and when. Not those by people of other servers |
+| The status text | beside one's name |
 | Pages for people who aren't signed in | who switched theirs on, and whom an admin hid. A page that an admin kept off is off, but its owner can switch it on here |
 | Who follows and blocks whom | among the people of this server |
 | Webhooks | with their secrets, so what posts to one goes on doing so at the address it has, as long as the new server is at the old app's address |
@@ -74,10 +100,17 @@ only does of what someone here looked at lately; the importer counts the rest.
 
 **What stays behind**, each counted in what the importer prints: encrypted messages and DMs, second
 hearts from one person, reactions that are neither an emoji nor an emote, reposts of what is gone, and
-stories, streams and replays, which last days at most, and files an admin took down.
+stories, streams and replays, which last days at most, and files an admin took down. Also reposts without a word of their own that the new
+Purrlor has no such thing for: of a comment, since only posts can be reposted, and of what was posted in a Space, outside of it, since
+here that stays in there. **Channels that were taken out of their Space** are counted with the DMs: nobody saw them in the Space any more, and whoever is
+still in one brings its messages along themselves.
+
+**Not counted, and not brought**: which emotes one used last, which stories one has seen, whether one DM is louder than the others, emotes that
+were set up in another Matrix app, and the token server's `audit.log`, which stays in the backup.
 
 **Kept for later** in the table `old_data`: what people without an account
-here wrote in guestbooks, and every page as it was, with their files.
+here wrote in guestbooks, every page as it was, and the one someone was changing and hadn't published, with their files. They are in
+`from-before.json` of what each person can download of themselves.
 
 Levels below zero (people muted in one channel) and accounts that ran the old server are named in the log or left to the
 admin: nobody becomes an admin of the new server by themselves.

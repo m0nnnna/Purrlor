@@ -2,6 +2,7 @@
 //!
 //! It can be done again: the same thing gets the same ID every time, and what an earlier run brought is replaced.
 //! Everything is written in one go, or nothing is.
+mod again;
 mod old;
 mod say;
 mod write;
@@ -284,14 +285,6 @@ async fn files(app: &App, old: &Old, wanted: &BTreeMap<String, Want>, tally: &mu
     Ok(all)
 }
 
-/// Whether anyone did anything here since the last time.
-async fn used(db: &PgPool) -> sqlx::Result<bool> {
-    sqlx::query_scalar(
-        "select exists (select from old_spaces o join logs l on l.id = 's/' || o.space where l.last > o.last)
-             or exists (select from old_imports, feed_clock where feed_clock.last > old_imports.feed)",
-    ).fetch_one(db).await
-}
-
 /// Reads the old server and makes this one hold what it held. The server mustn't be running meanwhile.
 pub async fn import(config: Config, db: PgPool, ask: Ask) -> std::result::Result<Tally, String> {
     let ours = |error: Error| format!("it didn't work: {:?}", error.0);
@@ -301,8 +294,17 @@ pub async fn import(config: Config, db: PgPool, ask: Ask) -> std::result::Result
     if running {
         return Err("the server is running. Stop it first.".into());
     }
-    if !ask.again && used(&app.db).await.map_err(broken)? {
-        return Err("people have used this server since the last import. Doing it again loses what they did in the Spaces that came along, and the posts of the people who did. If that is fine, say `again`.".into());
+    let lost = again::used(&app.db).await.map_err(broken)?;
+    if !lost.is_empty() {
+        let lost = lost.join(", ");
+        // It is set when the address comes to lead here. From then on people write here and nowhere else.
+        if app.config.old_app {
+            return Err(format!("this server has taken the old one's place (PURRLOR_OLD_APP is on), and people have used it. Importing again would take what they did since: {lost}. Nobody can bring that back. If the address leads to the old server again, set PURRLOR_OLD_APP to off first."));
+        }
+        if !ask.again {
+            return Err(format!("people have used this server since the last import. Doing it again loses what they did: {lost}. Only whom they blocked here stays blocked, and a page someone switched off here stays off. If that is fine, say `again`."));
+        }
+        tracing::warn!("people have used this server since the last import, and this is lost: {lost}");
     }
     let old = Old::new(ask.old, ask.token)?;
     let Some(first) = ask.people.first() else { return Err("nobody is on the list".into()) };
@@ -313,6 +315,12 @@ pub async fn import(config: Config, db: PgPool, ask: Ask) -> std::result::Result
     }
     if was != app.config.domain {
         tracing::info!("everyone's name ends in {} from now on, and no longer in {was}", app.config.domain);
+    }
+    // Whoever signed up as this here must not get what belongs to someone else.
+    let named = write::names(&ask.people, &was);
+    let taken = again::taken(&app.db, &named).await.map_err(broken)?;
+    if !taken.is_empty() {
+        return Err(format!("these names belong to people of the old server, and somebody made an account here with them: {}. Nothing was brought over. \"If a name is taken\" in docs/importing.md says what to do.", taken.join(", ")));
     }
     if old.get(&["v3", "account", "whoami"], &[], first).await?["user_id"] != first.as_str() {
         return Err(format!("the old server doesn't let us look as {first}"));
@@ -337,7 +345,7 @@ fn wanted(world: &World) -> BTreeMap<String, Want> {
             wants(&person.profile[what], name, false, &mut all);
         }
         wants(&person.kept["xyz.nekous.private_posts"], name, false, &mut all);
-        wants(&person.kept["xyz.nekous.profile_page_draft"], name, false, &mut all);
+        wants(&person.kept[write::DRAFT], name, false, &mut all);
     }
     for room in world.rooms.values() {
         // Rooms nobody reads don't come along.
