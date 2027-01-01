@@ -30,10 +30,43 @@ makes the secrets, gets the server, starts it, makes your admin account and offe
   or be one yourself (`own`). See "Other servers" below.
 - **Calls** need a second name (`calls.` by default) and ports 7881 (TCP) and 7882 (UDP). **Streams** need 1935
   (TCP) and 8189 (UDP). If ufw is active, the installer offers to open them.
+- **A relay for calls** helps people whose network lets neither of those two ports through. It is off unless you say yes, and needs 3478 (UDP). See "Strict networks".
 - **Beside the Matrix Purrlor** the command is `purrlor-next`, the compose project is `purrlor-next`, and the ports
   are others (8180 and so on). Nothing of the other one is touched. Only one of them can have ports 80 and 443, so
   the proxy that is there stays in front. To move people over from it, follow [switching.md](switching.md).
 - **Two servers of this kind on one machine** don't go: the installer finds the other one and stops before it touches anything. See "Removing a server".
+
+## Strict networks
+
+Some networks, of firms, schools and hotels, let only some things through, and calls don't connect there. LiveKit has a relay for that (TURN). Turn it on by running the installer
+again with `SETUP_TURN=yes`, and off with `SETUP_TURN=no`. `purrlor doctor` asks it whether it answers.
+
+- **Port 3478 (UDP)** is the one that networks open for other programs' calls. The relay then works without anything else: open it, and have a router forward it.
+- **Port 443, as HTTPS**, for networks that let nothing else through. It needs a name of its own (`SETUP_TURN_DOMAIN=turn.purr.example`), a certificate for it, and nginx in front of the
+  server, since something has to take that port and the encryption. With Caddy (HTTPS here) there is only the first.
+
+LiveKit always tells apps to come to port 443 for the name, so no other port does. The installer writes `crates/deploy/turn.conf` for nginx, for a machine that has an address which none of its sites
+listens on. If it has one address only, nginx has to look at the name first, before anything is decrypted, and every site moves behind that:
+
+```nginx
+# In nginx.conf, beside http { }
+stream {
+    map $ssl_preread_server_name $purrlor_where { turn.purr.example 127.0.0.1:8444; default 127.0.0.1:8443; }
+    server { listen 443; ssl_preread on; proxy_protocol on; proxy_pass $purrlor_where; proxy_timeout 1h; }
+    server {
+        listen 127.0.0.1:8444 ssl proxy_protocol;
+        ssl_certificate /etc/letsencrypt/live/turn.purr.example/fullchain.pem;
+        ssl_certificate_key /etc/letsencrypt/live/turn.purr.example/privkey.pem;
+        proxy_pass 127.0.0.1:5349;      # PURRLOR_BIND and PURRLOR_TURN_TLS
+        proxy_timeout 1h;
+    }
+}
+# In http { }, and in every site `listen 127.0.0.1:8443 ssl proxy_protocol;` in place of `listen 443 ssl;`
+set_real_ip_from 127.0.0.1;
+real_ip_header proxy_protocol;
+```
+
+The relay passes sound and pictures on to this server's own public address. Behind a router, that has to lead back in (NAT loopback, or hairpinning). It relays only for people who are in a call here.
 
 ## Your Terms of Service
 
@@ -249,6 +282,7 @@ admin sets the same thing in the app.
 | `PURRLOR_MEDIA_DIR` | The folder with the uploads, set by `purrlor media move`. Empty: Docker's storage |
 | `COMPOSE_PROFILES` | `https`, `calls`, `streams`, with commas |
 | `PURRLOR_RTC_TCP`, `PURRLOR_RTC_UDP`, `PURRLOR_RTMP_PORT`, `PURRLOR_WEBRTC_PORT` | The ports that calls and streams come in by (7881, 7882, 1935, 8189). The router forwards each to the same number. If the third changes, so does `PURRLOR_STREAMS` |
+| `PURRLOR_TURN_UDP`, `PURRLOR_TURN`, `PURRLOR_TURN_TLS` | The relay for calls: its port (off without one), its name, and where nginx sends what comes to that name: "Strict networks" |
 | `PURRLOR_PORT`, `PURRLOR_BIND` | Where the server listens for the proxy (8080, 127.0.0.1) |
 | `PURRLOR_UPLOAD_LIMIT`, `PURRLOR_VIDEO_LIMIT` * | In MB (100, 500) |
 | `PURRLOR_UPLINK_MBPS`, `PURRLOR_STREAMS_MOST`, `PURRLOR_STREAM_KBPS`, `PURRLOR_REPLAY_HOURS`, `PURRLOR_REPLAYS_GB` * | For streams: `compose.yml` says what they do |

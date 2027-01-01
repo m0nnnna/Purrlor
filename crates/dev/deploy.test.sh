@@ -163,6 +163,7 @@ check "settings are private" '[ "$(stat -c %a "$PURRLOR_ENV_FILE")" = 600 ]'
 check "secrets are long" 'grep -Eqx "POSTGRES_PASSWORD=[0-9a-f]{64}" "$PURRLOR_ENV_FILE" && grep -Eqx "PURRLOR_LIVEKIT_SECRET=[0-9a-f]{64}" "$PURRLOR_ENV_FILE"'
 check "profiles" 'env_is COMPOSE_PROFILES https,calls,streams'
 check "it says what a relay is, and uses the usual one" 'grep -q "purrlor-server relay add purr.meowops.net" "$LOG" && echo "$out" | grep -q "nothing that people write"'
+check "no relay for calls unless one asks for it" '! grep -q PURRLOR_TURN "$PURRLOR_ENV_FILE" && ! grep -q "3479/udp" "$LOG"'
 check "calls have a name and an address" 'env_is PURRLOR_LIVEKIT wss://calls.purr.example && env_is PURRLOR_LIVEKIT_IP 203.0.113.7'
 check "streams wait to be switched on in the app" 'env_is PURRLOR_STREAMS_START off && env_is PURRLOR_STREAMS rtmp://purr.example:1936/live && env_is PURRLOR_MEDIAMTX_IP 203.0.113.7 && grep -Eqx "PURRLOR_MEDIAMTX_SECRET=[0-9a-f]{64}" "$PURRLOR_ENV_FILE"'
 check "the firewall is opened, SSH first" '[ "$(line_of "ufw allow OpenSSH")" -lt "$(line_of "ufw allow 443/tcp")" ] && grep -q "ufw allow 7982/udp" "$LOG"'
@@ -208,6 +209,14 @@ out="$(home env SETUP_IP=203.0.113.9)"; code=$?
 check "the proxy's side of it" '[ $code -eq 0 ] && grep -qx PURRLOR_BIND=192.168.1.20 "$WORK/env4" && grep -q "http://192.168.1.20:8080/healthz" "$LOG"'
 check "and what nginx needs" '[ "$(grep -c "proxy_pass http://192.168.1.20:8080;" "$REPO/deploy/nginx.conf")" = 2 ] && grep -q "proxy_pass http://192.168.1.20:7880;" "$REPO/deploy/nginx.conf" && grep -q "server_name home.example talk.home.example;" "$REPO/deploy/nginx.conf"'
 cp "$REPO/deploy/nginx.conf" "${KEEP_NGINX:-/dev/null}"
+out="$(home env SETUP_TURN=yes)"; code=$?
+check "a relay for calls: one port more" '[ $code -eq 0 ] && grep -qx PURRLOR_TURN_UDP=3478 "$WORK/env4" && grep -q "7882/udp 3478/udp" <<<"$out" && ! grep -q "PURRLOR_TURN=." "$WORK/env4" && [ ! -e "$REPO/deploy/turn.conf" ]'
+out="$(home env SETUP_TURN_DOMAIN=turn.home.example)"; code=$?
+check "with a name, at port 443 too, through nginx" '[ $code -eq 0 ] && grep -qx PURRLOR_TURN=turn.home.example "$WORK/env4" && grep -q "proxy_pass 192.168.1.20:5349;" "$REPO/deploy/turn.conf"'
+out="$(home env)"; code=$?
+check "it stays as it was chosen" '[ $code -eq 0 ] && grep -qx PURRLOR_TURN=turn.home.example "$WORK/env4" && grep -qx PURRLOR_TURN_UDP=3478 "$WORK/env4"'
+out="$(home env SETUP_TURN=no)"; code=$?
+check "until one says no" '[ $code -eq 0 ] && ! grep -q "PURRLOR_TURN[A-Z_]*=." "$WORK/env4" && ! grep -q "3478/udp" <<<"$out"'
 check "streams" 'grep -qx PURRLOR_STREAMS=rtmp://two.example/live "$WORK/env2" && grep -qx PURRLOR_STREAMS_START=on "$WORK/env2" && grep -qx COMPOSE_PROFILES=streams "$WORK/env2"'
 
 # --- beside the Purrlor before this one ----------------------------------------------------------
@@ -242,6 +251,11 @@ again SETUP_RTC_TCP=17981 SETUP_RTC_UDP=7982
 check "a port that is taken" '[ $code -ne 0 ] && grep -q "Port 7982 is taken" <<<"$out"'
 again SETUP_RTC_TCP=17981 SETUP_WEBRTC_PORT=18190
 check "ports of one's choice, for a router that has given the usual ones away" '[ $code -eq 0 ] && at PURRLOR_RTC_TCP=17981 && at PURRLOR_WEBRTC_PORT=18190 && grep -q "17981/tcp 7983/udp 1936/tcp 18190/udp" <<<"$out"'
+printf 'rtc:\n  udp_port: 7882\n# turn:\n#   enabled: true\nlogging:\n  enabled: true\n' > "$OLD/deploy/livekit.yaml"; beside SETUP_ROOM=skip
+check "no relay for calls, as today's has none" '[ $code -eq 0 ] && ! grep -q PURRLOR_TURN "$WORK/env7"'
+printf 'turn:\n  enabled: true\n  udp_port: 3478\nkeys:\n' > "$OLD/deploy/livekit.yaml"; beside SETUP_ROOM=skip
+check "one if today's has one, at a port of its own" '[ $code -eq 0 ] && at PURRLOR_TURN_UDP=3479 && ! grep -q "PURRLOR_TURN=." "$WORK/env7"'
+rm "$OLD/deploy/livekit.yaml"
 beside SETUP_ROOM=skip SETUP_CALLS_DOMAIN=livekit.purr.example; check "not today's name for calls" '[ $code -ne 0 ] && grep -q "has its calls" <<<"$out"'
 beside SETUP_ROOM=skip SETUP_ORIGIN=purr.two.example; check "nor its address" '[ $code -ne 0 ] && grep -q "leads to the old one until the switch" <<<"$out"'
 cat > "$STUBS/du" <<'FAKE'

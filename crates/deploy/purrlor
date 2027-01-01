@@ -31,7 +31,7 @@ BACKUP_FORMAT=1
 # among them: the database here was made with it.
 MACHINE_KEYS=(POSTGRES_PASSWORD COMPOSE_PROJECT_NAME COMPOSE_PROFILES PURRLOR_TRIAL PURRLOR_BIND PURRLOR_PORT PURRLOR_HTTP_PORT PURRLOR_HTTPS_PORT
   PURRLOR_HTTPS_HERE PURRLOR_SITE PURRLOR_CALLS_SITE PURRLOR_LIVEKIT PURRLOR_LIVEKIT_PORT PURRLOR_LIVEKIT_IP
-  PURRLOR_RTC_TCP PURRLOR_RTC_UDP PURRLOR_STREAMS PURRLOR_STREAMS_START PURRLOR_RTMP_PORT PURRLOR_WEBRTC_PORT PURRLOR_MEDIAMTX_IP
+  PURRLOR_RTC_TCP PURRLOR_RTC_UDP PURRLOR_TURN_UDP PURRLOR_TURN PURRLOR_TURN_TLS PURRLOR_STREAMS PURRLOR_STREAMS_START PURRLOR_RTMP_PORT PURRLOR_WEBRTC_PORT PURRLOR_MEDIAMTX_IP
   PURRLOR_UPLINK_MBPS PURRLOR_BUILD_JOBS PURRLOR_CHANNEL PURRLOR_IMAGES PURRLOR_IMAGE_REPO PURRLOR_ALERT_URL PURRLOR_BACKUP_COPY_TO PURRLOR_BACKUP_KEEP PURRLOR_MEDIA_DIR)
 
 say() { printf '\n==> %s\n' "$*"; }
@@ -180,6 +180,7 @@ cmd_info() {
   echo "  server     $(env_get PURRLOR_DOMAIN) (what comes after people's names; it can't be changed)"
   if has_profile https; then echo "  HTTPS      here (Caddy)"; else echo "  HTTPS      by what's in front: it sends to $(here):$(port)"; fi
   if has_profile calls; then echo "  calls      through $(env_get PURRLOR_LIVEKIT)"; else echo "  calls      not installed"; fi
+  if has_profile calls && [ -n "$(env_get PURRLOR_TURN_UDP)" ]; then echo "  relay      for calls behind strict firewalls: port $(env_get PURRLOR_TURN_UDP)/udp$([ -z "$(env_get PURRLOR_TURN)" ] || echo ", and $(env_get PURRLOR_TURN)")"; fi
   if has_profile streams; then echo "  streams    OBS sends to $(env_get PURRLOR_STREAMS), or to what is set in the app"; else echo "  streams    not installed"; fi
   echo "  settings   $ENV_FILE (it holds the secrets)"
   if [ ! -f "$TERMS" ] || terms_sample; then echo "  terms      still the sample: write your own in $TERMS"; else echo "  terms      $TERMS"; fi
@@ -243,6 +244,18 @@ cmd_doctor() {
   check "the Terms of Service" curl -fsS -m 10 --noproxy '*' "$origin/terms.html"
   # LiveKit says OK, and nothing else: another site behind the same proxy would answer too.
   if has_profile calls; then check "calls ($(env_get PURRLOR_LIVEKIT))" says "$(env_get PURRLOR_LIVEKIT | sed 's/^ws/http/')" '^OK$'; fi
+  if has_profile calls && [ -n "$(env_get PURRLOR_TURN_UDP)" ]; then
+    # What an app asks a relay first (STUN), and how the answer to it begins.
+    hello='\0\1\0\0\041\022\244\102purrlordoctr'
+    # shellcheck disable=SC2329,SC2059 # run by check, below
+    relay_here() { exec 4<>"/dev/udp/$(env_get PURRLOR_LIVEKIT_IP)/$(env_get PURRLOR_TURN_UDP)" && printf "$hello" >&4 && [ "$(timeout 5 head -c 2 <&4 | od -An -tx1 | tr -d ' \n')" = 0101 ]; }
+    check "the relay for calls ($(env_get PURRLOR_LIVEKIT_IP), $(env_get PURRLOR_TURN_UDP)/udp)" relay_here
+    # shellcheck disable=SC2329,SC2059 # run by check, below
+    relay_named() {
+      [ "$({ printf "$hello"; sleep 3; } | timeout 10 openssl s_client -quiet -verify_return_error -verify_hostname "$1" -connect "$1:443" -servername "$1" 2>/dev/null | head -c 2 | od -An -tx1 | tr -d ' \n')" = 0101 ]
+    }
+    [ -z "$(env_get PURRLOR_TURN)" ] || check "the relay as HTTPS ($(env_get PURRLOR_TURN):443)" relay_named "$(env_get PURRLOR_TURN)"
+  fi
   case "$origin" in
     https://*)
       say "Certificate"
