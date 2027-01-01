@@ -578,6 +578,39 @@ const parts = {
     await button(pepper, 'Turn the sound on').click();
     await button(pepper, 'Turn the sound on').waitFor({ state: 'detached' });
     assert.equal((await playing(pepper)).muted, false);
+
+    // In the look from 2007, which has a WATCH of its own: nothing of it is left out, nothing sticks out at the side, and
+    // what isn't drawn is as high as what is.
+    await pepper.locator('.watch-player video').evaluate((video) => video.pause());
+    await pepper.addScriptTag({ url: new URL('themes.js', await pepper.evaluate(() => document.querySelector('script[src$="page.js"]').src)).href });
+    const left = await pepper.evaluate(() => {
+      const { css, left } = purrlorThemes.clean(purrlorThemes.list().find((look) => look.name === '2027.exe').css);
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(css);
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+      return left;
+    });
+    assert.deepEqual(left, []);
+    const usual = pepper.viewportSize();
+    const fits = async (what) => {
+      await wait(400);
+      await shot(pepper, `watch-2007-${what}`);
+      const out = await pepper.evaluate(() => [...document.querySelectorAll('.social, .social > header, .grid-feed, .column.watch, .column.watching, .more-from, .comments')]
+        .filter((one) => one.scrollWidth > one.clientWidth + 1 && getComputedStyle(one).overflowX !== 'visible').map((one) => `${one.className || one.tagName} ${one.scrollWidth} > ${one.clientWidth}`));
+      assert.deepEqual(out, [], what);
+    };
+    await fits('video');
+    await pepper.setViewportSize({ width: 390, height: 800 });
+    await fits('video-phone');
+    await button(pepper, 'Back').click();
+    await pepper.locator('.column.watch .video-card').first().waitFor();
+    await fits('list-phone');
+    await pepper.setViewportSize(usual);
+    await grid.evaluate((feed) => (feed.scrollTop = 0));
+    await card(pepper, 'Seeded 80').waitFor();
+    await fits('list');
+    const heights = await pepper.locator('.column.watch .grid .slot').evaluateAll((all) => [true, false].map((empty) => [...new Set(all.filter((one) => one.matches(':empty') === empty).map((one) => Math.round(one.getBoundingClientRect().height)))]));
+    assert(heights[0].length === 1 && heights[1].every((high) => Math.abs(high - heights[0][0]) <= 1), `empty and drawn: ${JSON.stringify(heights)}`);
   },
 
   /** Stories: adding, watching one after another, what has been seen, and taking one back. */
@@ -2191,7 +2224,8 @@ const parts = {
     assert.deepEqual(spot, [25, 50]);
     await shot(pepper, 'artists-tagged');
     await mochi.locator('.rail').getByRole('button', { name: /^Notifications/ }).click();
-    await mochi.getByText('tagged you in a picture').click();
+    // The same may be said for a moment in a corner of the window, too.
+    await mochi.getByRole('link', { name: /tagged you in a picture The two of us/ }).click();
     await post(mochi, 'The two of us').getByRole('button', { name: 'Like', exact: true }).click();
     await post(mochi, 'The two of us').getByRole('button', { name: 'Like, 1' }).waitFor();
 
@@ -4623,7 +4657,7 @@ const parts = {
   async whose() {
     const other = await signUp('hellebore');
     await other.context().close();
-    const page = await signUp('speedwell');
+    const page = await signUp('mudwort');
     await makeSpace(page, 'Attic of secrets');
     await page.goto(`${origin}/following`);
     await write(page, 'For nobody else to read', 'Only me');
@@ -4634,7 +4668,7 @@ const parts = {
     // Kept a moment later.
     await wait(2500);
 
-    sql("delete from sessions where account = (select id from accounts where name = 'speedwell')");
+    sql("delete from sessions where account = (select id from accounts where name = 'mudwort')");
     await page.reload();
     await button(page, 'Sign in').click();
     await field(page, 'Password').waitFor();

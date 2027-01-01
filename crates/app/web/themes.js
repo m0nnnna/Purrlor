@@ -214,6 +214,127 @@ input:not([type="checkbox"],[type="color"]), textarea, select, .box {
   .profile > .banner { grid-area: 2 / 1 / 3 / -1; }
   .profile > .standing, .profile > .buttons, .profile > .bio, .profile > .numbers { grid-area: auto / 1 / auto / -1; }
 }
+/* WATCH, 2007. The directory has its own masthead and a row of linked tabs. */
+.shell:has(.column:is(.watch,.watching)) { font: 12px/1.35 Arial, Helvetica, sans-serif; }
+.shell > .social:has(.column.watch) > header {
+  min-height: 63px;
+  padding: 8px 14px;
+  border: 0;
+  gap: 8px;
+}
+.shell > .social:has(.column.watching) > header h2,
+.shell > .social:has(.column.watch) > header h2 {
+  display: flex;
+  align-items: center;
+  font: bold 22px/1.2 Arial, sans-serif;
+  letter-spacing: -1px;
+  color: white;
+  flex: 0 0 auto;
+  padding-right: 6px;
+  background: linear-gradient(#ec4736, #aa0000);
+  border-radius: 0 6px 6px 0;
+  margin-right: auto;
+}
+.shell > .social:has(.column.watching) > header h2::before,
+.shell > .social:has(.column.watch) > header h2::before {
+  content: "Purrlor";
+  color: #111;
+  background: white;
+  padding: 4px 5px 4px 0;
+  margin-right: 5px;
+}
+.social:has(.column.watch) .find-videos { flex: 0 1 355px; gap: 4px; }
+.social:has(.column.watch) .find-videos input[type="search"] {
+  height: 25px; min-height: 25px; padding: 2px 5px; font: 13px Arial, sans-serif;
+}
+.social:has(.column.watch) .find-videos button,
+.social:has(.column.watch) > header > .plain:last-child {
+  width: auto; height: 25px; padding: 0 10px;
+  background: linear-gradient(white,#e1e1e1); border: 1px solid #999;
+  border-radius: 3px; font: bold 12px Arial, sans-serif; color: #222;
+}
+.social:has(.column.watch) .find-videos button::after { content: "Search"; }
+.social:has(.column.watch) > header > .plain:last-child::after { content: "Upload"; }
+.social:has(.column.watch) > header > .plain:last-child {
+  border-color: #c99728; background: linear-gradient(#fffbc5,#ffcc4a);
+}
+.social:has(.column.watch) .find-videos button .icon,
+.social:has(.column.watch) > header > .plain:last-child .icon { display: none; }
+.social:has(.column.watch) .find-videos button:hover,
+.social:has(.column.watch) > header > .plain:last-child:hover { border-color: #225aa0; color: #003bb1; }
+.social:has(.column.watch) > .places {
+  justify-content: start; padding: 0 12px; gap: 3px;
+  background: white; border: 0; border-bottom: 4px solid #6699cc;
+}
+.social:has(.column.watch) > .places > * {
+  background: linear-gradient(white,#e3eaf3); border: 1px solid #b2c4db; border-bottom: 0;
+  padding: 3px 19px; min-height: 25px; border-radius: 5px 5px 0 0;
+  text-decoration: none; font: bold 13px Arial, sans-serif;
+}
+.social:has(.column.watch) > .places > [aria-current] { color: white; background: #6699cc; border-color: #6699cc; }
+.column.watch { padding: 10px 14px 40px; }
+.grid-feed > .column.watch:has(> .grid)::before {
+  content: "Browse Videos";
+  display: block; background: #eee; border: 1px solid #ccc; border-bottom: 0;
+  padding: 5px 9px; font: bold 15px Arial, sans-serif;
+}
+.column.watch > .grid {
+  padding: 12px; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 16px;
+  border: 1px solid #ccc;
+}
+:is(.watch,.watching) .video-card .thumb, .watch .grid .slot:empty::before {
+  aspect-ratio: 4/3; background-color: #111; border: 3px solid white; outline: 1px solid #999;
+}
+:is(.watch,.watching) .video-card > a:hover .thumb { outline: 2px solid #06c; }
+:is(.watch,.watching) .thumb .running { inset: auto 4px 4px auto; padding: 1px 3px; font: bold 11px Arial, sans-serif; }
+.watch .video-card .words, .watch .grid .slot:empty::after { height: 79px; padding: 6px 0 0; }
+:is(.watch,.watching) .video-card h3 { font: bold 13px/16px Arial, sans-serif; }
+:is(.watch,.watching) .video-card h3 a, .watching .more-from > h3 a { color: #0033cc; text-decoration: underline; }
+:is(.watch,.watching) .video-card h3 a:hover { color: #c00; }
+:is(.watch,.watching) .video-card .who-wrote { height: 17px; gap: 3px; }
+:is(.watch,.watching) .video-card .who-wrote::before { content: "From:"; color: #555; }
+:root .column:is(.watch,.watching) .video-card .who-wrote b { color: #0033cc; font: 11px Arial, sans-serif; }
+:is(.watch,.watching) .video-card :is(.quiet,.who-wrote) { font: 11px/15px Arial, sans-serif; }
+
+/* A video and its discussion stay in one column. More by the uploader runs alongside. */
+.column.watching { width: min(800px,100%); padding-top: 10px; }
+.watching > .post { padding: 0; margin: 0; background: white; border: none; min-width: 0; gap: 6px; }
+.watching > .post > .video-title { order: -1; padding: 0; font: bold 19px/1.2 Arial, sans-serif; color: #222; }
+.watching .watch-player { margin: 0; border: 1px solid #777; box-shadow: 0 2px 0 #ccc; }
+.watching .video-title + .quiet { font: bold 12px Arial, sans-serif; text-align: right; color: #444; }
+.watching > .post > header { padding: 6px; background: #f3f3f3; border: 1px solid #ccc; align-items: center; }
+.watching .post .follow { background: #ffdf74; border: 1px solid #bb8b1b; color: #222; padding: 3px 7px; min-height: 23px; font-weight: bold; text-decoration: none; }
+.watching > .post > footer { margin: 0; border-block: 1px solid #ccc; background: #eee; flex-wrap: wrap; }
+.watching .comments { align-content: start; gap: 6px; }
+.watching .comments::before, .watching .more-from > h3 {
+  display: block; padding: 5px 7px; background: #e6ecf3; border-bottom: 1px solid #becddd;
+  font: bold 14px Arial, sans-serif; color: #222; overflow-wrap: anywhere;
+}
+.watching .comments::before { content: "Comments"; }
+.watching .comment { grid-template-columns: 28px minmax(0,1fr) auto; border-bottom: 1px dotted #aaa; padding: 6px 0; }
+.watching .comment .by .who-wrote { color: #0033cc; font: bold 12px Arial, sans-serif; }
+.watching .more-from { min-width: 0; padding: 0; margin-top: 12px; background: #f7f7f7; border: 1px solid #ccc; }
+.watching .more-from .grid { display: block; padding: 0 8px; }
+.watching .more-from .video-card { grid-template-columns: 92px minmax(0,1fr); gap: 9px; padding: 9px 0; }
+.watching .more-from .video-card + .video-card { border-top: 1px dotted #aaa; }
+.watching .more-from .words { padding: 0; height: auto; }
+@media (min-width: 761px) {
+  .column.watching:has(> .more-from) {
+    display: grid; grid-template-columns: minmax(0,1fr) 258px; grid-template-rows: auto 1fr;
+    align-items: start; column-gap: 14px;
+  }
+  .watching > .comments { grid-column: 1; min-width: 0; }
+  .watching > .more-from { grid-area: 1 / 2 / 3; margin-top: 0; }
+  .column.watching:not(:has(> .more-from)) { max-width: 590px; }
+}
+@media (max-width: 640px) {
+  .shell > .social:has(.column.watch) > header { flex-wrap: wrap; padding: 6px 9px; gap: 4px; }
+  .shell > .social:has(.column:is(.watch,.watching)) > header h2 { font-size: 17px; }
+  .social:has(.column.watch) header .find-videos { order: 1; flex: 1 0 100%; }
+  .social:has(.column.watch) > .places > * { padding-inline: 6px; }
+  .column.watch > .grid { grid-template-columns: repeat(2,minmax(0,1fr)); padding: 8px; gap: 10px; }
+  .watching .watch-player { margin: 0; }
+}
 /* Reply board */
 .shell > .channels > header:has(> .title) { background: #369; min-height: 36px; }
 .channels > header:has(> .title)::before, .channels > header:has(> .title)::after { display: none; }
