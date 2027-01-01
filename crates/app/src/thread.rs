@@ -13,10 +13,13 @@ pub fn PostPage(id: Id) -> Element {
     let app = use_app();
     let social = use_social();
     let addresses = use_context::<files::Addresses>();
+    // Whether the server has said how it is.
+    let told = use_memo(move || social.thread.read().as_ref().is_some_and(|thread| thread.post.id == id));
+    // Without a connection it is as a feed has it, and stays so until the server has answered.
+    let begun = use_hook(|| *app.status.peek() != Status::Online);
     let thread = use_memo(move || {
         let there = social.thread.read().clone().filter(|thread| thread.post.id == id);
-        // Without a connection, as a feed has it.
-        let kept = || if (app.status)() == Status::Online { None } else { social.find(id) };
+        let kept = || if begun || (app.status)() != Status::Online { social.find(id) } else { None };
         there.or_else(|| kept().map(|post| Thread { post, comments: vec![], more: false }))
     });
     let mut failed = use_signal(|| None::<Code>);
@@ -37,7 +40,7 @@ pub fn PostPage(id: Id) -> Element {
     // It was here and isn't any more: they deleted it, or found it gone.
     let mut had = use_signal(|| false);
     use_effect(move || {
-        if loaded() {
+        if told() {
             had.set(true);
         }
     });
@@ -136,7 +139,12 @@ pub fn PostPage(id: Id) -> Element {
                         button { class: "link", r#type: "button", disabled: loading() || !online, onclick: earlier, "Earlier comments" }
                     }
                     if thread.comments.is_empty() && new.is_empty() {
-                        p { class: "quiet", if !online && thread.post.comments > 0 { "The comments show once you're back online." } else { "No comments yet." } }
+                        if let Some(code) = failed().filter(|_| online && !told()) {
+                            p { class: "wrong", "{words::why(code)}" }
+                            button { class: "wide", r#type: "button", onclick: move |_| load.call(()), "Try again" }
+                        } else {
+                            p { class: "quiet", if told() || thread.post.comments == 0 { "No comments yet." } else if online { "Loading…" } else { "The comments show once you're back online." } }
+                        }
                     }
                     ul {
                         for comment in comments {

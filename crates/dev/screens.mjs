@@ -2097,16 +2097,37 @@ const parts = {
     await wait(2000);
     const context = page.context();
     let blocked = true;
-    let live;
+    // What the server says of the post, while it isn't to arrive yet.
+    let held = null;
     await context.routeWebSocket(/live/, (socket) => {
       if (blocked) return socket.close();
-      live = socket.connectToServer();
+      const server = socket.connectToServer();
+      server.onMessage((news) => (held && Buffer.from(news).includes('Before the fog') ? held.push(() => socket.send(news)) : socket.send(news)));
     });
     await page.reload();
     // What was there is kept, and opens. What was never opened here isn't.
     await post(page, 'Before the fog').waitFor();
     await post(page, 'Before the fog').getByRole('link', { name: 'Comments' }).click();
     await page.getByText('No comments yet.').waitFor();
+    // Back again, while the server takes its time: it stays, and nobody says that it is gone.
+    await page.evaluate(() => {
+      window.said = false;
+      new MutationObserver(() => (window.said ||= document.body.textContent.includes("This post isn't there any more"))).observe(document.body, { subtree: true, childList: true, characterData: true });
+    });
+    held = [];
+    blocked = false;
+    await wait(1200);
+    await page.evaluate(() => dispatchEvent(new Event('online')));
+    await eventually(() => held.length, 'the server has answered');
+    await wait(500);
+    assert.equal(await post(page, 'Before the fog').count(), 1, 'it is still there');
+    const late = held;
+    held = null;
+    late.forEach((send) => send());
+    await wait(500);
+    assert.equal(await post(page, 'Before the fog').count(), 1);
+    assert.equal(await page.evaluate(() => window.said), false, 'never said to be gone');
+    blocked = true;
     await page.goto(`${origin}/everyone`);
     await page.getByText("You're offline, and this feed wasn't opened here lately").waitFor();
     await page.goto(`${origin}/following`);
