@@ -1,13 +1,17 @@
 import { EventType, Method, MatrixEvent, type IEvent, type MatrixClient, type Room } from 'matrix-js-sdk';
-import { collectMedia, directRoomIds, fetchMediaBytes, type MediaRef } from './dataExport';
+import { fetchSpaceChildren } from './autoJoin';
+import { isBackgroundRoom } from './backgroundRooms';
+import { readChannelType } from './channelType';
+import { collectMedia, fetchMediaBytes, type MediaRef } from './dataExport';
 import { readFeedMarker } from './feed';
 import { isRedacted } from './ownEvents';
 import { findParentSpaceId } from './spaceChildren';
+import { listSpacelessRooms } from './spacelessRooms';
 
 /**
- * "Move my messages" (Account Settings → Your data): the direct messages and encrypted channels this
- * account can read, in one file for the new Purrlor. The server can't bring these over itself
- * (docs/importing.md): only a browser with the keys can read them.
+ * "Move my messages" (Account Settings → Your data): what this account can read and the new server
+ * doesn't bring over itself (docs/importing.md), in one file for the new Purrlor. That is every
+ * conversation in no Space, and what is encrypted, which only a browser with the keys can read.
  *
  * The file is MAGIC, the length of the index (4 bytes, big-endian), the index (MoveIndex as JSON,
  * UTF-8) and then the files, one after the other; MovedFile.from counts from the first of those.
@@ -55,6 +59,68 @@ async function readRoom(mx: MatrixClient, room: Room, signal?: AbortSignal): Pro
     if (event.isEncrypted()) await mx.decryptEventIfNeeded(event).catch(() => undefined);
   }
   return events;
+}
+
+type MovingRoom = { room: Room; /** One of the conversations under Direct Messages. */ dm: boolean; /** The server brings the rest. */ onlyEncrypted: boolean };
+
+const isLink = (event: MatrixEvent | null | undefined): boolean => {
+  const via = event?.getContent<{ via?: unknown }>().via;
+  return Array.isArray(via) && via.length > 0;
+};
+
+/**
+ * The rooms to read, and how much of each. The importer (crates/server/src/import) reads the channels
+ * of the Spaces that someone of this server made, as far as they aren't encrypted. Everything else
+ * is only brought from here, so what can't be told is read in full: twice is better than not at all.
+ */
+export async function roomsToMove(mx: MatrixClient): Promise<MovingRoom[]> {
+  const me = mx.getUserId() ?? '';
+  const home = me.slice(me.indexOf(':') + 1);
+  const joined = mx.getRooms().filter((room) => room.getMyMembership() === 'join');
+  const spaces = joined.filter((room) => room.isSpaceRoom());
+  const ours = spaces.filter((space) => space.currentState.getStateEvents(EventType.RoomCreate, '')?.getSender()?.endsWith(`:${home}`));
+  const asked = new Map<string, Promise<Set<string>>>();
+  const channelsOf = (spaceId: string) => {
+    const known = asked.get(spaceId) ?? fetchSpaceChildren(mx, spaceId).then((all) => new Set(all.map((entry) => entry.room_id)), () => new Set<string>());
+    asked.set(spaceId, known);
+    return known;
+  };
+  const isBrought = async ({ roomId, currentState }: Room): Promise<boolean> => {
+    if (ours.some((space) => isLink(space.currentState.getStateEvents(EventType.SpaceChild, roomId)))) return true;
+    // The room goes on naming a Space it was taken out of, so that alone says nothing. A Space this account
+    // isn't in may still say what is in it; whose it is, only an ID with a server in it says.
+    for (const parent of currentState.getStateEvents(EventType.SpaceParent) as MatrixEvent[]) {
+      const spaceId = parent.getStateKey() ?? '';
+      if (!spaceId.endsWith(`:${home}`) || spaces.some((space) => space.roomId === spaceId)) continue;
+      if ((await channelsOf(spaceId)).has(roomId)) return true;
+    }
+    return false;
+  };
+  const conversations = new Set(listSpacelessRooms(mx));
+  const moving: MovingRoom[] = [];
+  for (const room of joined) {
+    if (room.isSpaceRoom() || readFeedMarker(room) || readChannelType(room) === 'feed' || isBackgroundRoom(room)) continue;
+    const brought = await isBrought(room);
+    if (!brought || room.hasEncryptionStateEvent()) moving.push({ room, dm: !brought && conversations.has(room), onlyEncrypted: brought });
+  }
+  return moving;
+}
+
+/** Who is or was in a room besides `me`, and what they're called. The server doesn't list those who left; what they did in it still says. */
+export function peopleOf(room: Room, events: MatrixEvent[], me: string): { nameOf: (userId: string) => string; people: string[] } {
+  const was = new Map<string, string>();
+  for (const event of events) {
+    const { membership, displayname } = event.getType() === EventType.RoomMember ? event.getContent<Content>() : {};
+    if (membership === 'join') was.set(event.getStateKey() ?? '', string(displayname));
+  }
+  const nameOf = (userId: string) => {
+    const name = room.getMember(userId)?.rawDisplayName;
+    return (name !== userId && name) || was.get(userId) || userId;
+  };
+  const here = room.getMembers().filter((member) => ['join', 'invite', 'leave'].includes(member.membership ?? '')).map((member) => member.userId);
+  const ids = new Set([...here, ...[...was.keys()].filter((userId) => room.getMember(userId)?.membership !== 'ban')]);
+  ids.delete(me);
+  return { nameOf, people: [...ids].slice(0, 100).map(nameOf) };
 }
 
 type Content = Record<string, unknown>;
@@ -143,17 +209,18 @@ export function packMove(index: MoveIndex, files: Blob[]): Blob {
 export async function buildMove(mx: MatrixClient, { includeFiles, onProgress, signal }: MoveOptions): Promise<MoveResult> {
   const me = mx.getUserId();
   if (!me) throw new Error('Not signed in');
-  const direct = directRoomIds(mx);
-  const rooms = mx.getRooms().filter((room) => room.getMyMembership() === 'join' && !room.isSpaceRoom() && !readFeedMarker(room) && (direct.has(room.roomId) || room.hasEncryptionStateEvent()));
+  const rooms = await roomsToMove(mx);
   const counts = { talks: 0, messages: 0, files: 0, filesFailed: 0, undecryptable: 0 };
   const talks: MovedTalk[] = [];
   const wanted: { ref: MediaRef; message: MovedMessage }[] = [];
-  for (const [done, room] of rooms.entries()) {
+  for (const [done, { room, dm, onlyEncrypted }] of rooms.entries()) {
     onProgress?.({ step: 'rooms', done, total: rooms.length });
-    const nameOf = (userId: string) => room.getMember(userId)?.rawDisplayName || userId;
+    // Most members aren't known until they're asked for. Without them it has IDs for names, which is no reason to stop.
+    await room.loadMembersIfNeeded().catch(() => false);
     const spaceId = findParentSpaceId(mx, room.roomId);
-    // In a DM the server keeps even what isn't encrypted to itself; a channel's plain messages it brings over.
-    const { said, undecryptable } = messagesOf(await readRoom(mx, room, signal), me, nameOf, !direct.has(room.roomId));
+    const events = await readRoom(mx, room, signal);
+    const { nameOf, people } = peopleOf(room, events, me);
+    const { said, undecryptable } = messagesOf(events, me, nameOf, onlyEncrypted);
     counts.undecryptable += undecryptable;
     if (said.length === 0) continue;
     const messages = said.map(({ ref, ...message }) => {
@@ -161,8 +228,7 @@ export async function buildMove(mx: MatrixClient, { includeFiles, onProgress, si
       return message;
     });
     const space = spaceId ? mx.getRoom(spaceId)?.name : undefined;
-    const people = room.getMembers().filter((member) => member.userId !== me && ['join', 'invite', 'leave'].includes(member.membership ?? '')).map((member) => member.rawDisplayName || member.userId);
-    talks.push({ room: room.roomId, name: space ? `${space}: ${room.name}` : room.name || room.roomId, dm: direct.has(room.roomId), people: people.slice(0, 100), messages });
+    talks.push({ room: room.roomId, name: space ? `${space}: ${room.name}` : room.name || room.roomId, dm, people, messages });
     counts.messages += messages.length;
   }
   counts.talks = talks.length;

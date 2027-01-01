@@ -98,8 +98,21 @@ test('Download my data: what you sent, decrypted, with your files, and nobody el
 test('Move my messages: both sides of DMs and encrypted rooms, with their files, in one file', async ({ page }) => {
   test.setTimeout(180_000);
   const [alice, bob] = await Promise.all([createUser('alice'), createUser('bob')]);
-  const { channelId } = await createSpaceWithChannel(alice, [bob]);
+  const { channelId, spaceId } = await createSpaceWithChannel(alice, [bob]);
   await sendText(bob, channelId, 'the server brings this over');
+  // Begun by someone else, so that nothing notes for alice that it is a DM, and encrypted only later.
+  const carol = await createUser('carol');
+  const theirs = await api<{ room_id: string }>(carol, 'POST', '/createRoom', { preset: 'trusted_private_chat', is_direct: true, invite: [alice.userId] });
+  await api(alice, 'POST', `/join/${encodeURIComponent(theirs.room_id)}`, {});
+  await sendText(carol, theirs.room_id, 'carol began this');
+  await sendText(alice, theirs.room_id, 'and alice answers');
+  await api(carol, 'PUT', `/rooms/${encodeURIComponent(theirs.room_id)}/state/m.room.encryption/`, { algorithm: 'm.megolm.v1.aes-sha2' });
+  // A channel that was taken out of its Space.
+  const out = await api<{ room_id: string }>(alice, 'POST', '/createRoom', { name: uniqueName('attic'), preset: 'public_chat', initial_state: [{ type: 'm.space.parent', state_key: spaceId, content: { via: ['localhost'] } }] });
+  const link = `/rooms/${encodeURIComponent(spaceId)}/state/m.space.child/${encodeURIComponent(out.room_id)}`;
+  await api(alice, 'PUT', link, { via: ['localhost'] });
+  await sendText(alice, out.room_id, 'up in the attic');
+  await api(alice, 'PUT', link, {});
   const dm = await api<{ room_id: string }>(alice, 'POST', '/createRoom', { preset: 'trusted_private_chat', is_direct: true, invite: [bob.userId] });
   await api(bob, 'POST', `/join/${encodeURIComponent(dm.room_id)}`, {});
   await api(alice, 'PUT', `/user/${encodeURIComponent(alice.userId)}/account_data/m.direct`, { [bob.userId]: [dm.room_id] });
@@ -124,17 +137,20 @@ test('Move my messages: both sides of DMs and encrypted rooms, with their files,
   await role(page, 'your-data-move-start').click();
   const file = await download;
   expect(file.suggestedFilename()).toMatch(new RegExp(`^purrlor-messages-${alice.localpart}-\\d{4}-\\d{2}-\\d{2}\\.purrlor$`));
-  await expect(role(page, 'your-data-move-done')).toContainText('3 messages from 2 conversations, 1 file');
+  await expect(role(page, 'your-data-move-done')).toContainText('6 messages from 4 conversations, 1 file');
   const bytes = await readFile((await file.path())!);
   if (process.env.E2E_KEEP_MOVED) await file.saveAs(process.env.E2E_KEEP_MOVED);
   const magic = 'purrlor messages 1\n';
   expect(bytes.subarray(0, magic.length).toString()).toBe(magic);
   const start = magic.length + 4 + bytes.readUInt32BE(magic.length);
   const index = JSON.parse(bytes.subarray(magic.length + 4, start).toString('utf8')) as {
-    talks: { room: string; name: string; dm: boolean; messages: { by: string; me?: boolean; text: string; files?: { name: string; from: number; size: number }[] }[] }[];
+    talks: { room: string; name: string; dm: boolean; people: string[]; messages: { by: string; me?: boolean; text: string; files?: { name: string; from: number; size: number }[] }[] }[];
   };
-  const talk = index.talks.find((one) => one.dm)!;
-  expect(talk.messages.map((message) => [message.text, message.me ?? false])).toEqual([['psst from bob', false]]);
+  const said = (roomId: string) => index.talks.find((one) => one.room === roomId)?.messages.map((message) => [message.by, message.text, message.me ?? false]);
+  expect(said(dm.room_id)).toEqual([[bob.localpart, 'psst from bob', false]]);
+  expect(said(theirs.room_id)).toEqual([[carol.localpart, 'carol began this', false], [alice.localpart, 'and alice answers', true]]);
+  expect(index.talks.find((one) => one.room === theirs.room_id)).toMatchObject({ dm: true, people: [carol.localpart] });
+  expect(said(out.room_id)?.map(([, text]) => text)).toEqual(['up in the attic']);
   const secret = index.talks.find((one) => one.name === secretRoom)!;
   // What the new app knows a conversation by when it is moved again.
   expect(index.talks.every((one) => one.room.startsWith('!'))).toBe(true);

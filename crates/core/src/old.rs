@@ -45,7 +45,7 @@ impl OldTalk {
         if !self.room.is_empty() && !other.room.is_empty() {
             return self.room == other.room;
         }
-        self.dm == other.dm && (self.name == other.name || self.people == other.people) && self.pieces.first().is_some_and(|part| has(part.at))
+        (self.name == other.name || self.people == other.people) && self.pieces.first().is_some_and(|part| has(part.at))
     }
 }
 
@@ -283,6 +283,7 @@ mod tests {
         assert!(same(&talk("!a", "Tom", 1), &talk("!a", "Thomas", 2)) && !same(&talk("!a", "Tom", 1), &talk("!b", "Tom", 1)));
         // From before files said which room it was.
         assert!(same(&talk("", "Tom", 1), &talk("!a", "Tom", 1)) && same(&talk("", "Tom", 1), &talk("", "Tom", 1)));
+        assert!(same(&OldTalk { dm: false, ..talk("", "Tom", 1) }, &talk("!a", "Tom", 1)), "nor always that it was a DM");
         assert!(!same(&talk("", "Tom", 1), &talk("!a", "Tom", 2)) && !same(&talk("", "Tom", 1), &talk("!a", "Luna", 1)));
 
         let mut one = talk("", "Tom", 1);

@@ -279,9 +279,11 @@ export async function fill(at) {
     await who.state(room, 'xyz.nekous.badge_grant', { badges: ['og', 'star', 'none', 'og'] }, who.id);
   }
 
-  // A DM, which only the two of them can read.
-  const dm = await mochi.room({ preset: 'trusted_private_chat', is_direct: true, invite: [luna.id], initial_state: [{ type: 'm.room.encryption', state_key: '', content: { algorithm: 'm.megolm.v1.aes-sha2' } }] });
+  // A DM, which only the two of them can read, and the server too what was said before it was encrypted.
+  const dm = await mochi.room({ preset: 'trusted_private_chat', is_direct: true, invite: [luna.id] });
   await luna.join(dm);
+  await mochi.say(dm, 'have you seen the fish?');
+  await mochi.state(dm, 'm.room.encryption', { algorithm: 'm.megolm.v1.aes-sha2' });
   // Pages that people who aren't signed in may see, and what an admin did about some of them.
   await mochi.state(mine, 'xyz.nekous.public_web', { enabled: true });
   const his = await feed(felix);

@@ -220,7 +220,7 @@ impl Bringer {
     /// each other, as it did once.
     async fn here(&mut self, shelf: &OldShelf, new: &OldTalk, pieces: usize) -> Result<Vec<OldTalk>, Stop> {
         let mut moments = BTreeSet::new();
-        if shelf.talks.iter().any(|one| one.dm == new.dm && (one.room.is_empty() || new.room.is_empty())) {
+        if shelf.talks.iter().any(|one| one.room.is_empty() || new.room.is_empty()) {
             for piece in 0..pieces {
                 moments.extend(self.ask(new.number, piece).await?.into_iter().map(|one| one.line.at));
             }
@@ -257,7 +257,7 @@ impl Bringer {
         self.join(&mut web, &lines, newer, true).await?;
         let Web { mut one, noted, .. } = web;
         if newer {
-            (one.name, one.people, one.made) = (new.name, new.people, new.made);
+            (one.name, one.dm, one.people, one.made) = (new.name, new.dm, new.people, new.made);
         }
         if one.room.is_empty() {
             one.room = new.room;

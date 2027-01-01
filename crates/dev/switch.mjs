@@ -193,6 +193,7 @@ http {
   await page.getByText('All your old messages are here.', { exact: true }).waitFor();
   await page.locator('.channel.dm button', { hasText: 'Mochi' }).click();
   await page.locator('.piece', { hasText: 'the fish is under the sofa' }).waitFor();
+  await page.locator('.piece', { hasText: 'have you seen the fish?' }).waitFor();
   await shot('messages');
   told('the open page leads over, signs in by itself, and the DM comes along');
 

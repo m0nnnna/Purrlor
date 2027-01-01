@@ -83,10 +83,17 @@ admin: nobody becomes an admin of the new server by themselves.
 ## Move my messages
 
 On the old server, set `PURRLOR_MOVING=on` in its `.env` and restart its web container, or nobody sees the button. Then,
-in the old app: Account Settings → Your data → **Move my messages**. It reads every DM and encrypted channel the
-person can open, others' messages too, and saves them in one file, with the pictures and files if they want. In the
+in the old app: Account Settings → Your data → **Move my messages**. It reads what the
+person can open and the importer doesn't bring, others' messages too, and saves it in one file, with the pictures and files if they want. In the
 new app: settings → Messages → **Open the file**. It is encrypted there and kept as that person's own copy, to read
 under Old messages in the list of DMs. Nobody else gets anything from it, and it can't be written in.
+
+What it reads (`roomsToMove`): in full, whether encrypted or not, every room that no Space of this server has as its channel. Those are DMs, whoever
+began them, groups, channels that were taken out of their Space, and the channels of other servers' Spaces. Of the channels that the importer brings,
+only what is encrypted. Feeds, rooms for reports and the chats of streams are left out. **Some channels can come twice**, once in their Space
+and once among someone's old messages: if the person is in the channel but not in its Space, the old app asks that Space what is in it, and
+where it doesn't answer, as private ones don't, or its ID doesn't say which server it is of (room version 12), the channel is read in full
+rather than lost.
 
 **Without a file**, if the old one is at `/old/` of the new one's address (`docs/switching.md`): the same button, in the strip on top, leaves the
 same bytes in the browser (IndexedDB `purrlor-move`, with whose they are) and goes to the new Purrlor, which brings them in and deletes
