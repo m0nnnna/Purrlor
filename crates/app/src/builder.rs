@@ -4,8 +4,8 @@ use std::{cell::{Cell, RefCell}, collections::BTreeSet, rc::Rc, time::Duration};
 
 use dioxus::prelude::*;
 use purrlor_core::{Status, sleep, protocol::{
-    Account, Action, Album, Background, Border, Code, Effect, Emote, File, Fit, Font, MAX_ALBUMS, MAX_BIO, MAX_BLOCKS, MAX_CAPTION, MAX_COMMENT, MAX_DISPLAY, MAX_FRIENDS, MAX_LINE_LENGTH, MAX_PAGE_LINKS, MAX_PAGE_PICTURES,
-    MAX_PAGE_SPACES, MAX_PIECES, MAX_RECORDS, MAX_TAGS, MAX_TRACKS, MAX_WORD, MAX_WORDS, Page, PageBlock, PageDraft, PageLink, PageSpace, PageStyle, Person, Piece, Profile as Theirs, Record, Shows, Side, Stroke, Taking, Track, VideoList, is_page_link, MAX_LISTED, MAX_LISTS,
+    Account, Action, Album, Background, Border, Code, Effect, Emote, File, Fit, Font, MAX_ALBUMS, MAX_BIO, MAX_BLOCKS, MAX_CAPTION, MAX_DISPLAY, MAX_FRIENDS, MAX_LINE_LENGTH, MAX_PAGE_LINKS, MAX_PAGE_PICTURES,
+    MAX_PAGE_SPACES, MAX_PAGE_TEXT, MAX_PIECES, MAX_RECORDS, MAX_TAGS, MAX_TRACKS, MAX_WORD, MAX_WORDS, Page, PageBlock, PageDraft, PageLink, PageSpace, PageStyle, Person, Piece, Profile as Theirs, Record, Shows, Side, Stroke, Taking, Track, VideoList, is_page_link, MAX_LISTED, MAX_LISTS,
 }};
 use serde_json::json;
 
@@ -15,7 +15,7 @@ use crate::{
 };
 
 const PICTURES: &str = "image/png,image/jpeg,image/gif,image/webp";
-const SONGS: &str = "audio/*,.mp3,.ogg,.opus,.flac,.wav,.m4a";
+const SONGS: &str = "audio/*,.mp3,.ogg,.oga,.opus,.flac,.wav,.m4a,.aac,.webm";
 const ABOUT: &str = "You";
 const LOOK: &str = "Look";
 const PAGE: &str = "Your page";
@@ -874,7 +874,7 @@ fn Part(id: u32, parts: Parts, block: PageBlock) -> Element {
     let titled = !matches!(block, PageBlock::Picture { .. } | PageBlock::Divider { .. } | PageBlock::Unknown);
     let rest = match block {
         PageBlock::Text { text, .. } => rsx! {
-            Line { id: field("text"), label: "Text", value: text, long: true, most: MAX_COMMENT, oninput: move |new| change(parts, id, |block| if let PageBlock::Text { text, .. } = block { *text = new }) }
+            Line { id: field("text"), label: "Text", value: text, long: true, most: MAX_PAGE_TEXT, oninput: move |new| change(parts, id, |block| if let PageBlock::Text { text, .. } = block { *text = new }) }
         },
         PageBlock::Links { links, .. } => rsx! { Links { id, parts, links } },
         PageBlock::Picture { file, caption, link, .. } => rsx! {
@@ -1225,7 +1225,10 @@ pub fn Choose(id: &'static str, label: &'static str, #[props(default)] many: boo
             return;
         }
         files.write().retain(|one| !done.iter().any(|(key, _)| *key == one.key));
-        for (_, got) in done {
+        for (_, mut got) in done {
+            if songs {
+                got.file = got.file.as_sound();
+            }
             if got.file.shown_as() == if songs { Shows::Audio } else { Shows::Picture } {
                 onpicked.call(got);
             } else {

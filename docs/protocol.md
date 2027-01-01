@@ -1010,6 +1010,7 @@ app's own look). `crates/protocol/src/page.rs` has the types and limits, `crates
   other site loads before someone presses play.
 - **Friends** are up to eight. Others see only those who follow the owner back, and someone who isn't signed in only
   those whose own page they could open. The owner sees all of them, or saving would lose the rest.
+- **Songs** can be anything that plays as sound, also a WebM or MP4 of sound alone: the server notes what begins like a video as `audio/…`.
 - **Mature** pictures are covered until pressed, and aren't there at all for people who aren't signed in: neither in the page
   nor by their address.
 - **The guestbook** is asked for by itself (`Query::Guestbook`, newest first, thirty at a time). `GuestbookSign` goes by its rules: only
@@ -1572,7 +1573,7 @@ and deletes what was copied from it.
 | People one person follows | 2,000 |
 | Things one person covers for themselves, posts they mute | 5,000, 5,000 |
 | Words one person listens for, characters in one | 30, 50 |
-| A profile's page | 40 blocks, 20 pictures, 128 KB; 500 videos in 20 lists; 12 offers, 40 commissions in 8 steps |
+| A profile's page | 40 blocks, 40 pictures, 480 links, 200 albums with 200 pictures, 20 records with 100 songs, 8000 characters in a text, 256 KB in all; 4000 videos in 20 lists; 12 offers, 40 commissions in 8 steps |
 | People in one picture | 20 |
 | Links read for embeds | 30 at once per person, then 1 in 2 seconds; 8 at once on the server, 2 per person |
 | People in a group DM | 25 |

@@ -6,7 +6,7 @@ use purrlor_protocol::{
     Badge, Level, MAX_DIM, MAX_GIVEN, MAX_KEYWORD, MAX_KEYWORDS, Used, is_project,
     CalendarEvent, Coming, MAX_EVENT_PLACE, MAX_EVENT_TEXT, MAX_EVENT_TITLE, MAX_NEWS, Party, Plan, playable,
     Account, MAX_REASON, MAX_STATUS, MAX_TYPING, Outcome, Reported,
-    Addresses, Audience, File, Id, LogId, MAX_BIO, MAX_VOICE, MAX_WAVE, Voice, Hook, MAX_HOOK_NAME, hash_of, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_EMOTES, MAX_FOLLOWS, MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_CAPTION, MAX_FRIENDS, MAX_LINE_LENGTH, MAX_PAGE_SPACES, MAX_PEOPLE, MAX_PINS, MAX_REACTIONS, MAX_SIGNATURE, MAX_TAGS, MAX_TEXT, MAX_TITLE, MAX_WAIT, MAX_WORD, MAX_WORDS,
+    Addresses, Audience, File, Id, LogId, MAX_BIO, MAX_VOICE, MAX_WAVE, Voice, Hook, MAX_HOOK_NAME, hash_of, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_EMOTES, MAX_FOLLOWS, MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_CAPTION, MAX_FRIENDS, MAX_LINE_LENGTH, MAX_PAGE_SPACES, MAX_PAGE_TEXT, MAX_PEOPLE, MAX_PINS, MAX_REACTIONS, MAX_SIGNATURE, MAX_TAGS, MAX_TEXT, MAX_TITLE, MAX_WAIT, MAX_WORD, MAX_WORDS,
     Album, Background, Border, Effect, Fit, Font, Marks, Mentions, Page, PageBlock, PageDraft, PageLink, PageSpace, PageStyle, Permission, Person, Piece, Poll, Reaction, Record, Replies, Shows, Side, Stroke, Track, encode, is_color, is_page_link, is_reaction, shows,
     text::{self as written, Mention},
 };
@@ -1306,7 +1306,7 @@ impl<'a> Writer<'a> {
             _ => Side::Left,
         };
         Some(match kind {
-            "text" => PageBlock::Text { title, side, text: say::cut(&self.said(&serde_json::json!({ "body": block["body"], "formatted_body": block["formatted"] })), MAX_COMMENT) },
+            "text" => PageBlock::Text { title, side, text: say::cut(&self.said(&serde_json::json!({ "body": block["body"], "formatted_body": block["formatted"] })), MAX_PAGE_TEXT) },
             "links" => {
                 let links = all(block, "items").iter().map(|link| PageLink {
                     title: line(link, "label", MAX_LINE_LENGTH), url: text_of(link, "url").into(), color: Some(text_of(link, "color").to_lowercase()).filter(|color| is_color(color)).unwrap_or_default(), emote: self.picture(&link["emote"]),
@@ -1332,7 +1332,7 @@ impl<'a> Writer<'a> {
             "song" => PageBlock::Song { title, side, url: text_of(block, "url").into(), player: crate::embed::player_of(text_of(block, "url")) },
             "music" => {
                 let tracks = |album: &Value| all(album, "tracks").iter().filter_map(|track| Some(Track {
-                    file: track["url"].as_str().and_then(|address| self.file(address)).filter(|file| shows(&file.kind) == Shows::Audio)?,
+                    file: track["url"].as_str().and_then(|address| self.file(address)).map(File::as_sound).filter(|file| shows(&file.kind) == Shows::Audio)?,
                     title: line(track, "title", MAX_LINE_LENGTH), artist: line(track, "artist", MAX_LINE_LENGTH), seconds: track["duration"].as_f64().map_or(0, |seconds| seconds.clamp(0., 86_400.) as u32),
                 })).collect::<Vec<_>>();
                 let mut records: Vec<Record> = all(block, "albums").iter().map(|album| Record {
