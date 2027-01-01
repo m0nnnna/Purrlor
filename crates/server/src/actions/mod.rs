@@ -1,5 +1,6 @@
 //! What people do. Each takes its log's lock first, checks, and then writes the change and its event
 //! together. Doing one twice does nothing the second time and gives the same answer.
+mod calendar;
 mod channels;
 mod dms;
 mod emotes;
@@ -195,6 +196,12 @@ impl Doing<'_> {
             Action::WebhookDelete { space, channel, webhook } => self.webhook_delete(space, channel, webhook).await,
             Action::NsfwMine { id, nsfw } => self.nsfw_mine(id, nsfw).await,
             Action::MessageSave { space, channel, message, saved } => self.message_save(space, channel, message, saved).await,
+            Action::EventCreate { space, event, plan, tell } => self.event_create(space, event, *plan, tell).await,
+            Action::EventChange { space, event, plan } => self.event_change(space, event, *plan).await,
+            Action::EventDelete { space, event } => self.event_delete(space, event).await,
+            Action::EventAnswer { space, event, coming } => self.event_answer(space, event, coming).await,
+            Action::ReminderSet(reminder) => self.reminder_set(reminder).await,
+            Action::ReminderDrop { message } => self.reminder_drop(message).await,
             Action::PostHide { post, hidden } => self.post_hide(post, hidden).await,
             Action::PersonBlock { account, blocked } => self.person_block(account, blocked).await,
             Action::StatusSet { status } => self.status_set(status).await,
@@ -369,7 +376,10 @@ impl Doing<'_> {
         if !embed::wanted(&new.text, &[]).is_empty() {
             *self.links = Some(embed::On::Message { space, message: new.id });
         }
-        self.write.jobs.push(Job::Message { space, channel, message: new.id });
+        // One that tells of an event is there to be found, and rings nobody.
+        if new.marks.event.is_none() {
+            self.write.jobs.push(Job::Message { space, channel, message: new.id });
+        }
         let (thread, change) = (new.thread, Change::MessageNew(new));
         let n = self.write.add(log, &self.who.name, Some(channel), |_| change.clone()).await?;
         if let Some(root) = thread {

@@ -1369,3 +1369,35 @@ async fn comments_elsewhere_are_liked(db: PgPool) {
     let told = soon("she hears of it", || async { sqlx::query_scalar::<_, String>("select what from activity where about = $1 or comment = $1").bind(comment.0).fetch_optional(&two.meow.db).await.unwrap() }).await;
     assert_eq!(told, "like");
 }
+
+#[sqlx::test]
+async fn a_calendar_elsewhere(db: PgPool) {
+    let two = Two::new(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let (space, _) = mochi.live.space().await;
+    let start = sqlx::query_scalar::<_, i64>("select (extract(epoch from now()) * 1000)::bigint + 36000000").fetch_one(&two.purr.db).await.unwrap();
+    let plan = |title: &str| Box::new(Plan { title: title.into(), text: String::new(), start, end: None, channel: None, place: String::new(), party: None });
+    let (before, after) = (Id::new(), Id::new());
+    mochi.ok(Action::EventCreate { space, event: before, plan: plan("Before"), tell: None }).await;
+    luna.join(space, PURR).await;
+    mochi.ok(Action::EventCreate { space, event: after, plan: plan("After"), tell: None }).await;
+    mochi.ok(Action::EventAnswer { space, event: after, coming: Some(Coming::Going) }).await;
+    for event in [before, after] {
+        luna.ok(Action::EventAnswer { space, event, coming: Some(Coming::Going) }).await;
+    }
+    let rows = async |server: &Server| -> Vec<(String, i64, i64)> {
+        sqlx::query_as("select title, going, (select count(*) from calendar_answers where event = id) from calendar order by title").fetch_all(&server.db).await.unwrap()
+    };
+    // Who of purr.example comes stays there, apart from how many.
+    let wanted = [("After".to_owned(), 2, 1), ("Before".to_owned(), 1, 1)];
+    soon("the calendar", || async { (rows(&two.meow).await == wanted).then_some(()) }).await;
+    let answer = luna.live.get(Query::Attending { space, event: after }).await;
+    let Ok(Answer::Attending { going, .. }) = answer else { panic!("{answer:?}") };
+    assert_eq!(going.iter().map(|one| one.name.as_str()).collect::<Vec<_>>(), [mochi.name.as_str(), luna.name.as_str()]);
+    mochi.ok(Action::EventChange { space, event: after, plan: plan("Afterwards") }).await;
+    mochi.ok(Action::EventDelete { space, event: before }).await;
+    soon("the changes", || async { (rows(&two.meow).await == [("Afterwards".to_owned(), 2, 1)]).then_some(()) }).await;
+    luna.ok(Action::SpaceLeave { space }).await;
+    soon("who left", || async { (rows(&two.purr).await == [("Afterwards".to_owned(), 1, 1)]).then_some(()) }).await;
+}

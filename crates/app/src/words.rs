@@ -77,7 +77,7 @@ pub fn initials(name: &str) -> String {
 }
 
 const DAY: i64 = 24 * 60 * 60 * 1000;
-const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+pub const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const DAYS: [&str; 7] = ["Thursday", "Friday", "Saturday", "Sunday", "Monday", "Tuesday", "Wednesday"];
 
 /// Which day it is here at a moment, counted from 1970.
@@ -92,7 +92,7 @@ pub fn clock(at: i64) -> String {
 }
 
 /// Year, month from 0 and day of the month. After Howard Hinnant's `civil_from_days`.
-fn date(day: i64) -> (i64, usize, i64) {
+pub fn date(day: i64) -> (i64, usize, i64) {
     let day = day + 719_468;
     let era = day.div_euclid(146_097);
     let of_era = day.rem_euclid(146_097);
@@ -103,10 +103,66 @@ fn date(day: i64) -> (i64, usize, i64) {
     (year + era * 400 + i64::from(month >= 10), month_from_0 as usize, of_year - (153 * month + 2) / 5 + 1)
 }
 
+/// The day, counted from 1970, of a date as `date` gives it.
+pub fn civil(year: i64, month: usize, day: i64) -> i64 {
+    let month = month as i64 + 1;
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let of_era = year.rem_euclid(400);
+    let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468
+}
+
+/// The moment it is when clocks here show this, both counted as if here were UTC.
+pub fn from_here(shown: i64) -> i64 {
+    // Near a change of the clocks the first guess can be an hour off.
+    let guess = shown - host::offset(shown);
+    shown - host::offset(guess)
+}
+
+/// A moment as a field for a date and time has it: `2026-12-31T20:00`.
+pub fn local(at: i64) -> String {
+    let (year, month, of_month) = date(day(at));
+    format!("{year:04}-{:02}-{of_month:02}T{}", month + 1, clock(at))
+}
+
+pub fn from_local(text: &str) -> Option<i64> {
+    let (date, time) = text.split_once('T')?;
+    let mut date = date.split('-').map(str::parse::<i64>);
+    let (year, month, day) = (date.next()?.ok()?, date.next()?.ok()?, date.next()?.ok()?);
+    let mut time = time.split(':').map(|part| part.parse::<i64>().ok());
+    let (hours, minutes) = (time.next()??, time.next()??);
+    let fine = (1970..10_000).contains(&year) && (1..=12).contains(&month) && (1..=31).contains(&day) && (0..24).contains(&hours) && (0..60).contains(&minutes);
+    fine.then(|| from_here(civil(year, month as usize - 1, day) * DAY + (hours * 60 + minutes) * 60_000))
+}
+
+/// Which day of the week it is, from 0 for Monday.
+pub fn weekday(day: i64) -> i64 {
+    (day + 3).rem_euclid(7)
+}
+
+pub fn weekday_name(weekday: i64) -> &'static str {
+    DAYS[(weekday + 4).rem_euclid(7) as usize]
+}
+
+/// The day a week begins on where a language is spoken, such as `en-US`, from 0 for Monday.
+pub fn week_begins(language: &str) -> i64 {
+    let mut parts = language.split(['-', '_', '.']);
+    let (spoken, region) = (parts.next().unwrap_or_default(), parts.find(|part| part.len() == 2).unwrap_or_default().to_uppercase());
+    match region.as_str() {
+        "US" | "CA" | "MX" | "BR" | "JP" | "KR" | "TW" | "HK" | "IN" | "IL" | "ZA" | "PH" | "TH" | "CO" | "PE" | "VE" | "SA" | "AU" => 6,
+        "AE" | "EG" | "DZ" | "BH" | "IQ" | "JO" | "KW" | "LY" | "OM" | "QA" | "SY" | "IR" | "AF" => 5,
+        "" if matches!(spoken, "en" | "ja" | "ko" | "he" | "hi" | "pt") => 6,
+        "" if matches!(spoken, "ar" | "fa") => 5,
+        _ => 0,
+    }
+}
+
 /// `Today`, `Yesterday` or `Monday 29 December 2026`.
 pub fn day_name(day: i64, today: i64) -> String {
     match today - day {
         0 => "Today".into(),
+        -1 => "Tomorrow".into(),
         1 => "Yesterday".into(),
         _ => {
             let (year, month, of_month) = date(day);
@@ -160,6 +216,7 @@ pub fn permission(permission: Permission) -> (&'static str, &'static str) {
         Permission::VoiceMove => ("Move others between voice channels", ""),
         Permission::ReportReview => ("Review reports", ""),
         Permission::NewsEdit => ("Edit the news", ""),
+        Permission::EventManage => ("Manage events", "Add to the calendar, change and cancel."),
         Permission::ChannelManage => ("Manage channels", "Make, change, move and delete them."),
         Permission::RoleManage => ("Manage roles", "Only roles below their own."),
         Permission::SpaceManage => ("Change the Space", "Its name, description and who can join."),
@@ -178,7 +235,7 @@ pub const GROUPS: [(&str, &[Permission]); 3] = [
     ("Everyone", Permission::EVERYONE),
     ("Moderating", &[
         Permission::MessageDelete, Permission::MessagePin, Permission::SlowmodeExempt, Permission::MentionEveryone, Permission::MemberTimeout, Permission::MemberKick, Permission::MemberBan,
-        Permission::VoiceMute, Permission::VoiceMove, Permission::ReportReview, Permission::NewsEdit,
+        Permission::VoiceMute, Permission::VoiceMove, Permission::ReportReview, Permission::NewsEdit, Permission::EventManage,
     ]),
     ("Running the Space", &[Permission::ChannelManage, Permission::RoleManage, Permission::SpaceManage, Permission::EmoteManage, Permission::AuditRead, Permission::Admin]),
 ];
@@ -219,6 +276,9 @@ pub fn audit(line: &Audit) -> String {
         "invite.delete" => "withdrew an invite of",
         "webhook.create" => "made the webhook",
         "webhook.change" => "changed the webhook",
+        "event.create" => "planned",
+        "event.change" => "changed the event",
+        "event.delete" => "cancelled the event",
         "webhook.delete" => "deleted the webhook",
         "emote.add" => "added the emote",
         "emote.rename" => "renamed the emote",
@@ -240,7 +300,13 @@ mod tests {
         assert_eq!(date(20_816), (2026, 11, 29));
         assert_eq!(date(11_016), (2000, 1, 29));
         assert_eq!(day_name(20_816, 20_820), "Tuesday 29 December 2026");
-        assert_eq!((day_name(5, 5), day_name(4, 5)), ("Today".into(), "Yesterday".into()));
+        assert_eq!((day_name(5, 5), day_name(4, 5), day_name(6, 5)), ("Today".into(), "Yesterday".into(), "Tomorrow".into()));
+        assert!((-1000..40_000).all(|day| { let (year, month, of_month) = date(day); civil(year, month, of_month) == day }));
+        assert_eq!((weekday(20_816), weekday_name(1)), (1, "Tuesday"));
+        let at = 1_798_753_500_000;
+        assert_eq!(from_local(&local(at)), Some(at));
+        assert_eq!([from_local(""), from_local("2026-13-01T10:00"), from_local("2026-12-01")], [None; 3]);
+        assert_eq!(["en-US", "de-DE", "ar-EG", "pt", "fr", "en_GB.UTF-8"].map(week_begins), [6, 0, 5, 6, 0, 0]);
     }
 
     #[test]

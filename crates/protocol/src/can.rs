@@ -44,6 +44,7 @@ permissions! {
     VoiceMove = "voice.move",
     ReportReview = "report.review",
     NewsEdit = "news.edit",
+    EventManage = "event.manage",
     // Running it.
     ChannelManage = "channel.manage",
     RoleManage = "role.manage",
@@ -63,7 +64,7 @@ impl Permission {
     pub fn per_channel(self) -> bool {
         !matches!(
             self,
-            Self::InviteCreate | Self::PostCreate | Self::MemberTimeout | Self::MemberKick | Self::MemberBan | Self::ReportReview | Self::NewsEdit
+            Self::InviteCreate | Self::PostCreate | Self::MemberTimeout | Self::MemberKick | Self::MemberBan | Self::ReportReview | Self::NewsEdit | Self::EventManage
                 | Self::RoleManage | Self::SpaceManage | Self::EmoteManage | Self::AuditRead | Self::Admin
         )
     }

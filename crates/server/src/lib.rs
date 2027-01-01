@@ -4,6 +4,7 @@ pub mod admin;
 mod android;
 mod auth;
 mod before;
+mod calendar;
 mod config;
 mod embed;
 mod error;
@@ -115,6 +116,7 @@ impl App {
     pub async fn new(config: Config, db: PgPool) -> Result<Self, String> {
         let (app, waiting) = Self::build(config, db).await?;
         notify::start(app.clone(), waiting.0);
+        calendar::start(app.clone());
         voice::start(app.clone(), waiting.1);
         streams::start(app.clone(), waiting.2);
         peers::start(app.clone());

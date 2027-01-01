@@ -5,7 +5,7 @@ use serde_json::json;
 
 use crate::{
     around, builder::EditProfile, call::{CallBar, ChooseSource, Inside, TalkKey, use_voice}, card::{AudienceWindow, RepostWindow}, chat::Chat, dms::{DmPeople, Dms, KeysWindow, NewDm, NoDm}, forward::Forward, feed::SocialScreen, files::Viewer, host, golive::{self, AirBar, EndAsk, GoLive}, home::Home, live, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify}, old::{self, Bringing, OLD_APP, OldList, OldTalkView, use_beside}, page,
-    manage::{Manage, Part}, likes::LikedBy, marks::Pins, nsfw, people, profile::Following, reports::{ReportWindow, Reports}, saved::{self, SavedMessages}, search::Search, social, space::{ChannelSettings, SpaceSettings},
+    calendar::{DueCards, EventWindow, Events, RemindWindow}, manage::{Manage, Part}, likes::LikedBy, marks::Pins, nsfw, people, profile::Following, reports::{ReportWindow, Reports}, saved::{self, SavedMessages}, search::Search, social, space::{ChannelSettings, SpaceSettings},
     state::{Ask, At, Open, Watching, invite_in, may, provide_crowd, use_app}, stories::{NewStory, StoryViewer}, ui::{Avatar, Dialog, Field, Icon, Pick, Spinner, Switch}, video::{Edit as EditVideo, Upload}, words,
 };
 
@@ -30,7 +30,7 @@ pub fn Shell() -> Element {
         let spaces = spaces.read();
         let gone = match (app.at)() {
             // On a new device the first moment has no Spaces yet, and a link must not end up somewhere else.
-            At::Space(space, _) | At::Feed(Feed::Space(space)) | At::Reports(Some(space)) => !app.look(|store| Ok(store.space(space)?.is_some() || store.coming(space)?)) && app.sure(None),
+            At::Space(space, _) | At::Feed(Feed::Space(space)) | At::Reports(Some(space)) | At::Events(space) => !app.look(|store| Ok(store.space(space)?.is_some() || store.coming(space)?)) && app.sure(None),
             _ => false,
         };
         // Out of a group, back to the list of them.
@@ -62,7 +62,7 @@ pub fn Shell() -> Element {
     let (space, channel) = match at {
         At::Space(space, _) | At::Feed(Feed::Space(space)) if app.look(|store| store.space(space)).is_none() => return rsx! { Spinner {} },
         At::Space(space, channel) => (Some(space), channel),
-        At::Reports(Some(space)) => (Some(space), None),
+        At::Reports(Some(space)) | At::Events(space) => (Some(space), None),
         At::Feed(Feed::Space(space)) => (Some(space), None),
         _ => (None, None),
     };
@@ -71,7 +71,7 @@ pub fn Shell() -> Element {
     let social = matches!(at, At::Feed(_) | At::Found(_) | At::Post(_) | At::Person(_) | At::Activity | At::Watch(_) | At::Live(_));
     let dm = space.is_some_and(|space| app.look(|store| store.dm(space)).is_some());
     rsx! {
-        div { class: "shell", "data-pane": if channel.is_some() || social || matches!(at, At::Old(Some(_)) | At::Reports(_) | At::Manage(_)) { "chat" } else { "list" },
+        div { class: "shell", "data-pane": if channel.is_some() || social || matches!(at, At::Old(Some(_)) | At::Reports(_) | At::Events(_) | At::Manage(_)) { "chat" } else { "list" },
             div { class: "tops",
                 {update_pill()}
                 Offline {}
@@ -93,6 +93,11 @@ pub fn Shell() -> Element {
                 }
             } else if let At::Manage(part) = at {
                 Manage { part }
+            } else if let At::Events(of) = at {
+                Channels { key: "{of}", space: of, open: None }
+                for of in [of] {
+                    Events { key: "{of}", space: of }
+                }
             } else if let At::Reports(of) = at {
                 if let Some(space) = of {
                     Channels { key: "{space}", space, open: None }
@@ -145,6 +150,9 @@ pub fn Shell() -> Element {
             Some(Open::Status) => rsx! { around::StatusWindow {} },
             Some(Open::NewDm) => rsx! { NewDm {} },
             Some(Open::Saved) => rsx! { SavedMessages {} },
+            Some(Open::Reminders) => rsx! { SavedMessages { reminders: true } },
+            Some(Open::Remind(space, channel, message)) => rsx! { RemindWindow { space, channel, message } },
+            Some(Open::Event(space, event)) => rsx! { EventWindow { space, event } },
             Some(Open::Dm(space)) => rsx! { DmPeople { key: "{space}", space } },
             Some(Open::Keys) => rsx! { KeysWindow {} },
             Some(Open::Ask(ask)) => rsx! { Asked { ask } },
@@ -165,6 +173,7 @@ pub fn Shell() -> Element {
             None => rsx! {},
         }
         StoryViewer {}
+        DueCards {}
         SecurityAlert {}
         TalkKey {}
         ChooseSource {}
@@ -302,6 +311,7 @@ fn Channels(space: Id, open: Option<Id>, #[props(default)] posts: bool) -> Eleme
     let manage = may(&place, Permission::ChannelManage, None);
     let review = may(&place, Permission::ReportReview, None);
     let reports = matches!((app.at)(), At::Reports(Some(of)) if of == space);
+    let events = (app.at)() == At::Events(space);
     let shown = channels().into_iter().filter(|Badge { channel, counts, level, .. }| {
         // A folded category still shows what is unread in it.
         let in_folded = channel.parent.is_some_and(|parent| folded.read().contains(&parent));
@@ -324,6 +334,9 @@ fn Channels(space: Id, open: Option<Id>, #[props(default)] posts: bool) -> Eleme
                             b { class: "dot" }
                         }
                     }
+                }
+                div { class: "channel", "data-on": if events { "true" },
+                    button { "aria-current": if events { "page" }, onclick: move |_| app.go(At::Events(space)), Icon { name: "calendar" } span { "Events" } }
                 }
                 if review {
                     div { class: "channel", "data-on": if reports { "true" },
@@ -621,6 +634,7 @@ fn SelfMenu(name: String) -> Element {
             button { class: "to-light", "popovertarget": "self-menu", "popovertargetaction": "hide", onclick: move |_| look("light"), Icon { name: "sun" } "Light look" }
             button { class: "to-dark", "popovertarget": "self-menu", "popovertargetaction": "hide", onclick: move |_| look("dark"), Icon { name: "moon" } "Dark look" }
             button { "popovertarget": "self-menu", "popovertargetaction": "hide", onclick: move |_| app.show(Open::Saved), Icon { name: "bookmark" } "Saved messages" }
+            button { "popovertarget": "self-menu", "popovertargetaction": "hide", onclick: move |_| app.show(Open::Reminders), Icon { name: "clock" } "Reminders" }
             button { "popovertarget": "self-menu", "popovertargetaction": "hide", onclick: move |_| app.show(Open::Me), Icon { name: "gear" } "Settings" }
             if beside() {
                 a { href: OLD_APP, Icon { name: "back" } "The old Purrlor" }

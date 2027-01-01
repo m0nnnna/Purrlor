@@ -27,7 +27,7 @@ pub fn use_kept() -> Kept {
 }
 
 #[component]
-pub fn SavedMessages() -> Element {
+pub fn SavedMessages(#[props(default)] reminders: bool) -> Element {
     let (app, covers, crowd, blocked) = (use_app(), use_covers(), use_crowd(), use_blocked());
     let mut all = use_signal(Vec::<Saved>::new);
     let mut gone = use_signal(BTreeSet::<Id>::new);
@@ -37,7 +37,7 @@ pub fn SavedMessages() -> Element {
     let fetch = move |before: Option<Id>| async move {
         let Some(client) = app.now() else { return };
         more.set(None);
-        match client.get(Query::Saved { before }).await {
+        match client.get(if reminders { Query::Reminders {} } else { Query::Saved { before } }).await {
             Ok(Answer::Saved { saved, more: further }) => {
                 let lost: Vec<Saved> = saved.iter().filter(|one| one.message.is_none()).cloned().collect();
                 all.write().extend(saved);
@@ -74,13 +74,13 @@ pub fn SavedMessages() -> Element {
         (one.clone(), message, name.clone())
     }).collect();
     rsx! {
-        Dialog { title: "Saved messages", onclose: move |()| app.close(),
+        Dialog { title: if reminders { "Reminders" } else { "Saved messages" }, onclose: move |()| app.close(),
             div { class: "body",
                 if let Some(wrong) = wrong() { p { class: "wrong", role: "alert", {wrong} } }
                 if rows.is_empty() && more() == Some(false) && wrong().is_none() {
-                    p { class: "quiet", "Nothing saved yet. Choose “Save” on a message to find it here again. Only you can see this list." }
+                    p { class: "quiet", if reminders { "No reminders. Choose “Remind me” on a message to come back to it later. Only you can see this list." } else { "Nothing saved yet. Choose “Save” on a message to find it here again. Only you can see this list." } }
                 }
-                ul { class: "hits", "aria-label": "Saved messages",
+                ul { class: "hits", "aria-label": if reminders { "Reminders" } else { "Saved messages" },
                     for (one, message, place) in rows {
                         li { key: "{one.id}",
                             match message {
@@ -89,15 +89,15 @@ pub fn SavedMessages() -> Element {
                                     button { r#type: "button",
                                         onclick: { let message = message.clone(); move |_| marks::go_to(app, one.space, one.channel, &message) },
                                         span { class: "head", hooks::From { by: message.by.clone(), hook: message.hook.clone(), small: true } b { {hooks::author(&crowd.read(), &message)} } time { {when(message.at)} } }
-                                        span { class: "where", "{place}" }
+                                        span { class: "where", "{place}" if reminders { ", {when(one.at)}" } }
                                         span { class: "preview", {marks::line(&message, covers)} }
                                     }
                                 },
                                 None => rsx! { span { class: "quiet", "{place}: this message isn't there any more." } },
                             }
                             button { class: "link", r#type: "button", "aria-label": "Remove the one from {place} from the list",
-                                onclick: move |_| { app.act(Action::MessageSave { space: one.space, channel: one.channel, message: one.id, saved: false }); gone.write().insert(one.id); },
-                                "Remove"
+                                onclick: move |_| { app.act(if reminders { Action::ReminderDrop { message: one.id } } else { Action::MessageSave { space: one.space, channel: one.channel, message: one.id, saved: false } }); gone.write().insert(one.id); },
+                                if reminders { "Cancel" } else { "Remove" }
                             }
                         }
                     }

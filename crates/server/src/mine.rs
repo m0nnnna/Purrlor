@@ -163,6 +163,8 @@ async fn about(app: &App, me: Uuid, name: &str, named: &mut Named) -> Result<Val
     let status: Option<(String, String, String, bool)> = sqlx::query_as("select state, text, typing, receipts from statuses where account = $1").bind(me).fetch_optional(&app.db).await?;
     let status = status.map(|(state, text, typing, receipts)| json!({ "state": state, "text": text, "typing": typing, "receipts": receipts }));
     let saved: Vec<(Uuid, Uuid, Uuid, i64)> = sqlx::query_as("select message, space, channel, at from saved where account = $1 order by at").bind(me).fetch_all(&app.db).await?;
+    let reminders = crate::calendar::reminders(&mut *app.db.acquire().await?, Id(me)).await?;
+    let coming: Vec<(String, String, i64, bool)> = sqlx::query_as("select c.title, s.name, c.start_at, a.going from calendar_answers a join calendar c on c.id = a.event join spaces s on s.id = c.space where a.account = $1 order by c.start_at").bind(me).fetch_all(&app.db).await?;
     let spaces: Vec<(Uuid, String, bool, String)> = sqlx::query_as("select s.id, s.name, s.owner = $1, m.nick from members m join spaces s on s.id = m.space where m.account = $1 and s.dm is null order by s.name").bind(me).fetch_all(&app.db).await?;
     Ok(json!({
         "name": name, "id": Id(me), "made": made, "admin": admin, "public_page": public, "profile": profile, "status": status,
@@ -171,6 +173,8 @@ async fn about(app: &App, me: Uuid, name: &str, named: &mut Named) -> Result<Val
         "follows": names("select a.name from follows f join accounts a on a.id = f.person where f.account = $1 order by a.name").await?,
         "blocks": names("select a.name from blocks b join accounts a on a.id = b.blocked where b.account = $1 order by a.name").await?,
         "saved_messages": saved.into_iter().map(|(message, space, channel, at)| json!({ "message": Id(message), "space": Id(space), "channel": Id(channel), "saved": at })).collect::<Vec<_>>(),
+        "reminders": reminders,
+        "events": coming.into_iter().map(|(title, space, start, going)| json!({ "title": title, "space": space, "starts": start, "answer": if going { "going" } else { "interested" } })).collect::<Vec<_>>(),
         "spaces": spaces.into_iter().map(|(id, name, owner, nick)| json!({ "id": Id(id), "name": name, "owner": owner, "nickname": nick })).collect::<Vec<_>>(),
     }))
 }

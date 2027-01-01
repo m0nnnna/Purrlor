@@ -191,37 +191,26 @@ pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
             Ok(Answer::Webhooks { webhooks: rows.into_iter().map(webhook).collect() })
         }
         Query::Saved { before } => {
-            let rows: Vec<(Uuid, Uuid, Uuid, i64)> = sqlx::query_as(
+            let rows: Vec<Listed> = sqlx::query_as(
                 "select message, space, channel, at from saved where account = $1
                  and ($2::uuid is null or (at, message) < (select b.at, b.message from saved b where b.account = $1 and b.message = $2)) order by at desc, message desc limit $3",
             ).bind(who.account.0).bind(before.map(|before| before.0)).bind(PAGE + 1).fetch_all(&mut *db).await?;
-            let mut more = rows.len() > PAGE as usize;
-            let (mut floors, mut saved, mut room) = (BTreeMap::new(), Vec::new(), FITS);
-            for (id, space, channel, at) in rows.into_iter().take(PAGE as usize) {
-                let place = (Id(space), Id(channel));
-                // Where they can't look any more, nothing of it is given.
-                let floor = match floors.get(&place) {
-                    Some(floor) => *floor,
-                    None => {
-                        let floor = look(app, &mut db, who, place.0, place.1).await.ok().map(|(floor, _)| floor);
-                        floors.insert(place, floor);
-                        floor
-                    }
-                };
-                let row: Option<Stored> = match floor {
-                    Some(floor) => sqlx::query_as("select * from messages where id = $1 and channel = $2 and n > $3 and not deleted").bind(id).bind(channel).bind(floor).fetch_optional(&mut *db).await?,
-                    None => None,
-                };
-                let message: Option<Message> = row.map(Into::into);
-                let size = message.as_ref().map_or(0, |message| purrlor_protocol::encode(message).len());
-                if size > room && !saved.is_empty() {
-                    more = true;
-                    break;
-                }
-                room = room.saturating_sub(size);
-                saved.push(Saved { id: Id(id), space: place.0, channel: place.1, at, message });
+            let more = rows.len() > PAGE as usize;
+            listed(app, &mut db, who, rows.into_iter().take(PAGE as usize), more).await
+        }
+        Query::Reminders {} => {
+            let rows = crate::calendar::reminders(&mut db, who.account).await?;
+            listed(app, &mut db, who, rows.into_iter().map(|one| (one.message.0, one.space.0, one.channel.0, one.at)), false).await
+        }
+        Query::Attending { space, event } => {
+            Here::find(app, &mut db, who, space, now()).await?;
+            let rows: Vec<(bool, Uuid, String)> = sqlx::query_as("select a.going, p.id, p.name from calendar_answers a join calendar c on c.id = a.event join accounts p on p.id = a.account where a.event = $1 and c.space = $2 order by a.at, p.id limit 500")
+                .bind(event.0).bind(space.0).fetch_all(&mut *db).await?;
+            let (mut going, mut interested) = (Vec::new(), Vec::new());
+            for (goes, id, name) in rows {
+                if goes { &mut going } else { &mut interested }.push(Account { id: Id(id), name: app.full_name(&name) });
             }
-            Ok(Answer::Saved { saved, more })
+            Ok(Answer::Attending { going, interested })
         }
         Query::Thread { space, channel, message, before } => {
             look(app, &mut db, who, space, channel).await?;
@@ -520,4 +509,37 @@ async fn search(db: &mut PgConnection, by: Search) -> Result<Answer> {
         hits.push(Hit { channel: Id(row.channel), message });
     }
     Ok(Answer::Search { hits, more })
+}
+
+/// A message on someone's list: its ID, Space and channel, and a time.
+type Listed = (Uuid, Uuid, Uuid, i64);
+
+/// Messages on a list of someone's own, each as far as they may still see it.
+async fn listed(app: &App, db: &mut PgConnection, who: &Who, rows: impl Iterator<Item = Listed>, mut more: bool) -> Result<Answer> {
+    let (mut floors, mut saved, mut room) = (BTreeMap::new(), Vec::new(), FITS);
+    for (id, space, channel, at) in rows {
+        let place = (Id(space), Id(channel));
+        // Where they can't look any more, nothing of it is given.
+        let floor = match floors.get(&place) {
+            Some(floor) => *floor,
+            None => {
+                let floor = look(app, &mut *db, who, place.0, place.1).await.ok().map(|(floor, _)| floor);
+                floors.insert(place, floor);
+                floor
+            }
+        };
+        let row: Option<Stored> = match floor {
+            Some(floor) => sqlx::query_as("select * from messages where id = $1 and channel = $2 and n > $3 and not deleted").bind(id).bind(channel).bind(floor).fetch_optional(&mut *db).await?,
+            None => None,
+        };
+        let message: Option<Message> = row.map(Into::into);
+        let size = message.as_ref().map_or(0, |message| purrlor_protocol::encode(message).len());
+        if size > room && !saved.is_empty() {
+            more = true;
+            break;
+        }
+        room = room.saturating_sub(size);
+        saved.push(Saved { id: Id(id), space: place.0, channel: place.1, at, message });
+    }
+    Ok(Answer::Saved { saved, more })
 }

@@ -2099,6 +2099,104 @@ const parts = {
     await mira.locator('.members section[data-out] .member').filter({ hasText: 'nori' }).waitFor({ timeout: 15_000 });
   },
 
+  // The calendar of a Space, and messages that come back.
+  async calendar() {
+    const [juniper, sorrel] = await Promise.all(['juniper', 'sorrel'].map((name) => signUp(name)));
+    await makeSpace(juniper, 'Cinema');
+    await join_(sorrel, await invite(juniper));
+    await sorrel.getByPlaceholder('Message #general').waitFor();
+    await button(juniper, 'New channel').first().click();
+    await field(juniper, 'Name').fill('sofa');
+    await button(juniper, 'Make it').click();
+    await juniper.locator('.channels .channel', { hasText: 'sofa' }).waitFor();
+
+    // Planned for tomorrow evening, wherever this runs.
+    const local = (at) => { const there = new Date(at - new Date(at).getTimezoneOffset() * 60_000); return there.toISOString().slice(0, 16); };
+    const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate() + 1); tomorrow.setHours(20, 0, 0, 0);
+    await button(juniper, 'Events').click();
+    await juniper.getByText('Nothing is planned yet.').waitFor();
+    await button(juniper, 'New event').click();
+    await field(juniper, 'Title').fill('Film night');
+    await field(juniper, 'Starts').fill(local(tomorrow.getTime()));
+    await field(juniper, 'Ends (optional)').fill(local(tomorrow.getTime() - 60_000));
+    await button(juniper, 'Create event').click();
+    await juniper.getByText('The end has to be after the start.').waitFor();
+    await field(juniper, 'Ends (optional)').fill(local(tomorrow.getTime() + 7_200_000));
+    await field(juniper, 'Where').selectOption({ label: '#sofa' });
+    await field(juniper, 'Announce in a channel (optional)').selectOption({ label: '#general' });
+    await shot(juniper, 'calendar-new');
+    await button(juniper, 'Create event').click();
+    const event = (page) => page.getByRole('article', { name: 'Film night' });
+    await event(juniper).getByText('Tomorrow at 20:00 to 22:00').waitFor();
+
+    // Told of in the channel, as it is now.
+    await event(sorrel).waitFor();
+    await event(sorrel).getByRole('button', { name: 'Going' }).click();
+    await event(juniper).getByText('1 going').waitFor();
+    await event(juniper).getByRole('button', { name: 'Interested', exact: true }).click();
+    await event(sorrel).getByText('1 going · 1 interested').click();
+    await sorrel.getByRole('dialog').getByText('juniper').waitFor();
+    await sorrel.keyboard.press('Escape');
+    await shot(sorrel, 'calendar-told');
+    await button(event(juniper), 'Edit').click();
+    await field(juniper, 'What is it about? (optional)').fill('Bring a cushion');
+    await button(juniper, 'Save').click();
+    await event(sorrel).getByText('Bring a cushion').waitFor();
+    assert.equal(await event(sorrel).getByRole('button', { name: 'Edit' }).count(), 0, 'only who may changes it');
+
+    await button(event(sorrel), 'Show the calendar').click();
+    const saving = sorrel.waitForEvent('download');
+    await button(sorrel, 'Export').click();
+    const file = readFileSync(await (await saving).path(), 'utf8');
+    assert.match(file, /^BEGIN:VCALENDAR\r\n[^]*SUMMARY:Film night\r\n[^]*LOCATION:#sofa in Cinema\r\n[^]*END:VCALENDAR\r\n$/);
+    await button(sorrel, 'Month').click();
+    if (tomorrow.getMonth() !== new Date().getMonth()) await button(sorrel, 'Next month').click();
+    await sorrel.locator('.day-box:not([data-other])', { hasText: 'Film night' }).click();
+    await event(sorrel).waitFor();
+    await shot(sorrel, 'calendar-month');
+
+    // It begins: who goes is told wherever they are, and one press takes them there.
+    await sorrel.goto(origin + '/activity');
+    await button(event(juniper), 'Edit').click();
+    await field(juniper, 'Starts').fill(local(Date.now() - 60_000));
+    await field(juniper, 'Ends (optional)').fill(local(Date.now() + 7_200_000));
+    await button(juniper, 'Save').click();
+    await event(juniper).getByText('On now').waitFor({ timeout: 20_000 });
+    await sorrel.locator('.due .card', { hasText: 'It begins now' }).waitFor({ timeout: 30_000 });
+    await sorrel.getByText('Loading…').waitFor({ state: 'detached' });
+    await wait(400);
+    await shot(sorrel, 'calendar-due');
+    await button(sorrel.locator('.due'), 'Dismiss').click();
+    await sorrel.reload();
+    await sorrel.locator('.shell').waitFor();
+    await button(juniper, 'Cancel event').click();
+    await juniper.getByRole('dialog').getByRole('button', { name: 'Cancel event' }).click();
+    await juniper.getByText('Nothing is planned yet.').waitFor();
+
+    // A message that comes back.
+    await sorrel.goto(origin + new URL(juniper.url()).pathname.replace(/events$/, ''));
+    await sorrel.getByPlaceholder('Message #general').waitFor();
+    await sorrel.getByText('New event: Film night').waitFor();
+    await button(juniper.locator('.channels'), 'general').click();
+    await say(juniper, 'Water the plants');
+    await seen(sorrel, 'Water the plants');
+    await message(sorrel, 'Water the plants').hover();
+    await message(sorrel, 'Water the plants').getByRole('button', { name: 'Remind me' }).click();
+    await button(sorrel, 'In 1 hour').click();
+    await you(sorrel, 'Reminders');
+    await sorrel.getByRole('dialog').getByText('Water the plants').waitFor();
+    await shot(sorrel, 'reminders');
+    await sorrel.keyboard.press('Escape');
+    await eventually(() => sql('select count(*) from reminders') === '1', 'the server knows');
+    assert.equal(await sorrel.locator('.due').count(), 0, 'not yet');
+    await sorrel.clock.install();
+    await sorrel.clock.fastForward(3_700_000);
+    await sorrel.locator('.due .card', { hasText: 'Water the plants' }).waitFor({ timeout: 20_000 });
+    await button(sorrel.locator('.due'), 'Open').click();
+    await sorrel.locator('.row.found', { hasText: 'Water the plants' }).waitFor();
+    await eventually(() => sql('select count(*) from reminders') === '0', 'done with');
+  },
+
   // Liking comments, and who liked what.
   async likes() {
     const ivy = await signUp('hedera');

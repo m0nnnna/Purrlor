@@ -6,7 +6,7 @@ use dioxus::prelude::*;
 use purrlor_core::protocol::{Action, Id, Level, security_words};
 use serde_json::json;
 
-use crate::{page, shell::when, state::{At, Open, use_app}, system, ui::{Dialog, Pick, Switch}};
+use crate::{host, marks, page, shell::when, state::{At, Open, use_app}, system, ui::{Dialog, Pick, Switch}};
 
 /// What goes on for as long as someone is signed in and the app is on the screen.
 pub fn use_notify() {
@@ -14,6 +14,8 @@ pub fn use_notify() {
     let mut state = app.notify;
     let account = use_hook(|| app.account().map(|account| account.name).unwrap_or_default());
 
+    // Opened by a link to a message.
+    use_hook(|| marks::linked(app, &host::path()));
     system::use_system(account, move |news| {
         if let Some(now) = news["state"].as_str() {
             state.set(["on", "off", "denied", "install"].into_iter().find(|known| *known == now).unwrap_or("unsupported"));
@@ -25,6 +27,7 @@ pub fn use_notify() {
         if let Some(path) = news["open"].as_str() {
             app.close();
             app.go(At::read(path));
+            marks::linked(app, path);
         }
     });
 

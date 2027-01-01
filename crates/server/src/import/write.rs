@@ -2,6 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use purrlor_protocol::{
+    CalendarEvent, Coming, MAX_EVENT_PLACE, MAX_EVENT_TEXT, MAX_EVENT_TITLE, Party, Plan, playable,
     Audience, File, Id, LogId, MAX_BIO, MAX_VOICE, MAX_WAVE, Voice, Hook, MAX_HOOK_NAME, hash_of, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_EMOTES, MAX_FOLLOWS, MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_CAPTION, MAX_FRIENDS, MAX_LINE_LENGTH, MAX_PAGE_SPACES, MAX_PEOPLE, MAX_PINS, MAX_REACTIONS, MAX_SIGNATURE, MAX_TAGS, MAX_TEXT, MAX_TITLE, MAX_WAIT, MAX_WORD, MAX_WORDS,
     Album, Background, Border, Effect, Fit, Font, Marks, Mentions, Page, PageBlock, PageLink, PageSpace, PageStyle, Permission, Person, Piece, Poll, Reaction, Record, Replies, Shows, Side, Stroke, Track, encode, is_color, is_page_link, is_reaction, shows,
     text::{self as written, Mention},
@@ -11,7 +12,7 @@ use serde_json::Value;
 use sqlx::{PgConnection, types::Uuid};
 
 use super::{Kept, Tally, id, old::{Event, Room, World, text}, say::{self, Words}, uuid};
-use crate::{App, error::{Error, Result}, media, pages};
+use crate::{App, calendar, error::{Error, Result}, media, pages};
 
 pub const EMOTES: &str = "im.ponies.room_emotes";
 const POST: &str = "xyz.nekous.post";
@@ -19,6 +20,7 @@ const COMMENT: &str = "xyz.nekous.comment";
 const FILES: &str = "xyz.nekous.attachments";
 const SPOILER: &str = "page.codeberg.everypizza.msc4193.spoiler";
 pub const WEBHOOK: &str = "xyz.nekous.webhook";
+const EVENT: &str = "xyz.nekous.calendar_event";
 const MODERATOR: i64 = 50;
 const ADMIN: i64 = 100;
 
@@ -212,7 +214,7 @@ impl<'a> Writer<'a> {
     async fn clear(&mut self) -> Result<()> {
         sqlx::query("delete from spaces using old_spaces where old_spaces.space = spaces.id").execute(&mut *self.db).await?;
         let people: Vec<Uuid> = self.people.values().map(|(id, _)| id.0).collect();
-        for table in ["posts", "follows", "blocks", "profile_media", "profiles", "guestbook", "old_data", "statuses", "saved"] {
+        for table in ["posts", "follows", "blocks", "profile_media", "profiles", "guestbook", "old_data", "statuses", "saved", "reminders"] {
             sqlx::query(sqlx::AssertSqlSafe(format!("delete from {table} where account = any($1)"))).bind(&people).execute(&mut *self.db).await?;
         }
         Ok(())
@@ -277,7 +279,45 @@ impl<'a> Writer<'a> {
         if text(room.set("m.room.join_rules"), &["join_rule"]) == "public" {
             sqlx::query("insert into invites (id, space, account) values ($1, $2, $3)").bind(super::invite_of(&room.id).0).bind(space.0).bind(owner).execute(&mut *self.db).await?;
         }
-        self.channels(space, room, &roles).await
+        self.channels(space, room, &roles).await?;
+        self.calendar(space, room).await
+    }
+
+    /// What was planned, and who said they come.
+    async fn calendar(&mut self, space: Id, room: &Room) -> Result<()> {
+        for event in room.all(EVENT) {
+            // Taking everything out of one is how it was cancelled.
+            if text_of(&event.content, "title").trim().is_empty() {
+                continue;
+            }
+            let (key, said) = (event.key.as_deref().unwrap_or_default(), &event.content);
+            self.tally.found("events", 1);
+            let channel = said["channel_id"].as_str().filter(|channel| self.world.rooms.contains_key(*channel)).map(id);
+            let party = Some(say::cut(text_of(&said["watch"], "url"), 2000)).filter(|url| channel.is_some() && playable(url).is_some()).map(|url| Party { url, listen: said["watch"]["mode"] == "listen" });
+            let start = said["start"].as_f64().unwrap_or(-1.0) as i64;
+            let plan = Plan {
+                title: say::cut(&text_of(said, "title").replace('\n', " "), MAX_EVENT_TITLE), text: say::cut(text_of(said, "description"), MAX_EVENT_TEXT), start, end: said["end"].as_f64().map(|end| end as i64).filter(|end| *end > start),
+                place: if channel.is_some() { String::new() } else { say::cut(text_of(said, "location"), MAX_EVENT_PLACE) }, channel, party,
+            };
+            let id = event_of(key);
+            let whole = CalendarEvent { id, plan, by: self.full(&event.by), going: 0, interested: 0, mine: None };
+            if !whole.plan.is_fine() || !calendar::store(&mut *self.db, space, &whole).await? {
+                self.tally.left("events", "that can't be read");
+                continue;
+            }
+            for name in room.joined() {
+                let coming = match text_of(&room.about("m.room.member", name)["xyz.nekous.rsvps"], key) {
+                    "going" => Coming::Going,
+                    "interested" => Coming::Interested,
+                    _ => continue,
+                };
+                if let Some(account) = self.local(name) {
+                    calendar::answer(&mut *self.db, id, Id(account), Some(coming), event.at).await?;
+                }
+            }
+            calendar::count(&mut *self.db, id).await?;
+        }
+        Ok(())
     }
 
     async fn hold(&mut self, space: Id, account: Uuid, role: Id) -> Result<()> {
@@ -566,6 +606,9 @@ impl<'a> Writer<'a> {
             }
             // A picture that was covered there stays covered here.
             let mut marks = Marks { nsfw: poll.is_none() && file.is_some() && content[SPOILER] == true, ..Marks::default() };
+            if let Some(key) = content["xyz.nekous.calendar_event_id"].as_str() {
+                marks.event = Some(event_of(key));
+            }
             if let Some((asked, poll, _)) = poll {
                 text = asked;
                 marks.poll = Some(poll);
@@ -733,6 +776,15 @@ impl<'a> Writer<'a> {
                     .bind(me).bind(uuid(event)).bind(one["savedAt"].as_i64().unwrap_or_default()).execute(&mut *self.db).await?;
                 if done.rows_affected() == 0 {
                     self.tally.left("saved messages", "of messages that aren't here");
+                }
+            }
+            for one in person.kept["xyz.nekous.reminders"]["items"].as_array().into_iter().flatten() {
+                let Some(event) = one["eventId"].as_str() else { continue };
+                self.tally.found("reminders", 1);
+                let done = sqlx::query("insert into reminders (account, message, space, channel, at) select $1, m.id, c.space, c.id, $3 from messages m join channels c on c.id = m.channel where m.id = $2 and not m.deleted on conflict do nothing")
+                    .bind(me).bind(uuid(event)).bind(one["remindAt"].as_f64().unwrap_or_default() as i64).execute(&mut *self.db).await?;
+                if done.rows_affected() == 0 {
+                    self.tally.left("reminders", "of messages that aren't here");
                 }
             }
         }
@@ -1171,7 +1223,7 @@ impl<'a> Writer<'a> {
 
     /// Counts what is here now, from the tables themselves.
     async fn count(&mut self) -> Result<()> {
-        const HERE: [(&str, &str); 18] = [
+        const HERE: [(&str, &str); 20] = [
             ("accounts", "select count(*) from old_people"),
             ("Spaces", "select count(*) from old_spaces"),
             ("members", "select count(*) from members m join old_spaces o on o.space = m.space"),
@@ -1188,6 +1240,8 @@ impl<'a> Writer<'a> {
             ("blocks", "select count(*) from blocks b join old_people o on o.account = b.account"),
             ("likes of comments", "select count(*) from comment_likes l join comments c on c.id = l.comment join posts p on p.id = c.post join old_people o on o.account = p.account"),
             ("webhooks", "select count(*) from webhooks w join channels c on c.id = w.channel join old_spaces o on o.space = c.space"),
+            ("events", "select count(*) from calendar c join old_spaces o on o.space = c.space"),
+            ("reminders", "select count(*) from reminders r join old_people o on o.account = r.account"),
             ("saved messages", "select count(*) from saved s join old_people o on o.account = s.account"),
             ("files", "select count(*) from old_files where address = any($1)"),
         ];
@@ -1260,7 +1314,15 @@ fn everyone(room: &Room) -> BTreeSet<Permission> {
     if calls_all(room) <= 0 {
         can.insert(Permission::MentionEveryone);
     }
+    if room.takes_to_set(EVENT) <= 0 {
+        can.insert(Permission::EventManage);
+    }
     can
+}
+
+/// What an event in a calendar is called here.
+fn event_of(key: &str) -> Id {
+    id(&format!("event {key}"))
 }
 
 /// The level that `@room` takes.
@@ -1273,7 +1335,7 @@ fn tier(room: &Room, level: i64) -> BTreeSet<Permission> {
     use Permission::*;
     let mut can: BTreeSet<Permission> = [
         (room.takes("redact", 50), MessageDelete), (room.takes_to_set("m.room.pinned_events"), MessagePin), (room.takes("kick", 50), MemberKick), (room.takes("kick", 50), MemberTimeout), (room.takes("ban", 50), MemberBan),
-        (room.takes("invite", 0), InviteCreate), (room.takes_to_set("xyz.nekous.space_news"), NewsEdit), (room.takes_to_set("m.space.child"), ChannelManage), (room.takes_to_set(EMOTES), EmoteManage),
+        (room.takes("invite", 0), InviteCreate), (room.takes_to_set("xyz.nekous.space_news"), NewsEdit), (room.takes_to_set(EVENT), EventManage), (room.takes_to_set("m.space.child"), ChannelManage), (room.takes_to_set(EMOTES), EmoteManage),
         (room.takes_to_set("m.room.name"), SpaceManage), (room.takes_to_set("m.room.power_levels"), RoleManage), (calls_all(room), MentionEveryone),
         (MODERATOR, SlowmodeExempt), (MODERATOR, VoiceMute), (MODERATOR, VoiceMove), (MODERATOR, ReportReview), (MODERATOR, AuditRead), (ADMIN, Admin),
     ].into_iter().filter(|(takes, _)| *takes <= level).map(|(_, permission)| permission).collect();

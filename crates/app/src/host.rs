@@ -66,6 +66,8 @@ mod here {
         async fn save(size: u32, numbers: Vec<u32>, pieces: js_sys::Array, count: u32) -> Result<JsValue, JsValue>;
         #[wasm_bindgen(js_namespace = purrlor)]
         async fn forget();
+        #[wasm_bindgen(thread_local_v2, js_namespace = navigator, js_name = language)]
+        static LANGUAGE: JsValue;
     }
 
     thread_local! {
@@ -329,6 +331,11 @@ mod here {
         SAVED.take();
         forget().await;
         true
+    }
+
+    /// The language someone reads, such as `en-GB`.
+    pub fn language() -> String {
+        LANGUAGE.with(JsValue::as_string).unwrap_or_default()
     }
 
     /// How far this place is from UTC at a moment, in milliseconds.
@@ -606,6 +613,10 @@ mod here {
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         options.open(path)?.write_all(&serde_json::to_vec(session)?)
+    }
+
+    pub fn language() -> String {
+        ["LC_ALL", "LC_TIME", "LANG"].into_iter().find_map(|name| env::var(name).ok().filter(|value| !value.is_empty())).unwrap_or_default()
     }
 
     pub fn offset(at: i64) -> i64 {

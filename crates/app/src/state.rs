@@ -43,6 +43,8 @@ pub enum At {
     Live(Id),
     /// What was reported in a Space, or for the server's admins all of it.
     Reports(Option<Id>),
+    /// What is on in a Space.
+    Events(Id),
     /// Looking after the server, for its admins.
     Manage(Part),
 }
@@ -102,6 +104,9 @@ impl At {
             ["reports"] => Self::Reports(None),
             ["admin"] => Self::Manage(Part::Overview),
             ["admin", part] => Self::Manage(Part::read(part)),
+            ["s", space, "events"] => space.parse().map_or(Self::Home, Self::Events),
+            // One message, which `marks::linked` goes on to.
+            ["s", space, channel, _] => space.parse().map_or(Self::Home, |space| Self::Space(space, channel.parse().ok())),
             ["s", space, "posts"] => space.parse().map_or(Self::Home, |space| Self::Feed(Feed::Space(space))),
             ["s", space, channel] => space.parse().map_or(Self::Home, |space| Self::Space(space, channel.parse().ok())),
             ["invite", invite] => invite_at(invite).map_or(Self::Home, |(invite, server)| Self::Invite(invite, server)),
@@ -153,6 +158,7 @@ impl At {
             Self::Reports(None) => "/reports".into(),
             Self::Manage(Part::Overview) => "/admin".into(),
             Self::Manage(part) => format!("/admin/{}", part.address()),
+            Self::Events(space) => format!("/s/{space}/events"),
             Self::Reports(Some(space)) => format!("/s/{space}/reports"),
             Self::Watch(Watching::Search(ref words)) => format!("/watch/search/{}", encoded(words)),
         }
@@ -184,6 +190,12 @@ pub enum Open {
     /// A message to send on, and the Space it is in.
     Forward(Box<Message>, Id),
     Saved,
+    /// The messages to be reminded of.
+    Reminders,
+    /// When to be reminded of one: its Space, its channel and itself.
+    Remind(Id, Id, Id),
+    /// Planning something in a Space, or changing what is.
+    Event(Id, Option<Id>),
     /// Looking through a Space, starting in one channel or in all.
     Search(Id, Option<Id>),
     /// Reposting a post with words of one's own.

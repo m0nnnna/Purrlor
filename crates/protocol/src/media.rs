@@ -249,9 +249,62 @@ pub fn player_address(player: &Player, host: &str) -> Option<String> {
     })
 }
 
+/// What can be played for everyone in a call at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Playable {
+    /// A YouTube video's ID.
+    YouTube(String),
+    /// Anything else, which is taken for a video or audio file. The player finds out.
+    File,
+}
+
+/// Whether this link can be played together, and how.
+pub fn playable(link: &str) -> Option<Playable> {
+    let link = link.trim();
+    let rest = link.strip_prefix("https://").or_else(|| link.strip_prefix("http://"))?;
+    if link.len() > 2000 || link.chars().any(|char| char.is_whitespace() || char.is_control()) {
+        return None;
+    }
+    let (host, rest) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    let (path, query) = rest.split('#').next().unwrap_or_default().split_once('?').unwrap_or((rest.split('#').next().unwrap_or_default(), ""));
+    let host = host.to_ascii_lowercase();
+    if host.is_empty() || host.contains(['@', '<', '>', '"', '\\']) {
+        return None;
+    }
+    let youtube = |id: &str| (id.len() == 11 && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))).then(|| Playable::YouTube(id.into()));
+    let mut parts = path.split('/').filter(|part| !part.is_empty());
+    match host.trim_start_matches("www.") {
+        "youtu.be" => youtube(parts.next()?),
+        "youtube.com" | "m.youtube.com" | "music.youtube.com" | "youtube-nocookie.com" => match query.split('&').find_map(|pair| pair.strip_prefix("v=")) {
+            Some(id) => youtube(id),
+            None => matches!(parts.next()?, "shorts" | "live" | "embed").then(|| youtube(parts.next()?)).flatten(),
+        },
+        _ => Some(Playable::File),
+    }
+}
+
+/// A link to an audio file: there is nothing to watch.
+pub fn is_audio(link: &str) -> bool {
+    let path = link.split(['?', '#']).next().unwrap_or_default().to_ascii_lowercase();
+    path.rsplit_once('.').is_some_and(|(_, kind)| ["mp3", "m4a", "aac", "ogg", "oga", "opus", "wav", "flac", "weba"].contains(&kind))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_can_be_played_together() {
+        let video = Some(Playable::YouTube("dQw4w9WgXcQ".into()));
+        for link in ["https://youtu.be/dQw4w9WgXcQ?t=3", "https://www.youtube.com/watch?list=x&v=dQw4w9WgXcQ#now", "https://youtube.com/shorts/dQw4w9WgXcQ", " https://music.youtube.com/watch?v=dQw4w9WgXcQ "] {
+            assert_eq!(playable(link), video, "{link}");
+        }
+        assert_eq!(playable("https://cats.example/purr.mp3"), Some(Playable::File));
+        for link in ["https://youtube.com/@cats", "https://youtu.be/", "ftp://cats.example/a.mp4", "javascript:alert(1)", "https://", "https://a b.example/x", "https://youtu.be/\"><script>"] {
+            assert_eq!(playable(link), None, "{link}");
+        }
+        assert!(is_audio("https://cats.example/Purr.MP3?x=1") && !is_audio("https://cats.example/purr.mp4"));
+    }
 
     #[test]
     fn a_player_comes_only_from_the_table() {

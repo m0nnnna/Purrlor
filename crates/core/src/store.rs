@@ -2,7 +2,7 @@
 //! it gets us, so stopping at any moment leaves a copy that is behind and never one that is wrong.
 use std::{cell::{Cell, RefCell}, collections::HashMap, fs, path::Path};
 
-use purrlor_protocol::{Account, Action, Change as What, Channel, Code, Counts, Dm, Emote, Hook, Event, Id, InCall, Level, LevelSet, LogId, Marks, Member, Message, Permission, Position, PostsAt, Reported, Role, Secret, SecurityNote, Space, Standing, decode, encode};
+use purrlor_protocol::{Account, Action, CalendarEvent, Change as What, Channel, Code, Coming, Counts, Dm, Emote, Hook, Event, Id, InCall, Level, LevelSet, LogId, Marks, Member, Message, Permission, Position, PostsAt, Reminder, Reported, Role, Secret, SecurityNote, Space, Standing, decode, encode};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, config::DbConfig, params};
 use uuid::Uuid;
 
@@ -114,6 +114,10 @@ create table nsfw_mine (id blob primary key) without rowid;
 const TO_9: &str = "
 create table saved (id blob primary key) without rowid;
 alter table messages add hook blob;
+-- Each Space's calendar. `mine` is what this person says of it.
+create table calendar (id blob primary key, space blob not null, data blob not null, mine blob) without rowid;
+create index calendar_space on calendar (space);
+create table reminders (message blob primary key, data blob not null) without rowid;
 ";
 
 /// Something waiting to be sent.
@@ -586,6 +590,34 @@ impl Store {
         self.db.prepare_cached("select id from saved")?.query_map([], |row| Ok(Id(row.get(0)?)))?.collect()
     }
 
+    /// A Space's calendar as far as this device has it, soonest first.
+    pub fn calendar(&self, space: Id) -> Result<Vec<CalendarEvent>> {
+        let mut found = self.db.prepare_cached("select data, mine from calendar where space = ?1")?;
+        let mut events: Vec<CalendarEvent> = found.query_map([space.0], event)?.collect::<Result<_>>()?;
+        events.sort_by_key(|event| (event.plan.start, event.id));
+        Ok(events)
+    }
+
+    pub fn event(&self, id: Id) -> Result<Option<CalendarEvent>> {
+        self.db.query_row("select data, mine from calendar where id = ?1", [id.0], event).optional()
+    }
+
+    /// What this person goes to that isn't over, in any Space.
+    pub fn going(&self, now: i64) -> Result<Vec<(Id, CalendarEvent)>> {
+        let mut found = self.db.prepare_cached("select data, mine, space from calendar where mine is not null")?;
+        let mut all: Vec<(Id, CalendarEvent)> = found.query_map([], |row| Ok((Id(row.get(2)?), event(row)?)))?.collect::<Result<_>>()?;
+        all.retain(|(_, event)| event.mine == Some(Coming::Going) && event.plan.over() > now);
+        all.sort_by_key(|(_, event)| (event.plan.start, event.id));
+        Ok(all)
+    }
+
+    /// The messages this person waits to be reminded of, soonest first.
+    pub fn reminders(&self) -> Result<Vec<Reminder>> {
+        let mut all: Vec<Reminder> = self.db.prepare_cached("select data from reminders")?.query_map([], |row| read(row, 0))?.collect::<Result<_>>()?;
+        all.sort_by_key(|one| (one.at, one.message));
+        Ok(all)
+    }
+
     /// The people this person has blocked, by name.
     pub fn blocked(&self) -> Result<Vec<Account>> {
         self.db.prepare_cached("select account, name from blocked order by name")?.query_map([], |row| Ok(Account { id: Id(row.get(0)?), name: row.get(1)? }))?.collect()
@@ -667,6 +699,9 @@ impl Store {
                 Action::PersonBlock { account, blocked: false } => change.set_blocked(&Account { id: account, name: String::new() }, false)?,
                 Action::NsfwMine { id, nsfw } => change.set_nsfw_mine(id, nsfw)?,
                 Action::MessageSave { message, saved, .. } => change.set_saved(message, saved)?,
+                Action::EventAnswer { event, coming, .. } => change.attend(event, coming)?,
+                Action::ReminderSet(reminder) => change.set_reminder(&reminder)?,
+                Action::ReminderDrop { message } => change.drop_reminder(message)?,
                 Action::PostsSeen { space, n } => change.set_posts_at(space, PostsAt { last: 0, seen: n })?,
                 _ => {}
             }
@@ -726,7 +761,7 @@ pub fn about(action: &Action) -> (Id, Option<Id>, Option<Id>) {
         Action::PostCreate { post, .. } | Action::PostEdit { post, .. } | Action::PostAudience { post, .. } | Action::PostDelete { post } | Action::PostUnembed { post, .. } | Action::PostLike { post, .. } | Action::PostView { post }
         | Action::CommentCreate { post, .. } | Action::CommentEdit { post, .. } | Action::CommentDelete { post, .. } | Action::CommentLike { post, .. }
         | Action::PostHide { post, .. } | Action::NsfwMark { about: Reported::Post { post } | Reported::Comment { post, .. }, .. } => (post, None, None),
-        Action::NsfwMine { id, .. } | Action::MessageSave { message: id, .. } => (id, None, None),
+        Action::NsfwMine { id, .. } | Action::MessageSave { message: id, .. } | Action::ReminderSet(Reminder { message: id, .. }) | Action::ReminderDrop { message: id } => (id, None, None),
         // Nothing else can be marked.
         Action::NsfwMark { .. } => (Id(Uuid::nil()), None, None),
         Action::ReportCreate { report, .. } | Action::ReportClose { report, .. } => (report, None, None),
@@ -741,11 +776,17 @@ pub fn about(action: &Action) -> (Id, Option<Id>, Option<Id>) {
         | Action::ChannelCreate { space, .. } | Action::ChannelChange { space, .. } | Action::ChannelMove { space, .. } | Action::ChannelRole { space, .. } | Action::ChannelDelete { space, .. }
         | Action::RoleCreate { space, .. } | Action::RoleChange { space, .. } | Action::RoleOrder { space, .. } | Action::RoleDelete { space, .. }
         | Action::WebhookCreate { space, .. } | Action::WebhookChange { space, .. } | Action::WebhookDelete { space, .. }
+        | Action::EventCreate { space, .. } | Action::EventChange { space, .. } | Action::EventDelete { space, .. } | Action::EventAnswer { space, .. }
         | Action::SpaceWords { space, .. } | Action::MemberNick { space, .. } | Action::MemberRole { space, .. } | Action::MemberTimeout { space, .. } | Action::MemberKick { space, .. } | Action::MemberBan { space, .. } | Action::MemberUnban { space, .. }
         | Action::InviteCreate { space, .. } | Action::InviteDelete { space, .. } | Action::EmoteAdd { space, .. } | Action::EmoteRename { space, .. } | Action::EmoteDelete { space, .. }
         | Action::VoiceMute { space, .. } | Action::VoiceMove { space, .. } | Action::DmStart { space, .. } | Action::DmAdd { space, .. }
         | Action::FollowSpace { space, .. } | Action::PostsSeen { space, .. } => (space, None, None),
     }
+}
+
+fn event(row: &Row) -> Result<CalendarEvent> {
+    let mine: Option<Vec<u8>> = row.get(1)?;
+    Ok(CalendarEvent { mine: mine.and_then(|mine| decode(&mine).ok()), ..read(row, 0)? })
 }
 
 /// Something kept as the server sent it.
@@ -830,7 +871,7 @@ impl Change<'_> {
 
     fn erase(&self) -> Result<()> {
         self.1.set(true);
-        for table in ["logs", "spaces", "roles", "channels", "messages", "emotes", "unknown_events", "outbox", "notes", "levels", "security", "calls", "kept", "pins", "posts_at", "blocked", "nsfw_mine", "saved"] {
+        for table in ["logs", "spaces", "roles", "channels", "messages", "emotes", "unknown_events", "outbox", "notes", "levels", "security", "calls", "kept", "pins", "posts_at", "blocked", "nsfw_mine", "saved", "calendar", "reminders"] {
             self.0.execute(&format!("delete from {table}"), [])?;
         }
         Ok(())
@@ -984,6 +1025,7 @@ impl Change<'_> {
         self.0.execute("delete from levels where space = ?1", [space.0])?;
         self.0.execute("delete from calls where space = ?1", [space.0])?;
         self.0.execute("delete from posts_at where space = ?1", [space.0])?;
+        self.0.execute("delete from calendar where space = ?1", [space.0])?;
         self.0.execute("delete from spaces where id = ?1", [space.0]).map(|_| ())
     }
 
@@ -1010,6 +1052,47 @@ impl Change<'_> {
     pub fn set_emotes(&self, space: Id, emotes: &[Emote]) -> Result<()> {
         self.0.execute("delete from emotes where space = ?1", [space.0])?;
         emotes.iter().try_for_each(|emote| self.set_emote(space, emote))
+    }
+
+    /// One in the calendar, and what this person says of it if that is said with it.
+    pub fn set_event(&self, space: Id, event: &CalendarEvent) -> Result<()> {
+        let plain = CalendarEvent { mine: None, ..event.clone() };
+        self.0.execute("insert into calendar (id, space, data) values (?1, ?2, ?3) on conflict do update set data = ?3", params![event.id.0, space.0, encode(&plain)])?;
+        if event.mine.is_some() { self.attend(event.id, event.mine) } else { Ok(()) }
+    }
+
+    pub fn attend(&self, event: Id, coming: Option<Coming>) -> Result<()> {
+        self.0.execute("update calendar set mine = ?2 where id = ?1", params![event.0, coming.map(|coming| encode(&coming))]).map(|_| ())
+    }
+
+    /// How many come now.
+    pub fn count_event(&self, id: Id, going: i64, interested: i64) -> Result<()> {
+        let there: Option<CalendarEvent> = self.0.query_row("select data, mine from calendar where id = ?1", [id.0], event).optional()?;
+        let Some(there) = there else { return Ok(()) };
+        self.0.execute("update calendar set data = ?2 where id = ?1", params![id.0, encode(&CalendarEvent { going, interested, mine: None, ..there })]).map(|_| ())
+    }
+
+    pub fn forget_event(&self, event: Id) -> Result<()> {
+        self.0.execute("delete from calendar where id = ?1", [event.0]).map(|_| ())
+    }
+
+    /// All of a Space's calendar, in place of what was there.
+    pub fn set_events(&self, space: Id, events: &[CalendarEvent]) -> Result<()> {
+        self.0.execute("delete from calendar where space = ?1", [space.0])?;
+        events.iter().try_for_each(|event| self.set_event(space, event))
+    }
+
+    pub fn set_reminder(&self, one: &Reminder) -> Result<()> {
+        self.0.execute("insert into reminders (message, data) values (?1, ?2) on conflict do update set data = ?2", params![one.message.0, encode(one)]).map(|_| ())
+    }
+
+    pub fn drop_reminder(&self, message: Id) -> Result<()> {
+        self.0.execute("delete from reminders where message = ?1", [message.0]).map(|_| ())
+    }
+
+    pub fn set_all_reminders(&self, all: &[Reminder]) -> Result<()> {
+        self.0.execute("delete from reminders", [])?;
+        all.iter().try_for_each(|one| self.set_reminder(one))
     }
 
     pub fn set_in_call(&self, space: Id, person: &InCall) -> Result<()> {

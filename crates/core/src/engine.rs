@@ -989,7 +989,7 @@ impl Engine {
 
     fn snapshot(&mut self, log: LogId, at: Position, state: Snapshot) -> Stored<()> {
         match state {
-            Snapshot::Account { account, spaces, levels, security, blocked, nsfw, saved } => {
+            Snapshot::Account { account, spaces, levels, security, blocked, nsfw, saved, reminders } => {
                 self.store.write(|change| {
                     change.set_account(&account)?;
                     change.set_spaces(&spaces)?;
@@ -998,6 +998,7 @@ impl Engine {
                     change.set_all_blocked(&blocked)?;
                     change.set_all_nsfw_mine(&nsfw)?;
                     change.set_all_saved(&saved)?;
+                    change.set_all_reminders(&reminders)?;
                     change.move_to(log, at)
                 })?;
                 self.listed = true;
@@ -1011,7 +1012,7 @@ impl Engine {
                 }
                 Ok(())
             }
-            Snapshot::Space { space, roles, me, channels, counts, emotes, calls, posts } => {
+            Snapshot::Space { space, roles, me, channels, counts, emotes, calls, posts, events } => {
                 let id = space.id;
                 self.store.write(|change| {
                     // After a restored backup the same numbers mean other things, so messages held by them are no use.
@@ -1026,6 +1027,7 @@ impl Engine {
                     }
                     change.set_emotes(id, &emotes)?;
                     change.set_calls(id, &calls)?;
+                    change.set_events(id, &events)?;
                     change.start_posts_at(id, posts)?;
                     for old in change.channel_ids(id)? {
                         if !channels.iter().any(|channel| channel.id == old) {
@@ -1138,6 +1140,8 @@ fn apply(change: &Change, log: LogId, event: &Event, what: Option<What>) -> Stor
             What::PersonBlocked { person, blocked } => change.set_blocked(&person, blocked),
             What::NsfwMine { id, nsfw } => change.set_nsfw_mine(id, nsfw),
             What::MessageSaved { message, saved } => change.set_saved(message, saved),
+            What::ReminderSet(reminder) => change.set_reminder(&reminder),
+            What::ReminderDropped { message } => change.drop_reminder(message),
             What::SecuritySeen { n } => change.security_seen(n),
             What::PostsSeen { space, n } => change.set_posts_at(space, PostsAt { last: 0, seen: n }),
             What::SpaceJoined { space } => change.set_coming(space, true),
@@ -1162,6 +1166,12 @@ fn apply(change: &Change, log: LogId, event: &Event, what: Option<What>) -> Stor
         (What::ChannelDeleted { channel }, _) => change.forget_channel(channel),
         // One's own aren't new.
         (What::SpacePosts { last }, _) if change.account()?.is_none_or(|me| me.name != event.by) => change.set_posts_at(space, PostsAt { last, seen: 0 }),
+        (What::EventChanged(event), _) => change.set_event(space, &event),
+        (What::EventDeleted { event }, _) => change.forget_event(event),
+        (What::EventAnswered { event, account, coming, going, interested }, _) => {
+            change.count_event(event, going, interested)?;
+            if change.account()?.is_some_and(|me| me.id == account) { change.attend(event, coming) } else { Ok(()) }
+        }
         (What::EmoteChanged(emote), _) => change.set_emote(space, &emote),
         (What::EmoteDeleted { emote }, _) => change.forget_emote(emote),
         (What::VoiceJoined(person), _) => change.set_in_call(space, &person),

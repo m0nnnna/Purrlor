@@ -5,7 +5,7 @@ Tick a line in the commit that builds it. Each needs its tests, its place in `do
 app keeps data for it, its import (`docs/importing.md`).
 
 ## Spaces
-- [ ] Calendar: events, who is going, month view, `.ics` files, announcing in a channel, a reminder 15 minutes before
+- [x] Calendar: events, who is going, month view, `.ics` files, announcing in a channel, a reminder 15 minutes before
 - [ ] Watch parties: an event with something to play, its start reminder, countdown and "Join now"
 - [ ] News page, shown once to everyone after it changes, with its own permission
 - [ ] NSFW channels: a tag in the list, and a warning the first time
@@ -14,7 +14,7 @@ app keeps data for it, its import (`docs/importing.md`).
 - [ ] Welcome guide for a new account, and opening it again
 
 ## Chat
-- [ ] Reminders for messages, and a page that lists them
+- [x] Reminders for messages, and a page that lists them
 - [ ] Edit history
 - [ ] Colours in code blocks
 - [ ] Swipe to reply on a phone

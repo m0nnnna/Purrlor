@@ -7,6 +7,7 @@ mod around;
 #[cfg(target_os = "android")]
 mod android;
 mod builder;
+mod calendar;
 mod call;
 mod card;
 #[cfg(all(target_os = "linux", feature = "desktop"))]

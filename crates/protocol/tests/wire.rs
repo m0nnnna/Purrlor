@@ -139,6 +139,13 @@ fn every_frame_reads_back() {
         Action::SpaceChange { space, name: None, description: Some("Meow".into()), public: Some(true), icon: None },
         Action::WebhookCreate { space, channel: id(2), webhook: id(5), name: "GitHub".into(), icon: None, token: bytes() }, Action::WebhookChange { space, channel: id(2), webhook: id(5), name: None, icon: Some(String::new()) }, Action::WebhookDelete { space, channel: id(2), webhook: id(5) },
         Action::MessageSave { space, channel: id(2), message: id(9), saved: true },
+        Action::EventCreate { space, event: id(30), plan: Box::new(a_plan()), tell: Some(id(2)) },
+        Action::EventChange { space, event: id(30), plan: Box::new(Plan { title: "Nap".into(), start: 5, ..Plan::default() }) },
+        Action::EventDelete { space, event: id(30) },
+        Action::EventAnswer { space, event: id(30), coming: Some(Coming::Interested) },
+        Action::EventAnswer { space, event: id(30), coming: None },
+        Action::ReminderSet(a_reminder()),
+        Action::ReminderDrop { message: id(9) },
         Action::SpaceGive { space, account: id(4) },
         Action::SpaceDelete { space },
         Action::SpaceJoin { space, invite: Some(id(5)), server: None },
@@ -263,7 +270,7 @@ fn every_frame_reads_back() {
     let event = Event { n: 5, at: 7, by: "@mochi:purr.example".into(), channel: Some(channel), kind, data };
     same(FromServer::Welcome { protocol: 1, session: id(5), features: vec![], time: 1, limits: Limits { message: MAX_TEXT, upload: 5, video: 9 } });
     same(FromServer::Batch { log: LogId::Space(space), epoch: 1, from: 5, to: 6, events: vec![event], counts: counts.clone() });
-    let state = Snapshot::Space { space: a_space(), roles: vec![a_role()], me: a_member(), channels: vec![a_channel()], counts, emotes: vec![Emote { id: id(8), name: "blep".into(), media: a_file().media }], calls: vec![in_call()], posts: PostsAt { last: 5, seen: 4 } };
+    let state = Snapshot::Space { space: a_space(), roles: vec![a_role()], me: a_member(), channels: vec![a_channel()], counts, emotes: vec![Emote { id: id(8), name: "blep".into(), media: a_file().media }], calls: vec![in_call()], posts: PostsAt { last: 5, seen: 4 }, events: vec![an_event()] };
     same(FromServer::Snapshot { log: LogId::Space(space), at: Position { epoch: 1, n: 6 }, state });
     same(FromServer::Gone { log: LogId::Space(space) });
     same(FromServer::Opened { id: 1, channel, at: 6, joined: true, messages: vec![message()] });
@@ -291,7 +298,7 @@ fn every_frame_reads_back() {
     same(FromApp::Typing { space, channel, on: true });
     same(FromApp::Do { id: 1, action: Action::StatusSet { status: Status { state: Presence::Offline, text: "Napping".into(), typing: "purring".into(), receipts: false } } });
     same(FromServer::Notice(Notice { title: "t".into(), body: "b".into(), url: "/s".into(), tag: "c".into(), message: Some(message_id), quiet: true }));
-    let state = Snapshot::Account { account: Account { id: id(4), name: "@mochi:purr.example".into() }, spaces: vec![space], levels: vec![LevelSet { space, channel: None, level: Level::Nothing }], security: vec![SecurityNote { n: 1, at: 2, what: "password".into(), session: None }], blocked: vec![], nsfw: vec![id(21)], saved: vec![] };
+    let state = Snapshot::Account { account: Account { id: id(4), name: "@mochi:purr.example".into() }, spaces: vec![space], levels: vec![LevelSet { space, channel: None, level: Level::Nothing }], security: vec![SecurityNote { n: 1, at: 2, what: "password".into(), session: None }], blocked: vec![], nsfw: vec![id(21)], saved: vec![], reminders: vec![a_reminder()] };
     same(FromServer::Snapshot { log: LogId::Account(id(4)), at: Position { epoch: 1, n: 1 }, state });
 }
 
@@ -321,6 +328,11 @@ fn every_change_reads_back() {
         Change::SecuritySeen { n: 3 },
         Change::KeysChanged {},
         Change::SpacePosts { last: 5 },
+        Change::EventChanged(CalendarEvent { mine: None, ..an_event() }),
+        Change::EventDeleted { event: id(30) },
+        Change::EventAnswered { event: id(30), account: id(4), coming: None, going: 1, interested: 0 },
+        Change::ReminderSet(a_reminder()),
+        Change::ReminderDropped { message: id(9) },
         Change::PostsSeen { space: id(1), n: 5 },
         Change::Level { space: id(1), channel: Some(id(2)), level: None },
     ] {
@@ -331,7 +343,19 @@ fn every_change_reads_back() {
 }
 
 fn a_state() -> State {
-    State { space: a_space(), owner: Account { id: id(4), name: "@mochi:purr.example".into() }, roles: vec![a_role()], channels: vec![a_channel()], emotes: vec![], calls: vec![in_call()] }
+    State { space: a_space(), owner: Account { id: id(4), name: "@mochi:purr.example".into() }, roles: vec![a_role()], channels: vec![a_channel()], emotes: vec![], calls: vec![in_call()], events: vec![an_event()], attending: vec![Attending { event: id(30), account: id(4), coming: Coming::Going }] }
+}
+
+fn a_plan() -> Plan {
+    Plan { title: "Movie night".into(), text: "Bring fish".into(), start: 10, end: Some(20), channel: Some(id(2)), place: String::new(), party: Some(Party { url: "https://youtu.be/dQw4w9WgXcQ".into(), listen: true }) }
+}
+
+fn an_event() -> CalendarEvent {
+    CalendarEvent { id: id(30), plan: a_plan(), by: "@mochi:purr.example".into(), going: 2, interested: 1, mine: Some(Coming::Going) }
+}
+
+fn a_reminder() -> Reminder {
+    Reminder { message: id(9), space: id(1), channel: id(2), at: 77 }
 }
 
 fn everything_between_servers() -> (Vec<FromPeer>, Vec<ToPeer>, Vec<PeerAsk>) {

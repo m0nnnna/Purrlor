@@ -176,20 +176,7 @@ pub fn Reports(space: Option<Id>) -> Element {
         let Reported::Message { space, channel, message } = report.about else {
             return if let Some(at) = there(app, report) { app.go(at) };
         };
-        spawn(async move {
-            let Some(client) = app.now() else { return };
-            let found = match client.store(|store| store.message(message)).ok().flatten() {
-                Some(found) => Some(found),
-                None => match client.get(Query::Message { space, channel, message }).await {
-                    Ok(Answer::Messages { mut messages, .. }) => messages.pop(),
-                    _ => None,
-                },
-            };
-            match found.filter(|found| !found.deleted) {
-                Some(found) => marks::go_to(app, space, channel, &found),
-                None => app.say("That message isn't there any more."),
-            }
-        });
+        marks::find(app, space, channel, message);
     };
     rsx! {
         main { class: "social reports", "aria-label": "Reports",

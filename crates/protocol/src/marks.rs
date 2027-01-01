@@ -27,6 +27,9 @@ pub struct Marks {
     /// The message's text is what it asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poll: Option<Poll>,
+    /// It tells of this event in the Space's calendar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<Id>,
     /// Not safe for work: apps cover what it shows until someone wants to see it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nsfw: bool,

@@ -51,6 +51,8 @@ The order to do it in on a server that people use, and the way back: [switching.
 | Who follows and blocks whom | among the people of this server |
 | Webhooks | with their secrets, so what posts to one goes on doing so at the address it has, as long as the new server is at the old app's address |
 | Saved messages | those of messages that came along: not of encrypted rooms |
+| Reminders | the same. Those whose time is past are told of once |
+| Calendars | events, who goes and who is interested, and the messages that told of them |
 
 **Nothing of other servers comes along**: not their Spaces, nor their people, posts, comments and likes, nor who follows, blocks or
 banned them. Their names are other ones once they have moved, so everyone finds each other anew, by themselves if both use the same relay

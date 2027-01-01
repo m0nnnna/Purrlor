@@ -134,6 +134,32 @@ pub fn go_to(app: App, space: Id, channel: Id, message: &Message) {
     app.go(At::Space(space, Some(channel)));
 }
 
+/// To a message of which only the ID is known, if it is still there.
+pub fn find(app: App, space: Id, channel: Id, message: Id) {
+    dioxus::core::spawn_forever(async move {
+        let Some(client) = app.now() else { return };
+        let found = match client.store(|store| store.message(message)).ok().flatten() {
+            Some(found) => Some(found),
+            None => match client.get(Query::Message { space, channel, message }).await {
+                Ok(Answer::Messages { mut messages, .. }) => messages.pop(),
+                _ => None,
+            },
+        };
+        match found.filter(|found| !found.deleted) {
+            Some(found) => go_to(app, space, channel, &found),
+            None => app.say("That message isn't there any more."),
+        }
+    });
+}
+
+/// Goes on to the message of a link that is to one: `/s/<space>/<channel>/<message>`.
+pub fn linked(app: App, path: &str) {
+    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    if let ["s", space, channel, message] = parts[..] && let (Ok(space), Ok(channel), Ok(message)) = (space.parse(), channel.parse(), message.parse()) {
+        find(app, space, channel, message);
+    }
+}
+
 /// One line of what a message says, for a list of them.
 pub fn line(message: &Message, covers: Covers) -> String {
     if covers.over(message.id, message.marks.nsfw, false) {

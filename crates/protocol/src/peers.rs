@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::{Account, Action, Channel, Emote, Event, File, Happened, Here, Id, InCall, Member, Person, PersonKeys, Position, Post, Query, Role, Space};
+use crate::{Account, Action, Attending, CalendarEvent, Channel, Emote, Event, File, Happened, Here, Id, InCall, Member, Person, PersonKeys, Position, Post, Query, Role, Space};
 
 /// The version of what servers say to each other. Its own, since servers and apps are updated apart.
 pub const PEER_PROTOCOL: u32 = 1;
@@ -91,6 +91,11 @@ pub struct State {
     pub emotes: Vec<Emote>,
     #[serde(default)]
     pub calls: Vec<InCall>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<CalendarEvent>,
+    /// What people of the server that follows have said of those.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attending: Vec<Attending>,
 }
 
 /// A member with the events that made them one and last changed them.

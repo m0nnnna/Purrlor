@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use ciborium::Value;
 use serde::{Deserialize, Serialize};
 
-use crate::{Dm, Embed, Emote, File, Hook, Id, Level, LevelSet, Marks, Mentions, Permissions, PostsAt, Secret, SecurityNote, again, can::Standing};
+use crate::{CalendarEvent, Coming, Dm, Embed, Emote, File, Hook, Id, Level, LevelSet, Marks, Mentions, Permissions, PostsAt, Reminder, Secret, SecurityNote, again, can::Standing};
 
 /// How far along a log an app is. The epoch goes up when a server is restored from a backup, which makes
 /// the old numbers mean something else.
@@ -71,6 +71,21 @@ pub enum Change as ReadChange {
     EmoteChanged(Emote),
     #[serde(rename = "emote.deleted")]
     EmoteDeleted { emote: Id },
+    /// Something in the calendar, new or changed.
+    #[serde(rename = "event.changed")]
+    EventChanged(CalendarEvent),
+    #[serde(rename = "event.deleted")]
+    EventDeleted { event: Id },
+    /// What someone says of an event now, and how many say what. Without `coming` they have taken it back.
+    #[serde(rename = "event.answered")]
+    EventAnswered {
+        event: Id,
+        account: Id,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        coming: Option<Coming>,
+        going: i64,
+        interested: i64,
+    },
     /// Someone put a post in this Space. `last` is its number.
     #[serde(rename = "space.posts")]
     SpacePosts { last: i64 },
@@ -151,6 +166,11 @@ pub enum Change as ReadChange {
     /// They have saved a message to find it again, or taken it off that list.
     #[serde(rename = "message.saved")]
     MessageSaved { message: Id, saved: bool },
+    /// A message to be reminded of, or the same one at another time.
+    #[serde(rename = "reminder.set")]
+    ReminderSet(Reminder),
+    #[serde(rename = "reminder.dropped")]
+    ReminderDropped { message: Id },
     /// How much they want to hear from a Space or a channel. Without one it goes back to the default.
     #[serde(rename = "notify.level")]
     Level {
@@ -422,6 +442,8 @@ pub enum Snapshot as ReadSnapshot {
         /// The messages they have saved.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         saved: Vec<Id>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        reminders: Vec<Reminder>,
     },
     /// Only the channels this person can see. `me` is their own membership.
     Space {
@@ -437,6 +459,9 @@ pub enum Snapshot as ReadSnapshot {
         calls: Vec<InCall>,
         #[serde(default)]
         posts: PostsAt,
+        /// What is coming up, and what was last.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        events: Vec<CalendarEvent>,
     },
 }
 }

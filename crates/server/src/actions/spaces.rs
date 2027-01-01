@@ -181,6 +181,7 @@ impl Doing<'_> {
 
     /// Takes a member out, by their own wish or not.
     pub(super) async fn remove(&mut self, id: Id, account: Id) -> Result<i64> {
+        self.comes_no_more(id, account).await?;
         sqlx::query("delete from members where space = $1 and account = $2").bind(id.0).bind(account.0).execute(self.write.db()).await?;
         sqlx::query("delete from read_markers using channels where channel = channels.id and channels.space = $1 and account = $2").bind(id.0).bind(account.0).execute(self.write.db()).await?;
         let (_, n) = self.tell(id, Change::MemberLeft { account }).await?;

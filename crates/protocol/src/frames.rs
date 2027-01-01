@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AccountKeys, Activity, Addresses, Audience, Audit, Ban, ByteBuf, Comment, Counts, Device, Event, Feed, File, Id, Invite, Kind, Level, Line, LogId, Member, Message, Muted, MyKeys, Notice, Outcome, Page, PageStyle, Permissions, Person, PersonKeys, Poll, Position, Post, Profile, Report, Reported, Rule, Saved, Secret, Signature, Snapshot, Space, Starts, StoriesOf, Stream, StreamNow, StreamPage, StreamSetup, Video, VideoChange, Trend, Webhook};
+use crate::{Account, AccountKeys, Activity, Addresses, Audience, Audit, Ban, ByteBuf, Coming, Comment, Counts, Device, Event, Feed, File, Id, Invite, Kind, Level, Line, LogId, Member, Message, Muted, MyKeys, Notice, Outcome, Page, PageStyle, Permissions, Person, PersonKeys, Plan, Poll, Position, Post, Profile, Reminder, Report, Reported, Rule, Saved, Secret, Signature, Snapshot, Space, Starts, StoriesOf, Stream, StreamNow, StreamPage, StreamSetup, Video, VideoChange, Trend, Webhook};
 
 /// What an app sends.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -376,6 +376,32 @@ pub enum Action as ReadAction {
     /// Puts a message on this person's own list of them, or takes it off. Nobody else is told.
     #[serde(rename = "message.save")]
     MessageSave { space: Id, channel: Id, message: Id, saved: bool },
+    /// Adds something to the Space's calendar. `tell` is a channel to say so in, which notifies nobody.
+    #[serde(rename = "event.create")]
+    EventCreate {
+        space: Id,
+        event: Id,
+        plan: Box<Plan>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tell: Option<Id>,
+    },
+    #[serde(rename = "event.change")]
+    EventChange { space: Id, event: Id, plan: Box<Plan> },
+    #[serde(rename = "event.delete")]
+    EventDelete { space: Id, event: Id },
+    /// Whether this person comes. Without `coming` they have said nothing.
+    #[serde(rename = "event.answer")]
+    EventAnswer {
+        space: Id,
+        event: Id,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        coming: Option<Coming>,
+    },
+    /// Reminds this person of a message, at this time in place of any other.
+    #[serde(rename = "reminder.set")]
+    ReminderSet(Reminder),
+    #[serde(rename = "reminder.drop")]
+    ReminderDrop { message: Id },
     /// Whoever may delete someone else's post can hide it instead, and show it again.
     #[serde(rename = "post.hide")]
     PostHide { post: Id, hidden: bool },
@@ -609,6 +635,7 @@ impl Action {
             | Self::MessageSend { space, .. } | Self::MessageEdit { space, .. } | Self::MessageDelete { space, .. } | Self::MessageUnembed { space, .. }
             | Self::EmoteAdd { space, .. } | Self::EmoteRename { space, .. } | Self::EmoteDelete { space, .. } | Self::DmAdd { space, .. }
             | Self::WebhookCreate { space, .. } | Self::WebhookChange { space, .. } | Self::WebhookDelete { space, .. }
+            | Self::EventCreate { space, .. } | Self::EventChange { space, .. } | Self::EventDelete { space, .. } | Self::EventAnswer { space, .. }
             | Self::NsfwMark { about: Reported::Message { space, .. }, .. } | Self::PostCreate { audience: Audience::Space(space), .. } => Some(space),
             _ => None,
         }
@@ -673,6 +700,12 @@ pub enum Query {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<Id>,
     },
+    /// The messages this person waits to be reminded of, soonest first, as `saved` ones with the time as `at`.
+    #[serde(rename = "reminders")]
+    Reminders {},
+    /// Who has said of an event that they are going, and who is interested.
+    #[serde(rename = "attending")]
+    Attending { space: Id, event: Id },
     /// What is in a message's thread, oldest first: the newest page of it, or the one before a number.
     #[serde(rename = "thread")]
     Thread {
@@ -899,6 +932,9 @@ pub enum Answer as ReadAnswer {
     Messages { messages: Vec<Message>, more: bool },
     #[serde(rename = "saved")]
     Saved { saved: Vec<Saved>, more: bool },
+    /// The first of them, by who said so first.
+    #[serde(rename = "attending")]
+    Attending { going: Vec<Account>, interested: Vec<Account> },
     #[serde(rename = "webhooks")]
     Webhooks { webhooks: Vec<Webhook> },
     /// `None` if there is none.

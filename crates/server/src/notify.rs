@@ -44,6 +44,8 @@ pub enum Job {
     Unseen(Id),
     /// Something was reported, for those who look after its Space and for the server's admins.
     Report(Id),
+    /// Something someone wanted to be told of at this time: `about` is a message or an event.
+    Remind { account: Id, about: Id, notice: Box<Notice> },
     /// `to` is read while the change is made: it may sign those devices out.
     Security { account: Id, what: String, session: Option<Id>, to: Vec<Subscription> },
 }
@@ -66,6 +68,7 @@ enum What {
     Activity { post: Id, from: i64, seen: Seen },
     /// Reports in a Space, or anywhere for an admin.
     Reports { report: Id, seen: Seen },
+    Remind { notice: Box<Notice>, seen: Seen },
     Security { what: String, to: Box<Subscription> },
 }
 
@@ -219,6 +222,7 @@ pub fn start(app: App, mut jobs: mpsc::Receiver<Job>) {
                     Ok(())
                 }
                 Job::Report(report) => reported(&deciding, report).await,
+                Job::Remind { account, about, notice } => remind(&deciding, account, about, *notice).await,
                 Job::Security { account, what, session, to } => {
                     security(&deciding, account, &what, session, to);
                     Ok(())
@@ -238,11 +242,12 @@ fn one_each<'a>(wires: impl Iterator<Item = &'a Arc<Wire>>) -> Vec<&'a Arc<Wire>
     wires.filter(|wire| wire.attention().notices && sessions.insert(wire.session)).collect()
 }
 
-struct Said {
-    by: String,
-    text: String,
-    files: Option<Vec<u8>>,
-    marks: Option<Vec<u8>>,
+#[derive(sqlx::FromRow)]
+pub(crate) struct Said {
+    pub by: String,
+    pub text: String,
+    pub files: Option<Vec<u8>>,
+    pub marks: Option<Vec<u8>>,
 }
 
 /// What goes for someone who has chosen nothing: a DM is always worth telling.
@@ -251,7 +256,7 @@ fn default_level(space: &Space) -> Level {
 }
 
 /// What a notice says of a message.
-fn preview(said: &Said) -> String {
+pub(crate) fn preview(said: &Said) -> String {
     if said.marks.as_deref().and_then(|marks| purrlor_protocol::decode::<purrlor_protocol::Marks>(marks).ok()).is_some_and(|marks| marks.nsfw) {
         return "sent something marked NSFW".into();
     }
@@ -387,6 +392,7 @@ fn ring_for(app: &App, key: Key, theirs: &[Arc<Wire>], push: bool, ring: &Notice
             }
             (What::Activity { seen, .. }, What::Activity { seen: newest, .. }) => *seen = newest,
             (What::Reports { seen, report }, What::Reports { seen: newest, report: new }) => (*seen, *report) = (newest, new),
+            (What::Remind { seen, notice }, What::Remind { seen: newest, notice: new }) => (*seen, *notice) = (newest, new),
             _ => {}
         }
         return;
@@ -491,6 +497,14 @@ async fn reported(app: &App, report: Id) -> Result<()> {
     Ok(())
 }
 
+async fn remind(app: &App, account: Id, about: Id, ring: Notice) -> Result<()> {
+    let push: bool = sqlx::query_scalar("select exists (select from push_subscriptions where account = $1)").bind(account.0).fetch_one(&app.db).await?;
+    let theirs: Vec<Arc<Wire>> = app.hub.wires().into_iter().filter(|wire| wire.account == account).collect();
+    let later = Box::new(ring.clone());
+    ring_for(app, Key { account, channel: Some(about), quiet: false, only: None }, &theirs, push, &ring, |seen| What::Remind { notice: later, seen });
+    Ok(())
+}
+
 /// What to say of a report, as long as nobody has dealt with it.
 async fn about_report(app: &App, report: Id, in_space: bool) -> Result<Option<Notice>> {
     let row: Option<(String, String, Option<Uuid>)> = sqlx::query_as("select author_name, place, space from reports where id = $1 and done_at is null").bind(report.0).fetch_optional(&app.db).await?;
@@ -585,7 +599,7 @@ async fn deliver(app: &App, key: Key, waiting: Waiting) -> Result<()> {
     let wires: Vec<_> = app.hub.wires().into_iter().filter(|wire| wire.account == key.account).collect();
     let (notice, devices) = match &what {
         What::Security { what, to } => (security_notice(app, what), vec![(**to).clone()]),
-        What::Messages { seen, .. } | What::Activity { seen, .. } | What::Reports { seen, .. } => {
+        What::Messages { seen, .. } | What::Activity { seen, .. } | What::Reports { seen, .. } | What::Remind { seen, .. } => {
             // They were at a device, or have come to one since, and see it there.
             let there: Vec<Arc<Wire>> = seen.by.iter().cloned().chain(wires.iter().filter(|wire| wire.attention().active).cloned()).collect();
             if there.iter().any(|wire| wire.heard() > seen.at) {
@@ -600,6 +614,7 @@ async fn deliver(app: &App, key: Key, waiting: Waiting) -> Result<()> {
             let notice = match (&what, key.channel) {
                 (What::Messages { space, ids, .. }, Some(channel)) => still_worth_it(app, key, channel, *space, ids).await?,
                 (What::Reports { report, .. }, space) => about_report(app, *report, space.is_some()).await?,
+                (What::Remind { notice, .. }, _) => Some((**notice).clone()),
                 (What::Activity { post, from, .. }, _) => about_post(app, key.account, *post, *from, key.quiet).await?,
                 _ => None,
             };
@@ -649,6 +664,7 @@ async fn deliver(app: &App, key: Key, waiting: Waiting) -> Result<()> {
                 What::Messages { space, ids, seen } => What::Messages { space: *space, ids: ids.clone(), seen: seen.clone() },
                 What::Activity { post, from, seen } => What::Activity { post: *post, from: *from, seen: seen.clone() },
                 What::Reports { report, seen } => What::Reports { report: *report, seen: seen.clone() },
+                What::Remind { notice, seen } => What::Remind { notice: notice.clone(), seen: seen.clone() },
                 What::Security { what, .. } => What::Security { what: what.clone(), to: Box::new(to) },
             };
             app.notifier.wait(key, Waiting { due, tries: tries + 1, what });

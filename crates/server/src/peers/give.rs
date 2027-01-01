@@ -8,7 +8,7 @@ use sqlx::{PgConnection, types::Uuid};
 use tokio::time::{Instant, timeout};
 
 use super::{Peer, news, own_calls, people, send, told};
-use crate::{App, actions, error::Result, hub::{Entry, Stop, Wire, Writes}, live, log::now, queries, read::{self, Place, Shape}};
+use crate::{App, actions, calendar, error::Result, hub::{Entry, Stop, Wire, Writes}, live, log::now, queries, read::{self, Place, Shape}};
 
 const PING: Duration = Duration::from_secs(25);
 const SILENCE: Duration = Duration::from_secs(60);
@@ -152,7 +152,7 @@ fn union(shape: &Shape, people: &BTreeMap<Id, Member>) -> BTreeSet<Id> {
 }
 
 /// A Space as a server may know it, whose people can see these channels.
-async fn state(app: &App, db: &mut PgConnection, shape: &Shape, sees: &BTreeSet<Id>) -> Result<State> {
+async fn state(app: &App, db: &mut PgConnection, shape: &Shape, server: &str, sees: &BTreeSet<Id>) -> Result<State> {
     let space = shape.space.id;
     let mut calls = read::calls(app, db, space).await?;
     calls.retain(|person| sees.contains(&person.channel));
@@ -163,6 +163,8 @@ async fn state(app: &App, db: &mut PgConnection, shape: &Shape, sees: &BTreeSet<
         channels: shape.channels.iter().filter(|channel| sees.contains(&channel.id)).cloned().collect(),
         emotes: read::emotes(&app.config.domain, db, space).await?,
         calls,
+        events: calendar::of(db, space, None).await?,
+        attending: calendar::attending(db, space, server).await?,
     })
 }
 
@@ -203,7 +205,7 @@ impl Giving {
         }
         let shape = read::shape(&app, &mut db, space, &place).await?;
         let sees = union(&shape, &people);
-        let state = state(&app, &mut db, &shape, &sees).await?;
+        let state = state(&app, &mut db, &shape, &self.peer.domain, &sees).await?;
         let Place { epoch, last, first, .. } = place;
         let from = have.filter(|have| have.epoch == epoch && have.n <= last && have.n + 1 >= first && last - have.n <= CATCH_UP).map(|have| have.n);
         self.spaces.insert(space, Given { at: last, epoch, people, sees });
@@ -288,7 +290,7 @@ impl Giving {
         let people = theirs(&app, &mut db, space, &self.peer.domain).await?;
         let shape = read::shape(&app, &mut db, space, &place).await?;
         let sees = union(&shape, &people);
-        let state = state(&app, &mut db, &shape, &sees).await?;
+        let state = state(&app, &mut db, &shape, &self.peer.domain, &sees).await?;
         drop(db);
         // With nobody of theirs left they still hear of that, and of nothing in a channel.
         self.spaces.insert(space, Given { at: place.last, epoch: place.epoch, people, sees });

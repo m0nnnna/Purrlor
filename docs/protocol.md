@@ -253,6 +253,11 @@ all use it, so they can't come to disagree. An event that isn't newer than the m
   most 1,000. `get saved { before? }` answers `saved { saved: [{ id, space, channel, at, message? }], more }`, last saved
   first. Without `message` it was deleted, the person can't see it any more, or it is in a Space of another server that
   this one has no copy of: then `get message` may have it. A DM's is encrypted as ever.
+- **Reminders:** `reminder.set { message, space, channel, at }` has one reminded of a message at a time up to 400 days off, and sets
+  that time anew if there is one. `reminder.drop { message }` takes it back. Both are of the account's log, whose snapshot has all of
+  them as `reminders`, and nobody else is told. At most 200. At its time the server sends a notification (below) with the message's
+  first words, if the person can still see it, and with no words for a DM. A reminder stays on the list until it is dropped. `get
+  reminders {}` answers `saved` as above, soonest first, where `at` is when.
 - **Threads:** a message sent with `thread` is an answer to that one, and isn't shown among the channel's. One level
   only. `get thread { space, channel, message, before? }` answers `thread { root, messages, more }`, a page of the newest
   before `before` with the oldest first, and `get threads { space, channel, before? }` the messages that have one,
@@ -437,6 +442,31 @@ show one; `channel` what is on its screen. A notice's text is plain text. `url` 
 screens, `tag` is the same for all of a channel's (a newer one takes its place), and a notice without
 `message` isn't about a message.
 
+### The calendar
+
+Each Space has one. Everyone in the Space sees all of it, also what is on in a channel they can't see: an app doesn't say then which
+one. DMs have none.
+
+```json
+{ "id": "<id>", "title": "Film night", "text": "Bring a cushion", "start": 1798761600000, "end": 1798768800000, "channel": "<id>",
+  "place": "", "party": { "url": "https://youtu.be/…", "listen": false }, "by": "@mochi:purr.example", "going": 2, "interested": 1,
+  "mine": "going" }
+```
+
+- `event.create { space, event, plan, tell? }`, `event.change { space, event, plan }` and `event.delete { space, event }`, with
+  `event.manage`. A plan is the first seven fields, of which `title` and `start` are needed. Without `end` it takes an hour. It is in
+  a `channel` or at a `place`. With `party` something is played for everyone in a voice channel: a YouTube link, or one straight to a file.
+- With `tell`, a channel, a message there says that it is planned: it rings nobody, and has the event's ID as `marks.event`. An app
+  shows the event in its place, and its text once the event is gone.
+- `event.answer { space, event, coming? }` says that one is `going` or `interested`, or neither. Anyone in the Space may. Leaving the
+  Space takes it back. `get attending { space, event }` answers with the people of both, 500 at most.
+- In the Space's log these are `event.changed` with the event as it is, `event.deleted`, and `event.answered { event, account, coming,
+  going, interested }` with both numbers as they are then. `mine` is only in the snapshot, whose `events` has what is coming up and the
+  last 20 that are over. An app goes by `event.answered` of its own person for it.
+- **Those who go are told** 15 minutes before it begins, and for a party once more when it begins, in a notification. Whoever wasn't by 10 minutes
+  after the start isn't any more. At another time it is told of anew. An app works it out too, from its copy.
+- **Between servers** a Space's calendar goes along with its state, with what the peer's own people said of it. Others are only numbers there.
+
 ### Who is there
 
 Whether people are there, who is writing and how far others have read is only of this moment. **It is in no log**: it is
@@ -565,7 +595,7 @@ permission in that channel is no.
 | Group | Permissions |
 |---|---|
 | Everyone by default | `channel.see`, `message.send`, `message.react`, `message.files`, `voice.join`, `voice.speak`, `voice.video`, `voice.screen`, `invite.create`, `post.create` (in the Space, not per channel) |
-| Moderating | `message.delete`, `message.pin`, `message.slowmode_exempt`, `mention.everyone`, `member.timeout`, `member.kick`, `member.ban`, `voice.mute`, `voice.move`, `report.review`, `news.edit` |
+| Moderating | `message.delete`, `message.pin`, `message.slowmode_exempt`, `mention.everyone`, `member.timeout`, `member.kick`, `member.ban`, `voice.mute`, `voice.move`, `report.review`, `news.edit`, `event.manage` |
 | Running it | `channel.manage`, `role.manage`, `space.manage`, `emote.manage`, `audit.read`, `admin` |
 
 Nobody can change, remove, time out or ban someone whose highest role is at or above their own, or
@@ -1336,6 +1366,8 @@ and deletes what was copied from it.
 | Stories | 10 per person, then 3 a minute; 30 at a time, 200 characters |
 | Files in a message, embeds of a message | 10, 3 |
 | Custom emotes in a Space, size of one | 200, 512 KB |
+| Events coming up in a Space; characters of a title, of what it is about, of a place | 200; 200, 4,000, 500 |
+| Reminders of one person | 200 |
 | Webhooks of a channel, characters in a webhook's name | 10, 80 |
 | Messages of a webhook | 10, then 30 a minute |
 | Searches | 1 a second per person, bursts of 10 |

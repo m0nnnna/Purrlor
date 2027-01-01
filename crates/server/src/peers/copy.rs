@@ -3,13 +3,13 @@
 use std::{collections::{BTreeMap, BTreeSet}, sync::Arc, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
-use purrlor_protocol::{Account, Change, Channel, Code, Emote, Event, File, FromPeer, FromServer, Hook, Id, InCall, Kind, LogId, MAX_DISPLAY, MAX_HOOK_NAME, MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_PEER_FRAME, MAX_REACTIONS, MAX_TEXT, Marks, Member, Mentions, Message, PAGE, PEER_PROTOCOL, PeerAsk, Placed, Position, Rule, Space, State, ToPeer, decode, encode, hash_of, is_hash, is_reaction, text};
+use purrlor_protocol::{Account, Attending, CalendarEvent, Change, Channel, Code, Coming, Emote, Event, File, FromPeer, FromServer, Hook, Id, InCall, Kind, LogId, MAX_DISPLAY, MAX_HOOK_NAME, MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_PEER_FRAME, MAX_REACTIONS, MAX_TEXT, Marks, Member, Mentions, Message, PAGE, PEER_PROTOCOL, PeerAsk, Placed, Position, Rule, Space, State, ToPeer, decode, encode, hash_of, is_hash, is_reaction, text};
 use sqlx::{PgConnection, types::Uuid};
 use tokio::time::{Instant, sleep, timeout};
 use tokio_tungstenite::{client_async_tls_with_config, connect_async_with_config, tungstenite::{Message as Frame, client::IntoClientRequest, protocol::WebSocketConfig}};
 
 use super::{Peer, files, malformed, news, own_calls, people, relay, send, sign, told};
-use crate::{App, actions::{self, Stored}, error::Result, here, hub::{Stop, Writes}, log::{Write, now}, notify::Job, read};
+use crate::{App, actions::{self, Stored}, calendar, error::Result, here, hub::{Stop, Writes}, log::{Write, now}, notify::Job, read};
 
 const FIRST_TRY: Duration = Duration::from_secs(1);
 const LAST_TRY: Duration = Duration::from_secs(60);
@@ -269,11 +269,34 @@ async fn store_state(app: &App, db: &mut PgConnection, peer: &Peer, state: &Stat
     for new in state.emotes.iter().filter(|new| !emotes.iter().any(|old| same(old, new))) {
         store_emote(app, db, peer, space.id, new).await?;
     }
+    let there: Vec<Uuid> = state.events.iter().map(|event| event.id.0).collect();
+    sqlx::query("delete from calendar where space = $1 and not id = any($2)").bind(space.id.0).bind(&there).execute(&mut *db).await?;
+    for event in &state.events {
+        store_event(db, peer, space.id, event).await?;
+    }
+    sqlx::query("delete from calendar_answers using calendar c where c.id = event and c.space = $1").bind(space.id.0).execute(&mut *db).await?;
+    for Attending { event, account, coming } in &state.attending {
+        attends(db, space.id, *event, *account, Some(*coming)).await?;
+    }
     sqlx::query("delete from calls where space = $1").bind(space.id.0).execute(&mut *db).await?;
     for call in &state.calls {
         joined_call(app, db, peer, space.id, call).await?;
     }
     Ok(changed)
+}
+
+async fn store_event(db: &mut PgConnection, peer: &Peer, space: Id, event: &CalendarEvent) -> Result<()> {
+    // What doesn't look like one isn't worth the rest of the Space.
+    if event.plan.is_fine() && event.by.len() <= 400 && !calendar::store(db, space, event).await? {
+        return Err(malformed(peer, "an event of another Space"));
+    }
+    Ok(())
+}
+
+/// What one of ours says of an event, as its home has it.
+async fn attends(db: &mut PgConnection, space: Id, event: Id, account: Id, coming: Option<Coming>) -> Result<()> {
+    let ours: bool = sqlx::query_scalar("select exists (select from calendar where id = $1 and space = $2) and exists (select from accounts where id = $3 and server is null)").bind(event.0).bind(space.0).bind(account.0).fetch_one(&mut *db).await?;
+    if ours { calendar::answer(db, event, account, coming, now()).await } else { Ok(()) }
 }
 
 async fn store_emote(app: &App, db: &mut PgConnection, peer: &Peer, space: Id, emote: &Emote) -> Result<()> {
@@ -606,6 +629,12 @@ async fn batch(app: &App, peer: &Peer, space: Id, epoch: i32, (from, to): (i64, 
             }
             Change::VoiceJoined(call) => joined_call(app, db, peer, space, call).await?,
             Change::VoiceLeft { channel, account } => { sqlx::query("delete from calls where account = $1 and channel = $2").bind(account.0).bind(channel.0).execute(&mut *db).await?; }
+            Change::EventChanged(event) => store_event(db, peer, space, event).await?,
+            Change::EventDeleted { event } => { sqlx::query("delete from calendar where id = $1 and space = $2").bind(event.0).bind(space.0).execute(&mut *db).await?; }
+            Change::EventAnswered { event, account, coming, going, interested } => {
+                sqlx::query("update calendar set going = $3, interested = $4 where id = $1 and space = $2").bind(event.0).bind(space.0).bind(going).bind(interested).execute(&mut *db).await?;
+                attends(db, space, *event, *account, *coming).await?;
+            }
             Change::EmoteChanged(emote) => store_emote(app, db, peer, space, emote).await?,
             Change::EmoteDeleted { emote } => { sqlx::query("delete from emotes where id = $1 and space = $2").bind(emote.0).bind(space.0).execute(&mut *db).await?; }
             _ => {}

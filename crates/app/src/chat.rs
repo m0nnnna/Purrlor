@@ -7,7 +7,7 @@ use serde_json::json;
 
 use crate::{
     around::{Seen, Standing, Writers, seen, use_around}, call::{CallBar, Stage, use_calls}, dms, embeds::Embeds, emotes::{self, Drawn, Emotes, Picker, Suggestions}, files::{self, Files}, hooks,
-    marks::{self, Picking, Reactions}, mentions::{self, Marks, Offers}, nsfw::{Covers, Plate, Tag, Toggle, use_covers}, page::{self, use_page}, people::use_blocked, polls::{NewPoll, PollCard}, saved::{Kept, use_kept}, shell::icon, social::{To, visiting},
+    calendar::Told, marks::{self, Picking, Reactions}, mentions::{self, Marks, Offers}, nsfw::{Covers, Plate, Tag, Toggle, use_covers}, page::{self, use_page}, people::use_blocked, polls::{NewPoll, PollCard}, saved::{Kept, use_kept}, shell::icon, social::{To, visiting},
     state::{Ask, At, Found, Open, color, may, use_app, use_crowd}, threads::{ThreadList, ThreadPanel}, ui::{Dialog, Icon}, upload::{Chosen, use_uploads}, voice::Recorder, words,
 };
 
@@ -640,6 +640,8 @@ pub fn Row(line: Line) -> Element {
                     }
                     if let Some(poll) = poll {
                         PollCard { space: talk.space, channel: talk.channel, message: id, question: message.text.clone(), poll, mine }
+                    } else if let Some(event) = message.marks.event {
+                        Told { space: talk.space, event, Text { text: message.text.clone(), edited: message.edited, marks } }
                     } else if !message.text.is_empty() {
                         Text { text: message.text.clone(), edited: message.edited, marks }
                     }
@@ -757,6 +759,7 @@ enum Deed {
     Forward,
     /// On this person's own list, or off it.
     Save,
+    Remind,
     Edit,
     Nsfw,
     /// Covered for this person only.
@@ -775,6 +778,7 @@ impl Deed {
             Self::Copy => "copy",
             Self::Forward => "forward",
             Self::Save => "bookmark",
+            Self::Remind => "clock",
             Self::Edit => "pencil",
             Self::Nsfw | Self::NsfwMine => "eye-off",
             Self::Delete => "trash",
@@ -797,6 +801,7 @@ impl Deed {
             Self::Forward => "Forward",
             Self::Save if kept.has(message.id) => "Take off your saved ones",
             Self::Save => "Save",
+            Self::Remind => "Remind me",
             Self::Edit => "Edit",
             Self::Delete => "Delete",
             Self::Report => "Report",
@@ -821,6 +826,7 @@ fn deeds(app: crate::state::App, covers: Covers, talk: Talk, message: &Message, 
         (Deed::Copy, !message.text.is_empty()),
         (Deed::Forward, !is_closed(message) && message.marks.poll.is_none()),
         (Deed::Save, true),
+        (Deed::Remind, true),
         (Deed::Edit, mine && send && !is_closed(message) && message.marks.poll.is_none()),
         (Deed::Nsfw, marks),
         (Deed::NsfwMine, covers.is_mine(message.id) || !(marks || mine || message.marks.nsfw)),
@@ -867,6 +873,7 @@ impl Doing {
                 app.say("Copied.");
             }
             Deed::Save => app.act(Action::MessageSave { space, channel, message: id, saved: !kept.has(id) }),
+            Deed::Remind => app.show(Open::Remind(space, channel, id)),
             Deed::Forward => app.show(Open::Forward(Box::new(message.clone()), space)),
             Deed::Edit => editing.set(Some(id)),
             Deed::Nsfw => {

@@ -38,7 +38,7 @@ impl Test {
         test.take(FromServer::Snapshot {
             log: LogId::Account(test.account),
             at: Position { epoch: 1, n: 1 },
-            state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![test.space], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![] },
+            state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![test.space], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![] },
         });
         test.snapshot(1, 10);
         test
@@ -57,7 +57,7 @@ impl Test {
             me: Member { account: self.account, name: ME.into(), roles: vec![], timeout: 0, muted: false, nick: String::new() },
             channels: vec![channel(self.channel, "general", 0)],
             counts: BTreeMap::new(),
-            emotes: vec![], calls: vec![], posts: PostsAt { last: 40, seen: 30 },
+            emotes: vec![], calls: vec![], posts: PostsAt { last: 40, seen: 30 }, events: vec![],
         };
         self.take(FromServer::Snapshot { log: LogId::Space(self.space), at: Position { epoch, n }, state });
     }
@@ -324,7 +324,7 @@ fn someone_else_signing_in_finds_nothing() {
     test.open(10, true, vec![message(10, "private")]);
     let account = Account { id: Id::new(), name: "@luna:purr.example".into() };
     assert!(test.engine.store.place(test.space).unwrap().is_some());
-    test.take(FromServer::Snapshot { log: LogId::Account(account.id), at: Position { epoch: 1, n: 1 }, state: Snapshot::Account { account, spaces: vec![], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![] } });
+    test.take(FromServer::Snapshot { log: LogId::Account(account.id), at: Position { epoch: 1, n: 1 }, state: Snapshot::Account { account, spaces: vec![], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![] } });
     assert!(test.engine.store.spaces().unwrap().is_empty() && test.shown().is_empty());
     assert!(test.engine.store.place(test.space).unwrap().is_none());
     assert_eq!(test.engine.store.logs().unwrap().len(), 1);
@@ -541,14 +541,14 @@ fn a_space_on_its_way_is_known() {
     let account = |n, spaces| FromServer::Snapshot {
         log: LogId::Account(test.account),
         at: Position { epoch: 1, n },
-        state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces, levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![] },
+        state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces, levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![] },
     };
     let (two, one) = (account(2, vec![space, other]), account(3, vec![space]));
     test.take(two);
     assert_eq!(known(&test), (false, true));
     test.take(one);
     assert_eq!(known(&test), (false, false));
-    let both = FromServer::Snapshot { log: LogId::Account(test.account), at: Position { epoch: 1, n: 4 }, state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![other], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![] } };
+    let both = FromServer::Snapshot { log: LogId::Account(test.account), at: Position { epoch: 1, n: 4 }, state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![other], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![] } };
     test.take(both);
     assert_eq!(known(&test), (false, true));
     test.take(FromServer::Gone { log: LogId::Space(other) });
@@ -672,7 +672,7 @@ fn a_saved_copy_from_before_files_is_brought_up_to_date() {
     drop(Store::open(&path).unwrap());
     // As version 1 left it.
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; alter table messages drop column hook; alter table messages drop column thread; alter table messages drop column marks; alter table messages drop column secret; drop table kept; drop table pins; drop table posts_at; alter table messages drop column files; alter table messages drop column embeds; drop table emotes; alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; drop table calls; pragma user_version = 1; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; drop table calendar; drop table reminders; alter table messages drop column hook; alter table messages drop column thread; alter table messages drop column marks; alter table messages drop column secret; drop table kept; drop table pins; drop table posts_at; alter table messages drop column files; alter table messages drop column embeds; drop table emotes; alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; drop table calls; pragma user_version = 1; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     let store = Store::open(&path).unwrap();
     assert_eq!(store.note("at").unwrap().as_deref(), Some("here"));
@@ -686,7 +686,7 @@ fn a_saved_copy_from_before_calls_is_brought_up_to_date() {
     let path = folder.path().join("store.db");
     drop(Store::open(&path).unwrap());
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; alter table messages drop column hook; alter table messages drop column thread; alter table messages drop column marks; alter table messages drop column secret; drop table kept; drop table pins; drop table posts_at; drop table calls; pragma user_version = 3; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; drop table calendar; drop table reminders; alter table messages drop column hook; alter table messages drop column thread; alter table messages drop column marks; alter table messages drop column secret; drop table kept; drop table pins; drop table posts_at; drop table calls; pragma user_version = 3; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     let mut store = Store::open(&path).unwrap();
     assert_eq!(store.note("at").unwrap().as_deref(), Some("here"));
@@ -736,7 +736,7 @@ fn a_saved_copy_from_before_notifications_is_brought_up_to_date() {
     drop(Store::open(&path).unwrap());
     // As version 2 left it.
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; alter table messages drop column hook; alter table messages drop column thread; alter table messages drop column marks; alter table messages drop column secret; drop table kept; drop table pins; drop table posts_at; alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; drop table calls; pragma user_version = 2; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; drop table calendar; drop table reminders; alter table messages drop column hook; alter table messages drop column thread; alter table messages drop column marks; alter table messages drop column secret; drop table kept; drop table pins; drop table posts_at; alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; drop table calls; pragma user_version = 2; insert into notes values ('at', 'here')").unwrap();
     db.execute("insert into messages (id, channel, n, changed, at, author, text, edited, deleted) values (?1, ?2, 1, 1, 1, '@luna:x', 'old', 0, 0)", [vec![1u8; 16], vec![2u8; 16]]).unwrap();
     drop(db);
     let mut store = Store::open(&path).unwrap();
@@ -783,7 +783,7 @@ fn levels_and_mentions_are_kept() {
     test.take(FromServer::Batch { log, epoch: 1, from: 2, to: 2, events, counts: BTreeMap::new() });
     assert_eq!(badge(&test).chosen, None);
     // A snapshot says them all.
-    let state = Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![space], levels: vec![LevelSet { space, channel: Some(channel), level: Level::Mentions }], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![] };
+    let state = Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![space], levels: vec![LevelSet { space, channel: Some(channel), level: Level::Mentions }], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![] };
     test.take(FromServer::Snapshot { log, at: Position { epoch: 1, n: 3 }, state });
     assert_eq!((badge(&test).level, test.engine.store.level(space).unwrap()), (Level::Mentions, None));
 }
@@ -828,7 +828,7 @@ fn a_saved_copy_from_before_posts_is_brought_up_to_date() {
     let space = Id::new();
     drop(Store::open(&path).unwrap());
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; alter table messages drop column hook; alter table messages drop column thread; alter table messages drop column marks; drop table posts_at; pragma user_version = 5; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; drop table calendar; drop table reminders; alter table messages drop column hook; alter table messages drop column thread; alter table messages drop column marks; drop table posts_at; pragma user_version = 5; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     let store = Store::open(&path).unwrap();
     assert_eq!(store.note("at").unwrap().as_deref(), Some("here"), "nothing was thrown away");
@@ -925,7 +925,7 @@ fn a_saved_copy_from_before_threads_is_brought_up_to_date() {
     let path = dir.path().join("purrlor.db");
     drop(Store::open(&path).unwrap());
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; alter table messages drop column hook; alter table messages drop column thread; alter table messages drop column marks; pragma user_version = 6; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; drop table calendar; drop table reminders; alter table messages drop column hook; alter table messages drop column thread; alter table messages drop column marks; pragma user_version = 6; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     let store = Store::open(&path).unwrap();
     assert_eq!(store.note("at").unwrap().as_deref(), Some("here"), "nothing was thrown away");
@@ -938,7 +938,7 @@ fn a_saved_copy_from_before_covers_is_brought_up_to_date() {
     let path = dir.path().join("purrlor.db");
     drop(Store::open(&path).unwrap());
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop table nsfw_mine; drop table saved; alter table messages drop column hook; pragma user_version = 7; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("drop table nsfw_mine; drop table saved; drop table calendar; drop table reminders; alter table messages drop column hook; pragma user_version = 7; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     for _ in 0..2 {
         let store = Store::open(&path).unwrap();
@@ -1048,7 +1048,7 @@ fn what_someone_covers_for_themselves_is_known() {
     let event = event(2, None, Change::NsfwMine { id: post, nsfw: false });
     test.take(FromServer::Batch { log: mine, epoch: 1, from: 2, to: 2, events: vec![event], counts: BTreeMap::new() });
     assert!(test.engine.store.nsfw_mine().unwrap().is_empty());
-    test.take(FromServer::Snapshot { log: mine, at: Position { epoch: 1, n: 9 }, state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![test.space], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![post], saved: vec![] } });
+    test.take(FromServer::Snapshot { log: mine, at: Position { epoch: 1, n: 9 }, state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![test.space], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![post], saved: vec![], reminders: vec![] } });
     assert_eq!(test.engine.store.nsfw_mine().unwrap(), [post]);
 }
 
@@ -1073,7 +1073,7 @@ fn who_is_blocked_is_known() {
     test.engine.act(Action::PersonBlock { account: luna.id, blocked: false }, 1).unwrap();
     assert!(test.engine.store.blocked().unwrap().is_empty(), "at once");
     test.take(told(3, true));
-    test.take(FromServer::Snapshot { log: mine, at: Position { epoch: 1, n: 9 }, state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![test.space], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![] } });
+    test.take(FromServer::Snapshot { log: mine, at: Position { epoch: 1, n: 9 }, state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![test.space], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![] } });
     assert!(test.engine.store.blocked().unwrap().is_empty());
 }
 
@@ -1083,9 +1083,44 @@ fn a_saved_copy_from_before_saved_messages_is_brought_up_to_date() {
     let path = folder.path().join("purrlor.db");
     drop(Store::open(&path).unwrap());
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop table saved; alter table messages drop column hook; pragma user_version = 8; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("drop table saved; drop table calendar; drop table reminders; alter table messages drop column hook; pragma user_version = 8; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     let store = Store::open(&path).unwrap();
     assert_eq!(store.note("at").unwrap().as_deref(), Some("here"), "nothing was thrown away");
     assert!(store.saved().unwrap().is_empty());
+}
+
+#[test]
+fn what_is_on_and_who_comes_is_known() {
+    let mut test = Test::new();
+    let (space, log) = (test.space, LogId::Space(test.space));
+    let plan = |title: &str, start| Plan { title: title.into(), text: String::new(), start, end: None, channel: None, place: String::new(), party: None };
+    let (nap, film) = (Id::new(), Id::new());
+    let made = |id, plan| Change::EventChanged(CalendarEvent { id, plan, by: LUNA.into(), going: 0, interested: 0, mine: None });
+    let told = |n, change| FromServer::Batch { log, epoch: 1, from: n, to: n, events: vec![event(n, None, change)], counts: BTreeMap::new() };
+    test.snapshot(1, 1);
+    test.take(told(2, made(nap, plan("Nap", 2000))));
+    test.take(told(3, made(film, plan("Film", 1000))));
+    let titles = |test: &Test| test.engine.store.calendar(space).unwrap().into_iter().map(|event| (event.plan.title, event.going, event.mine)).collect::<Vec<_>>();
+    assert_eq!(titles(&test), [("Film".into(), 0, None), ("Nap".into(), 0, None)], "soonest first");
+    test.engine.act(Action::EventAnswer { space, event: nap, coming: Some(Coming::Going) }, 1).unwrap();
+    assert_eq!(titles(&test)[1], ("Nap".into(), 0, Some(Coming::Going)), "at once");
+    let (me, luna) = (test.account, Id::new());
+    test.take(told(4, Change::EventAnswered { event: nap, account: me, coming: Some(Coming::Going), going: 1, interested: 0 }));
+    test.take(told(5, Change::EventAnswered { event: nap, account: luna, coming: Some(Coming::Interested), going: 1, interested: 1 }));
+    // What changes about it takes nobody's word back.
+    test.take(told(6, Change::EventChanged(CalendarEvent { id: nap, plan: plan("Long nap", 3000), by: LUNA.into(), going: 1, interested: 1, mine: None })));
+    assert_eq!(titles(&test)[1], ("Long nap".into(), 1, Some(Coming::Going)));
+    assert_eq!(test.engine.store.going(0).unwrap().len(), 1);
+    assert!(test.engine.store.going(i64::MAX).unwrap().is_empty(), "it is over");
+    test.take(told(7, Change::EventDeleted { event: nap }));
+    assert_eq!(titles(&test).len(), 1);
+
+    let reminder = |message, at| Reminder { message, space, channel: test.channel, at };
+    let (one, two) = (reminder(Id::new(), 9), reminder(Id::new(), 5));
+    test.engine.act(Action::ReminderSet(one), 1).unwrap();
+    test.engine.act(Action::ReminderSet(two), 1).unwrap();
+    assert_eq!(test.engine.store.reminders().unwrap(), [two, one]);
+    test.engine.act(Action::ReminderDrop { message: two.message }, 1).unwrap();
+    assert_eq!(test.engine.store.reminders().unwrap(), [one]);
 }

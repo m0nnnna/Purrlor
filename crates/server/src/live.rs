@@ -13,7 +13,7 @@ use axum::{
 use purrlor_protocol::{Action, Change, Code, Counts, FromApp, FromServer, Id, Event, Kind, Limits, LogId, MAX_CATCH_UP, MAX_FRAME, MAX_TEXT, Member, Message, PAGE, PROTOCOL, Permission, Position, Query, SILENT, decode, encode};
 use tokio::{sync::{Semaphore, mpsc}, time::timeout};
 
-use crate::{App, actions, auth::sessions::{self, Who}, error::{Error, Result}, here, hub::{Attention, Entry, Stop, Wire, Writes}, log::now, peers::{self, Route}, posts, queries, read, streams};
+use crate::{App, calendar, actions, auth::sessions::{self, Who}, error::{Error, Result}, here, hub::{Attention, Entry, Stop, Wire, Writes}, log::now, peers::{self, Route}, posts, queries, read, streams};
 
 const PING: Duration = Duration::from_secs(25);
 const SILENCE: Duration = Duration::from_secs(60);
@@ -321,7 +321,7 @@ impl Live<'_> {
         let floor = read::floor(&mut db, &shape.space, self.who.account).await?;
         let counts = read::counts(&mut db, self.who.account, &self.who.name, space, shape.visible(&me), place.last).await?;
         let frame_counts = counts.clone();
-        let state = shape.snapshot(&me, &counts, read::emotes(&self.app.config.domain, &mut db, space).await?, read::calls(self.app, &mut db, space).await?, posts::posts_at(&mut db, self.who.account, space).await?);
+        let state = shape.snapshot(&me, &counts, read::emotes(&self.app.config.domain, &mut db, space).await?, read::calls(self.app, &mut db, space).await?, posts::posts_at(&mut db, self.who.account, space).await?, calendar::of(&mut db, space, Some(self.who.account)).await?);
         let sees = |entry: &Arc<Entry>| entry.change.as_ref().and_then(Change::call).is_none_or(|channel| counts.contains_key(&channel)) && entry.event.kind != SILENT;
         // What they could see when they were last here isn't known, so after a change to that they get it all.
         let from = can_catch_up(&place, have).filter(|from| *from >= place.shaped.max(changed));

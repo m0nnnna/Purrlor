@@ -162,6 +162,14 @@ export async function fill(at) {
   await felix.send(general, 'm.room.message', { msgtype: 'm.emote', body: 'yawns' });
   await mochi.say(general, 'Everyone @room come here', { 'm.mentions': { room: true } });
   await mochi.say(general, `${'A long story. '.repeat(700)}The end.`);
+  // A calendar: two that are planned, one that was cancelled and one that makes no sense.
+  const soon = Date.now() + 86_400_000 * 30;
+  await mochi.state(space, 'xyz.nekous.calendar_event', { title: 'Film night', description: 'Bring a cushion', start: soon, end: soon + 7_200_000, channel_id: lounge, watch: { url: 'https://youtu.be/dQw4w9WgXcQ', mode: 'watch' } }, 'film');
+  await mochi.state(space, 'xyz.nekous.calendar_event', { title: 'Tea', start: soon + 1000, location: 'The window' }, 'tea');
+  await mochi.state(space, 'xyz.nekous.calendar_event', {}, 'cancelled');
+  await mochi.state(space, 'xyz.nekous.calendar_event', { title: 'Never' }, 'never');
+  await mochi.send(general, 'm.room.message', { msgtype: 'm.notice', body: '🎬 Watch party: Film night', 'xyz.nekous.calendar_event_id': 'film' });
+  await luna.keep('xyz.nekous.reminders', { items: [{ id: 'r', roomId: general, eventId: sunset, remindAt: soon, preview: 'Look' }, { id: 's', roomId: general, eventId: '$nothing', remindAt: soon, preview: '' }] });
   await luna.keep('xyz.nekous.saved_messages', { items: [{ roomId: general, eventId: sunset, savedAt: 1700000000000 }, { roomId: general, eventId: '$nothing', savedAt: 1700000000001 }] });
   // A webhook, one that was deleted, and somebody who would like to pass for one.
   await mochi.state(space, 'xyz.nekous.voice_server', { botUserId: felix.id });
@@ -248,6 +256,8 @@ export async function fill(at) {
   await felix.state(his, 'xyz.nekous.public_web', { enabled: true });
   const taken = await mochi.upload(png(20, 20, [1, 2, 3]), 'image/png');
   await felix.profile('avatar_url', taken);
+  // Last, since the old server wrote these where a new picture takes them away.
+  for (const [who, rsvps] of [[luna, { film: 'going', gone: 'going' }], [felix, { film: 'interested' }]]) await who.state(space, 'm.room.member', { membership: 'join', 'xyz.nekous.rsvps': rsvps }, who.id);
   const kept = mkdtempSync(join(tmpdir(), 'purrlor-kept-'));
   writeFileSync(join(kept, 'watch-views.json'), JSON.stringify({ views: { [`${mochi.id}|videovideovideo1`]: 41 } }));
   writeFileSync(join(kept, 'hidden-pages.txt'), `# Hidden from the public web\n${luna.id}\n@stranger:other.example # not from here\n@nobody:${DOMAIN}\n`);
