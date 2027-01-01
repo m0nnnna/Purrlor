@@ -405,7 +405,7 @@ pub(crate) async fn one(app: &App, by: Option<Id>, what: &str, account: Id, secr
 async fn deactivated(app: &App, by: Option<Id>, account: Id, name: String, reason: &str) -> Result<String> {
     // First, so that nothing lets them back in while the rest is done.
     let mut tx = app.db.begin().await?;
-    sqlx::query("update accounts set gone = $2, password = '', email = null, admin = false, public_page = false where id = $1").bind(account.0).bind(now()).execute(&mut *tx).await?;
+    sqlx::query("update accounts set gone = $2, password = '', email = null, admin = false, keeps_emotes = false, public_page = false where id = $1").bind(account.0).bind(now()).execute(&mut *tx).await?;
     for kind in ["sessions", "passkeys", "authenticators", "recovery_codes", "push_subscriptions"] {
         sqlx::query(sqlx::AssertSqlSafe(format!("delete from {kind} where account = $1"))).bind(account.0).execute(&mut *tx).await?;
     }

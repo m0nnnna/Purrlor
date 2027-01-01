@@ -27,6 +27,8 @@ pub struct Everyone {
     given: Vec<Badge>,
     /// They may share emotes.
     share: bool,
+    /// They look after those that are shared, without being an admin.
+    keeps: bool,
 }
 
 impl Everyone {
@@ -41,7 +43,7 @@ impl Everyone {
         // Of two with one name the first is meant.
         let mut names = HashSet::new();
         let (emotes, by) = directory.emotes.into_iter().filter(|shared| names.insert(shared.emote.name.clone())).map(|shared| (shared.emote, shared.by)).unzip();
-        Self { mark, emotes, by, worn, projects: directory.projects, given: vec![], share: false }
+        Self { mark, emotes, by, worn, projects: directory.projects, given: vec![], share: false, keeps: false }
     }
 }
 
@@ -69,15 +71,15 @@ pub async fn refresh(app: App) -> bool {
     let mut all = app.everyone;
     let Some(client) = app.now() else { return false };
     let known = all.peek().mark.clone();
-    let Ok(Answer::Directory { mark, directory, given, share }) = client.get(Query::Directory { known }).await else { return false };
+    let Ok(Answer::Directory { mark, directory, given, share, keeps }) = client.get(Query::Directory { known }).await else { return false };
     let now = all.peek().clone();
     let new = match directory {
         Some(directory) => {
             app.set_note(NOTE, &json!([mark, directory]).to_string());
-            Everyone { given, share, ..Everyone::of(mark, directory) }
+            Everyone { given, share, keeps, ..Everyone::of(mark, directory) }
         }
-        None if given == now.given && share == now.share => return true,
-        None => Everyone { given, share, mark: now.mark.clone(), emotes: now.emotes.clone(), by: now.by.clone(), worn: now.worn.clone(), projects: now.projects.clone() },
+        None if given == now.given && (share, keeps) == (now.share, now.keeps) => return true,
+        None => Everyone { given, share, keeps, mark: now.mark.clone(), emotes: now.emotes.clone(), by: now.by.clone(), worn: now.worn.clone(), projects: now.projects.clone() },
     };
     all.set(Rc::new(new));
     true
@@ -216,7 +218,9 @@ pub fn SharedEmotes() -> Element {
                 }
             }
         }
-        if !others.is_empty() {
+        if all.keeps {
+            crate::manage::Emotes {}
+        } else if !others.is_empty() {
             h3 { "Shared by others" }
             ul { class: "things", "aria-label": "Emotes others share",
                 for (emote, by) in others {

@@ -27,3 +27,6 @@ begin
 end $$;
 create trigger unfollow_members after delete on members for each row execute function unfollow();
 create trigger unfollow_spaces after delete on spaces for each row execute function unfollow();
+
+-- People who look after the shared emotes without being admins.
+alter table accounts add keeps_emotes boolean not null default false;

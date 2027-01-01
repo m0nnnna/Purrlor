@@ -1310,7 +1310,9 @@ every ten minutes, and when it meets an emote it doesn't know. The directory has
 - `emotes`, each with whose it is (`by`). Anyone can use them everywhere, as `<:name:hash>`, and react with them. `emote.share { emote, name,
   media, used }` adds one to those of the whole server and `emote.unshare { emote }` takes out one's own. A name is there once. One
   that an admin hid is in no directory, its file is shown to nobody for it, and its owner can neither take it out nor share that
-  picture again (`forbidden`). An admin can also stop someone from sharing.
+  picture again (`forbidden`). An admin can also stop someone from sharing, and let others look after the emotes (`keeps` in
+  the answer): those do that too, except to admins and each other, hide and show single
+  ones, and take out all of one person's, also of another server's, whose are hidden here.
 - `badges` (`id`, `text` of up to 4 letters, digits or `!?*+$#&`, `color`) and `worn`: who wears which, in their order. Only the admins make
   and give them. `badges.wear { badges }` puts one's own in order; those left out aren't worn.
 - `projects`: what bugs can be reported of.

@@ -529,6 +529,10 @@ impl<'a> Writer<'a> {
             if level.as_i64().is_some_and(|level| level < 0) && let Some(account) = self.local(who) {
                 sqlx::query("update accounts set may_share = false where id = $1").bind(account).execute(&mut *self.db).await?;
             }
+            // Who looked after it goes on doing that.
+            if level.as_i64().is_some_and(|level| level >= room.takes_to_set("xyz.nekous.emote_moderation")) && let Some(account) = self.local(who) {
+                sqlx::query("update accounts set keeps_emotes = true where id = $1").bind(account).execute(&mut *self.db).await?;
+            }
         }
         let hidden: HashSet<&str> = room.set("xyz.nekous.emote_moderation")["hidden"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         // Who took a name first keeps it.

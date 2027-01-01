@@ -84,6 +84,7 @@ try {
   same(`select name, used from emotes`, ['wave_hi|emote'], 'what emotes are for');
   same(`select name, by, used, hidden from server_emotes order by name`, ['moon|@mochi:cats.test|sticker|f', 'moon_2|@luna:cats.test|emote|f', 'rude|@luna:cats.test|both|t'], 'emotes for everyone: who had a name first keeps it');
   same(`select name from accounts where not may_share`, ['felix_cat'], 'who may not share any');
+  same(`select name from accounts where keeps_emotes order by name`, ['luna'], 'who looks after them');
   same(`select a.name, b.text, b.color, g.place from badge_given g join badges b on b.id = g.badge join accounts a on a.id = g.account order by place`, ['mochi|OG|#00aa00|1', 'mochi|STAR|#ffaa00|2'], 'badges, and none that someone made up');
   same(`select by, project, text, app, space, at, done_at, done_by, reason from bug_reports order by project`, ['@luna:cats.test|purrlor|It broke|mobile, 1.2.0|Cat Café|1793613600000|1793700000000|@mochi:cats.test|fixed', '@friend:other.example|ultimit|Too hard|||1793613600000|||'], 'bug reports');
   same(`select bug_projects from settings`, ['purrlor, ultimit'], 'and what they can be about');

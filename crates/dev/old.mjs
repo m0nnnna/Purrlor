@@ -267,7 +267,7 @@ export async function fill(at) {
   await luna.keep('xyz.nekous.follows', { users: [mochi.id, `@nobody:${DOMAIN}`, '@friend:other.example'], spaces: [space] });
 
   // What is there for everyone: emotes by name and whose, badges, and one that someone made up.
-  const library = await mochi.room({ room_alias_name: 'purrlor-emotes', creation_content: { type: 'xyz.nekous.emote_library' }, power_level_content_override: { users: { [felix.id]: -1 }, events: { 'im.ponies.room_emotes': 0 } } });
+  const library = await mochi.room({ room_alias_name: 'purrlor-emotes', creation_content: { type: 'xyz.nekous.emote_library' }, power_level_content_override: { users: { [felix.id]: -1, [luna.id]: 50 }, events: { 'im.ponies.room_emotes': 0 } } });
   await luna.join(library);
   await felix.join(library);
   await luna.state(library, 'im.ponies.room_emotes', { images: { moon: { url: blue, usage: ['emoticon'], 'xyz.nekous.added_at': 2000 }, rude: { url: pink, 'xyz.nekous.added_at': 3000 } } }, luna.id);

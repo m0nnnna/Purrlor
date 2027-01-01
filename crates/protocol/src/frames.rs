@@ -1110,6 +1110,9 @@ pub enum Answer as ReadAnswer {
         /// Whether they may share emotes.
         #[serde(default)]
         share: bool,
+        /// Whether they look after those of everyone.
+        #[serde(default)]
+        keeps: bool,
     },
     #[serde(rename = "follows")]
     Follows {
