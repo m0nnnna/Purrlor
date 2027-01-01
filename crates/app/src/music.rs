@@ -1,6 +1,8 @@
 //! Music from people's pages: what plays, what comes after it, and the player that stays while one goes elsewhere.
+use std::time::Duration;
+
 use dioxus::prelude::*;
-use purrlor_core::protocol::{File, Id, Record, Track};
+use purrlor_core::{protocol::{File, Id, Record, Track}, sleep};
 use serde_json::json;
 
 use crate::{
@@ -88,7 +90,12 @@ struct Sound {
     at: u32,
     long: u32,
     failed: bool,
+    /// The device alone says how loud it is.
+    fixed: bool,
 }
+
+/// What a song's address may take before one is told that it can't be played.
+const PATIENCE: Duration = Duration::from_secs(5);
 
 /// What plays, wherever in the app someone goes meanwhile.
 #[derive(Clone, Copy)]
@@ -131,6 +138,9 @@ impl Tunes {
         }
         if old == new {
             page::call("tune", &[json!("again")]);
+        } else {
+            let mut sound = self.sound.write();
+            (sound.at, sound.failed) = (0, false);
         }
     }
 
@@ -186,7 +196,7 @@ pub fn Player() -> Element {
             let mut parts = note.split(' ');
             shuffled.set(parts.next() == Some("shuffled"));
             repeat.set(match parts.next() { Some("all") => Repeat::All, Some("one") => Repeat::One, _ => Repeat::Off });
-            loud.set(parts.next().and_then(|loud| loud.parse().ok()).unwrap_or(100).clamp(5, 100));
+            loud.set(parts.next().and_then(|loud| loud.parse().ok()).unwrap_or(100).min(100));
             if *shuffled.peek() {
                 tunes.change(|queue| queue.shuffle(true, random));
             }
@@ -215,6 +225,9 @@ fn Corner() -> Element {
     let mut newest = use_signal(|| (String::new(), String::new()));
     let mut held = use_signal(|| (String::new(), String::new()));
     let mut cover = use_signal(|| (String::new(), String::new()));
+    let addresses = use_context::<files::Addresses>();
+    // How loud the page last said that it is, which it needn't be told.
+    let mut heard = use_hook(|| CopyValue::new(None::<u32>));
     use_page("music", "music", move |news| match news["do"].as_str() {
         Some("ended") if *tunes.repeat.peek() == Repeat::One => page::call("tune", &[json!("again")]),
         Some("ended" | "next") => tunes.next(),
@@ -230,16 +243,38 @@ fn Corner() -> Element {
         }
         _ => {
             let number = |what: &str| news[what].as_u64().unwrap_or_default() as u32;
-            let now = Sound { on: news["on"] == true, at: number("at"), long: number("long"), failed: sound.peek().failed && news["on"] != true };
+            let now = Sound { on: news["on"] == true, at: number("at"), long: number("long"), failed: sound.peek().failed && news["on"] != true, fixed: news["loud"].is_null() };
             sound.set(now);
-            let volume = number("loud").max(5);
-            if volume != *loud.peek() {
-                loud.set(volume);
-                keep(tunes);
+            if let Some(volume) = news["loud"].as_u64().map(|loud| loud as u32) {
+                heard.set(Some(volume));
+                if volume != *loud.peek() {
+                    loud.set(volume);
+                    keep(tunes);
+                }
             }
         }
     });
-    use_effect(move || page::call("tune", &[json!("loud"), json!(loud())]));
+    use_effect(move || {
+        let loud = loud();
+        if *heard.peek() != Some(loud) {
+            page::call("tune", &[json!("loud"), json!(loud)]);
+        }
+    });
+    // The song before mustn't go on under the name of the next, whose address may take a while or never come.
+    use_effect(move || {
+        let Some(media) = tunes.queue.read().as_ref().map(|queue| queue.now().track.file.media.clone()) else { return };
+        if held.read().0 == media || addresses.known(&media).is_some() {
+            return;
+        }
+        page::call("tune", &[json!("pause")]);
+        spawn(async move {
+            sleep(PATIENCE).await;
+            let on = tunes.queue.peek().as_ref().is_some_and(|queue| queue.now().track.file.media == media);
+            if on && held.peek().0 != media {
+                sound.write().failed = true;
+            }
+        });
+    });
     use_effect(move || {
         let _ = held.read();
         if let Some(queue) = tunes.queue.read().as_ref() {
@@ -367,8 +402,10 @@ pub fn NowPlaying() -> Element {
                     }
                 }
                 div { class: "where",
-                    Icon { name: "volume" }
-                    input { r#type: "range", "aria-label": "How loud it is for you", min: "5", max: "100", step: "5", value: "{loud}", oninput: move |event| if let Ok(new) = event.value().parse() { loud.set(new); keep(tunes); } }
+                    if !sound.fixed {
+                        Icon { name: "volume" }
+                        input { r#type: "range", "aria-label": "How loud it is for you", min: "0", max: "100", step: "5", value: "{loud}", oninput: move |event| if let Ok(new) = event.value().parse() { loud.set(new); keep(tunes); } }
+                    }
                     if let Some(link) = link {
                         button { class: "plain", r#type: "button", title: "Copy a link to it", "aria-label": "Copy a link to {track.title}", onclick: move |_| { page::call("copy", &[json!(link)]); app.say("Copied."); }, Icon { name: "copy" } }
                     }

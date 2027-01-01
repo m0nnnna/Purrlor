@@ -2266,8 +2266,13 @@ window.purrlor = (() => {
     if (!sound) return () => {};
     const ends = new AbortController();
     let last = '';
+    // An iPhone keeps the volume to itself: whatever is set, it says that it is 1.
+    const [was, other] = [sound.volume, sound.volume === 1 ? 0.5 : 1];
+    sound.volume = other;
+    const fixed = sound.volume !== other;
+    sound.volume = was;
     const say = () => {
-      const now = { on: !sound.paused, at: Math.floor(sound.currentTime), long: Number.isFinite(sound.duration) ? Math.floor(sound.duration) : 0, loud: Math.round(sound.volume * 100) };
+      const now = { on: !sound.paused, at: Math.floor(sound.currentTime), long: Number.isFinite(sound.duration) ? Math.floor(sound.duration) : 0, loud: fixed ? null : Math.round(sound.volume * 100) };
       if (last !== (last = JSON.stringify(now))) tell(now);
       if (sessions.music && sessions.music.paused === now.on) onKeys('music', { ...sessions.music, paused: !now.on });
     };
@@ -2287,13 +2292,13 @@ window.purrlor = (() => {
     };
   }
 
-  /** Does something to the music: play, toggle, again from its start, at a second, loud from 0 to 100, about. */
+  /** Does something to the music: play, pause, toggle, again from its start, at a second, loud from 0 to 100, about. */
   function tune(what, value) {
     const sound = by('music');
     if (!sound) return;
     const play = () => sound.play().catch((error) => console.info('music:', error?.name));
     if (what === 'play' || (what === 'toggle' && sound.paused)) play();
-    else if (what === 'toggle') sound.pause();
+    else if (what === 'toggle' || what === 'pause') sound.pause();
     else if (what === 'loud') sound.volume = value / 100;
     else if (what === 'about') sound.about?.(value);
     else if (what === 'at') sound.currentTime = value;

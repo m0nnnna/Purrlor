@@ -4583,6 +4583,36 @@ const parts = {
     assert.equal((await sound()).loud, 0.4);
     await button(page, 'What is playing: one').click();
     assert.equal(await window_.getByRole('button', { name: 'Shuffle' }).getAttribute('aria-pressed'), 'true');
+    await window_.getByRole('button', { name: 'Shuffle' }).click();
+
+    // As quiet as they want it, by the player's own control too.
+    await page.evaluate(() => (document.getElementById('music').volume = 0));
+    await eventually(async () => (await window_.getByLabel('How loud it is for you').inputValue()) === '0', 'silent');
+    await wait(500);
+    assert.equal((await sound()).loud, 0);
+    await window_.getByLabel('How loud it is for you').fill('30');
+    await eventually(async () => (await sound()).loud === 0.3, 'heard again');
+
+    // A song whose file is gone: the one before doesn't go on under its name, and the next one plays.
+    const gone = sql("select encode(page, 'hex') from profiles p join accounts a on a.id = p.account where a.name = 'lilac'");
+    const hash = Buffer.from(gone, 'hex').toString('latin1').match(/([0-9a-f]{64})[^]{0,12}two\.wav/)[1];
+    const hex = (text) => Buffer.from(text).toString('hex');
+    sql(`update profiles set page = decode(replace(encode(page, 'hex'), '${hex(hash)}', '${hex('0'.repeat(64))}'), 'hex') where account = (select id from accounts where name = 'lilac')`);
+    // And on an iPhone, which lets no page say how loud it is.
+    await page.addInitScript(() => Object.defineProperty(HTMLMediaElement.prototype, 'volume', { get: () => 1, set() {} }));
+    await page.reload();
+    await button(page, 'Play one').click();
+    await plays('one');
+    await button(page, 'The next song').click();
+    await button(page, 'What is playing: two').waitFor();
+    await eventually(async () => !(await sound()).on, 'the one before stops');
+    await page.locator('.tunes').getByText("This song can't be played.").waitFor();
+    await button(page, 'The next song').click();
+    await plays('three');
+    assert.equal(await page.getByText("This song can't be played.").count(), 0);
+    await button(page, 'What is playing: three').click();
+    await window_.getByLabel('Where it is in the song').waitFor();
+    assert.equal(await window_.getByLabel('How loud it is for you').count(), 0, 'nothing that does nothing');
   },
 
   /** Finding an old message and being taken to it, in the middle of a long channel. */
