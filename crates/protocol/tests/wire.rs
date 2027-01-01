@@ -87,7 +87,7 @@ fn a_story() -> Story {
 }
 
 fn a_post() -> Post {
-    let original = Post { pinned: true, id: id(20), n: 4, at: 7, by: a_person(), audience: Audience::Public, text: "meow".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 0, comments: 0, reposts: 1, liked: false, reposted: None, repost: false, original: None, video: None, nsfw: false, nsfw_forced: false, hidden: false };
+    let original = Post { pinned: true, muted: true, id: id(20), n: 4, at: 7, by: a_person(), audience: Audience::Public, text: "meow".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 0, comments: 0, reposts: 1, liked: false, reposted: None, repost: false, original: None, video: None, nsfw: false, nsfw_forced: false, hidden: false };
     Post { id: id(21), n: 5, audience: Audience::Space(id(1)), edited: true, files: vec![a_file()], embeds: vec![an_embed()], mentions: vec!["@tom:purr.example".into()], likes: 3, comments: 2, liked: true, reposted: Some(id(22)), repost: true, original: Some(Box::new(original.clone())), video: Some(Box::new(a_video())), nsfw: true, nsfw_forced: true, hidden: true, ..original }
 }
 
@@ -220,6 +220,8 @@ fn every_frame_reads_back() {
         Action::PostLike { post: id(21), liked: true },
         Action::CommentLike { post: id(21), comment: id(23), liked: true },
         Action::PostPin { post: id(21), pinned: true },
+        Action::PostMute { post: id(21), muted: true },
+        Action::HearingSet { hearing: Hearing { likes: false, comments: true, follows: true, words: vec!["cat*".into()] } },
         Action::CommentCreate { post: id(21), comment: id(23), text: "purr".into(), reply: Some(id(24)), files: vec![a_file()] },
         Action::CommentEdit { post: id(21), comment: id(23), text: "prr".into() },
         Action::CommentDelete { post: id(21), comment: id(23) },
@@ -251,7 +253,7 @@ fn every_frame_reads_back() {
         Answer::People { people: vec![a_person()], files: files() },
         Answer::Tags { tags: vec![Trend { tag: "cats".into(), posts: 3 }] },
         Answer::Follows { people: vec![a_person()], spaces: vec![space], files: files() },
-        Answer::Activity { activity: vec![Activity { id: id(25), n: 1, at, what: Happened::Reply, by: a_person(), post: id(21), about: Some(id(23)), text: "purr".into(), seen: true }], more: false, files: files() },
+        Answer::Activity { activity: vec![Activity { id: id(25), n: 1, at, what: Happened::Reply, by: a_person(), space: None, channel: None, post: id(21), about: Some(id(23)), text: "purr".into(), seen: true }], more: false, files: files() },
         Answer::Stories { people: vec![StoriesOf { by: a_person(), stories: vec![a_story()] }], more: true, files: files() },
         Answer::Streams { live: vec![a_stream(true)], ended: vec![a_stream(false)], more: true, files: files() },
         Answer::Stream(Box::new(StreamPage { stream: a_stream(true), watch: Some("/api/v1/streams/watch/t/index.m3u8".into()), full: true, replay: vec![], lines: vec![a_line()], more: true, at: 5, moderator: false, muted: Some(0), files: files() })),

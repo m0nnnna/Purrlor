@@ -1424,6 +1424,15 @@ window.purrlor = (() => {
     dispatchEvent(new PopStateEvent('popstate'));
   };
   const title = (text) => (document.title = text);
+  /** The sound of a message that was sent or has come. */
+  const ring = async (style, incoming, volume) => {
+    try {
+      if (!window.purrlorSound) await script('sounds.js');
+      window.purrlorSound(style, incoming, volume);
+    } catch (error) {
+      console.info('no sound:', error.message);
+    }
+  };
   /** The colours, now and the next time before anything is drawn. */
   const look = (theme, accent) => {
     const root = document.documentElement;
@@ -1844,5 +1853,5 @@ window.purrlor = (() => {
     stops.delete(number);
   }
 
-  return { listen, stop, recorded, speak, speakFrom, carry, unpick, cropped, bringPiece, bringFile, bringMoved, dropMoved, oldSession, oldTaken, isOld, upload, still, source, sound, pauseStory, insert, bottom, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, copy, hold, call, early, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, whole, download, saveText, tellTabs, persist };
+  return { listen, stop, recorded, speak, speakFrom, carry, unpick, cropped, bringPiece, bringFile, bringMoved, dropMoved, oldSession, oldTaken, isOld, upload, still, source, sound, ring, pauseStory, insert, bottom, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, copy, hold, call, early, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, whole, download, saveText, tellTabs, persist };
 })();

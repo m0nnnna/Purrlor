@@ -453,7 +453,8 @@ async fn posts_of_followed_people_come_by_themselves(db: PgPool) {
     luna.ok(Action::CommentCreate { post: all, comment, text: "purr".into(), reply: None, files: vec![] }).await;
     let (post, comments) = mochi.one(all).await.unwrap();
     assert_eq!((post.likes, post.comments, comments[0].by.name.as_str()), (1, 1, "@luna:meow.example"));
-    assert_eq!(mochi.activity().await.len(), 2);
+    // And of being followed.
+    assert_eq!(mochi.activity().await.len(), 3);
     let (post, comments) = luna.one(all).await.unwrap();
     assert_eq!((post.likes, post.liked, comments.len()), (1, true, 1));
     // And luna of the answer.
@@ -1473,4 +1474,39 @@ async fn what_is_for_everyone_goes_around(db: PgPool) {
     two.purr.app.look_at_peers().await;
     let Ok(Answer::Directory { directory: Some(left), .. }) = mochi.live.get(Query::Directory { known: String::new() }).await else { panic!() };
     assert_eq!((left.badges.len(), left.worn.len(), left.emotes.len()), (0, 0, 0));
+}
+
+#[sqlx::test]
+async fn each_server_tells_its_own_people(db: PgPool) {
+    let two = Two::new(db).await;
+    let (mut mochi, mut luna) = (Cat::new(&two.purr, "mochi").await, Cat::new(&two.meow, "luna").await);
+    let (space, channel) = luna.live.space().await;
+    mochi.join(space, MEOW).await;
+    mochi.ok(Action::HearingSet { hearing: Hearing { words: vec!["tuna".into()], ..Hearing::default() } }).await;
+    let first = Id::new();
+    let send = |message, text: &str, reply| Action::MessageSend { space, channel, message, text: text.into(), reply, thread: None, poll: None, files: vec![], secret: None, nsfw: false };
+    mochi.ok(send(first, "hello", None)).await;
+    // What she listens for is her own server's business, and so is being answered.
+    luna.ok(send(Id::new(), "fresh tuna", None)).await;
+    luna.ok(send(Id::new(), "hi", Some(first))).await;
+    let mochi = tokio::sync::Mutex::new(mochi);
+    let all = soon("both are on the page", || async {
+        let all = mochi.lock().await.activity().await;
+        (all.len() == 2).then_some(all)
+    }).await;
+    assert_eq!(all.iter().map(|one| (one.what, one.text.as_str(), &one.by.name)).collect::<Vec<_>>(), [(Happened::Answered, "hi", &luna.name), (Happened::Word, "fresh tuna", &luna.name)]);
+    assert!(luna.activity().await.is_empty());
+
+    // Following someone there tells them.
+    let mut mochi = mochi.into_inner();
+    mochi.ok(Action::FollowPerson { account: luna.id, following: true }).await;
+    let all = luna.activity().await;
+    assert_eq!(all.iter().map(|one| (one.what, &one.by.name)).collect::<Vec<_>>(), [(Happened::Follow, &mochi.name)]);
+    mochi.ok(Action::FollowPerson { account: luna.id, following: false }).await;
+    assert!(luna.activity().await.is_empty());
+    // A post of another server can be muted here.
+    let post = luna.post(Audience::Public, "a @mochi post").await;
+    assert!(!mochi.page(Feed::Person(luna.id), None).await[0].muted);
+    mochi.ok(Action::PostMute { post, muted: true }).await;
+    assert!(mochi.one(post).await.unwrap().0.muted);
 }

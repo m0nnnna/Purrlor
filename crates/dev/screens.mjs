@@ -2035,6 +2035,94 @@ const parts = {
     await mochi.waitForFunction(() => document.querySelector('.composer textarea').value === 'not yet');
   },
 
+  /** Words one listens for, answers, follows, sounds, the line along the bottom, and muting a post. */
+  async listening() {
+    const saxifrage = await signUp('saxifrage');
+    await makeSpace(saxifrage, 'Meadow');
+    const link = await invite(saxifrage);
+    const milkwort = await signUp('milkwort');
+    await join_(milkwort, link);
+    // What would be heard, as nothing is played here.
+    const ear = (page) => page.evaluate(() => { window.heard = []; window.purrlorSound = (...sound) => window.heard.push(sound.join(' ')); });
+    const heard = (page) => page.evaluate(() => window.heard.splice(0));
+    await ear(saxifrage);
+    await ear(milkwort);
+
+    await you(saxifrage, 'Settings');
+    await saxifrage.getByRole('tab', { name: 'Notifications' }).click();
+    await field(saxifrage, 'Word or phrase').fill('honey*');
+    await button(saxifrage, 'Add').click();
+    await saxifrage.getByRole('list', { name: 'Words you listen for' }).getByText('honey*').waitFor();
+    await field(saxifrage, 'Word or phrase').fill('*');
+    await button(saxifrage, 'Add').click();
+    await saxifrage.getByText('That would be every word there is.').waitFor();
+    await saxifrage.getByLabel('New followers').uncheck();
+    await eventually(() => sql("select words || follows::text from hearing h join accounts a on a.id = h.account where a.name = 'saxifrage'") !== '', 'kept');
+    await shot(saxifrage, 'listening-settings');
+    await saxifrage.getByLabel('Sound', { exact: true }).selectOption('glass');
+    await eventually(async () => (await heard(saxifrage)).includes('glass true 0.5'), 'it is played when chosen');
+    await saxifrage.keyboard.press('Escape');
+
+    // Somewhere else than in the channel, she is told.
+    await wait(1500);
+    await saxifrage.goto(`${origin}/following`);
+    await ear(saxifrage);
+    await wait(500);
+    await say(milkwort, 'Who wants honeycomb?');
+    assert.deepEqual(await heard(milkwort), ['marimba false 0.5'], 'her own message');
+    await eventually(async () => (await heard(saxifrage)).join() === 'glass true 0.5', 'it came');
+    await saxifrage.getByRole('button', { name: 'Notifications, 1 new' }).first().waitFor();
+    const ticker = saxifrage.getByRole('complementary', { name: "What's new" });
+    await ticker.getByText('said a word you listen for in #general').waitFor();
+    await shot(saxifrage, 'ticker');
+    await saxifrage.locator('.rail').getByRole('button', { name: /^Notifications/ }).click();
+    await saxifrage.locator('.activity li', { hasText: 'said a word you listen for in #general' }).locator('a').click();
+    await seen(saxifrage, 'Who wants honeycomb?');
+
+    // An answer.
+    await say(saxifrage, 'Me!');
+    await seen(milkwort, 'Me!');
+    await milkwort.goto(`${origin}/following`);
+    await message(saxifrage, 'Who wants honeycomb?').hover();
+    await message(saxifrage, 'Who wants honeycomb?').getByRole('button', { name: 'Reply', exact: true }).click();
+    await say(saxifrage, 'All of it');
+    await milkwort.getByRole('button', { name: 'Notifications, 1 new' }).first().waitFor();
+    await milkwort.goto(`${origin}/activity`);
+    await milkwort.locator('.activity li', { hasText: 'answered you in #general' }).waitFor();
+
+    // A follow is on the page, though she doesn't want to be told.
+    await milkwort.goto(`${origin}/u/saxifrage`);
+    await button(milkwort, 'Follow').click();
+    await saxifrage.goto(`${origin}/activity`);
+    await saxifrage.locator('.activity li', { hasText: 'milkwort @milkwort followed you' }).waitFor();
+    await shot(saxifrage, 'activity-kinds');
+    await saxifrage.locator('.activity li', { hasText: 'followed you' }).locator('a').click();
+    await saxifrage.waitForURL(`${origin}/u/milkwort`);
+
+    // Nothing more of a muted post.
+    await saxifrage.goto(`${origin}/following`);
+    await write(saxifrage, 'Bees', 'Everyone');
+    await post(saxifrage, 'Bees').getByRole('button', { name: 'More' }).click();
+    await button(saxifrage, 'Mute its notifications').click();
+    await eventually(() => sql('select count(*) from post_mutes') !== '0', 'muted');
+    await post(saxifrage, 'Bees').getByRole('button', { name: 'More' }).click();
+    await button(saxifrage, 'Unmute its notifications').waitFor();
+    await saxifrage.keyboard.press('Escape');
+
+    // The line along the bottom can go.
+    await ticker.waitFor();
+    await you(saxifrage, 'Settings');
+    await saxifrage.getByRole('tab', { name: 'Notifications' }).click();
+    await saxifrage.getByLabel(/^Show what's new along the bottom/).uncheck();
+    await saxifrage.keyboard.press('Escape');
+    await eventually(async () => await ticker.count() === 0, 'gone');
+    await wait(1500);
+    await saxifrage.reload();
+    await saxifrage.locator('.rail').waitFor();
+    await wait(3000);
+    assert.equal(await ticker.count(), 0, 'and stays gone');
+  },
+
   /** No connection: the saved copy is there at once, what is written waits, and it arrives once. */
   // Who is there, who writes, and how far others have read.
   async here() {

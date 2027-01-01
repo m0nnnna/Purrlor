@@ -159,9 +159,10 @@ impl Doing<'_> {
         let made: Vec<(i64, Uuid)> = sqlx::query_as(concat!(
             "insert into activity (id, account, at, what, by, post, comment, repost)
              select gen_random_uuid(), v.id, $3, $4, $5, p.id, $6, r.id from posts p cross join unnest($2::uuid[]) v(id) left join posts r on r.id = $7
-             where p.id = $1 and ", heeds!("v.id", "$5"), " and ", seen!("p", "v.id"), " and (r.id is null or ", seen!("r", "v.id"), ") returning n, account"
+             where p.id = $1 and ", heeds!("v.id", "$5"), " and ", seen!("p", "v.id"), " and (r.id is null or ", seen!("r", "v.id"), ")
+                and not exists (select from post_mutes u where u.account = v.id and u.post = p.id) returning n, account"
         )).bind(post.0).bind(&to).bind(at).bind(what.name()).bind(self.who.account.0).bind(comment.map(|id| id.0)).bind(repost.map(|id| id.0)).fetch_all(self.write.db()).await?;
-        self.write.jobs.extend(made.into_iter().map(|(n, account)| Job::Activity { account: Id(account), post, n, quiet: what.quiet() }));
+        self.write.jobs.extend(made.into_iter().map(|(n, account)| Job::Activity { account: Id(account), post: Some(post), n, what }));
         Ok(())
     }
 
@@ -677,6 +678,9 @@ impl Doing<'_> {
         self.write.lock(LogId::Account(me)).await?;
         if !following {
             sqlx::query("delete from follows where account = $1 and person = $2").bind(me.0).bind(person.0).execute(self.write.db()).await?;
+            if sqlx::query("delete from activity where account = $2 and by = $1 and what = 'follow'").bind(me.0).bind(person.0).execute(self.write.db()).await?.rows_affected() > 0 {
+                self.write.jobs.push(Job::Unseen(person));
+            }
             return self.done().await;
         }
         if person == me {
@@ -688,7 +692,31 @@ impl Doing<'_> {
         if count >= MAX_FOLLOWS {
             return Err(Code::TooLarge.into());
         }
-        sqlx::query("insert into follows (account, person) values ($1, $2) on conflict do nothing").bind(me.0).bind(person.0).execute(self.write.db()).await?;
+        let new = sqlx::query("insert into follows (account, person) values ($1, $2) on conflict do nothing").bind(me.0).bind(person.0).execute(self.write.db()).await?;
+        if new.rows_affected() > 0 {
+            // Someone of another server is told by that one.
+            let n: Option<i64> = sqlx::query_scalar("insert into activity (id, account, at, what, by) select gen_random_uuid(), id, $3, 'follow', $1 from accounts where id = $2 and server is null on conflict do nothing returning n")
+                .bind(me.0).bind(person.0).bind(self.write.at).fetch_optional(self.write.db()).await?;
+            self.write.jobs.extend(n.map(|n| Job::Activity { account: person, post: None, n, what: Happened::Follow }));
+        }
+        self.done().await
+    }
+
+    /// Nothing more of what happens on a post, here or elsewhere. What they haven't seen of it counts as seen.
+    pub(super) async fn post_mute(&mut self, post: Id, muted: bool) -> Done {
+        let me = self.who.account;
+        self.write.lock(LogId::Account(me)).await?;
+        if !muted {
+            sqlx::query("delete from post_mutes where account = $1 and post = $2").bind(me.0).bind(post.0).execute(self.write.db()).await?;
+            return self.done().await;
+        }
+        let there: bool = sqlx::query_scalar(concat!("select exists (select from posts p where p.id = $2 and ", seen!("p", "$1"), ") and (select count(*) from post_mutes where account = $1) < 5000")).bind(me.0).bind(post.0).fetch_one(self.write.db()).await?;
+        if !there {
+            return Err(Code::NotFound.into());
+        }
+        sqlx::query("insert into post_mutes (account, post) values ($1, $2) on conflict do nothing").bind(me.0).bind(post.0).execute(self.write.db()).await?;
+        sqlx::query("update activity set seen = true where account = $1 and post = $2 and not seen").bind(me.0).bind(post.0).execute(self.write.db()).await?;
+        self.write.jobs.push(Job::Unseen(me));
         self.done().await
     }
 

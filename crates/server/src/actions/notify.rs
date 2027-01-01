@@ -1,10 +1,31 @@
 //! What someone has chosen to hear about, and seen: it goes in their own log, so every device agrees.
-use purrlor_protocol::{Change, Id, Level, LogId};
+use purrlor_protocol::{Change, Code, Hearing, Id, Level, LogId, MAX_KEYWORD, MAX_KEYWORDS};
 
 use super::{Doing, Done};
 use crate::read::Here;
 
 impl Doing<'_> {
+    /// It is in no log: only the server goes by it.
+    pub(super) async fn hearing_set(&mut self, hearing: Hearing) -> Done {
+        let mut words: Vec<String> = Vec::new();
+        for word in &hearing.words {
+            let word = word.split_whitespace().collect::<Vec<_>>().join(" ");
+            // One that is nothing but wildcards would be every message.
+            if word.chars().count() > MAX_KEYWORD || word.chars().any(char::is_control) || word.chars().all(|c| matches!(c, '*' | '?' | ' ')) {
+                return Err(Code::BadRequest.into());
+            }
+            if !words.iter().any(|other| other.to_lowercase() == word.to_lowercase()) {
+                words.push(word);
+            }
+        }
+        if words.len() > MAX_KEYWORDS {
+            return Err(Code::TooLarge.into());
+        }
+        sqlx::query("insert into hearing (account, likes, comments, follows, words) values ($1, $2, $3, $4, $5) on conflict (account) do update set likes = $2, comments = $3, follows = $4, words = $5")
+            .bind(self.who.account.0).bind(hearing.likes).bind(hearing.comments).bind(hearing.follows).bind(words).execute(self.write.db()).await?;
+        self.done().await
+    }
+
     pub(super) async fn notify_level(&mut self, space: Id, channel: Option<Id>, level: Option<Level>) -> Done {
         let (mine, account, at) = (LogId::Account(self.who.account), self.who.account.0, self.write.at);
         let here = Here::find(self.app, self.write.db(), self.who, space, at).await?;

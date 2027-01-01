@@ -6,7 +6,7 @@ use dioxus::prelude::*;
 use purrlor_core::protocol::{Action, Id, Level, security_words};
 use serde_json::json;
 
-use crate::{host, marks, page, shell::when, state::{At, Open, use_app}, system, ui::{Dialog, Pick, Switch}};
+use crate::{hearing::{HearingSettings, SoundSettings, Sounds}, host, marks, page, shell::when, state::{At, Open, use_app}, system, ui::{Dialog, Pick, Switch}};
 
 /// What goes on for as long as someone is signed in and the app is on the screen.
 pub fn use_notify() {
@@ -31,6 +31,8 @@ pub fn use_notify() {
         }
     });
 
+    let sounds = app.sounds;
+    use_hook(|| { let mut ticker = app.ticker; ticker.set(app.note("ticker").unwrap_or_default() != "off"); });
     // So the server knows whom not to ring, and on which device.
     use_effect(move || {
         let channel = match (app.at)() {
@@ -38,7 +40,8 @@ pub fn use_notify() {
             _ => None,
         };
         let active = (app.looking)() && !(app.idle)();
-        let notices = state() == "on";
+        sounds.read();
+        let notices = state() == "on" || Sounds::of(app).listens();
         if let Some(handle) = app.client.read().as_ref() {
             handle.0.attend(active, notices, channel);
         }
@@ -50,7 +53,9 @@ pub fn use_notify() {
     use_effect(move || {
         app.changed();
         let Some(client) = app.now() else { return };
-        for notice in client.notices() {
+        let notices = client.notices();
+        Sounds::came(app, &notices);
+        for notice in notices {
             if *state.peek() != "on" {
                 continue;
             }
@@ -117,6 +122,8 @@ pub fn NotifySettings() -> Element {
         }
         {wake_hint(state)}
         p { class: "quiet", "What you hear of is chosen in each Space's settings, and with the bell at the top of a channel." }
+        HearingSettings {}
+        SoundSettings {}
     }
 }
 

@@ -145,7 +145,7 @@ pub fn about(action: &Action) -> Option<Id> {
     match *action {
         Action::PostCreate { post, .. } | Action::PostEdit { post, .. } | Action::PostAudience { post, .. } | Action::PostDelete { post } | Action::PostUnembed { post, .. } | Action::PostLike { post, .. } | Action::PostView { post }
         | Action::CommentCreate { post, .. } | Action::CommentEdit { post, .. } | Action::CommentDelete { post, .. } | Action::CommentLike { post, .. }
-        | Action::PostHide { post, .. } | Action::NsfwMark { about: Reported::Post { post } | Reported::Comment { post, .. }, .. } => Some(post),
+        | Action::PostHide { post, .. } | Action::PostMute { post, .. } | Action::NsfwMark { about: Reported::Post { post } | Reported::Comment { post, .. }, .. } => Some(post),
         _ => None,
     }
 }
@@ -188,6 +188,7 @@ pub fn apply(post: &mut Post, action: &Action) {
         // What a moderator marked is unmarked only by one.
         Action::NsfwMark { about: Reported::Post { post: of }, nsfw } if *of == id => (post.nsfw, post.nsfw_forced) = (*nsfw, *nsfw && post.nsfw_forced),
         Action::PostHide { post: of, hidden } if *of == id => post.hidden = *hidden,
+        Action::PostMute { post: of, muted } if *of == id => post.muted = *muted,
         Action::PostAudience { post: of, audience } if *of == id => post.audience = *audience,
         Action::PostUnembed { post: of, url } if *of == id => post.embeds.retain(|embed| embed.url != *url),
         Action::PostCreate { repost: Some(of), post: new, text, files, .. } if *of == id && post.reposted != Some(*new) => {
@@ -714,7 +715,7 @@ mod tests {
 
     fn post() -> Post {
         let by = Person { account: Id::new(), name: "@mochi:x".into(), display: String::new(), avatar: None };
-        Post { pinned: false, id: Id::new(), n: 5, at: 0, by, audience: Audience::Public, video: None, text: "hi".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 2, comments: 1, reposts: 0, liked: false, reposted: None, repost: false, original: None, nsfw: false, nsfw_forced: false, hidden: false }
+        Post { pinned: false, muted: false, id: Id::new(), n: 5, at: 0, by, audience: Audience::Public, video: None, text: "hi".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 2, comments: 1, reposts: 0, liked: false, reposted: None, repost: false, original: None, nsfw: false, nsfw_forced: false, hidden: false }
     }
 
     fn waits(action: Action, failed: Option<Code>) -> Pending {

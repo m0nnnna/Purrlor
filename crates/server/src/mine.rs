@@ -176,6 +176,7 @@ async fn about(app: &App, me: Uuid, name: &str, named: &mut Named) -> Result<Val
         "blocks": names("select a.name from blocks b join accounts a on a.id = b.blocked where b.account = $1 order by a.name").await?,
         "saved_messages": saved.into_iter().map(|(message, space, channel, at)| json!({ "message": Id(message), "space": Id(space), "channel": Id(channel), "saved": at })).collect::<Vec<_>>(),
         "reminders": reminders,
+        "notifications": crate::notify::hearing(&mut *app.db.acquire().await?, Id(me)).await?,
         "shared_emotes": shared.into_iter().map(|(name, hash, kind)| json!({ "name": name, "file": named.name(&hash, &kind) })).collect::<Vec<_>>(),
         "badges": sqlx::query_scalar::<_, String>("select b.text from badge_given g join badges b on b.id = g.badge where g.account = $1 order by g.place").bind(me).fetch_all(&app.db).await?,
         "bug_reports": bugs.into_iter().map(|(at, project, text)| json!({ "at": at, "project": project, "text": text })).collect::<Vec<_>>(),

@@ -26,11 +26,13 @@ app keeps data for it, its import (`docs/importing.md`).
 - [x] One's own word for "typing"
 
 ## Notifications
-- [ ] Keywords
-- [ ] Separate switches for likes, comments and follows
-- [ ] Telling someone they were followed
-- [ ] Message sounds: nine styles, for sent and incoming, with their own volume
-- [ ] The ticker along the bottom
+- [x] Keywords
+- [x] Separate switches for likes, comments and follows
+- [x] Telling someone they were followed
+- [x] Message sounds: nine styles, for sent and incoming, with their own volume
+- [x] The ticker along the bottom
+- [x] An answer tells whoever it answers, and mentions in channels are on the Notifications page
+- [x] Muting one post
 
 ## People and pages
 - [ ] Followers, and whom someone follows

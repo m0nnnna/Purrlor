@@ -417,6 +417,13 @@ inside code or a link, and not in the middle of a word, such as an email address
 - Where a role is called what a person is, the person is meant.
 - A message mentions at most 25 people and 10 roles. No more than 100 `@` signs in a stretch of text are looked at.
 - An edit works them out again and the counts follow, but **an edit never notifies**.
+- **An answer is a mention of whoever it answers**, and a message with a word somebody listens for is one of them, for
+  the counts and the notices below. Neither is in `mentions`: nobody else learns what someone listens for.
+
+**Words someone listens for.** `hearing.set { hearing: { likes, comments, follows, words } }` keeps up to 30 words or
+phrases of 50 characters, and whether likes (and reposts), comments (and answers to them) and new followers are told of;
+all three are unless switched off. `get hearing` gives it back. A word counts whole, whatever its capitals, and `*` and
+`?` stand for any letters and for one. One's home server looks for them, also in Spaces of other servers, and never in DMs.
 - `mentions` holds full names, role IDs and whether everyone is meant. An app draws only those as chips.
 
 ### Unread counts and notifications
@@ -893,13 +900,20 @@ where `at` came with the page. The server tells it of newer posts by others with
 A Space's log has `space.posts { last }` when someone posts there, and `posts.seen { space, n }` notes how far one has
 looked, on all devices, so that a Space can show that it has new posts.
 
-**What others did** (`like`, `repost`, `comment`, `reply`, `mention`) is `get activity { before? }`, 50 at a
+**What others did** (`like`, `repost`, `comment`, `reply`, `mention`, and `follow`) is `get activity { before? }`, 50 at a
 time, and kept for 90 days. It is only there while it is so: an unlike or a deletion takes it away. Each thing is
 told once, as what concerns the person most (a reply, then a mention, then a comment). `activity.seen { n }`
 notes how far, and `{ "t": "now", "activity": 4 }` says how many are unseen, on connecting if there are any and when it changes.
 Notices and pushes go by [the same decision](#unread-counts-and-notifications) as a message's: comments, replies
 and mentions like a message, with the post's page as the address. Likes and reposts make no sound, are gathered for
-twenty times as long, and hold up nothing else. An edit tells nobody.
+twenty times as long, and hold up nothing else. An edit tells nobody. New followers make no sound either.
+
+Messages in channels are there too: one that mentions somebody by name (`called`), answers them (`answered`) or has a word they
+listen for (`word`), with `space`, `channel`, and the message as `about`. One that mentions everyone or a role isn't.
+Reading the channel is seeing them, and who can't see the channel any more doesn't see them either.
+
+`post.mute { post, muted }` ends all of this about one post, for oneself: nothing is noted or told until it is taken back.
+The home server of whoever mutes keeps it, and `muted` on a post says so to nobody else.
 
 **Profiles.** `get profile { name }` gives anyone's to anyone with an account here: display name, bio, colour,
 avatar, banner and a page of up to 40 blocks (`text`, `links`, `picture`, `gallery`), of which an app skips the
@@ -1434,7 +1448,8 @@ and deletes what was copied from it.
 | Comments | 10 per person, then 30 a minute |
 | Files in a post or comment, characters in a comment | 4, 2,000 |
 | People one person follows | 2,000 |
-| Things one person covers for themselves | 5,000 |
+| Things one person covers for themselves, posts they mute | 5,000, 5,000 |
+| Words one person listens for, characters in one | 30, 50 |
 | A profile's page | 40 blocks, 20 pictures, 128 KB |
 | Links read for embeds | 30 at once per person, then 1 in 2 seconds; 8 at once on the server, 2 per person |
 | People in a group DM | 25 |

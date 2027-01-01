@@ -36,7 +36,7 @@ const name = (...paths) => {
 
 const fonts = name(...files(join(from, 'fonts')));
 writeFileSync(join(made, 'app.css'), readFileSync(join(from, 'app.css'), 'utf8').replaceAll('url("fonts/', `url("../${fonts}/`));
-for (const file of ['page.js', 'start.js', 'call.js', 'secret.js', 'emoji.js', 'livekit/livekit-client.umd.js', 'live.js', 'hls/hls.min.js']) copyFileSync(join(from, file), join(made, basename(file).replace('.umd', '')));
+for (const file of ['page.js', 'start.js', 'call.js', 'secret.js', 'emoji.js', 'sounds.js', 'livekit/livekit-client.umd.js', 'live.js', 'hls/hls.min.js']) copyFileSync(join(from, file), join(made, basename(file).replace('.umd', '')));
 const code = name(...files(made));
 
 rmSync(join(to, 'app'), { recursive: true, force: true });

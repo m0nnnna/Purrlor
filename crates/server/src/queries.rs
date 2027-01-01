@@ -222,6 +222,7 @@ pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
             let more = rows.len() > PAGE as usize;
             listed(app, &mut db, who, rows.into_iter().take(PAGE as usize), more).await
         }
+        Query::Hearing {} => Ok(Answer::Hearing { hearing: crate::notify::hearing(&mut db, who.account).await? }),
         Query::Reminders {} => {
             let rows = crate::calendar::reminders(&mut db, who.account).await?;
             listed(app, &mut db, who, rows.into_iter().map(|one| (one.message.0, one.space.0, one.channel.0, one.at)), false).await

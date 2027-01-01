@@ -209,6 +209,9 @@ pub struct Post {
     /// Its author has it on top of their profile.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
+    /// This person wants to hear no more of what happens on it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
 }
 
 /// What makes a post a video.
@@ -361,12 +364,20 @@ pub enum Happened {
     Reply,
     /// In a post or a comment.
     Mention,
+    /// Someone follows them now.
+    Follow,
+    /// Mentioned in a channel.
+    Called,
+    /// A message of theirs was answered.
+    Answered,
+    /// One of the words they listen for was said in a channel.
+    Word,
     #[serde(other)]
     Unknown,
 }
 
 impl Happened {
-    pub const ALL: &[Self] = &[Self::Like, Self::Repost, Self::Comment, Self::Reply, Self::Mention];
+    pub const ALL: &[Self] = &[Self::Like, Self::Repost, Self::Comment, Self::Reply, Self::Mention, Self::Follow, Self::Called, Self::Answered, Self::Word];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -375,6 +386,10 @@ impl Happened {
             Self::Comment => "comment",
             Self::Reply => "reply",
             Self::Mention => "mention",
+            Self::Follow => "follow",
+            Self::Called => "called",
+            Self::Answered => "answered",
+            Self::Word => "word",
             Self::Unknown => "unknown",
         }
     }
@@ -385,7 +400,7 @@ impl Happened {
 
     /// Shown without a sound.
     pub fn quiet(self) -> bool {
-        matches!(self, Self::Like | Self::Repost | Self::Unknown)
+        matches!(self, Self::Like | Self::Repost | Self::Follow | Self::Unknown)
     }
 }
 
@@ -398,11 +413,16 @@ pub struct Activity {
     pub at: i64,
     pub what: Happened,
     pub by: Person,
-    /// The post it is on.
+    /// The post it is on. Where it is on none, an ID that no post has.
     pub post: Id,
-    /// Which comment, or the repost.
+    /// Which comment, or the repost, or the message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<Id>,
+    /// Where the message is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<Id>,
     /// How that begins, or the post itself for a like. Plain text.
     #[serde(default)]
     pub text: String,

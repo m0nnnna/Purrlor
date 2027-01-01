@@ -10,7 +10,10 @@ use webauthn_rs::prelude::Url;
 const AT_ONCE: usize = 8;
 const PAGE: &str = "500";
 /// Of what someone keeps for themselves, what is read.
-const KEPT: [&str; 7] = ["xyz.nekous.reminders", "xyz.nekous.news_seen", "xyz.nekous.follows", "xyz.nekous.saved_messages", "xyz.nekous.private_posts", "xyz.nekous.space_nicknames", "m.ignored_user_list"];
+const KEPT: [&str; 9] = ["xyz.nekous.notification_settings", "xyz.nekous.post_notifications", "xyz.nekous.reminders", "xyz.nekous.news_seen", "xyz.nekous.follows", "xyz.nekous.saved_messages", "xyz.nekous.private_posts", "xyz.nekous.space_nicknames", "m.ignored_user_list"];
+
+/// What they are told of, beside those.
+pub const RULES: &str = "m.push_rules";
 
 pub struct Old {
     http: reqwest::Client,
@@ -224,6 +227,7 @@ impl Old {
         for what in KEPT {
             person.kept.insert(what, self.get(&["v3", "user", name, "account_data", what], &[], name).await?);
         }
+        person.kept.insert(RULES, self.get(&["v3", "pushrules", ""], &[], name).await?);
         let joined = self.get(&["v3", "joined_rooms"], &[], name).await?;
         Ok((person, joined["joined_rooms"].as_array().into_iter().flatten().filter_map(|room| room.as_str().map(str::to_owned)).collect()))
     }

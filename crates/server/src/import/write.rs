@@ -2,7 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use purrlor_protocol::{
-    Badge, MAX_GIVEN, Used, is_project,
+    Badge, Level, MAX_GIVEN, MAX_KEYWORD, MAX_KEYWORDS, Used, is_project,
     CalendarEvent, Coming, MAX_EVENT_PLACE, MAX_EVENT_TEXT, MAX_EVENT_TITLE, MAX_NEWS, Party, Plan, playable,
     Audience, File, Id, LogId, MAX_BIO, MAX_VOICE, MAX_WAVE, Voice, Hook, MAX_HOOK_NAME, hash_of, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_EMOTES, MAX_FOLLOWS, MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_CAPTION, MAX_FRIENDS, MAX_LINE_LENGTH, MAX_PAGE_SPACES, MAX_PEOPLE, MAX_PINS, MAX_REACTIONS, MAX_SIGNATURE, MAX_TAGS, MAX_TEXT, MAX_TITLE, MAX_WAIT, MAX_WORD, MAX_WORDS,
     Album, Background, Border, Effect, Fit, Font, Marks, Mentions, Page, PageBlock, PageLink, PageSpace, PageStyle, Permission, Person, Piece, Poll, Reaction, Record, Replies, Shows, Side, Stroke, Track, encode, is_color, is_page_link, is_reaction, shows,
@@ -12,7 +12,7 @@ use data_encoding::HEXLOWER_PERMISSIVE;
 use serde_json::Value;
 use sqlx::{PgConnection, types::Uuid};
 
-use super::{Kept, Tally, id, old::{Event, Room, World, text}, say::{self, Words}, uuid};
+use super::{Kept, Tally, id, old::{Event, RULES, Room, World, text}, say::{self, Words}, uuid};
 use crate::{App, calendar, error::{Error, Result}, media, pages};
 
 pub const EMOTES: &str = "im.ponies.room_emotes";
@@ -106,6 +106,7 @@ pub async fn everything(app: &App, was: &str, world: &World, files: &HashMap<Str
     to.pages(kept).await?;
     to.posts(&kept.views, thumbnail).await?;
     to.pinned_posts().await?;
+    to.hearing().await?;
     to.library().await?;
     to.badges().await?;
     to.bugs(&kept.bugs).await?;
@@ -241,7 +242,7 @@ impl<'a> Writer<'a> {
     async fn clear(&mut self) -> Result<()> {
         sqlx::query("delete from spaces using old_spaces where old_spaces.space = spaces.id").execute(&mut *self.db).await?;
         let people: Vec<Uuid> = self.people.values().map(|(id, _)| id.0).collect();
-        for table in ["posts", "follows", "blocks", "profile_media", "profiles", "guestbook", "old_data", "statuses", "saved", "reminders", "server_emotes", "badge_given"] {
+        for table in ["posts", "follows", "blocks", "profile_media", "profiles", "guestbook", "old_data", "statuses", "saved", "reminders", "hearing", "post_mutes", "server_emotes", "badge_given"] {
             sqlx::query(sqlx::AssertSqlSafe(format!("delete from {table} where account = any($1)"))).bind(&people).execute(&mut *self.db).await?;
         }
         Ok(())
@@ -954,6 +955,45 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    /// What they want to be told of: each Space and channel they chose for, their keywords, the switches for posts, and the
+    /// posts they have muted.
+    async fn hearing(&mut self) -> Result<()> {
+        let world = self.world;
+        for (name, person) in &world.people {
+            let Some(me) = self.local(name) else { continue };
+            let chosen = &person.kept["xyz.nekous.notification_settings"];
+            let levels = |what: &str| chosen[what].as_object().into_iter().flatten().filter_map(|(room, level)| Some((room, Level::from_name(level.as_str()?)?))).collect::<Vec<_>>();
+            for (room, level) in levels("spaces") {
+                if let Some(space) = self.spaces.get(room) {
+                    sqlx::query("insert into space_levels (space, account, level) select space, account, $3 from members where space = $1 and account = $2 on conflict do nothing").bind(space.0).bind(me).bind(level.name()).execute(&mut *self.db).await?;
+                }
+            }
+            for (room, level) in levels("rooms") {
+                sqlx::query("insert into channel_levels (channel, account, space, level) select c.id, m.account, c.space, $3 from channels c join members m on m.space = c.space where c.id = $1 and m.account = $2 on conflict do nothing").bind(uuid(room)).bind(me).bind(level.name()).execute(&mut *self.db).await?;
+            }
+            let (rules, posts) = (&person.kept[RULES]["global"], &person.kept["xyz.nekous.post_notifications"]);
+            let on = |rule: &&Value| rule["enabled"] != false && rule["default"] != true;
+            let mut words: Vec<String> = Vec::new();
+            for rule in rules["content"].as_array().into_iter().flatten().filter(on) {
+                let word = text_of(rule, "pattern").split_whitespace().collect::<Vec<_>>().join(" ");
+                let fine = word.chars().any(|c| !matches!(c, '*' | '?' | ' ')) && word.chars().count() <= MAX_KEYWORD && !word.chars().any(char::is_control);
+                if fine && words.len() < MAX_KEYWORDS && !words.iter().any(|other| other.to_lowercase() == word.to_lowercase()) {
+                    words.push(word);
+                }
+            }
+            self.tally.found("keywords", words.len());
+            if !words.is_empty() || posts["likes"] == false || posts["comments"] == false {
+                sqlx::query("insert into hearing (account, likes, comments, words) values ($1, $2, $3, $4)").bind(me).bind(posts["likes"] != false).bind(posts["comments"] != false).bind(words).execute(&mut *self.db).await?;
+            }
+            for rule in rules["override"].as_array().into_iter().flatten().filter(on) {
+                if let Some(post) = text_of(rule, "rule_id").strip_prefix("xyz.nekous.mute_post.") {
+                    sqlx::query("insert into post_mutes (account, post) select $1, id from posts where id = $2 on conflict do nothing").bind(me).bind(uuid(post)).execute(&mut *self.db).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     async fn pair(&mut self, how: &'static str, one: Uuid, other: Uuid) -> Result<()> {
         sqlx::query(how).bind(one).bind(other).execute(&mut *self.db).await?;
         Ok(())
@@ -1386,7 +1426,7 @@ impl<'a> Writer<'a> {
 
     /// Counts what is here now, from the tables themselves.
     async fn count(&mut self) -> Result<()> {
-        const HERE: [(&str, &str); 22] = [
+        const HERE: [(&str, &str); 23] = [
             ("accounts", "select count(*) from old_people"),
             ("Spaces", "select count(*) from old_spaces"),
             ("members", "select count(*) from members m join old_spaces o on o.space = m.space"),
@@ -1407,6 +1447,7 @@ impl<'a> Writer<'a> {
             ("webhooks", "select count(*) from webhooks w join channels c on c.id = w.channel join old_spaces o on o.space = c.space"),
             ("events", "select count(*) from calendar c join old_spaces o on o.space = c.space"),
             ("reminders", "select count(*) from reminders r join old_people o on o.account = r.account"),
+            ("keywords", "select coalesce(sum(cardinality(h.words)), 0) from hearing h join old_people o on o.account = h.account"),
             ("saved messages", "select count(*) from saved s join old_people o on o.account = s.account"),
             ("files", "select count(*) from old_files where address = any($1)"),
         ];

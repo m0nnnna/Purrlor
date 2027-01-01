@@ -77,6 +77,7 @@ export async function person(at, name, password) {
     say: (room, body, more = {}) => me.send(room, 'm.room.message', { msgtype: 'm.text', body, ...more }),
     redact: (room, event) => call('PUT', `client/v3/rooms/${e(room)}/redact/${e(event)}/t${count++}`, {}),
     keep: (kind, content, room) => call('PUT', `client/v3/user/${e(me.id)}/${room ? `rooms/${e(room)}/` : ''}account_data/${e(kind)}`, content),
+    rule: (kind, name, rule) => call('PUT', `client/v3/pushrules/global/${kind}/${e(name)}`, rule),
     profile: (key, value) => call('PUT', `client/v3/profile/${e(me.id)}/${e(key)}`, { [key]: value }),
     upload: async (bytes, kind) => (await call('POST', 'media/v3/upload', bytes, { 'content-type': kind })).content_uri,
     /** As the old app does in private places. */
@@ -172,6 +173,9 @@ export async function fill(at) {
   await mochi.state(space, 'xyz.nekous.calendar_event', {}, 'cancelled');
   await mochi.state(space, 'xyz.nekous.calendar_event', { title: 'Never' }, 'never');
   await mochi.send(general, 'm.room.message', { msgtype: 'm.notice', body: '🎬 Watch party: Film night', 'xyz.nekous.calendar_event_id': 'film' });
+  await luna.keep('xyz.nekous.notification_settings', { spaces: { [space]: 'all' }, rooms: { [general]: 'nothing', '!gone:old': 'all' } });
+  await luna.keep('xyz.nekous.post_notifications', { comments: true, likes: false });
+  await luna.rule('content', 'tuna*', { pattern: 'tuna*', actions: ['notify'] });
   await luna.keep('xyz.nekous.reminders', { items: [{ id: 'r', roomId: general, eventId: sunset, remindAt: soon, preview: 'Look' }, { id: 's', roomId: general, eventId: '$nothing', remindAt: soon, preview: '' }] });
   await luna.keep('xyz.nekous.saved_messages', { items: [{ roomId: general, eventId: sunset, savedAt: 1700000000000 }, { roomId: general, eventId: '$nothing', savedAt: 1700000000001 }] });
   // A webhook, one that was deleted, and somebody who would like to pass for one.
@@ -218,6 +222,7 @@ export async function fill(at) {
   await mochi.send(mine, 'xyz.nekous.post', { body: '* My first post', 'm.new_content': { body: 'My very first post', 'xyz.nekous.attachments': [attached(green, 322, 200)] }, ...about('m.replace', post) });
   await mochi.send(mine, 'xyz.nekous.post', { body: 'Be careful', 'xyz.nekous.content_warning': 'spiders' });
   await mochi.profile('xyz.nekous.pinned_post', { room_id: mine, event_id: post });
+  await mochi.rule('override', `xyz.nekous.mute_post.${post}`, { conditions: [{ kind: 'event_match', key: 'room_id', pattern: mine }], actions: [] });
   const removed = await mochi.send(mine, 'xyz.nekous.post', { body: 'Not this' });
   await react(luna, mine, removed, '❤️');
   await mochi.redact(mine, removed);

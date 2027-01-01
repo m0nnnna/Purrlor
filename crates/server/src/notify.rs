@@ -11,8 +11,8 @@ use std::{
 };
 
 use futures_util::future::join_all;
-use purrlor_protocol::{Activity, Happened, Id, Level, Member, Notice, Permission, Space, security_words};
-use sqlx::types::Uuid;
+use purrlor_protocol::{Activity, Channel, Happened, Hearing, Id, Level, Member, Mentions, Notice, Permission, Role, Space, security_words};
+use sqlx::{PgConnection, types::Uuid};
 use tokio::{sync::{Notify, Semaphore, mpsc}, time::{Instant, sleep_until, timeout}};
 
 use crate::{App, error::Result, hub::Wire, posts, push::{Sent, Subscription}, read};
@@ -38,8 +38,8 @@ pub enum Job {
     Post(Id),
     /// It is gone, or for other people now.
     PostGone(Id),
-    /// Something happened to someone's post, as number `n`.
-    Activity { account: Id, post: Id, n: i64, quiet: bool },
+    /// Something happened to someone's post, or to them, as number `n`.
+    Activity { account: Id, post: Option<Id>, n: i64, what: Happened },
     /// What someone hasn't seen of that is less than it was.
     Unseen(Id),
     /// Something was reported, for those who look after its Space and for the server's admins.
@@ -66,8 +66,8 @@ struct Key {
 
 enum What {
     Messages { space: Id, ids: Vec<Id>, seen: Seen },
-    /// What happened on a post from number `from` on.
-    Activity { post: Id, from: i64, seen: Seen },
+    /// What happened on a post from number `from` on, or on none.
+    Activity { post: Option<Id>, from: i64, seen: Seen },
     /// Reports in a Space, or anywhere for an admin.
     Reports { report: Id, seen: Seen },
     Remind { notice: Box<Notice>, seen: Seen },
@@ -218,7 +218,7 @@ pub fn start(app: App, mut jobs: mpsc::Receiver<Job>) {
                     deciding.hub.wires().iter().for_each(|wire| wire.not_fresh(post));
                     Ok(())
                 }
-                Job::Activity { account, post, n, quiet } => happened(&deciding, account, post, n, quiet).await,
+                Job::Activity { account, post, n, what } => happened(&deciding, account, post, n, what).await,
                 Job::Unseen(account) => {
                     deciding.hub.wires().iter().filter(|wire| wire.account == account).for_each(|wire| wire.recount());
                     Ok(())
@@ -251,6 +251,13 @@ pub(crate) struct Said {
     pub text: String,
     pub files: Option<Vec<u8>>,
     pub marks: Option<Vec<u8>>,
+    /// Who it is to, as far as that is asked for.
+    #[sqlx(default)]
+    pub mentions: Option<Vec<u8>>,
+    #[sqlx(default)]
+    pub mentioned: Option<Vec<Uuid>>,
+    #[sqlx(default)]
+    pub reply: Option<Uuid>,
 }
 
 /// What goes for someone who has chosen nothing: a DM is always worth telling.
@@ -258,13 +265,56 @@ fn default_level(space: &Space) -> Level {
     if space.dm.is_some() { Level::All } else { Level::default() }
 }
 
+/// What is said of a message marked NSFW.
+pub(crate) const COVERED: &str = "sent something marked NSFW";
+
 /// What a notice says of a message.
 pub(crate) fn preview(said: &Said) -> String {
     if said.marks.as_deref().and_then(|marks| purrlor_protocol::decode::<purrlor_protocol::Marks>(marks).ok()).is_some_and(|marks| marks.nsfw) {
-        return "sent something marked NSFW".into();
+        return COVERED.into();
     }
     let line = posts::preview(&said.text);
     if line.is_empty() && said.files.is_some() { "sent a file".into() } else { line }
+}
+
+/// What someone wants to be told of besides what each Space is set to.
+pub(crate) async fn hearing(db: &mut PgConnection, account: Id) -> Result<Hearing> {
+    let row: Option<(bool, bool, bool, Vec<String>)> = sqlx::query_as("select likes, comments, follows, words from hearing where account = $1").bind(account.0).fetch_optional(db).await?;
+    Ok(row.map_or_else(Hearing::default, |(likes, comments, follows, words)| Hearing { likes, comments, follows, words }))
+}
+
+/// Notes a message on the pages of those it is to by name: whoever it mentions or answers, and who listens for one of
+/// its words. A mention of everyone or of a role is only counted. Gives those who have something new.
+async fn note(app: &App, db: &mut PgConnection, (space, roles, channel): (&Space, &[Role], &Channel), message: Id, said: &Said) -> Result<Vec<Uuid>> {
+    let Some(mentioned) = said.mentioned.as_deref().filter(|_| space.dm.is_none()) else { return Ok(Vec::new()) };
+    let people: Vec<Candidate> = sqlx::query_as(
+        "select m.account, array(select role from member_roles r where r.space = m.space and r.account = m.account) from members m join accounts a on a.id = m.account
+         where m.space = $1 and m.account = any($2) and a.server is null",
+    ).bind(space.id.0).bind(mentioned).fetch_all(&mut *db).await?;
+    let see: Vec<Uuid> = people.into_iter().filter(|(account, held)| sees(space, roles, channel, *account, held)).map(|(account, _)| account).collect();
+    if see.is_empty() {
+        return Ok(Vec::new());
+    }
+    let named: Mentions = said.mentions.as_deref().and_then(|mentions| purrlor_protocol::decode(mentions).ok()).unwrap_or_default();
+    let named: Vec<String> = named.people.iter().map(|name| app.stored_name(name)).collect();
+    let answers: Option<String> = match said.reply {
+        Some(reply) => sqlx::query_scalar("select by from messages where id = $1").bind(reply).fetch_optional(&mut *db).await?,
+        None => None,
+    };
+    // Where they asked to hear nothing it is there to be found, and no more than that.
+    Ok(sqlx::query_scalar(
+        "insert into activity (id, account, at, what, by, message, space, channel, place, said, seen)
+         select gen_random_uuid(), a.id, m.at, case when a.name = any($4) then 'called' when a.name = $5 then 'answered' else 'word' end, b.id, m.id, $6, m.channel, m.n, $7,
+            coalesce(c.level, s.level, 'mentions') = 'nothing' or coalesce(r.n >= m.n, false)
+         from messages m join accounts b on b.name = $2 cross join unnest($3::uuid[]) v(id) join accounts a on a.id = v.id
+            left join channel_levels c on c.channel = m.channel and c.account = a.id left join space_levels s on s.space = $6 and s.account = a.id left join read_markers r on r.channel = m.channel and r.account = a.id
+         where m.id = $1 and not m.deleted on conflict do nothing returning account",
+    ).bind(message.0).bind(app.stored_name(&said.by)).bind(see).bind(named).bind(answers.map(|name| app.stored_name(&name))).bind(space.id.0).bind(preview(said)).fetch_all(db).await?)
+}
+
+fn sees(space: &Space, roles: &[Role], channel: &Channel, account: Uuid, held: &[Uuid]) -> bool {
+    let member = Member { account: Id(account), name: String::new(), roles: held.iter().copied().map(Id).collect(), timeout: 0, muted: false, nick: String::new() };
+    space.standing(roles, &member).can(Permission::ChannelSee, Some(&channel.rules), 0)
 }
 
 /// How a notice about `count` new messages reads, the newest being this one.
@@ -295,9 +345,6 @@ fn notice(app: &App, space: &Space, channel: (Id, &str), said: &Said, message: I
 /// Someone who may want to hear of a message.
 type Candidate = (Uuid, Vec<Uuid>);
 
-/// A message's sender, text, files and who it mentions.
-type Row = (String, String, Option<Vec<u8>>, Option<Vec<Uuid>>, Option<Vec<u8>>);
-
 /// Decides about one new message.
 async fn message_sent(app: &App, space_id: Id, channel_id: Id, message: Id) -> Result<()> {
     let mut wires: HashMap<Id, Vec<Arc<Wire>>> = HashMap::new();
@@ -314,11 +361,10 @@ async fn message_sent(app: &App, space_id: Id, channel_id: Id, message: Id) -> R
     if !wanted {
         return Ok(());
     }
-    let row: Option<Row> = sqlx::query_as("select by, text, files, mentioned, marks from messages where id = $1 and channel = $2 and not deleted")
+    let said: Option<Said> = sqlx::query_as("select by, text, files, marks, mentions, mentioned, reply from messages where id = $1 and channel = $2 and not deleted")
         .bind(message.0).bind(channel_id.0).fetch_optional(&mut *db).await?;
-    let Some((by, said, files, mentioned, marks)) = row else { return Ok(()) };
-    let said = Said { by, text: said, files, marks };
-    let mentioned = mentioned.unwrap_or_default();
+    let Some(said) = said else { return Ok(()) };
+    let mentioned = said.mentioned.clone().unwrap_or_default();
     let (Some(space), Some(channel)) = (read::space(app, &mut db, space_id).await?, read::channels(&mut db, space_id, Some(channel_id)).await?.pop()) else { return Ok(()) };
     let roles = read::roles(&mut db, space_id).await?;
     // Only those who can be reached, and whose level makes this one worth it.
@@ -338,10 +384,12 @@ async fn message_sent(app: &App, space_id: Id, channel_id: Id, message: Id) -> R
         .bind(candidates.iter().map(|candidate| candidate.0).collect::<Vec<_>>()).fetch_all(&mut *db).await?;
     let reachable: BTreeSet<Uuid> = reachable.into_iter().collect();
     drop(db);
+    for account in note(app, &mut *app.db.acquire().await?, (&space, &roles, &channel), message, &said).await? {
+        wires.get(&Id(account)).into_iter().flatten().for_each(|wire| wire.recount());
+    }
     let ring = notice(app, &space, (channel_id, &channel.name), &said, message, 1);
     for (account, held) in candidates {
-        let member = Member { account: Id(account), name: String::new(), roles: held.into_iter().map(Id).collect(), timeout: 0, muted: false, nick: String::new() };
-        if !space.standing(&roles, &member).can(Permission::ChannelSee, Some(&channel.rules), 0) {
+        if !sees(&space, &roles, &channel, account, &held) {
             continue;
         }
         let theirs = wires.get(&Id(account)).map_or(&[][..], Vec::as_slice);
@@ -411,20 +459,33 @@ fn ring_for(app: &App, key: Key, theirs: &[Arc<Wire>], push: bool, ring: &Notice
 }
 
 /// Decides about one thing that happened to someone's post.
-async fn happened(app: &App, account: Id, post: Id, n: i64, quiet: bool) -> Result<()> {
-    let theirs: Vec<Arc<Wire>> = app.hub.wires().into_iter().filter(|wire| wire.account == account).collect();
+async fn happened(app: &App, account: Id, post: Option<Id>, n: i64, what: Happened) -> Result<()> {
+    let (theirs, quiet) = (app.hub.wires().into_iter().filter(|wire| wire.account == account).collect::<Vec<Arc<Wire>>>(), what.quiet());
     theirs.iter().for_each(|wire| wire.recount());
-    let push: bool = sqlx::query_scalar("select exists (select from push_subscriptions where account = $1)").bind(account.0).fetch_one(&app.db).await?;
+    let mut db = app.db.acquire().await?;
+    let push: bool = sqlx::query_scalar("select exists (select from push_subscriptions where account = $1)").bind(account.0).fetch_one(&mut *db).await?;
     if theirs.is_empty() && !push {
         return Ok(());
     }
+    // It is on the page with the others either way.
+    let wants = hearing(&mut db, account).await?;
+    drop(db);
+    let wanted = match what {
+        Happened::Like | Happened::Repost => wants.likes,
+        Happened::Comment => wants.comments,
+        Happened::Follow => wants.follows,
+        _ => true,
+    };
+    if !wanted {
+        return Ok(());
+    }
     let Some(ring) = about_post(app, account, post, n, quiet).await? else { return Ok(()) };
-    ring_for(app, Key { account, channel: Some(post), quiet, only: None }, &theirs, push, &ring, |seen| What::Activity { post, from: n, seen });
+    ring_for(app, Key { account, channel: Some(post.unwrap_or(account)), quiet, only: None }, &theirs, push, &ring, |seen| What::Activity { post, from: n, seen });
     Ok(())
 }
 
 /// What to say of what happened on a post from a number on, if they haven't seen it and it is still so.
-async fn about_post(app: &App, account: Id, post: Id, from: i64, quiet: bool) -> Result<Option<Notice>> {
+async fn about_post(app: &App, account: Id, post: Option<Id>, from: i64, quiet: bool) -> Result<Option<Notice>> {
     let mut db = app.db.acquire().await?;
     let new = posts::unseen_on(app, &mut db, account, post, from, quiet).await?;
     let Some(newest) = new.first() else { return Ok(None) };
@@ -432,6 +493,7 @@ async fn about_post(app: &App, account: Id, post: Id, from: i64, quiet: bool) ->
     let title = if quiet {
         // Whoever likes it and reposts it is one person.
         let did = match (newest.what, newest.about) {
+            (Happened::Follow, _) => "followed you",
             (Happened::Repost, _) => "reposted your post",
             (_, Some(_)) => "liked your comment",
             _ => "liked your post",
@@ -447,6 +509,11 @@ async fn about_post(app: &App, account: Id, post: Id, from: i64, quiet: bool) ->
         format!("{} new on a post", if count >= 100 { "100+".into() } else { count.to_string() })
     } else {
         said(newest, &by)
+    };
+    let Some(post) = post else {
+        // To their profile, or to all of them.
+        let url = if count == 1 { format!("/u/{by}") } else { "/activity".into() };
+        return Ok(Some(Notice { title, body: String::new(), url, tag: "follows".into(), message: Some(newest.id), quiet }));
     };
     let text = if newest.text.is_empty() { "A picture or video".into() } else { newest.text.clone() };
     let body = if !quiet && count > 1 { format!("{by}: {text}") } else { text };
@@ -606,7 +673,7 @@ async fn still_worth_it(app: &App, key: Key, channel_id: Id, space_id: Id, ids: 
     if !level.wants(mentioned) {
         return Ok(None);
     }
-    Ok(Some(notice(app, &space, (channel_id, &channel.name), &Said { by, text: said, files, marks }, Id(id), count.max(1))))
+    Ok(Some(notice(app, &space, (channel_id, &channel.name), &Said { by, text: said, files, marks, mentions: None, mentioned: None, reply: None }, Id(id), count.max(1))))
 }
 
 async fn deliver(app: &App, key: Key, waiting: Waiting) -> Result<()> {

@@ -8,7 +8,7 @@ mod emotes;
 mod hooks;
 mod marks;
 mod members;
-mod mentions;
+pub(crate) mod mentions;
 mod notify;
 mod nsfw;
 mod old;
@@ -212,6 +212,8 @@ impl Doing<'_> {
             Action::ReminderDrop { message } => self.reminder_drop(message).await,
             Action::PostHide { post, hidden } => self.post_hide(post, hidden).await,
             Action::PersonBlock { account, blocked } => self.person_block(account, blocked).await,
+            Action::HearingSet { hearing } => self.hearing_set(hearing).await,
+            Action::PostMute { post, muted } => self.post_mute(post, muted).await,
             Action::StatusSet { status } => self.status_set(status).await,
             Action::MessageSend { space, channel, message, text, reply, thread, poll, files, secret, nsfw } => {
                 let marks = Marks { poll: poll.map(|poll| *poll), nsfw, ..Marks::default() };
@@ -368,7 +370,10 @@ impl Doing<'_> {
             new.files.iter_mut().for_each(|file| file.name.clear());
         }
         (new.n, new.changed, new.at) = (last + 1, last + 1, at);
-        let found = mentions::find(self.app, self.write.db(), &here, &there, &new.text).await?;
+        let mut found = mentions::find(self.app, self.write.db(), &here, &there, &new.text).await?;
+        if here.space.dm.is_none() {
+            found.also(mentions::others(self.app, self.write.db(), space, &new.by, new.reply, &new.text).await?);
+        }
         let (mentions, mentioned) = found.columns();
         new.mentions = found.mentions;
         let files = (!new.files.is_empty()).then(|| encode(&new.files));
@@ -451,8 +456,13 @@ impl Doing<'_> {
         embeds.retain(|embed| wanted.contains(&embed.url));
         self.freed.extend(embed::set(self.write, id, last + 1, &embeds).await?);
         // An edit changes who is mentioned, and never notifies anyone again.
-        let found = mentions::find(self.app, self.write.db(), &here, &there, &said).await?;
+        let mut found = mentions::find(self.app, self.write.db(), &here, &there, &said).await?;
+        if here.space.dm.is_none() {
+            found.also(mentions::others(self.app, self.write.db(), space, &row.by, row.reply.map(Id), &said).await?);
+        }
         let (mentions, mentioned) = found.columns();
+        let fewer = mentions::edited(self.write.db(), id, mentioned.as_deref().unwrap_or_default(), &said).await?;
+        self.write.jobs.extend(fewer.into_iter().map(|account| Job::Unseen(Id(account))));
         if secret.is_none() {
             let now = self.write.at;
             sqlx::query("insert into message_versions (message, at, text) select id, coalesce(edited_at, at), text from messages where id = $1 on conflict do nothing").bind(id.0).execute(self.write.db()).await?;
@@ -514,6 +524,8 @@ impl Doing<'_> {
         sqlx::query("update messages set text = '', deleted = true, changed = $2, files = null, embeds = null, unembed = '{}', linked = false, mentions = null, mentioned = null, secret = null where id = $1")
             .bind(id.0).bind(last + 1).execute(self.write.db()).await?;
         sqlx::query("delete from message_versions where message = $1").bind(id.0).execute(self.write.db()).await?;
+        let told = mentions::edited(self.write.db(), id, &[], "").await?;
+        self.write.jobs.extend(told.into_iter().map(|account| Job::Unseen(Id(account))));
         let files: Vec<String> = sqlx::query_scalar("delete from message_media where message = $1 returning hash").bind(id.0).fetch_all(self.write.db()).await?;
         // Its writer's upload of them is over too, so that they go now if nothing else shows them.
         let writer = self.app.stored_name(&row.by);
@@ -558,6 +570,10 @@ impl Doing<'_> {
             .bind(self.who.account.0).bind(channel.0).bind(n).execute(self.write.db()).await?;
         if moved.rows_affected() == 0 {
             return Ok((mine, here));
+        }
+        let seen = sqlx::query("update activity set seen = true where account = $1 and channel = $2 and not seen and place <= $3").bind(self.who.account.0).bind(channel.0).bind(n).execute(self.write.db()).await?;
+        if seen.rows_affected() > 0 {
+            self.write.jobs.push(Job::Unseen(self.who.account));
         }
         Ok((mine, self.write.add(mine, &self.who.name, None, |_| Change::Read { channel, n }).await?))
     }

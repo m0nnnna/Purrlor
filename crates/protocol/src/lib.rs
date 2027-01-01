@@ -31,7 +31,7 @@ pub use id::{Id, LogId, ParseError};
 pub use marks::{MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_PINS, MAX_REACTIONS, Marks, Poll, Reaction, Replies, is_reaction};
 pub use media::{Embed, EmbedKind, Emote, FRAMES, File, MAX_EMBEDS, MAX_EMOTE_SIZE, MAX_EMOTES, MAX_FILES, MAX_SEARCH, MAX_VOICE, MAX_WAVE, PART, Playable, Player, Shows, Voice, hash_of, is_audio, is_emote_name, is_hash, playable, player_address, shows, Used};
 pub use secret::{AccountKeys, Asking, ByteBuf, Device, DeviceKeys, Dm, LOW_PACKAGES, MAX_BODY, MAX_DM, MAX_OLD, MAX_PACKAGES, MAX_WELCOME, MOST_OLD, Mls, MyKeys, PersonKeys, Seal, Secret, Starts};
-pub use notify::{Level, LevelSet, MAX_PEOPLE, MAX_ROLES, Mentions, Notice, SecurityNote, security_words};
+pub use notify::{Hearing, Level, LevelSet, MAX_PEOPLE, MAX_ROLES, MAX_KEYWORD, MAX_KEYWORDS, Mentions, Notice, SecurityNote, security_words};
 pub use page::{Album, Background, Border, Effect, Fit, Font, MAX_ALBUMS, MAX_BLOCKS, MAX_CAPTION, MAX_FRIENDS, MAX_LINE_LENGTH, MAX_PAGE_LINKS, MAX_PAGE_PICTURES, MAX_PAGE_SPACES, MAX_PIECES, MAX_RECORDS, MAX_SIGNATURE, MAX_TAGS, MAX_TRACKS, MAX_WAIT, Page, PageBlock, PageLink, PageSpace, PageStyle, Piece, Record, SIGNATURES, Side, Signature, Stroke, Track, is_color, is_page_link};
 pub use peers::{AboutServer, FromPeer, MAX_PEER_FRAME, News, PEER_CLOCK, PEER_PAGE, PEER_PROTOCOL, PeerAsk, Placed, RelayAnswer, RelayAsk, State, ToPeer, Told};
 pub use posts::{LIKERS, Activity, Addresses, Answered, Audience, COMMENTS, Comment, Feed, Happened, MAX_BIO, MAX_COMMENT, MAX_DISPLAY, MAX_FOLLOWS, MAX_DURATION, MAX_NSFW, MAX_POST_FILES, MAX_STORIES, MAX_STORY, MAX_TITLE, MAX_VIDEOS, POSTS, Person, Post, PostsAt, Profile, PublicPosts, PublicProfile, STORY_LIFE, StoriesOf, Story, Video, VideoChange, Trend};

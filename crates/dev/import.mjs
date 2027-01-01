@@ -128,6 +128,9 @@ try {
   same(`select a.name, cardinality(o.spaces) from space_order o join accounts a on a.id = o.account`, ['luna|1'], 'the order of Spaces');
   same(`select c.title, c.going, c.interested, h.name, c.place, c.party, c.end_at - c.start_at from calendar c left join channels h on h.id = c.channel order by c.start_at`, ['Film night|1|1|Lounge||https://youtu.be/dQw4w9WgXcQ|7200000', 'Tea|0|0||The window||'], 'the calendar');
   same(`select a.name, a2.going from calendar_answers a2 join accounts a on a.id = a2.account order by 1`, ['felix_cat|f', 'luna|t'], 'who comes');
+  same(`select a.name, h.likes, h.comments, h.words from hearing h join accounts a on a.id = h.account`, ['luna|f|t|{tuna*}'], 'keywords and switches');
+  same(`select a.name, 'space', l.level from space_levels l join accounts a on a.id = l.account union all select a.name, c.name, l.level from channel_levels l join accounts a on a.id = l.account join channels c on c.id = l.channel order by 2`, ['luna|general|nothing', 'luna|space|all'], 'levels');
+  same(`select a.name, p.text from post_mutes m join accounts a on a.id = m.account join posts p on p.id = m.post`, ['mochi|My very first post'], 'muted posts');
   same(`select a.name, m.text, r.at > 1790000000000 from reminders r join accounts a on a.id = r.account join messages m on m.id = r.message`, ['luna|Look, a sunset|t'], 'reminders');
   same(`select a.name, p.name from follows f join accounts a on a.id = f.account join accounts p on p.id = f.person order by 2, 1`, ['ghost|mochi', 'luna|mochi'], 'follows');
   same(`select s.state, s.typing, s.receipts from statuses s join accounts a on a.id = s.account`, ['online|purring|t'], 'what one does in place of typing');

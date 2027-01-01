@@ -3,10 +3,14 @@ use dioxus::prelude::*;
 use purrlor_core::{Status, now, protocol::{Action, Activity, Answer, Code, Happened, Id, Query}, text::plain};
 use serde_json::json;
 
-use crate::{files, page::use_page, social::{Face, To, called, use_social}, state::{At, use_app}, words};
+use crate::{files, marks, page::use_page, social::{Face, To, called, handle, home, use_social}, state::{At, use_app}, words};
 
 fn did(what: Happened, comment: bool) -> &'static str {
     match what {
+        Happened::Follow => "followed you",
+        Happened::Called => "mentioned you in",
+        Happened::Answered => "answered you in",
+        Happened::Word => "said a word you listen for in",
         Happened::Like if comment => "liked your comment",
         Happened::Like => "liked your post",
         Happened::Repost => "reposted your post",
@@ -106,7 +110,7 @@ pub fn ActivityList() -> Element {
             div { class: "column",
                 if let Some((all, more)) = all {
                     if all.is_empty() {
-                        p { class: "nothing quiet", "Likes, reposts, comments and mentions show here." }
+                        p { class: "nothing quiet", "Likes, reposts, comments, mentions, answers and new followers show here." }
                     }
                     ul { class: "activity",
                         for one in all.iter().cloned() {
@@ -138,17 +142,30 @@ pub fn ActivityList() -> Element {
     }
 }
 
+/// One of them, in the list or along the bottom.
 #[component]
-fn Row(one: Activity, new: bool) -> Element {
+pub fn Row(one: Activity, new: bool, #[props(default)] small: bool) -> Element {
     let app = use_app();
     let words = plain(&one.text);
+    // A message in a channel, or else something about a post or a person.
+    let said = one.space.zip(one.channel).zip(one.about);
+    let (at, place) = match (said, one.what) {
+        (Some(((space, channel), _)), _) => {
+            let name = app.channels(space).into_iter().find(|badge| badge.channel.id == channel).map(|badge| format!(" #{}", badge.channel.name));
+            (At::Space(space, Some(channel)), name.unwrap_or_else(|| " a channel".into()))
+        }
+        (None, Happened::Follow) => (At::Person(handle(&one.by.name, &home(app))), String::new()),
+        (None, _) => (At::Post(one.post), String::new()),
+    };
     rsx! {
         li { class: "slot", "data-post": "{one.id}", "data-new": if new { "true" },
-            To { at: At::Post(one.post), class: "happened",
-                Face { person: one.by.clone() }
+            To { at, class: "happened",
+                onclick: move |()| if let Some(((space, channel), message)) = said { marks::find(app, space, channel, message) },
+                Face { person: one.by.clone(), small }
                 span {
                     b { {called(&one.by)} }
-                    " @{crate::social::handle(&one.by.name, &crate::social::home(app))} {did(one.what, one.about.is_some())}"
+                    if !small { " @{handle(&one.by.name, &home(app))}" }
+                    " {did(one.what, one.about.is_some())}{place}"
                     if !words.is_empty() {
                         small { "{words}" }
                     }

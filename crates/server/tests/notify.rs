@@ -914,3 +914,143 @@ async fn who_is_blocked_rings_nobody(db: PgPool) {
     den.mochi.live.say(space, channel, "@luna hey").await;
     next_notice(&mut den.luna.live).await;
 }
+
+async fn happened(live: &mut Live) -> Vec<Activity> {
+    match live.get(Query::Activity { before: None }).await.unwrap() {
+        Answer::Activity { activity, .. } => activity,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// What happened, and how it begins, of what is new.
+async fn new_of(live: &mut Live) -> Vec<(Happened, String)> {
+    happened(live).await.into_iter().filter(|one| !one.seen).map(|one| (one.what, one.text)).collect()
+}
+
+/// Waits for the count of what is new to be this.
+async fn unseen(live: &mut Live, count: i64) {
+    while !matches!(live.next().await, FromServer::Now { activity: Some(now), .. } if now == count) {}
+}
+
+fn said(den: &Den, message: Id, text: &str, reply: Option<Id>) -> Action {
+    Action::MessageSend { space: den.space, channel: den.channel, message, text: text.into(), reply, thread: None, poll: None, files: vec![], secret: None, nsfw: false }
+}
+
+#[sqlx::test]
+async fn words_someone_listens_for(db: PgPool) {
+    let mut den = Den::new(db).await;
+    let hearing = |words: &[&str]| Action::HearingSet { hearing: Hearing { words: words.iter().map(|word| word.to_string()).collect(), ..Hearing::default() } };
+    for bad in [&["*"][..], &[" "], &["a\u{7}b"], &["x".repeat(51).as_str()]] {
+        assert_eq!(den.luna.live.act(hearing(bad)).await, Err(Code::BadRequest), "{bad:?}");
+    }
+    let many: Vec<String> = (0..31).map(|n| format!("word{n}")).collect();
+    assert_eq!(den.luna.live.act(hearing(&many.iter().map(String::as_str).collect::<Vec<_>>())).await, Err(Code::TooLarge));
+    den.luna.ok(hearing(&["tuna", " Fish  cake ", "TUNA", "nap*"])).await;
+    let Ok(Answer::Hearing { hearing: now }) = den.luna.live.get(Query::Hearing {}).await else { panic!() };
+    assert_eq!(now, Hearing { words: vec!["tuna".into(), "Fish cake".into(), "nap*".into()], ..Hearing::default() });
+    using(&mut den.luna.live, true, None).await;
+    using(&mut den.tofu.live, true, None).await;
+
+    // As if she had been mentioned, though nobody is told that she listens.
+    let message = den.said(den.channel, "who has TUNA?").await;
+    assert!(message.mentions.is_empty());
+    assert_eq!(next_notice(&mut den.luna.live).await.body, "who has TUNA?");
+    assert_eq!(den.mentions(&den.luna.token, den.channel).await, 1);
+    assert_eq!(den.mentions(&den.tofu.token, den.channel).await, 0);
+    den.said(den.channel, "tunas don't count").await;
+    no_notice(&mut den.luna.live).await;
+    no_notice(&mut den.tofu.live).await;
+    assert_eq!(new_of(&mut den.luna.live).await, [(Happened::Word, "who has TUNA?".into())]);
+    let one = happened(&mut den.luna.live).await.remove(0);
+    assert_eq!((one.about, one.space, one.channel), (Some(message.id), Some(den.space), Some(den.channel)));
+
+    // Her own words tell her nothing, and an edit that takes the word out takes it off her page.
+    den.luna.ok(said(&den, Id::new(), "tuna tuna tuna", None)).await;
+    den.mochi.ok(Action::MessageEdit { space: den.space, channel: den.channel, message: message.id, text: "who has salmon?".into(), secret: None }).await;
+    assert!(happened(&mut den.luna.live).await.is_empty());
+    assert_eq!(den.mentions(&den.luna.token, den.channel).await, 0);
+
+    // Not from a channel she can't see, and not where she wants nothing.
+    let role = den.role("crew", &[], &[]).await;
+    let hidden = den.hidden(role).await;
+    den.said(hidden, "secret tuna").await;
+    den.luna.ok(Action::NotifyLevel { space: den.space, channel: Some(den.channel), level: Some(Level::Nothing) }).await;
+    den.said(den.channel, "napping").await;
+    no_notice(&mut den.luna.live).await;
+    // There to be found, but it isn't new.
+    assert_eq!(happened(&mut den.luna.live).await.into_iter().map(|one| (one.text, one.seen)).collect::<Vec<_>>(), [("napping".into(), true)]);
+}
+
+#[sqlx::test]
+async fn answers_and_mentions_are_on_the_page(db: PgPool) {
+    let mut den = Den::new(db).await;
+    using(&mut den.mochi.live, true, None).await;
+    let first = den.said(den.channel, "anyone here?").await;
+    let answer = Id::new();
+    den.luna.ok(said(&den, answer, "me", Some(first.id))).await;
+    assert_eq!(next_notice(&mut den.mochi.live).await.body, "me");
+    den.tofu.ok(said(&den, Id::new(), "hi @mochi", Some(first.id))).await;
+    unseen(&mut den.mochi.live, 2).await;
+    assert_eq!(new_of(&mut den.mochi.live).await, [(Happened::Called, "hi @mochi".into()), (Happened::Answered, "me".into())]);
+    assert_eq!(den.mentions(&den.mochi.token, den.channel).await, 2);
+    // Answering oneself is nothing.
+    den.luna.ok(said(&den, Id::new(), "and me", Some(answer))).await;
+    assert!(happened(&mut den.luna.live).await.is_empty());
+
+    // A deleted one is gone.
+    den.luna.ok(Action::MessageDelete { space: den.space, channel: den.channel, message: answer }).await;
+    unseen(&mut den.mochi.live, 1).await;
+    // Reading the channel is enough.
+    den.mochi.ok(Action::Read { space: den.space, channel: den.channel, n: i64::MAX }).await;
+    unseen(&mut den.mochi.live, 0).await;
+    assert_eq!(happened(&mut den.mochi.live).await.len(), 1);
+
+    // Who leaves no longer sees what was said there.
+    den.mochi.ok(said(&den, Id::new(), "@tofu bye", None)).await;
+    sleep(Duration::from_millis(200)).await;
+    assert_eq!(happened(&mut den.tofu.live).await.len(), 1);
+    den.tofu.ok(Action::SpaceLeave { space: den.space }).await;
+    assert!(happened(&mut den.tofu.live).await.is_empty());
+}
+
+#[sqlx::test]
+async fn follows_and_what_one_wants_to_hear(db: PgPool) {
+    let mut den = Den::new(db).await;
+    using(&mut den.mochi.live, true, None).await;
+    let follow = |account, following| Action::FollowPerson { account, following };
+    den.luna.ok(follow(den.mochi.id, true)).await;
+    let notice = next_notice(&mut den.mochi.live).await;
+    assert_eq!((notice.title.as_str(), notice.url.as_str(), notice.quiet), ("luna followed you", "/u/luna", true));
+    den.luna.ok(follow(den.mochi.id, true)).await;
+    den.tofu.ok(follow(den.mochi.id, true)).await;
+    assert_eq!(next_notice(&mut den.mochi.live).await.title, "tofu followed you");
+    assert_eq!(new_of(&mut den.mochi.live).await, [(Happened::Follow, String::new()), (Happened::Follow, String::new())]);
+    den.tofu.ok(follow(den.mochi.id, false)).await;
+    assert_eq!(happened(&mut den.mochi.live).await.len(), 1);
+
+    // Each switch stops the notice, and it is on the page all the same.
+    den.mochi.ok(Action::HearingSet { hearing: Hearing { likes: false, comments: false, follows: false, words: vec![] } }).await;
+    let post = Id::new();
+    den.mochi.ok(posted(post, "my cat")).await;
+    den.tofu.ok(follow(den.mochi.id, true)).await;
+    den.luna.ok(Action::PostLike { post, liked: true }).await;
+    den.luna.ok(commented(post, "aww")).await;
+    no_notice(&mut den.mochi.live).await;
+    assert_eq!(new_of(&mut den.mochi.live).await.into_iter().map(|one| one.0).collect::<Vec<_>>(), [Happened::Comment, Happened::Like, Happened::Follow, Happened::Follow]);
+    den.luna.ok(commented(post, "@mochi look")).await;
+    assert_eq!(next_notice(&mut den.mochi.live).await.title, "luna mentioned you in a comment");
+
+    // Nothing more of a muted post, not even on the page.
+    den.mochi.ok(Action::HearingSet { hearing: Hearing::default() }).await;
+    den.mochi.ok(Action::PostMute { post, muted: true }).await;
+    let Ok(Answer::Post { post: shown, .. }) = den.mochi.live.get(Query::Post { post }).await else { panic!() };
+    assert!(shown.muted);
+    den.luna.ok(commented(post, "hello?")).await;
+    den.tofu.ok(Action::PostLike { post, liked: true }).await;
+    no_notice(&mut den.mochi.live).await;
+    assert!(new_of(&mut den.mochi.live).await.into_iter().all(|one| one.0 == Happened::Follow));
+    den.mochi.ok(Action::PostMute { post, muted: false }).await;
+    den.luna.ok(commented(post, "there you are")).await;
+    assert_eq!(next_notice(&mut den.mochi.live).await.body, "there you are");
+    assert_eq!(den.mochi.live.act(Action::PostMute { post: Id::new(), muted: true }).await, Err(Code::NotFound));
+}

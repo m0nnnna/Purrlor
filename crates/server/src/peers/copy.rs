@@ -462,7 +462,13 @@ async fn store_message(app: &App, db: &mut PgConnection, peer: &Peer, space: Id,
         return Ok(false);
     }
     let any = !message.mentions.is_empty();
-    let to = if any { mentioned(app, db, space, &message.mentions).await? } else { Vec::new() };
+    let mut to = if any { mentioned(app, db, space, &message.mentions).await? } else { Vec::new() };
+    let dm = message.secret.is_some() || message.deleted;
+    for account in if dm { Vec::new() } else { actions::mentions::others(app, db, space, &message.by, message.reply, &message.text).await? } {
+        if !to.contains(&account) {
+            to.push(account);
+        }
+    }
     let mut secret = message.secret.clone();
     if let Some(mls) = secret.as_mut().and_then(|secret| secret.mls.as_mut()) {
         mls.starts = None;
@@ -473,10 +479,13 @@ async fn store_message(app: &App, db: &mut PgConnection, peer: &Peer, space: Id,
          where messages.channel = $2 and messages.changed < $4",
     ).bind(message.id.0).bind(channel.0).bind(message.n).bind(message.changed).bind(message.at).bind(&message.by).bind(&message.text).bind(message.reply.map(|id| id.0)).bind(message.edited).bind(message.deleted)
         .bind((!message.files.is_empty()).then(|| encode(&message.files))).bind((!message.embeds.is_empty()).then(|| encode(&message.embeds))).bind(text::has_link(&message.text))
-        .bind(any.then(|| encode(&message.mentions))).bind(any.then_some(to)).bind(secret.map(|secret| encode(&secret)))
+        .bind(any.then(|| encode(&message.mentions))).bind((!to.is_empty()).then_some(&to)).bind(secret.map(|secret| encode(&secret)))
         .bind(message.thread.map(|id| id.0)).bind(actions::marks(message)).bind(message.marks.pinned).bind(message.marks.replies.map(|replies| replies.at)).bind(message.hook.as_ref().map(|hook| encode::<Hook>(hook))).execute(&mut *db).await?;
     if done.rows_affected() == 0 {
         return Ok(false);
+    }
+    if message.edited || message.deleted {
+        actions::mentions::edited(db, message.id, &to, &message.text).await?;
     }
     let icon = message.hook.iter().filter_map(|hook| hook.icon.clone()).map(|media| File { media, kind: "image/png".into(), ..File::default() });
     show(app, db, peer, message.id, &message.files.iter().cloned().chain(icon).collect::<Vec<_>>(), false).await?;
@@ -610,6 +619,7 @@ async fn batch(app: &App, peer: &Peer, space: Id, epoch: i32, (from, to): (i64, 
                 sqlx::query("update messages set text = '', deleted = true, changed = $2, files = null, embeds = null, unembed = '{}', linked = false, mentions = null, mentioned = null, secret = null where id = $1 and channel = $3 and changed <= $2")
                     .bind(id.0).bind(event.n).bind(channel.0).execute(&mut *db).await?;
                 sqlx::query("delete from message_media using messages m where m.id = message_media.message and m.id = $1 and m.channel = $2").bind(id.0).bind(channel.0).execute(&mut *db).await?;
+                actions::mentions::edited(db, *id, &[], "").await?;
                 sqlx::query("delete from events where log = $1 and message = $2").bind(log.to_string()).bind(id.0).execute(&mut *db).await?;
                 kept.retain(|(_, before): &(Event, Change)| !matches!(before, Change::MessageNew(message) | Change::MessageEdited(message) if message.id == *id));
             }

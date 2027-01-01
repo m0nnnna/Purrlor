@@ -180,7 +180,7 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
     let (marked, for_me) = (post.nsfw, covers.is_mine(id));
     let may_mark = if marked { (moderates && (mine || space || ours || post.nsfw_forced)) || (mine && !post.nsfw_forced) } else { mine || moderates };
     let mut mark = use_signal(|| false);
-    let hidden = post.hidden;
+    let (hidden, post_muted) = (post.hidden, post.muted);
     let may_like = post.liked || allowed(app, post.audience, Permission::MessageReact);
     // Only what is public anyway, or within the same Space.
     let may_repost = post.audience == Audience::Public || (space && allowed(app, post.audience, Permission::PostCreate));
@@ -318,6 +318,7 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
                     if moderates && !mine {
                         button { r#type: "button", onclick: move |_| social.act(app, Action::PostHide { post: id, hidden: !hidden }), if hidden { "Show it to everyone again" } else { "Hide from everyone" } }
                     }
+                    button { r#type: "button", onclick: move |_| social.act(app, Action::PostMute { post: id, muted: !post_muted }), if post_muted { "Unmute its notifications" } else { "Mute its notifications" } }
                     if !mine {
                         button { r#type: "button", onclick: { let who = format!("a post by {}", crate::social::called(&post.by)); move |_| app.show(Open::Report(Reported::Post { post: id }, who.clone(), None)) }, "Report" }
                     }

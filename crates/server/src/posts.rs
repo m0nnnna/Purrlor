@@ -116,6 +116,7 @@ struct Row {
     nsfw_forced: bool,
     shut: bool,
     pinned: bool,
+    muted: bool,
 }
 
 async fn rows(db: &mut PgConnection, viewer: Option<Id>, ids: &[Uuid]) -> Result<Vec<Row>> {
@@ -125,7 +126,8 @@ async fn rows(db: &mut PgConnection, viewer: Option<Id>, ids: &[Uuid]) -> Result
     Ok(sqlx::query_as(concat!(
         "select p.*, a.name, o.display, o.avatar,
             exists (select from post_likes l where l.post = p.id and l.account = $1) as liked,
-            (select b.id from posts b where b.original = p.id and b.account = $1 and b.bare) as reposted, coalesce(o.pinned = p.id, false) as pinned
+            (select b.id from posts b where b.original = p.id and b.account = $1 and b.bare) as reposted, coalesce(o.pinned = p.id, false) as pinned,
+            exists (select from post_mutes u where u.account = $1 and u.post = p.id) as muted
          from posts p join accounts a on a.id = p.account left join profiles o on o.account = p.account
          where p.id = any($2) and (($1 is null and not p.shut) or ", seen!("p", "$1"), ")"
     )).bind(viewer.map(|viewer| viewer.0)).bind(ids).fetch_all(db).await?)
@@ -170,7 +172,7 @@ fn post(app: &App, row: Row) -> (Post, Option<Uuid>) {
         id: Id(row.id), n: row.n, at: row.at, by: row.by.person(app), audience: audience(&row.audience, row.space), text: row.text, edited: row.edited,
         files: list(row.files), embeds: list(row.embeds), mentions: list(row.mentions), likes: row.likes, comments: row.comments, reposts: row.reposts,
         liked: row.liked, reposted: row.reposted.map(Id), repost: row.repost, original: None, video,
-        nsfw: row.nsfw || row.nsfw_forced, nsfw_forced: row.nsfw_forced, hidden: row.shut, pinned: row.pinned,
+        nsfw: row.nsfw || row.nsfw_forced, nsfw_forced: row.nsfw_forced, hidden: row.shut, pinned: row.pinned, muted: row.muted,
     };
     (post, row.original)
 }
@@ -492,28 +494,38 @@ struct Line {
     by: Someone,
     post: Uuid,
     about: Option<Uuid>,
+    space: Option<Uuid>,
+    channel: Option<Uuid>,
     text: String,
     seen: bool,
 }
 
-/// What others did with someone's posts and comments, from tables that hold it only while it is so. What is on a
-/// post they can't see any more isn't theirs to know.
+/// What someone may still know of what others did: what is on a post they can't see any more isn't theirs to know, nor
+/// what was said in a Space they have left.
+macro_rules! known {
+    () => {
+        concat!("x.account = $1 and ", heeds!("$1", "x.by"), " and (x.post is null or ", seen!("p", "$1"), ") and (x.repost is null or ", seen!("r", "$1"), ")
+            and (x.space is null or exists (select from members there where there.space = x.space and there.account = $1))")
+    };
+}
+
+/// What others did with someone's posts and comments and said to them, from tables that hold it only while it is so.
 macro_rules! happened {
     ($more:literal) => {
         concat!(
-            "select x.n, x.id, x.at, x.what, x.by as account, a.name, o.display, o.avatar, x.post, coalesce(x.comment, x.repost, x.about) as about,
+            "select x.n, x.id, x.at, x.what, x.by as account, a.name, o.display, o.avatar, coalesce(x.post, x.id) as post, coalesce(x.comment, x.repost, x.message, x.about) as about, x.space, x.channel,
                 case when x.said is not null then x.said
                     when (c.id is not null and c.account <> x.account and (c.nsfw or c.nsfw_forced)) or (c.id is null and p.account <> x.account and (p.nsfw or p.nsfw_forced)) then 'Marked NSFW'
                     when c.id is not null then c.text when r.text <> '' then r.text else coalesce(nullif(p.text, ''), p.title, '') end as text, x.seen
-             from activity x join posts p on p.id = x.post join accounts a on a.id = x.by left join profiles o on o.account = x.by
+             from activity x join accounts a on a.id = x.by left join posts p on p.id = x.post left join profiles o on o.account = x.by
              left join comments c on c.id = x.comment left join posts r on r.id = x.repost
-             where x.account = $1 and ", heeds!("$1", "x.by"), " and ", seen!("p", "$1"), " and (x.repost is null or ", seen!("r", "$1"), ") ", $more
+             where ", known!(), " ", $more
         )
     };
 }
 
 fn line(app: &App, row: Line) -> Activity {
-    Activity { id: Id(row.id), n: row.n, at: row.at, what: Happened::from_name(&row.what), by: row.by.person(app), post: Id(row.post), about: row.about.map(Id), text: preview(&row.text), seen: row.seen }
+    Activity { id: Id(row.id), n: row.n, at: row.at, what: Happened::from_name(&row.what), by: row.by.person(app), post: Id(row.post), about: row.about.map(Id), space: row.space.map(Id), channel: row.channel.map(Id), text: preview(&row.text), seen: row.seen }
 }
 
 pub async fn activity(app: &App, db: &mut PgConnection, who: &Who, before: Option<i64>) -> Result<Answer> {
@@ -527,8 +539,12 @@ pub async fn activity(app: &App, db: &mut PgConnection, who: &Who, before: Optio
 }
 
 /// What someone hasn't seen of what happened on one post from a number on, newest first: either likes and
-/// reposts, or the rest.
-pub async fn unseen_on(app: &App, db: &mut PgConnection, account: Id, post: Id, from: i64, quiet: bool) -> Result<Vec<Activity>> {
+/// reposts, or the rest. On no post, who follows them.
+pub async fn unseen_on(app: &App, db: &mut PgConnection, account: Id, post: Option<Id>, from: i64, quiet: bool) -> Result<Vec<Activity>> {
+    let Some(post) = post else {
+        let rows: Vec<Line> = sqlx::query_as(happened!("and not x.seen and x.n >= $2 and x.what = 'follow' order by x.n desc limit $3")).bind(account.0).bind(from).bind(MANY).fetch_all(db).await?;
+        return Ok(rows.into_iter().map(|row| line(app, row)).collect());
+    };
     let rows: Vec<Line> = sqlx::query_as(happened!("and not x.seen and x.post = $2 and x.n >= $3 and (x.what = any($5)) = $6 order by x.n desc limit $4")).bind(account.0).bind(post.0).bind(from).bind(MANY).bind([Happened::Like.name(), Happened::Repost.name()]).bind(quiet).fetch_all(db).await?;
     Ok(rows.into_iter().map(|row| line(app, row)).collect())
 }
@@ -536,8 +552,7 @@ pub async fn unseen_on(app: &App, db: &mut PgConnection, account: Id, post: Id, 
 /// How much they haven't seen, up to a hundred.
 pub async fn unseen(db: &mut PgConnection, account: Id) -> Result<i64> {
     Ok(sqlx::query_scalar(concat!(
-        "select count(*) from (select from activity x join posts p on p.id = x.post left join posts r on r.id = x.repost
-            where x.account = $1 and not x.seen and ", heeds!("$1", "x.by"), " and ", seen!("p", "$1"), " and (x.repost is null or ", seen!("r", "$1"), ") limit $2) few"
+        "select count(*) from (select from activity x left join posts p on p.id = x.post left join posts r on r.id = x.repost where not x.seen and ", known!(), " limit $2) few"
     )).bind(account.0).bind(MANY).fetch_one(db).await?)
 }
 

@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Account, AccountKeys, Activity, Addresses, Audience, Audit, Ban, ByteBuf, Badge, Coming, Comment, Counts, Device, Directory, Event, Feed, File, Id, Invite, Kind, Level, Line, LogId, Member, Message, Muted, MyKeys, Notice, Outcome, Page, PageStyle, Permissions, Person, PersonKeys, Plan, Poll, Position, Post, Profile, Reminder, Report, Reported, Rule, Saved, Secret, Signature, Snapshot, Space, SpaceNews, Used, Version, Starts, StoriesOf, Stream, StreamNow, StreamPage, StreamSetup, Video, VideoChange, Trend, Webhook};
+use crate::{Account, AccountKeys, Activity, Addresses, Audience, Audit, Ban, ByteBuf, Badge, Coming, Comment, Counts, Device, Directory, Event, Feed, File, Hearing, Id, Invite, Kind, Level, Line, LogId, Member, Message, Muted, MyKeys, Notice, Outcome, Page, PageStyle, Permissions, Person, PersonKeys, Plan, Poll, Position, Post, Profile, Reminder, Report, Reported, Rule, Saved, Secret, Signature, Snapshot, Space, SpaceNews, Used, Version, Starts, StoriesOf, Stream, StreamNow, StreamPage, StreamSetup, Video, VideoChange, Trend, Webhook};
 
 /// What an app sends.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -445,6 +445,12 @@ pub enum Action as ReadAction {
     /// What others see of whether one is there.
     #[serde(rename = "status.set")]
     StatusSet { status: Status },
+    /// What else to be told of.
+    #[serde(rename = "hearing.set")]
+    HearingSet { hearing: Hearing },
+    /// Nothing more of what happens on a post. Mentions in a comment on it go quiet too.
+    #[serde(rename = "post.mute")]
+    PostMute { post: Id, muted: bool },
     /// How much to be told about a Space, or one channel. Without a level it goes back to the default.
     #[serde(rename = "notify.level")]
     NotifyLevel {
@@ -736,6 +742,8 @@ pub enum Query {
     /// The messages this person waits to be reminded of, soonest first, as `saved` ones with the time as `at`.
     #[serde(rename = "reminders")]
     Reminders {},
+    /// What one is told of besides what each Space is set to.
+    Hearing {},
     /// Who has said of an event that they are going, and who is interested.
     #[serde(rename = "attending")]
     Attending { space: Id, event: Id },
@@ -979,6 +987,7 @@ pub enum Answer as ReadAnswer {
     Messages { messages: Vec<Message>, more: bool },
     #[serde(rename = "saved")]
     Saved { saved: Vec<Saved>, more: bool },
+    Hearing { hearing: Hearing },
     /// The first of them, by who said so first.
     #[serde(rename = "attending")]
     Attending { going: Vec<Account>, interested: Vec<Account> },

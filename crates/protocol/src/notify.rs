@@ -65,6 +65,30 @@ impl Level {
     }
 }
 
+/// What someone wants to be told of besides what each Space and channel is set to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Hearing {
+    /// Likes and reposts of their posts, and likes of their comments.
+    pub likes: bool,
+    /// Comments on their posts. Answers to their own comments and mentions are always told.
+    pub comments: bool,
+    pub follows: bool,
+    /// Words that count as a mention of them, wherever they are said: a whole word or phrase, in any capitals, with `*` for any
+    /// letters and `?` for one.
+    pub words: Vec<String>,
+}
+
+impl Default for Hearing {
+    fn default() -> Self {
+        Self { likes: true, comments: true, follows: true, words: Vec::new() }
+    }
+}
+
+pub const MAX_KEYWORDS: usize = 30;
+/// Characters in one of them.
+pub const MAX_KEYWORD: usize = 50;
+
 /// A level someone chose, for a Space or for one channel of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LevelSet {

@@ -279,6 +279,10 @@ pub struct App {
     pub idle: Signal<bool>,
     /// Whether this device shows notifications: "on", "off", or why it can't.
     pub notify: Signal<&'static str>,
+    /// Goes up when how messages sound here was changed.
+    pub sounds: Signal<u32>,
+    /// Whether what's new goes along the bottom.
+    pub ticker: Signal<bool>,
     /// There is room for one pane only.
     pub narrow: Signal<bool>,
     pub members: Signal<bool>,
@@ -359,6 +363,8 @@ impl App {
             looking: use_signal(|| true),
             idle: use_signal(|| false),
             notify: use_signal(|| "off"),
+            sounds: use_signal(|| 0),
+            ticker: use_signal(|| true),
             narrow: use_signal(|| false),
             members: use_signal(|| true),
             confirming: use_signal(|| None),
@@ -471,6 +477,9 @@ impl App {
 
     /// Does something that shows by itself, or shows that it is waiting.
     pub fn act(&self, action: Action) {
+        if matches!(action, Action::MessageSend { .. }) {
+            crate::hearing::Sounds::sent(*self);
+        }
         if let Some(client) = self.now() && client.act(action).is_err() {
             self.say_bad("This device has no room left to keep it.");
         }
@@ -486,6 +495,11 @@ impl App {
                 false
             }
         }
+    }
+
+    /// How messages sound here was changed: the server has to hear whether this device wants to be told.
+    pub fn notify_again(mut self) {
+        self.sounds += 1;
     }
 
     pub fn go(mut self, at: At) {

@@ -516,7 +516,8 @@ pub async fn heard(app: &App, peer: &Arc<Peer>, told: Told) -> Result<()> {
         Told::Happened { id, account, what, by, at, post, about, text } => {
             let name: Option<String> = sqlx::query_scalar("select name from accounts where id = $1 and server is null").bind(account.0).fetch_optional(&app.db).await?;
             let name = app.full_name(&name.ok_or(Code::NotFound)?);
-            if what == Happened::Unknown {
+            // The rest happens on no post of theirs, and is noted here.
+            if !matches!(what, Happened::Like | Happened::Repost | Happened::Comment | Happened::Reply | Happened::Mention) {
                 return Ok(());
             }
             let there: bool = sqlx::query_scalar("select exists (select from posts where id = $1 and home = $2)").bind(post.0).bind(&peer.domain).fetch_one(&app.db).await?;
@@ -529,11 +530,11 @@ pub async fn heard(app: &App, peer: &Arc<Peer>, told: Told) -> Result<()> {
             if !news::store_person(app, &mut tx, peer, &by).await? {
                 return Err(Code::Conflict.into());
             }
-            let made: Option<i64> = sqlx::query_scalar("insert into activity (id, account, at, what, by, post, about, said) select $1, $2, $3, $4, $5, id, $7, $8 from posts where id = $6 and home = $9 and not exists (select from blocks where account = $2 and blocked = $5) on conflict (id) where said is not null do nothing returning n")
+            let made: Option<i64> = sqlx::query_scalar("insert into activity (id, account, at, what, by, post, about, said) select $1, $2, $3, $4, $5, id, $7, $8 from posts where id = $6 and home = $9 and not exists (select from blocks where account = $2 and blocked = $5) and not exists (select from post_mutes where account = $2 and post = $6) on conflict (id) where said is not null do nothing returning n")
                 .bind(id.0).bind(account.0).bind(at.min(now())).bind(what.name()).bind(by.account.0).bind(post.0).bind(about.map(|id| id.0)).bind(posts::preview(&text)).bind(&peer.domain).fetch_optional(&mut *tx).await?;
             tx.commit().await?;
             if let Some(n) = made {
-                app.notifier.tell(Job::Activity { account, post, n, quiet: what.quiet() });
+                app.notifier.tell(Job::Activity { account, post: Some(post), n, what });
             }
         }
         Told::Move { account, space, channel } => {

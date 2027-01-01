@@ -141,6 +141,9 @@ pub fn Shell() -> Element {
             } else {
                 Home {}
             }
+            if (app.ticker)() && !(app.narrow)() {
+                crate::hearing::Ticker {}
+            }
         }
         if let At::Invite(invite, ref server) = at {
             Invited { key: "{invite}", invite, server: server.clone() }
