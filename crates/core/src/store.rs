@@ -246,12 +246,16 @@ impl Store {
         self.db.serialize("main").map(|data| data.to_vec())
     }
 
-    /// Keeps only the newest messages of each channel. The rest can be fetched again.
-    pub fn trim(&mut self, most: i64) -> Result<()> {
+    /// Keeps only the newest messages of each channel: `most` of them, and fewer if what their links show is more than
+    /// `bytes`, since in a DM the pictures are in it. The rest can be fetched again.
+    pub fn trim(&mut self, most: i64, bytes: i64) -> Result<()> {
         self.write(|change| {
             let channels: Vec<Uuid> = change.0.prepare("select id from channels")?.query_map([], |row| row.get(0))?.collect::<Result<_>>()?;
             for channel in channels {
-                let low: Option<i64> = change.0.query_row("select n from messages where channel = ?1 order by n desc limit 1 offset ?2", params![channel, most], |row| row.get(0)).optional()?;
+                let low: Option<i64> = change.0.query_row(
+                    "select max(n) from (select n, row_number() over newest as place, sum(ifnull(length(embeds), 0)) over newest as size from messages where channel = ?1 window newest as (order by n desc)) where place > ?2 or size > ?3",
+                    params![channel, most, bytes], |row| row.get(0),
+                )?;
                 if let Some(low) = low {
                     change.0.execute("delete from messages where channel = ?1 and n <= ?2", params![channel, low])?;
                     change.0.execute("update channels set start = 0, low = (select min(n) from messages where channel = ?1) where id = ?1", [channel])?;

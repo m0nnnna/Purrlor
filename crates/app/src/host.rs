@@ -22,11 +22,13 @@ fn answered(status: u16, body: Value) -> Result<Value, Failure> {
 
 /// A saved copy larger than this keeps only the newest messages.
 const LARGE: usize = 16 * 1024 * 1024;
+/// How much of what links show it keeps then, for each channel.
+const SHOWN: i64 = 1024 * 1024;
 
 fn restore(copy: &[u8]) -> Store {
     let mut store = Store::restore(copy).expect("a database in memory can be made");
     if copy.len() > LARGE {
-        let _ = store.trim(200);
+        let _ = store.trim(200, SHOWN);
     }
     store
 }

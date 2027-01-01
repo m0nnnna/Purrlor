@@ -509,11 +509,18 @@ fn a_copy_goes_on_where_the_store_was() {
     assert_eq!(again.note("last").unwrap().as_deref(), Some("here"));
 
     // It can be written to, and smaller.
-    again.trim(3).unwrap();
+    again.trim(3, 1000).unwrap();
     let texts: Vec<String> = again.messages(test.channel, None, 50).unwrap().into_iter().map(|shown| shown.message.text).collect();
     assert_eq!(texts, ["m8", "m9", "m10", "not sent yet"]);
     let held = again.held(test.channel).unwrap().unwrap();
     assert_eq!((held.low, held.have, held.start), (8, 10, false));
+
+    // What links show can be large, above all in DMs. Then there are fewer.
+    let heavy = |n, size| Message { embeds: vec![Embed { title: "x".repeat(size), ..Embed::default() }], ..message(n, "") };
+    test.batch(11, 12, [11, 12].map(|n| event(n, Some(test.channel), Change::MessageNew(heavy(n, 600)))).into());
+    test.engine.store.trim(5, 1000).unwrap();
+    let held = test.engine.store.held(test.channel).unwrap().unwrap();
+    assert_eq!((held.low, held.have, held.start), (12, 12, false));
 
     // Another tab's copy leaves the sending to the first, until it takes over.
     let mut other = Store::restore(&copy).unwrap();
