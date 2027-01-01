@@ -179,7 +179,7 @@ impl Doing<'_> {
             Action::InviteCreate { space, invite, uses, hours } => self.invite_create(space, invite, uses, hours).await,
             Action::InviteDelete { space, invite } => self.invite_delete(space, invite).await,
             Action::ChannelCreate { space, channel, name, kind, parent, rules } => {
-                self.channel_create(space, Channel { id: channel, name, kind, parent, position: 0, topic: String::new(), slowmode: 0, nsfw: false, no_players: false, rules }).await
+                self.channel_create(space, Channel { id: channel, name, kind, parent, position: 0, topic: String::new(), slowmode: 0, nsfw: false, no_players: false, icon: None, rules }).await
             }
             change @ Action::ChannelChange { .. } => self.channel_change(change).await,
             Action::ChannelMove { space, channel, parent, after } => self.channel_move(space, channel, parent, after).await,
@@ -315,7 +315,7 @@ impl Doing<'_> {
 
     /// Refuses a change that would make the Space's roles and channels too long for a frame.
     async fn still_fits(&mut self, space: Id) -> Result<()> {
-        let shape = (read::roles(self.write.db(), space).await?, read::channels(self.write.db(), space, None).await?);
+        let shape = (read::roles(self.write.db(), space).await?, read::channels(&self.app.config.domain, self.write.db(), space, None).await?);
         if purrlor_protocol::encode(&shape).len() > FITS { Err(Code::TooLarge.into()) } else { Ok(()) }
     }
 

@@ -372,6 +372,14 @@ async fn files_go_with_what_they_are_in(db: PgPool) {
     let query = tofu.live.address(&face.media).await.expect("an address");
     assert_eq!(two.meow.fetch(&face.media, &query).await.bytes().await.unwrap(), png(40, 40, 9));
 
+    // A channel's goes to those who are in there.
+    let sign = upload(&two.purr, &mochi.token, &png(30, 30, 8)).await;
+    mochi.ok(Action::ChannelChange { space, channel, name: None, topic: None, slowmode: None, nsfw: None, no_players: None, icon: Some(sign.media.clone()) }).await;
+    soon("the channel's picture", || async { sqlx::query_scalar::<_, Option<String>>("select icon from channels where id = $1").bind(channel.0).fetch_one(&two.meow.db).await.expect("the channel").filter(|icon| icon == sign.hash()).map(drop) }).await;
+    let query = luna.live.address(&sign.media).await.expect("an address");
+    assert_eq!(two.meow.fetch(&sign.media, &query).await.bytes().await.expect("all of it"), png(30, 30, 8));
+    assert_eq!(tofu.live.address(&sign.media).await, None);
+
     // Not one they don't have.
     let secret = upload(&two.meow, &tofu.token, &png(20, 20, 3)).await;
     assert_eq!(luna.live.attach(space, channel, "tofu's", vec![secret]).await, Err(Code::NotFound));
@@ -1493,7 +1501,7 @@ async fn spaces_news_and_marks_elsewhere(db: PgPool) {
     assert!(found(&mut luna, "nothing like it", true).await.is_empty());
     luna.join(space, PURR).await;
     // What is said about it there shows here.
-    mochi.ok(Action::ChannelChange { space, channel, name: None, topic: None, slowmode: None, nsfw: Some(true), no_players: Some(true) }).await;
+    mochi.ok(Action::ChannelChange { space, channel, name: None, topic: None, slowmode: None, nsfw: Some(true), no_players: Some(true), icon: None }).await;
     mochi.ok(Action::NewsWrite { space, text: "Tuna is in".into(), tell: false }).await;
     let at: i64 = sqlx::query_scalar("select news from spaces where id = $1").bind(space.0).fetch_one(&two.purr.db).await.unwrap();
     soon("the copy", || async {

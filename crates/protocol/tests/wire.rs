@@ -46,7 +46,7 @@ fn rule() -> Rule {
 }
 
 fn a_channel() -> Channel {
-    Channel { id: id(2), name: "general".into(), kind: Kind::Voice, parent: Some(id(7)), position: 3, topic: "cats".into(), slowmode: 5, nsfw: true, no_players: true, rules: vec![rule()] }
+    Channel { id: id(2), name: "general".into(), kind: Kind::Voice, parent: Some(id(7)), position: 3, topic: "cats".into(), slowmode: 5, nsfw: true, no_players: true, icon: None, rules: vec![rule()] }
 }
 
 fn a_space() -> Space {
@@ -157,7 +157,7 @@ fn every_frame_reads_back() {
         Action::SpaceJoin { space, invite: Some(id(5)), server: None },
         Action::SpaceLeave { space },
         Action::ChannelCreate { space, channel, name: "general".into(), kind: Kind::Text, parent: None, rules: vec![rule()] },
-        Action::ChannelChange { space, channel, name: Some("cats".into()), topic: None, slowmode: Some(3), nsfw: None, no_players: None },
+        Action::ChannelChange { space, channel, name: Some("cats".into()), topic: None, slowmode: Some(3), nsfw: None, no_players: None, icon: None },
         Action::ChannelMove { space, channel, parent: Some(id(7)), after: None },
         Action::ChannelRole { space, channel, role: id(6), allow: [Permission::ChannelSee].into(), deny: Permissions::default(), clear: Permissions::default() },
         Action::ChannelDelete { space, channel },

@@ -39,7 +39,7 @@ impl Side {
             space: Space { id: dm.0, name: String::new(), description: String::new(), owner: Id::new(), public: false, dm: Some(Dm { pair: true, people: people.to_vec() }), server: None, icon: None, news: 0 },
             roles: vec![Role { id: dm.0, name: "Member".into(), color: String::new(), position: 0, can: [Permission::ChannelSee, Permission::MessageSend].into() }],
             me: Member { account: me.id, name: me.name, roles: vec![], timeout: 0, muted: false, nick: String::new() },
-            channels: vec![Channel { id: dm.1, name: "dm".into(), kind: Kind::Text, parent: None, position: 0, topic: String::new(), slowmode: 0, nsfw: false, no_players: false, rules: vec![] }],
+            channels: vec![Channel { id: dm.1, name: "dm".into(), kind: Kind::Text, parent: None, position: 0, topic: String::new(), slowmode: 0, nsfw: false, no_players: false, icon: None, rules: vec![] }],
             counts: BTreeMap::new(), emotes: vec![], calls: vec![], posts: PostsAt::default(), events: vec![],
         };
         side.take(FromServer::Snapshot { log: LogId::Space(dm.0), at: Position { epoch: 1, n: 100 }, state });

@@ -202,6 +202,9 @@ pub enum Action as ReadAction {
         nsfw: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         no_players: Option<bool>,
+        /// A picture that was uploaded. An empty one takes it away.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        icon: Option<String>,
     },
     /// Puts it under a category, or under none, and after another channel there, or first.
     #[serde(rename = "channel.move")]
@@ -715,7 +718,7 @@ impl Action {
             Self::MessageSend { files, .. } | Self::CommentCreate { files, .. } => files.iter().map(|file| file.media.as_str()).collect(),
             Self::PostCreate { files, video, .. } => files.iter().chain(video.iter().map(|video| &video.thumbnail)).map(|file| file.media.as_str()).collect(),
             Self::PostEdit { video: Some(video), .. } => video.thumbnail.iter().map(|file| file.media.as_str()).collect(),
-            Self::EmoteAdd { media, .. } | Self::EmoteShare { media, .. } | Self::SpaceChange { icon: Some(media), .. } | Self::WebhookCreate { icon: Some(media), .. } | Self::WebhookChange { icon: Some(media), .. } => vec![media],
+            Self::EmoteAdd { media, .. } | Self::EmoteShare { media, .. } | Self::SpaceChange { icon: Some(media), .. } | Self::ChannelChange { icon: Some(media), .. } | Self::WebhookCreate { icon: Some(media), .. } | Self::WebhookChange { icon: Some(media), .. } => vec![media],
             _ => Vec::new(),
         }
     }

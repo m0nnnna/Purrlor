@@ -276,6 +276,47 @@ async fn a_spaces_picture(db: PgPool) {
 }
 
 #[sqlx::test]
+async fn a_channels_picture(db: PgPool) {
+    let mut den = den(db).await;
+    let secret = hidden(&mut den).await;
+    let path = |file: &File| den.server.media.path().join(&file.hash()[..2]).join(file.hash());
+    let mut files = Vec::new();
+    for n in 1..4 {
+        files.push(upload(&den.server, &den.mochi.0, &png(64, 64, n)).await);
+    }
+    let space = den.space;
+    let set = |channel: Id, icon: &str| Action::ChannelChange { space, channel, name: None, topic: None, slowmode: None, nsfw: None, no_players: None, icon: Some(icon.into()) };
+    assert_eq!(den.tofu.1.act(set(den.channel, &files[0].media)).await, Err(Code::Forbidden));
+    let text = upload(&den.server, &den.mochi.0, b"not a picture").await;
+    assert_eq!(den.mochi.1.act(set(den.channel, &text.media)).await, Err(Code::BadRequest));
+    den.mochi.1.act(set(den.channel, &files[0].media)).await.expect("a picture");
+    den.mochi.1.act(set(secret, &files[1].media)).await.expect("and one on the other");
+
+    // It stays when the upload is forgotten, for whoever sees the channel and nobody else.
+    sqlx::query("update uploads set at = now() - interval '25 hours'").execute(&den.server.db).await.expect("later");
+    den.server.app.tidy().await.expect("tidied");
+    assert!(path(&files[0]).exists() && path(&files[1]).exists());
+    assert!(den.tofu.1.address(&files[0].media).await.is_some());
+    assert_eq!(den.tofu.1.address(&files[1].media).await, None, "it is on a channel they don't see");
+    let outsider = den.server.sign_up("luna").await;
+    let (mut luna, _) = den.server.hello(&outsider, &[], 0).await;
+    assert_eq!(luna.address(&files[0].media).await, None);
+    let (_live, mut frames) = den.server.hello(&den.tofu.0, &[], 1).await;
+    let Some(FromServer::Snapshot { state: Snapshot::Space { channels, .. }, .. }) = frames.pop() else { panic!() };
+    assert_eq!(channels.iter().map(|channel| channel.icon.as_ref()).collect::<Vec<_>>(), [Some(&files[0].media)]);
+
+    // The one before goes, and so does that of a channel that is deleted.
+    let third = upload(&den.server, &den.mochi.0, &png(64, 64, 9)).await;
+    den.mochi.1.act(set(den.channel, &third.media)).await.expect("another");
+    assert!(!path(&files[0]).exists() && path(&third).exists());
+    den.mochi.1.act(Action::ChannelDelete { space, channel: secret }).await.expect("deleted");
+    assert!(!path(&files[1]).exists());
+    den.mochi.1.act(set(den.channel, "")).await.expect("none");
+    let icon: Option<String> = sqlx::query_scalar("select icon from channels where id = $1").bind(den.channel.0).fetch_one(&den.server.db).await.expect("the channel");
+    assert_eq!(icon, None);
+}
+
+#[sqlx::test]
 async fn a_picture_behind_ones_feeds(db: PgPool) {
     let mut den = den(db).await;
     let set = |media: &str, dim| Action::FeedPicture { picture: Some(FeedPicture { media: media.into(), dim }) };

@@ -6,8 +6,8 @@ use purrlor_core::{Place, Shown, now, protocol::{Action, Channel, Code, Id, Kind
 use serde_json::json;
 
 use crate::{
-    around::{Seen, Standing, Writers, seen, use_around}, call::{CallBar, Stage, use_calls}, code::{self, Hue}, commands::{self, Meant}, dms, embeds::{Embeds, Still}, emotes::{self, Drawn, Emotes, Picker, Suggestions}, everyone, files::{self, Files}, hooks,
-    calendar::Told, marks::{self, Picking, Reactions}, mentions::{self, Marks, Offers}, nsfw::{self, Covers, Plate, Tag, Toggle, use_covers}, page::{self, use_page}, people::use_blocked, polls::{NewPoll, PollCard}, saved::{Kept, use_kept}, shell::icon, social::{To, visiting},
+    around::{Seen, Standing, Writers, seen, use_around}, call::{CallBar, Stage, use_calls}, code::{self, Hue}, commands::{self, Meant}, dms, embeds::{Embeds, Still}, emotes::{self, Drawn, Emotes, Picker, Suggestions}, everyone, files::{self, Files}, hooks, later::{Later, What},
+    calendar::Told, marks::{self, Picking, Reactions}, mentions::{self, Marks, Offers}, nsfw::{self, Covers, Plate, Tag, Toggle, use_covers}, page::{self, use_page}, people::use_blocked, polls::{NewPoll, PollCard}, saved::{Kept, use_kept}, shell::sign, social::{To, visiting},
     state::{Ask, At, Found, Open, color, may, use_app, use_crowd}, threads::{ThreadList, ThreadPanel}, ui::{Dialog, Icon}, upload::{Chosen, use_uploads}, voice::Recorder, words,
 };
 
@@ -194,7 +194,7 @@ pub fn Chat(space: Id, channel: Id) -> Element {
         }
     });
     let (Some(there), Some(badge)) = (place(), badge()) else { return rsx! { main { class: "chat" } } };
-    let Channel { mut name, topic, kind, rules, slowmode, .. } = badge.channel.clone();
+    let Channel { mut name, topic, kind, slowmode, .. } = badge.channel.clone();
     let dm = there.space.dm.clone();
     if dm.is_some() {
         name = dms::title(&there.space, there.me.account);
@@ -222,7 +222,7 @@ pub fn Chat(space: Id, channel: Id) -> Element {
                 if (app.narrow)() {
                     button { class: "plain", "aria-label": if talk.dm { "Back to the list" } else { "Back to the channels" }, onclick: move |_| app.go(if talk.dm { At::Dms } else { At::Space(space, None) }), Icon { name: "back" } }
                 }
-                h2 { Icon { name: if talk.dm { "lock" } else { icon(&kind, &rules, space) } } span { "{name}" } }
+                h2 { if talk.dm { Icon { name: "lock" } } else { {sign(&badge.channel, space)} } span { "{name}" } }
                 if let Some(other) = other {
                     div { class: "topic", Standing { name: other } }
                 } else {

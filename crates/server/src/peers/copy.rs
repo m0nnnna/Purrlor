@@ -184,12 +184,16 @@ fn sane_channel(channel: &Channel) -> bool {
     channel.name.chars().count() <= 200 && channel.topic.len() <= 20_000
 }
 
+/// A picture of theirs as it is called here, once it is noted.
+async fn picture(app: &App, db: &mut PgConnection, peer: &Peer, media: Option<&str>) -> Result<Option<String>> {
+    let Some(media) = media else { return Ok(None) };
+    let fine = files::note(app, db, &peer.domain, &File { media: media.to_owned(), kind: "image/png".into(), ..Default::default() }).await?;
+    Ok(fine.then(|| app.media_name(hash_of(media))))
+}
+
 /// A Space of another server as it is called here, with its picture noted.
 pub async fn as_here(app: &App, db: &mut PgConnection, peer: &Peer, space: &Space) -> Result<Space> {
-    let mut icon = None;
-    if let Some(media) = &space.icon && files::note(app, db, &peer.domain, &File { media: media.clone(), kind: "image/png".into(), ..Default::default() }).await? {
-        icon = Some(app.media_name(hash_of(media)));
-    }
+    let icon = picture(app, db, peer, space.icon.as_deref()).await?;
     Ok(Space { server: Some(peer.domain.clone()), icon, ..space.clone() })
 }
 
@@ -224,11 +228,14 @@ async fn store_state(app: &App, db: &mut PgConnection, peer: &Peer, state: &Stat
         }
     }
 
-    let channels = read::channels(db, space.id, None).await?;
+    let channels = read::channels(&app.config.domain, db, space.id, None).await?;
     let there: BTreeSet<Id> = state.channels.iter().map(|channel| channel.id).collect();
     // Those whose category isn't for anyone here stand by themselves.
     let mut new = state.channels.clone();
-    new.iter_mut().for_each(|channel| channel.parent = channel.parent.filter(|parent| there.contains(parent)));
+    for channel in &mut new {
+        channel.parent = channel.parent.filter(|parent| there.contains(parent));
+        channel.icon = picture(app, db, peer, channel.icon.as_deref()).await?;
+    }
     if channels.len() != new.len() || new.iter().any(|channel| !channels.contains(channel)) {
         changed = true;
         sqlx::query("delete from channels where space = $1 and not id = any($2)").bind(space.id.0).bind(there.iter().map(|id| id.0).collect::<Vec<_>>()).execute(&mut *db).await?;
@@ -242,9 +249,9 @@ async fn store_state(app: &App, db: &mut PgConnection, peer: &Peer, state: &Stat
                 Kind::Category => "category",
                 _ => "text",
             };
-            let done = sqlx::query("insert into channels (id, space, name, kind, position, topic, slowmode, held_from, nsfw, no_players) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-                on conflict (id) do update set name = $3, kind = $4, position = $5, topic = $6, slowmode = $7, nsfw = $9, no_players = $10, parent = null where channels.space = $2")
-                .bind(channel.id.0).bind(space.id.0).bind(&channel.name).bind(kind).bind(channel.position).bind(&channel.topic).bind(channel.slowmode as i32).bind(held).bind(channel.nsfw).bind(channel.no_players).execute(&mut *db).await?;
+            let done = sqlx::query("insert into channels (id, space, name, kind, position, topic, slowmode, held_from, nsfw, no_players, icon) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                on conflict (id) do update set name = $3, kind = $4, position = $5, topic = $6, slowmode = $7, nsfw = $9, no_players = $10, icon = $11, parent = null where channels.space = $2")
+                .bind(channel.id.0).bind(space.id.0).bind(&channel.name).bind(kind).bind(channel.position).bind(&channel.topic).bind(channel.slowmode as i32).bind(held).bind(channel.nsfw).bind(channel.no_players).bind(channel.icon.as_deref().map(hash_of)).execute(&mut *db).await?;
             if done.rows_affected() == 0 {
                 return Err(malformed(peer, "a channel of another Space"));
             }

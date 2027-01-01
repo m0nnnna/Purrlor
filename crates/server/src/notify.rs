@@ -365,7 +365,7 @@ async fn message_sent(app: &App, space_id: Id, channel_id: Id, message: Id) -> R
         .bind(message.0).bind(channel_id.0).fetch_optional(&mut *db).await?;
     let Some(said) = said else { return Ok(()) };
     let mentioned = said.mentioned.clone().unwrap_or_default();
-    let (Some(space), Some(channel)) = (read::space(app, &mut db, space_id).await?, read::channels(&mut db, space_id, Some(channel_id)).await?.pop()) else { return Ok(()) };
+    let (Some(space), Some(channel)) = (read::space(app, &mut db, space_id).await?, read::channels(&app.config.domain, &mut db, space_id, Some(channel_id)).await?.pop()) else { return Ok(()) };
     let roles = read::roles(&mut db, space_id).await?;
     // Only those who can be reached, and whose level makes this one worth it.
     let candidates: Vec<Candidate> = sqlx::query_as(
@@ -652,7 +652,7 @@ type Newest = (Uuid, String, String, Option<Vec<u8>>, bool, Option<Vec<u8>>);
 async fn still_worth_it(app: &App, key: Key, channel_id: Id, space_id: Id, ids: &[Id]) -> Result<Option<Notice>> {
     let mut db = read::still(&app.db).await?;
     let Some((member, _)) = read::member(app, &mut db, space_id, key.account).await? else { return Ok(None) };
-    let (Some(space), Some(channel)) = (read::space(app, &mut db, space_id).await?, read::channels(&mut db, space_id, Some(channel_id)).await?.pop()) else { return Ok(None) };
+    let (Some(space), Some(channel)) = (read::space(app, &mut db, space_id).await?, read::channels(&app.config.domain, &mut db, space_id, Some(channel_id)).await?.pop()) else { return Ok(None) };
     let roles = read::roles(&mut db, space_id).await?;
     if !space.standing(&roles, &member).can(Permission::ChannelSee, Some(&channel.rules), 0) {
         return Ok(None);

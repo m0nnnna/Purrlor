@@ -5,7 +5,7 @@ use dioxus::prelude::*;
 use purrlor_core::{Place, now, protocol::{Action, Answer, Audit, Ban, Channel, Code, Id, Invite, Kind, Permission, Permissions, Query, Role}};
 use serde_json::json;
 
-use crate::{builder::{Arriving, Choose, Got}, emotes::EmoteSettings, social::Emblem, hooks::Webhooks, host, notify::LevelPick, reports::Words, page, shell::{Under, when}, state::{Ask, Open, may, use_app}, ui::{Dialog, Field, Icon, Pick, Switch, Tabs, named}, words};
+use crate::{builder::{Arriving, Choose, Got}, emotes::EmoteSettings, social::Emblem, hooks::Webhooks, host, notify::LevelPick, reports::Words, page, shell::{ChannelPicture, Under, when}, state::{Ask, Open, may, use_app}, ui::{Dialog, Field, Icon, Pick, Switch, Tabs, named}, words};
 
 #[component]
 pub fn SpaceSettings(space: Id) -> Element {
@@ -385,11 +385,18 @@ fn ChannelForm(space: Id, channel: Channel, all: Vec<Channel>) -> Element {
     let id = channel.id;
     let (name, topic) = (use_signal(|| channel.name.clone()), use_signal(|| channel.topic.clone()));
     let mut slowmode = use_signal(|| channel.slowmode);
+    use_context_provider(|| Arriving(Signal::new(BTreeSet::new())));
+    let picture = move |icon: String| async move {
+        let action = Action::ChannelChange { space, channel: id, name: None, topic: None, slowmode: None, nsfw: None, no_players: None, icon: Some(icon) };
+        if app.settle(action).await {
+            app.say("Saved.");
+        }
+    };
     let (mut nsfw, mut still) = (use_signal(|| channel.nsfw), use_signal(|| channel.no_players));
     let same = name.read().trim() == channel.name && topic.read().trim() == channel.topic && slowmode() == channel.slowmode && nsfw() == channel.nsfw && still() == channel.no_players;
     let save = move |event: FormEvent| async move {
         event.prevent_default();
-        let action = Action::ChannelChange { space, channel: id, name: Some(name().trim().into()), topic: Some(topic().trim().into()), slowmode: Some(slowmode()), nsfw: Some(nsfw()), no_players: Some(still()) };
+        let action = Action::ChannelChange { space, channel: id, name: Some(name().trim().into()), topic: Some(topic().trim().into()), slowmode: Some(slowmode()), nsfw: Some(nsfw()), no_players: Some(still()), icon: None };
         if app.settle(action).await {
             app.say("Saved.");
         }
@@ -420,6 +427,17 @@ fn ChannelForm(space: Id, channel: Channel, all: Vec<Channel>) -> Element {
         action: Action::ChannelDelete { space, channel: id },
     };
     rsx! {
+        if !category {
+            div { class: "row emblem",
+                if let Some(icon) = &channel.icon {
+                    ChannelPicture { icon: icon.clone() }
+                }
+                Choose { id: "channel-picture", label: "Choose a picture", crop: (1.0, 512), onpicked: move |got: Got| picture(got.file.media) }
+                if channel.icon.is_some() {
+                    button { class: "link", r#type: "button", onclick: move |_| picture(String::new()), "Remove it" }
+                }
+            }
+        }
         form { onsubmit: save,
             Field { label: "Name", value: name, most: 100 }
             if !category {

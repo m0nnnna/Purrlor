@@ -22,7 +22,7 @@ fn role(id: Id, position: i64, can: &[Permission]) -> Role {
 }
 
 fn channel(id: Id, name: &str, position: i64) -> Channel {
-    Channel { id, name: name.into(), kind: Kind::Text, parent: None, position, topic: String::new(), slowmode: 0, nsfw: false, no_players: false, rules: vec![] }
+    Channel { id, name: name.into(), kind: Kind::Text, parent: None, position, topic: String::new(), slowmode: 0, nsfw: false, no_players: false, icon: None, rules: vec![] }
 }
 
 fn event(n: i64, channel: Option<Id>, change: Change) -> Event {

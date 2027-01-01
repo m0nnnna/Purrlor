@@ -121,7 +121,7 @@ fn role(id: Id) -> Role {
 }
 
 fn channel(id: Id) -> Channel {
-    Channel { id, name: "lair".into(), kind: Kind::Voice, parent: None, position: 1, topic: String::new(), slowmode: 0, nsfw: false, no_players: false, rules: vec![] }
+    Channel { id, name: "lair".into(), kind: Kind::Voice, parent: None, position: 1, topic: String::new(), slowmode: 0, nsfw: false, no_players: false, icon: None, rules: vec![] }
 }
 
 fn person_post(by: &Person, id: Id, audience: Audience, text: &str) -> Post {

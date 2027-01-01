@@ -346,6 +346,9 @@ at }`, which is the event `news.seen` of the account's log and `news` among the 
 links show their picture there and nothing to play. Both are only for apps to go by: the server sends what is in such a
 channel like any other.
 
+`icon` there gives a channel a picture that was uploaded, and an empty one takes it away. It is in `Channel` as `icon`, and whoever
+sees the channel may see it.
+
 ### Webhooks
 
 An address at which something that isn't a person, such as GitHub or a monitor, writes into a channel:

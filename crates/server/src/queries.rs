@@ -311,7 +311,7 @@ async fn find(app: &App, who: &Who, query: Query) -> Result<Answer> {
                 // There is nothing here that could be searched.
                 return Err(Code::BadRequest.into());
             }
-            let mut channels = read::channels(&mut db, space, None).await?;
+            let mut channels = read::channels(&app.config.domain, &mut db, space, None).await?;
             channels.retain(|each| here.can(Permission::ChannelSee, Some(each)) && channel.is_none_or(|only| only == each.id));
             if channel.is_some() && channels.is_empty() {
                 return Err(Code::NotFound.into());

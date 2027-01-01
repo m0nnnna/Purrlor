@@ -1,6 +1,6 @@
 //! Channels, their order, and what each role may do in one.
 use super::*;
-use purrlor_protocol::{Permissions, Rule};
+use purrlor_protocol::{Permissions, Rule, hash_of};
 
 const MAX_CHANNELS: usize = 500;
 /// Between two neighbours, so that most moves change one channel only.
@@ -35,7 +35,7 @@ impl Doing<'_> {
         let kind = kind(channel.kind)?;
         let (here, last) = self.enter(space).await?;
         here.need(Permission::ChannelManage, None)?;
-        let all = read::channels(self.write.db(), space, None).await?;
+        let all = read::channels(&self.app.config.domain, self.write.db(), space, None).await?;
         if let Some(there) = all.iter().find(|there| there.id == channel.id) {
             let same = there.name == channel.name && there.kind == channel.kind && here.can(Permission::ChannelSee, Some(there));
             return if same { Ok((LogId::Space(space), last)) } else { Err(Code::Conflict.into()) };
@@ -67,7 +67,7 @@ impl Doing<'_> {
     }
 
     pub(super) async fn channel_change(&mut self, change: Action) -> Done {
-        let Action::ChannelChange { space, channel: id, name: text, topic, slowmode, nsfw, no_players } = change else { return Err(Code::BadRequest.into()) };
+        let Action::ChannelChange { space, channel: id, name: text, topic, slowmode, nsfw, no_players, icon } = change else { return Err(Code::BadRequest.into()) };
         let (here, last) = self.enter(space).await?;
         let old = here.channel(self.write.db(), id).await?;
         here.need(Permission::ChannelManage, Some(&old))?;
@@ -95,10 +95,17 @@ impl Doing<'_> {
             new.no_players = off;
             what.push(if off { "no players".into() } else { "players".into() });
         }
+        if let Some(icon) = icon {
+            new.icon = self.picture(icon).await?.map(|file| self.app.media_name(file.hash()));
+            what.push(if new.icon.is_some() { "picture".into() } else { "no picture".into() });
+        }
         if new == old {
             return Ok((LogId::Space(space), last));
         }
-        sqlx::query("update channels set name = $2, topic = $3, slowmode = $4, nsfw = $5, no_players = $6 where id = $1").bind(id.0).bind(&new.name).bind(&new.topic).bind(new.slowmode as i32).bind(new.nsfw).bind(new.no_players).execute(self.write.db()).await?;
+        sqlx::query("update channels set name = $2, topic = $3, slowmode = $4, nsfw = $5, no_players = $6, icon = $7 where id = $1").bind(id.0).bind(&new.name).bind(&new.topic).bind(new.slowmode as i32).bind(new.nsfw).bind(new.no_players).bind(new.icon.as_deref().map(hash_of)).execute(self.write.db()).await?;
+        if new.icon != old.icon {
+            self.freed.extend(old.icon.as_deref().map(|icon| hash_of(icon).to_owned()));
+        }
         self.note(space, "channel.change", &new.name, &what.join(", ")).await?;
         let done = self.tell(space, Change::ChannelChanged(new)).await?;
         self.still_fits(space).await?;
@@ -110,7 +117,7 @@ impl Doing<'_> {
         let mut channel = here.channel(self.write.db(), id).await?;
         here.need(Permission::ChannelManage, Some(&channel))?;
         self.may_be_under(&here, &channel, parent).await?;
-        let mut there: Vec<Channel> = read::channels(self.write.db(), space, None).await?.into_iter().filter(|other| other.parent == parent && other.id != id).collect();
+        let mut there: Vec<Channel> = read::channels(&self.app.config.domain, self.write.db(), space, None).await?.into_iter().filter(|other| other.parent == parent && other.id != id).collect();
         let place = match after {
             None => 0,
             Some(after) => there.iter().position(|other| other.id == after).ok_or(Code::BadRequest)? + 1,
@@ -197,7 +204,7 @@ impl Doing<'_> {
     /// Its messages go with it. What was under a category stays, under none.
     pub(super) async fn channel_delete(&mut self, space: Id, id: Id) -> Done {
         let (here, last) = self.enter(space).await?;
-        let all = read::channels(self.write.db(), space, None).await?;
+        let all = read::channels(&self.app.config.domain, self.write.db(), space, None).await?;
         let Some(channel) = all.iter().find(|channel| channel.id == id && here.can(Permission::ChannelSee, Some(channel))) else {
             // Deleted already, or nothing they may know of.
             return Ok((LogId::Space(space), last));
@@ -208,6 +215,7 @@ impl Doing<'_> {
         }
         sqlx::query("delete from events where log = $1 and channel = $2").bind(LogId::Space(space).to_string()).bind(id.0).execute(self.write.db()).await?;
         sqlx::query("delete from channels where id = $1").bind(id.0).execute(self.write.db()).await?;
+        self.freed.extend(channel.icon.as_deref().map(|icon| hash_of(icon).to_owned()));
         self.note(space, "channel.delete", &channel.name, "").await?;
         self.tell(space, Change::ChannelDeleted { channel: id }).await
     }

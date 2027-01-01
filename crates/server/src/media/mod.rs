@@ -249,8 +249,9 @@ impl Sight {
             return Ok(Some(file));
         }
         let shown: Vec<(sqlx::types::Uuid, sqlx::types::Uuid)> = sqlx::query_as(
-            "select distinct c.space, c.id from message_media r join messages m on m.id = r.message join channels c on c.id = m.channel
-             join members b on b.space = c.space and b.account = $2 where r.hash = $1",
+            "select c.space, c.id from message_media r join messages m on m.id = r.message join channels c on c.id = m.channel
+             join members b on b.space = c.space and b.account = $2 where r.hash = $1
+             union select c.space, c.id from channels c join members b on b.space = c.space and b.account = $2 where c.icon = $1",
         ).bind(hash).bind(self.account.0).fetch_all(&mut *db).await?;
         for (space, channel) in shown {
             if self.channels(app, db, Id(space)).await?.contains(&Id(channel)) {
@@ -564,7 +565,7 @@ macro_rules! unused {
     () => {
         "not exists (select from uploads where hash = m.hash) and not exists (select from lent where hash = m.hash) and not exists (select from shown where hash = m.hash) and not exists (select from message_media where hash = m.hash)
          and not exists (select from emotes where media = m.hash) and not exists (select from server_emotes where media = m.hash) and not exists (select from post_media where hash = m.hash)
-         and not exists (select from profile_media where hash = m.hash) and not exists (select from feed_pictures where hash = m.hash) and not exists (select from spaces where icon = m.hash) and not exists (select from webhooks where icon = m.hash)
+         and not exists (select from profile_media where hash = m.hash) and not exists (select from feed_pictures where hash = m.hash) and not exists (select from spaces where icon = m.hash) and not exists (select from channels where icon = m.hash) and not exists (select from webhooks where icon = m.hash)
          and not exists (select from stories where hash = m.hash) and not exists (select from old_files where hash = m.hash and keep)
          and not exists (select from old_message_files where hash = m.hash)
          and not exists (select from streams where cover_hash = m.hash) and not exists (select from stream_setups where cover_hash = m.hash)"

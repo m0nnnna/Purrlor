@@ -94,7 +94,7 @@ pub async fn shape(app: &App, db: &mut PgConnection, id: Id, place: &Place) -> R
         return Ok(shape);
     }
     let space = space(app, db, id).await?.ok_or(Code::NotFound)?;
-    let shape = Arc::new(Shape { version: place.shaped, space, roles: roles(db, id).await?, channels: channels(db, id, None).await? });
+    let shape = Arc::new(Shape { version: place.shaped, space, roles: roles(db, id).await?, channels: channels(&app.config.domain, db, id, None).await? });
     app.hub.keep_shape(&shape);
     Ok(shape)
 }
@@ -152,12 +152,12 @@ pub async fn roles(db: &mut PgConnection, space: Id) -> Result<Vec<Role>> {
     Ok(rows.into_iter().map(|(id, name, color, position, can)| Role { id: Id(id), name, color, position, can: Permissions::from_names(can) }).collect())
 }
 
-type ChannelRow = (Uuid, String, String, Option<Uuid>, i64, String, i32, bool, bool);
+type ChannelRow = (Uuid, String, String, Option<Uuid>, i64, String, i32, bool, bool, Option<String>);
 
 /// A Space's channels in order, or only one of them.
-pub async fn channels(db: &mut PgConnection, space: Id, only: Option<Id>) -> Result<Vec<Channel>> {
+pub async fn channels(domain: &str, db: &mut PgConnection, space: Id, only: Option<Id>) -> Result<Vec<Channel>> {
     let only = only.map(|id| id.0);
-    let rows: Vec<ChannelRow> = sqlx::query_as("select id, name, kind, parent, position, topic, slowmode, nsfw, no_players from channels where space = $1 and ($2::uuid is null or id = $2) order by position, id")
+    let rows: Vec<ChannelRow> = sqlx::query_as("select id, name, kind, parent, position, topic, slowmode, nsfw, no_players, icon from channels where space = $1 and ($2::uuid is null or id = $2) order by position, id")
         .bind(space.0).bind(only).fetch_all(&mut *db).await?;
     let rules: Vec<(Uuid, Uuid, Vec<String>, Vec<String>)> = sqlx::query_as("select channel, role, allow, deny from channel_rules join channels on id = channel where space = $1 and ($2::uuid is null or id = $2) order by role")
         .bind(space.0).bind(only).fetch_all(db).await?;
@@ -165,13 +165,13 @@ pub async fn channels(db: &mut PgConnection, space: Id, only: Option<Id>) -> Res
     for (channel, role, allow, deny) in rules {
         of.entry(channel).or_default().push(Rule { role: Id(role), allow: Permissions::from_names(allow), deny: Permissions::from_names(deny) });
     }
-    Ok(rows.into_iter().map(|(id, name, kind, parent, position, topic, slowmode, nsfw, no_players)| {
+    Ok(rows.into_iter().map(|(id, name, kind, parent, position, topic, slowmode, nsfw, no_players, icon)| {
         let kind = match kind.as_str() {
             "voice" => Kind::Voice,
             "category" => Kind::Category,
             _ => Kind::Text,
         };
-        Channel { id: Id(id), name, kind, parent: parent.map(Id), position, topic, slowmode: slowmode.max(0) as u32, nsfw, no_players, rules: of.remove(&id).unwrap_or_default() }
+        Channel { id: Id(id), name, kind, parent: parent.map(Id), position, topic, slowmode: slowmode.max(0) as u32, nsfw, no_players, icon: icon.map(|hash| format!("{domain}/{hash}")), rules: of.remove(&id).unwrap_or_default() }
     }).collect())
 }
 
@@ -201,13 +201,14 @@ pub struct Here {
     pub roles: Vec<Role>,
     pub me: Member,
     now: i64,
+    domain: String,
 }
 
 impl Here {
     /// `not_found` for someone who isn't in the Space, as if there were none.
     pub async fn find(app: &App, db: &mut PgConnection, who: &Who, id: Id, now: i64) -> Result<Self> {
         let (me, _) = member(app, db, id, who.account).await?.ok_or(Code::NotFound)?;
-        Ok(Self { space: space(app, db, id).await?.ok_or(Code::NotFound)?, roles: roles(db, id).await?, me, now })
+        Ok(Self { space: space(app, db, id).await?.ok_or(Code::NotFound)?, roles: roles(db, id).await?, me, now, domain: app.config.domain.clone() })
     }
 
     pub fn standing(&self) -> Standing<'_> {
@@ -228,7 +229,7 @@ impl Here {
 
     /// A channel they can see. The others may as well not exist.
     pub async fn channel(&self, db: &mut PgConnection, id: Id) -> Result<Channel> {
-        let channel = channels(db, self.space.id, Some(id)).await?.pop();
+        let channel = channels(&self.domain, db, self.space.id, Some(id)).await?.pop();
         channel.filter(|channel| self.can(Permission::ChannelSee, Some(channel))).ok_or_else(|| Code::NotFound.into())
     }
 }

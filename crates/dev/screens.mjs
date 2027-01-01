@@ -3559,6 +3559,23 @@ const parts = {
     const clove = await signUp('clove');
     await join_(clove, link);
 
+    // A channel's own picture, for everyone in there.
+    const sign = (page) => page.locator('.channel', { hasText: 'general' }).locator('.channel-picture img');
+    await basil.locator('.channel', { hasText: 'general' }).hover();
+    await button(basil, 'Settings of general').click();
+    const chooser = basil.waitForEvent('filechooser');
+    await button(basil, 'Choose a picture').click();
+    await (await chooser).setFiles({ name: 'pan.png', mimeType: 'image/png', buffer: png(64, 64) });
+    await basil.locator('.crop canvas').waitFor();
+    await button(basil, 'Use this part').click();
+    await sign(clove).waitFor();
+    await clove.waitForFunction(() => document.querySelector('.channel-picture img')?.naturalWidth > 0);
+    await shot(clove, 'channel-picture');
+    await button(basil, 'Remove it').click();
+    await sign(clove).waitFor({ state: 'detached' });
+    await basil.keyboard.press('Escape');
+    await basil.locator('.dialog').waitFor({ state: 'detached' });
+
     await basil.locator('.channels .title').click();
     await basil.getByRole('tab', { name: 'Roles' }).click();
     await button(basil, 'New role').click();

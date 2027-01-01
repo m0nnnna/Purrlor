@@ -4,7 +4,7 @@ use purrlor_core::{Badge, Status, now, protocol::{Action, Answer, Channel, Feed,
 use serde_json::json;
 
 use crate::{
-    around, call::{CallBar, ChooseSource, Inside, use_voice}, calendar::DueCards, chat::Chat, dms::{Dms, NoDm}, feed::SocialScreen, golive::{self, AirBar, EndAsk}, home::Home, host, later::{Later, What, use_later}, live,
+    around, call::{CallBar, ChooseSource, Inside, use_voice}, calendar::DueCards, chat::Chat, dms::{Dms, NoDm}, feed::SocialScreen, files, golive::{self, AirBar, EndAsk}, home::Home, host, later::{Later, What, use_later}, live,
     manage::Part, members::Members, notify::{SecurityAlert, use_notify}, nsfw, old::{self, Bringing, OLD_APP, use_beside}, page::{self, use_page}, people, saved, social,
     state::{App, Ask, At, Open, Watching, invite_in, may, provide_crowd, use_app}, stories::StoryViewer, ui::{Avatar, Dialog, Field, Icon, Pick, Spinner, Switch}, words,
 };
@@ -382,7 +382,7 @@ fn Channels(space: Id, open: Option<Id>, #[props(default)] posts: bool) -> Eleme
                             button {
                                 "aria-current": if open == Some(channel.id) { "page" },
                                 onclick: move |_| app.go(At::Space(space, Some(channel.id))),
-                                Icon { name: icon(&channel.kind, &channel.rules, everyone) }
+                                {sign(&channel, everyone)}
                                 span { "{channel.name}" }
                                 if channel.nsfw {
                                     small { class: "nsfw", "NSFW" }
@@ -420,6 +420,22 @@ pub fn icon(kind: &Kind, rules: &[Rule], everyone: Id) -> &'static str {
         Kind::Voice => "volume",
         _ => "hash",
     }
+}
+
+/// What stands before a channel's name. One with a picture shows that instead of a #.
+pub fn sign(channel: &Channel, everyone: Id) -> Element {
+    let name = icon(&channel.kind, &channel.rules, everyone);
+    let Some(picture) = &channel.icon else { return rsx! { Icon { name } } };
+    rsx! {
+        ChannelPicture { icon: picture.clone() }
+        if name != "hash" { Icon { name } }
+    }
+}
+
+#[component]
+pub fn ChannelPicture(icon: String) -> Element {
+    let src = files::use_src(icon);
+    rsx! { span { class: "channel-picture", "aria-hidden": "true", if let Some(src) = src() { img { src: "{src}&size=thumb", alt: "" } } } }
 }
 
 #[component]

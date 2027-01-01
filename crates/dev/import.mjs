@@ -125,6 +125,7 @@ try {
   same(`select a.name, m.text, s.at from saved s join accounts a on a.id = s.account join messages m on m.id = s.message`, ['luna|Look, a sunset|1700000000000'], 'saved messages');
   same(`select n.text, n.by, s.news = n.at, (select string_agg(a.name, ',') from posts_seen p join accounts a on a.id = p.account where p.news = s.news) from space_news n join spaces s on s.id = n.space`, ['We have **moved**|@mochi:cats.test|t|luna'], 'the news');
   same(`select name from channels where nsfw and no_players`, ['general'], 'what is NSFW');
+  same(`select c.name, c.icon = s.icon from channels c join spaces s on s.id = c.space where c.icon is not null`, ['general|t'], 'the picture of a channel');
   same(`select a.name, cardinality(o.spaces) from space_order o join accounts a on a.id = o.account`, ['luna|1'], 'the order of Spaces');
   same(`select c.title, c.going, c.interested, h.name, c.place, c.party, c.end_at - c.start_at from calendar c left join channels h on h.id = c.channel order by c.start_at`, ['Film night|1|1|Lounge||https://youtu.be/dQw4w9WgXcQ|7200000', 'Tea|0|0||The window||'], 'the calendar');
   same(`select a.name, a2.going from calendar_answers a2 join accounts a on a.id = a2.account order by 1`, ['felix_cat|f', 'luna|t'], 'who comes');

@@ -94,3 +94,14 @@ The old app's code was gone through once more, screen by screen. What the list a
 - [x] The feed without a connection
 - [x] The desktop app: zoom, spelling, a menu on right click, media keys, and being away by the computer's own clock
 - [x] Servers that follow releases or the newest version, and download images that are already built
+
+## The third comparison (2027-01-01)
+
+### Chats and calls
+- [x] Long messages are folded, with "Show more"
+- [x] Looking closer at a picture: wheel, double click or tap, dragging, two fingers
+- [x] Who in a call is muted or deafened, for everyone who sees who is in it
+- [x] A volume of its own for a shared screen's sound
+- [x] What links will show, before sending, and sending without it
+- [x] How far others have read, also in Spaces of more than 200 people
+- [x] A picture for a channel

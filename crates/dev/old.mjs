@@ -126,6 +126,7 @@ export async function fill(at) {
   const secret = await channel('secret', { preset: 'private_chat' }, '3');
   const staff = await channel('staff', { preset: 'private_chat', initial_state: [{ type: 'xyz.nekous.channel_settings', state_key: '', content: { moderators_only: true, slowmode_seconds: 30 } }] }, '4');
   const hidden = await channel('hidden', { preset: 'private_chat', initial_state: [{ type: 'm.room.encryption', state_key: '', content: { algorithm: 'm.megolm.v1.aes-sha2' } }] }, '5');
+  await mochi.state(general, 'm.room.avatar', { url: pink });
   await mochi.state(general, 'xyz.nekous.channel_settings', { moderators: [felix.id], slowmode_seconds: 5, nsfw: true, no_players: true });
   await mochi.state(space, 'xyz.nekous.space_news', { body: 'We have **moved**', revision: 'r1', updated_ts: 1790000000000, updated_by: mochi.id });
   await luna.keep('xyz.nekous.news_seen', { [space]: 'r1' });
