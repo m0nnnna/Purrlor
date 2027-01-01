@@ -4622,11 +4622,14 @@ const parts = {
     await window_.getByLabel('How loud it is for you').fill('30');
     await eventually(async () => (await sound()).loud === 0.3, 'heard again');
 
-    // A song whose file is gone: the one before doesn't go on under its name, and the next one plays.
-    const gone = sql("select encode(page, 'hex') from profiles p join accounts a on a.id = p.account where a.name = 'lilac'");
-    const hash = Buffer.from(gone, 'hex').toString('latin1').match(/([0-9a-f]{64})[^]{0,12}two\.wav/)[1];
-    const hex = (text) => Buffer.from(text).toString('hex');
-    sql(`update profiles set page = decode(replace(encode(page, 'hex'), '${hex(hash)}', '${hex('0'.repeat(64))}'), 'hex') where account = (select id from accounts where name = 'lilac')`);
+    // A song whose address never comes: the one before doesn't go on under its name, and the next one plays.
+    const made = Buffer.from(sql("select encode(page, 'hex') from profiles p join accounts a on a.id = p.account where a.name = 'lilac'"), 'hex').toString('latin1');
+    const [, hash] = made.match(/([0-9a-f]{64})[^]{0,12}two\.wav/);
+    const address = new RegExp(`${hash}(?=[^]{1,12}a=[^&]+&until=)`, 'g');
+    let lost = 0;
+    await page.context().routeWebSocket(/live/, (socket) => {
+      socket.connectToServer().onMessage((news) => socket.send(typeof news === 'string' ? news : Buffer.from(news.toString('latin1').replace(address, () => (lost++, '0'.repeat(64))), 'latin1')));
+    });
     // And on an iPhone, which lets no page say how loud it is.
     await page.addInitScript(() => Object.defineProperty(HTMLMediaElement.prototype, 'volume', { get: () => 1, set() {} }));
     await page.reload();
@@ -4634,7 +4637,9 @@ const parts = {
     await plays('one');
     await button(page, 'The next song').click();
     await button(page, 'What is playing: two').waitFor();
-    await eventually(async () => !(await sound()).on, 'the one before stops');
+    // Not only once it is over by itself.
+    await page.waitForFunction(() => document.getElementById('music').paused, null, { timeout: 5000 });
+    assert(lost > 0, 'the address was taken out');
     await page.locator('.tunes').getByText("This song can't be played.").waitFor();
     await button(page, 'The next song').click();
     await plays('three');
