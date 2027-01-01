@@ -7,7 +7,7 @@ use purrlor_core::protocol::Id;
 use crate::{
     around, builder::EditProfile, calendar::{EventWindow, Events, RemindWindow}, card::{AudienceWindow, RepostWindow}, circle::Circle, dms::{DmPeople, KeysWindow, NewDm}, files::Viewer, forward::Forward,
     golive::GoLive, likes::LikedBy, manage::{Manage, Part}, marks::{Pins, Versions}, me::{Me, SetUp}, members::MemberCard, news::News, notify::ChannelNotify, old::{OldList, OldTalkView}, profile::Following, reports::{ReportWindow, Reports},
-    saved::SavedMessages, search::Search, shell::{Asked, Invited, NewChannel, NewSpace}, sign_in::Connect, space::{ChannelSettings, SpaceSettings}, state::Open, stories::NewStory, video::{Edit as EditVideo, Upload}, welcome::Welcome,
+    saved::SavedMessages, search::Search, shell::{Asked, Invited, NewChannel, NewSpace}, sign_in::Connect, space::{ChannelSettings, SpaceSettings}, state::Open, stories::NewStory, terms::Terms, video::{Edit as EditVideo, Upload}, welcome::Welcome,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -124,6 +124,7 @@ fn window(open: Open) -> Element {
         Open::GoLive => rsx! { GoLive {} },
         Open::Pins(space, channel) => rsx! { Pins { key: "{channel}", space, channel } },
         Open::Versions(space, channel, message) => rsx! { Versions { space, channel, message } },
+        Open::Terms => rsx! { Terms { onclose: move |()| crate::state::use_app().close() } },
         Open::Report(about, what, text) => rsx! { ReportWindow { about, what, text } },
     }
 }

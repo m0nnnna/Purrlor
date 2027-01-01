@@ -2,5 +2,6 @@ target
 **/target
 **/.env
 **/backups
+deploy/custom
 **/.purrlor-*
 **/.import.*

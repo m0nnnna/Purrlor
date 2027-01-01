@@ -16,6 +16,8 @@ set -euo pipefail
 DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 ENV_FILE="${PURRLOR_ENV_FILE:-$DIR/.env}"
 BIN_DIR="${PURRLOR_BIN_DIR:-/usr/local/bin}"
+# shellcheck source=terms.sh
+. "$DIR/terms.sh"
 # Where new servers find the others, unless whoever sets one up says something else.
 DEFAULT_RELAY=purr.meowops.net
 
@@ -264,6 +266,7 @@ compose() {
   COMPOSE_PROJECT_NAME="$(env_get COMPOSE_PROJECT_NAME)" docker compose --project-directory "$DIR" -f "$DIR/compose.yml" --env-file "$ENV_FILE" "$@"
 }
 "$DIR/purrlor" get-image
+terms_ready
 compose up -d --remove-orphans
 PORT="$(env_get PURRLOR_PORT)"
 echo "  waiting for it to answer"
@@ -405,4 +408,5 @@ else
   ! on calls || calls=" and $(env_get PURRLOR_CALLS_SITE)"
   echo "  Point DNS for $DOMAIN$calls at this machine. Certificates come by themselves."
 fi
+terms_say
 echo "  Then: sudo $NAME doctor"

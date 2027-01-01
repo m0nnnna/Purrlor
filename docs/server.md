@@ -31,6 +31,25 @@ makes the secrets, builds, starts, makes your admin account and offers a nightly
   are others (8180 and so on). Nothing of the other one is touched. Only one of them can have ports 80 and 443, so
   the proxy that is there stays in front.
 
+## Your Terms of Service
+
+People see them linked when they sign in or make an account, and find them in the menu on their own icon and above the public posts.
+The desktop and Android apps link them where one says which server, and have them in the same menu.
+
+Purrlor comes with a sample only, which says at the top that it is one. Your own are in `crates/deploy/custom/terms.html`: the
+installer and `purrlor update` put a copy of the sample there if there is nothing, and then never touch it. Git ignores that
+folder, and `purrlor backup` saves what you wrote.
+
+1. Edit `crates/deploy/custom/terms.html`. Fill in everything in `[BRACKETS]`, change what isn't so on your server, and take away the
+   note right below `<main>`. As long as it is there, the installer, `purrlor info`, `purrlor update` and Server admin say that the
+   terms are still the sample.
+2. Save it. It shows at once, without a restart.
+
+The whole page is at `https://<your address>/terms.html`, to link to from elsewhere. It may have styles of its own, but no scripts run in it.
+The app shows what is inside `<main>`: headings, paragraphs, lists, tables and links. It leaves out scripts, styles, pictures and forms.
+
+If you can read the file and `purrlor doctor` says that the terms fail, the server can't: `chmod 644` it.
+
 ## Looking after it
 
 **In the app**, an admin has **Server admin** (the button with your name, at the bottom left). There one switches sign-ups (with a code, or a confirmed
@@ -141,7 +160,7 @@ then has to pass such connections back in, which is called NAT loopback or hairp
 
 ## Backups
 
-`sudo purrlor backup` writes one `.tar.gz` into `crates/deploy/backups`: the settings, the database, the keys and
+`sudo purrlor backup` writes one `.tar.gz` into `crates/deploy/backups`: the settings, your Terms of Service, the database, the keys and
 the uploaded files. Stream replays only with `--replays`. The server keeps running: the database is copied first and
 the files after it, so what the database names is there, except a file someone deleted in those moments. **It holds
 your secrets and everything people wrote.** It is not encrypted.
@@ -153,13 +172,14 @@ sudo purrlor restore crates/deploy/backups/<file>
 ```
 
 A restore checks the file first, saves how things are now as `...before-restore...`, and then puts back the
-database, the files and the settings, except what belongs to this machine (ports, addresses, the database's
+database, the files, your terms and the settings, except what belongs to this machine (ports, addresses, the database's
 password, alerts). Every app then fetches everything again. On a new machine: install with the same name, then
 restore.
 
 ## Moving in from the Matrix Purrlor
 
-`sudo purrlor import <its backup>`: [importing.md](importing.md).
+`sudo purrlor import <its backup>`: [importing.md](importing.md). Your Terms of Service come along too, unless you have written
+some here already.
 
 ## Settings
 

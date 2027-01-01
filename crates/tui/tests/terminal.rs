@@ -306,6 +306,15 @@ async fn a_session_that_ended_leaves_nothing(db: PgPool) {
     assert!(!folder.path().join("store.sqlite").exists() && !folder.path().join("session.json").exists());
 }
 
+/// Until the server has someone's keys too, and not only their device.
+async fn told(db: &PgPool, name: &str) {
+    let start = Instant::now();
+    while sqlx::query("select 1 from account_keys k join accounts a on a.id = k.account where a.name = $1").bind(name).fetch_optional(db).await.unwrap().is_none() {
+        assert!(start.elapsed() < Duration::from_secs(10), "no keys");
+        sleep(Duration::from_millis(5)).await;
+    }
+}
+
 #[sqlx::test(migrations = "../server/migrations")]
 async fn direct_messages_open_with_the_recovery_key(db: PgPool) {
     let server = serve(&db).await;
@@ -314,11 +323,7 @@ async fn direct_messages_open_with_the_recovery_key(db: PgPool) {
     until("his keys", || mochi.privacy().known && mochi.privacy().open).await;
     let phone = elsewhere(&server, &token).await;
     until("her keys", || phone.privacy().known && phone.privacy().open).await;
-    let start = Instant::now();
-    while sqlx::query("select 1 from account_keys k join accounts a on a.id = k.account where a.name = 'luna'").fetch_optional(&db).await.unwrap().is_none() {
-        assert!(start.elapsed() < Duration::from_secs(10), "no keys");
-        sleep(Duration::from_millis(5)).await;
-    }
+    told(&db, "luna").await;
     let recovery = phone.new_recovery().unwrap();
     call(&server, "POST", "auth/keys/backup", &token, json!({ "sealed": recovery.sealed, "identity": recovery.identity })).await;
     until("the backup", || phone.privacy().backup).await;
@@ -355,6 +360,7 @@ async fn direct_messages_open_with_the_recovery_key(db: PgPool) {
     seat.until("They can't get direct messages yet").await;
     let biscuit = elsewhere(&server, &common::sign_in(&server, "biscuit").await).await;
     until("its keys", || biscuit.privacy().known && biscuit.privacy().open).await;
+    told(&db, "biscuit").await;
     seat.say("/dm @biscuit");
     seat.until("Write to biscuit").await;
     seat.say("hi biscuit");

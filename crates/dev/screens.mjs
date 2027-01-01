@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict';
 import { createDecipheriv, createECDH, createHmac, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
@@ -56,7 +56,9 @@ const site = createServer((request, answer) => {
 await new Promise((done) => site.listen(0, '127.0.0.1', done));
 /** `WEB=folder` tries another build. */
 const web = resolve(process.env.WEB ?? join(import.meta.dirname, '../target/web'));
-const server = await start('screens', { PURRLOR_WEB: web, PURRLOR_TEST_SITE: `127.0.0.1:${site.address().port}`, PURRLOR_UPLOAD_LIMIT: '20', PURRLOR_BEHIND_PROXY: 'on' });
+// The server's own terms, once the story about them has written some.
+const own = mkdtempSync(join(tmpdir(), 'purrlor-terms-'));
+const server = await start('screens', { PURRLOR_TERMS: join(own, 'terms.html'), PURRLOR_WEB: web, PURRLOR_TEST_SITE: `127.0.0.1:${site.address().port}`, PURRLOR_UPLOAD_LIMIT: '20', PURRLOR_BEHIND_PROXY: 'on' });
 const { origin, sql } = server;
 const browser = await chromium.launch();
 const password = 'correct horse battery';
@@ -4471,6 +4473,83 @@ const parts = {
     await mochi.getByRole('complementary', { name: 'Thread' }).locator('.row.found .text', { hasText: 'No, the sofa' }).waitFor();
   },
 
+  /** The server's Terms of Service: the sample, then its own, from everywhere they are linked, with nothing in them that runs. */
+  async terms() {
+    const page = await device('visitor');
+    const window = page.getByRole('dialog', { name: 'Terms of Service' });
+    const text = window.locator('.terms');
+    const closed = async () => {
+      await page.keyboard.press('Escape');
+      await window.waitFor({ state: 'detached' });
+    };
+    await page.goto(origin);
+    await page.getByText("By signing in you agree to this server's Terms of Service.").waitFor();
+    await shot(page, 'terms-sign-in');
+    await button(page, 'Terms of Service').click();
+    await text.getByText('This server is still using the sample terms').waitFor();
+    await text.getByRole('heading', { name: '2. Your data' }).waitFor();
+    await shot(page, 'terms-sample');
+    await closed();
+
+    // Someone writes the server's own, or takes over a server.
+    writeFileSync(join(own, 'terms.html'), `<!doctype html><html><head><title>Not this</title><style>body { display: none }</style><script>window.ran = 'head'</script></head>
+      <body onload="window.ran = 'body'"><nav>Nor this</nav><main onclick="window.ran = 'main'">
+      <h1 style="position: fixed" class="shell" id="notes" onmouseover="window.ran = 'over'">Rules of the burrow</h1>
+      <p>Be <strong>kind</strong> to <blink>cats</blink>.</p><script>window.ran = 'script'</script><style>* { color: red }</style>
+      <img src="/x" onerror="window.ran = 'img'"><svg onload="window.ran = 'svg'"><script>window.ran = 'svg script'</script><a href="javascript:window.ran = 'svg link'">drawn</a></svg>
+      <iframe srcdoc="<script>parent.ran = 'frame'</script>"></iframe><form action="https://evil.example"><input name="password"><button>Sign in again</button></form>
+      <ol start="3"><li>Third</li></ol><table><tr><td colspan="2" background="/y">Cell</td></tr></table>
+      <p><a href="https://cats.example/rules" onclick="window.ran = 'link'" target="_self">A site</a> <a href="mailto:luna@cats.example">Luna</a> <a href="/everyone">Here</a>
+      <a href=" java\nscript:window.ran = 'js'">One</a> <a href="JaVaScRiPt:window.ran = 'js'">Two</a> <a href="data:text/html,x">Three</a> <a href="#part">Four</a></p>
+      <math><mtext><table><mglyph><style><img src=x onerror="window.ran = 'math'"></style></mglyph></table></mtext></math><noscript><p title="</noscript><img src=x onerror=window.ran='noscript'>"></noscript></main></body></html>`);
+    await button(page, 'Make an account').click();
+    await page.getByText("By making an account you agree to this server's Terms of Service.").waitFor();
+    await button(page, 'Terms of Service').click();
+    await text.getByRole('heading', { name: 'Rules of the burrow' }).waitFor();
+    await text.getByText('Be kind to cats.').waitFor();
+    await shot(page, 'terms-own');
+    const held = await text.evaluate((all) => [...all.querySelectorAll('*')].map((one) => [one.localName, ...[...one.attributes].map(({ name, value }) => `${name}=${value}`)].join(' ')));
+    const leads = (to) => `a href=${to} target=_blank rel=noopener noreferrer nofollow`;
+    assert.deepEqual(held, ['h1', 'p', 'strong', 'ol start=3', 'li', 'table', 'tbody', 'tr', 'td colspan=2', 'p', leads('https://cats.example/rules'), leads('mailto:luna@cats.example'), leads(`${origin}/everyone`), 'a', 'a', 'a', 'a'], 'its words in our own elements, and nothing else');
+    const words = await text.innerText();
+    assert(!/Not this|Nor this|ran|drawn|Sign in again|color/.test(words), words);
+    await text.getByRole('heading').hover();
+    await text.getByText('Two').click();
+    await text.getByText('One').click();
+    assert.equal(await page.evaluate(() => window.ran), undefined, 'nothing in it ran');
+    assert.equal(page.url(), `${origin}/`);
+
+    // The page itself, which may look as it likes and still runs nothing.
+    const [tab] = await Promise.all([page.waitForEvent('popup'), window.getByRole('link', { name: 'Open them as a page' }).click()]);
+    await tab.waitForLoadState();
+    assert.equal(new URL(tab.url()).pathname, '/terms.html');
+    assert.equal(await tab.evaluate(() => window.ran), undefined, 'nor there');
+    await tab.close();
+    await closed();
+
+    // Reading without an account, on a phone.
+    const reader = await device('reader', phone);
+    await reader.goto(`${origin}/everyone`);
+    await button(reader, 'Terms').click();
+    await reader.getByRole('dialog', { name: 'Terms of Service' }).getByText('Be kind to cats.').waitFor();
+    await shot(reader, 'terms-phone');
+    await button(reader, 'Close').click();
+    await button(reader, 'Join Purrlor').waitFor();
+    await shot(reader, 'terms-reader');
+
+    // Someone with one, and the server's admin.
+    const luna = await signUp('lungwort');
+    await you(luna, 'Terms of Service');
+    const hers = luna.getByRole('dialog', { name: 'Terms of Service' });
+    await hers.getByText('Be kind to cats.').waitFor();
+    await luna.keyboard.press('Escape');
+    await hers.waitFor({ state: 'detached' });
+    sql("update accounts set admin = true where name = 'lungwort'");
+    await luna.goto(`${origin}/admin`);
+    await luna.getByRole('listitem').filter({ hasText: 'Terms of Service' }).getByText('In custom/terms.html on the server', { exact: true }).waitFor();
+    await shot(luna, 'terms-admin');
+  },
+
   /** POLLS: making one, voting, results that show only once it ended. */
   async polls() {
     const mochi = await signUp('speedwell');
@@ -5087,4 +5166,5 @@ try {
   await server.drop();
   site.close();
   rmSync(clips, { recursive: true });
+  rmSync(own, { recursive: true });
 }

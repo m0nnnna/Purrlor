@@ -18,6 +18,8 @@ die() { printf '%s\n' "$*" >&2; exit 1; }
 backup=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 again=${2:-}
 cd "$(dirname "$0")"
+DIR=$PWD
+. "$DIR/terms.sh"
 [ -f .env ] || die "There is no .env here yet: see compose.yml"
 compose() { docker compose --profile old "$@"; }
 set_env() { # NAME VALUE, in .env
@@ -119,4 +121,6 @@ looking=
 set_env PURRLOR_OLD_SERVER http://old:8008
 profiles=$(sed -n 's/^COMPOSE_PROFILES=//p' .env | tail -1)
 case ",$profiles," in *,old,*) ;; *) set_env COMPOSE_PROFILES "${profiles:+$profiles,}old" ;; esac
+say "Terms of Service"
+terms_bring "$work/terms.html"
 say "Done. Start Purrlor again with: docker compose up -d"

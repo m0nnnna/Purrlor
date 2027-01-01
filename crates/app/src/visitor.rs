@@ -8,7 +8,7 @@ use purrlor_core::{now, protocol::{Code, Feed, Post, Profile, PublicPosts, Publi
 
 use crate::{
     card::Card, files::{self, Viewer}, host, live::{self, Lists}, people, profile::{Banner, colour}, sign_in::SignIn, social::{self, Closed, Face, OnlineNow, Visitor, called, get},
-    state::{At, Open, use_app}, stream::StreamScreen, themed::{On, Parts, Themed, is_empty, use_pointed}, words,
+    state::{At, Open, use_app}, stream::StreamScreen, terms::Terms, themed::{On, Parts, Themed, is_empty, use_pointed}, words,
 };
 
 /// Whether there is something here for someone who isn't signed in.
@@ -26,6 +26,7 @@ pub fn Public(onin: EventHandler<()>) -> Element {
     let app = use_app();
     // Whether they asked to get in, and then whether to make an account.
     let mut asking = use_signal(|| None::<bool>);
+    let mut terms = use_signal(|| false);
     let server = use_resource(|| async {
         let about = host::request("GET", "server", None).await.unwrap_or_default();
         // Names of this server are written without it.
@@ -44,6 +45,7 @@ pub fn Public(onin: EventHandler<()>) -> Element {
         div { class: "visitor",
             header {
                 a { class: "mark", href: "/everyone", onclick: move |event| { event.prevent_default(); app.go(At::Feed(Feed::Everyone)); }, "Purrlor" }
+                button { class: "link", r#type: "button", onclick: move |_| terms.set(true), "Terms" }
                 button { class: "wide", r#type: "button", onclick: move |_| asking.set(Some(false)), "Sign in" }
                 if about["sign_up"] == true {
                     button { class: "main", r#type: "button", onclick: move |_| asking.set(Some(true)), "Join Purrlor" }
@@ -53,6 +55,9 @@ pub fn Public(onin: EventHandler<()>) -> Element {
             for key in [at.path()] {
                 Place { key: "{key}", at: at.clone(), sign_in }
             }
+        }
+        if terms() {
+            Terms { onclose: move |()| terms.set(false) }
         }
         if let Some(Open::View(file)) = (app.open)() {
             Viewer { key: "{file.media}", file }

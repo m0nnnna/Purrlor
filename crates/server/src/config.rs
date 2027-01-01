@@ -27,6 +27,8 @@ pub struct Config {
     pub streams: Option<Mediamtx>,
     /// The folder with the web app, if this server is to serve it.
     pub web: Option<PathBuf>,
+    /// The server's own Terms of Service, as a page. Without the file they are the sample.
+    pub terms: Option<PathBuf>,
     /// The Matrix server that was here before. People who come from it use the password they have there once.
     pub old: Option<Url>,
     /// What everyone's name ended in there, if that was something else than `domain`. Links they shared have it.
@@ -246,6 +248,7 @@ impl Config {
             },
             media: need("PURRLOR_MEDIA")?.into(),
             web: get("PURRLOR_WEB").map(Into::into),
+            terms: get("PURRLOR_TERMS").map(Into::into),
         })
     }
 

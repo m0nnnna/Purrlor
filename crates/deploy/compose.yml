@@ -31,7 +31,7 @@
 #
 # To bring over what the Purrlor before this one held, run ./import.sh: docs/importing.md.
 #
-# `purrlor backup` saves what matters. By hand: the first three volumes. Without `keys`, nobody's authenticator or recovery codes work; `media` holds the
+# `purrlor backup` saves what matters. By hand: custom/ and the first three volumes. Without `keys`, nobody's authenticator or recovery codes work; `media` holds the
 # uploaded files, unless `purrlor media move` put them into a folder (PURRLOR_MEDIA_DIR). PURRLOR_UPLOAD_LIMIT in .env is the largest one, in MB (100 without it), and PURRLOR_VIDEO_LIMIT the
 # largest video of WATCH (500 without it). A proxy in front has to
 # let requests of 9 MB through: files come in parts of 8.
@@ -49,6 +49,7 @@ services:
       PURRLOR_BEHIND_PROXY: "on"
       PURRLOR_UPLOAD_LIMIT: ${PURRLOR_UPLOAD_LIMIT:-}
       PURRLOR_VIDEO_LIMIT: ${PURRLOR_VIDEO_LIMIT:-}
+      PURRLOR_TERMS: /custom/terms.html
       # For links to this server to open in the Android app.
       PURRLOR_ANDROID_PACKAGE: ${PURRLOR_ANDROID_PACKAGE:-}
       PURRLOR_ANDROID_CERT_SHA256: ${PURRLOR_ANDROID_CERT_SHA256:-}
@@ -75,7 +76,8 @@ services:
       PURRLOR_OLD_APP: ${PURRLOR_OLD_APP:-}
     networks: [default, old]
     ports: ["${PURRLOR_BIND:-127.0.0.1}:${PURRLOR_PORT:-8080}:8080"]
-    volumes: ["keys:/data", "${PURRLOR_MEDIA_DIR:-media}:/media", "recordings:/recordings"]
+    # custom/terms.html is the server's own Terms of Service. The folder, since an editor may put a new file in its place.
+    volumes: ["keys:/data", "${PURRLOR_MEDIA_DIR:-media}:/media", "recordings:/recordings", "${PURRLOR_CUSTOM_DIR:-./custom}:/custom:ro"]
   # HTTPS, for a server with nothing in front of it.
   caddy:
     profiles: [https]

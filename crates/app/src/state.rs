@@ -231,6 +231,8 @@ pub enum Open {
     Pins(Id, Id),
     /// What a message said before it was edited.
     Versions(Id, Id, Id),
+    /// The server's Terms of Service.
+    Terms,
     /// Telling the moderators about something: what it is called, and for a DM's message what it said, which the
     /// server can't read.
     Report(Reported, String, Option<String>),

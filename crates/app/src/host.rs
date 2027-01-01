@@ -589,10 +589,15 @@ mod here {
         true
     }
 
+    /// Where a server is that someone typed the name or the address of.
+    pub fn address(server: &str) -> String {
+        let server = server.trim().trim_end_matches('/');
+        if ["https://", "http://"].iter().any(|kind| server.starts_with(kind)) { server.to_owned() } else { format!("https://{server}") }
+    }
+
     /// The first half of signing in from an app: the server there is one, and what only we know.
     pub async fn begin_sign_in(server: &str) -> Result<(String, String, String), Failure> {
-        let server = server.trim().trim_end_matches('/');
-        let origin = if server.contains("://") { server.to_owned() } else { format!("https://{server}") };
+        let origin = address(server);
         send(&origin, "GET", "server", None, "").await?;
         let verifier = BASE64URL_NOPAD.encode(&rand::random::<[u8; 32]>());
         let challenge = BASE64URL_NOPAD.encode(&Sha256::digest(verifier.as_bytes()));

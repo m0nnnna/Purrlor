@@ -7,7 +7,7 @@ use dioxus::prelude::*;
 use purrlor_core::{now, protocol::Id};
 use serde_json::{Value, json};
 
-use crate::{host, page, shell::when, state::{App, At, use_app}, ui::{Avatar, Dialog, Field, Icon, Pick, Switch}, words};
+use crate::{host, page, shell::when, state::{App, At, Open, use_app}, ui::{Avatar, Dialog, Field, Icon, Pick, Switch}, words};
 
 /// The parts of it, which are also in the page's address.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -202,6 +202,7 @@ fn waiting(asked: &Asked) -> Element {
 fn Overview() -> Element {
     let app = use_app();
     let all = use_resource(move || async move { get("admin/overview").await });
+    let sample = use_resource(move || async move { host::request("GET", "terms", None).await.is_ok_and(|terms| terms["sample"] == true) });
     let Some(Ok(all)) = all() else { return waiting(&all()) };
     let count = |what: &str| all["counts"][what].as_i64().unwrap_or(0);
     let runs = |feature: &str, answers: &str| match (on(&all["settings"], feature), &all[answers]) {
@@ -227,6 +228,7 @@ fn Overview() -> Element {
             for (name, state) in states {
                 li { key: "{name}", div { "{name}" small { "{state}" } } button { class: "link", r#type: "button", onclick: move |_| app.go(At::Manage(Part::Features)), "Change" } }
             }
+            li { div { "Terms of Service" small { if sample() == Some(true) { "Still the sample. Write your own in custom/terms.html on the server" } else { "In custom/terms.html on the server" } } } button { class: "link", r#type: "button", onclick: move |_| app.show(Open::Terms), "Read" } }
         }
     }
 }

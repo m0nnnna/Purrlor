@@ -145,6 +145,9 @@ JSON.
 
 Before anyone signs in, `GET /api/v1/server` says whose server it is and what signing up takes: `{ "domain", "protocol", "sign_up",
 "sign_up_code", "sign_up_email" }`. Without the last two a name and a password are enough.
+`GET /api/v1/terms` gives its Terms of Service, `{ "html", "sample" }`: the page at `/terms.html` as it is in the file, and
+whether nobody has written the server's own yet. An app shows what is inside `<main>` and must not trust any of it: ours
+makes it anew from the elements it knows, with their words and links to `http`, `https` and `mailto`.
 
 **Errors**: an app may tell its server what went wrong in it, signed in or not: `POST /api/v1/errors` `{ "message", "stack"?, "where"?, "version"? }`.
 `where` is the kind of page, with no name or ID in it. The answer is always 204, also when it is more than is kept. `GET /api/v1/metrics` gives

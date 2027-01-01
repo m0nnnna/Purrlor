@@ -17,6 +17,8 @@ STATE_DIR="${PURRLOR_STATE_DIR:-/var/lib/purrlor-next}"
 SYSTEMD_DIR="${PURRLOR_SYSTEMD_DIR:-/etc/systemd/system}"
 CRON_D="${PURRLOR_CRON_D:-/etc/cron.d}"
 UNIT=purrlor-next
+# shellcheck source=terms.sh
+. "$DIR/terms.sh"
 BACKUP_FORMAT=1
 
 # Settings that describe this machine rather than the server. A restore keeps this one's own, so that a backup from
@@ -182,6 +184,7 @@ cmd_info() {
   if has_profile calls; then echo "  calls      through $(env_get PURRLOR_LIVEKIT)"; else echo "  calls      not installed"; fi
   if has_profile streams; then echo "  streams    OBS sends to $(env_get PURRLOR_STREAMS), or to what is set in the app"; else echo "  streams    not installed"; fi
   echo "  settings   $ENV_FILE (it holds the secrets)"
+  if [ ! -f "$TERMS" ] || terms_sample; then echo "  terms      still the sample: write your own in $TERMS"; else echo "  terms      $TERMS"; fi
   echo "  Who can sign up, and whether calls and streams are on, is in the app: your name, Server admin."
   echo
   echo "  'sudo $NAME status' shows how it is, 'sudo $NAME help' what else there is."
@@ -237,6 +240,8 @@ cmd_doctor() {
       -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "$1" 2>/dev/null)" = 101 ]
   }
   check "the live connection (websockets)" opens "$origin/api/v1/live"
+  # Not if the server isn't allowed to read them.
+  check "the Terms of Service" curl -fsS -m 10 --noproxy '*' "$origin/terms.html"
   # LiveKit says OK, and nothing else: another site behind the same proxy would answer too.
   if has_profile calls; then check "calls ($(env_get PURRLOR_LIVEKIT))" says "$(env_get PURRLOR_LIVEKIT | sed 's/^ws/http/')" '^OK$'; fi
   case "$origin" in
@@ -373,10 +378,12 @@ cmd_update_apply() {
   need_root update
   cmd_get_image
   add_streams
+  terms_ready
   say "Restarting"
   compose up -d --remove-orphans
   say "Removing images the update left behind"
   docker image prune -f >/dev/null
+  ! terms_sample || { say "Terms of Service"; terms_say; }
   cmd_status 120
 }
 
@@ -429,6 +436,7 @@ backup_make() {
   [ ! -e "$BACKUP_FILE" ] || BACKUP_FILE="${BACKUP_FILE%.tar.gz}-$$.tar.gz"
   WORK="$(mktemp -d "$dir/.purrlor-backup.XXXXXX")"
   cp "$ENV_FILE" "$WORK/env"
+  [ ! -f "$TERMS" ] || cp "$TERMS" "$WORK/terms.html"
   database_up
   compose exec -T postgres pg_dump -U postgres -Fc postgres > "$WORK/database.dump" </dev/null \
     || die "Couldn't copy the database (the error is above), so no backup was saved."
@@ -655,7 +663,7 @@ cmd_restore() {
   database_up
   compose exec -T postgres pg_restore --list < "$UNPACKED/database.dump" >/dev/null || die "The database in $file is damaged, so nothing was changed."
 
-  echo "This backup of $from (made $created) holds the settings (.env, except this machine's own), the accounts,"
+  echo "This backup of $from (made $created) holds the settings (.env, except this machine's own), the terms, the accounts,"
   echo "Spaces, messages, posts and files."
   [ ! -f "$UNPACKED/recordings.tar" ] || echo "It holds the stream replays too."
   confirm "Restoring replaces this server's data with the backup's: what came since it was made is lost. Purrlor is
@@ -674,6 +682,7 @@ offline while it runs. How things are now is backed up first, so you can come ba
   compose stop
   say "Putting the settings back"
   restore_env "$UNPACKED/env"
+  [ ! -f "$UNPACKED/terms.html" ] || terms_in "$UNPACKED/terms.html" || restore_failed "the Terms of Service"
   if [ -f "$UNPACKED/old.tar" ] && ! has_profile old; then
     profiles="$(env_get COMPOSE_PROFILES)"
     env_set COMPOSE_PROFILES "${profiles:+$profiles,}old"

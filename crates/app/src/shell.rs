@@ -668,6 +668,7 @@ fn SelfMenu(name: String) -> Element {
             if admin() {
                 button { "popovertarget": "self-menu", "popovertargetaction": "hide", onclick: move |_| app.go(At::Manage(Part::Overview)), Icon { name: "key" } "Server admin" }
             }
+            button { "popovertarget": "self-menu", "popovertargetaction": "hide", onclick: move |_| app.show(Open::Terms), Icon { name: "file" } "Terms of Service" }
         }
     }
 }

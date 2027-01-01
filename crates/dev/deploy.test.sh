@@ -13,7 +13,8 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK:?}"' EXIT
 REPO="$WORK/repo" VOLS="$WORK/vols" STUBS="$WORK/stubs" BIN="$WORK/bin"
 mkdir -p "$REPO/deploy" "$STUBS" "$BIN" "$WORK/units" "$WORK/state" "$WORK/backups" "$VOLS"
-cp "$HERE/../deploy/purrlor" "$HERE/../deploy/setup.sh" "$HERE/../deploy/compose.yml" "$REPO/deploy/"
+cp "$HERE/../deploy/purrlor" "$HERE/../deploy/setup.sh" "$HERE/../deploy/compose.yml" "$HERE"/../deploy/terms.* "$REPO/deploy/"
+TERMS="$REPO/deploy/custom/terms.html"
 
 cat > "$STUBS/docker" <<'FAKE'
 #!/usr/bin/env bash
@@ -105,7 +106,7 @@ export WORK STAND="$WORK" VOLS LOG="$WORK/log" PATH="$STUBS:$PATH"
 export PURRLOR_ENV_FILE="$WORK/env" PURRLOR_BACKUP_DIR="$WORK/backups" PURRLOR_STATE_DIR="$WORK/state"
 export PURRLOR_SYSTEMD_DIR="$WORK/units" PURRLOR_CRON_D="$WORK/no-cron" PURRLOR_BIN_DIR="$BIN" PURRLOR_NO_ROOT=1
 export PURRLOR_ALERT_WAIT=0 PURRLOR_ALERT_DISK=101
-unset COMPOSE_PROJECT_NAME
+unset COMPOSE_PROJECT_NAME PURRLOR_CUSTOM_DIR
 
 fails=0 passes=0 out=""
 ok() { passes=$((passes + 1)); }
@@ -139,12 +140,17 @@ check "streams wait to be switched on in the app" 'env_is PURRLOR_STREAMS_START 
 check "the firewall is opened, SSH first" '[ "$(line_of "ufw allow OpenSSH")" -lt "$(line_of "ufw allow 443/tcp")" ] && grep -q "ufw allow 7982/udp" "$LOG"'
 check "the password goes in on standard input only" '[ "$(cat "$VOLS/typed")" = "not on any command line" ] && ! grep -q "not on any" "$LOG"'
 check "nothing secret is printed" '! grep -qF "$(sed -n "s/^POSTGRES_PASSWORD=//p" "$PURRLOR_ENV_FILE")" <<<"$out" && ! grep -q "not on any" <<<"$out"'
+check "terms to write one's own in, and it says that they are the sample" 'cmp -s "$TERMS" "$REPO/deploy/terms.html" && grep -q "still the sample" <<<"$out"'
+check "which the server, somebody else there, can read" '[ "$(stat -c %a "$TERMS")" = 644 ] && [ "$(stat -c %a "$REPO/deploy/custom")" = 755 ]'
+run info; check "and so does info" 'grep -q "terms *still the sample" <<<"$out"'
+echo "<main>our terms v1</main>" > "$TERMS"
 check "a nightly backup" '[ -f "$WORK/units/purrlor-next-backup.timer" ]'
 before="$(sort "$PURRLOR_ENV_FILE" | grep -v PURRLOR_BACKUP_KEEP)"
 reset_log
 out="$(ADMINS=1 RELAY="This server uses no relay." SETUP_BACKUPS=no bash "$REPO/deploy/setup.sh" 2>&1 </dev/null)"; code=$?
 check "again, with nothing asked" '[ $code -eq 0 ]'
 check "again changes nothing" '[ "$(sort "$PURRLOR_ENV_FILE" | grep -v PURRLOR_BACKUP_KEEP)" = "$before" ]'
+check "nor the terms" 'grep -q "our terms v1" "$TERMS" && grep -q "your own Terms of Service" <<<"$out" && ! grep -q "still the sample" <<<"$out"'
 check "and makes no second admin" '! grep -q "purrlor-server account" "$LOG"'
 check "and leaves the relay as it was chosen" '! grep -Eq "purrlor-server relay (add|on|none)" "$LOG"'
 out="$(SETUP_DOMAIN=other.example bash "$REPO/deploy/setup.sh" 2>&1 </dev/null)"; code=$?
@@ -199,7 +205,7 @@ file="$(only 2)"
 check "a backup" '[ $code -eq 0 ] && [ -f "$file" ]'
 check "that nobody else can read" '[ "$(stat -c %a "$file")" = 600 ]'
 inside="$(tar -tzf "$file" | sort | tr '\n' ' ')"
-check "with all its parts, and no replays" '[ "$inside" = "./ ./MANIFEST ./SHA256SUMS ./database.dump ./env ./keys.tar ./media.tar " ]'
+check "with all its parts, and no replays" '[ "$inside" = "./ ./MANIFEST ./SHA256SUMS ./database.dump ./env ./keys.tar ./media.tar ./terms.html " ]'
 check "the database is copied before the files" '[ "$(line_of pg_dump)" -lt "$(line_of "_media:/v:ro")" ]'
 check "half-finished uploads are left out" '! tar -xzOf "$file" ./media.tar | tar -t | grep -q upload'
 rm "${file:?}"
@@ -212,6 +218,7 @@ check "no database, no backup" '[ $code -ne 0 ] && [ -z "$(find "$WORK/backups" 
 run backup; file="$(only 2)"
 echo "DATABASE now" > "$VOLS/database"
 echo dog > "$VOLS/purrlor-next_media/dog"
+echo "<main>our terms v2</main>" > "$TERMS"
 rm "${VOLS:?}/purrlor-next_media/cat"
 
 # --- restore -------------------------------------------------------------------------------------
@@ -237,6 +244,7 @@ run restore "$file" --yes; code=$?
 check "a restore" '[ $code -eq 0 ]'
 check "the database is back" 'grep -q "DATABASE then" "$VOLS/database"'
 check "the files are as they were" '[ -f "$VOLS/purrlor-next_media/cat" ] && [ ! -f "$VOLS/purrlor-next_media/dog" ]'
+check "the terms are back, for the server to read" 'grep -q "our terms v1" "$TERMS" && [ "$(stat -c %a "$TERMS")" = 644 ]'
 check "settings come back" 'env_is PURRLOR_SIGN_UP off'
 check "this machine keeps its own" 'env_is PURRLOR_PORT 9999 && env_is POSTGRES_PASSWORD this-machines'
 undo="$(only before)"
@@ -291,7 +299,7 @@ export GIT_CONFIG_GLOBAL="$WORK/gitconfig" GIT_CONFIG_NOSYSTEM=1
 git config --global user.name Test; git config --global user.email test@example.com; git config --global init.defaultBranch main
 git init -q --bare "$PUBLISHED"; git clone -q "$PUBLISHED" "$FAST" 2>/dev/null
 mkdir -p "$FAST/crates/deploy" "$DRIVE"
-cp "$HERE/../deploy/purrlor" "$HERE/../deploy/push.sh" "$HERE/../deploy/update-from-share.sh" "$HERE/../deploy/compose.yml" "$HERE/../deploy/Dockerfile" "$FAST/crates/deploy/"
+cp "$HERE/../deploy/purrlor" "$HERE/../deploy/push.sh" "$HERE/../deploy/update-from-share.sh" "$HERE/../deploy/compose.yml" "$HERE/../deploy/Dockerfile" "$HERE"/../deploy/terms.* "$FAST/crates/deploy/"
 printf 'deploy/.push-to\n' > "$FAST/crates/.gitignore"
 commit() { echo "$1" > "$FAST/crates/note"; git -C "$FAST" add -A; git -C "$FAST" commit -qm "$1"; }
 publish() { git -C "$FAST" push -q origin main 2>/dev/null; }
@@ -315,6 +323,8 @@ slow update --check --from "$DRIVE/images"
 slow update --from "$DRIVE/images"; code=$?
 check "the server starts it and builds nothing" '[ $code -eq 0 ] && grep -q "docker tag purrlor-server:pushed purrlor-purrlor:latest" "$LOG" && grep -q "compose .* up -d" "$LOG" && ! grep -q " build" "$LOG"'
 check "and brings what streams need, switched off" '[ "$(grep -cx "COMPOSE_PROFILES=streams\|PURRLOR_STREAMS_START=off\|PURRLOR_STREAMS=rtmp://chat.example/live\|PURRLOR_RTMP_PORT=1935" "$WORK/env5")" = 4 ] && grep -q "under Server admin" <<<"$out"'
+check "and terms to write one's own in" '[ -f "$SLOW/crates/deploy/custom/terms.html" ] && grep -q "still the sample" <<<"$out"'
+echo "<main>slow terms</main>" > "$SLOW/crates/deploy/custom/terms.html"
 check "with the code it was made from, and not what came after" '[ "$(head_of "$SLOW")" = "$(sed -n s/^commit=//p "$DRIVE/images/image.txt")" ] && [ "$(head_of "$SLOW")" != "$(head_of "$FAST")" ]'
 slow update --check; code=$?; check "nothing newer on the drive" '[ $code -eq 0 ] && grep -q "Up to date" <<<"$out"'
 sed -i "s/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=https,calls/" "$WORK/env5"; secret="$(grep MEDIAMTX_SECRET "$WORK/env5")"
@@ -351,6 +361,28 @@ shared "$SLOW"; code=$?; check "again: nothing new to load" '[ $code -eq 0 ] && 
 # Even where the older ones look newer, or as old: some systems tell files apart by the second only.
 for word in five six; do touch -t 203001010000 "$DRIVE"/images/purrlor-server-* "$SLOW"/images/purrlor-server-*; commit "$word"; publish; push_it; shared "$SLOW"; done
 check "two images are kept, and the new one always" '[ "$(find "$SLOW/images" -name "purrlor-server-*" | wc -l)" -eq 2 ] && [ -f "$SLOW/images/purrlor-server-$(head_of "$FAST" | cut -c1-12).tar.gz" ]'
+
+check "no update touched the terms" 'grep -q "slow terms" "$SLOW/crates/deploy/custom/terms.html"'
+
+# --- the terms of the Purrlor before this one -----------------------------------------------------
+
+# bring FILE -> as import.sh does it with the terms in a backup, by the plainest sh there is.
+bring() { out="$(cd "$REPO/deploy" && umask 077 && sh -euc 'DIR=$PWD; . "$DIR/terms.sh"; terms_bring "$1"' sh "$1" 2>&1)"; }
+rm -r "${REPO:?}/deploy/custom"
+bring "$WORK/none.html"; code=$?
+check "none came: the sample, and it says so" '[ $code -eq 0 ] && cmp -s "$TERMS" "$REPO/deploy/terms.html" && grep -q "still the sample" <<<"$out"'
+bring "$HERE/../../apps/web/public/terms.html"; code=$?
+check "its sample isn't taken for terms" '[ $code -eq 0 ] && cmp -s "$TERMS" "$REPO/deploy/terms.html"'
+echo "<main>old terms v1</main>" > "$WORK/old.html"
+bring "$WORK/old.html"; code=$?
+check "its own terms come along, and it says to read them again" '[ $code -eq 0 ] && cmp -s "$TERMS" "$WORK/old.html" && [ "$(stat -c %a "$TERMS")" = 644 ] && grep -q "Read them again" <<<"$out"'
+echo "<main>old terms v2</main>" > "$WORK/old.html"
+bring "$WORK/old.html"
+check "newer ones too, with the next import" 'grep -q "old terms v2" "$TERMS"'
+echo "<main>new terms</main>" > "$TERMS"; echo "<main>old terms v3</main>" > "$WORK/old.html"
+bring "$WORK/old.html"; code=$?
+check "but never over what was written here" '[ $code -eq 0 ] && grep -q "new terms" "$TERMS" && grep -q "stay behind" <<<"$out"'
+check "import.sh does this" 'grep -q "^terms_bring \"\$work/terms.html\"" "$HERE/../deploy/import.sh"'
 
 # --- people --------------------------------------------------------------------------------------
 

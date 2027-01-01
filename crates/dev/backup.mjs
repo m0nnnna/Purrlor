@@ -34,7 +34,7 @@ const envFile = join(work, '.env');
 writeFileSync(envFile, `${Object.entries(ports).map(([key, value]) => `${key}=${value}`).join('\n')}\nPURRLOR_ORIGIN=${origin}\nPURRLOR_BUILD_JOBS=5\n`);
 const env = {
   ...process.env, PATH: `${stubs}:${process.env.PATH}`, STUB_LOG: join(work, 'systemctl.log'), COMPOSE_PROJECT_NAME: project,
-  PURRLOR_ENV_FILE: envFile, PURRLOR_BACKUP_DIR: join(work, 'backups'), PURRLOR_STATE_DIR: state, PURRLOR_SYSTEMD_DIR: units, PURRLOR_CRON_D: join(work, 'no-cron'), PURRLOR_BIN_DIR: bin, PURRLOR_NO_ROOT: '1',
+  PURRLOR_ENV_FILE: envFile, PURRLOR_BACKUP_DIR: join(work, 'backups'), PURRLOR_STATE_DIR: state, PURRLOR_SYSTEMD_DIR: units, PURRLOR_CRON_D: join(work, 'no-cron'), PURRLOR_BIN_DIR: bin, PURRLOR_NO_ROOT: '1', PURRLOR_CUSTOM_DIR: join(work, 'custom'),
 };
 // Nothing from this shell may stand in for a setting.
 for (const name of Object.keys(env)) if (/^(DATABASE_URL|POSTGRES_PASSWORD)$/.test(name)) delete env[name];
@@ -79,6 +79,14 @@ try {
   assert.ok(existsSync(join(units, 'purrlor-next-backup.timer')));
   assert.ok(!installed.includes(password) && !installed.includes(setting('POSTGRES_PASSWORD')), 'no secret is printed');
   say('installed beside another purrlor');
+
+  // The server's own terms, which another user than the one who writes them has to be able to read.
+  const terms = async () => (await get('/terms.html')).text();
+  assert.match(installed, /Terms of Service are still the sample/);
+  assert.match(await terms(), /still using the sample terms/);
+  writeFileSync(join(env.PURRLOR_CUSTOM_DIR, 'terms.html'), '<main>Be kind to cats</main>');
+  assert.equal(await terms(), '<main>Be kind to cats</main>');
+  say('terms of its own, at once');
 
   const secrets = ['POSTGRES_PASSWORD', 'PURRLOR_LIVEKIT_SECRET', 'PURRLOR_MEDIAMTX_SECRET'].map(setting);
   assert.ok(secrets.every((secret) => secret?.length === 64));
@@ -147,6 +155,9 @@ try {
   // All of it gone: the database, the keys and the files.
   await page.context().close();
   compose(['down', '--volumes']);
+  rmSync(env.PURRLOR_CUSTOM_DIR, { recursive: true });
+  // Or Docker makes it, as root.
+  mkdirSync(env.PURRLOR_CUSTOM_DIR);
   run('docker', ['volume', 'inspect', `${project}_database`], { fails: true });
   compose(['up', '-d', '--wait', 'postgres', 'purrlor']);
   for (let tries = 0; !(await get('/healthz').catch(() => null))?.ok; tries++) {
@@ -159,6 +170,7 @@ try {
   const restored = purrlor(['restore', file, '--yes']);
   assert.match(restored, /Saved how things were/);
   assert.deepEqual(await picture(), before);
+  assert.equal(await terms(), '<main>Be kind to cats</main>');
   assert.match(purrlor(['pages', 'list']), /pepper/);
   assert.match(purrlor(['audit']), /asked to/);
   assert.match(purrlor(['user', 'list']), /luna[\s\S]*pepper|pepper[\s\S]*luna/);

@@ -3,7 +3,9 @@ use dioxus::prelude::*;
 use purrlor_core::protocol::Code;
 use serde_json::{Value, json};
 
-use crate::{host, state::{At, use_app}, ui::{Field, Icon}, words};
+#[cfg(target_family = "wasm")]
+use crate::terms::Terms;
+use crate::{host, state::{At, use_app}, terms::Agreed, ui::{Field, Icon}, words};
 
 /// The frame around all of these.
 #[component]
@@ -35,6 +37,7 @@ pub fn SignIn(onin: EventHandler<()>, #[props(default)] making: bool, onback: Op
     let (name, mut password) = (use_signal(String::new), use_signal(String::new));
     let mut wrong = use_signal(String::new);
     let mut busy = use_signal(|| false);
+    let mut terms = use_signal(|| false);
     // What the second step can be, and the ticket for it.
     let mut second = use_signal(|| None::<(Vec<String>, String)>);
     let server = use_resource(|| async { host::request("GET", "server", None).await.unwrap_or_default() });
@@ -128,6 +131,10 @@ pub fn SignIn(onin: EventHandler<()>, #[props(default)] making: bool, onback: Op
             if let Some(onback) = onback {
                 button { class: "link", r#type: "button", onclick: move |_| onback.call(()), "Back to reading" }
             }
+            Agreed { lead: if making() { "By making an account you agree to this server's" } else { "By signing in you agree to this server's" }, onread: move |()| terms.set(true) }
+        }
+        if terms() {
+            Terms { onclose: move |()| terms.set(false) }
         }
     }
 }
@@ -280,6 +287,10 @@ pub fn PickServer(onin: EventHandler<()>) -> Element {
                     p { class: "wrong", role: "alert", "{wrong}" }
                 }
                 button { class: "main", disabled: waiting() || server().trim().is_empty(), "Open the browser" }
+            }
+            // The page to sign in or up on has them too. Here it isn't known yet whether a server answers there.
+            if !server().trim().is_empty() {
+                Agreed { lead: "By signing in you agree to that server's", onread: move |()| host::leave_for(&format!("{}/terms.html", host::address(&server()))) }
             }
         }
     }
