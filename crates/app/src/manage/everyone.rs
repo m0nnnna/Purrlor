@@ -76,7 +76,7 @@ pub fn Emotes() -> Element {
                     rsx! {
                         ul { key: "{by}", class: "things", "aria-label": "Emotes of {name}",
                             li {
-                                div { b { "{name}" } small { "{all.len()}" } }
+                                div { b { "{name}" } small { if all.len() == 1 { "1 emote" } else { "{all.len()} emotes" } } }
                                 if own {
                                     button { class: "link", r#type: "button", "aria-label": if may { "Stop {who} from sharing" } else { "Let {who} share" }, onclick: move |_| change.call(("PUT", format!("admin/sharing/{who}"), json!({ "share": !may }))), if may { "No more from them" } else { "Let them share" } }
                                 }

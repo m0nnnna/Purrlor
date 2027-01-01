@@ -278,7 +278,7 @@ macro_rules! followed {
                     cross join lateral (select p.n, p.id, p.account from posts p where p.space = s.space and p.n < $2", $only, " and ", seen!("p", "$1"), " and ", heeds!("$1", "p.account"), " order by p.n desc limit $3) x where s.account = $1
                 union
                 select x.* from space_follows s
-                    cross join lateral (select p.n, p.id, p.account from posts p where p.of_space = s.space and p.n < $2", $only, " and ", seen!("p", "$1"), " and ", heeds!("$1", "p.account"), " order by p.n desc limit $3) x where s.account = $1
+                    cross join lateral (select p.n, p.id, p.account from posts p where p.of_space = s.space and p.n < $2", $only, " and not p.shut and ", heeds!("$1", "p.account"), " order by p.n desc limit $3) x where s.account = $1
              ) found order by n desc limit $3"
         )
     };

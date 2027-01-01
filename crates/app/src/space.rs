@@ -87,10 +87,13 @@ fn Overview(space: Id) -> Element {
                 button { class: "main", disabled: same || name().trim().is_empty(), "Save" }
             }
             if there.space.public {
-                Switch {
-                    label: "Show its posts to people who aren't in it", on: there.space.open,
-                    hint: "What is posted here from now on can be read and followed by everyone with an account, also on servers this one is connected to. Only members answer. What was posted before stays for members, and so does everything once you turn this off.",
-                    onchange: move |open| async move { app.settle(Action::SpaceOpen { space, open }).await; },
+                // In a box of its own, or it is squeezed when the window is low.
+                div {
+                    Switch {
+                        label: "Show its posts to people who aren't in it", on: there.space.open,
+                        hint: "What is posted here from now on can be read and followed by everyone with an account, also on servers this one is connected to. Only members answer. What was posted before stays for members, and so does everything once you turn this off.",
+                        onchange: move |open| async move { app.settle(Action::SpaceOpen { space, open }).await; },
+                    }
                 }
             }
         } else {

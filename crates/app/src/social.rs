@@ -853,9 +853,9 @@ pub fn answered_in(post: &Post) -> Audience {
     post.space().map_or(post.audience, Audience::Space)
 }
 
-/// Whether a Space's posts show in one's feed. Also of one that isn't one's own, but shows them.
+/// Whether a Space's posts show in one's feed. Also of one that isn't one's own, but shows them: in the menu of a post it says which.
 #[component]
-pub fn FollowSpace(space: InSpace, #[props(default)] server: Option<String>) -> Element {
+pub fn FollowSpace(space: InSpace, #[props(default)] server: Option<String>, #[props(default)] named: bool) -> Element {
     let app = use_app();
     let social = use_social();
     let addresses = use_context::<files::Addresses>();
@@ -866,17 +866,21 @@ pub fn FollowSpace(space: InSpace, #[props(default)] server: Option<String>) -> 
         }
     });
     let Some(following) = social.follows.read().as_ref().map(|follows| follows.spaces.contains(&space.id)) else { return rsx! {} };
+    let called = if space.name.is_empty() { "its Space".to_owned() } else { space.name.clone() };
     rsx! {
-        button { class: "link follow", r#type: "button", disabled: busy(), title: if following { "Its posts show in your feed. Press to stop." } else { "Show its posts in your feed" }, "aria-pressed": if following { "true" } else { "false" },
+        button { class: if !named { "link follow" }, r#type: "button", disabled: busy(), title: if following { "Its posts show in your feed. Press to stop." } else { "Show its posts in your feed" }, "aria-pressed": if following { "true" } else { "false" },
             onclick: move |_| {
                 let (space, server) = (space.clone(), server.clone());
-                async move {
-                    busy.set(true);
+                busy.set(true);
+                // A menu goes as soon as something in it is pressed, and this with it.
+                dioxus::core::spawn_forever(async move {
                     social.follow_space(app, space, server, !following).await;
-                    busy.set(false);
-                }
+                    if let Ok(mut busy) = busy.try_write() {
+                        *busy = false;
+                    }
+                });
             },
-            if following { "In your feed" } else { "Add to your feed" }
+            if named { if following { "Stop following {called}" } else { "Follow {called}" } } else if following { "In your feed" } else { "Add to your feed" }
         }
     }
 }

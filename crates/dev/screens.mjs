@@ -5503,6 +5503,132 @@ const parts = {
     await aspen.getByText('You share 0 of 50.').waitFor();
   },
 
+  /** Who sees a post: people who are signed in and nobody else, and what a Space shows to people who aren't in it. A warning
+   *  in one's own words, threads that tell whoever wrote in them, and someone who looks after the shared emotes. */
+  async audiences() {
+    const quill = await signUp('quillwort');
+    await makeSpace(quill, 'Quay');
+    const link = await invite(quill);
+    const member = await signUp('quamash');
+    await join_(member, link);
+    const outside = await signUp('quassia');
+    const visitor = await device('a visitor');
+    const more = async (page, text, what) => {
+      await post(page, text).getByRole('button', { name: 'More', exact: true }).click();
+      await page.getByRole('group', { name: 'More' }).getByRole('button', { name: what, exact: true }).click();
+    };
+    const id = (text) => sql(`select id from posts where text = '${text}'`);
+
+    // For people who are signed in: the others are told nothing of it, not even by its address.
+    await quill.goto(`${origin}/everyone`);
+    await quill.locator('.column > .writer').getByLabel('Who sees it').selectOption({ label: 'People who are signed in' });
+    await quill.getByText('Not for the rest of the web.').waitFor();
+    await shot(quill, 'audience-signed-in');
+    await write(quill, 'Quay news for those with an account');
+    await write(quill, 'Quay news for the whole web', 'Everyone');
+    await eventually(() => id('Quay news for the whole web'), 'posted');
+    await outside.goto(`${origin}/everyone`);
+    await reach(outside, 'Quay news for those with an account');
+    await visitor.goto(`${origin}/feed`);
+    await reach(visitor, 'Quay news for the whole web');
+    assert.equal(await visitor.getByText('Quay news for those with an account').count(), 0);
+    await visitor.goto(`${origin}/p/${id('Quay news for those with an account')}`);
+    await visitor.getByRole('heading', { name: 'Sign in to see this page' }).waitFor();
+
+    // A warning takes the place of everything behind it, also in notifications. Begun without words it isn't sent.
+    const writer = quill.locator('.column > .writer');
+    await button(writer, 'Content warning').click();
+    await writer.locator('textarea').fill('The ferry sinks @quassia');
+    await button(writer, 'Post').click();
+    await wait(300);
+    assert.equal(id('The ferry sinks @quassia'), '');
+    await field(writer, 'What you warn of').fill('how the film ends');
+    await shot(quill, 'warning-written');
+    await button(writer, 'Post').click();
+    await eventually(() => id('The ferry sinks @quassia'), 'posted with its warning');
+    await outside.goto(`${origin}/p/${id('The ferry sinks @quassia')}`);
+    const plate = outside.getByRole('button', { name: /Content warning: how the film ends/ });
+    await plate.waitFor();
+    assert(!(await outside.locator('body').innerText()).includes('ferry'), 'nothing of it is in the page');
+    await shot(outside, 'warning-covered');
+    await plate.click();
+    await post(outside, 'The ferry sinks').waitFor();
+    await button(outside, 'CW. Cover it again').click();
+    await plate.waitFor();
+    await outside.goto(`${origin}/activity`);
+    await outside.getByText('mentioned you').first().waitFor();
+    assert(!(await outside.locator('main').innerText()).includes('ferry'), 'nor among what others did');
+
+    // A Space keeps its posts to itself until its managers say otherwise, and what was there then stays inside.
+    const space = sql("select id from spaces where name = 'Quay'");
+    await quill.goto(`${origin}/everyone`);
+    await write(quill, 'Only the Quay hears this', 'Quay');
+    await quill.goto(`${origin}/s/${space}/${sql(`select id from channels where space = '${space}' and name = 'general'`)}`);
+    await quill.locator('.channels .title').click();
+    const settings = quill.getByRole('dialog');
+    const shows = settings.getByRole('switch', { name: /^Show its posts to people who aren't in it/ });
+    assert.equal(await shows.count(), 0, 'nobody may join it yet');
+    await settings.getByLabel(/^Anyone may join/).click();
+    await button(settings, 'Save').click();
+    await shows.click();
+    await eventually(() => sql(`select open_posts from spaces where id = '${space}'`) === 't', 'open');
+    await shot(quill, 'space-open');
+    await quill.goto(`${origin}/everyone`);
+    await write(quill, 'The Quay is open', 'Quay');
+    await eventually(() => id('The Quay is open'), 'posted there');
+
+    // Someone who isn't in it finds the Space, follows it, and reads what it shows.
+    await outside.goto(origin);
+    await button(outside, 'Home').click();
+    const tile = outside.locator('.to-join', { hasText: 'Quay' });
+    await button(tile, 'Add to your feed').click();
+    await button(tile, 'In your feed').waitFor();
+    await shot(outside, 'space-followed');
+    await outside.goto(`${origin}/following`);
+    await reach(outside, 'The Quay is open');
+    await post(outside, 'The Quay is open').getByText('Quay, and people who are signed in').waitFor();
+    assert.equal(await outside.getByText('Only the Quay hears this').count(), 0);
+    assert(await post(outside, 'The Quay is open').getByRole('button', { name: /^Like/ }).isDisabled(), 'only members like it');
+    await shot(outside, 'space-post-outside');
+    await outside.goto(`${origin}/p/${id('The Quay is open')}`);
+    await outside.getByText('Only people who are in the Space can comment.').waitFor();
+    await visitor.goto(`${origin}/p/${id('The Quay is open')}`);
+    await visitor.getByRole('heading', { name: 'Sign in to see this page' }).waitFor();
+    await outside.goto(`${origin}/following`);
+    await more(outside, 'The Quay is open', 'Stop following Quay');
+    await eventually(() => sql(`select count(*) from space_follows f join accounts a on a.id = f.account where a.name = 'quassia'`) === '0', 'followed no more');
+
+    // Whoever wrote in a thread hears of the next answer in it.
+    const open = id('The Quay is open');
+    const first = sql(`insert into comments (id, post, n, account, at, text) select gen_random_uuid(), '${open}', 1, id, 1, 'Ahoy' from accounts where name = 'quamash' returning id`).split('\n')[0];
+    sql(`insert into comments (id, post, n, account, at, text, reply) select gen_random_uuid(), '${open}', 2, id, 2, 'Ahoy to you', '${first}' from accounts where name = 'quillwort'`);
+    const third = await signUp('quercus');
+    await join_(third, link);
+    await third.goto(`${origin}/p/${open}`);
+    await button(third.locator('.comment', { hasText: 'Ahoy to you' }), 'Answer quillwort').click();
+    const box = third.locator('.writer', { hasText: 'Answering quillwort' });
+    await box.locator('textarea').fill('Three cheers');
+    await button(box, 'Send').click();
+    await member.goto(`${origin}/activity`);
+    await member.getByText('answered in a thread you’re in').waitFor();
+
+    // Someone an admin lets look after the emotes does it in their settings.
+    sql("update accounts set admin = true where name = 'quillwort'");
+    sql(`insert into server_emotes (id, account, by, name, media, used, at) select gen_random_uuid(), a.id, '@quassia:' || '${new URL(origin).hostname}', 'quack', repeat('a', 64), 'both', 1 from accounts a where a.name = 'quassia'`);
+    await quill.goto(`${origin}/admin/emotes`);
+    await field(quill, 'Their name').fill('quamash');
+    await button(quill, 'Let them look after the emotes').click();
+    await button(quill, 'quamash no longer looks after them').waitFor();
+    await shot(quill, 'emotes-keepers');
+    await member.goto(origin);
+    await you(member, 'Settings');
+    await member.getByRole('tab', { name: 'Emotes' }).click();
+    await button(member, 'Remove all emotes of quassia').click();
+    await shot(member, 'emotes-kept');
+    await button(member.getByRole('dialog', { name: /Remove all emotes of/ }), 'Remove all').click();
+    await eventually(() => sql("select count(*) from server_emotes where name = 'quack'") === '0', 'all of them are gone');
+  },
+
   /** What is NOT SAFE FOR WORK: marked by whoever wrote it, by a moderator, or by someone for themselves, and posts that are hidden. */
   /** What goes wrong in a browser reaches the admin, who also takes a file down, gives it back, and deletes it. */
   async health() {

@@ -6,7 +6,7 @@ use purrlor_core::{Pending, Status, now, protocol::{Action, Answer, Audience, Id
 use serde_json::json;
 
 use crate::{
-    chat::Text, people::FollowButton, embeds::Embeds, files::Files, host, mentions::Marks, page, social::{Face, To, Who, allowed, answered_in, audience_name, audiences, home, is_bare, profile_of, use_social, visiting, who_sees, with_waiting},
+    chat::Text, people::FollowButton, embeds::Embeds, files::Files, host, mentions::Marks, page, social::{Face, FollowSpace, To, Who, allowed, answered_in, audience_name, audiences, home, is_bare, profile_of, use_social, visiting, who_sees, with_waiting},
     state::{App, Ask, At, Open, use_app}, ui::{Dialog, Icon, Spinner}, video::{InPost, Player, views}, words, write::{Compose, Edit}, nsfw::{self, Plate, Tag, use_covers},
 };
 
@@ -192,7 +192,6 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
     let original = post.original.clone();
     let (audience, shared) = (if space && !inside { Audience::SignedIn } else { post.audience }, post.clone());
     let follows = post.open.clone().filter(|open| app.place(open.id).is_none());
-    let following = follows.as_ref().is_some_and(|open| social.follows.read().as_ref().is_some_and(|follows| follows.spaces.contains(&open.id)));
     let (again, edited) = (post.clone(), post.clone());
     rsx! {
         if let (Some(video), Some(file), true) = (post.video.as_deref(), post.files.first(), full) {
@@ -299,17 +298,7 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
                     }
                     button { r#type: "button", onclick: move |_| { page::call("copy", &[json!(format!("{}{}", host::origin(), At::Post(id).path()))]); app.say("Copied."); }, "Copy the link" }
                     if let Some(space) = follows.as_deref() {
-                        button { r#type: "button",
-                            onclick: {
-                                let (space, server) = (space.clone(), post.by.name.split_once(':').map(|(_, server)| server.to_owned()));
-                                move |_| {
-                                    let (space, server) = (space.clone(), server.clone());
-                                    spawn(async move { social.follow_space(app, space, server, !following).await });
-                                }
-                            },
-                            if following { "Stop following " } else { "Follow " }
-                            if space.name.is_empty() { "its Space" } else { "{space.name}" }
-                        }
+                        FollowSpace { space: space.clone(), server: post.by.name.split_once(':').map(|(_, server)| server.to_owned()), named: true }
                     }
                     if may_edit {
                         button {
