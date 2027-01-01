@@ -21,6 +21,7 @@ pub async fn serve(db: &PgPool) -> Server {
 pub async fn serve_with(db: &PgPool, change: impl FnOnce(&mut Config)) -> Server {
     let mut config = Config {
         calls_on: true,
+        previews_on: true,
         streams_on: true,
         domain: "purr.example".into(),
         origin: "http://localhost:8080".parse().unwrap(),

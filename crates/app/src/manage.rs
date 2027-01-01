@@ -264,6 +264,7 @@ fn Set(now: Value, onchange: EventHandler<()>) -> Element {
     let (address, kbps, most) = (use_signal(|| shown("stream_address")), use_signal(|| shown("stream_kbps")), use_signal(|| shown("streams_most")));
     let (uplink, hours, room) = (use_signal(|| shown("uplink_mbps")), use_signal(|| shown("replay_hours")), use_signal(|| shown("replays_gb")));
     let projects = use_signal(|| shown("bug_projects"));
+    let (videos, longest) = (use_signal(|| shown("videos_most")), use_signal(|| shown("stream_hours")));
     let (mut code, mut server) = (use_signal(|| shown("sign_up_code")), use_signal(|| shown("mail_server")));
     let (user, password, from) = (use_signal(|| shown("mail_user")), use_signal(|| shown("mail_password")), use_signal(|| shown("mail_from")));
     let to = use_signal(String::new);
@@ -301,18 +302,18 @@ fn Set(now: Value, onchange: EventHandler<()>) -> Element {
     };
     let files = move |event: FormEvent| {
         event.prevent_default();
-        match (number(&upload.peek(), 1, 4096), number(&video.peek(), 1, 4096)) {
-            (Some(upload), Some(video)) => change.call(json!({ "upload_mb": upload, "video_mb": video })),
-            _ => app.say_bad("Both are whole numbers from 1 to 4096."),
+        match (number(&upload.peek(), 1, 4096), number(&video.peek(), 1, 4096), number(&videos.peek(), 1, 100_000)) {
+            (Some(upload), Some(video), Some(videos)) => change.call(json!({ "upload_mb": upload, "video_mb": video, "videos_most": videos })),
+            _ => app.say_bad("Sizes are whole numbers from 1 to 4096, and videos from 1 to 100000."),
         }
     };
     let streams = move |event: FormEvent| {
         event.prevent_default();
-        let numbers = (number(&kbps.peek(), 500, 100_000), number(&most.peek(), 1, 100), number(&uplink.peek(), 1, 100_000), number(&hours.peek(), 0, 8760), number(&room.peek(), 0, 100_000));
-        let (Some(kbps), Some(most), Some(uplink), Some(hours), Some(room)) = numbers else {
+        let numbers = (number(&kbps.peek(), 500, 100_000), number(&most.peek(), 1, 100), number(&uplink.peek(), 1, 100_000), number(&hours.peek(), 0, 8760), number(&room.peek(), 0, 100_000), number(&longest.peek(), 1, 720));
+        let (Some(kbps), Some(most), Some(uplink), Some(hours), Some(room), Some(longest)) = numbers else {
             return app.say_bad("One of these isn't a whole number in the range that is given.");
         };
-        change.call(json!({ "stream_address": address.peek().trim(), "stream_kbps": kbps, "streams_most": most, "uplink_mbps": uplink, "replay_hours": hours, "replays_gb": room }));
+        change.call(json!({ "stream_address": address.peek().trim(), "stream_kbps": kbps, "streams_most": most, "uplink_mbps": uplink, "replay_hours": hours, "replays_gb": room, "stream_hours": longest }));
     };
     let hint = |answers: &Value, program: &str, on: bool| match answers {
         Value::Null => format!("{program} isn't installed beside this server. Run its installer again to add it."),
@@ -363,9 +364,14 @@ fn Set(now: Value, onchange: EventHandler<()>) -> Element {
                     Field { label: "Largest file, in MB", value: upload, numeric: true }
                     Field { label: "Largest video, in MB", value: video, numeric: true }
                 }
+                Field { label: "Videos one person can have", value: videos, numeric: true }
                 p { class: "quiet", "If nginx or something else is in front of the server, it has to let files of this size through too." }
                 button { class: "wide", "Save" }
             }
+        }
+        section { "aria-label": "Links",
+            h3 { "Links" }
+            Switch { label: "Show what links lead to", hint: "This server looks at each link that people send, for its title and picture. Off, it asks no other site anything, and links stay as they are typed. What is shown already stays.", on: on(&had, "previews"), onchange: move |on| change.call(json!({ "previews": on })) }
         }
         section { "aria-label": "Bug reports",
             h3 { "Bug reports" }
@@ -388,6 +394,7 @@ fn Set(now: Value, onchange: EventHandler<()>) -> Element {
                         Field { label: "Streams at once (1 to 100)", value: most, numeric: true }
                         Field { label: "Most kbps for one stream", value: kbps, numeric: true }
                     }
+                    Field { label: "Longest stream, in hours (1 to 720)", value: longest, numeric: true }
                     Field { label: "This server's upload speed, in Mbps", value: uplink, numeric: true, hint: "Viewers stop being let in before streams use more than 70% of it." }
                     div { class: "pair",
                         Field { label: "Keep replays for this many hours", value: hours, numeric: true, hint: "0 keeps none." }
@@ -502,6 +509,7 @@ fn Someone(person: Value, own: bool, onask: EventHandler<Sure>) -> Element {
     let mut open = use_signal(|| false);
     let name = text(&person, "name").to_owned();
     let (admin, gone, hidden) = (on(&person, "admin"), on(&person, "gone"), on(&person, "hidden"));
+    let shut = on(&person, "shut");
     let mut about = Vec::new();
     if gone {
         about.push("deactivated".to_owned());
@@ -516,6 +524,8 @@ fn Someone(person: Value, own: bool, onask: EventHandler<Sure>) -> Element {
     }
     if hidden {
         about.push("page hidden".into());
+    } else if shut {
+        about.push("page not for visitors".into());
     }
     let since = when(person["made"].as_i64().unwrap_or(0));
     let ask = {
@@ -560,6 +570,11 @@ fn Someone(person: Value, own: bool, onask: EventHandler<Sure>) -> Element {
                         if hidden {
                             {entry("unhide", "Show page", "Show the page of {} again?", "Everyone sees it again, and people who aren't signed in do if they have it switched on.", false)}
                         } else if !gone {
+                            if shut {
+                                {entry("on", "Page for visitors again", "Let visitors see the page of {} again?", "Their own switch decides again whether people who aren't signed in see it.", false)}
+                            } else {
+                                {entry("off", "Page not for visitors", "Keep the page of {} from visitors?", "People who aren't signed in don't see it, whatever its owner's switch says. Everyone who is signed in does, and their public posts stay public.", false)}
+                            }
                             {entry("hide", "Hide page", "Hide the page of {}?", "Nobody else sees it, only a plain profile, and nothing of theirs is shown to people who aren't signed in. Their profile tells them.", false)}
                         }
                         if !gone && !own {

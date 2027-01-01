@@ -291,9 +291,10 @@ pub fn EditProfile(#[props(default)] page: bool, #[props(default)] look: Option<
 fn PublicSwitch() -> Element {
     let app = use_app();
     let mut on = use_signal(|| None::<bool>);
-    let mut busy = use_signal(|| false);
+    let (mut busy, mut shut) = (use_signal(|| false), use_signal(|| false));
     use_future(move || async move {
         if let Ok(answer) = host::request("GET", "auth/public-page", None).await {
+            shut.set(answer["shut"] == true);
             on.set(answer["on"].as_bool());
         }
     });
@@ -301,7 +302,7 @@ fn PublicSwitch() -> Element {
     let url = app.account().map(|account| format!("{}{}", host::origin(), At::Person(handle(&account.name, &home(app))).path())).unwrap_or_default();
     // The posts are said first when there's an address, so that it ends the text and is copied without anything after it.
     let posts = "Your public posts, with your picture and name, are public either way.";
-    let said = if now { format!("{posts} Anyone with the link can see your page, bio and banner: {url}") } else { format!("Off: signed-out visitors see “Sign in to see this page”. People signed in to Purrlor can always open it. {posts}") };
+    let said = if shut() { "An admin of this server keeps your page from people who aren’t signed in, whatever this says.".into() } else if now { format!("{posts} Anyone with the link can see your page, bio and banner: {url}") } else { format!("Off: signed-out visitors see “Sign in to see this page”. People signed in to Purrlor can always open it. {posts}") };
     rsx! {
         Switch {
             label: "Show my page to people who aren’t signed in",

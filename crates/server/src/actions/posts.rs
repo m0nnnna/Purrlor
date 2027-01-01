@@ -1,7 +1,7 @@
 //! Posts, comments, likes, follows and profiles.
 use std::collections::{BTreeMap, BTreeSet};
 
-use purrlor_protocol::{Audience, Background, Happened, MAX_BIO, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_FOLLOWS, MAX_PEOPLE, MAX_POST_FILES, MAX_SIGNATURE, MAX_TITLE, MAX_VIDEOS, Nsfw, Page, PageBlock, PageStyle, Person, Shows, TAG_SCALE, Tagged, MAX_TAGGED, Taking, Told, Video, VideoChange, text::Mention};
+use purrlor_protocol::{Audience, Background, Happened, MAX_BIO, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_FOLLOWS, MAX_PEOPLE, MAX_POST_FILES, MAX_SIGNATURE, MAX_TITLE, Nsfw, Page, PageBlock, PageStyle, Person, Shows, TAG_SCALE, Tagged, MAX_TAGGED, Taking, Told, Video, VideoChange, text::Mention};
 
 use super::*;
 use crate::{pages, posts::{audience, heeds, seen, sees}};
@@ -256,7 +256,7 @@ impl Doing<'_> {
                 // So that two at once are counted one after the other.
                 self.write.lock(LogId::Account(self.who.account)).await?;
                 let count: i64 = sqlx::query_scalar("select count(*) from posts where account = $1 and title is not null").bind(me).fetch_one(self.write.db()).await?;
-                if count >= MAX_VIDEOS {
+                if count >= i64::from(self.app.settings.now().videos_most) {
                     return Err(Code::TooLarge.into());
                 }
                 Some((named, video.duration as i32, self.thumbnail(video.thumbnail).await?))

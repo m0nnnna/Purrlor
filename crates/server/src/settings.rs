@@ -29,6 +29,9 @@ struct Kept {
     replay_hours: Option<i32>,
     replays_gb: Option<i32>,
     bug_projects: Option<String>,
+    previews: Option<bool>,
+    videos_most: Option<i32>,
+    stream_hours: Option<i32>,
 }
 
 /// What counts now.
@@ -49,6 +52,10 @@ pub struct Now {
     pub mediamtx: Option<Arc<Mediamtx>>,
     /// What bugs can be reported of. With none, nobody can report any.
     pub bug_projects: Vec<String>,
+    /// Whether this server looks at what links lead to, for anyone.
+    pub previews: bool,
+    /// The most videos one person may have.
+    pub videos_most: u32,
 }
 
 impl Now {
@@ -71,6 +78,7 @@ impl Now {
             set.address = kept.stream_address.unwrap_or(set.address);
             set.bitrate = number(kept.stream_kbps, set.bitrate);
             set.uplink = number(kept.uplink_mbps, set.uplink);
+            set.longest = number(kept.stream_hours, 0).checked_mul(60 * 60).filter(|seconds| *seconds > 0).map_or(set.longest, |seconds| Duration::from_secs(seconds.into()));
             set.most = kept.streams_most.and_then(|most| usize::try_from(most).ok()).unwrap_or(set.most);
             set.keep = kept.replay_hours.and_then(|hours| u64::try_from(hours).ok()).map_or(set.keep, |hours| Duration::from_secs(hours * 60 * 60));
             set.room = kept.replays_gb.and_then(|room| u64::try_from(room).ok()).map_or(set.room, |room| room << 30);
@@ -93,6 +101,8 @@ impl Now {
             streams: mediamtx.is_some() && kept.streams.unwrap_or(config.streams_on),
             mediamtx,
             bug_projects,
+            previews: kept.previews.unwrap_or(config.previews_on),
+            videos_most: kept.videos_most.and_then(|most| u32::try_from(most).ok()).unwrap_or(config.limits.videos),
         }
     }
 }
@@ -128,7 +138,7 @@ impl Settings {
 }
 
 async fn read(config: &Config, db: &PgPool) -> sqlx::Result<Now> {
-    let kept: Kept = sqlx::query_as("select sign_up, sign_up_code, sign_up_email, mail_server, mail_user, mail_password, mail_from, upload_mb, video_mb, calls, streams, stream_address, stream_kbps, streams_most, uplink_mbps, replay_hours, replays_gb, bug_projects from settings").fetch_one(db).await?;
+    let kept: Kept = sqlx::query_as("select sign_up, sign_up_code, sign_up_email, mail_server, mail_user, mail_password, mail_from, upload_mb, video_mb, calls, streams, stream_address, stream_kbps, streams_most, uplink_mbps, replay_hours, replays_gb, bug_projects, previews, videos_most, stream_hours from settings").fetch_one(db).await?;
     Ok(Now::of(config, kept))
 }
 
@@ -155,6 +165,9 @@ pub struct Shown {
     pub replay_hours: u32,
     pub replays_gb: u32,
     pub bug_projects: String,
+    pub previews: bool,
+    pub videos_most: u32,
+    pub stream_hours: u32,
 }
 
 /// Stands for the password that is kept.
@@ -184,6 +197,9 @@ pub fn shown(app: &App) -> Shown {
         replay_hours: streams.map_or(0, |set| small(set.keep.as_secs() / 3600)),
         replays_gb: streams.map_or(0, |set| small(set.room >> 30)),
         bug_projects: now.bug_projects.join(", "),
+        previews: now.previews,
+        videos_most: now.videos_most,
+        stream_hours: streams.map_or(0, |set| small(set.longest.as_secs() / 3600)),
     }
 }
 
@@ -202,7 +218,7 @@ pub async fn change(app: &App, new: serde_json::Map<String, serde_json::Value>, 
     let mut new: Shown = serde_json::from_value(all).map_err(|_| Code::BadRequest)?;
     new.bug_projects = projects(&new.bug_projects).join(", ");
     let within = |value: u32, least: u32, most: u32| (least..=most).contains(&value);
-    if !within(new.upload_mb, 1, 4096) || !within(new.video_mb, 1, 4096) {
+    if !within(new.upload_mb, 1, 4096) || !within(new.video_mb, 1, 4096) || !within(new.videos_most, 1, 100_000) {
         return Err(Code::BadRequest.into());
     }
     for field in [&mut new.sign_up_code, &mut new.mail_server, &mut new.mail_user, &mut new.mail_from] {
@@ -227,7 +243,7 @@ pub async fn change(app: &App, new: serde_json::Map<String, serde_json::Value>, 
     if (new.calls && !calls) || (new.streams && !streams) {
         return Err(Code::NotFound.into());
     }
-    if streams && !(is_stream_address(&new.stream_address) && within(new.stream_kbps, 500, 100_000) && within(new.streams_most, 1, 100) && within(new.uplink_mbps, 1, 100_000) && new.replay_hours <= 8760 && new.replays_gb <= 100_000) {
+    if streams && !(is_stream_address(&new.stream_address) && within(new.stream_kbps, 500, 100_000) && within(new.streams_most, 1, 100) && within(new.uplink_mbps, 1, 100_000) && within(new.stream_hours, 1, 720) && new.replay_hours <= 8760 && new.replays_gb <= 100_000) {
         return Err(Code::BadRequest.into());
     }
 
@@ -257,6 +273,8 @@ pub async fn change(app: &App, new: serde_json::Map<String, serde_json::Value>, 
     put!(bug_projects, String, format!("projects for bug reports set to {}", if new.bug_projects.is_empty() { "none" } else { &new.bug_projects }));
     put!(upload_mb, i32, format!("largest file set to {} MB", new.upload_mb));
     put!(video_mb, i32, format!("largest video set to {} MB", new.video_mb));
+    put!(videos_most, i32, format!("videos for each person limited to {}", new.videos_most));
+    put!(previews, bool, format!("previews of links turned {}", switched(new.previews)));
     if calls {
         put!(calls, bool, format!("calls turned {}", switched(new.calls)));
     }
@@ -265,6 +283,7 @@ pub async fn change(app: &App, new: serde_json::Map<String, serde_json::Value>, 
         put!(stream_address, String, format!("streaming address set to {}", new.stream_address));
         put!(stream_kbps, i32, format!("streams limited to {} kbps", new.stream_kbps));
         put!(streams_most, i32, format!("streams at once set to {}", new.streams_most));
+        put!(stream_hours, i32, format!("the longest stream set to {} hours", new.stream_hours));
         put!(uplink_mbps, i32, format!("upload speed set to {} Mbps", new.uplink_mbps));
         put!(replay_hours, i32, format!("replays kept for {} hours", new.replay_hours));
         put!(replays_gb, i32, format!("replays limited to {} GB", new.replays_gb));

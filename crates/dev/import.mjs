@@ -167,7 +167,7 @@ try {
   counted('status texts', 1, 1);
   counted('page drafts', 1, 1);
   same(`select display, bio, color, avatar is not null, banner is not null, page is not null from profiles p join accounts a on a.id = p.account where a.name = 'mochi'`, ['Mochi the Cat|Naps a lot.|#ffb547|t|t|t'], 'the profile');
-  same(`select name, public_page, public_hidden from accounts where public_page or public_hidden or name like 'felix%' order by name`, ['felix_cat|f|f', 'luna|t|t', 'mochi|t|f'], 'whose page is public, and who is hidden');
+  same(`select name, public_page, public_hidden, page_shut from accounts where public_page or public_hidden or page_shut order by name`, ['felix_cat|t|f|t', 'luna|t|t|f', 'mochi|t|f|f'], 'whose page is public, who is hidden, and whose page an admin keeps from visitors');
   same(`select a.name, c.likes from comment_likes l join accounts a on a.id = l.account join comments c on c.id = l.comment`, ['felix_cat|1'], 'a like of a comment');
   same(`select p.text from profiles o join accounts a on a.id = o.account join posts p on p.id = o.pinned`, ['My very first post'], 'the post on top of a profile');
   same(`select count(*) from profiles p join accounts a on a.id = p.account where a.name like 'felix%' and avatar is not null`, ['0'], 'what was taken down stays away');

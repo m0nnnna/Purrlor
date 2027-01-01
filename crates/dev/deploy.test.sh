@@ -60,7 +60,7 @@ case "$1 $2" in
   "manifest inspect") [ -f "$STAND/registry/${3##*:}" ]; exit ;;
   "pull -q") mkdir -p "$STAND/pulled"; cp "$STAND/registry/${3##*:}" "$STAND/pulled/" 2>/dev/null && exit 0; echo "Error response from daemon: manifest unknown" >&2; exit 1 ;;
   "image inspect") case "$5" in *:sha-*) cat "$STAND/pulled/${5##*:}" 2>/dev/null ;; *:before) cat "$STAND/before" 2>/dev/null ;; *) cat "$STAND/label" 2>/dev/null ;; esac; exit ;;
-  "inspect -f") echo sha256:running; exit 0 ;;
+  "inspect -f") case "$3" in *RestartCount*) cat "$STAND/restarts" 2>/dev/null || echo 0 ;; *) echo sha256:running ;; esac; exit 0 ;;
   "tag sha256:running") cp "$STAND/running" "$STAND/before"; exit ;;
   "tag "*:latest) cp "$STAND/label" "$STAND/before" 2>/dev/null; exit ;;
   "tag "*:before) cp "$STAND/before" "$STAND/label"; exit ;;
@@ -105,6 +105,7 @@ echo "curl $*" >> "$LOG"
 case "$*" in *"/healthz") ! cmp -s "$STAND/running" "$STAND/broken" || exit 1 ;; esac
 case "$*" in
   *"/api/v1/live") printf '%s' "${LIVE:-101}" ;;
+  *"%{http_code}"*) printf 200 ;;
   *"/api/v1/server") echo '{"domain":"chat.example"}' ;;
   *"/healthz") echo ok ;;
   *) echo "${CALLS_SAY:-OK}" ;;
@@ -311,7 +312,7 @@ rm "$WORK/volumes" "$WORK/label"; rm -f "${BIN:?}"/purrlor*; rm -rf "$REPO/deplo
 out="$(PURRLOR_ENV_FILE="$WORK/env4" "$REPO/deploy/purrlor" doctor 2>&1 </dev/null)"
 check "the live connection and calls are there" 'grep -q "ok   the live connection" <<<"$out" && grep -q "ok   calls (wss://talk.home.example)" <<<"$out"'
 out="$(PURRLOR_ENV_FILE="$WORK/env4" LIVE=400 CALLS_SAY="<title>401 Unauthorized</title>" "$REPO/deploy/purrlor" doctor 2>&1 </dev/null)"; code=$?
-check "a proxy that passes on only pages, and calls that lead to another site" '[ $code -ne 0 ] && grep -q "FAIL the live connection" <<<"$out" && grep -q "FAIL calls" <<<"$out" && grep -q "deploy/nginx.conf" <<<"$out"'
+check "a proxy that passes on only pages, and calls that lead to another site" '[ $code -ne 0 ] && grep -q "FAIL the live connection" <<<"$out" && grep -q "FAIL calls.*: .*another site" <<<"$out" && grep -q "deploy/nginx.conf" <<<"$out"'
 
 # --- backups -------------------------------------------------------------------------------------
 
@@ -669,6 +670,9 @@ run pages hide pepper --yes; code=$?
 check "hiding needs a reason" '[ $code -ne 0 ] && ! grep -q "pages hide" "$LOG"'
 run pages hide pepper --reason spam --yes
 check "and passes it on" 'grep -q "purrlor-server pages hide pepper --reason spam" "$LOG"'
+run pages off pepper --yes; code=$?; check "so does keeping only the page from visitors" '[ $code -ne 0 ] && ! grep -q "pages off" "$LOG"'
+run pages off pepper --reason spam --yes; run pages on pepper
+check "and back" 'grep -q "purrlor-server pages off pepper --reason spam" "$LOG" && grep -q "purrlor-server pages on pepper" "$LOG"'
 out="$(printf 'long enough\n' | "$REPO/deploy/purrlor" user add mochi --admin 2>&1)"
 check "a new account's password goes in on standard input" 'grep -q "purrlor-server account mochi admin" "$LOG" && [ "$(cat "$VOLS/typed")" = "long enough" ] && ! grep -q "long enough" "$LOG"'
 out="$(printf 'short\n' | "$REPO/deploy/purrlor" user add mochi 2>&1)"; code=$?
@@ -709,6 +713,15 @@ ERRORS=9 WEB_ERRORS=3 run alerts check
 check "many errors are told" 'grep -q "the server had many errors" <<<"$out" && ! grep -q "browsers" <<<"$out"'
 run alerts check
 check "and that they stopped" 'grep -q "Fine again" <<<"$out"'
+echo 2 > "$WORK/restarts"; run alerts check
+check "one that crashed, though it runs again" 'grep -q "purrlor crashed and was started again" <<<"$out"'
+run alerts check; check "once" '! grep -q "crashed" <<<"$out"'
+touch -d "20 minutes ago" "$WORK"/state/crashed-*; run alerts check; check "and no longer than that" 'grep -q "Fine again" <<<"$out"'; rm "$WORK/restarts"
+touch "$WORK/state/paused"; CURL_FAILS=1 PURRLOR_ALERT_WAIT=0 run alerts check
+check "nothing while it is stopped on purpose" '! grep -q "answering" <<<"$out"'
+touch -d "3 hours ago" "$WORK/state/paused"; CURL_FAILS=1 PURRLOR_ALERT_WAIT=0 run alerts check
+check "unless that never ended" 'grep -q "the server isn.t answering" <<<"$out"'
+rm "$WORK/state/paused"; run alerts check
 
 MEDIA="$VOLS/$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' "$PURRLOR_ENV_FILE")_media"
 mkdir -p "$MEDIA/ab" "$MEDIA/tmp"; echo meow > "$MEDIA/ab/one"; echo purr > "$MEDIA/ab/two"; echo half > "$MEDIA/tmp/part"

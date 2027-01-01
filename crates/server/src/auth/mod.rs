@@ -30,6 +30,7 @@ pub fn routes() -> Router<App> {
         .route("/sign-up/confirm", post(joining::confirm))
         .route("/login", post(sign_in::login))
         .route("/moved", post(sign_in::moved))
+        .route("/brought", post(sign_in::brought))
         .route("/second", post(sign_in::second))
         .route("/passkey/start", post(passkeys::sign_in_start))
         .route("/passkey/finish", post(passkeys::sign_in_finish))

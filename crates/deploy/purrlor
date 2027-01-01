@@ -158,6 +158,7 @@ purrlor — look after this Purrlor server
   purrlor signup-code [new|off]          the code they need for it: see it, make a new one, or need none
   purrlor signup-email on|off            whether they confirm an email address first
   purrlor pages list | hide <name> | unhide <name>   who isn't shown to people who aren't signed in
+  purrlor pages off <name> | on <name>   the same for their page alone: their public posts stay
   purrlor streams            live streams and replays
   purrlor streams end <id> | delete <id>   end a live one, or delete the replay and chat of one that is over
   purrlor streams export <id> <dir>      save its replay and its chat into a folder
@@ -226,13 +227,41 @@ cmd_doctor() {
   }
   # shellcheck disable=SC2329 # run by check, above
   says() { curl -fsS -m 10 --noproxy '*' "$1" | grep -q -- "$2"; }
+  # What came instead of an answer, and what that points at.
+  why() {
+    local code rc=0
+    code="$(curl -sS -m 10 --noproxy '*' -o /dev/null -w '%{http_code}' "$1" 2>/dev/null)" || rc=$?
+    case "$rc" in
+      6) echo "the name isn't known (DNS)" ;;
+      7) echo "nothing answers there, or a firewall refuses" ;;
+      28) echo "no answer in time: what's in front waits for $(here):$(port), or a firewall drops it" ;;
+      35|51|58|60) echo "the certificate is wrong, has run out or is of another name" ;;
+      0) case "$code" in
+        2*) echo "something else answers: another site at this name?" ;;
+        30[1278]) echo "sent somewhere else. Behind Cloudflare that is mostly its SSL/TLS mode: it has to be Full (strict)" ;;
+        400) echo "bad request: mostly plain HTTP at an HTTPS port, or the other way round" ;;
+        401) echo "it asks for a login: that is another service, not Purrlor" ;;
+        403) echo "forbidden: by a rule in front, such as Cloudflare's or nginx's allow and deny" ;;
+        404) echo "not found: what's in front has nothing for this path, or another site of its own for this name" ;;
+        502|503|504) echo "what's in front can't reach $(here):$(port)" ;;
+        52[0-4]) echo "Cloudflare can't reach what's behind it" ;;
+        52[56]) echo "Cloudflare and what's behind it disagree about the certificate" ;;
+        *) echo "HTTP $code" ;;
+      esac ;;
+      *) echo "curl: $rc" ;;
+    esac
+  }
+  # outside LABEL URL TEXT -> like check, and says what it may be.
+  outside() {
+    if says "$2" "$3" 2>/dev/null; then echo "  ok   $1"; else echo "  FAIL $1: $(why "$2")"; fails=$((fails + 1)); fi
+  }
   say "DNS"
   check "$host resolves" getent hosts "$host"
   say "Here"
   check "the server answers on $(here):$(port)" curl -fsS -m 10 --noproxy '*' "http://$(here):$(port)/healthz"
   say "From the outside"
-  check "$origin" says "$origin/healthz" ok
-  check "it says that it is $domain" says "$origin/api/v1/server" "\"$domain\""
+  outside "$origin" "$origin/healthz" ok
+  outside "it says that it is $domain" "$origin/api/v1/server" "\"$domain\""
   # What's in front may pass pages on, but not these, and then nothing but the pages works.
   # shellcheck disable=SC2329 # run by check, below
   opens() {
@@ -243,7 +272,7 @@ cmd_doctor() {
   # Not if the server isn't allowed to read them.
   check "the Terms of Service" curl -fsS -m 10 --noproxy '*' "$origin/terms.html"
   # LiveKit says OK, and nothing else: another site behind the same proxy would answer too.
-  if has_profile calls; then check "calls ($(env_get PURRLOR_LIVEKIT))" says "$(env_get PURRLOR_LIVEKIT | sed 's/^ws/http/')" '^OK$'; fi
+  if has_profile calls; then outside "calls ($(env_get PURRLOR_LIVEKIT))" "$(env_get PURRLOR_LIVEKIT | sed 's/^ws/http/')" '^OK$'; fi
   if has_profile calls && [ -n "$(env_get PURRLOR_TURN_UDP)" ]; then
     # What an app asks a relay first (STUN), and how the answer to it begins.
     hello='\0\1\0\0\041\022\244\102purrlordoctr'
@@ -591,6 +620,7 @@ cmd_update_apply() {
   add_streams
   terms_ready
   say "Restarting"
+  pause_alerts
   compose up -d --remove-orphans || update_failed
   answers "http://$(here):$(port)/healthz" "$ANSWER_WAIT" || update_failed
   say "Removing images the update left behind"
@@ -649,8 +679,14 @@ database_up() { compose up -d --wait postgres >/dev/null; }
 # The folders being worked in, removed however this ends.
 WORK=""
 UNPACKED=""
+PAUSED=""
+# It is stopped on purpose until this ends, and nobody is to be told that it is down. Should this be killed, that lasts two
+# hours at most.
+pause_alerts() { mkdir -p "$STATE_DIR"; touch "$STATE_DIR/paused"; PAUSED=1; }
+paused() { [ -n "$(find "$STATE_DIR/paused" -mmin -120 2>/dev/null)" ]; }
 # shellcheck disable=SC2329 # run by the trap below
 cleanup() {
+  [ -z "$PAUSED" ] || rm -f "$STATE_DIR/paused"
   [ -z "$WORK" ] || rm -rf "${WORK:?}"
   [ -z "$UNPACKED" ] || rm -rf "${UNPACKED:?}"
 }
@@ -949,6 +985,7 @@ offline while it runs. How things are now is backed up first, so you can come ba
   }
 
   say "Stopping Purrlor"
+  pause_alerts
   compose stop
   say "Putting the settings back"
   restore_env "$UNPACKED/env"
@@ -995,6 +1032,7 @@ To go back to trying it out, after the address leads to the old Purrlor again: s
   local backup
   backup="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
   shift
+  pause_alerts
   COMPOSE_PROJECT_NAME="$(project)" "$DIR/import.sh" "$backup" "$@"
   compose up -d
 }
@@ -1049,12 +1087,25 @@ alert_send() {
 # One line for each thing wrong right now, nothing when all is well. A service gets a while to answer, so that one
 # that is restarting isn't reported as down.
 alert_problems() {
-  local d use mount seen=" " counts media newest ref host cert https lk wait="${PURRLOR_ALERT_WAIT:-20}"
-  answers "http://$(here):$(port)/healthz" "$wait" || echo "the server isn't answering (chat is down)"
-  if has_profile calls; then
-    lk="$(env_get PURRLOR_LIVEKIT_PORT)"
-    answers "http://$(here):${lk:-7880}/" "$wait" || echo "LiveKit isn't answering (voice and video are down)"
+  local d now was use mount seen=" " counts media newest ref host cert https lk wait="${PURRLOR_ALERT_WAIT:-20}"
+  if ! paused; then
+    answers "http://$(here):$(port)/healthz" "$wait" || echo "the server isn't answering (chat is down)"
+    if has_profile calls; then
+      lk="$(env_get PURRLOR_LIVEKIT_PORT)"
+      answers "http://$(here):${lk:-7880}/" "$wait" || echo "LiveKit isn't answering (voice and video are down)"
+    fi
   fi
+  # Docker starts one that crashed again, and nobody would notice. Told for a quarter of an hour.
+  for d in purrlor livekit; do
+    now="$(compose ps -q "$d" 2>/dev/null | head -n1)"
+    [ -n "$now" ] || continue
+    now="$now $(docker inspect -f '{{.RestartCount}}' "$now" 2>/dev/null)"
+    was="$(cat "$STATE_DIR/restarts-$d" 2>/dev/null || true)"
+    [ "$now" = "$was" ] || echo "$now" > "$STATE_DIR/restarts-$d"
+    # The same container, started more often than when we last looked.
+    if [ "${now% *}" = "${was% *}" ] && [ "${now##* }" -gt "${was##* }" ] 2>/dev/null; then touch "$STATE_DIR/crashed-$d"; fi
+    [ -z "$(find "$STATE_DIR/crashed-$d" -mmin -15 2>/dev/null)" ] || echo "$d crashed and was started again ('$NAME logs $d' may say why)"
+  done
   # Many at once, not one: that is for whoever looks.
   counts="$(srv errors recent </dev/null 2>/dev/null || true)"
   [ "$(printf '%s\n' "$counts" | sed -n 's/^server //p')" -lt "${PURRLOR_ALERT_ERRORS:-5}" ] 2>/dev/null || [ -z "$counts" ] \
@@ -1223,25 +1274,27 @@ cmd_user() {
 }
 
 cmd_pages() {
-  local usage="Usage: $NAME pages list | hide <name> | unhide <name>   (hide takes --reason \"why\"; --yes skips the question)"
+  local usage="Usage: $NAME pages list | hide <name> | unhide <name> | off <name> | on <name>
+  (hide and off take --reason \"why\"; --yes skips the question)"
   need_root pages
   local action="${1:-}" name why=()
   [ "$#" -eq 0 ] || shift
   parse_opts "$@"
   case "$action" in
     list) srv pages </dev/null ;;
-    hide)
+    hide|off)
       [ "${#POS[@]}" -eq 1 ] || die "$usage"
       name="$(user_arg "${POS[0]}")"
       need_reason
-      confirm "Hide $name's page AND their public posts from everyone who isn't signed in."
-      srv pages hide "$name" --reason "$REASON" </dev/null
+      if [ "$action" = hide ]; then confirm "Hide $name's page AND their public posts from everyone who isn't signed in."
+      else confirm "Keep $name's page from everyone who isn't signed in, whatever their own switch says (their public posts stay public)."; fi
+      srv pages "$action" "$name" --reason "$REASON" </dev/null
       ;;
-    unhide)
+    unhide|on)
       [ "${#POS[@]}" -eq 1 ] || die "$usage"
       name="$(user_arg "${POS[0]}")"
       [ -z "$REASON" ] || why=(--reason "$REASON")
-      srv pages unhide "$name" "${why[@]}" </dev/null
+      srv pages "$action" "$name" "${why[@]}" </dev/null
       ;;
     *) die "$usage" ;;
   esac
@@ -1379,6 +1432,7 @@ Purrlor is offline while it copies. The old copy stays until you delete it."
 
   [ -z "$dest" ] || mkdir -p "$dest"
   say "Stopping Purrlor"
+  pause_alerts
   compose stop purrlor
   say "Copying"
   # shellcheck disable=SC2016 # the container's shell reads these

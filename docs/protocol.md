@@ -728,7 +728,9 @@ listed in Settings with a button to end each. They last 90 days from last use.
 its token once, `POST moved` `{ token, app }`; the server asks the old one's copy whose it is (`whoami`) and starts a session for the
 account that person has here. That session counts as not confirmed: whoever only has an old token can't change a password or a second
 step. The old password confirms it, and is kept from then on, after which `moved` answers `signed_out`. Someone who has set a second
-step here is asked for it as after a password. `GET me` says with `was` what one was called there, and `GET /api/v1/server` with `old_app` whether
+step here is asked for it as after a password. `POST brought` `{ things }` with names of the old server's rooms (`!abc:example`, or
+`!abc:example category <its ID>`) answers what those are called here, in that order, whether they are here or not: for what the old app
+kept in the browser about them. `GET me` says with `was` what one was called there, and `GET /api/v1/server` with `old_app` whether
 the old one can be read in at `/old/`.
 
 **How the apps get back from the browser.** The app makes a random verifier, keeps it, and opens
@@ -1053,7 +1055,7 @@ off act at once. The app uses the same addresses signed in and out: `/everyone` 
 |---|---|
 | `GET /api/v1/public/feed?before=<n>&author=<name>` | `{ posts, more, worn, files }`, newest first. `author` needs their page to be on |
 | `GET /api/v1/public/posts/<id>` | the same, with the one post |
-| `GET /api/v1/public/profiles/<name>` | `{ profile, worn, files }`, of someone who has switched their page on |
+| `GET /api/v1/public/profiles/<name>` | `{ profile, videos, mature, worn, files }`, of someone who has switched their page on |
 | `GET /api/v1/public/streams?author=<name>` | `{ live, worn, files }`: who is live. `author` needs their page to be on |
 | `GET /api/v1/public/streams/<id>` | one's page, as `get stream` gives it: how it stands, `watch` or `replay`, and the newest hundred lines of its chat |
 | `GET /api/v1/public/online` | `{ "online": 12 }`: how many people of this server have the app open. Those who are invisible aren't counted, and nothing says who |
@@ -1072,11 +1074,13 @@ for those who are watching. Lines of people an admin has hidden are left out. A 
 which opens nothing for anyone else, and counts as a viewer. Visitors together get half of the room for viewers at most, so that they
 don't keep out the people of the server. Nothing is told to them: an app asks for the page again every six seconds while it is live.
 
-**Pages.** Off until their owner switches it on: `GET` and `PUT /api/v1/auth/public-page` `{ "on": true }`. A page
+**Pages.** Off until their owner switches it on: `GET` and `PUT /api/v1/auth/public-page` `{ "on": true }`. `GET` also says with
+`shut` that an admin keeps it from visitors whatever that is, by hiding the person or by keeping only their page (`off`, below). A page
 is the name, picture, banner, colour, text and blocks of a profile, and the post on top of it (`pinned`) if that is shown by the
 rule above: otherwise it is as if there were none. Nothing else says of a post that it is on top of a page. Someone who is off, hidden or deactivated is
 answered exactly as a name nobody has (`not_found`), by one question to the database, so that the time taken says
-nothing either. The posts of someone whose page is off are still public posts.
+nothing either. The posts of someone whose page is off are still public posts. Pictures marked as mature are left out, and `mature`
+says how many. Lists of videos name only those anyone may see, twelve of each list at most, and these are in `videos`.
 
 **Other servers.** A public post that a peer shared with this server is shown, like to anyone here. Its author's page
 never is: whether they switched it on over there isn't known. An admin here can't know that their server has hidden

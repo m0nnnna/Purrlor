@@ -31,7 +31,7 @@
 # the server could read the stream key.
 # PURRLOR_UPLINK_MBPS (100 without it) is what the server can send. Viewers get 70% of it, so a stream of 5 Mbps has
 # room for 14. PURRLOR_STREAMS_MOST (2) is how many can be live, PURRLOR_STREAM_KBPS (6000) the most each may send,
-# PURRLOR_REPLAY_HOURS (72) how long replays stay, 0 for none, and PURRLOR_REPLAYS_GB (50) what they may take.
+# PURRLOR_STREAM_HOURS (12) how long one may go on, PURRLOR_REPLAY_HOURS (72) how long replays stay, 0 for none, and PURRLOR_REPLAYS_GB (50) what they may take.
 #
 # To bring over what the Purrlor before this one held, run ./import.sh: docs/importing.md.
 #
@@ -54,6 +54,11 @@ services:
       PURRLOR_BEHIND_PROXY: "on"
       PURRLOR_UPLOAD_LIMIT: ${PURRLOR_UPLOAD_LIMIT:-}
       PURRLOR_VIDEO_LIMIT: ${PURRLOR_VIDEO_LIMIT:-}
+      PURRLOR_VIDEOS_MOST: ${PURRLOR_VIDEOS_MOST:-}
+      # "off": the server never looks at what a link leads to.
+      PURRLOR_LINK_PREVIEWS: ${PURRLOR_LINK_PREVIEWS:-}
+      # So many times more than usual may one address ask for while nobody is signed in there.
+      PURRLOR_PUBLIC_SCALE: ${PURRLOR_PUBLIC_SCALE:-}
       PURRLOR_TERMS: /custom/terms.html
       # For links to this server to open in the Android app.
       PURRLOR_ANDROID_PACKAGE: ${PURRLOR_ANDROID_PACKAGE:-}
@@ -73,6 +78,7 @@ services:
       PURRLOR_UPLINK_MBPS: ${PURRLOR_UPLINK_MBPS:-}
       PURRLOR_STREAMS_MOST: ${PURRLOR_STREAMS_MOST:-}
       PURRLOR_STREAM_KBPS: ${PURRLOR_STREAM_KBPS:-}
+      PURRLOR_STREAM_HOURS: ${PURRLOR_STREAM_HOURS:-}
       PURRLOR_REPLAY_HOURS: ${PURRLOR_REPLAY_HOURS:-}
       PURRLOR_REPLAYS_GB: ${PURRLOR_REPLAYS_GB:-}
       # Whoever came from the server before this one and signs in for the first time is asked for there.

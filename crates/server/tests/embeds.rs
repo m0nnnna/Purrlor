@@ -290,6 +290,30 @@ async fn links_for_a_dm_are_looked_up_and_not_kept(db: PgPool) {
     assert!(format!("{state:?}").contains("Previews { show: Cards, dms: true }"), "{state:?}");
 }
 
+/// If an admin wants that, no site hears of anyone here: not for messages, posts, DMs or what is being written.
+#[sqlx::test]
+async fn a_server_that_looks_at_no_links(db: PgPool) {
+    let mut den = den(db).await;
+    den.mochi.act(Action::PreviewsSet(Previews { show: LinksAs::All, dms: true })).await.unwrap();
+    sqlx::query("update accounts set admin = true").execute(&den.server.db).await.unwrap();
+    let set = async |on: bool| {
+        let sent = den.server.http.patch(format!("http://{}/api/v1/admin/settings", den.server.address)).bearer_auth(&den.token).json(&serde_json::json!({ "previews": on })).send().await.unwrap();
+        assert!(sent.status().is_success());
+    };
+    set(false).await;
+    den.mochi.say(den.space, den.channel, "http://cats.test/page").await;
+    for space in [None, Some(den.space)] {
+        let Ok(Answer::LinksLook { embeds }) = den.mochi.get(Query::LinksLook { links: vec!["http://cats.test/page".into()], space }).await else { panic!() };
+        assert!(embeds.is_empty());
+    }
+    den.mochi.act(Action::PostCreate { post: Id::new(), audience: Audience::Public, text: "http://cats.test/page".into(), files: vec![], repost: None, video: None, nsfw: false }).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(asked(&den.seen).is_empty());
+    set(true).await;
+    let (message, _) = den.mochi.say(den.space, den.channel, "http://cats.test/page").await;
+    assert_eq!(den.mochi.embeds(message).await.len(), 1);
+}
+
 /// Sites that answer slowly cost only whoever links to them.
 #[sqlx::test]
 async fn one_persons_slow_links_hold_up_nobody_else(db: PgPool) {

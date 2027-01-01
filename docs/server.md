@@ -114,6 +114,7 @@ wins over what `.env` says. The rest is done on the server.
 | `purrlor signup-code [new\|off]` | The code they need for it. `new` makes another, and the one before stops working |
 | `purrlor signup-email on\|off` | Whether they confirm an email address first. The mail server is set in the app |
 | `purrlor pages hide <name>` | Takes their page away from everyone, and their public posts from signed-out visitors. Its owner still sees the page, and that it is hidden |
+| `purrlor pages off <name>`, `on <name>` | Keeps only their page from signed-out visitors, whatever its owner's switch says. Their public posts stay. In the app both are under Server admin, People |
 | `purrlor errors [server\|web\|clear]`, `purrlor metrics` | What went wrong, and how much it does and how fast: see below |
 | `purrlor streams`, `streams end`, `delete`, `export <id> <folder>` | Live streams and replays. `export` saves a replay and its chat |
 | `purrlor takedown file <address>`, `user <name>`, `album <name> <album>` | Files that nobody is given any more: see below |
@@ -285,5 +286,8 @@ admin sets the same thing in the app.
 | `PURRLOR_TURN_UDP`, `PURRLOR_TURN`, `PURRLOR_TURN_TLS` | The relay for calls: its port (off without one), its name, and where nginx sends what comes to that name: "Strict networks" |
 | `PURRLOR_PORT`, `PURRLOR_BIND` | Where the server listens for the proxy (8080, 127.0.0.1) |
 | `PURRLOR_UPLOAD_LIMIT`, `PURRLOR_VIDEO_LIMIT` * | In MB (100, 500) |
-| `PURRLOR_UPLINK_MBPS`, `PURRLOR_STREAMS_MOST`, `PURRLOR_STREAM_KBPS`, `PURRLOR_REPLAY_HOURS`, `PURRLOR_REPLAYS_GB` * | For streams: `compose.yml` says what they do |
+| `PURRLOR_VIDEOS_MOST` * | How many videos one person can have on WATCH (500) |
+| `PURRLOR_LINK_PREVIEWS` * | `off`: the server looks at no link that people send, so it never asks another site for anything because of one |
+| `PURRLOR_PUBLIC_SCALE` | How many times more one address may ask of the public pages than it may now (1, which is 60 pages and 200 files at once, and 2 and 10 more each second), for a server many people come to from one address |
+| `PURRLOR_UPLINK_MBPS`, `PURRLOR_STREAMS_MOST`, `PURRLOR_STREAM_KBPS`, `PURRLOR_STREAM_HOURS`, `PURRLOR_REPLAY_HOURS`, `PURRLOR_REPLAYS_GB` * | For streams: `compose.yml` says what they do |
 | `PURRLOR_BUILD_JOBS` | How many processors a build may use |

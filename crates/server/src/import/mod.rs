@@ -76,7 +76,7 @@ impl Kept {
 }
 
 /// The same ID for the same thing every time, so that it can be brought over again.
-fn id(what: &str) -> Id {
+pub fn id(what: &str) -> Id {
     let hash = blake3::derive_key("Purrlor 2026-12-30 what came from Matrix", what.as_bytes());
     let mut bytes = [0; 16];
     bytes.copy_from_slice(&hash[..16]);

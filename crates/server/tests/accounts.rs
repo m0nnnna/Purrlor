@@ -331,3 +331,17 @@ async fn the_web_app_is_served_with_care(db: PgPool) {
     let answer = server.http.get(format!("http://{}/", server.address)).header("if-modified-since", "Fri, 01 Jan 2100 00:00:00 GMT").send().await.unwrap();
     assert_eq!(answer.status(), 200);
 }
+
+/// What the old app kept in a browser names rooms of the old server. They are called here as the importer calls them.
+#[sqlx::test]
+async fn rooms_of_the_old_server_have_names_here(db: PgPool) {
+    let server = server(db).await;
+    let token = server.sign_up("mochi").await;
+    let ask = async || server.post("brought", &token, json!({ "things": ["!den:old.example", "!den:old.example category c"] })).await;
+    let (status, ids) = ask().await;
+    assert_eq!((status, ids.as_array().unwrap().len()), (StatusCode::OK, 2));
+    assert!(ids[0] != ids[1] && ids[0].as_str().unwrap().parse::<Id>().is_ok());
+    assert_eq!(ask().await.1, ids, "always the same");
+    assert_eq!(server.post("brought", "", json!({ "things": [] })).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(server.post("brought", &token, json!({ "things": vec!["!a:b"; 501] })).await.1["code"], "too_large");
+}

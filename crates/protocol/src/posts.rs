@@ -507,6 +507,12 @@ pub struct Online {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublicProfile {
     pub profile: Profile,
+    /// The videos in the lists on their page that anyone may see. The lists name no others.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub videos: Vec<Post>,
+    /// How many pictures were left out of the page because they are for people with an account.
+    #[serde(default)]
+    pub mature: usize,
     /// The badges that those in it wear, by full name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub worn: Vec<(String, Vec<crate::Badge>)>,

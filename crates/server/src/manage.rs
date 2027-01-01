@@ -100,6 +100,8 @@ struct Person {
     /// Whether people who aren't signed in may see their page, and whether an admin said no to that.
     page: bool,
     hidden: bool,
+    /// Whether an admin keeps only the page from them, and not the posts.
+    shut: bool,
     made: i64,
     /// When one of their devices was last there, to the hour.
     seen: Option<i64>,
@@ -108,7 +110,7 @@ struct Person {
 async fn people(State(app): State<App>, _: Overseer, Query(which): Query<Which>) -> Result<Json<Value>> {
     let find = app.stored_name(&which.find);
     let mut people: Vec<Person> = sqlx::query_as(
-        "select a.name, coalesce(p.display, '') as display, a.email, a.admin, a.gone is not null as gone, a.public_page as page, a.public_hidden as hidden,
+        "select a.name, coalesce(p.display, '') as display, a.email, a.admin, a.gone is not null as gone, a.public_page as page, a.public_hidden as hidden, a.page_shut as shut,
             exists (select from passkeys where account = a.id) or exists (select from authenticators where account = a.id) as has_second,
             (extract(epoch from a.created_at) * 1000)::bigint as made,
             (select (extract(epoch from max(used_at)) * 1000)::bigint from sessions where account = a.id) as seen
@@ -150,7 +152,7 @@ impl Why {
 async fn person(State(app): State<App>, Admin(who): Admin, Path((name, what)): Path<(String, String)>, Json(why): Json<Why>) -> Result<Json<Value>> {
     let why = why.words();
     // Someone of another server can be hidden from the pages here, and nothing else.
-    let hides = matches!(what.as_str(), "hide" | "unhide");
+    let hides = matches!(what.as_str(), "hide" | "unhide" | "off" | "on");
     let found: Option<(Uuid, bool)> = sqlx::query_as("select id, server is null and gone is null from accounts where name = $1").bind(app.stored_name(&name)).fetch_optional(&app.db).await?;
     let (account, own) = found.map(|(id, own)| (Id(id), own)).ok_or(Code::NotFound)?;
     if !own && !hides {
@@ -193,10 +195,8 @@ async fn person(State(app): State<App>, Admin(who): Admin, Path((name, what)): P
             admin::note(&app.db, by, if why.trim().is_empty() { "email address taken out" } else { "email address changed" }, Some(account), "").await?;
             json!({})
         }
-        "hide" | "unhide" => {
-            let hidden = what == "hide";
-            sqlx::query("update accounts set public_hidden = $2 where id = $1").bind(account.0).bind(hidden).execute(&app.db).await?;
-            admin::note(&app.db, by, if hidden { "public page hidden" } else { "public page shown again" }, Some(account), &why).await?;
+        "hide" | "unhide" | "off" | "on" => {
+            admin::turn_page(&app.db, by, account, &what, &why).await?;
             json!({})
         }
         _ => return Err(Code::NotFound.into()),

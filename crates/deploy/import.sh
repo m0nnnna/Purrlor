@@ -164,12 +164,21 @@ take MATRIX_MAX_UPLOAD_BYTES PURRLOR_UPLOAD_LIMIT 1048576
 take WATCH_MAX_BYTES PURRLOR_VIDEO_LIMIT 1048576
 take PURRLOR_ANDROID_PACKAGE PURRLOR_ANDROID_PACKAGE
 take PURRLOR_ANDROID_CERT_SHA256 PURRLOR_ANDROID_CERT_SHA256
+take WATCH_MAX_VIDEOS PURRLOR_VIDEOS_MOST
 take STREAM_UPLINK_MBPS PURRLOR_UPLINK_MBPS
+take STREAM_MAX_LIVE PURRLOR_STREAMS_MOST
+take STREAM_MAX_HOURS PURRLOR_STREAM_HOURS
+take STREAM_REPLAY_HOURS PURRLOR_REPLAY_HOURS
+take PUBLIC_WEB_RATE_SCALE PURRLOR_PUBLIC_SCALE
+# An empty list of sites switched previews of links off for everyone.
+if [ "$(env_there MATRIX_URL_PREVIEWS | tr -d ' ')" = '[]' ] && [ -z "$(env_here PURRLOR_LINK_PREVIEWS)" ]; then
+  set_env PURRLOR_LINK_PREVIEWS off; echo "  PURRLOR_LINK_PREVIEWS=off, as there"
+fi
 # Not taken: while this one is only tried, nobody is to hear of it, and its backups aren't to lie among the others'.
 for one in PURRLOR_ALERT_URL:"alerts <url>" PURRLOR_BACKUP_COPY_TO:"backup copy-to <where>" PURRLOR_BACKUP_KEEP:"backup schedule daily <how many>"; do
   [ -z "$(env_there "${one%%:*}")" ] || [ -n "$(env_here "${one%%:*}")" ] || echo "  ${one%%:*} is set there, and not here. To have it here too: purrlor ${one#*:}"
 done
-for one in BUG_REPORT_ADMINS STREAM_MAX_LIVE STREAM_MAX_HOURS STREAM_REPLAY_HOURS STREAM_VIEWER_CAP OUTBOUND_PROXY MATRIX_REGISTRATION_TOKEN; do
+for one in BUG_REPORT_ADMINS STREAM_VIEWER_CAP OUTBOUND_PROXY MATRIX_REGISTRATION_TOKEN; do
   [ -z "$(env_there "$one")" ] || echo "  $one is set there. What is like it here is in the app, under Server admin, or in docs/server.md, \"Settings\"."
 done
 say "Terms of Service"

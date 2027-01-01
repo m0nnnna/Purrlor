@@ -425,7 +425,12 @@ impl Page {
         self.0.iter().flat_map(PageBlock::files)
     }
 
-    /// Without what only people with an account see.
+    /// How many pictures in its galleries only people with an account see.
+    pub fn mature(&self) -> usize {
+        self.0.iter().filter_map(|block| match block { PageBlock::Gallery { albums, .. } => Some(albums), _ => None }).flatten().flat_map(|album| &album.pieces).filter(|piece| piece.mature).count()
+    }
+
+    /// Without what only people with an account see. Which videos they may see is for the server to say.
     pub fn for_visitors(mut self) -> Self {
         for block in &mut self.0 {
             match block {

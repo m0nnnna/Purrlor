@@ -1238,7 +1238,7 @@ impl<'a> Writer<'a> {
         let world = self.world;
         for name in world.people.keys() {
             let Some(me) = self.local(name) else { continue };
-            let on = !kept.off.contains(name) && world.rooms.values().any(|room| room.feed() == Some(name) && room.set("xyz.nekous.public_web")["enabled"] == true);
+            let on = world.rooms.values().any(|room| room.feed() == Some(name) && room.set("xyz.nekous.public_web")["enabled"] == true);
             // Whoever had it from the last import and switched it off here has it off for good. An older import didn't
             // note whether it was on, and then one that is off stays so.
             let off: bool = sqlx::query_scalar("update old_people o set page_off = (o.page_off or coalesce(o.page_on, true)) and not a.public_page from accounts a where a.id = o.account and a.id = $1 returning o.page_off").bind(me).fetch_one(&mut *self.db).await?;
@@ -1247,9 +1247,9 @@ impl<'a> Writer<'a> {
             }
             sqlx::query("with last as (update old_people set page_on = $2 where account = $1) update accounts set public_page = $2 where id = $1").bind(me).bind(on && !off).execute(&mut *self.db).await?;
         }
-        for name in &kept.hidden {
+        for (name, how) in kept.hidden.iter().map(|name| (name, "update accounts set public_hidden = true where id = $1")).chain(kept.off.iter().map(|name| (name, "update accounts set page_shut = true where id = $1"))) {
             if let Some(them) = self.local(name) {
-                sqlx::query("update accounts set public_hidden = true where id = $1").bind(them).execute(&mut *self.db).await?;
+                sqlx::query(how).bind(them).execute(&mut *self.db).await?;
             }
         }
         Ok(())

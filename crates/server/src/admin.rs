@@ -141,11 +141,22 @@ pub(crate) async fn make(app: &App, by: Option<Id>, name: &str, password: String
     write.commit(app).await
 }
 
-/// Hides someone from the public pages, their posts too, or shows them again. It acts at once.
-pub async fn hide(config: &Config, db: &PgPool, name: &str, hidden: bool, reason: &str) -> Told<()> {
+/// Hides someone from the public pages, their posts too (`hide`, `unhide`), or keeps only their page from people who
+/// aren't signed in (`off`, `on`). It acts at once.
+pub async fn page(config: &Config, db: &PgPool, name: &str, what: &str, reason: &str) -> Told<()> {
     let (id, _) = account(config, db, name).await?;
-    sqlx::query("update accounts set public_hidden = $2 where id = $1").bind(id.0).bind(hidden).execute(db).await.map_err(broken)?;
-    note(db, None, if hidden { "public page hidden" } else { "public page shown again" }, Some(id), reason).await.map_err(broken)
+    turn_page(db, None, id, what, reason).await.map_err(broken)
+}
+
+pub(crate) async fn turn_page(db: &PgPool, by: Option<Id>, account: Id, what: &str, reason: &str) -> sqlx::Result<()> {
+    let (set, said) = match what {
+        "hide" => ("public_hidden = true", "public page hidden"),
+        "unhide" => ("public_hidden = false", "public page shown again"),
+        "off" => ("page_shut = true", "page kept from people who aren't signed in"),
+        _ => ("page_shut = false", "whether people who aren't signed in see the page is up to its owner again"),
+    };
+    sqlx::query(sqlx::AssertSqlSafe(format!("update accounts set {set} where id = $1"))).bind(account.0).execute(db).await?;
+    note(db, by, said, Some(account), reason).await
 }
 
 /// Without `by` it was done on the command line.
@@ -198,9 +209,9 @@ pub async fn email(config: &Config, db: &PgPool, name: &str, new: &str) -> Told<
     note(db, None, if new.is_empty() { "email address taken out" } else { "email address changed" }, Some(id), "").await.map_err(broken)
 }
 
-/// Everyone whose page is on or hidden: name, on, hidden.
-pub async fn pages(db: &PgPool) -> sqlx::Result<Vec<(String, bool, bool)>> {
-    sqlx::query_as("select name, public_page, public_hidden from accounts where (public_page or public_hidden) and gone is null order by name").fetch_all(db).await
+/// Everyone whose page is on, hidden or kept from visitors: name, and those three.
+pub async fn pages(db: &PgPool) -> sqlx::Result<Vec<(String, bool, bool, bool)>> {
+    sqlx::query_as("select name, public_page, public_hidden, page_shut from accounts where (public_page or public_hidden or page_shut) and gone is null order by name").fetch_all(db).await
 }
 
 /// Everyone of this server: name, admin, deactivated, when made, email address.

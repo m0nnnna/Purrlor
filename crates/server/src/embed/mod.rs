@@ -96,6 +96,10 @@ impl Drop for Waiting {
 
 /// Reads the links of something in the background, and adds what they say when that is done.
 pub fn later(app: &App, account: Id, on: On) {
+    // No site hears of anyone here, if that is what an admin wants.
+    if !app.settings.now().previews {
+        return;
+    }
     let Some(waiting) = Waiting::new(app, account) else { return };
     tokio::spawn(async move {
         let done = async {
@@ -177,6 +181,9 @@ pub async fn look(app: &App, account: Id, mut links: Vec<String>, space: Option<
         return Err(Code::Forbidden.into());
     }
     let by = Instant::now() + SOON;
+    if !app.settings.now().previews {
+        return Ok(Vec::new());
+    }
     links.truncate(MAX_EMBEDS);
     links.retain(|_| app.buckets.take(format!("embed {account}"), app.config.limits.embeds).is_ok());
     let Some(waiting) = Waiting::new(app, account).filter(|_| !links.is_empty()) else { return Ok(Vec::new()) };
