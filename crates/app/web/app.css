@@ -1397,6 +1397,144 @@ video.preview { display: block; width: 100%; max-height: 32vh; aspect-ratio: 16 
   to { opacity: 0; transform: translateY(-17px) rotate(24deg) scale(1.15); }
 }
 
+/* Voice stage. The halo lives outside the clipped initials. Video gets only
+   the illuminated frame, so neither cameras nor shared screens are obscured. */
+.stage {
+  position: relative;
+  --voice-mint: #55f6d0;
+  --voice-pink: #ff83df;
+  --voice-blue: #68ccff;
+}
+.stage .tile:has(> .avatar) {
+  background: radial-gradient(ellipse at center, var(--wash), transparent 72%),
+    linear-gradient(135deg, var(--panel), var(--raised));
+}
+.stage .tile[data-speaking] {
+  outline-color: var(--success);
+  box-shadow: 0 0 10px var(--wash);
+}
+.stage .tile[data-speaking] > .avatar { outline: none; }
+.stage .tile[data-speaking]:has(> .avatar) {
+  background: radial-gradient(circle at center, #ad54ff55, transparent 100px),
+    linear-gradient(135deg, var(--panel), var(--raised));
+}
+.stage .tile[data-speaking]:has(> .avatar)::before,
+.stage .tile[data-speaking]:has(> .avatar)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 98px;
+  height: 98px;
+  pointer-events: none;
+  border-radius: 50%;
+  background: conic-gradient(var(--voice-mint), var(--voice-blue), #b26aff, var(--voice-pink), var(--voice-mint));
+  -webkit-mask: radial-gradient(closest-side, transparent 91%, black 94% 98%, transparent);
+  mask: radial-gradient(closest-side, transparent 91%, black 94% 98%, transparent);
+}
+.stage .tile[data-speaking]:has(> .avatar)::after {
+  width: 116px;
+  height: 116px;
+  background:
+    radial-gradient(circle at 50% 8%, white 2px, var(--voice-pink) 3px, transparent 5px),
+    radial-gradient(circle at 50% 92%, white 1px, var(--voice-mint) 2px, transparent 4px);
+  -webkit-mask: none;
+  mask: none;
+}
+.stage .tile[data-speaking] footer::before {
+  content: "";
+  width: 14px;
+  height: 13px;
+  flex: none;
+  background:
+    linear-gradient(var(--voice-mint) 0 0) left center / 3px 52%,
+    linear-gradient(var(--voice-blue) 0 0) center / 3px 100%,
+    linear-gradient(var(--voice-pink) 0 0) right center / 3px 70%;
+  background-repeat: no-repeat;
+}
+.inside-call .member[data-speaking] {
+  background: linear-gradient(95deg, var(--wash), transparent);
+  color: var(--accent);
+}
+.inside-call .member[data-speaking] > .avatar {
+  clip-path: none;
+  border-radius: 7px 2px;
+  box-shadow: 0 0 9px var(--glow);
+}
+.stage[data-voice-notice]::after {
+  content: "✦  " attr(data-voice-notice);
+  position: absolute;
+  z-index: 2;
+  inset: 16px auto auto 50%;
+  translate: -50% 0;
+  pointer-events: none;
+  max-width: 85%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 7px 18px;
+  background: linear-gradient(115deg, #21143f, #10112e);
+  border-inline: 3px solid;
+  color: var(--voice-mint);
+  clip-path: var(--cut);
+  font: 15px/1.3 var(--mono);
+}
+.stage[data-voice-event="leave"]::after {
+  content: "✧  " attr(data-voice-notice);
+  color: var(--voice-pink);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .stage .tile[data-speaking]:has(> .avatar)::before {
+    animation: voice-orbit 3.4s linear infinite, voice-pulse 1.25s ease-in-out infinite;
+  }
+  .stage .tile[data-speaking]:has(> .avatar)::after {
+    animation: voice-orbit 3.4s linear infinite reverse;
+  }
+  .stage .tile[data-speaking] footer::before { animation: voice-bars .63s ease-in-out infinite alternate; }
+  .inside-call .member[data-speaking] > .avatar { animation: voice-pulse 1.25s ease-in-out infinite; }
+  .stage .tile[data-spark] > .avatar { animation: pounce .58s ease-out; }
+  .stage .tile[data-spark] > .pick::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    margin: auto;
+    width: 102px;
+    height: 102px;
+    border-radius: 50%;
+    border: 3px dashed var(--voice-mint);
+    animation: voice-burst .8s ease-out both;
+  }
+  .stage[data-voice-event="join"]::after { animation: voice-in 1.9s ease-out both; }
+  .stage[data-voice-event="leave"]::after { animation: voice-out 1.9s ease-out both; }
+}
+@keyframes voice-orbit { to { rotate: 1turn; } }
+@keyframes voice-pulse { 22%, 68% { scale: 1.08; } 44% { scale: 1.02; } }
+@keyframes voice-bars {
+  45% { background-size: 3px 96%, 3px 40%, 3px 60%; }
+  to { background-size: 3px 32%, 3px 72%, 3px 100%; }
+}
+@keyframes voice-burst {
+  from { opacity: 0; transform: scale(.65); }
+  30% { opacity: 1; }
+  to { opacity: 0; border-color: var(--voice-pink); transform: scale(1.65) rotate(40deg); }
+}
+@keyframes voice-in {
+  from { opacity: 0; transform: translateY(-10px) scale(.84); }
+  16% { transform: scale(1.05); }
+  24%, 79% { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(-6px); }
+}
+@keyframes voice-out {
+  from { opacity: 0; transform: translateX(-16px); }
+  16%, 76% { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translate(30px, -10px) rotate(-4deg); }
+}
+
+/* Leave room for names in the filmstrip alongside a shared screen. */
+.tiles[data-large] > .tile:not([data-big]) > .avatar { width: 42px; height: 42px; font-size: 16px; }
+.tiles[data-large] > .tile[data-speaking]:not([data-big]):has(> .avatar)::before { width: 66px; height: 66px; }
+.tiles[data-large] > .tile[data-speaking]:not([data-big]):has(> .avatar)::after { width: 78px; height: 78px; }
+
 /* Not safe for work: the word on what is marked, the plate over it, and the button that marks something. */
 .nsfw { padding: 0 7px; border: 1px solid var(--danger); border-radius: 999px; background: none; color: var(--danger); font: 600 11px/1.7 var(--mono); letter-spacing: 0.04em; }
 button.nsfw { cursor: pointer; }

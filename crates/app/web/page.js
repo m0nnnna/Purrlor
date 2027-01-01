@@ -51,6 +51,57 @@ window.purrlor = (() => {
     }
   }).observe(document, { subtree: true, attributes: true, attributeOldValue: true, attributeFilter: ['aria-pressed'] });
 
+  // Voice-stage decoration only. Keyed tiles can move when the layout changes.
+  // Compare the finished grid with its previous occupants, ignoring screen shares.
+  const voiceTimers = new WeakMap();
+  function voiceNotice(grid, changes) {
+    const stage = grid.parentElement;
+    if (!stage?.isConnected || stage.querySelector('.joining') || document.hidden) return;
+    const people = '.tile:not([data-screen])';
+    const current = new Set(grid.querySelectorAll(people));
+    const before = new Set(current);
+    for (const change of changes.reverse()) {
+      for (const node of change.addedNodes) before.delete(node);
+      for (const node of change.removedNodes) if (node.matches?.(people)) before.add(node);
+    }
+    if (!before.size || !current.size) return;
+    const arrivals = [...current].filter(tile => !before.has(tile));
+    const departures = [...before].filter(tile => !current.has(tile));
+    if (!arrivals.length && !departures.length) return;
+    arrivals.forEach(sparkle);
+    const describe = (tiles, verb) => {
+      const name = tiles[0].querySelector('footer span:not([title])')?.textContent;
+      return `${tiles.length === 1 ? name || 'Someone' : tiles.length} ${verb}`;
+    };
+    const labels = [];
+    if (arrivals.length) labels.push(describe(arrivals, 'joined'));
+    if (departures.length) labels.push(describe(departures, 'left'));
+    if (voiceTimers.has(stage)) {
+      clearTimeout(voiceTimers.get(stage));
+      // Restart the entrance even for two arrivals in quick succession.
+      for (const animation of stage.getAnimations()) {
+        if (['voice-in', 'voice-out'].includes(animation.animationName)) animation.currentTime = 0;
+      }
+    }
+    stage.dataset.voiceNotice = labels.join(' · ');
+    stage.dataset.voiceEvent = arrivals.length ? 'join' : 'leave';
+    voiceTimers.set(stage, setTimeout(() => {
+      delete stage.dataset.voiceNotice;
+      delete stage.dataset.voiceEvent;
+      voiceTimers.delete(stage);
+    }, 1900));
+  }
+  new MutationObserver(records => {
+    let changes;
+    for (const record of records) {
+      if (!record.target.classList?.contains('tiles') || !record.target.isConnected) continue;
+      changes ??= new Map();
+      if (!changes.has(record.target)) changes.set(record.target, []);
+      changes.get(record.target).push(record);
+    }
+    changes?.forEach((batch, grid) => voiceNotice(grid, batch));
+  }).observe(document, { subtree: true, childList: true });
+
   // --- The message list ------------------------------------------------------------------------------------
   /** Brings something a link is to onto the screen, once it is there. It may also be in a part that isn't shown. */
   function reach(spot, left = 40) {
