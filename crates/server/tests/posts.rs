@@ -6,7 +6,8 @@ use std::{collections::{BTreeMap, BTreeSet}, sync::{Arc, Mutex}, time::{Duration
 
 use common::{Live, Server, png, server, server_with, upload};
 use purrlor_protocol::*;
-use reqwest::StatusCode;
+use reqwest::{Method, StatusCode};
+use serde_json::json;
 use sqlx::PgPool;
 
 struct Cat {
@@ -540,7 +541,7 @@ async fn profiles_show_what_was_put_there(db: PgPool) {
     let (face, wide, art) = (upload(&server, &mochi.token, &png(64, 64, 1)).await, upload(&server, &mochi.token, &png(300, 100, 2)).await, upload(&server, &mochi.token, &png(100, 100, 3)).await);
     let page = Page(vec![
         PageBlock::Text { title: "Hi".into(), side: Side::Left, text: "I nap".into() },
-        PageBlock::Links { title: String::new(), side: Side::Left, links: vec![PageLink { title: "Home".into(), url: "https://cats.example/".into(), color: String::new() }] },
+        PageBlock::Links { title: String::new(), side: Side::Left, links: vec![PageLink { title: "Home".into(), url: "https://cats.example/".into(), color: String::new(), emote: None }] },
         PageBlock::Gallery { title: String::new(), side: Side::Right, albums: vec![Album { pieces: vec![Piece { file: art.clone(), ..Piece::default() }], ..Album::default() }] },
     ]);
     mochi.ok(Action::ProfileChange { display: Some("  Mochi\u{202e} the\nCat ".into()), bio: Some("Naps".into()), color: Some("#ff8800".into()), avatar: Some(face.media.clone()), banner: Some(wide.media.clone()), page: Some(page.clone()), style: None, plain: false }).await;
@@ -563,7 +564,7 @@ async fn profiles_show_what_was_put_there(db: PgPool) {
     assert!(luna.live.address(&face.media).await.is_none());
 
     let change = |page| Action::ProfileChange { display: None, bio: None, color: None, avatar: None, banner: None, page: Some(Page(page)), style: None, plain: false };
-    let link = |url: &str| change(vec![PageBlock::Links { title: String::new(), side: Side::Left, links: vec![PageLink { title: "x".into(), url: url.into(), color: String::new() }] }]);
+    let link = |url: &str| change(vec![PageBlock::Links { title: String::new(), side: Side::Left, links: vec![PageLink { title: "x".into(), url: url.into(), color: String::new(), emote: None }] }]);
     assert_eq!(mochi.no(link("javascript:alert(1)")).await, Code::BadRequest);
     assert_eq!(mochi.no(change(vec![PageBlock::Text { title: "x".into(), side: Side::Left, text: "y".into() }; MAX_BLOCKS + 1])).await, Code::TooLarge);
     assert_eq!(mochi.no(change(vec![PageBlock::Gallery { title: String::new(), side: Side::Left, albums: vec![] }])).await, Code::BadRequest);
@@ -598,7 +599,7 @@ async fn a_page_has_its_own_look_and_parts(db: PgPool) {
         song("https://youtu.be/dQw4w9WgXcQ"),
         PageBlock::Friends { title: "Top 8".into(), side: Side::Right, people: vec![someone(luna.id), someone(tofu.id)] },
         PageBlock::Spaces { title: String::new(), side: Side::Left, spaces: vec![PageSpace { space, name: "Something else".into(), server: Some("else.example".into()) }] },
-        PageBlock::Divider { side: Side::Left, stroke: Stroke::Dots },
+        PageBlock::Divider { side: Side::Left, stroke: Stroke::Dots, emote: None },
     ])).await;
     luna.follow(mochi.id).await;
     let seen = tofu.profile("mochi").await.unwrap();
@@ -629,6 +630,72 @@ async fn a_page_has_its_own_look_and_parts(db: PgPool) {
     assert!(mochi.profile("mochi").await.unwrap().brought, "words about oneself aren't the page");
     mochi.ok(look(Some(style))).await;
     assert!(!mochi.profile("mochi").await.unwrap().brought);
+}
+
+#[sqlx::test]
+async fn a_page_can_wait_until_it_is_ready(db: PgPool) {
+    let Den { server, mut mochi, mut luna, .. } = den(db).await;
+    let draft = async |cat: &Cat, method: Method, body: serde_json::Value| server.call(method, "page-draft", &cat.token, body).await;
+    assert_eq!(draft(&mochi, Method::GET, json!(null)).await, (StatusCode::OK, json!(null)));
+    let (art, wall, hers) = (upload(&server, &mochi.token, &png(64, 64, 1)).await, upload(&server, &mochi.token, &png(64, 64, 2)).await, upload(&server, &luna.token, &png(64, 64, 3)).await);
+    let picture = |file: &File| PageBlock::Picture { side: Side::Left, file: file.clone(), caption: String::new(), link: String::new() };
+    let style = PageStyle { background: Background::Picture { file: wall.clone(), fit: Fit::Fill }, ..PageStyle::default() };
+    // Half a page is fine as long as nobody else sees it.
+    let link = PageBlock::Links { title: "Mine".into(), side: Side::Left, links: vec![PageLink { title: "No address yet".into(), ..PageLink::default() }] };
+    let friend = PageBlock::Friends { title: String::new(), side: Side::Right, people: vec![Person { account: luna.id, name: String::new(), display: String::new(), avatar: None, color: None }] };
+    let begun = PageDraft { page: Page(vec![picture(&art), picture(&hers), link.clone(), friend]), style: Some(Box::new(style)), at: 5, files: Addresses::default() };
+    let (status, at) = draft(&mochi, Method::PUT, json!(begun)).await;
+    assert!(status.is_success() && at.as_i64().unwrap() > 5, "{status} {at}");
+    // It is there for its owner, whose files last as long as it does.
+    sqlx::query("delete from uploads").execute(&server.db).await.unwrap();
+    server.app.tidy().await.unwrap();
+    let there: PageDraft = serde_json::from_value(draft(&mochi, Method::GET, json!(null)).await.1).unwrap();
+    assert_eq!((there.at, there.page.0.len(), &there.page.0[2], there.style), (at.as_i64().unwrap(), 4, &link, begun.style.clone()));
+    assert!(matches!(&there.page.0[3], PageBlock::Friends { people, .. } if people[0].name == luna.name), "who they are is looked up");
+    assert!(there.files.addresses.iter().any(|one| one.media == art.media));
+    assert!(mochi.live.address(&art.media).await.is_some() && mochi.live.address(&wall.media).await.is_some());
+    assert!(mochi.live.address(&hers.media).await.is_none() && luna.live.address(&art.media).await.is_none(), "nobody gets to see a file by drafting with it");
+    assert_eq!(draft(&luna, Method::GET, json!(null)).await.1, json!(null));
+    assert!(luna.profile("mochi").await.unwrap().page.0.is_empty());
+    // What is no longer in it goes, and so does everything with it.
+    draft(&mochi, Method::PUT, json!(PageDraft { page: Page(vec![picture(&art)]), ..PageDraft::default() })).await;
+    assert!(mochi.live.address(&wall.media).await.is_none() && mochi.live.address(&art.media).await.is_some());
+    // Shown to everyone, it is the page that keeps them.
+    mochi.ok(page_of(vec![picture(&art)])).await;
+    assert_eq!(draft(&mochi, Method::DELETE, json!(null)).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(draft(&mochi, Method::GET, json!(null)).await.1, json!(null));
+    assert!(luna.live.address(&art.media).await.is_some());
+    let long = PageBlock::Text { title: String::new(), side: Side::Left, text: "x".repeat(300 * 1024) };
+    assert_eq!(draft(&mochi, Method::PUT, json!(PageDraft { page: Page(vec![long]), ..PageDraft::default() })).await.0, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(server.call(Method::GET, "page-draft", "", json!(null)).await.0, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test]
+async fn emotes_are_on_pages_too(db: PgPool) {
+    let Den { server, mut mochi, mut luna, .. } = den(db).await;
+    let (paw, song) = (upload(&server, &mochi.token, &png(32, 32, 1)).await, upload(&server, &mochi.token, b"ID3 not a picture, whatever it says it is").await);
+    let link = |emote: &File| PageBlock::Links { title: String::new(), side: Side::Left, links: vec![PageLink { title: "Home".into(), url: "https://cats.example/".into(), color: String::new(), emote: Some(emote.clone()) }] };
+    let line = |stroke, emote| PageBlock::Divider { side: Side::Left, stroke, emote };
+    mochi.ok(page_of(vec![link(&paw), line(Stroke::Emotes, Some(paw.clone())), line(Stroke::Line, None)])).await;
+    let seen = luna.profile("mochi").await.unwrap();
+    assert!(matches!(&seen.page.0[0], PageBlock::Links { links, .. } if links[0].emote.as_ref().unwrap().width == 32));
+    assert!(luna.live.address(&paw.media).await.is_some());
+    for wrong in [link(&song), line(Stroke::Emotes, None), line(Stroke::Dots, Some(paw.clone()))] {
+        assert_eq!(mochi.no(page_of(vec![wrong])).await, Code::BadRequest);
+    }
+}
+
+#[sqlx::test]
+async fn a_page_an_admin_hid_is_its_owners_alone(db: PgPool) {
+    let Den { server, mut mochi, mut luna, .. } = den(db).await;
+    mochi.ok(page_of(vec![PageBlock::Text { title: "Me".into(), side: Side::Left, text: "Buy this".into() }])).await;
+    mochi.ok(look(Some(PageStyle { back: "#101010".into(), ..PageStyle::default() }))).await;
+    sqlx::query("update accounts set public_hidden = true where id = $1").bind(mochi.id.0).execute(&server.db).await.unwrap();
+    let (own, other) = (mochi.profile("mochi").await.unwrap(), luna.profile("mochi").await.unwrap());
+    assert!(own.hidden && own.page.0.len() == 1 && own.style.is_some());
+    assert!(!other.hidden && other.page.0.is_empty() && other.style.is_none() && other.person.name == mochi.name);
+    sqlx::query("update accounts set public_hidden = false").execute(&server.db).await.unwrap();
+    assert!(!mochi.profile("mochi").await.unwrap().hidden && luna.profile("mochi").await.unwrap().page.0.len() == 1);
 }
 
 #[sqlx::test]

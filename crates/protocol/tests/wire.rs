@@ -103,7 +103,7 @@ fn a_page() -> Page {
     let a_file = || File { key: None, ..a_file() };
     Page(vec![
         PageBlock::Text { title: "Me".into(), side: Side::Right, text: "A cat".into() },
-        PageBlock::Links { title: "Mine".into(), side: Side::Left, links: vec![PageLink { title: "Naps".into(), url: "https://a.example".into(), color: "#7fb2ff".into() }] },
+        PageBlock::Links { title: "Mine".into(), side: Side::Left, links: vec![PageLink { title: "Naps".into(), url: "https://a.example".into(), color: "#7fb2ff".into(), emote: Some(a_file()) }] },
         PageBlock::Picture { side: Side::Left, file: a_file(), caption: "Me".into(), link: "https://a.example".into() },
         PageBlock::Gallery { title: "Art".into(), side: Side::Left, albums: vec![Album { title: "Paws".into(), about: "All mine".into(), pieces: vec![Piece { file: a_file(), title: "One".into(), about: "First".into(), tags: vec!["paw".into()], mature: true }] }] },
         PageBlock::Song { title: "Now".into(), side: Side::Right, url: "https://youtu.be/dQw4w9WgXcQ".into(), player: Some(Player { provider: "youtube".into(), id: "dQw4w9WgXcQ".into() }) },
@@ -117,7 +117,7 @@ fn a_page() -> Page {
             offers: vec![Offer { name: "Icon".into(), price: "from 20".into(), about: "A head".into(), example: Some(a_file()), places: 3, free: 1 }],
             jobs: vec![Commission { id: id(50), title: "For Luna".into(), stage: 0, client: Some(a_person()), agreed: true }],
         },
-        PageBlock::Divider { side: Side::Right, stroke: Stroke::Dots },
+        PageBlock::Divider { side: Side::Right, stroke: Stroke::Emotes, emote: Some(a_file()) },
     ])
 }
 
@@ -259,7 +259,7 @@ fn every_frame_reads_back() {
         Answer::Feed { posts: vec![a_post()], more: true, at: 9, files: files() },
         Answer::Post { post: Box::new(a_post()), comments: vec![a_comment()], more: false, files: files() },
         Answer::Comments { comments: vec![a_comment()], more: true, files: files() },
-        Answer::Profile { profile: Box::new(Profile { person: a_person(), bio: "A cat".into(), color: "#7fb2ff".into(), banner: Some(a_file()), page: a_page(), style: Some(Box::new(a_style())), brought: true, following: true, followers: Some(2), follows: Some(3), waiting: true, pinned: Some(Box::new(a_post())) }), files: files() },
+        Answer::Profile { profile: Box::new(Profile { person: a_person(), bio: "A cat".into(), color: "#7fb2ff".into(), banner: Some(a_file()), page: a_page(), style: Some(Box::new(a_style())), hidden: true, brought: true, following: true, followers: Some(2), follows: Some(3), waiting: true, pinned: Some(Box::new(a_post())) }), files: files() },
         Answer::People { people: vec![a_person()], files: files() },
         Answer::Tags { tags: vec![Trend { tag: "cats".into(), posts: 3 }] },
         Answer::Follows { people: vec![a_person()], spaces: vec![space], files: files() },

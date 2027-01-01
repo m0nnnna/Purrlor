@@ -7,7 +7,7 @@ use dioxus::prelude::*;
 use purrlor_core::{now, protocol::{Code, Feed, Id, Post, Profile, PublicPosts, PublicProfile, PublicStreams}};
 
 use crate::{
-    card::Card, everyone::wear, files::{self, Viewer}, host, live::{self, Lists}, people, profile::{Banner, colour}, sign_in::SignIn, social::{self, Closed, Face, OnlineNow, Visitor, called, get},
+    card::Card, everyone::wear, files::{self, Viewer}, host, live::{self, Lists}, people, profile::{Banner, OnAir, ShareButton, colour}, sign_in::SignIn, social::{self, Closed, Face, OnlineNow, Visitor, called, get},
     state::{At, Open, use_app}, stream::StreamScreen, terms::Terms, themed::{On, Parts, Themed, is_empty, use_pointed}, ui::Icon, words,
 };
 
@@ -67,7 +67,12 @@ pub fn Public(onin: EventHandler<()>) -> Element {
 
 /// Who is live: everyone, or one person.
 #[component]
-fn LiveNow(#[props(default)] author: String) -> Element {
+fn LiveNow() -> Element {
+    rsx! { live::LiveNow { list: use_live(String::new()) } }
+}
+
+/// The same, as it was when this was opened.
+fn use_live(author: String) -> Signal<Option<Rc<Lists>>> {
     let app = use_app();
     let addresses = use_context::<files::Addresses>();
     let mut list = use_signal(|| None::<Rc<Lists>>);
@@ -82,7 +87,7 @@ fn LiveNow(#[props(default)] author: String) -> Element {
             }
         }
     });
-    rsx! { live::LiveNow { list } }
+    list
 }
 
 #[component]
@@ -221,6 +226,8 @@ fn Page(profile: Rc<Profile>, name: String) -> Element {
     // Where there is no room beside the posts, the page is behind a button.
     let mut parts = use_signal(|| false);
     use_pointed(&person.name, move || parts.set(true));
+    let list = use_live(name.clone());
+    let on_air = list.read().as_ref().is_some_and(|lists| !lists.live.is_empty());
     rsx! {
         Themed { style: profile.style.clone(), page: profile.page.clone(), about: On::of(app, &person, true), parts_shown: parts(),
             div { class: "feed", tabindex: "0",
@@ -233,13 +240,18 @@ fn Page(profile: Rc<Profile>, name: String) -> Element {
                         }
                         Face { person: person.clone() }
                         div { class: "names",
-                            h3 { {called(&person)} " " {crate::everyone::badges(app, &person.name)} }
+                            h3 {
+                                {called(&person)} " " {crate::everyone::badges(app, &person.name)}
+                                if on_air { " " OnAir {} }
+                            }
                             p { class: "quiet", "@{words::short(&person.name)}" }
                         }
+                        div { class: "buttons", ShareButton { person: person.clone() } }
                         if !profile.bio.is_empty() {
                             p { class: "bio", "{profile.bio}" }
                         }
                     }
+                    live::LiveNow { list }
                     if !is_empty(&profile.page) {
                         div { class: "places page-tab", role: "group", "aria-label": "What to show",
                             button { r#type: "button", "aria-pressed": if parts() { "false" } else { "true" }, onclick: move |_| parts.set(false), "Posts" }
@@ -249,7 +261,6 @@ fn Page(profile: Rc<Profile>, name: String) -> Element {
                     if parts() {
                         Parts { page: profile.page.clone() }
                     } else {
-                        LiveNow { author: name.clone() }
                         h2 { "Posts" }
                         if let Some(post) = pinned.clone() {
                             p { class: "pinned-post", Icon { name: "pin" } "Pinned" }

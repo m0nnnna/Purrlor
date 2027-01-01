@@ -79,7 +79,7 @@ wins over what `.env` says. The rest is done on the server.
 | `purrlor open-signups`, `close-signups` | Whether anyone can make an account |
 | `purrlor signup-code [new\|off]` | The code they need for it. `new` makes another, and the one before stops working |
 | `purrlor signup-email on\|off` | Whether they confirm an email address first. The mail server is set in the app |
-| `purrlor pages hide <name>` | Takes their page and public posts away from signed-out visitors |
+| `purrlor pages hide <name>` | Takes their page away from everyone, and their public posts from signed-out visitors. Its owner still sees the page, and that it is hidden |
 | `purrlor errors [server\|web\|clear]`, `purrlor metrics` | What went wrong, and how much it does and how fast: see below |
 | `purrlor streams`, `streams end`, `delete`, `export <id> <folder>` | Live streams and replays. `export` saves a replay and its chat |
 | `purrlor takedown file <address>`, `user <name>`, `album <name> <album>` | Files that nobody is given any more: see below |

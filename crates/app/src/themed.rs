@@ -5,7 +5,7 @@ use serde_json::json;
 use purrlor_core::{Status, now, protocol::{Action, Album, Answer, Background, Border, Code, Effect, Embed, EmbedKind, File, Fit, Font, Id, MAX_SIGNATURE, Page, PageBlock, PageSpace, PageStyle, Person, Piece, Query, Record, Side, Signature, Stroke, is_color, is_page_link}};
 
 use crate::{
-    embeds::{Media, Playing}, files::{self, Picture, fitted}, host, page, social::{Face, Who, called, home, profile_of, To},
+    chat::Text, embeds::{Media, Playing}, files::{self, Picture, fitted}, host, page, social::{Face, Who, called, home, profile_of, To},
     state::{App, At, Open, decoded, encoded, use_app}, music::Tunes, ui::Icon, words,
 };
 
@@ -341,6 +341,13 @@ fn Block(block: PageBlock) -> Element {
         (title, _) => title.to_owned(),
     };
     let inside = match block {
+        PageBlock::Divider { stroke: Stroke::Emotes, emote: Some(emote), .. } => return rsx! {
+            div { class: "emote-line", role: "separator",
+                for at in 0..7 {
+                    Small { key: "{at}-{emote.media}", media: emote.media.clone() }
+                }
+            }
+        },
         PageBlock::Divider { stroke, .. } => return rsx! { hr { class: if stroke == Stroke::Dots { "page-line dots" } else { "page-line" } } },
         PageBlock::Unknown => return rsx! {},
         // Nobody follows them back, or nobody whose page a visitor could open.
@@ -361,14 +368,20 @@ fn Block(block: PageBlock) -> Element {
                 }
             };
         }
-        PageBlock::Text { text, .. } => rsx! { p { class: "words", "{text}" } },
+        PageBlock::Text { text, .. } => rsx! { Text { text, edited: false, marks: None } },
         PageBlock::Links { links, .. } => rsx! {
             ul { class: "links",
                 for link in links.into_iter().filter(|link| is_page_link(&link.url)) {
                     li {
                         a { href: "{link.url}", target: "_blank", rel: "noreferrer noopener nofollow", style: if is_color(&link.color) { "background:{link.color};color:{on(&link.color)}" },
-                            if !link.title.is_empty() {
-                                b { "{link.title}" }
+                            if !link.title.is_empty() || link.emote.is_some() {
+                                b {
+                                    if let Some(emote) = &link.emote {
+                                        Small { key: "{emote.media}", media: emote.media.clone() }
+                                        " "
+                                    }
+                                    "{link.title}"
+                                }
                             }
                             small { {site_of(&link.url)} }
                         }
@@ -397,6 +410,19 @@ fn Block(block: PageBlock) -> Element {
                 h3 { "{title}" }
             }
             {inside}
+        }
+    }
+}
+
+/// An emote on a page, by its file. It says nothing that isn't said beside it.
+#[component]
+pub fn Small(media: String) -> Element {
+    let src = files::use_src(media);
+    rsx! {
+        span { class: "emote", "aria-hidden": "true",
+            if let Some(src) = src() {
+                img { src: "{src}", alt: "", decoding: "async" }
+            }
         }
     }
 }

@@ -3,11 +3,11 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use purrlor_core::{Status, protocol::{Answer, Code, Feed, Post, Profile as Theirs, Query, Reported, is_color}};
+use purrlor_core::{Status, protocol::{Answer, Code, Feed, Person, Post, Profile as Theirs, Query, Reported, is_color}};
 
 use crate::{
     card::Card, dms, feed::FeedList, people::BlockButton, files, live::{self, LiveNow, Past}, social::{Face, Portrait, Known, Show, Social, To, Who, called, handle, home, use_social},
-    state::{App, At, Open, use_app}, themed::{On, Parts, Themed, is_empty, use_pointed}, ui::{Dialog, Icon}, words,
+    state::{App, At, Open, use_app}, host, themed::{On, Parts, Themed, is_empty, use_pointed}, ui::{Dialog, Icon}, words,
 };
 
 const TABS: [&str; 5] = ["Posts", "Pictures", "Videos", "Likes", "Page"];
@@ -91,14 +91,21 @@ pub fn Profile(name: String) -> Element {
     };
     let (profile, tab) = (known.profile.clone(), known.tab);
     let person = profile.person.account;
+    let on_air = theirs.read().as_ref().is_some_and(|lists| lists.live.iter().any(|stream| stream.now.live));
     let head = rsx! {
-        Head { profile: profile.clone(), own }
+        Head { profile: profile.clone(), own, on_air }
+        if own && profile.hidden {
+            div { class: "brought", role: "note",
+                p { b { "An admin has hidden your page." } " Everyone else sees only your plain profile, until an admin shows it again." }
+            }
+        }
         if own && profile.brought {
             div { class: "brought", role: "note",
                 p { b { "Your page came with you." } " Its look, pictures, music and guestbook are from the old Purrlor. Have a look at it in the new editor, which can do more." }
                 button { class: "main", r#type: "button", onclick: move |_| app.show(Open::EditProfile), "Look it over" }
             }
         }
+        LiveNow { list: theirs }
         div { class: "places", role: "group", "aria-label": "What to show",
             for name in TABS.into_iter().filter(|name| own || *name != "Likes" && (*name != "Page" || !is_empty(&profile.page))) {
                 button { key: "{name}", class: if name == "Page" { "page-tab" }, r#type: "button", "aria-pressed": if tab == name { "true" } else { "false" },
@@ -154,9 +161,6 @@ pub fn Profile(name: String) -> Element {
                         p { class: "pinned-post", Icon { name: "pin" } "Pinned" }
                         Card { post }
                     }
-                    if show == Show::Videos {
-                        LiveNow { list: theirs }
-                    }
                     if own && show == Show::Videos {
                         button { class: "wide upload", r#type: "button", onclick: move |_| app.show(Open::Upload), Icon { name: "upload" } "Put a video on WATCH" }
                     }
@@ -166,9 +170,30 @@ pub fn Profile(name: String) -> Element {
     }
 }
 
+/// Copies the link to someone's profile, or shares it. Their own may not be for everyone yet, which they are told.
+#[component]
+pub fn ShareButton(person: Person, #[props(default)] own: bool) -> Element {
+    let app = use_app();
+    let share = move |_| {
+        let (place, title) = (At::Person(handle(&person.name, &home(app))), called(&person));
+        async move {
+            if app.hand_on(&place, &title).await && own && host::request("GET", "auth/public-page", None).await.is_ok_and(|answer| answer["on"] == false) {
+                app.say("Only people who are signed in can open it, until you show your page to everyone. That is under “Edit profile”.");
+            }
+        }
+    };
+    rsx! { button { class: "wide", r#type: "button", title: "Copy or share the link", onclick: share, Icon { name: "copy" } "Share" } }
+}
+
+/// That someone is live, beside their name.
+#[component]
+pub fn OnAir() -> Element {
+    rsx! { span { class: "on-air", "LIVE" } }
+}
+
 /// Who it is. `trying` is for how it will look.
 #[component]
-pub(crate) fn Head(profile: Rc<Theirs>, own: bool, #[props(default)] trying: bool) -> Element {
+pub(crate) fn Head(profile: Rc<Theirs>, own: bool, #[props(default)] trying: bool, #[props(default)] on_air: bool) -> Element {
     let app = use_app();
     let social = use_social();
     let mut busy = use_signal(|| false);
@@ -193,7 +218,10 @@ pub(crate) fn Head(profile: Rc<Theirs>, own: bool, #[props(default)] trying: boo
                 Face { person: person.clone() }
             }
             div { class: "names",
-                h3 { {called(&person)} " " {crate::everyone::badges(app, &person.name)} }
+                h3 {
+                    {called(&person)} " " {crate::everyone::badges(app, &person.name)}
+                    if on_air { " " OnAir {} }
+                }
                 p { class: "quiet", "@{handle(&person.name, &home(app))}" }
             }
             if !trying {
@@ -204,6 +232,7 @@ pub(crate) fn Head(profile: Rc<Theirs>, own: bool, #[props(default)] trying: boo
                         if streams() {
                             button { class: "wide", r#type: "button", onclick: move |_| app.show(Open::GoLive), Icon { name: "live" } "Go live" }
                         }
+                        ShareButton { person: person.clone(), own: true }
                     } else {
                         button { class: if following { "wide" } else { "main" }, r#type: "button", disabled: busy(), "aria-pressed": if following { "true" } else { "false" },
                             onclick: move |_| {
@@ -217,6 +246,10 @@ pub(crate) fn Head(profile: Rc<Theirs>, own: bool, #[props(default)] trying: boo
                             if following { "Following" } else { "Follow" }
                         }
                         button { class: "wide", r#type: "button", onclick: move |_| async move { dms::write_to(app, vec![account]).await; }, Icon { name: "chat" } "Message" }
+                        ShareButton { person: person.clone() }
+                        if let Some(look) = profile.style.as_deref() {
+                            button { class: "link", r#type: "button", title: "Opens the editor of your own page with the look of this one", onclick: { let look = Rc::new(look.clone()); move |_| app.show(Open::TryLook(look.clone())) }, "Use this look" }
+                        }
                         button { class: "link", r#type: "button", onclick: { let who = called(&person); move |_| app.show(Open::Report(Reported::Person { account }, who.clone(), None)) }, "Report" }
                         BlockButton { account, name: person.name.clone() }
                     }

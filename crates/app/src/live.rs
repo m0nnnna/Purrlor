@@ -397,7 +397,7 @@ pub fn use_theirs(account: Memo<Option<Id>>) -> Signal<Option<Rc<Lists>>> {
     list
 }
 
-/// At the top of their videos while they are live.
+/// At the top of their profile while they are live.
 #[component]
 pub fn LiveNow(list: Signal<Option<Rc<Lists>>>) -> Element {
     let Some(lists) = list().filter(|lists| !lists.live.is_empty()) else { return rsx! {} };

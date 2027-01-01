@@ -7,6 +7,7 @@ mod before;
 mod calendar;
 mod directory;
 mod config;
+mod drafts;
 mod embed;
 mod error;
 pub mod errors;
@@ -231,6 +232,8 @@ impl App {
             .route("/api/v1/public/streams/{id}", get(public::stream))
             .route("/api/v1/public/online", get(public::online))
             .route("/api/v1/auth/public-page", get(public::switch).put(public::set_switch))
+            // A page may have hundreds of pictures, each with what is said about it.
+            .route("/api/v1/auth/page-draft", get(drafts::read).put(drafts::write).delete(drafts::drop).layer(axum::extract::DefaultBodyLimit::max(2 * pages::PAGE)))
             .merge(pages)
             .route("/api/v1/live", get(live::connect))
             .route("/healthz", get(healthy))

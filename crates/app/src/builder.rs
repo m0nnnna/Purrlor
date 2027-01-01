@@ -1,17 +1,17 @@
 //! Changing one's own profile: who one is, how the page looks and what is on it, with the page as it will be beside
 //! it. Nothing is changed before it is saved.
-use std::{collections::BTreeSet, rc::Rc};
+use std::{cell::{Cell, RefCell}, collections::BTreeSet, rc::Rc, time::Duration};
 
 use dioxus::prelude::*;
-use purrlor_core::{Status, protocol::{
-    Account, Action, Album, Background, Border, Effect, File, Fit, Font, MAX_ALBUMS, MAX_BIO, MAX_BLOCKS, MAX_CAPTION, MAX_COMMENT, MAX_DISPLAY, MAX_FRIENDS, MAX_LINE_LENGTH, MAX_PAGE_LINKS, MAX_PAGE_PICTURES,
-    MAX_PAGE_SPACES, MAX_PIECES, MAX_RECORDS, MAX_TAGS, MAX_TRACKS, MAX_WORD, MAX_WORDS, Page, PageBlock, PageLink, PageSpace, PageStyle, Person, Piece, Profile as Theirs, Record, Shows, Side, Stroke, Taking, Track, VideoList, is_page_link, MAX_LISTED, MAX_LISTS,
+use purrlor_core::{Status, sleep, protocol::{
+    Account, Action, Album, Background, Border, Code, Effect, Emote, File, Fit, Font, MAX_ALBUMS, MAX_BIO, MAX_BLOCKS, MAX_CAPTION, MAX_COMMENT, MAX_DISPLAY, MAX_FRIENDS, MAX_LINE_LENGTH, MAX_PAGE_LINKS, MAX_PAGE_PICTURES,
+    MAX_PAGE_SPACES, MAX_PIECES, MAX_RECORDS, MAX_TAGS, MAX_TRACKS, MAX_WORD, MAX_WORDS, Page, PageBlock, PageDraft, PageLink, PageSpace, PageStyle, Person, Piece, Profile as Theirs, Record, Shows, Side, Stroke, Taking, Track, VideoList, is_page_link, MAX_LISTED, MAX_LISTS,
 }};
 use serde_json::json;
 
 use crate::{
-    commissions::{self, EditCommissions}, dms::People, lists::EditLists, files::{self, Picture}, host, page, profile::{Banner, Head, ask, colour}, social::{Portrait, handle, home, use_social},
-    state::{At, use_app}, themed::{On, Parts as Shown, Themed, contrast, font_name, name_of}, ui::{Dialog, Field, Icon, Pick, Switch, Tabs}, upload::{Chosen, Crop, use_uploads_cropped}, words,
+    commissions::{self, EditCommissions}, dms::People, emotes::Image, lists::EditLists, files::{self, Picture}, host, page, profile::{Banner, Head, ask, colour}, social::{Portrait, Social, handle, home, use_social},
+    state::{App, At, use_app}, themed::{On, Parts as Shown, Small, Themed, contrast, font_name, name_of}, ui::{Dialog, Field, Icon, Pick, Switch, Tabs}, upload::{Chosen, Crop, use_uploads_cropped}, words, write::emotes_of,
 };
 
 const PICTURES: &str = "image/png,image/jpeg,image/gif,image/webp";
@@ -121,7 +121,14 @@ fn saved(parts: &[(u32, PageBlock)]) -> Vec<PageBlock> {
                 commissions::tidy(note, offers, stages, jobs);
                 false
             }
-            PageBlock::Guestbook { .. } | PageBlock::Divider { .. } | PageBlock::Unknown => false,
+            // None was chosen yet.
+            PageBlock::Divider { stroke, emote, .. } => {
+                if *stroke == Stroke::Emotes && emote.is_none() {
+                    *stroke = Stroke::Line;
+                }
+                false
+            }
+            PageBlock::Guestbook { .. } | PageBlock::Unknown => false,
         };
         (!empty).then_some(block)
     }).collect()
@@ -143,14 +150,106 @@ fn looks() -> Vec<(&'static str, PageStyle)> {
     ]
 }
 
+/// What the editor begins with: the profile as others see it, and the page that was being made, if there is one.
+#[derive(Clone, PartialEq)]
+struct Begun {
+    profile: Rc<Theirs>,
+    draft: Option<Rc<PageDraft>>,
+    /// The server keeps a draft. One before 2027 doesn't.
+    keeps: bool,
+}
+
+async fn begin(app: App, social: Social, addresses: files::Addresses, mine: String) -> Result<Begun, Code> {
+    let profile = ask(app, social, addresses, mine).await?;
+    let found = host::request("GET", "auth/page-draft", None).await.ok().and_then(|found| serde_json::from_value::<Option<PageDraft>>(found).ok());
+    // A newer app wrote it, and this one would take out what it doesn't know.
+    let strange = |page: &Page| page.0.contains(&PageBlock::Unknown);
+    let keeps = found.as_ref().is_some_and(|draft| !strange(&profile.page) && !draft.as_ref().is_some_and(|draft| strange(&draft.page)));
+    let draft = found.flatten().filter(|_| keeps).map(|mut draft| {
+        addresses.take(std::mem::take(&mut draft.files));
+        Rc::new(draft)
+    });
+    Ok(Begun { profile, draft, keeps })
+}
+
+/// How the draft is doing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Kept {
+    Saving,
+    Saved,
+    Failed,
+}
+
+/// A page that isn't what others see yet: its parts, finished or not, and how it looks.
+type Made = (Page, Option<PageStyle>);
+
+/// Saves the page while it is being made, so that it is there again wherever they go on with it.
+#[derive(Clone)]
+struct Keeper {
+    /// Counts what is to be saved: only the last of it is.
+    round: Rc<Cell<u32>>,
+    /// One is on its way to the server.
+    busy: Rc<Cell<bool>>,
+    /// The server has one.
+    there: Rc<Cell<bool>>,
+    how: Signal<Kept>,
+}
+
+impl Keeper {
+    fn say(&self, now: Kept) {
+        // The window may be gone.
+        let mut how = self.how;
+        if let Ok(mut how) = how.try_write() {
+            *how = now;
+        }
+    }
+
+    /// Once nothing more was changed for a moment. Outlives the window.
+    fn soon(&self, made: Option<Made>) {
+        let round = self.round.get() + 1;
+        self.round.set(round);
+        self.say(Kept::Saving);
+        let keeper = self.clone();
+        dioxus::core::spawn_forever(async move {
+            sleep(Duration::from_millis(1500)).await;
+            if keeper.round.get() == round {
+                keeper.now(made).await;
+            }
+        });
+    }
+
+    /// This is what they are making, or nothing but what others see already. False if the server didn't take it.
+    async fn now(&self, made: Option<Made>) -> bool {
+        self.round.set(self.round.get() + 1);
+        while self.busy.replace(true) {
+            sleep(Duration::from_millis(50)).await;
+        }
+        self.say(Kept::Saving);
+        let some = made.is_some();
+        let done = match made {
+            Some((page, style)) => host::request("PUT", "auth/page-draft", Some(json!(PageDraft { page, style: style.map(Box::new), ..PageDraft::default() }))).await.is_ok(),
+            None => !self.there.get() || host::request("DELETE", "auth/page-draft", None).await.is_ok(),
+        };
+        if done {
+            self.there.set(some);
+        }
+        self.busy.set(false);
+        self.say(if done { Kept::Saved } else { Kept::Failed });
+        done
+    }
+}
+
+/// The editor of one's own profile. `look` is someone else's, to try on one's own page.
 #[component]
-pub fn EditProfile(#[props(default)] page: bool) -> Element {
+pub fn EditProfile(#[props(default)] page: bool, #[props(default)] look: Option<Rc<PageStyle>>) -> Element {
     let app = use_app();
     let social = use_social();
     let addresses = use_context::<files::Addresses>();
     let mine = app.account().map(|account| handle(&account.name, &home(app))).unwrap_or_default();
     // Asked for afresh: what is saved goes on top of what the server has.
-    let had = use_resource(move || ask(app, social, addresses, mine.clone()));
+    let mut had = use_resource(move || begin(app, social, addresses, mine.clone()));
+    // Once: what they do about it after that is their own.
+    let mut look = use_signal(|| look);
     let changed = use_signal(|| false);
     // They want to leave with changes that aren't saved.
     let mut leaving = use_signal(|| false);
@@ -173,7 +272,15 @@ pub fn EditProfile(#[props(default)] page: bool) -> Element {
             match had() {
                 None => rsx! { p { class: "body quiet", "Loading…" } },
                 Some(Err(code)) => rsx! { p { class: "body wrong", "{words::why(code)}" } },
-                Some(Ok(profile)) => rsx! { Editor { profile, changed, leave, page } },
+                Some(Ok(begun)) => rsx! {
+                    Editor { begun, look: look(), changed, leave, page,
+                        again: move |()| {
+                            look.set(None);
+                            had.clear();
+                            had.restart();
+                        },
+                    }
+                },
             }
         }
     }
@@ -217,12 +324,14 @@ const COLORS: &[(&str, &str)] = &[
     ("Sky", "#7dd3fc"), ("Blue", "#a5b4fc"), ("Lilac", "#d8b4fe"), ("Orchid", "#f0abfc"), ("Silver", "#e5e7eb"),
 ];
 
+/// `again` begins anew with what the server has.
 #[component]
-fn Editor(profile: Rc<Theirs>, changed: Signal<bool>, leave: EventHandler<()>, page: bool) -> Element {
+fn Editor(begun: Begun, look: Option<Rc<PageStyle>>, changed: Signal<bool>, leave: EventHandler<()>, page: bool, again: EventHandler<()>) -> Element {
     let app = use_app();
     let social = use_social();
     let addresses = use_context::<files::Addresses>();
-    let at = use_signal(|| if page { PAGE } else { ABOUT });
+    let Begun { profile, draft, keeps } = begun;
+    let at = use_signal(|| if look.is_some() { LOOK } else if page { PAGE } else { ABOUT });
     let mut previewing = use_signal(|| false);
     let display = use_signal(|| profile.person.display.clone());
     let mut bio = use_signal(|| profile.bio.clone());
@@ -231,68 +340,139 @@ fn Editor(profile: Rc<Theirs>, changed: Signal<bool>, leave: EventHandler<()>, p
     let mut avatar = use_signal(|| None::<String>);
     let mut banner = use_signal(|| None::<File>);
     let mut bannerless = use_signal(|| false);
-    let style = use_signal(|| profile.style.as_deref().cloned());
-    let parts: Parts = use_signal(|| {
+    let in_order = |page: &Page| {
         let mut parts = vec![];
-        for (block, key) in profile.page.0.iter().cloned().zip(0..) {
+        for (block, key) in page.0.iter().cloned().zip(0..) {
             put(&mut parts, key, block);
         }
         parts
+    };
+    let had_style = use_hook(|| draft.as_ref().map_or(profile.style.as_deref(), |draft| draft.style.as_deref()).cloned());
+    let style = use_signal(|| look.as_deref().cloned().or(had_style.clone()));
+    let parts: Parts = use_signal(|| in_order(draft.as_ref().map_or(&profile.page, |draft| &draft.page)));
+    // As others see it, in the order it is shown here.
+    let first = use_hook(|| Rc::new(saved(&in_order(&profile.page))));
+    let how = use_signal(|| Kept::Saved);
+    let keeper = use_hook(|| Keeper { round: Rc::default(), busy: Rc::default(), there: Rc::new(Cell::new(draft.is_some())), how });
+    // What the server has of it, or is about to.
+    let last = use_hook(|| Rc::new(RefCell::new((raw(&parts.peek()), had_style))));
+    // The page isn't what others see.
+    let apart = use_memo({
+        let (old, first) = (profile.clone(), first.clone());
+        move || style.read().as_ref() != old.style.as_deref() || saved(&parts.read()) != *first
     });
-    // As it was, in the order it is shown here.
-    let first = use_hook(|| Rc::new(saved(&parts.peek())));
+    use_effect({
+        let keeper = keeper.clone();
+        move || {
+            let now = (raw(&parts.read()), style());
+            if keeps && *last.borrow() != now {
+                last.replace(now.clone());
+                keeper.soon(apart().then_some(now));
+            }
+        }
+    });
+    let mut sure = use_signal(|| None::<Sure>);
     let mut busy = use_signal(|| false);
     let arriving = use_context_provider(|| Arriving(Signal::new(BTreeSet::new()))).0;
     use_effect({
-        let (old, first) = (profile.clone(), first.clone());
+        let old = profile.clone();
         let mut changed = changed;
         move || {
             let now = display() != old.person.display || bio() != old.bio || color() != old.color || avatar().is_some() || banner().is_some() || bannerless()
-                || style.read().as_ref() != old.style.as_deref() || saved(&parts.read()) != *first || !arriving.read().is_empty();
+                || (apart() && (!keeps || how() == Kept::Failed)) || !arriving.read().is_empty();
             if *changed.peek() != now {
                 changed.set(now);
             }
         }
     });
     let old = profile.clone();
-    let save = move |event: FormEvent| {
-        event.prevent_default();
-        let now = saved(&parts.peek());
-        let turned = now != *first;
-        if let Some(why) = wrong_with(&now).filter(|_| turned) {
-            return app.say_bad(why);
-        }
-        let name = display.peek().trim().to_owned();
-        if name.chars().count() > MAX_DISPLAY || bio.peek().chars().count() > MAX_BIO {
-            return app.say_bad("The name or the text about you is too long.");
-        }
-        let changed = |new: String, old: &str| (new != old).then_some(new);
-        let display = changed(name, &old.person.display);
-        let bio = changed(bio.peek().trim().to_owned(), &old.bio);
-        let color = changed(color.peek().clone(), &old.color);
-        let avatar = avatar.peek().clone();
-        let banner = banner.peek().as_ref().map(|file| file.media.clone()).or(bannerless.peek().then(String::new));
-        let page = turned.then_some(Page(now));
-        let look = style.peek().clone();
-        // Saving a page that was brought over says that it is right as it is, and saying its look again tells the server.
-        let restyled = look.as_ref() != old.style.as_deref() || old.brought;
-        let plain = restyled && look.is_none();
-        let style = look.filter(|_| restyled).map(Box::new);
-        let mine = handle(&old.person.name, &home(app));
-        busy.set(true);
-        // Outlives the window.
-        dioxus::core::spawn_forever(async move {
-            if !plain && display.is_none() && bio.is_none() && color.is_none() && avatar.is_none() && banner.is_none() && page.is_none() && style.is_none() {
-                return app.close();
+    let mine = handle(&profile.person.name, &home(app));
+    // With the page, or without it: then that stays a draft.
+    let save = use_callback({
+        let (keeper, mine) = (keeper.clone(), mine.clone());
+        move |with_page: bool| {
+            let now = saved(&parts.peek());
+            let turned = with_page && now != *first;
+            if let Some(why) = wrong_with(&now).filter(|_| turned) {
+                return app.say_bad(why);
             }
-            if app.settle(Action::ProfileChange { display, bio, color, avatar, banner, page, style, plain }).await {
-                let _ = ask(app, social, addresses, mine).await;
-                app.close();
-            } else {
-                busy.set(false);
+            let name = display.peek().trim().to_owned();
+            if name.chars().count() > MAX_DISPLAY || bio.peek().chars().count() > MAX_BIO {
+                return app.say_bad("The name or the text about you is too long.");
             }
-        });
+            let changed = |new: String, old: &str| (new != old).then_some(new);
+            let display = changed(name, &old.person.display);
+            let bio = changed(bio.peek().trim().to_owned(), &old.bio);
+            let color = changed(color.peek().clone(), &old.color);
+            let avatar = avatar.peek().clone();
+            let banner = banner.peek().as_ref().map(|file| file.media.clone()).or(bannerless.peek().then(String::new));
+            let page = turned.then_some(Page(now));
+            let (look, style_now) = (style.peek().clone(), style.peek().clone());
+            // Saving a page that was brought over says that it is right as it is, and saying its look again tells the server.
+            let restyled = with_page && (look.as_ref() != old.style.as_deref() || old.brought);
+            let plain = restyled && look.is_none();
+            let style = look.filter(|_| restyled).map(Box::new);
+            let (keeper, mine) = (keeper.clone(), mine.clone());
+            let draft = (!with_page && *apart.peek()).then(|| (raw(&parts.peek()), style_now));
+            busy.set(true);
+            // Outlives the window.
+            dioxus::core::spawn_forever(async move {
+                if keeps && !with_page && !keeper.now(draft).await {
+                    busy.set(false);
+                    return app.say_bad("Your draft couldn't be saved. Try again in a moment.");
+                }
+                if !plain && display.is_none() && bio.is_none() && color.is_none() && avatar.is_none() && banner.is_none() && page.is_none() && style.is_none() {
+                    return app.close();
+                }
+                if app.settle(Action::ProfileChange { display, bio, color, avatar, banner, page, style, plain }).await {
+                    // Everyone sees it now, so there is nothing left to go on with.
+                    if keeps && with_page {
+                        keeper.now(None).await;
+                    }
+                    let _ = ask(app, social, addresses, mine).await;
+                    app.close();
+                } else {
+                    busy.set(false);
+                }
+            });
+        }
+    });
+    // Back to what others see, and off the page with what they see.
+    let throw = {
+        let keeper = keeper.clone();
+        move || {
+            let keeper = keeper.clone();
+            busy.set(true);
+            spawn(async move {
+                if keeper.now(None).await {
+                    again.call(());
+                } else {
+                    busy.set(false);
+                    app.say_bad("That didn't work. Try again in a moment.");
+                }
+            });
+        }
     };
+    let take_down = {
+        let keeper = keeper.clone();
+        move || {
+            let (keeper, mine) = (keeper.clone(), mine.clone());
+            let made = (raw(&parts.peek()), style.peek().clone());
+            busy.set(true);
+            spawn(async move {
+                // First, or it would be lost.
+                if !keeper.now(Some(made)).await {
+                    app.say_bad("Your page couldn't be kept as a draft, so it is still up. Try again in a moment.");
+                } else if app.settle(Action::ProfileChange { display: None, bio: None, color: None, avatar: None, banner: None, page: Some(Page::default()), style: None, plain: true }).await {
+                    let _ = ask(app, social, addresses, mine).await;
+                    app.say("Your page is down. What you built is here as a draft.");
+                    return again.call(());
+                }
+                busy.set(false);
+            });
+        }
+    };
+    let up = profile.style.is_some() || !profile.page.0.is_empty();
     let shown_banner = banner().or_else(|| profile.banner.clone()).filter(|_| !bannerless());
     let shown_avatar = avatar().unwrap_or_else(|| profile.person.avatar.clone().unwrap_or_default());
     let face = profile.person.name.clone();
@@ -301,12 +481,38 @@ fn Editor(profile: Rc<Theirs>, changed: Signal<bool>, leave: EventHandler<()>, p
     (shown.person.display, shown.person.avatar) = (display().trim().to_owned(), Some(shown_avatar.clone()).filter(|media| !media.is_empty()));
     (shown.style, shown.page) = (style().map(Box::new), Page(saved(&parts.read())));
     rsx! {
-        form { class: "builder", "data-previewing": if previewing() { "true" }, onsubmit: save,
+        form { class: "builder", "data-previewing": if previewing() { "true" }, onsubmit: move |event| { event.prevent_default(); save.call(true); },
             div { class: "builder-top",
                 Tabs { names: vec![ABOUT, LOOK, PAGE], at }
                 button { class: "wide to-preview", r#type: "button", onclick: move |_| previewing.toggle(), if previewing() { "Edit" } else { "Preview" } }
             }
             div { class: "builder-fields",
+                match sure() {
+                    Some(Sure::Throw) => rsx! {
+                        section { class: "row leaving", role: "alertdialog", "aria-label": "Throw the draft away?",
+                            span { "Everything here goes back to what others see now." }
+                            button { class: "wide", r#type: "button", onclick: move |_| sure.set(None), "Keep the draft" }
+                            button { class: "link danger", r#type: "button", disabled: busy(), onclick: { let mut throw = throw.clone(); move |_| throw() }, "Throw it away" }
+                        }
+                    },
+                    Some(Sure::Down) => rsx! {
+                        section { class: "row leaving", role: "alertdialog", "aria-label": "Take your page down?",
+                            span { "Your profile goes back to the plain look. What you built stays here as a draft, to show again later." }
+                            button { class: "wide", r#type: "button", onclick: move |_| sure.set(None), "Leave it up" }
+                            button { class: "link danger", r#type: "button", disabled: busy(), onclick: { let mut take_down = take_down.clone(); move |_| take_down() }, "Take it down" }
+                        }
+                    },
+                    None if keeps && apart() => rsx! {
+                        section { class: "drafted", role: "note",
+                            p {
+                                "Others see these changes to your page once you save. "
+                                small { class: "quiet", role: "status", {match how() { Kept::Saving => "Saving the draft…", Kept::Saved => "The draft is saved.", Kept::Failed => "The draft couldn't be saved." }} }
+                            }
+                            button { class: "link danger", r#type: "button", onclick: move |_| sure.set(Some(Sure::Throw)), "Throw the draft away" }
+                        }
+                    },
+                    None => rsx! {},
+                }
                 Panel { name: ABOUT, at,
                     Field { label: "Name", value: display, most: MAX_DISPLAY as i64, hint: "What you like to be called. Your account name shows beside it.", focus: true }
                     Line { id: "profile-bio", label: "About you", long: true, most: MAX_BIO, value: bio.peek().clone(), oninput: move |new| bio.set(new) }
@@ -351,7 +557,12 @@ fn Editor(profile: Rc<Theirs>, changed: Signal<bool>, leave: EventHandler<()>, p
                     PublicSwitch {}
                 }
                 Panel { name: LOOK, at, Look { style } }
-                Panel { name: PAGE, at, PageParts { parts } }
+                Panel { name: PAGE, at,
+                    PageParts { parts }
+                    if keeps && up {
+                        button { class: "link danger take-down", r#type: "button", onclick: move |_| sure.set(Some(Sure::Down)), "Take my page down" }
+                    }
+                }
             }
             Preview { shown: Rc::new(shown) }
             div { class: "row builder-foot",
@@ -359,10 +570,25 @@ fn Editor(profile: Rc<Theirs>, changed: Signal<bool>, leave: EventHandler<()>, p
                 if !arriving.read().is_empty() {
                     small { class: "quiet", role: "status", "Waiting for what you chose to arrive…" }
                 }
+                if keeps && apart() {
+                    button { class: "wide", r#type: "button", disabled: busy() || !arriving.read().is_empty(), onclick: move |_| save.call(false), "Keep the page for later" }
+                }
                 button { class: "main", disabled: busy() || !arriving.read().is_empty(), "Save" }
             }
         }
     }
+}
+
+/// What they are asked about once more.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Sure {
+    Throw,
+    Down,
+}
+
+/// The parts as they are, finished or not.
+fn raw(parts: &[(u32, PageBlock)]) -> Page {
+    Page(parts.iter().map(|(_, block)| block.clone()).collect())
 }
 
 /// Whether a tab isn't the one on the screen.
@@ -622,14 +848,14 @@ fn PageParts(parts: Parts) -> Element {
                 if !artist {
                     button { class: "wide", r#type: "button", onclick: move |_| add(PageBlock::Commissions { title: title(), side: right, taking: Taking::Closed, note: String::new(), offers: vec![], stages: commissions::first_stages(), jobs: vec![] }), "Add commissions" }
                 }
-                button { class: "wide", r#type: "button", onclick: move |_| add(PageBlock::Divider { side: left, stroke: Stroke::Line }), "Add a line" }
+                button { class: "wide", r#type: "button", onclick: move |_| add(PageBlock::Divider { side: left, stroke: Stroke::Line, emote: None }), "Add a line" }
             }
         }
     }
 }
 
 const fn no_link() -> PageLink {
-    PageLink { title: String::new(), url: String::new(), color: String::new() }
+    PageLink { title: String::new(), url: String::new(), color: String::new(), emote: None }
 }
 
 const fn no_album() -> Album {
@@ -677,9 +903,16 @@ fn Part(id: u32, parts: Parts, block: PageBlock) -> Element {
         },
         PageBlock::Videos { lists, .. } => rsx! { EditLists { id, parts, lists } },
         PageBlock::Commissions { taking, note, offers, stages, jobs, .. } => rsx! { EditCommissions { id, parts, taking, note, offers, stages, jobs } },
-        PageBlock::Divider { stroke, .. } => rsx! {
-            Pick { label: "Looks like", inline: true, at: if stroke == Stroke::Dots { "dots" } else { "line" }, options: vec![("line".into(), "a line".into()), ("dots".into(), "dots".into())],
-                onpick: move |new: String| change(parts, id, |block| if let PageBlock::Divider { stroke, .. } = block { *stroke = if new == "dots" { Stroke::Dots } else { Stroke::Line } }) }
+        PageBlock::Divider { stroke, emote, .. } => rsx! {
+            Pick { label: "Looks like", inline: true, at: match stroke { Stroke::Line => "line", Stroke::Dots => "dots", Stroke::Emotes => "emotes" }, options: vec![("line".into(), "a line".into()), ("dots".into(), "dots".into()), ("emotes".into(), "emotes".into())],
+                onpick: move |new: String| change(parts, id, |block| if let PageBlock::Divider { stroke, emote, .. } = block {
+                    *stroke = match &*new { "dots" => Stroke::Dots, "emotes" => Stroke::Emotes, _ => Stroke::Line };
+                    *emote = None;
+                })
+            }
+            if stroke == Stroke::Emotes {
+                ChooseEmote { at: emote.map(|file| file.media).unwrap_or_default(), open: true, onpick: move |new: Option<File>| change(parts, id, |block| if let PageBlock::Divider { emote, .. } = block { *emote = new }) }
+            }
         },
         PageBlock::Unknown => rsx! { p { class: "quiet", "This app can't change it, and a page with it can't be saved here." } },
     };
@@ -705,11 +938,55 @@ fn Links(id: u32, parts: Parts, links: Vec<PageLink>) -> Element {
                 Line { id: "part-{id}-name-{at}", label: "Name of the link", value: link.title, oninput: move |new| links_of(parts, id, |links| links[at].title = new) }
                 Line { id: "part-{id}-url-{at}", label: "Address", value: link.url, oninput: move |new| links_of(parts, id, |links| links[at].url = new) }
                 Paint { value: link.color, onpick: move |new| links_of(parts, id, |links| links[at].color = new) }
+                ChooseEmote { at: link.emote.map(|file| file.media).unwrap_or_default(), onpick: move |new: Option<File>| links_of(parts, id, |links| links[at].emote = new) }
                 button { class: "plain", r#type: "button", "aria-label": "Remove this link", title: "Remove this link", onclick: move |_| links_of(parts, id, |links| drop(links.remove(at))), Icon { name: "close" } }
             }
         }
         if count < MAX_PAGE_LINKS {
             button { class: "link", r#type: "button", onclick: move |_| links_of(parts, id, |links| links.push(no_link())), "Add a link" }
+        }
+    }
+}
+
+/// One of the emotes this person has: those of their Spaces and those for everyone. `at` is the file of the one chosen.
+#[component]
+fn ChooseEmote(at: String, #[props(default)] open: bool, onpick: EventHandler<Option<File>>) -> Element {
+    let app = use_app();
+    let mut open = use_signal(|| open && at.is_empty());
+    let all = use_memo(move || {
+        app.changed();
+        emotes_of(app, None).into_iter().filter(|emote| emote.used.as_emote()).collect::<Vec<Emote>>()
+    });
+    rsx! {
+        div { class: "choose-emote",
+            button { class: "link", r#type: "button", "aria-expanded": if open() { "true" } else { "false" }, onclick: move |_| open.toggle(),
+                if !at.is_empty() {
+                    Small { key: "{at}", media: at.clone() }
+                }
+                if at.is_empty() { "Choose an emote" } else { "Another emote" }
+            }
+            if !at.is_empty() {
+                button { class: "link", r#type: "button", onclick: move |_| onpick.call(None), "No emote" }
+            }
+            if open() {
+                if all.read().is_empty() {
+                    p { class: "quiet", "You have no emotes yet. Those of your Spaces are here, and those for everyone on this server." }
+                }
+                div { class: "choices", role: "group", "aria-label": "Emotes",
+                    for emote in all() {
+                        button { key: "{emote.media}-{emote.name}", r#type: "button", title: ":{emote.name}:", "aria-label": "{emote.name}", "aria-pressed": if emote.media == at { "true" } else { "false" },
+                            onclick: {
+                                let media = emote.media.clone();
+                                move |_| {
+                                    open.set(false);
+                                    onpick.call(Some(File { media: media.clone(), ..File::default() }));
+                                }
+                            },
+                            Image { emote: emote.clone() }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -991,7 +1268,7 @@ mod tests {
     use super::*;
 
     fn link(title: &str, url: &str) -> PageLink {
-        PageLink { title: title.into(), url: url.into(), color: String::new() }
+        PageLink { title: title.into(), url: url.into(), ..no_link() }
     }
 
     fn links(links: Vec<PageLink>) -> PageBlock {
@@ -1016,7 +1293,7 @@ mod tests {
 
     #[test]
     fn parts_keep_to_their_side() {
-        let line = |side| PageBlock::Divider { side, stroke: Stroke::Line };
+        let line = |side| PageBlock::Divider { side, stroke: Stroke::Line, emote: None };
         let mut parts = vec![];
         for (key, side) in [(0, Side::Right), (1, Side::Left), (2, Side::Right), (3, Side::Left)] {
             put(&mut parts, key, line(side));

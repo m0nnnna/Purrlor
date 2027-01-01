@@ -116,6 +116,7 @@ fn window(open: Open) -> Element {
         Open::Audience(post) => rsx! { AudienceWindow { key: "{post.id}", post } },
         Open::EditProfile => rsx! { EditProfile {} },
         Open::EditPage => rsx! { EditProfile { page: true } },
+        Open::TryLook(look) => rsx! { EditProfile { look } },
         Open::Circle(person, following) => rsx! { Circle { key: "{person.account}-{following}", person, following } },
         Open::Following => rsx! { Following {} },
         Open::Likes(post, comment) => rsx! { LikedBy { post, comment } },

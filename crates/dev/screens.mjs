@@ -1814,6 +1814,132 @@ const parts = {
     assert.equal(sql("select style is null from profiles p join accounts a on a.id = p.account where a.name = 'tarragon'"), 't');
   },
 
+  /** A page that is made over days: its draft, emotes on it, taking it down, the look of someone else's, sharing, and
+   *  one that an admin has hidden. */
+  async drafts() {
+    const zest = await signUp('zest');
+    await makeSpace(zest, 'Zoo');
+    await zest.locator('.channels .title').click();
+    await zest.getByRole('tab', { name: 'Emotes' }).click();
+    const chooser = zest.waitForEvent('filechooser');
+    await button(zest, 'Choose a picture').click();
+    await (await chooser).setFiles({ name: 'zebra.png', mimeType: 'image/png', buffer: png(64, 64) });
+    await zest.waitForFunction(() => [...document.querySelectorAll('dialog input')].some((input) => input.value === 'zebra'));
+    await button(zest, 'Add the emote').click();
+    await zest.locator('.things li', { hasText: ':zebra:' }).waitFor();
+    const zaatar = await signUp('zaatar');
+
+    const dialog = zest.locator('.dialog');
+    const edit = async (tab = 'Your page') => {
+      await button(zest, 'Edit profile').click();
+      await zest.getByRole('tab', { name: tab }).click();
+    };
+    const part = (name) => dialog.locator('.parts > li').filter({ has: zest.locator('header b', { hasText: name }) });
+    const kept = () => sql("select count(*) from page_drafts d join accounts a on a.id = d.account where a.name = 'zest'") === '1';
+    const notice = dialog.locator('.drafted');
+    await zest.goto(`${origin}/u/zest`);
+    await edit();
+    assert.equal(await notice.count(), 0, 'nothing is changed yet');
+    await button(zest, 'Add text').click();
+    await part('Text').getByLabel('Heading').fill('Stripes');
+    await part('Text').getByRole('textbox', { name: 'Text' }).fill('All **about** them :zebra:');
+    await notice.getByText('The draft is saved.').waitFor();
+    assert(kept());
+    await shot(zest, 'draft');
+    // Gone on with after a reload, whatever closed the window. Nobody else has seen it.
+    await zest.reload();
+    await zaatar.goto(`${origin}/u/zest`);
+    await button(zaatar, 'Follow').waitFor();
+    assert.equal(await zaatar.getByText('Stripes').count(), 0);
+    await edit();
+    assert.equal(await part('Text').getByLabel('Heading').inputValue(), 'Stripes');
+
+    // Emotes on a button and as a line.
+    await button(zest, 'Add links').click();
+    await part('Links').getByLabel('Name of the link').fill('My zebras');
+    await part('Links').getByLabel('Address').fill('https://example.com/zebras');
+    await part('Links').getByRole('button', { name: 'Choose an emote' }).click();
+    await part('Links').getByRole('button', { name: 'zebra', exact: true }).click();
+    await button(zest, 'Add a line').click();
+    await part('Divider').getByLabel('Looks like').selectOption('emotes');
+    await part('Divider').getByRole('button', { name: 'zebra', exact: true }).click();
+    await eventually(async () => (await dialog.locator('.themed .emote-line .emote').count()) === 7, 'a line of emotes');
+    await shot(zest, 'draft-emotes');
+
+    // The name goes out at once, the page waits.
+    await zest.getByRole('tab', { name: 'You', exact: true }).click();
+    await field(zest, 'Name').fill('Zest the Great');
+    await button(zest, 'Keep the page for later').click();
+    await dialog.waitFor({ state: 'detached' });
+    await zest.locator('.profile h3', { hasText: 'Zest the Great' }).waitFor();
+    await zaatar.reload();
+    await zaatar.locator('.profile h3', { hasText: 'Zest the Great' }).waitFor();
+    assert.equal(await zaatar.getByText('Stripes').count(), 0);
+    assert(kept());
+
+    // Out with it, in a look of its own.
+    await edit('Look');
+    await button(zest, 'Arcade').click();
+    await button(zest, 'Save').click();
+    await dialog.waitFor({ state: 'detached' });
+    await eventually(() => !kept(), 'the draft is done with');
+    await zaatar.reload();
+    const side = zaatar.locator('.page-side');
+    await side.getByRole('heading', { name: 'Stripes' }).first().waitFor();
+    await side.locator('b, strong', { hasText: 'about' }).first().waitFor();
+    await eventually(() => side.locator('.links .emote img').evaluate((image) => image.naturalWidth > 0), 'the emote on the button');
+    assert.equal(await side.locator('.emote-line .emote').count(), 7);
+    await shot(zaatar, 'page-emotes');
+
+    // Its link, and its look for one's own page.
+    await zaatar.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await button(zaatar, 'Share').click();
+    await zaatar.locator('.note', { hasText: 'Copied.' }).waitFor();
+    assert.equal(await zaatar.evaluate(() => navigator.clipboard.readText()), `${origin}/u/zest`);
+    await button(zaatar, 'Use this look').click();
+    const theirs = zaatar.locator('.dialog');
+    await eventually(async () => (await theirs.locator('.themed').evaluate((page) => page.style.getPropertyValue('--accent')).catch(() => '')) === '#39ff88', 'in the look of the other');
+    assert.equal(sql("select style is null from profiles p join accounts a on a.id = p.account where a.name = 'zaatar'") || 't', 't', 'and nobody sees it yet');
+    await button(zaatar, 'Save').click();
+    await theirs.waitFor({ state: 'detached' });
+    await eventually(() => sql("select style is not null from profiles p join accounts a on a.id = p.account where a.name = 'zaatar'") === 't', 'it is theirs');
+
+    // A draft that is thrown away.
+    await zest.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await button(zest, 'Share').click();
+    await zest.getByText('Only people who are signed in can open it').waitFor();
+    await edit();
+    await part('Text').getByLabel('Heading').fill('Spots');
+    await notice.getByText('The draft is saved.').waitFor();
+    await button(zest, 'Throw the draft away').click();
+    await button(zest, 'Throw it away').click();
+    await notice.waitFor({ state: 'detached' });
+    await zest.getByRole('tab', { name: 'Your page' }).click();
+    await eventually(async () => (await part('Text').getByLabel('Heading').inputValue().catch(() => '')) === 'Stripes', 'back to what others see');
+    assert(!kept());
+    // And the page off, with what was built kept.
+    await button(zest, 'Take my page down').click();
+    await button(zest, 'Take it down').click();
+    await zest.locator('.note', { hasText: 'Your page is down.' }).waitFor();
+    assert(kept());
+    assert.equal(sql("select style is null from profiles p join accounts a on a.id = p.account where a.name = 'zest'"), 't');
+    await zest.getByRole('tab', { name: 'Your page' }).click();
+    assert.equal(await part('Text').getByLabel('Heading').inputValue(), 'Stripes');
+    await button(zest, 'Save').click();
+    await dialog.waitFor({ state: 'detached' });
+    await zest.locator('.page-side').getByRole('heading', { name: 'Stripes' }).first().waitFor();
+
+    // An admin hides it: its owner is told why others don't see it.
+    server.run('pages', 'hide', 'zest');
+    await zaatar.reload();
+    await button(zaatar, 'Follow').waitFor();
+    assert.equal(await zaatar.getByText('Stripes').count(), 0);
+    await zest.reload();
+    await zest.getByText('An admin has hidden your page.').waitFor();
+    await zest.locator('.page-side').getByRole('heading', { name: 'Stripes' }).first().waitFor();
+    await shot(zest, 'page-hidden');
+  },
+
   /** A look around without an account: a made-up server in the page, and nothing of it reaches the real one. */
   async tour() {
     const page = await device('tourist');

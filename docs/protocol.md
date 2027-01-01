@@ -759,7 +759,7 @@ Both of these need the step-up above.
 
 `POST /api/v1/auth/data` `{ "files": true }` answers `{ "path": … }`: an address that gives a ZIP file once, within five
 minutes, without a session, so that any browser can fetch it. In it are JSON files with the account and its profile, devices, follows and
-blocks, its posts and stories, its comments, one file for each channel it wrote in, what an import kept of it, and with
+blocks, the draft of its page, its posts and stories, its comments, one file for each channel it wrote in, what an import kept of it, and with
 `files` everything it showed anywhere. **Only what the person wrote**, never what others did, and no DMs: the server can't read
 them. The app puts those together itself from what its device can open.
 
@@ -1003,7 +1003,22 @@ app's own look). `crates/protocol/src/page.rs` has the types and limits, `crates
   is called then: under another title nobody is named before they agree again. `commission.wait { account, on }` has someone told
   (`open`) when the owner takes commissions after not doing so; the profile's `waiting` says so to them alone. A request for one is a
   direct message, encrypted like any other. Someone who isn't signed in sees that these parts are there, and nothing in them.
+- **Emotes on a page**: a link can have one before its name (`emote`, an emote's file), and a divider with the `stroke`
+  `emotes` is a row of one (`emote`, which is there then and only then). An app that knows neither shows the link's name and a plain line.
 - `brought` tells an owner, and only them, that their page came from the old Purrlor and wasn't saved here since.
+- `hidden` tells an owner, and only them, that an admin has hidden their page. Everyone else is given an empty page without
+  a look, without a word about why; what the owner gets is whole.
+- **The draft** of a page is its owner's alone. `PUT /api/v1/auth/page-draft` keeps one, in place of the one before:
+
+  ```json
+  { "page": [{ "kind": "text", "side": "left", "title": "Welcome", "text": "Come in" }], "style": null, "at": 1798761600000 }
+  ```
+
+  `page` and `style` are those of a profile, and `at` is what the app says; the answer is the time at which the server got
+  it, as a number. It can be half done: a link without an address, a gallery without pictures. Nothing in it is looked up or
+  counted before it is saved as the page, but it has at most 256 KB (`too_large`), and only files that its owner may see are
+  kept for it. `GET` answers the draft, with `files` for the addresses of what is in it, or `null`. `DELETE` throws it away. An app does so after
+  `ProfileChange` with that page. A server without drafts answers `not_found`; the app then saves pages only as a whole.
 
 ## Signed out
 

@@ -954,6 +954,12 @@ impl Doing<'_> {
                         }
                     }
                 }
+                PageBlock::Links { links, .. } => {
+                    for emote in links.iter_mut().filter_map(|link| link.emote.as_mut()) {
+                        self.known(emote, Shows::Picture).await?;
+                    }
+                }
+                PageBlock::Divider { emote: Some(emote), .. } => self.known(emote, Shows::Picture).await?,
                 PageBlock::Song { url, player, .. } => *player = embed::player_of(url),
                 PageBlock::Friends { people, .. } => {
                     // Who they are is looked up each time.

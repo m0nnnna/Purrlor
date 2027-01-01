@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, rc::Rc};
 
 use dioxus::prelude::*;
 use futures_channel::oneshot;
-use purrlor_core::{Badge, Client, Place, Status, Store, now, protocol::{Account, Action, Channel, Code, Failure, File, Feed, Id, Kind, Member, Message, Permission, Person, Post, Reported}};
+use purrlor_core::{Badge, Client, Place, Status, Store, now, protocol::{Account, Action, Channel, Code, Failure, File, Feed, Id, Kind, Member, Message, PageStyle, Permission, Person, Post, Reported}};
 use serde_json::{Value, json};
 
 use crate::{host, manage::Part, page, words};
@@ -218,6 +218,8 @@ pub enum Open {
     Following,
     /// The profile editor, at the page.
     EditPage,
+    /// The profile editor, with the look of someone else's page to try on.
+    TryLook(Rc<PageStyle>),
     /// Who follows this person, or whom they follow.
     Circle(Person, bool),
     /// Who liked a post, or a comment of it.
@@ -648,6 +650,19 @@ impl App {
             purrlor_core::sleep(std::time::Duration::from_secs(if bad { 7 } else { 4 })).await;
             self.notes.write().retain(|note| note.id != id);
         });
+    }
+
+    /// Copies the link to a place in the app, or hands it to what the phone shares with. True if that was done.
+    pub async fn hand_on(self, place: &At, title: &str) -> bool {
+        let url = format!("{}{}", host::origin(), place.path());
+        let news = page::Listening::new("handOn", &json!({ "url": url, "title": title }).to_string()).next().await.unwrap_or_default();
+        if news["copied"] == true {
+            self.say("Copied.");
+        } else if news["shared"] != true {
+            self.say_bad(format!("The link couldn't be copied. It is {url}"));
+            return false;
+        }
+        true
     }
 
     /// A request about the account. If the server wants to know it's really them, they are asked, and it is

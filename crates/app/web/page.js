@@ -1028,7 +1028,7 @@ window.purrlor = (() => {
     link.remove();
   }
   function saveText(name, text) {
-    const src = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+    const src = URL.createObjectURL(new Blob([text], { type: name.endsWith('.json') ? 'application/json' : 'text/plain;charset=utf-8' }));
     download(src, name);
     setTimeout(() => URL.revokeObjectURL(src), 60_000);
   }
@@ -1751,6 +1751,15 @@ window.purrlor = (() => {
     look();
   }
   const copy = (text) => navigator.clipboard?.writeText(text).then(() => true, () => false) ?? false;
+  /** Hands a link on: in the system's own window on a phone, and as a copy anywhere else. */
+  function handOn(about, tell) {
+    const { url, title } = JSON.parse(about);
+    const copied = async () => tell((await copy(url)) ? { copied: true } : { failed: true });
+    if (!navigator.share || !matchMedia('(pointer: coarse)').matches) copied();
+    // Closing that window again is no reason to copy it.
+    else navigator.share({ url, title }).then(() => tell({ shared: true }), (error) => (error.name === 'AbortError' ? tell({ shared: true }) : copied()));
+    return () => {};
+  }
   let unsent = false;
   const hold = (now) => (unsent = now);
   addEventListener('beforeunload', (event) => unsent && event.preventDefault());
@@ -2324,7 +2333,7 @@ window.purrlor = (() => {
     }
   }
 
-  const listeners = { music, installed, shared: takeShared, spot, emoji, swipe, sort, keep, feed, player, story, backstep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), play: ongoing('play', lives), onair, hotkeys, press, wardrobe, putOn, playing: ongoing('playing', sharing), test: ongoing('test'), unlock, tabs, bring, crop, record, spoken, carrying };
+  const listeners = { music, installed, shared: takeShared, spot, emoji, swipe, sort, keep, feed, player, story, backstep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), play: ongoing('play', lives), onair, hotkeys, press, wardrobe, putOn, playing: ongoing('playing', sharing), test: ongoing('test'), unlock, tabs, bring, crop, record, spoken, carrying, handOn };
   const stops = new Map();
   let next = 0;
   /** Starts one of the above that go on telling. `tell` gets JSON text. The number is for `stop`. */

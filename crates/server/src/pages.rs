@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use purrlor_protocol::{
     Answer, Code, File, Id, MAX_ALBUMS, MAX_BLOCKS, MAX_CAPTION, MAX_COMMENT, MAX_FRIENDS, MAX_JOBS, MAX_LINE_LENGTH, MAX_LISTED, MAX_LISTS, MAX_OFFER, MAX_OFFERS, MAX_OFFER_ABOUT, MAX_PLACES, MAX_PRICE, MAX_STAGE, MAX_STAGES, MAX_PAGE_LINKS, MAX_PAGE_PICTURES, MAX_PAGE_SPACES, MAX_PIECES, MAX_RECORDS, MAX_TAGS, MAX_TRACKS,
-    MAX_WAIT, MAX_WORDS, Page, PageBlock, PageStyle, Person, SIGNATURES, Signature, Taking, decode, hash_of, is_color, is_page_link,
+    MAX_WAIT, MAX_WORDS, Page, PageBlock, PageStyle, Person, SIGNATURES, Signature, Stroke, Taking, decode, hash_of, is_color, is_page_link,
 };
 use sqlx::{PgConnection, types::Uuid};
 
@@ -194,7 +194,11 @@ pub fn check(page: &mut Page) -> Result<()> {
                     }
                 }
             }
-            PageBlock::Divider { .. } => {}
+            PageBlock::Divider { stroke, emote, .. } => {
+                if (*stroke == Stroke::Emotes) != emote.is_some() {
+                    return Err(Code::BadRequest.into());
+                }
+            }
             PageBlock::Unknown => return Err(Code::BadRequest.into()),
         }
     }
