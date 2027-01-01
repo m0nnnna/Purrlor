@@ -151,7 +151,7 @@ pub fn NoDm() -> Element {
     rsx! {
         main { class: "empty",
             h1 { "Direct messages" }
-            p { "Only you and the people you write to can read them. The server can't." }
+            p { "Only you and the people you write to can read them. The server can't. What it does see: who writes to whom and when, reactions, and the number of the answer someone picks in a poll." }
             button { class: "main", onclick: move |_| app.show(Open::NewDm), "Write to someone" }
         }
     }
@@ -425,7 +425,7 @@ pub fn DmPeople(space: Id) -> Element {
     rsx! {
         Dialog { title: title(&there.space, me), onclose: move |()| app.close(),
             div { class: "body",
-                p { class: "quiet", "Only these people can read what is written here." }
+                p { class: "quiet", "Only these people can read what is written here. The server sees reactions, and which number someone picks in a poll." }
                 ul { class: "things",
                     for person in dm.people.clone() {
                         li { key: "{person.id}",

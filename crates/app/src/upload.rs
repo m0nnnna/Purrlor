@@ -37,9 +37,10 @@ impl Sending {
     }
 }
 
-/// The files that are waiting to be sent with what is written.
+/// The files that are waiting to be sent with what is written. With `covers` a picture or a video can be covered for
+/// those who get it.
 #[component]
-pub fn Chosen(files: Signal<Vec<Sending>>, ontag: Option<EventHandler<u64>>) -> Element {
+pub fn Chosen(files: Signal<Vec<Sending>>, ontag: Option<EventHandler<u64>>, #[props(default)] covers: bool) -> Element {
     let mut files = files;
     if files.read().is_empty() {
         return rsx! {};
@@ -58,6 +59,13 @@ pub fn Chosen(files: Signal<Vec<Sending>>, ontag: Option<EventHandler<u64>>) -> 
                     }
                     if let (Some(ontag), Some(file)) = (ontag, one.file.as_ref().filter(|file| file.shown_as() == Shows::Picture)) {
                         button { class: "link", r#type: "button", "aria-label": "Tag people in {one.name}", onclick: move |_| ontag.call(one.key), if file.people.is_empty() { "Tag people" } else { "{file.people.len()} tagged" } }
+                    }
+                    if let Some(file) = one.file.as_ref().filter(|file| covers && matches!(file.shown_as(), Shows::Picture | Shows::Video)) {
+                        button { class: "plain", r#type: "button", "aria-pressed": if file.spoiler { "true" } else { "false" }, "aria-label": "Mark {one.name} as spoiler",
+                            title: if file.spoiler { "Sent as a spoiler, covered until someone wants to see it. Press to undo" } else { "Mark as spoiler: covered until someone wants to see it" },
+                            onclick: move |_| change(files, one.key, |one| one.file = one.file.take().map(|file| File { spoiler: !file.spoiler, ..file })),
+                            Icon { name: "eye-off" }
+                        }
                     }
                     button { class: "plain", r#type: "button", "aria-label": "Remove {one.name}",
                         onclick: move |_| {

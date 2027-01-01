@@ -291,10 +291,12 @@ pub enum Action as ReadAction {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reply: Option<Id>,
-        /// Puts it in this message's thread. That one can't be in a thread itself. Not in a DM.
+        /// Puts it in this message's thread. That one can't be in a thread itself. In a DM it is also inside
+        /// what is encrypted, and that is the one that counts.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thread: Option<Id>,
-        /// Makes it a poll, which asks what the text says. Not in a DM or a thread.
+        /// Makes it a poll, which asks what the text says. Not in a thread. In a DM it is [`Poll::sealed`], and the real
+        /// one is encrypted.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         poll: Option<Box<Poll>>,
         /// Uploaded before. The server takes `media` and `name` from these and says the rest itself.

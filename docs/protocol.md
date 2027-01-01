@@ -231,6 +231,9 @@ things you may not know exist), `conflict`, `too_large`, `slow_down` (with `wait
 - A **voice message** is a message with one file that has `voice { length, wave }`: its length in milliseconds, up to
   15 minutes, and how loud it is in up to 100 parts from 0 to 255. Both are the app's word. What is recorded in a
   browser begins like a video, so with `voice` the server calls its type `audio/…`. Without it an audio file is just that.
+- A picture or a video with `spoiler` was **covered** by whoever sent it. Apps show a plate in its place and fetch nothing of it
+  until someone presses to see it, which nobody is told. In a DM the mark is in the encrypted part. An older server drops it, and an
+  older app shows the file. For a whole message there is [NSFW](#not-safe-for-work).
 - **Forwarding** is an app sending the text and files again as a message of the person's own. Between a DM and a channel the app
   opens the files and sends them anew: encrypted for the DM, or not.
 - `<:name:hash>` is a custom emote (see [Emotes](#emotes)). `<https://…>` is a link without an embed.
@@ -290,8 +293,17 @@ all use it, so they can't come to disagree. An event that isn't newer than the m
   message, options }` with the numbers of what someone chooses, `most` at once, in place of what they chose before;
   with `message.react`. `poll.end { message }` by its author, or with `message.delete`. Everyone can see who voted for
   what. With `hidden`, an app shows no results before it has ended, though the server doesn't keep them back.
-- In a **DM** there are reactions and pins, which the server can read and could make up: they aren't encrypted. There are no
-  threads and polls.
+- In a **DM** all of this is there too, but for what it said before. Reactions, pins, votes and how much there is in a thread are
+  what the server says: they aren't encrypted, and it could make them up. A server that takes threads and polls there says
+  `dm-threads` among the `features` of its `welcome`; an older one answers them with `bad_request`, so apps don't offer them.
+  - **Threads:** `thread` is said in the open, for the counts, and once more in the encrypted part, which is what readers go by. Only
+    for an edited message without it there (an older app's) does the server's word count. Whoever was added to a group later gets
+    from `get thread` and `get threads` only the answers written since; of a message from before, that it is there, who wrote it and when.
+  - **Polls:** the question is the message's text, and `options`, `most` and `hidden` are in the encrypted part, as `poll`. Beside
+    `secret` the server gets only that it is a poll: one of 20 empty options, `most` 20 (`Poll::sealed`), and takes no other. So
+    it doesn't learn how many options there are, and can't check votes, which are numbers it reads. Readers do: what someone chose
+    counts as nothing if it is more than `most` at once or an option that isn't there.
+  - An app from before this shows an answer in a thread among the other messages, and a poll as its question.
 
 ### Not safe for work
 
@@ -780,8 +792,9 @@ someone's name can write to them (`get profile { name }` says who that is, also 
 people as a name is typed), but for people they blocked. There is no list of everyone, and starting DMs is limited to about one a minute after the first 20.
 
 **What the server sees:** who is in the DM and what the group is called, who writes when, which message is
-edited or deleted, how big messages are (padded to powers of two from 256 bytes) and how big files are. Not
-text, what is replied to, names or kinds of files, or the files.
+edited or deleted, which are in whose thread, which are polls and the numbers people vote for, reactions, pins, how big
+messages are (padded to powers of two from 256 bytes) and how big files are. Not text, what is replied to, what a poll
+asks and its options, names or kinds of files, whether one is covered, or the files.
 
 ### Keys
 
@@ -807,7 +820,7 @@ text, what is replied to, names or kinds of files, or the files.
 
 ### A message
 
-The text, the reply and what is said of files are one body, padded, under a key made for this message alone
+The text, the reply, the thread, a poll's options and what is said of files are one body, padded, under a key made for this message alone
 (ChaCha20-Poly1305). That key travels twice:
 
 1. **In an MLS message** (RFC 9420) to the devices in the DM's current group (`mls`).

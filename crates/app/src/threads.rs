@@ -4,8 +4,16 @@ use purrlor_core::{Shown, protocol::{Answer, Id, Message, Query}};
 use serde_json::json;
 
 use crate::{
-    chat::{Composer, Row, Talk, lines}, hooks, marks, page::{self, use_page}, people::use_blocked, state::{use_app, use_crowd}, ui::{Dialog, Icon}, words,
+    chat::{Composer, Row, Talk, lines}, hooks, marks, page::{self, use_page}, people::use_blocked, state::{App, use_app, use_crowd}, ui::{Dialog, Icon}, words,
 };
+
+/// Whether there are threads and polls: in a DM only if the server knows of them there.
+pub fn there(app: App, dm: bool) -> bool {
+    !dm || {
+        app.changed();
+        app.now().is_some_and(|client| client.dm_threads())
+    }
+}
 
 #[component]
 pub fn ThreadPanel(space: Id, channel: Id, root: Id, name: String, slowmode: u32, allowed: bool, attach: bool, timeout: i64) -> Element {
@@ -67,7 +75,7 @@ pub fn ThreadPanel(space: Id, channel: Id, root: Id, name: String, slowmode: u32
                 Back { onback: move |()| close() }
             }
             header {
-                h2 { "Thread" span { class: "quiet", "#{name}" } }
+                h2 { "Thread" span { class: "quiet", if !talk.dm { "#" } "{name}" } }
                 button { class: "plain", r#type: "button", "aria-label": "Close the thread", onclick: move |_| close(), Icon { name: "close" } }
             }
             div { class: "timeline",
@@ -146,7 +154,7 @@ pub fn ThreadList(space: Id, channel: Id, mark: Option<i64>, onclose: EventHandl
                     Some(Err(why)) => rsx! { p { class: "wrong", "{why}" } },
                     Some(Ok((threads, more))) => rsx! {
                         if threads.is_empty() {
-                            p { class: "quiet", "No active threads in this channel yet." }
+                            p { class: "quiet", "No active threads here yet." }
                         }
                         ul { class: "hits", "aria-label": "Threads",
                             for message in threads.clone() {

@@ -777,7 +777,8 @@ impl<'a> Writer<'a> {
                 text = format!("**{}**: {text}", sender.replace('*', ""));
             }
             // A picture that was covered there stays covered here.
-            let mut marks = Marks { nsfw: poll.is_none() && file.is_some() && content[SPOILER] == true, ..Marks::default() };
+            let file = file.map(|file| file.covered(content[SPOILER] == true));
+            let mut marks = Marks::default();
             if let Some(key) = content["xyz.nekous.calendar_event_id"].as_str() {
                 marks.event = Some(event_of(key));
             }

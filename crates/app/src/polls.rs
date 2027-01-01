@@ -44,9 +44,9 @@ pub fn PollCard(space: Id, channel: Id, message: Id, question: String, poll: Pol
                     li { key: "{at}",
                         button {
                             r#type: "button", class: "option", "aria-pressed": if chosen.contains(&at) { "true" } else { "false" }, disabled: !vote,
-                            onclick: move |_| {
+                            onclick: { let had = had.clone(); move |_| {
                                 if several {
-                                    let mut picks = ticked.peek().clone().unwrap_or_else(|| had_now(app, space, channel, message));
+                                    let mut picks = ticked.peek().clone().unwrap_or_else(|| had_now(app, space, channel, message, &had));
                                     match picks.iter().position(|one| *one == at) {
                                         Some(there) => drop(picks.remove(there)),
                                         None if picks.len() < most => picks.push(at),
@@ -54,10 +54,10 @@ pub fn PollCard(space: Id, channel: Id, message: Id, question: String, poll: Pol
                                     }
                                     ticked.set(Some(picks));
                                 } else {
-                                    let again = had_now(app, space, channel, message) == [at];
+                                    let again = had_now(app, space, channel, message, &had) == [at];
                                     app.act(Action::PollVote { space, channel, message, options: if again { vec![] } else { vec![at] } });
                                 }
-                            },
+                            } },
                             span { class: "label", "{option}" }
                             if shown {
                                 span { class: "tally", "{counts[at as usize]} · {percent(counts[at as usize], voters)}%" }
@@ -106,11 +106,12 @@ pub fn PollCard(space: Id, channel: Id, message: Id, question: String, poll: Pol
     }
 }
 
-/// What this person has chosen now, also what is still on its way.
-fn had_now(app: crate::state::App, space: Id, channel: Id, message: Id) -> Vec<u32> {
+/// What this person has chosen now, also what is still on its way. `shown` is what the poll on the screen says, for
+/// one that isn't stored here.
+fn had_now(app: crate::state::App, space: Id, channel: Id, message: Id, shown: &[u32]) -> Vec<u32> {
     let Some(client) = app.now() else { return vec![] };
     let me = app.account().map(|account| account.name).unwrap_or_default();
-    let stored = client.store(|store| store.message(message)).ok().flatten().and_then(|message| message.marks.poll).map(|poll| poll.of(&me)).unwrap_or_default();
+    let stored = client.store(|store| store.message(message)).ok().flatten().and_then(|message| message.marks.poll).map_or_else(|| shown.to_vec(), |poll| poll.of(&me));
     let waiting = client.store(|store| store.outbox()).unwrap_or_default();
     waiting.into_iter().rev().find_map(|pending| match pending.action {
         Action::PollVote { space: there, channel: of, message: id, options } if (there, of, id) == (space, channel, message) && pending.failed.is_none() => Some(options),
@@ -159,6 +160,7 @@ pub fn NewPoll(space: Id, channel: Id, onclose: EventHandler<()>) -> Element {
         }
     };
     let count = answers.read().len();
+    let dm = app.place(space).is_some_and(|place| place.space.dm.is_some());
     rsx! {
         Dialog { title: "Create poll", onclose,
             form { class: "body", onsubmit: make,
@@ -187,6 +189,9 @@ pub fn NewPoll(space: Id, channel: Id, onclose: EventHandler<()>) -> Element {
                         label { r#for: "poll-most", "Up to how many answers" }
                         input { id: "poll-most", r#type: "number", min: "2", max: "{count}", initial_value: "{most.peek()}", oninput: move |event| most.set(event.value().parse().unwrap_or(2)) }
                     }
+                }
+                if dm {
+                    p { class: "quiet", "The server can't read the question or the answers. It does see who picks which number." }
                 }
                 if let Some(wrong) = wrong() {
                     p { class: "wrong", role: "alert", "{wrong}" }

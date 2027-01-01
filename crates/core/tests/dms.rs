@@ -416,3 +416,114 @@ async fn a_link_goes_also_without_its_preview(db: PgPool) {
     let again = mochi.again(&server).await;
     until("the choice on another device", || again.client.store(|store| store.previews()).unwrap() == Previews { show: LinksAs::All, dms: true }).await;
 }
+
+#[sqlx::test]
+async fn threads_and_polls_between_two_and_on_another_device(db: PgPool) {
+    let server = serve(&db).await;
+    let [mochi, luna, _] = three(&server).await;
+    let dm = mochi.dm(&[&luna]).await;
+    luna.open(dm).await;
+    assert!(mochi.client.dm_threads());
+    let send = |cat: &Cat, text: &str, thread, poll: Option<Poll>| {
+        let message = Id::new();
+        cat.client.act(Action::MessageSend { space: dm.0, channel: dm.1, message, text: text.into(), reply: None, thread, poll: poll.map(Box::new), files: vec![], secret: None, nsfw: false }).unwrap();
+        message
+    };
+    let root = send(&mochi, "windowsill", None, None);
+    luna.reads(dm, &["windowsill"]).await;
+    let answer = send(&luna, "tunasandwich", Some(root), None);
+    let said = |cat: &Cat| {
+        let thread = cat.client.thread().unwrap();
+        thread.map(|thread| thread.messages.into_iter().chain(thread.about).map(|shown| shown.message).map(|message| if message.secret.as_ref().is_some_and(|secret| secret.is_open()) { message.text } else { "closed".into() }).collect::<Vec<_>>()).unwrap_or_default()
+    };
+    mochi.client.open_thread(dm.0, dm.1, root).unwrap();
+    until("the answer", || said(&mochi) == ["tunasandwich", "windowsill"]).await;
+    until("the count", || mochi.shown(dm)[0].message.marks.replies.is_some_and(|replies| replies.count == 1)).await;
+    mochi.reads(dm, &["windowsill"]).await;
+    luna.client.act(Action::MessageEdit { space: dm.0, channel: dm.1, message: answer, text: "cardboardbox".into(), secret: None }).unwrap();
+    until("the edit", || said(&mochi) == ["cardboardbox", "windowsill"]).await;
+    mochi.reads(dm, &["windowsill"]).await;
+
+    // A poll, and votes of which only one makes sense.
+    let inside = Poll { options: vec!["featherbed".into(), "laundrybasket".into(), "keyboardwarm".into()], most: 1, hidden: true, ended: false, votes: vec![] };
+    let asks = send(&mochi, "sleepingwhere", None, Some(inside.clone()));
+    let polled = |cat: &Cat| cat.shown(dm).into_iter().find(|shown| shown.message.id == asks).and_then(|shown| shown.message.marks.poll);
+    until("the poll", || polled(&luna) == Some(inside.clone())).await;
+    let vote = |options: &[u32]| Action::PollVote { space: dm.0, channel: dm.1, message: asks, options: options.into() };
+    luna.client.settle(vote(&[1])).await.unwrap();
+    mochi.client.settle(vote(&[0, 7])).await.unwrap();
+    let luna_name = "@luna:purr.example".to_owned();
+    for cat in [&mochi, &luna] {
+        until("the vote", || polled(cat).is_some_and(|poll| poll.votes.iter().flatten().collect::<Vec<_>>() == [&luna_name] && poll.of(&luna_name) == [1] && poll.options == inside.options)).await;
+    }
+    mochi.client.settle(Action::PollEnd { space: dm.0, channel: dm.1, message: asks }).await.unwrap();
+    until("its end", || polled(&luna).is_some_and(|poll| poll.ended)).await;
+    mochi.client.settle(Action::MessagePin { space: dm.0, channel: dm.1, message: asks, pinned: true }).await.unwrap();
+    nowhere_on_the_server(&db, &["windowsill", "tunasandwich", "cardboardbox", "sleepingwhere", "featherbed", "laundrybasket", "keyboardwarm"]).await;
+
+    // Her phone opens the thread before it has her keys, and reads all of it once it has.
+    // So much came after it that the channel isn't fetched whole: copies of one message, which nobody can open.
+    mochi.send(dm, "enough");
+    until("the rest", || mochi.client.unsent().unwrap() == 0).await;
+    sqlx::query(
+        "insert into messages (id, channel, n, changed, at, by, text, secret) select gen_random_uuid(), channel, n + i, n + i, at, by, text, secret from messages m, generate_series(1, 600) i
+         where m.channel = $1 and m.n = (select max(n) from messages where channel = $1)",
+    ).bind(dm.1.0).execute(&db).await.unwrap();
+    sqlx::query("update logs set last = last + 600 where id = $1").bind(LogId::Space(dm.0).to_string()).execute(&db).await.unwrap();
+    let recovery = luna.client.new_recovery().unwrap();
+    call(&server, "POST", "auth/keys/backup", &luna.token, json!({ "sealed": recovery.sealed, "identity": recovery.identity })).await;
+    let phone = luna.again(&server).await;
+    until("the backup", || phone.client.privacy().backup).await;
+    phone.open(dm).await;
+    until("the newest page", || !phone.shown(dm).is_empty()).await;
+    let first = mochi.shown(dm)[0].message.n;
+    phone.client.open_thread(dm.0, dm.1, root).unwrap();
+    assert!(phone.client.jump(dm.0, dm.1, first));
+    until("the thread", || said(&phone) == ["closed", "closed"]).await;
+    let window = || phone.client.past(dm.1).unwrap().map(|past| past.0).unwrap_or_default();
+    until("the window", || !window().is_empty()).await;
+    assert!(window().iter().all(|shown| !shown.message.secret.as_ref().unwrap().is_open() && shown.message.thread.is_none()));
+    assert!(phone.client.recover(&recovery.words).unwrap());
+    until("the thread in words", || said(&phone) == ["cardboardbox", "windowsill"]).await;
+    let old = window();
+    assert_eq!((old[0].message.text.as_str(), old[0].message.marks.replies.unwrap().count, old[1].message.text.as_str()), ("windowsill", 1, "sleepingwhere"));
+    let poll = old[1].message.marks.poll.clone().unwrap();
+    assert!(poll.ended && poll.options == inside.options && poll.votes.iter().flatten().collect::<Vec<_>>() == [&luna_name]);
+
+    // And what it asks for besides.
+    for query in [Query::Threads { space: dm.0, channel: dm.1, before: None }, Query::Message { space: dm.0, channel: dm.1, message: root }] {
+        let Ok(Answer::Messages { messages, .. }) = phone.client.get(query).await else { panic!() };
+        assert_eq!((messages.len(), messages[0].text.as_str()), (1, "windowsill"));
+    }
+    let Ok(Answer::Messages { messages, .. }) = phone.client.get(Query::Pins { space: dm.0, channel: dm.1 }).await else { panic!() };
+    assert_eq!((messages[0].text.as_str(), messages[0].marks.poll.as_ref().unwrap().options.len()), ("sleepingwhere", 3));
+    phone.client.settle(Action::MessageSave { space: dm.0, channel: dm.1, message: answer, saved: true }).await.unwrap();
+    let Ok(Answer::Saved { saved, .. }) = phone.client.get(Query::Saved { before: None }).await else { panic!() };
+    assert_eq!(saved[0].message.as_ref().map(|message| (message.text.as_str(), message.thread)), Some(("cardboardbox", Some(root))));
+}
+
+/// Which thread something is in, and what a poll asks, is its writer's word.
+#[sqlx::test]
+async fn the_server_moves_nothing_into_a_thread_and_makes_up_no_poll(db: PgPool) {
+    let server = serve(&db).await;
+    let [mochi, luna, _] = three(&server).await;
+    let dm = mochi.dm(&[&luna]).await;
+    luna.open(dm).await;
+    let (root, apart) = (mochi.send(dm, "one"), mochi.send(dm, "two"));
+    luna.reads(dm, &["one", "two"]).await;
+    let made_up = Marks { poll: Some(Poll { options: vec!["fish".into(), "money".into()], most: 1, hidden: false, ended: false, votes: vec![] }), ..Marks::default() };
+    sqlx::query("update messages set marks = $2 where id = $1").bind(root.0).bind(encode(&made_up)).execute(&db).await.unwrap();
+    let sealed = Marks { poll: Some(Poll::sealed()), ..Marks::default() };
+    sqlx::query("update messages set thread = $3, marks = $2 where id = $1").bind(apart.0).bind(encode(&sealed)).bind(root.0).execute(&db).await.unwrap();
+    let recovery = luna.client.new_recovery().unwrap();
+    call(&server, "POST", "auth/keys/backup", &luna.token, json!({ "sealed": recovery.sealed, "identity": recovery.identity })).await;
+    let phone = luna.again(&server).await;
+    until("the backup", || phone.client.privacy().backup).await;
+    assert!(phone.client.recover(&recovery.words).unwrap());
+    phone.open(dm).await;
+    phone.reads(dm, &["one", "two"]).await;
+    assert!(phone.shown(dm).iter().all(|shown| shown.message.marks.poll.is_none()));
+    phone.client.open_thread(dm.0, dm.1, root).unwrap();
+    until("the thread", || phone.client.thread().unwrap().is_some_and(|thread| !thread.asked)).await;
+    assert!(phone.client.thread().unwrap().unwrap().messages.is_empty());
+}

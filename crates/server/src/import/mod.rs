@@ -254,7 +254,7 @@ async fn files(app: &App, old: &Old, wanted: &BTreeMap<String, Want>, tally: &mu
     type Row = (String, String, String, i64, i32, i32, String);
     let there: Vec<Row> = sqlx::query_as("select o.address, m.hash, m.type, m.size, m.width, m.height, m.blur from old_files o join media m on m.hash = o.hash where o.address = any($1)").bind(&names).fetch_all(&app.db).await?;
     let mut all: HashMap<String, File> = there.into_iter().map(|(address, hash, kind, size, width, height, blur)| {
-        (address, File { media: app.media_name(&hash), name: String::new(), kind, size: size as u64, width: width as u32, height: height as u32, blur, key: None, voice: None, people: Vec::new() })
+        (address, File { media: app.media_name(&hash), name: String::new(), kind, size: size as u64, width: width as u32, height: height as u32, blur, key: None, voice: None, spoiler: false, people: Vec::new() })
     }).collect();
     let missing: Vec<(&String, &Want)> = wanted.iter().filter(|(address, _)| !all.contains_key(*address)).collect();
     tracing::info!("{} files, {} of them new", wanted.len(), missing.len());

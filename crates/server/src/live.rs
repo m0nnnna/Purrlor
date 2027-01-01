@@ -219,7 +219,7 @@ async fn run(app: &App, socket: &mut Socket, token: Option<String>, logs: BTreeM
     }
     let set = app.settings.now();
     let limits = Limits { message: MAX_TEXT, upload: set.upload, video: set.video };
-    live.socket.send(&FromServer::Welcome { protocol: PROTOCOL, session: live.who.session, features: [("voice", set.calls), ("streams", set.streams)].into_iter().filter(|(_, on)| *on).map(|(name, _)| name.into()).collect(), time: now(), limits }).await?;
+    live.socket.send(&FromServer::Welcome { protocol: PROTOCOL, session: live.who.session, features: [("voice", set.calls), ("streams", set.streams), ("dm-threads", true)].into_iter().filter(|(_, on)| *on).map(|(name, _)| name.into()).collect(), time: now(), limits }).await?;
     live.start(logs).await?;
     if around {
         live.wire.look_around();

@@ -242,7 +242,7 @@ async fn a_message_is_sealed_to_everyone_there_and_to_nobody_else(db: PgPool) {
 
     // A file's name is for those who can read the message.
     let mut file = upload(&den.server, &den.mochi.token, &png(4, 4, 1)).await;
-    (file.name, file.key) = ("us two.png".into(), Some(bytes(8, 32)));
+    (file.name, file.key, file.spoiler) = ("us two.png".into(), Some(bytes(8, 32)), true);
     let message = Id::new();
     let send = Action::MessageSend { space, channel, message, text: String::new(), reply: None, thread: None, poll: None, files: vec![file], secret: right.clone(), nsfw: false };
     let n = den.mochi.ok(send.clone()).await;
@@ -251,7 +251,7 @@ async fn a_message_is_sealed_to_everyone_there_and_to_nobody_else(db: PgPool) {
     let [said] = &messages[..] else { panic!("{messages:?}") };
     let secret = said.secret.clone().unwrap();
     assert_eq!((secret.seals.len(), secret.seals[0].account, &secret.body), (1, den.luna.id, &right.as_ref().unwrap().body), "only her own seal");
-    assert_eq!((said.text.as_str(), said.files[0].name.as_str(), &said.files[0].key), ("", "", &None));
+    assert_eq!((said.text.as_str(), said.files[0].name.as_str(), &said.files[0].key, said.files[0].spoiler), ("", "", &None, false));
 
     den.luna.no(Action::MessageDelete { space, channel, message }, Code::Forbidden).await;
     den.luna.no(Action::MessageEdit { space, channel, message, text: String::new(), secret: den.luna.secret(LUNA, &[&den.mochi, &den.luna], None) }, Code::Forbidden).await;
@@ -442,4 +442,65 @@ async fn what_someone_brought_is_theirs_alone(db: PgPool) {
     // Without the keys it was sealed with it is no use, so it goes with them.
     server.ok("keys/start-over", &tom.token, json!(AccountKeys { identity: bytes(50, 32), ..tom.keys.clone() })).await;
     assert_eq!(read(&mut tom, piece).await, None);
+}
+
+#[sqlx::test]
+async fn threads_and_polls_in_a_dm(db: PgPool) {
+    let mut den = Den::new(db).await;
+    let mut live = den.server.live().await;
+    live.hello(&den.mochi.token, &[]).await;
+    let FromServer::Welcome { features, .. } = live.next().await else { panic!() };
+    assert!(features.iter().any(|feature| feature == "dm-threads"));
+
+    let mut kiki = Cat::new(&den.server, "kiki", 50).await;
+    kiki.ok(Action::SpaceJoin { space: den.space, invite: None, server: None }).await;
+    let (space, channel) = den.dm(true).await;
+    let all = den.mochi.secret(MOCHI, &[&den.mochi, &den.luna, &den.tofu], None);
+    let send = |message, thread, poll: Option<Poll>, text: &str, secret: &Option<Box<Secret>>| Action::MessageSend { space, channel, message, text: text.into(), reply: None, thread, poll: poll.map(Box::new), files: vec![], secret: secret.clone(), nsfw: false };
+    let (root, quiet, asks) = (Id::new(), Id::new(), Id::new());
+    den.mochi.ok(send(root, None, None, "", &all)).await;
+    den.mochi.ok(send(quiet, None, None, "", &all)).await;
+    let first = Id::new();
+    den.mochi.ok(send(first, Some(root), None, "", &all)).await;
+    den.mochi.no(send(Id::new(), Some(first), None, "", &all), Code::BadRequest).await;
+    den.mochi.no(send(Id::new(), Some(Id::new()), None, "", &all), Code::NotFound).await;
+
+    // Of a poll the server takes only that it is one.
+    let open = Poll { options: vec!["bed".into(), "box".into()], most: 1, hidden: false, ended: false, votes: vec![] };
+    let voted = Poll { votes: vec![vec!["@luna:purr.example".into()]], ..Poll::sealed() };
+    for (thread, poll, text, secret) in [
+        (None, open.clone(), "", &all), (None, open, "Where?", &None), (None, Poll::sealed(), "Where?", &None), (None, Poll::sealed(), "", &None),
+        (None, voted, "", &all), (None, Poll { most: 2, ..Poll::sealed() }, "", &all), (Some(root), Poll::sealed(), "", &all),
+    ] {
+        den.mochi.no(send(Id::new(), thread, Some(poll), text, secret), Code::BadRequest).await;
+    }
+    let in_the_open = Action::MessageSend { space: den.space, channel: den.channel, message: Id::new(), text: "Where?".into(), reply: None, thread: None, poll: Some(Box::new(Poll::sealed())), files: vec![], secret: None, nsfw: false };
+    den.mochi.no(in_the_open, Code::BadRequest).await;
+    den.mochi.ok(send(asks, None, Some(Poll::sealed()), "", &all)).await;
+    let vote = |options: &[u32]| Action::PollVote { space, channel, message: asks, options: options.into() };
+    den.luna.ok(vote(&[19, 3])).await;
+    den.luna.no(vote(&[20]), Code::BadRequest).await;
+    den.luna.no(Action::PollEnd { space, channel, message: asks }, Code::Forbidden).await;
+    den.mochi.ok(Action::PollEnd { space, channel, message: asks }).await;
+    den.tofu.no(vote(&[0]), Code::Forbidden).await;
+    let (_, _, messages) = den.tofu.live.open(space, channel, 0).await;
+    let poll = messages.iter().find(|message| message.id == asks).unwrap().marks.poll.clone().unwrap();
+    assert!(poll.is_sealed() && poll.ended && poll.of("@luna:purr.example") == [3, 19]);
+
+    // Who came later sees of a thread from before what was answered since.
+    den.tofu.ok(Action::DmAdd { space, people: vec![kiki.id] }).await;
+    let list = async |cat: &mut Cat| {
+        let Ok(Answer::Messages { messages, .. }) = cat.live.get(Query::Threads { space, channel, before: None }).await else { panic!() };
+        messages
+    };
+    assert_eq!((list(&mut den.luna).await.len(), list(&mut kiki).await.len()), (1, 0));
+    let later = Id::new();
+    let four = den.mochi.secret(MOCHI, &[&den.mochi, &den.luna, &den.tofu, &kiki], None);
+    den.mochi.ok(send(later, Some(root), None, "", &four)).await;
+    let listed = list(&mut kiki).await.remove(0);
+    assert!(listed.id == root && listed.secret.is_none() && listed.marks.replies.is_some());
+    for (cat, answers, whole) in [(&mut den.luna, vec![first, later], true), (&mut kiki, vec![later], false)] {
+        let Ok(Answer::Thread { root, messages, more: false }) = cat.live.get(Query::Thread { space, channel, message: root, before: None }).await else { panic!() };
+        assert_eq!((root.secret.is_some(), messages.iter().map(|message| message.id).collect::<Vec<_>>()), (whole, answers));
+    }
 }

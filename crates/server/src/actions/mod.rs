@@ -323,7 +323,8 @@ impl Doing<'_> {
         if new.files.len() > MAX_FILES {
             return Err(Code::TooLarge.into());
         }
-        let fine = |poll: &Poll| poll.is_fine() && new.thread.is_none() && new.secret.is_none() && !new.text.trim().is_empty();
+        // Of one in a DM the server sees only that it is there.
+        let fine = |poll: &Poll| new.thread.is_none() && if new.secret.is_some() { *poll == Poll::sealed() } else { poll.is_fine() && !new.text.trim().is_empty() };
         if !new.marks.poll.as_ref().is_none_or(fine) {
             return Err(Code::BadRequest.into());
         }
@@ -338,7 +339,7 @@ impl Doing<'_> {
         }
         here.need(Permission::MessageSend, Some(&there))?;
         if let Some(dm) = &here.space.dm {
-            if new.thread.is_some() || new.marks.poll.is_some() || new.marks.nsfw {
+            if new.marks.nsfw {
                 return Err(Code::BadRequest.into());
             }
             if dm.pair {
@@ -376,13 +377,13 @@ impl Doing<'_> {
         self.allowed(&here, Some(&there), &said).await?;
         if !new.files.is_empty() {
             here.need(Permission::MessageFiles, Some(&there))?;
-            let voices: Vec<Option<Voice>> = new.files.iter_mut().map(|file| file.voice.take()).collect();
-            new.files = self.files(std::mem::take(&mut new.files)).await?.into_iter().zip(voices).map(|(file, voice)| file.spoken(voice)).collect();
+            let said: Vec<(Option<Voice>, bool)> = new.files.iter_mut().map(|file| (file.voice.take(), file.spoiler)).collect();
+            new.files = self.files(std::mem::take(&mut new.files)).await?.into_iter().zip(said).map(|(file, (voice, spoiler))| file.spoken(voice).covered(spoiler)).collect();
         }
         self.check_secret(&here, &new.text, new.secret.as_deref()).await?;
         if new.secret.is_some() {
             // What they are called is in the encrypted part, for those who can read it.
-            new.files.iter_mut().for_each(|file| file.name.clear());
+            new.files.iter_mut().for_each(|file| (file.name, file.spoiler) = (String::new(), false));
         }
         (new.n, new.changed, new.at) = (last + 1, last + 1, at);
         let mut found = mentions::find(self.app, self.write.db(), &here, &there, &new.text).await?;

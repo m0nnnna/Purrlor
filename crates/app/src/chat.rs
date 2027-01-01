@@ -8,7 +8,7 @@ use serde_json::json;
 use crate::{
     around::{Seen, Standing, Writers, seen, use_around}, call::{CallBar, Stage, use_calls}, code::{self, Hue}, commands::{self, Meant}, dms, embeds::{Embeds, Still}, emotes::{self, Drawn, Emotes, Picker, Suggestions}, everyone, files::{self, Files}, hooks,
     calendar::Told, marks::{self, Picking, Reactions}, mentions::{self, Marks, Offers}, nsfw::{self, Covers, Plate, Tag, Toggle, use_covers}, page::{self, use_page}, people::use_blocked, polls::{NewPoll, PollCard}, saved::{Kept, use_kept}, shell::icon, social::{To, visiting},
-    state::{Ask, At, Found, Open, color, may, use_app, use_crowd}, threads::{ThreadList, ThreadPanel}, ui::{Dialog, Icon}, upload::{Chosen, use_uploads}, voice::Recorder, words,
+    state::{Ask, At, Found, Open, color, may, use_app, use_crowd}, threads::{self, ThreadList, ThreadPanel}, ui::{Dialog, Icon}, upload::{Chosen, use_uploads}, voice::Recorder, words,
 };
 
 /// Drawn before a channel shows. The rest comes once it is on the screen.
@@ -232,7 +232,7 @@ pub fn Chat(space: Id, channel: Id) -> Element {
                 if !talk.dm {
                     button { class: "plain", title: "Search this channel", "aria-label": "Search this channel", onclick: move |_| app.show(Open::Search(space, Some(channel))), Icon { name: "search" } }
                 }
-                if !talk.dm && kind != Kind::Voice {
+                if threads::there(app, talk.dm) && kind != Kind::Voice {
                     button { class: "plain", title: "Threads", "aria-label": "Threads", onclick: move |_| threads.set(true), Icon { name: "thread" } }
                 }
                 button { class: "plain", title: "Pinned messages", "aria-label": "Pinned messages", onclick: move |_| app.show(Open::Pins(space, channel)), Icon { name: "pin" } }
@@ -834,7 +834,7 @@ fn deeds(app: crate::state::App, covers: Covers, talk: Talk, message: &Message, 
     let all = [
         (Deed::React, can(Permission::MessageReact)),
         (Deed::Reply, send && !root),
-        (Deed::Thread, send && !talk.dm && talk.thread.is_none() && message.marks.poll.is_none()),
+        (Deed::Thread, send && threads::there(app, talk.dm) && talk.thread.is_none() && message.marks.poll.is_none()),
         (Deed::Pin, can(Permission::MessagePin)),
         (Deed::Copy, !message.text.is_empty()),
         (Deed::Forward, !is_closed(message) && message.marks.poll.is_none()),
@@ -1300,7 +1300,7 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
             if let Some((begun, found)) = offered {
                 Offers { field: field.clone(), begun, found }
             }
-            Chosen { files }
+            Chosen { files, covers: true }
             // Beside the words there is no room for it on a phone.
             if coverable && (app.narrow)() {
                 div { class: "row cover", Toggle { on: nsfw } }
@@ -1365,7 +1365,7 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
                 if coverable && !(app.narrow)() {
                     Toggle { on: nsfw }
                 }
-                if !talk.dm && talk.thread.is_none() {
+                if threads::there(app, talk.dm) && talk.thread.is_none() {
                     button { class: "tool", r#type: "button", title: "Create a poll", "aria-label": "Create a poll", onclick: move |_| polling.set(true), Icon { name: "poll" } }
                 }
                 Picker { field: field.clone(), onsticker: sticker }

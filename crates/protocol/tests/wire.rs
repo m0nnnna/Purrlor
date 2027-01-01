@@ -34,7 +34,7 @@ fn secret() -> Box<Secret> {
 }
 
 fn a_file() -> File {
-    File { media: format!("purr.example/{}", "ab".repeat(32)), name: "cat.png".into(), kind: "image/png".into(), size: 5, width: 2, height: 3, blur: "x".into(), key: Some(bytes()), voice: Some(Voice { length: 2500, wave: bytes() }), people: vec![Tagged { name: "@luna:purr.example".into(), x: 5000, y: 10_000 }] }
+    File { media: format!("purr.example/{}", "ab".repeat(32)), name: "cat.png".into(), kind: "image/png".into(), size: 5, width: 2, height: 3, blur: "x".into(), key: Some(bytes()), voice: Some(Voice { length: 2500, wave: bytes() }), spoiler: true, people: vec![Tagged { name: "@luna:purr.example".into(), x: 5000, y: 10_000 }] }
 }
 
 fn an_embed() -> Embed {

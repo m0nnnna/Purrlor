@@ -4129,6 +4129,145 @@ const parts = {
     await shot(tab, 'dm-reported');
   },
 
+  /** In a DM too: threads, polls and pictures that are covered. Each of the two then reads it all on a second device. */
+  async whispers() {
+    const mochi = await signUp('vervain');
+    await makeSpace(mochi, 'Vale');
+    const link = await invite(mochi);
+    const luna = await signUp('verbena');
+    await join_(luna, link);
+    await luna.getByPlaceholder('Message #general').waitFor();
+
+    // In a channel one picture of two is covered, and nothing of it is fetched.
+    const pictures = [{ name: 'ending.png', mimeType: 'image/png', buffer: png(120, 80) }, { name: 'plain.png', mimeType: 'image/png', buffer: png(90, 60) }];
+    const attach = async (page) => {
+      await choose(page, 'Attach files', [...pictures, { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Buy tuna.') }]);
+      await page.waitForFunction(() => document.querySelectorAll('.chosen li').length === 3 && !document.querySelector('.chosen progress'));
+      const mark = button(page, 'Mark ending.png as spoiler');
+      await mark.click();
+      await page.locator('.chosen button[aria-pressed="true"]').waitFor();
+      assert.equal(await button(page, 'Mark notes.txt as spoiler').count(), 0, 'there is nothing to see in it');
+    };
+    const isCovered = async (page, text) => {
+      const row = message(page, text);
+      await row.locator('.files img').waitFor();
+      await page.waitForFunction(() => [...document.querySelectorAll('.files img')].at(-1).naturalWidth === 90);
+      assert.deepEqual([await row.locator('.files img').count(), await row.getByText('notes.txt').count()], [1, 1]);
+      return row.getByRole('button', { name: 'Spoiler Show' });
+    };
+    await attach(mochi);
+    await shot(mochi, 'spoiler-chosen');
+    await say(mochi, 'The film');
+    const plate = await isCovered(luna, 'The film');
+    await shot(luna, 'spoiler-covered');
+    await plate.click();
+    await button(luna, 'Look at ending.png').locator('img').waitFor();
+    await isCovered(mochi, 'The film');
+    assert.equal(sql("select count(*) from messages where position('spoiler'::bytea in files) > 0"), '1');
+
+    await luna.locator('.member', { hasText: 'vervain' }).click();
+    await button(luna, 'Write to vervain').click();
+    await luna.getByPlaceholder('Message vervain').waitFor();
+    await say(luna, 'Where shall we hide it?');
+    await button(mochi, 'Direct messages, 1 unread').click();
+    await mochi.locator('.channel.dm button', { hasText: 'verbena' }).click();
+    await seen(mochi, 'Where shall we hide it?');
+
+    // A thread.
+    const answer = async (panel, text) => {
+      await panel.getByRole('textbox', { name: 'Reply in the thread' }).fill(text);
+      await panel.getByRole('textbox', { name: 'Reply in the thread' }).press('Enter');
+      await panel.locator('.text', { hasText: text }).waitFor();
+    };
+    const thread = (page) => page.getByRole('complementary', { name: 'Thread' });
+    await message(mochi, 'Where shall we hide it?').hover();
+    await message(mochi, 'Where shall we hide it?').getByRole('button', { name: 'Reply in thread' }).click();
+    await thread(mochi).locator('h2 span').waitFor();
+    assert.equal(await thread(mochi).locator('h2 span').textContent(), 'verbena');
+    await answer(thread(mochi), 'Under the hazel');
+    await message(luna, 'Where shall we hide it?').getByRole('button', { name: /1 reply/ }).click();
+    await thread(luna).locator('.text', { hasText: 'Under the hazel' }).waitFor();
+    await answer(thread(luna), 'Too wet there');
+    await thread(mochi).locator('.text', { hasText: 'Too wet there' }).waitFor();
+    assert.equal(await luna.locator('main .text', { hasText: 'Under the hazel' }).count(), 0, 'not among the others');
+    await shot(mochi, 'dm-thread');
+    await button(mochi, 'Close the thread').click();
+    await button(luna, 'Close the thread').click();
+
+    // A poll.
+    await button(luna, 'Create a poll').click();
+    const window = luna.getByRole('dialog', { name: 'Create poll' });
+    await window.getByText("The server can't read the question or the answers.").waitFor();
+    await window.getByLabel('Question').fill('Who digs?');
+    await window.getByLabel('Answer 1', { exact: true }).fill('Badger');
+    await window.getByLabel('Answer 2', { exact: true }).fill('Magpie');
+    await shot(luna, 'dm-poll-new');
+    await window.getByRole('button', { name: 'Create poll' }).click();
+    const poll = (page) => page.getByRole('group', { name: 'Poll: Who digs?' });
+    await poll(mochi).getByRole('button', { name: /Magpie/ }).click();
+    await poll(luna).getByRole('button', { name: /Magpie.*1 · 100%/ }).waitFor();
+    await poll(luna).getByRole('button', { name: /Badger/ }).click();
+    await poll(mochi).getByRole('button', { name: /Badger.*1 · 50%/ }).waitFor();
+    await shot(mochi, 'dm-poll');
+
+    await attach(luna);
+    await say(luna, 'The map');
+    await (await isCovered(mochi, 'The map')).click();
+    await button(mochi, 'Look at ending.png').locator('img[src^="blob:"]').waitFor();
+    await luna.waitForFunction(() => !document.querySelector('[data-sending]'));
+    const inside = "from messages where secret is not null and ";
+    for (const word of ['hazel', 'Badger', 'digs', 'ending.png', 'spoiler']) {
+      assert.equal(sql(`select count(*) ${inside}(text ilike '%${word}%' or position('${word}'::bytea in secret) + position('${word}'::bytea in coalesce(files, '')) + position('${word}'::bytea in coalesce(marks, '')) > 0)`), '0', `the server has no ${word}`);
+    }
+
+    // A second device each, let in by the first one's word.
+    const second = async (name, first, other) => {
+      const page = await device(`${name}, phone`);
+      await page.goto(origin);
+      await field(page, 'Name').fill(name);
+      await field(page, 'Password').fill(password);
+      await button(page, 'Sign in').click();
+      await page.locator('.shell').waitFor();
+      const seenIt = button(page, "I've seen this");
+      if (await seenIt.waitFor({ timeout: 1500 }).then(() => true, () => false)) await seenIt.click();
+      await page.getByRole('button', { name: /^Direct messages/ }).first().click();
+      await page.locator('.channel.dm button', { hasText: other }).click();
+      await page.getByText("This device can't open this message.").first().waitFor();
+      assert.equal(await page.locator('.poll').count(), 0, 'a poll that is closed is no empty one');
+      await button(page, 'Unlock them').first().click();
+      await button(page, 'Ask my other devices').click();
+      const code = await page.locator('.digits').textContent();
+      await button(first, 'Look at it').click();
+      await field(first, 'The code it shows').fill(code);
+      await button(first, 'Let it in').click();
+      await page.getByText('This device can open your direct messages.').waitFor();
+      await page.keyboard.press('Escape');
+      await first.keyboard.press('Escape');
+      // The new device says once more that it came.
+      await button(page, "I've seen this").click();
+      await seen(page, 'Where shall we hide it?');
+      await poll(page).getByRole('button', { name: /Badger.*1 · 50%/ }).waitFor();
+      await isCovered(page, 'The map');
+      assert.equal(await page.locator('main .text', { hasText: 'Under the hazel' }).count(), 0);
+      await message(page, 'Where shall we hide it?').getByRole('button', { name: /2 replies/ }).click();
+      for (const text of ['Under the hazel', 'Too wet there']) await thread(page).locator('.text', { hasText: text }).waitFor();
+      return page;
+    };
+    const [phone, tablet] = [await second('vervain', mochi, 'verbena'), await second('verbena', luna, 'vervain')];
+    await shot(tablet, 'dm-second');
+    await answer(thread(phone), 'By the wall then');
+    await thread(tablet).locator('.text', { hasText: 'By the wall then' }).waitFor();
+    await button(tablet, 'Close the thread').click();
+    await button(tablet, 'Threads').click();
+    const list = tablet.getByRole('dialog', { name: 'Threads' });
+    await list.getByText('Where shall we hide it?').waitFor();
+    await list.getByText('3 replies').waitFor();
+    await tablet.keyboard.press('Escape');
+    await poll(luna).getByRole('button', { name: 'End poll' }).click();
+    await luna.getByRole('dialog', { name: 'End this poll?' }).getByRole('button', { name: 'End poll' }).click();
+    await poll(phone).getByText('Ended').waitFor();
+  },
+
   /** Taking along what is one's own, and closing the account. */
   async yours() {
     const mochi = await signUp('teasel');
@@ -5905,10 +6044,8 @@ const parts = {
     await mochi.getByRole('dialog', { name: 'samphire' }).getByRole('button', { name: 'Write to samphire' }).click();
     await mochi.getByPlaceholder('Message samphire').waitFor();
     await say(mochi, 'A quiet word');
-    // A DM has reactions and pins, and no threads or polls.
     const word = message(mochi, 'A quiet word');
     await word.hover();
-    assert.equal(await word.getByRole('button', { name: 'Reply in thread' }).count() + (await button(mochi, 'Threads').count()) + (await button(mochi, 'Create a poll').count()), 0);
     await word.getByRole('button', { name: 'React with ❤️' }).click();
     await word.locator('.reaction[aria-pressed="true"]').waitFor();
     await word.hover();
