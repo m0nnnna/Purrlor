@@ -47,6 +47,7 @@ mod marks;
 mod me;
 mod members;
 mod mentions;
+mod music;
 mod news;
 mod notify;
 mod nsfw;
@@ -132,7 +133,8 @@ fn Root() -> Element {
     everyone::provide_everyone();
     around::provide_around();
     embeds::provide_playing();
-    themed::provide_tunes();
+    music::provide_tunes();
+    themed::provide_pointed();
     look::provide_feed_back();
     let air = golive::Air::provide();
     call::Calls::provide(app, air);
@@ -244,7 +246,7 @@ fn Root() -> Element {
         if (app.confirming)().is_some() {
             Confirm {}
         }
-        themed::Player {}
+        music::Player {}
         Notes {}
         {program(EventHandler::new(move |()| again.call(())))}
     }

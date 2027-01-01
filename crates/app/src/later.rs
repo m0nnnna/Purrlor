@@ -6,7 +6,7 @@ use purrlor_core::protocol::Id;
 
 use crate::{
     around, builder::EditProfile, calendar::{EventWindow, Events, RemindWindow}, card::{AudienceWindow, RepostWindow}, circle::Circle, dms::{DmPeople, KeysWindow, NewDm}, files::Viewer, forward::Forward,
-    golive::GoLive, likes::LikedBy, manage::{Manage, Part}, marks::{Pins, Versions}, me::{Me, SetUp}, members::MemberCard, news::News, notify::ChannelNotify, old::{OldList, OldTalkView}, profile::Following, reports::{ReportWindow, Reports},
+    golive::GoLive, likes::LikedBy, manage::{Manage, Part}, marks::{Pins, Versions}, me::{Me, SetUp}, members::MemberCard, music::NowPlaying, news::News, notify::ChannelNotify, old::{OldList, OldTalkView}, profile::Following, reports::{ReportWindow, Reports},
     saved::SavedMessages, search::Search, shell::{Asked, Invited, NewChannel, NewSpace}, sign_in::Connect, space::{ChannelSettings, SpaceSettings}, state::Open, stories::NewStory, terms::Terms, video::{Edit as EditVideo, Upload}, welcome::Welcome,
 };
 
@@ -99,6 +99,7 @@ fn window(open: Open) -> Element {
         Open::Notify(space, channel) => rsx! { ChannelNotify { space, channel } },
         Open::Me => rsx! { Me {} },
         Open::Welcome => rsx! { Welcome {} },
+        Open::Music => rsx! { NowPlaying {} },
         Open::Status => rsx! { around::StatusWindow {} },
         Open::NewDm => rsx! { NewDm {} },
         Open::Saved => rsx! { SavedMessages {} },

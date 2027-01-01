@@ -901,7 +901,8 @@ pub fn Choose(id: &'static str, label: &'static str, #[props(default)] many: boo
         }
     });
     use_effect(move || {
-        let done: Vec<(u64, Got)> = files.read().iter().filter_map(|one| Some((one.key, Got { file: one.file.clone()?, seconds: one.duration.clamp(0.0, 86_400.0).round() as u32 }))).collect();
+        // In the order they were chosen in, whichever arrives first. One that failed holds up nothing.
+        let done: Vec<(u64, Got)> = files.read().iter().take_while(|one| one.file.is_some() || one.failed.is_some()).filter_map(|one| Some((one.key, Got { file: one.file.clone()?, seconds: one.duration.clamp(0.0, 86_400.0).round() as u32 }))).collect();
         if done.is_empty() {
             return;
         }

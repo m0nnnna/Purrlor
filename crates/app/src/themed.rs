@@ -2,11 +2,11 @@
 //! of the look goes through `style_of`, which only writes what `PageStyle::is_sane` lets through.
 use dioxus::prelude::*;
 use serde_json::json;
-use purrlor_core::{Status, now, protocol::{Action, Album, Answer, Background, Border, Code, Effect, Embed, EmbedKind, File, Fit, Font, Id, MAX_SIGNATURE, Page, PageBlock, PageSpace, PageStyle, Person, Piece, Query, Record, Side, Signature, Stroke, Track, is_color, is_page_link}};
+use purrlor_core::{Status, now, protocol::{Action, Album, Answer, Background, Border, Code, Effect, Embed, EmbedKind, File, Fit, Font, Id, MAX_SIGNATURE, Page, PageBlock, PageSpace, PageStyle, Person, Piece, Query, Record, Side, Signature, Stroke, is_color, is_page_link}};
 
 use crate::{
     embeds::{Media, Playing}, files::{self, Picture, fitted}, host, page, social::{Face, Who, called, home, profile_of, To},
-    state::{App, At, Open, decoded, encoded, use_app}, ui::Icon, words,
+    state::{App, At, Open, decoded, encoded, use_app}, music::Tunes, ui::Icon, words,
 };
 
 /// What the parts of a page know of the page they are on.
@@ -287,6 +287,12 @@ fn key_of(file: &File) -> String {
     file.hash().chars().take(16).collect()
 }
 
+/// The link to something on someone's page. None while it is only being tried out.
+fn link_to(on: &On, what: &str, of: &str) -> Option<String> {
+    let person = At::Person(words::short(&on.name).to_owned()).path();
+    (!on.trying).then(|| format!("{}{person}/{what}/{}", host::origin(), encoded(of)))
+}
+
 /// Copies a link to something on the page.
 #[component]
 pub fn CopyLink(what: &'static str, of: String, called: String) -> Element {
@@ -296,8 +302,7 @@ pub fn CopyLink(what: &'static str, of: String, called: String) -> Element {
         return rsx! {};
     }
     let copy = move |_| {
-        let person = At::Person(words::short(&on.peek().name).to_owned()).path();
-        page::call("copy", &[json!(format!("{}{person}/{what}/{}", host::origin(), encoded(&of)))]);
+        page::call("copy", &[json!(link_to(&on.peek(), what, &of))]);
         app.say("Copied.");
     };
     rsx! { button { class: "plain copy-link", r#type: "button", title: "Copy a link to it", "aria-label": "Copy a link to {called}", onclick: copy, Icon { name: "copy" } } }
@@ -650,27 +655,22 @@ fn Guestbook(followed: bool) -> Element {
 
 // --- Music --------------------------------------------------------------------------------------------------
 
-/// What plays, wherever in the app someone goes meanwhile.
-#[derive(Clone, Copy)]
-pub struct Tunes(Signal<Option<(Vec<Track>, usize)>>);
-
-pub fn provide_tunes() {
-    let tunes = use_signal(|| None);
-    use_context_provider(|| Tunes(tunes));
+pub fn provide_pointed() {
     let pointed = use_signal(|| Point::read(&host::path()));
     let shown = use_hook(|| CopyValue::new(false));
     use_context_provider(|| Pointed { at: pointed, shown });
 }
 
 /// Minutes and seconds.
-fn long(seconds: u32) -> String {
+pub fn long(seconds: u32) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
 #[component]
 fn Music(records: Vec<Record>) -> Element {
-    let mut tunes = use_context::<Tunes>().0;
+    let tunes = use_context::<Tunes>();
     let mut playing = use_context::<Playing>().0;
+    let on = use_context::<Signal<On>>();
     let mut open = use_signal(|| 0_usize);
     let point = use_point(MUSIC, {
         let records = records.clone();
@@ -682,7 +682,7 @@ fn Music(records: Vec<Record>) -> Element {
             found.is_some()
         }
     });
-    let now = use_memo(move || tunes.read().as_ref().and_then(|(tracks, at)| tracks.get(*at).map(|track| track.file.media.clone())));
+    let now = use_memo(move || tunes.queue.read().as_ref().map(|queue| queue.now().track.file.media.clone()));
     rsx! {
         ul { class: "records",
             for (at, record) in records.into_iter().enumerate() {
@@ -707,11 +707,11 @@ fn Music(records: Vec<Record>) -> Element {
                                 li { key: "{place}", "data-spot": spot(MUSIC, &key_of(&track.file)), "data-linked": if point() == Some(key_of(&track.file)) { "true" },
                                     button { r#type: "button", "aria-label": "Play {track.title}", "aria-current": if now() == Some(track.file.media.clone()) { "true" },
                                         onclick: {
-                                            let tracks = record.tracks.clone();
+                                            let record = record.clone();
                                             move |_| {
                                                 // Not two at once.
                                                 playing.set(None);
-                                                tunes.set(Some((tracks.clone(), place)));
+                                                tunes.play(&record, place, |track| link_to(&on.peek(), MUSIC, &key_of(&track.file)));
                                             }
                                         },
                                         Icon { name: "play" }
@@ -727,47 +727,6 @@ fn Music(records: Vec<Record>) -> Element {
                     }
                 }
             }
-        }
-    }
-}
-
-/// The player, in a corner for as long as something is on.
-#[component]
-pub fn Player() -> Element {
-    let mut tunes = use_context::<Tunes>().0;
-    let playing = use_context::<Playing>().0;
-    // A song or video from another site takes its turn.
-    use_effect(move || {
-        if playing.read().is_some() && tunes.peek().is_some() {
-            tunes.set(None);
-        }
-    });
-    let Some((tracks, at)) = tunes() else { return rsx! {} };
-    let Some(track) = tracks.get(at).cloned() else { return rsx! {} };
-    let last = at + 1 == tracks.len();
-    let mut go = move |to: usize| if let Some((_, at)) = tunes.write().as_mut() { *at = to };
-    rsx! {
-        section { class: "tunes", "aria-label": "Music",
-            div { class: "row",
-                span { b { "{track.title}" } if !track.artist.is_empty() { small { "{track.artist}" } } }
-                button { class: "plain", r#type: "button", "aria-label": "The song before", title: "The song before", disabled: at == 0, onclick: move |_| go(at - 1), Icon { name: "back" } }
-                button { class: "plain next", r#type: "button", "aria-label": "The next song", title: "The next song", disabled: last, onclick: move |_| go(at + 1), Icon { name: "back" } }
-                button { class: "plain", r#type: "button", "aria-label": "Stop the music", title: "Stop the music", onclick: move |_| tunes.set(None), Icon { name: "close" } }
-            }
-            // A list of one, so that the next song starts by itself.
-            for media in [track.file.media.clone()] {
-                Sound { key: "{at}-{media}", media, onend: move |()| if last { tunes.set(None) } else { go(at + 1) } }
-            }
-        }
-    }
-}
-
-#[component]
-fn Sound(media: String, onend: EventHandler<()>) -> Element {
-    let src = files::use_src(media);
-    rsx! {
-        if let Some(src) = src() {
-            audio { src: "{src}", controls: true, autoplay: true, onended: move |_| onend.call(()) }
         }
     }
 }

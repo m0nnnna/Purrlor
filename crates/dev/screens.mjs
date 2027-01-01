@@ -4304,6 +4304,83 @@ const parts = {
     await inside.locator('.title').waitFor();
   },
 
+  /** Music from a page: one song after the other, in any order, again, and by the keys of the device. */
+  async music() {
+    const page = await signUp('lilac');
+    await page.goto(`${origin}/u/lilac`);
+    await button(page, 'Edit profile').click();
+    await page.getByRole('tab', { name: 'Your page' }).click();
+    await button(page, 'Add your music').click();
+    const chooser = page.waitForEvent('filechooser');
+    await button(page, 'Add songs').click();
+    // Of different lengths, as the same file is the same song.
+    await (await chooser).setFiles([['one', 20], ['two', 21], ['three', 22], ['four', 23]].map(([name, long]) => ({ name: `${name}.wav`, mimeType: 'audio/wav', buffer: wav(long) })));
+    await field(page, 'Song 4').waitFor();
+    await button(page, 'Save').click();
+    await page.locator('.dialog').waitFor({ state: 'detached' });
+
+    // What the device's keys would do.
+    await page.evaluate(() => {
+      const real = navigator.mediaSession.setActionHandler.bind(navigator.mediaSession);
+      window.keys = {};
+      navigator.mediaSession.setActionHandler = (what, how) => { window.keys[what] = how; real(what, how); };
+    });
+    const press = (key) => page.evaluate((key) => window.keys[key]({}), key);
+    const sound = () => page.evaluate(() => { const sound = document.getElementById('music'); return { at: sound.currentTime, on: !sound.paused, loud: sound.volume }; });
+    const title = () => page.evaluate(() => navigator.mediaSession.metadata?.title);
+    const plays = async (song) => {
+      await button(page, `What is playing: ${song}`).waitFor();
+      await eventually(async () => (await title()) === song && (await sound()).on && (await sound()).at > 0, `${song} plays`);
+    };
+    await button(page, 'Play two').click();
+    await plays('two');
+    await press('nexttrack');
+    await plays('three');
+    await press('previoustrack');
+    await plays('two');
+    await press('pause');
+    await eventually(async () => !(await sound()).on, 'paused');
+
+    await button(page, 'What is playing: two').click();
+    const window_ = page.getByRole('dialog', { name: 'Now playing' });
+    const coming = () => window_.locator('.queue .song b').allTextContents();
+    assert.deepEqual(await coming(), ['three', 'four']);
+    await window_.getByRole('button', { name: 'Play', exact: true }).click();
+    await window_.getByRole('button', { name: 'Pause', exact: true }).waitFor();
+    await window_.getByRole('button', { name: 'Move four up' }).click();
+    await eventually(async () => String(await coming()) === 'four,three', 'moved');
+    await window_.getByRole('button', { name: 'Take three out' }).click();
+    await eventually(async () => String(await coming()) === 'four', 'taken out');
+    await window_.getByLabel('Where it is in the song').fill('15');
+    await eventually(async () => (await sound()).at >= 15, 'further on');
+    await window_.getByLabel('How loud it is for you').fill('40');
+    await eventually(async () => (await sound()).loud === 0.4, 'quieter');
+    await shot(page, 'music');
+
+    // This song again, once it is over.
+    await window_.getByRole('button', { name: 'Repeat: off' }).click();
+    await window_.getByRole('button', { name: 'Repeat: all' }).click();
+    await window_.getByRole('button', { name: 'Repeat: this song' }).waitFor();
+    await page.evaluate(() => (document.getElementById('music').currentTime = 20.8));
+    await eventually(async () => (await sound()).at < 5, 'again');
+    await plays('two');
+    await window_.getByRole('button', { name: 'Repeat: this song' }).click();
+    await window_.getByRole('button', { name: 'Shuffle' }).click();
+    await eventually(async () => String((await coming()).sort()) === 'four,one', 'all the others, in any order');
+    await page.keyboard.press('Escape');
+    await button(page, 'Stop the music').click();
+    await page.locator('#music').waitFor({ state: 'detached' });
+    assert.equal(await title(), undefined);
+
+    // They like it so the next time, too.
+    await page.reload();
+    await button(page, 'Play one').click();
+    await plays('one');
+    assert.equal((await sound()).loud, 0.4);
+    await button(page, 'What is playing: one').click();
+    assert.equal(await window_.getByRole('button', { name: 'Shuffle' }).getAttribute('aria-pressed'), 'true');
+  },
+
   /** Finding an old message and being taken to it, in the middle of a long channel. */
   async search() {
     const page = await signUp('cress');
@@ -5194,18 +5271,18 @@ async function scrollOn() {
 }
 
 /** A second of a quiet tone. */
-function wav() {
+function wav(seconds = 1) {
   const head = Buffer.alloc(44);
   head.write('RIFF');
-  head.writeUInt32LE(36 + 8000, 4);
+  head.writeUInt32LE(36 + 8000 * seconds, 4);
   head.write('WAVEfmt ', 8);
   [16, 0x10001].forEach((value, at) => head.writeUInt32LE(value, 16 + at * 4));
   head.writeUInt32LE(8000, 24);
   head.writeUInt32LE(8000, 28);
   head.writeUInt32LE(0x80001, 32);
   head.write('data', 36);
-  head.writeUInt32LE(8000, 40);
-  return Buffer.concat([head, Buffer.alloc(8000, 128)]);
+  head.writeUInt32LE(8000 * seconds, 40);
+  return Buffer.concat([head, Buffer.alloc(8000 * seconds, 128)]);
 }
 
 /** The code an authenticator app shows for a secret now. */

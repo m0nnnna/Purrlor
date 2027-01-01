@@ -176,6 +176,8 @@ impl At {
 pub enum Open {
     /// The welcome guide.
     Welcome,
+    /// What plays, and what comes after it.
+    Music,
     NewSpace,
     NewChannel(Id, Option<Id>),
     Space(Id),

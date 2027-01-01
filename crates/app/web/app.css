@@ -758,6 +758,24 @@ figure.block > :is(a, button) .picture { margin: 0 auto; }
 .tunes .row > span > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tunes .next .icon { transform: scaleX(-1); }
 .tunes audio { width: 100%; height: 36px; }
+.tunes .row > .what { display: grid; flex: 1; min-width: 0; padding: 2px; text-align: start; color: inherit; background: none; border: 0; cursor: pointer; }
+.tunes .row > .what > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.now-playing { display: grid; justify-items: center; gap: 12px; text-align: center; }
+.now-playing > .picture, .now-playing > img { border: 1px solid var(--line); }
+.now-playing > .what { display: grid; gap: 2px; max-width: 100%; overflow-wrap: anywhere; }
+.now-playing > .what b { font-size: 1.15em; }
+.now-playing .where { display: flex; align-items: center; gap: 10px; width: 100%; font-variant-numeric: tabular-nums; }
+.now-playing .where input { flex: 1; min-width: 0; }
+.now-playing .moves { display: flex; align-items: center; gap: 8px; }
+.now-playing .next .icon { transform: scaleX(-1); }
+.now-playing [aria-pressed="true"] { color: var(--accent); }
+.now-playing .main { padding: 10px 14px; }
+.queue { width: 100%; text-align: start; }
+.queue ol { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.queue li { display: flex; align-items: center; gap: 2px; }
+.queue .song { display: grid; flex: 1; min-width: 0; padding: 6px 8px; text-align: start; color: inherit; background: none; border: 0; cursor: pointer; }
+.queue .song:hover { background: var(--raised); }
+.queue .song > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* On a phone the bottom is where one writes. */
 @media (max-width: 760px) { .tunes { inset-block: max(60px, calc(env(safe-area-inset-top) + 60px)) auto; } }
 

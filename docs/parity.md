@@ -89,7 +89,7 @@ The old app's code was gone through once more, screen by screen. What the list a
 - [x] N writes a new post from anywhere
 - [x] How link previews show for oneself: with players, cards only, or plain links
 - [x] Previews of links in DMs, for whoever turns them on
-- [ ] Music: repeat, shuffle, what is next, volume, and the keys and lock screen of the device
+- [x] Music: repeat, shuffle, what is next, volume, and the keys and lock screen of the device
 - [ ] The installed web app: a count on its icon, sharing things into it, and a button that installs it
 - [ ] The feed without a connection
 - [ ] The desktop app: zoom, spelling, a menu on right click, media keys, and being away by the computer's own clock

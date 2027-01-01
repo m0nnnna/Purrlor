@@ -2154,7 +2154,70 @@ window.purrlor = (() => {
     };
   };
 
-  const listeners = { spot, emoji, swipe, sort, keep, feed, player, story, backstep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), play: ongoing('play', lives), onair, hotkeys, press, wardrobe, putOn, playing: ongoing('playing', sharing), test: ongoing('test'), unlock, tabs, bring, crop, record, spoken, carrying };
+  // --- Music ------------------------------------------------------------------------------------------------
+  // What the keys, the lock screen and a headset are about: the music, or else a call (call.js).
+  const KEYS = ['play', 'pause', 'previoustrack', 'nexttrack', 'stop', 'seekto'];
+  const sessions = { music: null, call: null };
+  function onKeys(who, what) {
+    sessions[who] = what;
+    const system = navigator.mediaSession;
+    if (!system || typeof MediaMetadata === 'undefined') return;
+    const now = sessions.music ?? sessions.call;
+    system.metadata = now ? new MediaMetadata(now.about) : null;
+    system.playbackState = now ? (now.paused ? 'paused' : 'playing') : 'none';
+    for (const key of KEYS) {
+      try {
+        system.setActionHandler(key, now?.keys[key] ?? null);
+      } catch {
+        // One this browser doesn't know.
+      }
+    }
+  }
+
+  /** The <audio> that the music comes from: how it goes, and what the device's keys want. */
+  function music(id, tell) {
+    const sound = by(id);
+    if (!sound) return () => {};
+    const ends = new AbortController();
+    let last = '';
+    const say = () => {
+      const now = { on: !sound.paused, at: Math.floor(sound.currentTime), long: Number.isFinite(sound.duration) ? Math.floor(sound.duration) : 0, loud: Math.round(sound.volume * 100) };
+      if (last !== (last = JSON.stringify(now))) tell(now);
+      if (sessions.music && sessions.music.paused === now.on) onKeys('music', { ...sessions.music, paused: !now.on });
+    };
+    for (const what of ['play', 'pause', 'timeupdate', 'durationchange', 'volumechange', 'seeked']) sound.addEventListener(what, say, { signal: ends.signal });
+    sound.addEventListener('ended', () => tell({ do: 'ended' }), { signal: ends.signal });
+    sound.addEventListener('error', () => sound.getAttribute('src') && tell({ do: 'failed' }), { signal: ends.signal });
+    sound.about = (about) => onKeys('music', {
+      about, paused: sound.paused,
+      keys: {
+        play: () => tune('play'), pause: () => sound.pause(), seekto: ({ seekTime }) => tune('at', seekTime),
+        previoustrack: () => tell({ do: 'back' }), nexttrack: () => tell({ do: 'next' }), stop: () => tell({ do: 'stop' }),
+      },
+    });
+    return () => {
+      ends.abort();
+      onKeys('music', null);
+    };
+  }
+
+  /** Does something to the music: play, toggle, again from its start, at a second, loud from 0 to 100, about. */
+  function tune(what, value) {
+    const sound = by('music');
+    if (!sound) return;
+    const play = () => sound.play().catch((error) => console.info('music:', error?.name));
+    if (what === 'play' || (what === 'toggle' && sound.paused)) play();
+    else if (what === 'toggle') sound.pause();
+    else if (what === 'loud') sound.volume = value / 100;
+    else if (what === 'about') sound.about?.(value);
+    else if (what === 'at') sound.currentTime = value;
+    else if (what === 'again') {
+      sound.currentTime = 0;
+      play();
+    }
+  }
+
+  const listeners = { music, spot, emoji, swipe, sort, keep, feed, player, story, backstep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), play: ongoing('play', lives), onair, hotkeys, press, wardrobe, putOn, playing: ongoing('playing', sharing), test: ongoing('test'), unlock, tabs, bring, crop, record, spoken, carrying };
   const stops = new Map();
   let next = 0;
   /** Starts one of the above that go on telling. `tell` gets JSON text. The number is for `stop`. */
@@ -2173,5 +2236,5 @@ window.purrlor = (() => {
     stops.delete(number);
   }
 
-  return { listen, stop, reports, recorded, speak, speakFrom, carry, unpick, cropped, bringPiece, bringFile, bringMoved, dropMoved, oldSession, oldTaken, isOld, upload, still, source, sound, ring, pauseStory, insert, bottom, reach, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, wear, undress, copy, hold, call, lookAround, early, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, together, whole, download, saveText, tellTabs, persist, terms };
+  return { listen, stop, onKeys, tune, reports, recorded, speak, speakFrom, carry, unpick, cropped, bringPiece, bringFile, bringMoved, dropMoved, oldSession, oldTaken, isOld, upload, still, source, sound, ring, pauseStory, insert, bottom, reach, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, wear, undress, copy, hold, call, lookAround, early, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, together, whole, download, saveText, tellTabs, persist, terms };
 })();

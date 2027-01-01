@@ -160,24 +160,16 @@ window.purrlorCalls = ({ script, tell }) => {
       // Another app's sound may have stopped it.
       document.addEventListener('visibilitychange', () => now && document.visibilityState === 'visible' && stayAwake());
     }
-    const session = navigator.mediaSession;
-    if (session) {
-      session.metadata = new MediaMetadata({ title: 'In a call', artist: 'Purrlor', artwork: [{ src: '/icon-192.png', sizes: '192x192', type: 'image/png' }] });
-      session.playbackState = 'playing';
-      // Pausing it there would only put the call to sleep.
-      for (const what of ['play', 'pause']) session.setActionHandler(what, () => {});
-    }
+    // Pausing it there would only put the call to sleep.
+    const about = { title: 'In a call', artist: 'Purrlor', artwork: [{ src: '/icon-192.png', sizes: '192x192', type: 'image/png' }] };
+    window.purrlor.onKeys('call', { about, keys: { play() {}, pause() {} } });
     silence.play().catch((error) => console.info('the call may end when the phone is locked:', error?.name));
   }
   function rest() {
     clearTimeout(resting);
     if (!silence) return;
     silence.pause();
-    const session = navigator.mediaSession;
-    if (!session) return;
-    session.metadata = null;
-    session.playbackState = 'none';
-    for (const what of ['play', 'pause']) session.setActionHandler(what, null);
+    window.purrlor.onKeys('call', null);
   }
   /** The call broke off or is over. One that broke off is joined again for a while (`TRIES` in call.rs), awake. */
   function over(id, why) {
