@@ -1095,7 +1095,8 @@ title, text, address, picture, and the page's colour. Everything is escaped, and
 security policy stays as it is. What isn't shown gets one and the same card, "Sign in to see this page".
 
 **One thing on a page** has an address too: `/u/<name>/art/<key>` and `/u/<name>/music/<key>`, where the key is the first 16 letters of
-the hash of the picture's or song's file, and `/u/<name>/commissions/<name of the offer>`. Apps open the page there. They hold when
+the hash of the picture's or song's file, and `/u/<name>/commissions/<name of the offer>`. `/u/<name>/art-album/<key>` and `/u/<name>/music-album/<key>` are the whole album that has this file in it:
+albums have no name that stays. Apps link to one by its first song, and by its first picture that isn't mature, since visitors don't get those. Apps open the page there. They hold when
 the page is put in another order, and lead to the page alone once the thing is gone from it.
 
 **Limits** are per address: see [Limits](#limits). Over them, the API answers `slow_down` and a link gets the page
@@ -1244,9 +1245,9 @@ is there, and looks at everything once a minute besides, so lost or late news le
 app that is being closed says so with `POST /api/v1/voice/leave { "channel" }`: LiveKit alone would wait
 a while for it to come back.
 
-**Muted and deafened** is what someone's app says of itself: `voice.state { space, channel, muted, deaf }` while they are in that call
+**Muted and deafened** is what someone's app says of itself: `voice.state { space, channel, muted, deaf, screen }` while they are in that call
 (otherwise `not_found`), again when it changes and after each time they join. Whoever sees who is in hears of it as
-another `voice.joined` with `muted` and `deaf`, which are left out when they aren't so, and both are among the `calls` of the snapshot.
+another `voice.joined` with `muted`, `deaf` and `screen` (they share one), which are left out when they aren't so, and all are among the `calls` of the snapshot.
 An older server doesn't know the action, and an app shows nothing then.
 
 **Losing it.** Whoever may not be in the call any more is taken out: kicked, banned, timed out, signed out of

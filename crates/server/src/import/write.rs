@@ -1116,7 +1116,10 @@ impl<'a> Writer<'a> {
                     let hash = self.files.get(one["url"].as_str()?)?.hash();
                     there.contains(hash).then(|| format!("{what}/{}", hash.chars().take(16).collect::<String>()))
                 }).collect();
-                all_of.extend(keys.iter().flatten().next().map(|first| (format!("{what}/{name}"), first.clone())));
+                // A whole album by one of its pictures that visitors see too, if it has any.
+                let covered = |at: &usize| all(album, albums)[*at]["rating"] == "mature";
+                let first = (0..keys.len()).filter(|at| keys[*at].is_some()).min_by_key(covered).and_then(|at| keys[at].as_deref());
+                all_of.extend(first.map(|first| (format!("{what}/{name}"), first.replacen(what, &format!("{what}-album"), 1))));
                 all_of.extend(keys.into_iter().enumerate().filter_map(|(at, key)| Some((format!("{what}/{name}/{}", at + 1), key?))));
             }
         }
