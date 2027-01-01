@@ -482,10 +482,15 @@ pub fn Desktop() -> Element {
     rsx! {}
 }
 
+/// The picture itself, where the page shows the server's small copy of it.
+fn whole(address: &str) -> String {
+    address.replace("&size=thumb", "")
+}
+
 /// Puts a picture with the downloads. Those of DMs are only in the page.
 async fn picture(address: &str) -> Option<PathBuf> {
     let (kind, whole) = if address.starts_with("http") {
-        host::fetch(address).await?
+        host::fetch(&whole(address)).await?
     } else {
         let mut page = eval("const blob = await (await fetch(await dioxus.recv())).blob(); const reader = new FileReader(); reader.onload = () => dioxus.send([blob.type, reader.result.split(',')[1] ?? '']); reader.readAsDataURL(blob); await dioxus.recv();");
         page.send(address).ok()?;
@@ -604,6 +609,12 @@ pub fn UpdatePill() -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_is_saved_as_it_is_and_not_its_small_copy() {
+        assert_eq!(whole("https://purr.example/media/a/b?until=5&sig=c&size=thumb"), "https://purr.example/media/a/b?until=5&sig=c");
+        assert_eq!(whole("https://purr.example/media/a/b?until=5&sig=c"), "https://purr.example/media/a/b?until=5&sig=c");
+    }
 
     #[test]
     fn a_window_off_every_screen_is_found() {

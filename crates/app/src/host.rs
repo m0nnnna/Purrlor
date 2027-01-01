@@ -459,11 +459,29 @@ mod here {
         // A name from someone else says nothing about where, and takes no other file's place.
         let name: String = name.chars().map(|letter| if letter.is_control() || "/\\:*?\"<>|".contains(letter) { '_' } else { letter }).collect();
         let name = Some(name.trim().trim_start_matches('.')).filter(|name| !name.is_empty()).unwrap_or("file").to_owned();
-        let (stem, end) = name.rsplit_once('.').map_or((name.as_str(), String::new()), |(stem, end)| (stem, format!(".{end}")));
-        (0..1000).map(|count| folder.join(if count == 0 { name.clone() } else { format!("{stem} ({count}){end}") })).find_map(|path| {
-            let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&path).ok()?;
-            file.write_all(whole).ok().map(|()| path)
-        })
+        put(&folder, &name, |file| file.write_all(whole))
+    }
+
+    /// A new file in there, with this name or a number after it if there is one already. None is left half written.
+    #[cfg(not(target_os = "android"))]
+    pub(super) fn put(folder: &std::path::Path, name: &str, write: impl FnOnce(&mut fs::File) -> std::io::Result<()>) -> Option<PathBuf> {
+        let (stem, end) = name.rsplit_once('.').map_or((name, String::new()), |(stem, end)| (stem, format!(".{end}")));
+        for count in 0..1000 {
+            let path = folder.join(if count == 0 { name.to_owned() } else { format!("{stem} ({count}){end}") });
+            match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(mut file) => {
+                    let written = write(&mut file);
+                    drop(file);
+                    if written.is_err() {
+                        let _ = fs::remove_file(&path);
+                    }
+                    return written.ok().map(|()| path);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(_) => return None,
+            }
+        }
+        None
     }
 
     pub async fn open_again(_: Option<Rc<Client>>) -> (Store, bool) {
@@ -504,8 +522,12 @@ mod here {
     pub fn leave_for(address: &str) {
         #[cfg(target_os = "android")]
         crate::android::say(json!({ "do": "open", "url": address }));
+        // It waits for a moment to see whether that worked, which the window shouldn't.
         #[cfg(not(target_os = "android"))]
-        let _ = open::that_detached(address);
+        {
+            let address = address.to_owned();
+            let _ = std::thread::Builder::new().name("browser".into()).spawn(move || open::that_detached(address));
+        }
     }
 
     pub fn reload() {}
@@ -601,7 +623,11 @@ mod here {
     /// Where a server is that someone typed the name or the address of.
     pub fn address(server: &str) -> String {
         let server = server.trim().trim_end_matches('/');
-        if ["https://", "http://"].iter().any(|kind| server.starts_with(kind)) { server.to_owned() } else { format!("https://{server}") }
+        // A phone's keyboard likes to begin with a capital.
+        match server.split_once("://") {
+            Some((kind, rest)) if ["https", "http"].iter().any(|known| kind.eq_ignore_ascii_case(known)) => format!("{}://{rest}", kind.to_ascii_lowercase()),
+            _ => format!("https://{server}"),
+        }
     }
 
     /// The first half of signing in from an app: the server there is one, and what only we know.
@@ -673,5 +699,32 @@ mod here {
     pub fn offset(at: i64) -> i64 {
         use chrono::{Local, Offset, TimeZone};
         Local.timestamp_millis_opt(at).single().map_or(0, |there| i64::from(there.offset().fix().local_minus_utc()) * 1000)
+    }
+}
+
+#[cfg(all(test, not(any(target_family = "wasm", target_os = "android"))))]
+mod tests {
+    use std::{fs, io::{Error, Write}};
+
+    use super::here::{address, put};
+
+    #[test]
+    fn a_file_takes_no_other_ones_place_and_is_whole_or_not_there() {
+        let folder = std::env::temp_dir().join(format!("purrlor-downloads-{}", std::process::id()));
+        fs::create_dir_all(&folder).expect("a folder for tests");
+        let save = || put(&folder, "cat.png", |file| file.write_all(b"meow"));
+        assert_eq!((save(), save()), (Some(folder.join("cat.png")), Some(folder.join("cat (1).png"))));
+        // A disk that is full.
+        assert_eq!(put(&folder, "cat.png", |file| file.write_all(b"me").and(Err(Error::other("full")))), None);
+        assert_eq!(fs::read_dir(&folder).expect("a folder for tests").count(), 2);
+        assert_eq!(put(&folder.join("gone"), "cat.png", |_| Ok(())), None);
+        fs::remove_dir_all(&folder).expect("a folder for tests");
+    }
+
+    #[test]
+    fn a_server_is_found_however_it_is_typed() {
+        let same = |typed: &str| assert_eq!(address(typed), "https://purr.example", "{typed}");
+        ["purr.example", " https://purr.example/ ", "Https://purr.example", "HTTPS://purr.example"].into_iter().for_each(same);
+        assert_eq!(address("Http://localhost:8080"), "http://localhost:8080");
     }
 }

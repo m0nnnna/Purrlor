@@ -147,7 +147,10 @@ mod system {
         let mut token = 0;
         let handler = ContextMenuRequestedEventHandler::create(Box::new(|_, asked| {
             // SAFETY: the menu is ours to change until this returns.
-            asked.map_or(Ok(()), |asked| unsafe { tidy(&asked.MenuItems()?) })
+            asked.map_or(Ok(()), |asked| unsafe {
+                // Nothing to offer: no menu.
+                if tidy(&asked.MenuItems()?)? == 0 { asked.SetHandled(true) } else { Ok(()) }
+            })
         }));
         // SAFETY: WebView2 keeps the handler for as long as the view is there.
         if let Err(error) = unsafe { view.add_ContextMenuRequested(&handler, &mut token) } {
@@ -155,7 +158,8 @@ mod system {
         }
     }
 
-    unsafe fn tidy(items: &ICoreWebView2ContextMenuItemCollection) -> windows_core::Result<()> {
+    /// Answers how many are left.
+    unsafe fn tidy(items: &ICoreWebView2ContextMenuItemCollection) -> windows_core::Result<u32> {
         // SAFETY: the caller's menu, on its own thread.
         unsafe {
             let mut count = 0;
@@ -181,10 +185,11 @@ mod system {
                 items.GetValueAtIndex(0)?.Kind(&mut kind)?;
                 if kind == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR {
                     items.RemoveValueAtIndex(0)?;
+                    count -= 1;
                 }
             }
+            Ok(count)
         }
-        Ok(())
     }
 }
 

@@ -9,10 +9,18 @@ use crate::state::Desk;
 const GONE: (Duration, Duration) = (Duration::from_secs(60), Duration::from_secs(5 * 60));
 
 /// How often to ask, and how often once nobody is there: they should be seen to be back soon.
-pub const ASK: (Duration, Duration) = (Duration::from_secs(15), Duration::from_secs(3));
+pub const ASK: (Duration, Duration) = (Duration::from_secs(15), Duration::from_secs(10));
 
 fn desk(still: Duration, locked: bool) -> Desk {
     Desk { here: !locked && still < GONE.0, lately: !locked && still < GONE.1 }
+}
+
+/// How long ago Windows counted to `then`, in milliseconds. It starts over every 49 days, and a program that types for
+/// someone may say a moment that is still to come.
+#[cfg(any(windows, test))]
+fn since(now: u32, then: u32) -> Duration {
+    let past = now.wrapping_sub(then);
+    Duration::from_millis(if past > i32::MAX as u32 { 0 } else { past.into() })
 }
 
 pub async fn look() -> Option<Desk> {
@@ -165,8 +173,7 @@ mod system {
         let mut last = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
         // SAFETY: it fills in the struct, whose size it is told.
         let (said, now) = unsafe { (GetLastInputInfo(&mut last), GetTickCount()) };
-        // Both start over every 49 days.
-        (said != 0).then(|| Duration::from_millis(now.wrapping_sub(last.dwTime).into()))
+        (said != 0).then(|| super::since(now, last.dwTime))
     }
 
     /// The desktop with the lock screen isn't ours to open.
@@ -209,6 +216,13 @@ mod tests {
             println!("{:?}", gio::glib::MainContext::default().block_on(look()));
             std::thread::sleep(Duration::from_secs(1));
         }
+    }
+
+    #[test]
+    fn windows_counts_over_and_ahead() {
+        assert_eq!(since(5000, 2000), Duration::from_secs(3));
+        assert_eq!(since(1000, u32::MAX - 999), Duration::from_secs(2));
+        assert_eq!(since(2000, 2016), Duration::ZERO);
     }
 
     #[test]
