@@ -291,8 +291,9 @@ pub async fn store_profile(app: &App, db: &mut PgConnection, peer: &Peer, profil
     let (hashes, members) = pages::files_of(avatar, profile.banner.as_ref(), &page, style.as_deref());
     let shown = hashes.into_iter().zip(members).filter(|(hash, _)| noted.contains(hash)).unzip();
     let account = profile.person.account.0;
+    let color = if is_color(&profile.color) { &profile.color } else { "" };
     sqlx::query("insert into profiles (account) values ($1) on conflict do nothing").bind(account).execute(&mut *db).await?;
-    sqlx::query("update profiles set bio = $2, color = $3, banner = $4, page = $5, style = $6 where account = $1").bind(account).bind(&profile.bio).bind(&profile.color).bind(profile.banner.as_ref().map(encode)).bind((!page.0.is_empty()).then(|| encode(&page))).bind(style.as_ref().map(encode)).execute(&mut *db).await?;
+    sqlx::query("update profiles set bio = $2, color = $3, banner = $4, page = $5, style = $6 where account = $1").bind(account).bind(&profile.bio).bind(color).bind(profile.banner.as_ref().map(encode)).bind((!page.0.is_empty()).then(|| encode(&page))).bind(style.as_ref().map(encode)).execute(&mut *db).await?;
     pages::keep_files(db, account, &shown).await?;
     Ok(())
 }

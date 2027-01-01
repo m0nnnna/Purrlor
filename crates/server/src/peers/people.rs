@@ -299,7 +299,7 @@ async fn keep_face(app: &App, peer: &Peer, person: &Person) -> Result<()> {
 /// What a server may say it found: its own people and nobody else's, and nothing of theirs that opens anything.
 fn believed(peer: &str, people: Vec<Person>) -> Vec<Person> {
     people.into_iter().take(EACH).filter(|person| parts(&person.name).is_some_and(|(_, server)| server == peer))
-        .map(|person| Person { display: person.display.chars().filter(|each| !each.is_control()).take(MAX_DISPLAY).collect(), avatar: None, ..person }).collect()
+        .map(|person| Person { display: person.display.chars().filter(|each| !each.is_control()).take(MAX_DISPLAY).collect(), avatar: None, color: None, ..person }).collect()
 }
 
 /// Asks all the servers this one knows, at the same time. One that is away, slow or too old to know the question
@@ -389,11 +389,11 @@ mod tests {
 
     #[test]
     fn a_server_finds_only_its_own_people() {
-        let person = |name: &str, display: &str| Person { account: Id::new(), name: name.into(), display: display.into(), avatar: Some("other.example/x".into()), color: None };
+        let person = |name: &str, display: &str| Person { account: Id::new(), name: name.into(), display: display.into(), avatar: Some("other.example/x".into()), color: Some("red".into()) };
         let told = vec![person("@luna:other.example", &format!("Lu\u{202e}\n{}", "x".repeat(200))), person("@mochi:purr.example", ""), person("@luna:sub.other.example", ""), person("luna:other.example", ""), person("@LUNA:other.example", ""), person("@a b:other.example", "")];
         let shown = believed("other.example", told);
         assert_eq!(shown.iter().map(|person| person.name.as_str()).collect::<Vec<_>>(), ["@luna:other.example"]);
-        assert!(shown[0].avatar.is_none() && shown[0].display.chars().count() == MAX_DISPLAY && !shown[0].display.contains('\n'));
+        assert!(shown[0].avatar.is_none() && shown[0].color.is_none() && shown[0].display.chars().count() == MAX_DISPLAY && !shown[0].display.contains('\n'));
         assert_eq!(believed("other.example", (0..100).map(|n| person(&format!("@luna{n}:other.example"), "")).collect()).len(), EACH);
     }
 }

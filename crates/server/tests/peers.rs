@@ -1273,6 +1273,9 @@ async fn a_picture_of_someone_elsewhere_comes_and_changes(db: PgPool) {
     soon("the post is there", || async { anywhere(&two.purr, "A nap").await.then_some(()) }).await;
     let Ok(Answer::People { people, .. }) = mochi.live.get(Query::Faces { names: vec![name.clone()] }).await else { panic!() };
     assert_eq!(people[0].color.as_deref(), Some("#ff8fab"));
+    // A server can say anything.
+    sqlx::query("update profiles set color = 'red;top:0'").execute(&two.meow.db).await.unwrap();
+    assert_eq!(mochi.live.get(Query::Profile { name: name.clone() }).await.map(|answer| if let Answer::Profile { profile, .. } = answer { (profile.color, profile.person.color) } else { panic!() }), Ok((String::new(), Some(String::new()))));
 }
 
 /// What a moderator marks and hides, on the other server too, and what an admin decides for their own server only.
