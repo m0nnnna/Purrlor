@@ -27,7 +27,7 @@ BACKUP_FORMAT=1
 MACHINE_KEYS=(POSTGRES_PASSWORD COMPOSE_PROJECT_NAME COMPOSE_PROFILES PURRLOR_BIND PURRLOR_PORT PURRLOR_HTTP_PORT PURRLOR_HTTPS_PORT
   PURRLOR_HTTPS_HERE PURRLOR_SITE PURRLOR_CALLS_SITE PURRLOR_LIVEKIT PURRLOR_LIVEKIT_PORT PURRLOR_LIVEKIT_IP
   PURRLOR_RTC_TCP PURRLOR_RTC_UDP PURRLOR_STREAMS PURRLOR_STREAMS_START PURRLOR_RTMP_PORT PURRLOR_WEBRTC_PORT PURRLOR_MEDIAMTX_IP
-  PURRLOR_UPLINK_MBPS PURRLOR_BUILD_JOBS PURRLOR_IMAGES PURRLOR_ALERT_URL PURRLOR_BACKUP_COPY_TO PURRLOR_BACKUP_KEEP PURRLOR_MEDIA_DIR)
+  PURRLOR_UPLINK_MBPS PURRLOR_BUILD_JOBS PURRLOR_CHANNEL PURRLOR_IMAGES PURRLOR_IMAGE_REPO PURRLOR_ALERT_URL PURRLOR_BACKUP_COPY_TO PURRLOR_BACKUP_KEEP PURRLOR_MEDIA_DIR)
 
 say() { printf '\n==> %s\n' "$*"; }
 warn() { printf '!!  %s\n' "$*" >&2; }
@@ -116,9 +116,10 @@ user_arg() {
   printf '%s' "$1"
 }
 
+# version_string [COMMIT] -> what runs here, or what that commit is called: 2.0.0, or 2.0.0-4-gabc1234 four after it.
 version_string() {
   local d
-  d="$(git -c safe.directory='*' -C "$DIR" describe --tags --always --match 'v[0-9]*' 2>/dev/null)" || d=unknown
+  d="$(git -c safe.directory='*' -C "$DIR" describe --tags --always --match 'v[0-9]*' --exclude 'v*-*' "${1:-HEAD}" 2>/dev/null)" || d=unknown
   printf '%s' "${d#v}"
 }
 
@@ -131,9 +132,12 @@ purrlor — look after this Purrlor server
   purrlor logs [service]     follow logs (purrlor, postgres, caddy, livekit, mediamtx)
   purrlor restart [service]  restart everything, or one service
   purrlor start | stop       start or stop the whole server
-  purrlor update             get the newest code, build it and restart onto it (--check: only look)
-  purrlor update --from DIR  the same with an image that push.sh put into DIR on a faster machine, now and
-                             from then on (--build: build here again)
+  purrlor update             get the newest Purrlor and restart onto it (--check: only look)
+  purrlor update --stable | --edge   follow the releases, or every change on master, from now on. The image is
+                             downloaded, ready to run
+  purrlor update --from DIR  use an image that push.sh put into DIR on a faster machine, now and from then on
+  purrlor update --build     build the image on this machine, now and from then on
+  purrlor channel [stable|edge]   what this server follows, or what it follows from the next update on
   purrlor version            the version this server runs
   purrlor doctor             check it from the outside, the way a browser would
   purrlor alerts [url|test|off]  get a message when something's down, a disk is filling up,
@@ -263,59 +267,171 @@ cmd_doctor() {
 git_() { git -c safe.directory='*' -C "$DIR" "$@"; }
 
 # image_says KEY -> what push.sh wrote about the image in the folder that images come from.
-image_says() { sed -n "s/^$1=//p" "$(env_get PURRLOR_IMAGES)/image.txt" 2>/dev/null | tail -n1 || true; }
+image_says() { sed -n "s/^$1=//p" "$(images)/image.txt" 2>/dev/null | tail -n1 || true; }
+
+# --- Releases or the newest (docs/releases.md) ---
+# PURRLOR_CHANNEL is `stable` for the releases (vX.Y.Z), `edge` for every commit on master, and nothing for the branch
+# that was cloned. PURRLOR_IMAGES says where the image comes from: a folder that push.sh fills, `build` for building it
+# here, and otherwise it is downloaded on a channel and built without one.
+EDGE=master
+IMAGE_REPO_DEFAULT=ghcr.io/m0nnnna/purrlor-server
+# `update` may be given others, which are kept only once it goes through.
+unset CHANNEL IMAGES
+channel() { if [ -n "${CHANNEL+x}" ]; then printf '%s' "$CHANNEL"; else env_get PURRLOR_CHANNEL; fi; }
+images() { if [ -n "${IMAGES+x}" ]; then printf '%s' "$IMAGES"; else env_get PURRLOR_IMAGES; fi; }
+folder() { case "$(images)" in /*) return 0 ;; *) return 1 ;; esac; }
+downloads() { [ -n "$(channel)" ] && [ -z "$(images)" ]; }
+# remote_image COMMIT -> what the image of exactly that commit is called where they are published.
+remote_image() { local repo; repo="$(env_get PURRLOR_IMAGE_REPO)"; printf '%s:sha-%s' "${repo:-$IMAGE_REPO_DEFAULT}" "$1"; }
+
+# newest_release -> the newest one that has this server in it: those before are of the Purrlor before this one.
+newest_release() {
+  local tag
+  while IFS= read -r tag; do
+    ! git_ cat-file -e "$tag:crates/deploy/purrlor" 2>/dev/null || { printf '%s' "$tag"; return 0; }
+  done < <(git_ tag -l 'v[0-9]*' --sort=-v:refname | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' || true)
+}
+
+fetch_updates() {
+  if [ -n "$(channel)" ] || ! git_ symbolic-ref -q HEAD >/dev/null; then
+    git_ fetch --quiet --tags --force origin "+refs/heads/$EDGE:refs/remotes/origin/$EDGE"
+  else
+    git_ fetch --quiet
+  fi || die "Couldn't reach $(git_ remote get-url origin 2>/dev/null || echo origin) to look for updates."
+}
+
+# upstream -> what this server follows, or why there is nothing.
+upstream() {
+  case "$(channel)" in
+    edge) printf 'origin/%s' "$EDGE" ;;
+    stable)
+      local release; release="$(newest_release)"
+      [ -n "$release" ] || die "There is no release of this Purrlor yet. For every commit instead: $NAME update --edge"
+      printf '%s' "$release" ;;
+    "")
+      if git_ symbolic-ref -q HEAD >/dev/null; then
+        git_ rev-parse --abbrev-ref '@{upstream}' 2>/dev/null || die "The branch here follows none on origin. To follow releases: $NAME update --stable, or every commit: $NAME update --edge"
+      elif folder; then printf 'origin/%s' "$EDGE"
+      else die "This checkout follows no branch. To follow releases: $NAME update --stable, or every commit: $NAME update --edge"; fi ;;
+    *) die "PURRLOR_CHANNEL in $ENV_FILE is stable or edge, or not there." ;;
+  esac
+}
+
+cmd_channel() {
+  case "${1:-}" in
+    "")
+      echo "Purrlor $(version_string)"
+      case "$(channel)" in
+        stable) echo "  follows the releases (stable)" ;;
+        edge) echo "  follows every commit on $EDGE (edge)" ;;
+        *) echo "  follows the branch it was cloned with: $(git_ rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)" ;;
+      esac
+      if folder; then echo "  images come from $(images)"
+      elif downloads; then echo "  images are downloaded, ready to run"
+      else echo "  images are built here"; fi
+      echo "  To change it: sudo $NAME update --stable, or --edge" ;;
+    stable|edge) need_root channel; env_set PURRLOR_CHANNEL "$1"; folder && env_set PURRLOR_IMAGES ""; echo "From the next '$NAME update' on, this server follows $1." ;;
+    *) die "Usage: $NAME channel [stable|edge]" ;;
+  esac
+}
+
+# image_ready COMMIT -> whether its image is published. Nothing is downloaded.
+image_ready() { docker manifest inspect "$(remote_image "$1")" >/dev/null 2>&1; }
+
+# pull_image COMMIT -> it is here, under the name that it is published by.
+pull_image() {
+  local image said
+  [ "$1" != "$(running_commit)" ] || return 0
+  image="$(remote_image "$1")"
+  # An update has it already.
+  [ "$(image_commit "$image")" != "$1" ] || return 0
+  echo "  $image"
+  said="$(docker pull -q "$image" 2>&1)" || { warn "Couldn't download it: $(tail -n1 <<<"$said")"; return 1; }
+  [ "$(image_commit "$image")" = "$1" ] || { warn "$image isn't of the commit that it is named after."; return 1; }
+}
 
 cmd_update() {
-  local check=0 upstream target usage="Usage: $NAME update [--check] [--from <folder with an image from push.sh> | --build]"
+  local check=0 upstream target commit usage="Usage: $NAME update [--check] [--stable | --edge] [--build | --from <folder with an image from push.sh>]"
   need_root update
-  case "${1:-}" in
-    "") ;;
-    --check) check=1 ;;
-    --from)
-      case "${2:-}" in /*) ;; *) die "$usage (the folder's full path)" ;; esac
-      [ -f "$2/image.txt" ] || die "There's no image in $2. Is the drive connected? crates/deploy/push.sh puts one there, on a faster machine."
-      env_set PURRLOR_IMAGES "${2%/}" ;;
-    --build) env_set PURRLOR_IMAGES "" ;;
-    *) die "$usage" ;;
-  esac
-  git_ fetch --quiet || die "Couldn't reach $(git_ remote get-url origin 2>/dev/null || echo origin) to look for updates."
-  upstream="$(git_ rev-parse --abbrev-ref '@{upstream}' 2>/dev/null)" || die "This checkout follows no branch. Switch to one (git checkout master) first."
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --check) check=1 ;;
+      --stable|--edge) CHANNEL="${1#--}"; IMAGES="${IMAGES-}" ;;
+      --build) IMAGES=build ;;
+      --from)
+        case "${2:-}" in /*) ;; *) die "$usage (the folder's full path)" ;; esac
+        [ -f "$2/image.txt" ] || die "There's no image in $2. Is the drive connected? crates/deploy/push.sh puts one there, on a faster machine."
+        [ -z "${CHANNEL+x}${IMAGES+x}" ] || die "$usage"
+        IMAGES="${2%/}" CHANNEL=""; shift ;;
+      *) die "$usage" ;;
+    esac
+    shift
+  done
+  fetch_updates
+  upstream="$(upstream)" || exit 1
   target="$upstream"
-  if [ -n "$(env_get PURRLOR_IMAGES)" ]; then
+  if folder; then
     # The rest of what the image was made from, and nothing newer.
     target="$(image_says commit)"
-    [ -n "$target" ] || die "There's no image in $(env_get PURRLOR_IMAGES). Is the drive connected? To build here instead: $NAME update --build"
+    [ -n "$target" ] || die "There's no image in $(images). Is the drive connected? To build here instead: $NAME update --build"
     git_ merge-base --is-ancestor "$target" "$upstream" 2>/dev/null || die "The image is of ${target:0:12}, which isn't on $upstream. Push that branch first."
   fi
   if git_ merge-base --is-ancestor "$target" HEAD; then
     if [ "$target" = "$upstream" ] || [ "$target" = "$(running_commit)" ]; then
-      echo "Up to date: Purrlor $(version_string)"
+      if [ "$(channel)" = stable ] && ! git_ merge-base --is-ancestor HEAD "$target"; then
+        # What a newer one did to the database, an older one can't read.
+        echo "This server runs Purrlor $(version_string), newer than the newest release (${target#v}). It moves to the next one once there is one."
+      else
+        echo "Up to date: Purrlor $(version_string)"
+      fi
       [ "$check" -eq 0 ] || return 0
     elif [ -n "$(running_commit)" ] && git_ merge-base --is-ancestor "$target" "$(running_commit)" 2>/dev/null; then
-      # What a newer one did to the database, an older one can't read.
-      die "The image in $(env_get PURRLOR_IMAGES) is older than what runs here. Run push.sh again on the other machine."
+      die "The image in $(images) is older than what runs here. Run push.sh again on the other machine."
     elif [ "$check" -eq 1 ]; then
       echo "An update is waiting: an image of Purrlor $(image_says version)"
       return 10
     fi
-  elif [ "$check" -eq 1 ]; then
-    # Exit 10 = an update is waiting, the same as before.
-    echo "An update is waiting: $(git_ rev-list --count "HEAD..$target") commit(s) on $upstream"
-    return 10
+    commit="$(git_ rev-parse HEAD)"
   else
-    git_ merge --quiet --ff-only "$target" || die "Couldn't fast-forward to $target: there are local changes. Check 'git status'."
+    git_ merge-base --is-ancestor HEAD "$target" || die "This checkout has commits that $upstream doesn't have, so it can't move there. 'git log $upstream..' in $DIR shows them."
+    commit="$(git_ rev-parse "$target^{commit}")"
+    if [ "$check" -eq 1 ]; then
+      if downloads && ! image_ready "$commit"; then
+        echo "An update is on its way: Purrlor $(version_string "$commit"). Its image isn't published yet."
+        return 0
+      fi
+      # Exit 10 = an update is waiting, the same as before.
+      echo "An update is waiting: $(git_ rev-list --count "HEAD..$target") commit(s) on $upstream"
+      return 10
+    fi
   fi
+  # Before anything here changes. An image takes a while to be made after each commit.
+  if downloads && [ "$commit" != "$(running_commit)" ]; then
+    say "Downloading Purrlor $(version_string "$commit")"
+    pull_image "$commit" || die "Nothing was changed. If that version is new, its image may still be being made: try again in half an hour. To build it here instead: $NAME update --build"
+  fi
+  if [ "$commit" != "$(git_ rev-parse HEAD)" ]; then
+    if [ -n "$(channel)" ]; then
+      # No branch: what follows a channel is moved by it alone.
+      git_ -c advice.detachedHead=false checkout --quiet --detach "$commit"
+    else
+      git_ merge --quiet --ff-only "$target"
+    fi || die "Couldn't move to $target: there are local changes. Check 'git status'."
+  fi
+  [ -z "${CHANNEL+x}" ] || env_set PURRLOR_CHANNEL "$CHANNEL"
+  [ -z "${IMAGES+x}" ] || env_set PURRLOR_IMAGES "$IMAGES"
   # This very script may just have been replaced, so carry on in the fresh copy.
   exec "$DIR/purrlor" update-apply
 }
 
-# running_commit -> what the image here was made from, if it came from push.sh.
-running_commit() { docker image inspect -f '{{index .Config.Labels "purrlor.commit"}}' "$(project)-purrlor" 2>/dev/null || true; }
+# running_commit -> what the image here was made from, if it came from push.sh or was downloaded.
+running_commit() { image_commit "$(project)-purrlor"; }
+image_commit() { docker image inspect -f '{{index .Config.Labels "purrlor.commit"}}' "$1" 2>/dev/null || true; }
 
 # The image that compose would build, made on another machine.
 load_image() {
   local from file local_copy
-  from="$(env_get PURRLOR_IMAGES)"
+  from="$(images)"
   file="$(image_says file)"
   if [ -n "$file" ] && [ "$(image_says commit)" = "$(running_commit)" ]; then
     echo "  ok   Purrlor $(image_says version) is here already"
@@ -342,10 +458,18 @@ load_image() {
 # What setup.sh and an update both do.
 cmd_get_image() {
   need_root get-image
-  if [ -n "$(env_get PURRLOR_IMAGES)" ]; then
-    say "Loading the image from $(env_get PURRLOR_IMAGES)"
+  local commit; commit="$(git_ rev-parse HEAD 2>/dev/null || true)"
+  if folder; then
+    say "Loading the image from $(images)"
     load_image
+  elif downloads && [ "$commit" = "$(running_commit)" ]; then
+    echo "  ok   Purrlor $(version_string) is here already"
+  elif downloads && say "The server, already built" && pull_image "$commit"; then
+    docker tag "$(remote_image "$commit")" "$(project)-purrlor:latest"
+    docker rmi "$(remote_image "$commit")" >/dev/null 2>&1 || true
+    echo "  ok   Purrlor $(version_string)"
   else
+    ! downloads || warn "Building it on this machine instead, which needs about 4 GB of memory and swap together."
     say "Building (the first time takes a while)"
     compose build
   fi
@@ -1153,6 +1277,7 @@ main() {
     update) cmd_update "$@" ;;
     update-apply) cmd_update_apply ;;
     get-image) cmd_get_image ;;
+    channel) cmd_channel "$@" ;;
     version) version_string; echo ;;
     doctor) cmd_doctor ;;
     alerts) cmd_alerts "$@" ;;

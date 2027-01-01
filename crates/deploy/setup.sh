@@ -3,14 +3,14 @@
 #
 #   sudo bash crates/deploy/setup.sh
 #
-# It checks the machine, installs Docker if it's missing, asks a few things, writes .env with new secrets, builds and
+# It checks the machine, installs Docker if it's missing, asks a few things, writes .env with new secrets, gets and
 # starts the server (with Caddy for HTTPS unless something in front does that), makes the first admin and installs the
 # `purrlor` command. It lives beside the Purrlor before this one without touching it: another compose project
 # (purrlor-next), other ports, and `purrlor-next` for the command.
 #
 # Every question can be answered in the environment instead, which is how dev/deploy.test.sh runs it:
 #   SETUP_DOMAIN  SETUP_HTTPS (here|front)  SETUP_BIND  SETUP_CALLS SETUP_STREAMS (yes|no)  SETUP_CALLS_DOMAIN  SETUP_IP
-#   SETUP_RELAY (a server's name|none|own)  SETUP_SIGN_UP (on|off)  SETUP_ADMIN  SETUP_ADMIN_PASSWORD  SETUP_BACKUPS SETUP_FIREWALL (yes|no)
+#   SETUP_CHANNEL (stable|edge|build)  SETUP_RELAY (a server's name|none|own)  SETUP_SIGN_UP (on|off)  SETUP_ADMIN  SETUP_ADMIN_PASSWORD  SETUP_BACKUPS SETUP_FIREWALL (yes|no)
 set -euo pipefail
 
 DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
@@ -86,10 +86,40 @@ install_packages() {
 }
 for tool in curl openssl git; do have "$tool" || install_packages "$tool" ca-certificates; done
 
-# The server is small, but building it takes memory. SETUP_IMAGES is a folder with an image from push.sh, for a machine that
-# is better at it.
+# What it follows: the releases or every change on master, whose images are downloaded, or else the branch that was
+# cloned, which is built here. SETUP_IMAGES is a folder with an image from push.sh instead.
 [ -z "${SETUP_IMAGES:-}" ] || [ -f "$SETUP_IMAGES/image.txt" ] || die "There's no image in $SETUP_IMAGES: crates/deploy/push.sh puts one there."
-BUILDS=1; [ -z "${SETUP_IMAGES:-$(env_get PURRLOR_IMAGES)}" ] || BUILDS=0
+git_() { git -c safe.directory='*' -C "$DIR" "$@"; }
+CHANNEL="$(env_get PURRLOR_CHANNEL)"
+if [ -z "$(env_get PURRLOR_DOMAIN)" ] && [ -z "${SETUP_IMAGES:-}" ]; then
+  # The newest release that has this server in it.
+  RELEASE=""
+  while IFS= read -r tag; do
+    ! git_ cat-file -e "$tag:crates/deploy/setup.sh" 2>/dev/null || { RELEASE="$tag"; break; }
+  done < <(git_ tag -l 'v[0-9]*' --sort=-v:refname 2>/dev/null | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' || true)
+  BRANCH="$(git_ rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+  if [ -n "${SETUP_CHANNEL:-}" ] || [ "$BRANCH" = master ] || { [ "$BRANCH" = HEAD ] && [ -n "$RELEASE" ]; }; then
+    echo "  Your server can follow the releases (stable), or every change as soon as it is made (edge)."
+    [ -n "$RELEASE" ] || echo "  There is no release of this Purrlor yet, so stable has to wait."
+    ask SETUP_CHANNEL "Which (stable/edge)" "$([ -n "$RELEASE" ] && echo stable || echo edge)"
+    case "$SETUP_CHANNEL" in
+      stable) [ -n "$RELEASE" ] || die "There is no release of this Purrlor yet. Take edge, and change it later: purrlor update --stable" ;;
+      edge) ;;
+      build) SETUP_CHANNEL="" ;;
+      *) die "SETUP_CHANNEL is stable, edge or build, not '$SETUP_CHANNEL'." ;;
+    esac
+    CHANNEL="$SETUP_CHANNEL"
+    if [ "$CHANNEL" = stable ] && [ "$(git_ rev-parse "$RELEASE^{commit}")" != "$(git_ rev-parse HEAD)" ]; then
+      git_ -c advice.detachedHead=false checkout --quiet --detach "$RELEASE" || die "Couldn't switch to $RELEASE: there are local changes. Check 'git status'."
+      echo "  ok   on $RELEASE, the newest release"
+      export SETUP_CHANNEL
+      # This very script may just have been replaced.
+      exec bash "$DIR/setup.sh"
+    fi
+  fi
+fi
+BUILDS=1
+case "${SETUP_IMAGES:-$(env_get PURRLOR_IMAGES)}" in /*) BUILDS=0 ;; "") [ -z "$CHANNEL" ] || BUILDS=0 ;; esac
 MEMORY=$(awk '/^MemTotal:|^SwapTotal:/ { sum += $2 } END { print int(sum / 1024) }' /proc/meminfo)
 echo "  memory and swap: $MEMORY MB"
 [ "$BUILDS" -eq 0 ] || [ "$MEMORY" -ge 3500 ] || warn "Building Purrlor here needs about 4 GB of memory and swap together. Add swap, or the build may be killed."
@@ -116,6 +146,7 @@ umask 077
 touch "$ENV_FILE"
 chmod 600 "$ENV_FILE"
 [ -z "${SETUP_IMAGES:-}" ] || env_set PURRLOR_IMAGES "${SETUP_IMAGES%/}"
+[ -z "$CHANNEL" ] || env_set PURRLOR_CHANNEL "$CHANNEL"
 
 # The Purrlor before this one, if it's here, owns the name `purrlor` and its usual ports.
 NAME=purrlor

@@ -5,16 +5,19 @@ MediaMTX if you want calls and live streams. The two can run on the same machine
 
 ## Install
 
-You need a Linux machine with about 4 GB of memory and swap together (the server is built on it), and a domain name
-that points at it. Clone the repository and run:
+You need a Linux machine and a domain name that points at it. The server is downloaded ready to run, for x86-64 and
+ARM. Only where it has to be built on the machine itself does that need about 4 GB of memory and swap together. Clone the
+repository and run:
 
 ```sh
 sudo bash crates/deploy/setup.sh
 ```
 
 It installs Docker if it has to, asks for the server's name, who does HTTPS, and whether you want calls and streams,
-makes the secrets, builds, starts, makes your admin account and offers a nightly backup. It is safe to run again.
+makes the secrets, gets the server, starts it, makes your admin account and offers a nightly backup. It is safe to run again.
 
+- **Which Purrlor** it follows: the releases (`stable`), or every change as soon as it is made (`edge`). You can change
+  that later. From a clone of another branch than `master` nothing is asked, and that branch is built on the machine.
 - **The name** is what comes after people's names (`@luna:purr.example`), and can't be changed. Take the address
   people open, also when you move in from the Matrix Purrlor: they are renamed to it.
 - **HTTPS here** means Caddy gets certificates and renews them (ports 80 and 443). **In front** means your own proxy
@@ -65,7 +68,9 @@ wins over what `.env` says. The rest is done on the server.
 |---|---|
 | `purrlor status`, `purrlor doctor` | Is it running, how much is in it; does it answer from outside |
 | `purrlor logs [service]`, `purrlor restart` | |
-| `purrlor update` | The newest code of the branch you cloned, built and started (`--check` only looks) |
+| `purrlor update` | The newest Purrlor, downloaded and started (`--check` only looks: exit code 10 means that one is waiting) |
+| `purrlor update --stable`, `--edge` | The same, and from then on it follows the releases, or every change |
+| `purrlor channel` | What it follows, and where its images come from |
 | `purrlor update --from <folder>` | The same, with an image built on another machine: see below |
 | `purrlor alerts <url>` | A message (ntfy, Discord, Slack) when it is down, the disk is filling or a backup failed |
 | `purrlor user list`, `add`, `reset-password`, `remove-second`, `deactivate`, `admin` | People |
@@ -106,6 +111,17 @@ data** in their settings. The newest 200 different ones are kept. With alerts on
 `purrlor metrics` says in words how much the running server does and how fast. For Prometheus, `purrlor metrics prometheus` prints the token and
 what goes into `prometheus.yml`. The numbers never have names, IDs or contents in them. `purrlor metrics new-token` makes the old token useless.
 
+## Releases, or every change
+
+`stable` moves a server only when there is a release, which says what changed. `edge` is every change on `master`. Each is
+downloaded as an image of exactly that version, and is checked before anything here changes. Right after a change it
+takes about half an hour until its image is there. Until then `purrlor update` leaves everything as it is and says so.
+
+Going from `edge` to `stable` never goes back to something older, since an older server can't read what a newer one did to
+the database. It stays as it is until the next release. `purrlor update --build` builds the image on the server instead, now and from
+then on, and `--stable` or `--edge` goes back to downloading. A fork publishes its own images: put where into
+`crates/deploy/.env`, as `PURRLOR_IMAGE_REPO=ghcr.io/you/purrlor-server`. More in [releases.md](releases.md).
+
 ## Building on another machine
 
 Building takes a slow machine long. A faster one, with Docker and a checkout of the same branch, can do it and leave the image in a folder that both reach, such as a
@@ -130,7 +146,7 @@ sudo bash /mnt/deploy/purrlor-rust/update-from-share.sh /opt/purrlor-test
 
 Both remember the folder, so afterwards `crates/deploy/push.sh` and `sudo purrlor update` are enough. What is built is the newest commit, which has to be pushed, since
 the server gets the scripts and settings of the same version with git. A file that is damaged or half copied isn't loaded, nor an image older than what runs.
-`purrlor update --build` goes back to building on the server. For a new server, `SETUP_IMAGES=/mnt/deploy/purrlor-rust` before `setup.sh` does the same
+`purrlor update --build` goes back to building on the server, and `--stable` or `--edge` to downloading. For a new server, `SETUP_IMAGES=/mnt/deploy/purrlor-rust` before `setup.sh` does the same
 from the start (`sudo SETUP_IMAGES=… bash crates/deploy/setup.sh`).
 
 **Whoever can write to that folder decides what the server runs.** Let nobody else write there.

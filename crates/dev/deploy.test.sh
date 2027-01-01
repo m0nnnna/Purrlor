@@ -43,8 +43,13 @@ if [ "$1" = run ]; then
     *) exec tar -C "$volume" --exclude=./tmp -cf - . ;;
   esac
 fi
+# What is published: a file for each image, with the commit it is of.
 case "$1 $2" in
-  "image inspect") cat "$STAND/label" 2>/dev/null; exit 0 ;;
+  "manifest inspect") [ -f "$STAND/registry/${3##*:}" ]; exit ;;
+  "pull -q") mkdir -p "$STAND/pulled"; cp "$STAND/registry/${3##*:}" "$STAND/pulled/" 2>/dev/null && exit 0; echo "Error response from daemon: manifest unknown" >&2; exit 1 ;;
+  "image inspect") case "$5" in *:sha-*) cat "$STAND/pulled/${5##*:}" 2>/dev/null ;; *) cat "$STAND/label" 2>/dev/null ;; esac; exit 0 ;;
+  "rmi ghcr.io"*) rm -f "$STAND/pulled/${2##*:}"; exit 0 ;;
+  "tag ghcr.io"*) cp "$STAND/pulled/${2##*:}" "$STAND/label"; exit 0 ;;
   "load -q") [ -z "${LOAD_FAILS:-}" ] || exit 1; gzip -dc "$4" > "$STAND/loaded"; exit 0 ;;
   "tag purrlor-server:pushed") cp "$STAND/loaded" "$STAND/label"; exit 0 ;;
   "save purrlor-server:pushed") cat "$STAND/built"; exit 0 ;;
@@ -361,6 +366,53 @@ shared "$SLOW"; code=$?; check "again: nothing new to load" '[ $code -eq 0 ] && 
 # Even where the older ones look newer, or as old: some systems tell files apart by the second only.
 for word in five six; do touch -t 203001010000 "$DRIVE"/images/purrlor-server-* "$SLOW"/images/purrlor-server-*; commit "$word"; publish; push_it; shared "$SLOW"; done
 check "two images are kept, and the new one always" '[ "$(find "$SLOW/images" -name "purrlor-server-*" | wc -l)" -eq 2 ] && [ -f "$SLOW/images/purrlor-server-$(head_of "$FAST" | cut -c1-12).tar.gz" ]'
+
+# Releases, or every change on master, with images that are published.
+mkdir -p "$WORK/registry"
+ready() { git -C "$FAST" rev-parse "$1^{commit}" > "$WORK/registry/sha-$(git -C "$FAST" rev-parse "$1^{commit}")"; }
+on_master() { git -C "$FAST" push -q --tags origin main main:master 2>/dev/null; }
+release() { git -C "$FAST" tag -a "$1" -m "$1"; }
+setting() { grep -qx "$1=$2" "$WORK/env5"; }
+settled() { slow update --check && grep -q "Up to date" <<<"$out"; }
+slow channel; check "it says what it follows" 'grep -q "the branch it was cloned with: main" <<<"$out"'
+on_master; slow update --stable; code=$?; check "no release yet" '[ $code -ne 0 ] && grep -q "no release" <<<"$out" && ! setting PURRLOR_CHANNEL stable'
+git -C "$FAST" tag v1.9.0 "$(git -C "$FAST" commit-tree -m old "$(git -C "$FAST" hash-object -t tree /dev/null -w)")"; on_master
+slow update --stable; code=$?; check "nor are those of the Purrlor before this one" '[ $code -ne 0 ] && grep -q "no release" <<<"$out"'
+commit seven; release v2.0.0; on_master; cp "$WORK/env5" "$WORK/env5.before"; BEFORE="$(head_of "$SLOW")"
+slow update --check --stable; code=$?; check "one whose image isn't there yet" '[ $code -eq 0 ] && grep -q "on its way: Purrlor 2.0.0" <<<"$out"'
+slow update --stable; code=$?; check "changes nothing" '[ $code -ne 0 ] && grep -q "Nothing was changed" <<<"$out" && cmp -s "$WORK/env5" "$WORK/env5.before" && [ "$(head_of "$SLOW")" = "$BEFORE" ] && ! grep -q "up -d\|docker tag" "$LOG"'
+ready v2.0.0; commit eight; ready HEAD; on_master
+slow update --check --stable; code=$?; check "only looking changes no settings" '[ $code -eq 10 ] && cmp -s "$WORK/env5" "$WORK/env5.before"'
+slow update --stable; code=$?
+check "the release, downloaded and not built" '[ $code -eq 0 ] && setting PURRLOR_CHANNEL stable && [ "$(head_of "$SLOW")" = "$(git -C "$FAST" rev-parse "v2.0.0^{commit}")" ] && grep -qx "$(head_of "$SLOW")" "$WORK/label" && grep -q "up -d" "$LOG" && ! grep -q " build" "$LOG" && [ "$(grep -c "docker pull" "$LOG")" -eq 1 ] && [ -z "$(ls -A "$WORK/pulled")" ]'
+check "and not what came after" 'settled'
+slow update; code=$?; check "again: nothing to download" '[ $code -eq 0 ] && ! grep -q "docker pull\|docker tag" "$LOG"'
+slow channel; check "it says so" 'grep -q "Purrlor 2.0.0" <<<"$out" && grep -q "the releases" <<<"$out" && grep -q "downloaded" <<<"$out"'
+slow update --edge; code=$?; check "every change" '[ $code -eq 0 ] && setting PURRLOR_CHANNEL edge && [ "$(head_of "$SLOW")" = "$(head_of "$FAST")" ] && grep -qx "$(head_of "$FAST")" "$WORK/label"'
+slow update --stable; code=$?; check "back to releases, but never to an older one" '[ $code -eq 0 ] && grep -q "newer than the newest release (2.0.0)" <<<"$out" && setting PURRLOR_CHANNEL stable && [ "$(head_of "$SLOW")" = "$(head_of "$FAST")" ]'
+commit nine; release v2.0.1; release v2.0.0-rc9; ready HEAD; on_master
+slow update --check; code=$?; check "until the next one" '[ $code -eq 10 ]'
+slow update; code=$?; check "which it takes" '[ $code -eq 0 ] && [ "$(head_of "$SLOW")" = "$(git -C "$FAST" rev-parse "v2.0.1^{commit}")" ] && grep -q "Downloading Purrlor 2.0.1" <<<"$out"'
+slow channel edge; commit ten; on_master; echo wrong > "$WORK/registry/sha-$(head_of "$FAST")"; BEFORE="$(head_of "$SLOW")"
+slow update; code=$?; check "an image that isn't what its name says" '[ $code -ne 0 ] && grep -q "Nothing was changed" <<<"$out" && [ "$(head_of "$SLOW")" = "$BEFORE" ] && ! grep -q "docker tag" "$LOG"'
+slow update --build; code=$?; check "or built here, on the same channel" '[ $code -eq 0 ] && setting PURRLOR_CHANNEL edge && setting PURRLOR_IMAGES build && grep -q "compose .* build" "$LOG" && [ "$(head_of "$SLOW")" = "$(head_of "$FAST")" ]'
+slow update --stable --from "$DRIVE/images"; code=$?; check "not two places at once" '[ $code -ne 0 ] && grep -q Usage <<<"$out"'
+ready HEAD; commit eleven; publish; git -C "$SLOW" -c advice.detachedHead=false checkout -q --detach HEAD~1; push_it; on_master; rm -f "$WORK/label"
+slow update --from "$DRIVE/images"; code=$?; check "from the drive again" '[ $code -eq 0 ] && setting PURRLOR_CHANNEL "" && [ "$(head_of "$SLOW")" = "$(head_of "$FAST")" ] && grep -q "docker load" "$LOG"'
+
+# A new server, from a clone.
+NEW="$WORK/new"; cp "$HERE/../deploy/setup.sh" "$FAST/crates/deploy/"; commit twelve; release v2.1.0; ready HEAD; commit thirteen; ready HEAD; on_master
+new_one() {
+  rm -rf "${NEW:?}" "${BIN:?}/purrlor" "$WORK/env6" "$WORK/label"; git clone -q -b "${1:-master}" "$PUBLISHED" "$NEW" 2>/dev/null; reset_log
+  out="$(env PURRLOR_ENV_FILE="$WORK/env6" SETUP_DOMAIN=new.example SETUP_HTTPS=front SETUP_CALLS=no SETUP_STREAMS=no SETUP_RELAY=none SETUP_ADMIN=luna \
+    SETUP_ADMIN_PASSWORD=password1 SETUP_BACKUPS=no SETUP_FIREWALL=no "${@:2}" bash "$NEW/crates/deploy/setup.sh" 2>&1 </dev/null)"
+}
+new_one master A=1; code=$?; check "a new server takes the newest release" '[ $code -eq 0 ] && grep -qx PURRLOR_CHANNEL=stable "$WORK/env6" && [ "$(git -C "$NEW" describe)" = v2.1.0 ] && ! grep -q " build" "$LOG" && grep -qx "$(head_of "$NEW")" "$WORK/label"'
+new_one master SETUP_CHANNEL=edge; code=$?; check "or the newest" '[ $code -eq 0 ] && grep -qx PURRLOR_CHANNEL=edge "$WORK/env6" && [ "$(head_of "$NEW")" = "$(head_of "$FAST")" ] && ! grep -q " build" "$LOG"'
+rm "$WORK/registry/sha-$(head_of "$FAST")"
+new_one master SETUP_CHANNEL=edge; code=$?; check "built, if its image isn't there yet" '[ $code -eq 0 ] && grep -q "Building it on this machine instead" <<<"$out" && grep -q "compose .* build" "$LOG"'
+new_one main A=1; code=$?; check "another branch is built, and nothing is asked" '[ $code -eq 0 ] && ! grep -q PURRLOR_CHANNEL "$WORK/env6" && grep -q "compose .* build" "$LOG"'
+new_one master SETUP_CHANNEL=build; code=$?; check "or master, if that is what one wants" '[ $code -eq 0 ] && ! grep -q PURRLOR_CHANNEL "$WORK/env6" && grep -q "compose .* build" "$LOG"'
 
 check "no update touched the terms" 'grep -q "slow terms" "$SLOW/crates/deploy/custom/terms.html"'
 

@@ -71,7 +71,7 @@ const password = 'correct horse battery';
 const get = (path) => fetch(new URL(path, origin), { headers: { connection: 'close' } });
 let browser;
 try {
-  const answers = { SETUP_DOMAIN: 'purr.test', SETUP_HTTPS: 'front', SETUP_CALLS: 'yes', SETUP_STREAMS: 'yes', SETUP_IP: '127.0.0.1', SETUP_SIGN_UP: 'off', SETUP_ADMIN: 'luna', SETUP_ADMIN_PASSWORD: password, SETUP_BACKUPS: 'yes' };
+  const answers = { SETUP_DOMAIN: 'purr.test', SETUP_CHANNEL: 'build', SETUP_HTTPS: 'front', SETUP_CALLS: 'yes', SETUP_STREAMS: 'yes', SETUP_IP: '127.0.0.1', SETUP_SIGN_UP: 'off', SETUP_ADMIN: 'luna', SETUP_ADMIN_PASSWORD: password, SETUP_BACKUPS: 'yes' };
   const installed = run('bash', [join(deploy, 'setup.sh')], { env: answers });
   assert.match(installed, /command is purrlor-next/);
   assert.equal(readFileSync(join(bin, 'purrlor')).length > 0, true, 'the other one is as it was');
