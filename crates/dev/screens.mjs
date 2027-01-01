@@ -175,13 +175,25 @@ async function fakePush(page, address) {
   };
 }
 
-/** The notifications the browser is showing for this page. */
+/**
+ * The notifications the browser is showing for this page. Chromium forgets one for which it is asked just while it comes
+ * on the screen, so first wait for it with `shown`.
+ */
 const notifications = (page) => page.evaluate(async () => {
   const registration = await navigator.serviceWorker.getRegistration();
   return ((await registration?.getNotifications()) ?? []).map(({ title, body, tag, data }) => ({ title, body, tag, url: data?.url }));
 });
+/** One that the page shows after `lookAway`, by its tag. */
+const shown = async (page, tag) => {
+  await eventually(() => page.evaluate((tag) => window.told.includes(tag), tag), `a notification with the tag ${tag}`);
+  await wait(1000);
+  return (await notifications(page)).find((one) => one.tag === tag);
+};
 /** Waits until a page has told the server what it wants to hear of, and has heard the rest. */
-const settled = (page) => eventually(() => Date.now() - (spoke.get(page) ?? Infinity) > 500, 'the connection is quiet');
+const settled = (page) => {
+  const from = Date.now();
+  return eventually(() => Date.now() - Math.max(from, spoke.get(page) ?? Infinity) > 500, 'the connection is quiet');
+};
 const eventually = async (look, what) => {
   for (let tries = 0; tries < 200; tries++) {
     const found = await look();
@@ -192,6 +204,14 @@ const eventually = async (look, what) => {
 };
 /** As if another window were in front, or this one again. */
 const lookAway = (page, away) => page.evaluate((away) => {
+  // For `shown`, what the page has shown.
+  if (!window.told) {
+    window.told = [];
+    const show = ServiceWorkerRegistration.prototype.showNotification;
+    ServiceWorkerRegistration.prototype.showNotification = function (title, options) {
+      return show.call(this, title, options).then(() => void window.told.push(options.tag));
+    };
+  }
   document.hasFocus = () => !away;
   dispatchEvent(new Event(away ? 'blur' : 'focus'));
 }, away);
@@ -260,7 +280,8 @@ async function walkFeed(way) {
 }
 
 /** The whole browser, which alone shows notifications. */
-const wholeBrowser = () => (whole ??= chromium.launch({ channel: 'chromium' }));
+// Its notifications stay out of the desktop of whoever runs this.
+const wholeBrowser = () => (whole ??= chromium.launch({ channel: 'chromium', env: { ...process.env, DBUS_SESSION_BUS_ADDRESS: 'disabled:' } }));
 
 async function turnOnNotifications(page) {
   await you(page, 'Settings');
@@ -1481,6 +1502,10 @@ const parts = {
     await side.locator('.signatures .words', { hasText: 'Lovely <b>pears</b>' }).waitFor();
     await button(pepper, 'Hide effects').click();
     assert.equal(await pepper.locator('.falling').count(), 0);
+    // It stays so, however soon the page is left.
+    await pepper.reload();
+    await button(pepper, 'Show effects').waitFor();
+    assert.equal(await pepper.locator('.falling').count(), 0);
     await shot(pepper, 'page');
 
     // A link to one picture and one song opens the page at it, for whoever may see it.
@@ -1516,8 +1541,6 @@ const parts = {
     await passer.getByRole('dialog').locator('img').first().waitFor();
     assert.match(await (await fetch(art)).text(), /og:image" content="[^"]*\?of=tarragon"/);
     sql("update accounts set public_page = false where name = 'tarragon'");
-    // Remembered, a moment later and with nothing else happening. With every story at once a moment is longer.
-    await wait(5000);
     await pepper.reload();
     await button(pepper, 'Show effects').click();
     await pepper.locator('.falling').waitFor({ state: 'attached' });
@@ -1989,7 +2012,7 @@ const parts = {
     await box.press('Enter');
     await mochi.getByRole('button', { name: /^Notifications, \d+ new/ }).waitFor();
     // The like and the comment have one of their own each.
-    await eventually(async () => (await notifications(mochi)).some((one) => one.tag === `post-${id}` && one.url === `/p/${id}`), 'a notification');
+    assert.equal((await shown(mochi, `post-${id}`))?.url, `/p/${id}`);
 
     // A click on it opens the post, and it goes away.
     await lookAway(mochi, false);
@@ -2316,10 +2339,10 @@ const parts = {
     await lookAway(pepper, true);
     await settled(pepper);
     await say(mochi, 'Are you there, @hyssop?');
-    const [shown] = await eventually(async () => ((await notifications(pepper)).length ? notifications(pepper) : null), 'a notification is shown');
-    assert.equal(shown.title, 'tansy in #general · Herbs');
-    assert.equal(shown.body, 'Are you there, @hyssop?');
-    assert.equal(shown.url, new URL(address).pathname);
+    const first = await shown(pepper, address.split('/').at(-1));
+    assert.equal(first?.title, 'tansy in #general · Herbs');
+    assert.equal(first.body, 'Are you there, @hyssop?');
+    assert.equal(first.url, new URL(address).pathname);
     // Never two for one message: it was shown, so nothing is pushed.
     await wait(6000);
     assert.equal(pushed.get('/push/hyssop'), undefined);
@@ -2343,13 +2366,11 @@ const parts = {
     await eventually(() => registration, 'the worker is there');
     await pepper.evaluate(() => navigator.serviceWorker.ready.then(() => true));
     // One that is still starting never hears it, so it is handed over until it is there: it shows only once.
-    const deliver = async (data, there, what) => {
-      let tries = 0;
-      return eventually(async () => {
-        if (tries++ % 20 === 0) await devtools.send('ServiceWorker.deliverPushMessage', { origin, registrationId: registration, data: JSON.stringify(data) });
-        return (await notifications(pepper)).find(there);
-      }, what);
-    };
+    const deliver = (data, there, what) => eventually(async () => {
+      await devtools.send('ServiceWorker.deliverPushMessage', { origin, registrationId: registration, data: JSON.stringify(data) });
+      await wait(1500);
+      return (await notifications(pepper)).find(there);
+    }, what);
     const arrived = await deliver(notice, () => true, 'the worker shows it');
     assert.deepEqual([arrived.title, arrived.url], ['tansy in #general · Herbs', new URL(address).pathname]);
     // An address elsewhere is never followed, whatever a push says.
@@ -2365,11 +2386,7 @@ const parts = {
     await pepper.getByPlaceholder('Message #general').waitFor();
     await eventually(async () => context.serviceWorkers()[0], 'a worker');
     // Again if need be: the app was in that channel a moment ago, and puts away what is read there.
-    await eventually(async () => {
-      await devtools.send('ServiceWorker.deliverPushMessage', { origin, registrationId: registration, data: JSON.stringify({ ...notice, tag: 'clicked' }) });
-      await wait(300);
-      return (await notifications(pepper)).some((one) => one.tag === 'clicked');
-    }, 'shown');
+    await deliver({ ...notice, tag: 'clicked' }, (one) => one.tag === 'clicked', 'shown');
     // Not in one with only a file in it, though that was looked at last.
     const file = await context.newPage();
     await file.goto(`${origin}/media/nowhere/nothing`);
@@ -2472,6 +2489,10 @@ const parts = {
     await mochi.locator('.channel button', { hasText: 'general' }).first().click();
     await mochi.getByPlaceholder('Message #general').waitFor();
     await mochi.waitForFunction(() => document.querySelector('.composer textarea').value === 'not yet');
+    // Also when the page is left right after the last letter.
+    await mochi.locator('.composer textarea').fill('not yet, but soon');
+    await mochi.reload();
+    await mochi.waitForFunction(() => document.querySelector('.composer textarea')?.value === 'not yet, but soon');
   },
 
   /** Words one listens for, answers, follows, sounds, the line along the bottom, and muting a post. */
@@ -3235,15 +3256,24 @@ const parts = {
     await second.reload();
     await seen(second, 'Now I save');
     assert.equal(sql("select count(*) from messages where text = 'Now I save'"), '1');
-    // Signing out leaves nothing behind.
+    // Signing out leaves nothing behind, also with another tab open.
+    const third = await context.newPage();
+    listen('olive, tab 3', third);
+    await third.goto(second.url());
+    await seen(third, 'Now I save');
     await you(second, 'Settings');
     await button(second, 'Sign out').click();
     await field(second, 'Password').waitFor({ timeout: 15000 });
-    const left = await second.evaluate(() => new Promise((done) => {
+    await wait(1500);
+    const left = () => second.evaluate(() => new Promise((done) => {
       const open = indexedDB.open('purrlor');
-      open.onsuccess = () => (open.result.transaction('pieces').objectStore('pieces').getAll().onsuccess = (event) => done(event.target.result.reduce((all, piece) => all + new TextDecoder('latin1').decode(piece.buffer ?? piece), '')));
+      open.onsuccess = () => (open.result.transaction('pieces').objectStore('pieces').getAll().onsuccess = (event) => done(event.target.result.reduce((all, piece) => all + (typeof piece === 'number' ? '' : new TextDecoder('latin1').decode(piece.buffer ?? piece)), '')));
     }));
-    assert.equal(/From the|Now I save|olive/.test(left), false, 'nothing is left of them');
+    assert.equal(/From the|Now I save|olive/.test(await left()), false, 'nothing is left of them');
+    await field(third, 'Password').waitFor();
+    await third.close();
+    await wait(500);
+    assert.equal(/From the|Now I save|olive/.test(await left()), false, 'nor once the other tab is closed');
   },
 
   /** Roles, a private channel, invites, a timeout and a ban. */

@@ -574,6 +574,9 @@ impl App {
 
     pub fn set_note(&self, name: &str, text: &str) {
         if let Some(client) = self.now() {
+            if !name.starts_with("draft") {
+                host::soon();
+            }
             client.set_note(name, text);
         }
     }

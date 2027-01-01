@@ -1716,6 +1716,8 @@ window.purrlor = (() => {
     numbers.forEach((number, at) => store.put(pieces[at].buffer, number));
     store.delete(IDBKeyRange.bound(count, 1e9));
     store.put(size, 'size');
+    // Without waiting for the answers: the page may be on its way out.
+    change.commit?.();
     return new Promise((yes, no) => {
       change.oncomplete = () => yes(true);
       change.onabort = () => no(change.error);

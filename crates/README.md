@@ -265,6 +265,8 @@ How it hangs together:
 - Screens read the core's store and never wait for the network. `app/src/state.rs` is what they all reach.
 - What only a page can do is in `app/web/page.js`: holding the message list still, windows, passkeys and the
   saved copy, and taking and sending files. `app/src/page.rs` calls it. The page allows no `eval`, so on the web it goes through wasm-bindgen.
+- In a browser the saved copy is written a moment after a change, at once for a choice (`App::set_note`), and when the page is
+  left. Signing out ends that in every tab first (`host::sign_out`), so that nothing is written back.
 - **The message list** draws 14 messages, then adds 4 at a time while an end is near, and keeps 160 at most.
   Engines without scroll anchoring (WebKit: Linux, iPhone) have `page.js` hold it still. `?ownanchor` in the
   address does the same in Chromium, for tests.

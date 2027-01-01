@@ -128,6 +128,15 @@ mod here {
         /// Counts the clients there have been: one that is no longer used must not save over the next.
         static USE: Cell<u32> = const { Cell::new(0) };
         static WAITING: RefCell<Option<Store>> = const { RefCell::new(None) };
+        /// Whether what was noted last is to be saved at once.
+        static SOON: Cell<bool> = const { Cell::new(false) };
+        /// They signed out here. The page saves itself when it is left, and must not bring back what was just cleared.
+        static OUT: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// What was just noted is a choice of theirs, and not one letter more in a draft.
+    pub fn soon() {
+        SOON.set(true);
     }
 
     pub fn options() -> Options {
@@ -229,6 +238,7 @@ mod here {
         let mut changed = client.changed();
         let this = USE.get() + 1;
         USE.set(this);
+        OUT.set(false);
         wasm_bindgen_futures::spawn_local(share_keys(client.clone(), this));
         loop {
             sleep(Duration::from_millis(100)).await;
@@ -236,15 +246,30 @@ mod here {
                 return;
             }
             save_now(&client).await;
-            // A draft changes with every letter, so what is only noted waits a little, unless something else comes.
+            // A draft changes with every letter, so that waits a little, unless something else comes.
+            let calm = async {
+                for _ in 0..10 {
+                    if SOON.take() {
+                        break;
+                    }
+                    sleep(Duration::from_millis(100)).await;
+                }
+            };
             let gone = match select(Box::pin(changed.changed()), Box::pin(client.noted())).await {
                 Either::Left((changed, _)) => changed.is_err(),
-                Either::Right(((), waiting)) => matches!(select(waiting, Box::pin(sleep(Duration::from_secs(1)))).await, Either::Left((Err(_), _))),
+                Either::Right(((), waiting)) => matches!(select(waiting, Box::pin(calm)).await, Either::Left((Err(_), _))),
             };
             if gone {
                 return;
             }
         }
+    }
+
+    /// From here on nothing is saved.
+    fn part() {
+        USE.set(USE.get() + 1);
+        OUT.set(true);
+        SAVED.take();
     }
 
     /// All tabs are one device, so what opens the DMs in one goes to the others: a tab that is opened later, or
@@ -267,6 +292,13 @@ mod here {
             }
             let news = select(Box::pin(tabs.next()), Box::pin(changed.changed())).await;
             match news {
+                Either::Left((Some(news), _)) if news["out"] == true => {
+                    part();
+                    if MINE.get() {
+                        forget().await;
+                    }
+                    return reload();
+                }
                 Either::Left((Some(news), _)) if news["want"] == true => said.iter().for_each(|shared| say(shared)),
                 Either::Left((Some(news), _)) => {
                     if let Some(shared) = news["keys"].as_str().and_then(|keys| BASE64.decode(keys.as_bytes()).ok()) {
@@ -280,6 +312,9 @@ mod here {
     }
 
     pub async fn save_now(client: &Client) {
+        if OUT.get() {
+            return;
+        }
         if let Some(left) = WAITING.with_borrow_mut(Option::take) {
             let _ = client.adopt(&left);
         }
@@ -327,8 +362,9 @@ mod here {
         if matches!(request("POST", "auth/logout", None).await, Err(failure) if failure.code == Code::HomeOffline) {
             return false;
         }
-        USE.set(USE.get() + 1);
-        SAVED.take();
+        part();
+        // The other tabs too: without a connection they wouldn't know, and would save it all again.
+        page::call("tellTabs", &[json!({ "out": true })]);
         forget().await;
         true
     }
@@ -525,6 +561,7 @@ mod here {
     }
 
     pub async fn keep_saved(_: Rc<Client>) {}
+    pub fn soon() {}
     pub async fn save_now(_: &Client) {}
 
     /// Has the system's browser download something of the server's.
