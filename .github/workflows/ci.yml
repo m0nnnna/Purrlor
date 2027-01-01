@@ -126,7 +126,11 @@ jobs:
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: node dev/import.mjs
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        id: switch
         run: (cd ../apps/web && npm run build && npm run build:old) && node dev/switch.mjs
+      # On Alpine the scripts run with another sh, sed, awk and df.
+      - if: ${{ !cancelled() && steps.switch.outcome == 'success' }}
+        run: ALPINE=1 node dev/switch.mjs
       - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash dev/deploy.test.sh
       # Its find, sed and the like are others than Debian's.

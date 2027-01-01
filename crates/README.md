@@ -80,7 +80,8 @@ at private addresses from a relay; with it, it never does.
 `dev/import.mjs` fills a real Matrix server (Continuwuity, in Docker) with some of everything that today's Purrlor
 keeps there, brings it over twice, compares, and signs in with an old password, in about 20 seconds.
 `docs/importing.md` says what comes along; `deploy/import.sh` does it on a server. `dev/switch.mjs` is the day of the switch
-(`docs/switching.md`) on one machine, behind a real nginx, in about 15 seconds.
+(`docs/switching.md`) on one machine, with the real `setup.sh`, `import.sh`, `purrlor` and `old/nginx.sh`, behind a real nginx
+with the file that today's `deploy/setup.sh` writes, in about three minutes. `ALPINE=1` runs those scripts in Alpine. It needs Docker, and no other may run beside it.
 
 `server/tests/outages.rs` (part of `cargo test`, about half a minute) runs three servers that know each other, with
 people on all of them doing things while the lines between them are cut at any byte, stall, lose answers, and the
