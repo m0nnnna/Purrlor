@@ -145,11 +145,12 @@ try {
   assert.match(first.said, /taken down by an admin/);
   same(`select what, data #>> '{content,body}' from old_data order by what`, ['xyz.nekous.profile_page |'], 'the page as it was is kept');
   same(`select a.name, b.name, g.text from guestbook g join accounts a on a.id = g.account join accounts b on b.id = g.by`, ['mochi|luna|I was here'], 'the guestbook');
-  same(`select p.brought, p.style is not null, (select count(*) from profile_media m where m.account = p.account), (select count(*) from profile_media m where m.account = p.account and m.members) from profiles p join accounts a on a.id = p.account where a.name = 'mochi'`, ['t|t|4|1'], 'how the page looks, and what it shows');
+  same(`select p.brought, p.style is not null, (select count(*) from profile_media m where m.account = p.account), (select count(*) from profile_media m where m.account = p.account and m.members) from profiles p join accounts a on a.id = p.account where a.name = 'mochi'`, ['t|t|5|1'], 'how the page looks, and what it shows');
+  same(`select (select count(*) from draft_media m where m.account = d.account), position('Not ready'::bytea in d.draft) > 0 from page_drafts d join accounts a on a.id = d.account where a.name = 'mochi'`, ['1|t'], 'the page they were still building');
   same(`select b.name, g.title from commission_agreed g join accounts a on a.id = g.account join accounts b on b.id = g.client where a.name = 'mochi'`, ['luna|Two cats'], 'a client who may be named');
   same(`select a.name, b.name from commission_waits w join accounts a on a.id = w.account join accounts b on b.id = w.artist`, ['luna|mochi'], 'who waits for an artist');
   same('select count(*) from accounts where server is not null', ['0'], 'nobody of another server');
-  same(`select count(*) from old_files where keep`, ['4'], 'with its files');
+  same(`select count(*) from old_files where keep`, ['5'], 'with its files');
 
   // ---- Once more ----
   const dump = () => server.sql(`select 'account', id, name from accounts union all select 'space', id, name from spaces union all select 'role', id, name from roles union all select 'channel', id, name from channels
@@ -276,6 +277,13 @@ try {
   }
   // What points at the old address leads here: an installed app looks at this, and people shared these.
   assert.match(await (await fetch(`${server.origin}/config.json`)).text(), /^\{.*"homeserver"/, 'the old apps open this server');
+  // Also those to one thing on someone's page. What didn't come along leads to the page.
+  const leads = async (address) => (await fetch(server.origin + address, { redirect: 'manual' })).headers.get('location');
+  for (const [address, now] of [['/@mochi/music/m/1', /^\/u\/mochi\/music\/[0-9a-f]{16}$/], ['/@mochi/music/m/9', /^\/u\/mochi\/music\/[0-9a-f]{16}$/], [`/@mochi:${DOMAIN}/art/x/2`, /^\/u\/mochi\/art\/[0-9a-f]{16}$/],
+    ['/@mochi/video/videovideovideo1', /^\/p\/[-0-9a-f]{36}$/], ['/@mochi/commissions/t', /^\/u\/mochi\/commissions\/Icon$/], ['/@mochi/art/gone', /^\/u\/mochi$/], ['/@mochi/live/0123456789abcdef', /^\/u\/mochi$/]]) assert.match(await leads(address), now, address);
+  assert.notEqual(await leads('/@mochi/art/x/2'), await leads('/@mochi/art/x'), 'each picture');
+  await page.goto(`${server.origin}/@mochi/music/m/1`);
+  await page.locator('.tracks li[data-linked]', { hasText: 'Purr' }).waitFor();
   for (const [address, now, text] of [[`/@mochi:${DOMAIN}`, /\/u\/mochi$/, 'Mochi the Cat'], ['/@mochi', /\/u\/mochi$/, 'Mochi the Cat'], [`/@mochi/post/${there.post}`, /\/p\/[-0-9a-f]{36}$/, 'My very first post'], [`/?${new URLSearchParams({ invite: there.space, via: DOMAIN })}`, /\/invite\/[-0-9a-f]{36}$/, 'Cat Café']]) {
     await page.goto(server.origin + address);
     await page.waitForURL(now);

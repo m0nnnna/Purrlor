@@ -28,8 +28,10 @@ The order to do it in on a server that people use, and the way back: [switching.
   whether it is right, and then keeps it itself in its own way. So the copy (`old` in `compose.yml`) has to stay for as
   long as people may still come; 90 days is a good while. After that, take `PURRLOR_OLD_SERVER` and `old` in
   `COMPOSE_PROFILES` out of `.env`, and delete the volume. Whoever comes later needs a new password from an admin.
-- **Links they shared** go on working: to their page, to a post, and to join a public Space (it has an invite for them,
-  which its managers can delete). `crates/server/src/before.rs` knows them.
+- **Links they shared** go on working: to their page, to a post, to one song, album, picture, video or kind of commission on their
+  page, and to join a public Space (it has an invite for them,
+  which its managers can delete). `crates/server/src/before.rs` knows them, and the importer notes in `old_links` what each thing is called here.
+  If the thing itself didn't come along, and for live streams, which don't, the link leads to the person's page.
 - Second steps don't come along. The new app offers one again.
 - **Sessions** do in one case: if the old app had the same address, whoever is signed in there is signed in here the first time they come
   (`POST /api/v1/auth/moved`), until they have used their password here once.
@@ -41,7 +43,7 @@ The order to do it in on a server that people use, and the way back: [switching.
 
 | | |
 |---|---|
-| Accounts | name, display name, bio, colour, their own words for “typing”, picture, banner and page, with its look, song, music, galleries, lists of videos, friends, Spaces, guestbook and commissions with their prices, queue, who agreed to be named and who waits for them. The owner is asked to look it over in the new editor. A name with characters that names can't have here gets others, which the importer lists; both work for signing in. Closed accounts keep their name, and nobody can sign in to them |
+| Accounts | name, display name, bio, colour, their own words for “typing”, picture, banner and page, with its look, song, music, galleries, lists of videos, friends, Spaces, guestbook and commissions with their prices, queue, who agreed to be named and who waits for them, and the draft of a page that they were still building. The owner is asked to look it over in the new editor. A name with characters that names can't have here gets others, which the importer lists; both work for signing in. Closed accounts keep their name, and nobody can sign in to them |
 | Spaces | name, topic, picture, members with nicknames, bans, blocked words, emotes and stickers, the news and who has seen it, and the order each person had them in. Its owner is who made it, or else the highest there |
 | Roles | the levels become Moderator and Admin and the Space's own roles, each allowed what its level was |
 | Channels | order, categories, topics, slowmode, NSFW, no players, who can see and write. Someone let into a private channel gets a role for it |

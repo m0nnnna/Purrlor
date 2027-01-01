@@ -249,12 +249,14 @@ export async function fill(at) {
   await mochi.state(mine, 'xyz.nekous.video', { ...video, title: 'A secret', visibility: 'private', thumbnail: `mxc://${DOMAIN}/nothumbnail` }, 'videovideovideo2');
   await luna.send(mine, 'xyz.nekous.comment', { body: 'Pretty', ...about('m.reference', anchor) });
   await mochi.state(mine, 'xyz.nekous.profile_page', { version: 1, style: { colors: { bg: '#102030' }, background: { kind: 'image', url: blue, fit: 'tile' }, fonts: { heading: 'pixel' }, blockOpacity: 45, border: 'glow', effect: 'hearts' }, blocks: [
-    { id: 'a', type: 'text', title: 'Hi', body: 'I am **Mochi**' }, { id: 'b', type: 'links', items: [{ label: 'Site', url: 'https://purr.example/' }, { label: 'Bad', url: 'javascript:alert(1)' }] },
+    { id: 'a', type: 'text', title: 'Hi', body: 'I am **Mochi**' }, { id: 'b', type: 'links', items: [{ label: 'Site', url: 'https://purr.example/', emote: green }, { label: 'Bad', url: 'javascript:alert(1)' }] },
     { id: 'c', type: 'image', url: orange, caption: 'Me' }, { id: 'd', type: 'gallery', ratings: true, albums: [{ id: 'x', title: 'Art', pieces: [{ url: blue, tags: [], rating: 'general' }, { url: pink, tags: [], rating: 'mature' }] }] },
     { id: 'e', type: 'music', albums: [{ id: 'm', tracks: [{ url: await mochi.upload(Buffer.concat([Buffer.from('ID3'), Buffer.alloc(200)]), 'audio/mpeg'), mimetype: 'audio/mpeg', title: 'Purr' }] }] }, { id: 'f', type: 'guestbook', who: 'everyone', slowmode: 30, blockedWords: ['dog'] },
     { id: 'g', type: 'song', url: 'https://youtu.be/dQw4w9WgXcQ' }, { id: 'h', type: 'friends', users: [luna.id, '@friend:other.example'] }, { id: 'i', type: 'spaces', spaces: [{ roomId: space, name: 'The café' }] }, { id: 'j', type: 'commissions', title: 'Art' },
     { id: 'k', type: 'videos', playlists: [{ id: 'p', title: 'Films', videoIds: ['videovideovideo1', 'gone', 'videovideovideo2'] }, { id: 'q', videoIds: ['gone'] }] },
   ] });
+  // A page that is still being built, with a line of emotes.
+  await mochi.keep('xyz.nekous.profile_page_draft', { page: { version: 1, style: {}, blocks: [{ id: 'a', type: 'text', title: 'Not ready', body: 'Soon' }, { id: 'l', type: 'divider', style: 'emote', emote: pink }] }, updated_ts: Date.now() });
   await mochi.state(mine, 'xyz.nekous.commission_status', { status: 'waitlist', note: 'Back soon' });
   await mochi.state(mine, 'xyz.nekous.commission_prices', { types: [{ id: 't', name: 'Icon', price: 'from 20', example: orange, slots: { open: 9, total: 3 } }, { id: 'u', name: 'No price' }] });
   await mochi.state(mine, 'xyz.nekous.commission_queue', { stages: ['Sketch', 'Done'], slots: [{ id: 's1', title: 'Two cats', stage: 7, client: luna.id }, { id: 's2', title: 'A dog', stage: 0, client: '@friend:other.example' }] });
