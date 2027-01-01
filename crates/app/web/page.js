@@ -1662,7 +1662,7 @@ window.purrlor = (() => {
   // The player and streaming from here are in live.js, fetched when someone first needs them.
   let airs = null;
   let streaming = null;
-  const lives = () => (streaming ??= (window.purrlorLive ? Promise.resolve() : script('live.js')).then(() => window.purrlorLive({ by, script, start, tell: (news) => airs?.(news) })).catch((error) => {
+  const lives = () => (streaming ??= (window.purrlorLive ? Promise.resolve() : script('live.js')).then(() => window.purrlorLive({ by, script, start, give: (id, file) => takers.get(id)?.([file]), tell: (news) => airs?.(news) })).catch((error) => {
     streaming = null;
     throw error;
   }));

@@ -1179,7 +1179,7 @@ is live a few seconds after it starts to come.
 
 | Action | |
 |---|---|
-| `stream.set { stream?, title?, cover? }` | Title (100 characters, may be empty) and picture of the next stream and of the one that is live. With `stream`, of that one alone, which may be over |
+| `stream.set { stream?, title?, cover? }` | Title (100 characters, may be empty) and picture of the next stream and of the one that is live. With `stream`, of that one alone, which may be over. An app that streams itself and whose person chose no picture (`cover` in `stream.setup`) gives the stream one of itself after three seconds and then every minute |
 | `stream.key { key }` | A new stream key, by an ID the app makes. The old one stops working at once, also for a stream that is live |
 | `stream.end { stream }` | The streamer, or an admin of the server. OBS is cut off, and the key rests for an hour, since OBS tries again by itself |
 | `stream.ready {}` | The key works again, ten seconds after the last stream at the soonest. Not if an admin ended it |
