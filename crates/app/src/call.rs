@@ -37,6 +37,9 @@ pub struct Person {
     pub muted: bool,
     pub camera: bool,
     pub screen: bool,
+    /// The screen they share has sound.
+    #[serde(default)]
+    pub sound: bool,
     /// Their connection is bad.
     pub weak: bool,
 }
@@ -101,11 +104,13 @@ pub struct Chosen {
     music: u8,
     /// How loud people are here, in percent, where that isn't 100.
     volumes: BTreeMap<Id, u8>,
+    /// And the screens they share.
+    screens: BTreeMap<Id, u8>,
 }
 
 impl Default for Chosen {
     fn default() -> Self {
-        Self { mic: true, input: String::new(), output: String::new(), camera: String::new(), talk: false, key: "ControlRight".into(), mute: String::new(), deafen: String::new(), sound: false, echo: true, noise: true, gain: true, loud: 100, film: 100, music: 60, volumes: BTreeMap::new() }
+        Self { mic: true, input: String::new(), output: String::new(), camera: String::new(), talk: false, key: "ControlRight".into(), mute: String::new(), deafen: String::new(), sound: false, echo: true, noise: true, gain: true, loud: 100, film: 100, music: 60, volumes: BTreeMap::new(), screens: BTreeMap::new() }
     }
 }
 
@@ -218,8 +223,8 @@ impl Calls {
             match answer {
                 Ok(Answer::Voice { address, token }) => {
                     let chosen = self.chosen.peek().clone();
-                    let volumes: BTreeMap<Id, f64> = chosen.volumes.iter().map(|(id, percent)| (*id, f64::from(*percent) / 100.0)).collect();
-                    send("join", json!({ "call": run, "channel": channel, "address": address, "token": token, "deaf": *self.deaf.peek(), "volumes": volumes, "chosen": chosen }));
+                    let loud = |of: &BTreeMap<Id, u8>| of.iter().map(|(id, percent)| (*id, f64::from(*percent) / 100.0)).collect::<BTreeMap<_, _>>();
+                    send("join", json!({ "call": run, "channel": channel, "address": address, "token": token, "deaf": *self.deaf.peek(), "volumes": loud(&chosen.volumes), "screens": loud(&chosen.screens), "chosen": chosen }));
                 }
                 Err(Code::HomeOffline) => self.over("lost"),
                 Err(code) => {
@@ -399,15 +404,18 @@ impl Calls {
         self.change(|chosen| *(if listen { &mut chosen.music } else { &mut chosen.film }) = percent);
     }
 
-    pub fn volume(&self, account: Id) -> u8 {
-        self.chosen.read().volumes.get(&account).copied().unwrap_or(100)
+    /// How loud someone is here, or the screen they share.
+    pub fn volume(&self, account: Id, screen: bool) -> u8 {
+        let chosen = self.chosen.read();
+        if screen { &chosen.screens } else { &chosen.volumes }.get(&account).copied().unwrap_or(100)
     }
 
-    fn set_volume(self, account: Id, percent: u8) {
+    fn set_volume(self, account: Id, screen: bool, percent: u8) {
         self.change(|chosen| {
-            if percent == 100 { chosen.volumes.remove(&account) } else { chosen.volumes.insert(account, percent) };
+            let of = if screen { &mut chosen.screens } else { &mut chosen.volumes };
+            if percent == 100 { of.remove(&account) } else { of.insert(account, percent) };
         });
-        send("volume", json!({ "who": account, "loud": f64::from(percent) / 100.0 }));
+        send("volume", json!({ "who": account, "screen": screen, "loud": f64::from(percent) / 100.0 }));
     }
 }
 
@@ -780,6 +788,12 @@ fn Tile(shot: Shot, big: bool, shares: bool, onpick: EventHandler<()>) -> Elemen
             if screen && !me && shares && crate::host::WEB {
                 button { class: "plain apart-window", title: "In a window of its own", "aria-label": "In a window of its own", onclick: move |_| send("apart", json!(person.id)), Icon { name: "forward" } }
             }
+            if screen && !me && person.sound {
+                label { class: "loud", title: "How loud this screen is for you",
+                    Icon { name: "volume" }
+                    input { r#type: "range", "aria-label": "How loud {label} is for you", min: "0", max: "100", step: "5", initial_value: "{calls.volume(person.id, true)}", oninput: move |event| calls.set_volume(person.id, true, event.value().parse().unwrap_or(100)) }
+                }
+            }
             if big {
                 button { class: "plain whole", title: "The whole screen", "aria-label": "The whole screen", onclick: move |_| page::call("whole", &[json!(whole)]), Icon { name: "whole" } }
             }
@@ -833,7 +847,7 @@ pub fn VoiceOf(space: Id, member: Member, me: bool, above: bool) -> Element {
             if with_me {
                 label { class: "field inline",
                     span { "How loud they are for you" }
-                    input { r#type: "range", min: "0", max: "100", step: "5", initial_value: "{calls.volume(account)}", oninput: move |event| calls.set_volume(account, event.value().parse().unwrap_or(100)) }
+                    input { r#type: "range", min: "0", max: "100", step: "5", initial_value: "{calls.volume(account, false)}", oninput: move |event| calls.set_volume(account, false, event.value().parse().unwrap_or(100)) }
                 }
             }
             if mute {

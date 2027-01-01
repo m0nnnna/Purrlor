@@ -508,6 +508,11 @@ audio { width: min(360px, 100%); height: 40px; }
 .tile > footer span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tile > footer span:has(.icon) { flex: none; display: grid; }
 .tile > footer .icon { width: 14px; height: 14px; }
+.tile .quiet-one { color: inherit; }
+.tile:has(> .loud) > footer { max-width: calc(100% - 140px); }
+.tile > .loud { position: absolute; inset: auto 0 0 auto; display: flex; align-items: center; gap: 6px; padding: 2px 8px; background: rgb(0 0 0 / 0.68); color: #fff; }
+.tile > .loud input { width: 90px; accent-color: #fff; }
+.tiles[data-large] > .tile:not([data-big]) > .loud { display: none; }
 .tile > .whole { position: absolute; inset: 6px 6px auto auto; background: rgb(0 0 0 / 0.6); color: #fff; }
 .controls { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; padding: 0 10px 10px; }
 .controls .plain { width: 44px; height: 42px; background: var(--raised); color: var(--soft); }

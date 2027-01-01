@@ -245,6 +245,12 @@ try {
   const size = await moving(ada, "bo's screen");
   await ada.locator('.tile[data-big][data-screen]').waitFor();
   await shot(ada, 'call-screen');
+  // What plays there is as loud as they want, and the voice stays as it was.
+  if (await tile(ada, "bo's screen").locator('.loud').count()) {
+    await tile(ada, "bo's screen").getByLabel("How loud bo's screen is for you").fill('20');
+    await eventually(() => ada.evaluate(() => window.sounds.some((sound) => Math.abs(sound.volume - 0.2) < 0.01) && window.sounds.some((sound) => Math.abs(sound.volume - 0.3) < 0.01)), 'only the screen is quieter');
+    step('a shared screen has a volume of its own');
+  } else console.log('--  this browser shares no sound with a tab');
   // In a window of its own, also while the call itself isn't on the screen.
   const [own] = await Promise.all([ada.context().waitForEvent('page'), button(ada, 'In a window of its own').click()]);
   await open(ada, 'general');
