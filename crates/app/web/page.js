@@ -732,6 +732,19 @@ window.purrlor = (() => {
 
   /** Takes files for an element: what is pasted into it or dropped on it, and what `pick` chooses. */
   function attach(id, tell) {
+  /** Shows a chosen video in `chosen-<key>`, from the file itself. */
+  const preview = (key) => {
+    const [video, file] = [by(`chosen-${key}`), videos.get(Number(key))];
+    if (!video || !file) return () => {};
+    const url = URL.createObjectURL(file);
+    video.src = url;
+    return () => {
+      video.removeAttribute('src');
+      video.load();
+      URL.revokeObjectURL(url);
+    };
+  };
+
     const box = by(id);
     if (!box) return () => {};
     const own = new Set();
@@ -2426,7 +2439,7 @@ window.purrlor = (() => {
     }
   }
 
-  const listeners = { music, installed, shared: takeShared, spot, zoom, emoji, swipe, sort, keep, feed, player, story, backstep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), play: ongoing('play', lives), onair, hotkeys, press, wardrobe, putOn, playing: ongoing('playing', sharing), test: ongoing('test'), unlock, tabs, bring, crop, record, spoken, carrying, handOn };
+  const listeners = { music, chosen: preview, installed, shared: takeShared, spot, zoom, emoji, swipe, sort, keep, feed, player, story, backstep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), play: ongoing('play', lives), onair, hotkeys, press, wardrobe, putOn, playing: ongoing('playing', sharing), test: ongoing('test'), unlock, tabs, bring, crop, record, spoken, carrying, handOn };
   const stops = new Map();
   let next = 0;
   /** Starts one of the above that go on telling. `tell` gets JSON text. The number is for `stop`. */
