@@ -328,6 +328,9 @@ fn Rail() -> Element {
                 }
                 button { class: "space add", title: "Make or join a Space", "aria-label": "Make or join a Space", onclick: move |_| app.show(Open::NewSpace), Icon { name: "plus" } }
             }
+            if !(app.narrow)() {
+                crate::look::RailClock {}
+            }
             SelfMenu { name: me() }
         }
     }

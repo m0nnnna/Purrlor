@@ -287,7 +287,7 @@ pub struct Line {
     seen: Vec<String>,
 }
 
-pub fn lines(all: Vec<Shown>, first: bool, mark: Option<i64>) -> Vec<Line> {
+pub fn lines(all: Vec<Shown>, first: bool, mark: Option<i64>, dense: bool) -> Vec<Line> {
     let today = words::day(now());
     // Threads aren't read one by one: what was answered after the last message they read is new.
     let read = mark.and_then(|mark| all.iter().rev().find(|shown| shown.message.n > 0 && shown.message.n <= mark).map(|shown| shown.message.at));
@@ -299,7 +299,7 @@ pub fn lines(all: Vec<Shown>, first: bool, mark: Option<i64>) -> Vec<Line> {
         let new_day = before.map_or(first, |before| words::day(before.at) != day);
         // What isn't sent yet has no number, and is one's own.
         let new = mark.is_some_and(|mark| message.n > mark && before.is_some_and(|before| before.n <= mark && before.n > 0));
-        let near = before.is_some_and(|before| before.by == message.by && before.hook == message.hook && !before.deleted && (0..TOGETHER).contains(&(message.at - before.at)));
+        let near = before.is_some_and(|before| before.by == message.by && before.hook == message.hook && !before.deleted && (dense || (0..TOGETHER).contains(&(message.at - before.at))));
         let follows = near && !new_day && !new && message.reply.is_none();
         let answered = message.marks.replies.as_ref().is_some_and(|replies| read.is_some_and(|read| replies.at > read));
         lines.push(Line { follows, day: new_day.then(|| words::day_name(day, today)), new, answered, seen: Vec::new(), shown });
@@ -401,7 +401,7 @@ fn Timeline(space: Id, channel: Id, name: String) -> Element {
     let around = use_around();
     let reads = use_memo(move || around.reads(app, channel));
     let shown = use_memo(move || {
-        let mut lines = lines(all(), known().1, mark());
+        let mut lines = lines(all(), known().1, mark(), (app.dense)());
         let numbers: Vec<(i64, &str)> = lines.iter().map(|line| &line.shown.message).filter(|message| message.n > 0).map(|message| (message.n, message.by.as_str())).collect();
         // From the middle of a channel nobody can tell who is further on.
         let mut seen = if ends() { seen(&numbers, &reads.read()) } else { Default::default() };

@@ -29,7 +29,7 @@ pub fn ThreadPanel(space: Id, channel: Id, root: Id, name: String, slowmode: u32
     });
     let shown = use_memo(move || {
         let messages: Vec<Shown> = thread.read().as_ref().map(|thread| thread.messages.clone()).unwrap_or_default();
-        lines(messages, false, (talk.mark)())
+        lines(messages, false, (talk.mark)(), (app.dense)())
     });
     let close = move || {
         let mut open = app.thread;
@@ -75,7 +75,7 @@ pub fn ThreadPanel(space: Id, channel: Id, root: Id, name: String, slowmode: u32
                     onmouseleave: move |_| { let mut chosen = talk.chosen; chosen.set(None); },
                     div { class: "rows",
                         if let Some(about) = about {
-                            Row { key: "{about.message.id}", line: lines(vec![about.clone()], false, None).remove(0) }
+                            Row { key: "{about.message.id}", line: lines(vec![about.clone()], false, None, false).remove(0) }
                             div { class: "day", role: "separator", span { if replies == 1 { "1 reply" } else { "{replies} replies" } } }
                         } else {
                             div { class: "start", p { "Loading…" } }

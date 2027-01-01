@@ -51,6 +51,7 @@ The order to do it in on a server that people use, and the way back: [switching.
 | Who follows and blocks whom | among the people of this server |
 | Webhooks | with their secrets, so what posts to one goes on doing so at the address it has, as long as the new server is at the old app's address |
 | Saved messages | those of messages that came along: not of encrypted rooms |
+| The picture behind the feeds | and how dim it is |
 | What to be told of | the choice for each Space and channel, keywords, the switches for likes and comments, and muted posts. The list of what was told before isn't brought |
 | Reminders | the same as saved messages. Those whose time is past are told of once |
 | Calendars | events, who goes and who is interested, and the messages that told of them |

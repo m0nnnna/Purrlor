@@ -10,7 +10,7 @@ use webauthn_rs::prelude::Url;
 const AT_ONCE: usize = 8;
 const PAGE: &str = "500";
 /// Of what someone keeps for themselves, what is read.
-const KEPT: [&str; 10] = ["xyz.nekous.commission_alerts", "xyz.nekous.notification_settings", "xyz.nekous.post_notifications", "xyz.nekous.reminders", "xyz.nekous.news_seen", "xyz.nekous.follows", "xyz.nekous.saved_messages", "xyz.nekous.private_posts", "xyz.nekous.space_nicknames", "m.ignored_user_list"];
+const KEPT: [&str; 11] = ["xyz.nekous.feed_background", "xyz.nekous.commission_alerts", "xyz.nekous.notification_settings", "xyz.nekous.post_notifications", "xyz.nekous.reminders", "xyz.nekous.news_seen", "xyz.nekous.follows", "xyz.nekous.saved_messages", "xyz.nekous.private_posts", "xyz.nekous.space_nicknames", "m.ignored_user_list"];
 
 /// What they are told of, beside those.
 pub const RULES: &str = "m.push_rules";

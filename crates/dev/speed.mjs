@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { chromium, seed, start } from './server.mjs';
+import { everything, chromium, seed, start } from './server.mjs';
 
 const server = await start('speed', { PURRLOR_WEB: process.env.PURRLOR_WEB ?? join(import.meta.dirname, '../target/web') }, 'release');
 const { origin, sql } = server;
@@ -19,6 +19,7 @@ const note = (what, value, unit, target) => results.push({ what, value: `${Math.
 
 try {
   const first = await browser.newContext();
+  await everything(first);
   const page = await first.newPage();
   await page.goto(origin);
   await page.getByRole('button', { name: 'Make an account' }).click();

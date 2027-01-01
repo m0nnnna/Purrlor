@@ -15,7 +15,7 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { crc32, deflateSync } from 'node:zlib';
-import { chromium, passkeyDevice, seed, start } from './server.mjs';
+import { everything, chromium, passkeyDevice, seed, start } from './server.mjs';
 
 const only = process.argv.slice(2);
 
@@ -72,6 +72,7 @@ let devices = 0;
 async function device(name, { on = browser, ...options } = {}) {
   // Each from an address of its own, as if behind a proxy: only so many accounts are made from one.
   const context = await on.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: 'dark', extraHTTPHeaders: { 'x-forwarded-for': `10.0.0.${++devices}` }, ...options });
+  await everything(context);
   context.setDefaultTimeout(PATIENCE);
   const page = await context.newPage();
   listen(name, page);
@@ -1530,6 +1531,105 @@ const parts = {
   },
 
   /** Activity: what others did, marked until it is seen, and a notification that leads to the post. */
+  // A look of one's own, everything closer together, less to draw, the clock and the picture behind one's feeds.
+  async looks() {
+    const page = await signUp('foxglove');
+    await makeSpace(page, 'Wardrobe');
+    for (const text of ['One', 'Two']) await say(page, text);
+    const clock = page.locator('.members .clock b');
+    const then = await clock.textContent();
+    assert.match(then, /^\d\d:\d\d:\d\d$/);
+    await eventually(async () => (await clock.textContent()) !== then, 'the clock goes');
+    await shot(page, 'looks-usual');
+    const settings = async () => {
+      await you(page, 'Settings');
+      await page.getByRole('tab', { name: 'Look' }).click();
+      await page.locator('.wardrobe').waitFor();
+    };
+    const now = () => page.evaluate(() => [getComputedStyle(document.body).backgroundColor, document.documentElement.dataset.theme].join(' '));
+    const usual = await now();
+    await settings();
+    for (const name of await page.locator('.wardrobe button').allTextContents()) {
+      await page.locator('.wardrobe').getByRole('button', { name, exact: true }).click();
+      await page.locator('.wardrobe button[aria-pressed="true"]', { hasText: name }).waitFor();
+      // Text has to stand out from what is behind it, and weak text too.
+      const weak = await page.evaluate(() => {
+        const probe = document.body.appendChild(document.createElement('i'));
+        const light = (color) => {
+          probe.style.color = `var(--${color})`;
+          const [r, g, b] = getComputedStyle(probe).color.match(/[\d.]+/g).map((part) => (part / 255 <= 0.03928 ? part / 255 / 12.92 : ((part / 255 + 0.055) / 1.055) ** 2.4));
+          return r * 0.2126 + g * 0.7152 + b * 0.0722;
+        };
+        const stands = (one, other) => { const [a, b] = [light(one), light(other)].sort((a, b) => b - a); return (a + 0.05) / (b + 0.05); };
+        const pairs = ['text', 'soft', 'faint', 'accent'].flatMap((what) => ['bg', 'side', 'panel', 'raised'].map((on) => [what, on])).concat([['on-accent', 'accent']]);
+        const bad = pairs.filter(([a, b]) => stands(a, b) < 4.4).map((pair) => `${pair.join(' on ')} ${stands(...pair).toFixed(2)}`);
+        probe.remove();
+        return bad;
+      });
+      assert.deepEqual(weak, [], name);
+      await page.keyboard.press('Escape');
+      await page.locator('dialog').waitFor({ state: 'detached' });
+      await shot(page, `looks-${name.toLowerCase().replaceAll(' ', '-')}`);
+      await settings();
+    }
+    await page.locator('.wardrobe').getByRole('button', { name: 'Silver', exact: true }).click();
+    await eventually(async () => (await now()).endsWith('light'), 'a light one');
+    await wait(1500);
+    await page.goto(`${origin}/`);
+    assert.match(await now(), /light$/, 'before anything is drawn');
+    await page.locator('.shell').waitFor();
+    await eventually(async () => (await now()).endsWith('light'), 'and after');
+
+    // One's own, and what it may not do.
+    await settings();
+    await page.getByText('Write it yourself').isVisible();
+    await field(page, 'CSS').fill('.rail { outline: 3px solid red; } input[value^="a"] { color: red; } @media all { a[href*="x"], b { color: red; } }');
+    await button(page, 'Put it on').click();
+    await eventually(async () => (await page.locator('.left-out li').count()) === 2, 'two are left out');
+    assert.equal(await page.locator('.rail').evaluate((rail) => getComputedStyle(rail).outlineWidth), '3px');
+    await shot(page, 'looks-left-out');
+    // One made for the old app.
+    await page.locator('.wardrobe ~ details input[type=file]').setInputFiles({ name: 'mine.css', mimeType: 'text/css', buffer: Buffer.from(':root { --nu-color-bg-secondary: #102030; --nu-color-accent: #ffee00; } [data-nu-role="chat"] { color: red; }') });
+    await eventually(async () => (await field(page, 'CSS').inputValue()).includes('#102030'), 'read from the file');
+    await button(page, 'Put it on').click();
+    await eventually(async () => (await now()) === 'rgb(16, 32, 48) dark', 'the old names count');
+    await page.locator('.left-out').waitFor({ state: 'detached' });
+    await button(page, 'Take it off').click();
+    await eventually(async () => (await now()) === usual, 'as it was');
+
+    // Less to draw, and closer together.
+    await button(page, 'Less to draw').click();
+    await page.getByRole('switch', { name: 'IRC mode' }).or(page.getByLabel('IRC mode')).first().click();
+    await page.keyboard.press('Escape');
+    await wait(1500);
+    await page.goto(`${origin}/`);
+    await page.locator('.rail .clock').waitFor();
+    await page.locator('.rail .space:not(.dms, .add)').first().click();
+    await message(page, 'Two').waitFor();
+    assert.equal(await page.evaluate(() => `${document.documentElement.dataset.drawing} ${document.documentElement.dataset.density} ${document.getAnimations().length}`), 'safe irc 0');
+    assert((await page.locator('.members').boundingBox()).width < 200);
+    await shot(page, 'looks-irc');
+
+    // Behind the feeds, on each device, and for nobody else.
+    await settings();
+    const chooser = page.waitForEvent('filechooser');
+    await button(page, 'Choose a picture').click();
+    await (await chooser).setFiles({ name: 'p.png', mimeType: 'image/png', buffer: png(900, 600) });
+    await field(page, 'How dim it is').fill('30');
+    await page.keyboard.press('Escape');
+    await eventually(() => sql('select dim from feed_pictures') === '30', 'kept');
+    await page.goto(`${origin}/everyone`);
+    await page.locator('.behind img').waitFor();
+    assert.equal(await page.locator('.behind').evaluate((behind) => behind.style.getPropertyValue('--dimmed')), '0.3');
+    await write(page, 'With a view', 'Everyone');
+    await post(page, 'With a view').waitFor();
+    await shot(page, 'looks-feed');
+    await settings();
+    await button(page, 'Take it away').click();
+    await page.keyboard.press('Escape');
+    await page.locator('.behind').waitFor({ state: 'detached' });
+  },
+
   async artists() {
     const mochi = await signUp('larkspur');
     const pepper = await signUp('campion');

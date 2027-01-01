@@ -91,6 +91,13 @@ pub fn clock(at: i64) -> String {
     format!("{:02}:{:02}", minutes / 60, minutes % 60)
 }
 
+/// `14:05:09` and `2026.10.10 Sat`
+pub fn clock_face(at: i64) -> (String, String) {
+    let (year, month, of_month) = date(day(at));
+    let second = (at + host::offset(at)).rem_euclid(60_000) / 1000;
+    (format!("{}:{second:02}", clock(at)), format!("{year}.{:02}.{of_month:02} {}", month + 1, &DAYS[day(at).rem_euclid(7) as usize][..3]))
+}
+
 /// Year, month from 0 and day of the month. After Howard Hinnant's `civil_from_days`.
 pub fn date(day: i64) -> (i64, usize, i64) {
     let day = day + 719_468;

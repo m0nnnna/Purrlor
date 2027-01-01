@@ -287,6 +287,8 @@ pub struct App {
     pub sounds: Signal<u32>,
     /// Whether what's new goes along the bottom.
     pub ticker: Signal<bool>,
+    /// Everything is closer together, after IRC.
+    pub dense: Signal<bool>,
     /// There is room for one pane only.
     pub narrow: Signal<bool>,
     pub members: Signal<bool>,
@@ -369,6 +371,7 @@ impl App {
             notify: use_signal(|| "off"),
             sounds: use_signal(|| 0),
             ticker: use_signal(|| true),
+            dense: use_signal(|| false),
             narrow: use_signal(|| false),
             members: use_signal(|| true),
             confirming: use_signal(|| None),

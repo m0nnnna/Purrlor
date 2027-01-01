@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Account, AccountKeys, Activity, Addresses, Audience, Audit, Ban, ByteBuf, Badge, Coming, Comment, Counts, Device, Directory, Event, Feed, File, Hearing, Id, Invite, Kind, Level, Line, LogId, Member, Message, Muted, MyKeys, Notice, Outcome, Page, PageStyle, Permissions, Person, PersonKeys, Plan, Poll, Position, Post, Profile, Reminder, Report, Reported, Rule, Saved, Secret, Signature, Snapshot, Space, SpaceNews, Used, Version, Starts, StoriesOf, Stream, StreamNow, StreamPage, StreamSetup, Video, VideoChange, Trend, Webhook};
+use crate::{Account, AccountKeys, FeedPicture, Activity, Addresses, Audience, Audit, Ban, ByteBuf, Badge, Coming, Comment, Counts, Device, Directory, Event, Feed, File, Hearing, Id, Invite, Kind, Level, Line, LogId, Member, Message, Muted, MyKeys, Notice, Outcome, Page, PageStyle, Permissions, Person, PersonKeys, Plan, Poll, Position, Post, Profile, Reminder, Report, Reported, Rule, Saved, Secret, Signature, Snapshot, Space, SpaceNews, Used, Version, Starts, StoriesOf, Stream, StreamNow, StreamPage, StreamSetup, Video, VideoChange, Trend, Webhook};
 
 /// What an app sends.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -448,6 +448,12 @@ pub enum Action as ReadAction {
     /// What else to be told of.
     #[serde(rename = "hearing.set")]
     HearingSet { hearing: Hearing },
+    /// A picture behind the main feeds that only this person sees, on every device. Without one it is taken away.
+    #[serde(rename = "feed.picture")]
+    FeedPicture {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        picture: Option<FeedPicture>,
+    },
     /// Nothing more of what happens on a post. Mentions in a comment on it go quiet too.
     #[serde(rename = "post.mute")]
     PostMute { post: Id, muted: bool },
@@ -750,6 +756,9 @@ pub enum Query {
     Reminders {},
     /// What one is told of besides what each Space is set to.
     Hearing {},
+    /// The picture behind one's own feeds.
+    #[serde(rename = "feed.picture")]
+    FeedPicture {},
     /// Who has said of an event that they are going, and who is interested.
     #[serde(rename = "attending")]
     Attending { space: Id, event: Id },
@@ -1006,6 +1015,11 @@ pub enum Answer as ReadAnswer {
     #[serde(rename = "saved")]
     Saved { saved: Vec<Saved>, more: bool },
     Hearing { hearing: Hearing },
+    #[serde(rename = "feed.picture")]
+    FeedPicture {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        picture: Option<FeedPicture>,
+    },
     /// The first of them, by who said so first.
     #[serde(rename = "attending")]
     Attending { going: Vec<Account>, interested: Vec<Account> },

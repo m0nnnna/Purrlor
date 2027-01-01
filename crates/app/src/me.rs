@@ -3,7 +3,7 @@ use dioxus::prelude::*;
 use purrlor_core::now;
 use serde_json::{Value, json};
 
-use crate::{people::BlockedList, call::VoiceSettings, dms::{Keys, use_privacy}, host, manage::Part, notify::NotifySettings, old::Bring, page, sign_in::Gate, social::{self, To}, state::{App, At, use_app}, ui::{Dialog, Field, Icon, Tabs}, words, yours::YourData};
+use crate::{people::BlockedList, call::VoiceSettings, dms::{Keys, use_privacy}, host, look::Look, manage::Part, notify::NotifySettings, old::Bring, page, sign_in::Gate, social::{self, To}, state::{At, use_app}, ui::{Dialog, Field, Icon, Tabs}, words, yours::YourData};
 
 #[component]
 pub fn Me() -> Element {
@@ -277,30 +277,5 @@ fn Devices() -> Element {
                 }
             }
         }
-    }
-}
-
-#[component]
-fn Look() -> Element {
-    let app = use_app();
-    let theme = use_signal(|| app.note("theme").unwrap_or_default());
-    let accent = use_signal(|| app.note("accent").unwrap_or_default());
-    let pick = move |app: App, mut which: Signal<String>, name: &'static str, value: &'static str| {
-        which.set(value.into());
-        app.set_note(name, value);
-        page::call("look", &[json!(*theme.peek()), json!(*accent.peek())]);
-    };
-    rsx! {
-        fieldset { class: "looks", legend { "Theme" }
-            for (value, name) in [("", "As the device"), ("dark", "Dark"), ("light", "Light")] {
-                button { key: "{name}", r#type: "button", "aria-pressed": if *theme.read() == value { "true" } else { "false" }, onclick: move |_| pick(app, theme, "theme", value), "{name}" }
-            }
-        }
-        fieldset { class: "looks", legend { "Accent" }
-            for (value, name) in [("", "Ice"), ("rose", "Rose"), ("mint", "Mint"), ("amber", "Amber"), ("violet", "Violet")] {
-                button { key: "{name}", r#type: "button", "aria-pressed": if *accent.read() == value { "true" } else { "false" }, onclick: move |_| pick(app, accent, "accent", value), span { class: "dot", "data-accent": if value.is_empty() { "ice" } else { value } } "{name}" }
-            }
-        }
-        p { class: "quiet", "This is kept on this device." }
     }
 }

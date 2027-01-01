@@ -91,3 +91,10 @@ export async function passkeyDevice(page, verified = true) {
     options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: verified, automaticPresenceSimulation: true },
   });
 }
+
+/** These browsers have no graphics card, and the app would draw less in them. It is to be tested as most people see it. */
+export const everything = (context) => context.addInitScript(() => {
+  try {
+    localStorage.setItem('weak', '[false, 9000000000000000]');
+  } catch {}
+});

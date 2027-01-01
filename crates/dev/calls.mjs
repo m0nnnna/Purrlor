@@ -10,7 +10,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { LIVEKIT, chromium, start } from './server.mjs';
+import { everything, LIVEKIT, chromium, start } from './server.mjs';
 
 const server = await start('calls', { PURRLOR_WEB: join(import.meta.dirname, '../target/web'), PURRLOR_BEHIND_PROXY: 'on', ...LIVEKIT });
 const { origin, sql } = server;
@@ -121,6 +121,7 @@ async function device(name, options = {}) {
     };
   });
   await elsewhere(context);
+  await everything(context);
   const page = await context.newPage();
   page.on('pageerror', (error) => wrong.push(`${name}: ${error.message}`));
   page.on('console', (line) => {

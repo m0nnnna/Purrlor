@@ -276,6 +276,29 @@ async fn a_spaces_picture(db: PgPool) {
 }
 
 #[sqlx::test]
+async fn a_picture_behind_ones_feeds(db: PgPool) {
+    let mut den = den(db).await;
+    let set = |media: &str, dim| Action::FeedPicture { picture: Some(FeedPicture { media: media.into(), dim }) };
+    let file = upload(&den.server, &den.mochi.0, &png(300, 200, 7)).await;
+    let theirs = async |live: &mut Live| match live.get(Query::FeedPicture {}).await { Ok(Answer::FeedPicture { picture }) => picture, other => panic!("{other:?}") };
+    assert_eq!(den.mochi.1.act(set(&file.media, 91)).await, Err(Code::BadRequest));
+    assert_eq!(den.mochi.1.act(set("purr.example/nothing", 50)).await, Err(Code::NotFound));
+    den.mochi.1.act(set(&file.media, 60)).await.unwrap();
+    den.mochi.1.act(set(&file.media, 35)).await.unwrap();
+    assert_eq!(theirs(&mut den.mochi.1).await, Some(FeedPicture { media: file.media.clone(), dim: 35 }));
+    // Nobody else sees it, or can take it for theirs.
+    assert_eq!(theirs(&mut den.tofu.1).await, None);
+    assert_eq!(den.tofu.1.address(&file.media).await, None);
+    assert_eq!(den.tofu.1.act(set(&file.media, 35)).await, Err(Code::NotFound));
+    // It stays for as long as it is there.
+    sqlx::query("delete from uploads").execute(&den.server.db).await.unwrap();
+    den.server.app.tidy().await.unwrap();
+    assert!(den.mochi.1.address(&file.media).await.is_some());
+    den.mochi.1.act(Action::FeedPicture { picture: None }).await.unwrap();
+    assert_eq!((theirs(&mut den.mochi.1).await, den.server.stored().await), (None, 0));
+}
+
+#[sqlx::test]
 async fn emotes(db: PgPool) {
     let mut den = den(db).await;
     let file = upload(&den.server, &den.mochi.0, &png(64, 64, 1)).await;

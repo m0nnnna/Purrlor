@@ -40,6 +40,7 @@ mod installed;
 mod keys;
 mod likes;
 mod live;
+mod look;
 mod manage;
 mod marks;
 mod me;
@@ -105,14 +106,14 @@ fn main() {
         #[cfg(not(target_os = "linux"))]
         let calls = [include_str!("../web/livekit/livekit-client.umd.js"), include_str!("../web/call.js")];
         // hls.js and live.js with them, since this page can't fetch scripts.
-        let head = format!("<style>{}</style><script>{}</script><script>{}</script><script>{}</script><script>{}</script><script>{}</script><script>{}</script>", include_str!("../web/app.css"), include_str!("../web/page.js"), include_str!("../web/secret.js"), concat!(include_str!("../web/emoji.js"), "\n", include_str!("../web/sounds.js"), "\n", include_str!("../web/together.js")), include_str!("../web/hls/hls.min.js"), include_str!("../web/live.js"), calls.join("</script><script>"));
+        let head = format!("<style>{}</style><script>{}</script><script>{}</script><script>{}</script><script>{}</script><script>{}</script><script>{}</script>", include_str!("../web/app.css"), include_str!("../web/page.js"), include_str!("../web/secret.js"), concat!(include_str!("../web/emoji.js"), "\n", include_str!("../web/sounds.js"), "\n", include_str!("../web/together.js"), "\n", include_str!("../web/themes.js")), include_str!("../web/hls/hls.min.js"), include_str!("../web/live.js"), calls.join("</script><script>"));
         LaunchBuilder::desktop().with_cfg(Config::new().with_window(window).with_menu(None).with_close_behaviour(installed::close_behaviour()).with_data_directory(installed::web_folder()).with_disable_drag_drop_handler(true).with_custom_head(head).with_background_color((5, 6, 7, 255))).launch(Root);
     }
     #[cfg(feature = "android")]
     {
         use dioxus::mobile::{Config, WindowBuilder};
         let calls = [include_str!("../web/livekit/livekit-client.umd.js"), include_str!("../web/call.js")];
-        let head = format!("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content\"><style>{}</style><script>{}</script><script>{}</script><script>{}</script><script>{}</script><script>{}</script><script>{}</script><script>{}</script>", include_str!("../web/app.css"), include_str!("../web/page.js"), include_str!("../web/android.js"), include_str!("../web/secret.js"), concat!(include_str!("../web/emoji.js"), "\n", include_str!("../web/sounds.js"), "\n", include_str!("../web/together.js")), include_str!("../web/hls/hls.min.js"), include_str!("../web/live.js"), calls.join("</script><script>"));
+        let head = format!("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content\"><style>{}</style><script>{}</script><script>{}</script><script>{}</script><script>{}</script><script>{}</script><script>{}</script><script>{}</script>", include_str!("../web/app.css"), include_str!("../web/page.js"), include_str!("../web/android.js"), include_str!("../web/secret.js"), concat!(include_str!("../web/emoji.js"), "\n", include_str!("../web/sounds.js"), "\n", include_str!("../web/together.js"), "\n", include_str!("../web/themes.js")), include_str!("../web/hls/hls.min.js"), include_str!("../web/live.js"), calls.join("</script><script>"));
         // Said to be invisible, the renderer applies changes without waiting for a frame to be drawn, which never
         // comes in the background: a call's buttons must work there too.
         let window = WindowBuilder::new().with_visible(false);
@@ -131,11 +132,12 @@ fn Root() -> Element {
     around::provide_around();
     embeds::provide_playing();
     themed::provide_tunes();
+    look::provide_feed_back();
     let air = golive::Air::provide();
     call::Calls::provide(app, air);
     #[cfg(target_os = "android")]
     android::Phone::provide();
-    let (mut looking, mut narrow, mut at, mut idle, mut members) = (app.looking, app.narrow, app.at, app.idle, app.members);
+    let (mut looking, mut narrow, mut at, mut idle, mut members, mut dense) = (app.looking, app.narrow, app.at, app.idle, app.members, app.dense);
     // Whether there is anyone to connect as. In a browser only the server knows.
     let mut signed_in = use_signal(|| None::<bool>);
 
@@ -159,6 +161,9 @@ fn Root() -> Element {
         if let Some(room) = news["room"].as_bool() {
             members.set(room);
         }
+        if let Some(now) = news["dense"].as_bool() {
+            dense.set(now);
+        }
         if let Some(path) = news["moved"].as_str() {
             at.set(At::read(path));
         }
@@ -167,7 +172,14 @@ fn Root() -> Element {
         }
     });
     let start = use_callback(move |store: Store| {
-        page::call("look", &[store.note("theme").ok().flatten().into(), store.note("accent").ok().flatten().into()]);
+        let note = |name| store.note(name).ok().flatten();
+        page::call("look", &["theme", "accent", "drawing", "density"].map(|name| note(name).into()));
+        if let Some(density) = note("density") {
+            dense.set(density == "irc");
+        }
+        if let Some(css) = note("css") {
+            page::call("wear", &[css.into()]);
+        }
         signed_in.set(Some(true));
         spawn(app.follow(store));
     });

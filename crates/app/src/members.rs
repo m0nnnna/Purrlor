@@ -45,6 +45,9 @@ pub fn Members(space: Id) -> Element {
     let owner = there.space.owner;
     rsx! {
         aside { class: "members", "aria-label": "Members",
+            if !(app.narrow)() {
+                crate::look::Clock {}
+            }
             header {
                 h2 { "Members" span { class: "quiet", "{crowd.read().0.len()}" } }
                 button { class: "plain", "aria-label": "Close the list of members", onclick: move |_| open.set(false), Icon { name: "close" } }

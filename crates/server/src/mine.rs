@@ -149,7 +149,7 @@ async fn about(app: &App, me: Uuid, name: &str, named: &mut Named) -> Result<Val
     let (made, admin, public): (i64, bool, bool) = sqlx::query_as("select (extract(epoch from created_at) * 1000)::bigint, admin, public_page from accounts where id = $1").bind(me).fetch_one(&app.db).await?;
     type Row = (String, String, String, Option<String>, Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>);
     let profile: Option<Row> = sqlx::query_as("select display, bio, color, avatar, banner, page, style from profiles where account = $1").bind(me).fetch_optional(&app.db).await?;
-    let hashes: Vec<(String, String)> = sqlx::query_as("select m.hash, m.type from profile_media p join media m on m.hash = p.hash where p.account = $1 union select m.hash, m.type from profiles p join media m on m.hash = p.avatar where p.account = $1").bind(me).fetch_all(&app.db).await?;
+    let hashes: Vec<(String, String)> = sqlx::query_as("select m.hash, m.type from profile_media p join media m on m.hash = p.hash where p.account = $1 union select m.hash, m.type from profiles p join media m on m.hash = p.avatar where p.account = $1 union select m.hash, m.type from feed_pictures p join media m on m.hash = p.hash where p.account = $1").bind(me).fetch_all(&app.db).await?;
     let pictures: BTreeMap<String, String> = hashes.into_iter().map(|(hash, kind)| { let path = named.name(&hash, &kind); (hash, path) }).collect();
     let profile = profile.map(|(display, bio, color, avatar, banner, page, style)| json!({
         "display": display, "bio": bio, "color": color, "picture": avatar.and_then(|hash| pictures.get(&hash)), "banner": read::<File>(banner),

@@ -1,7 +1,7 @@
 //! What people can look up: lists that aren't kept on every device.
 use std::collections::BTreeMap;
 
-use purrlor_protocol::{Account, AccountKeys, Address, Answer, Asking, Audit, Ban, ByteBuf, Closed, Code, Device, DeviceKeys, Hit, Id, Invite, MAX_PINS, MAX_SEARCH, Message, MyKeys, Outcome, PAGE, Permission, PersonKeys, Query, Report, Reported, Saved, Space, SpaceNews, Starts, Trend, Webhook, decode, hash_of, is_hash, Version};
+use purrlor_protocol::{Account, AccountKeys, Address, Answer, Asking, Audit, Ban, ByteBuf, Closed, Code, Device, DeviceKeys, FeedPicture, Hit, Id, Invite, MAX_PINS, MAX_SEARCH, Message, MyKeys, Outcome, PAGE, Permission, PersonKeys, Query, Report, Reported, Saved, Space, SpaceNews, Starts, Trend, Webhook, decode, hash_of, is_hash, Version};
 use purrlor_protocol::text::only_tag;
 use sqlx::{FromRow, PgConnection, Postgres, QueryBuilder, types::Uuid};
 
@@ -225,6 +225,10 @@ pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
             listed(app, &mut db, who, rows.into_iter().take(PAGE as usize), more).await
         }
         Query::Hearing {} => Ok(Answer::Hearing { hearing: crate::notify::hearing(&mut db, who.account).await? }),
+        Query::FeedPicture {} => {
+            let row: Option<(String, i16)> = sqlx::query_as("select hash, dim from feed_pictures where account = $1").bind(who.account.0).fetch_optional(&mut *db).await?;
+            Ok(Answer::FeedPicture { picture: row.map(|(hash, dim)| FeedPicture { media: app.media_name(&hash), dim: dim as u8 }) })
+        }
         Query::Reminders {} => {
             let rows = crate::calendar::reminders(&mut db, who.account).await?;
             listed(app, &mut db, who, rows.into_iter().map(|one| (one.message.0, one.space.0, one.channel.0, one.at)), false).await

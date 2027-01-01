@@ -272,6 +272,10 @@ How it hangs together:
   GStreamer (`sound.rs`, which mixes everyone and takes the echo out), and pictures reach the page as JPEGs that it
   asks for (`pictures.rs`), no larger than they are shown. The feature `made-up-camera` puts a drawn picture in
   place of the camera, for tests.
+- **How it looks:** `app/src/look.rs`, and "How it looks" in `app/web/page.js`, which puts it on before anything is drawn.
+  `app/web/themes.js` has the ready looks, leaves out rules of someone's own CSS that could tell what is on the page, and gives
+  the names of the old app's themes (`--nu-…`) their meaning here. All of it stays on the device. `data-drawing="safe"` is for
+  what has no graphics card. A rule in `app.css` that sets colours on `:root` has to stay in `:where`, or a look can't change it.
 - **Watching and listening together:** `app/src/together.rs` decides what is on and tells the other apps through the call;
   `app/web/together.js` plays it, and is fetched when a call first has something. YouTube's player is driven by the messages its own
   script would send: that script may not run here.

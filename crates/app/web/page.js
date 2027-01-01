@@ -1448,6 +1448,7 @@ window.purrlor = (() => {
     wide();
     // Where the list of members would lie over the chat (app.css), it waits to be asked for.
     tell({ room: !matchMedia('(max-width: 1000px)').matches });
+    tell({ dense: document.documentElement.dataset.density === 'irc' });
     return () => {
       clearInterval(still);
       touches.forEach((what) => removeEventListener(what, stir, { capture: true }));
@@ -1476,17 +1477,94 @@ window.purrlor = (() => {
       console.info('no sound:', error.message);
     }
   };
-  /** The colours, now and the next time before anything is drawn. */
-  const look = (theme, accent) => {
-    const root = document.documentElement;
+  // --- How it looks, now and the next time before anything is drawn -------------------------------------------
+  const stored = (what) => {
     try {
-      localStorage.setItem('look', JSON.stringify([theme, accent]));
+      return localStorage.getItem(what);
+    } catch {
+      return null;
+    }
+  };
+  const putBy = (what, value) => {
+    try {
+      value === null ? localStorage.removeItem(what) : localStorage.setItem(what, value);
     } catch {}
+  };
+  const looks = { theme: '', accent: '', drawing: null, density: null };
+  /** A look of one's own (themes.js), as a style sheet after all others. */
+  let worn = null;
+  /** Whether this device draws without a graphics card, or its owner wants less to move. Asked about once a day. */
+  const weak = () => {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return true;
+    const [was, until] = JSON.parse(stored('weak') ?? '[false, 0]');
+    if (until < Date.now()) {
+      putBy('weak', JSON.stringify([was, Date.now() + 86_400_000]));
+      setTimeout(() => {
+        const gl = document.createElement('canvas').getContext('webgl');
+        const info = gl?.getExtension('WEBGL_debug_renderer_info');
+        const now = !gl || /swiftshader|llvmpipe|softpipe|software|basic render/i.test(String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER)));
+        gl?.getExtension('WEBGL_lose_context')?.loseContext();
+        putBy('weak', JSON.stringify([now, Date.now() + 86_400_000]));
+        if (now !== was) look();
+      }, 4000);
+    }
+    return was;
+  };
+  /** What isn't given stays as it is. What was never chosen here is as it was in the old app. */
+  const look = (theme = looks.theme, accent = looks.accent, drawing = looks.drawing, density = looks.density) => {
+    Object.assign(looks, { theme, accent, drawing, density });
+    putBy('look', JSON.stringify([theme, accent, drawing, density]));
+    const root = document.documentElement;
     root.dataset.theme = theme || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
     root.dataset.accent = accent || 'ice';
+    const draw = drawing || stored('nekous_effects') || 'auto';
+    root.dataset.drawing = draw === 'auto' ? (weak() ? 'safe' : 'full') : draw;
+    root.dataset.density = density || (stored('nekous_density') === 'irc' ? 'irc' : 'roomy');
+    // A look of one's own that sets what is behind everything is light or dark by that.
+    if (worn) {
+      if (document.body) {
+        const [red, green, blue] = getComputedStyle(document.body).backgroundColor.match(/[\d.]+/g).map(Number);
+        putBy('lit', red * 0.3 + green * 0.59 + blue * 0.11 > 140 ? 'light' : 'dark');
+      }
+      root.dataset.theme = stored('lit') ?? root.dataset.theme;
+    }
   };
+  /** Puts on what themes.js has looked through, or takes it off. */
+  const dress = (css) => {
+    document.adoptedStyleSheets = document.adoptedStyleSheets.filter((sheet) => sheet !== worn);
+    worn = null;
+    putBy('worn', css || null);
+    if (css) {
+      worn = new CSSStyleSheet();
+      worn.replaceSync(css);
+      document.adoptedStyleSheets.push(worn);
+    }
+    look();
+  };
+  const undress = () => dress('');
+  const themes = () => (window.purrlorThemes ? Promise.resolve() : script('themes.js')).then(() => window.purrlorThemes);
+  /** The one kept with the app, where the browser didn't keep it. */
+  const wear = (css) => {
+    if (!worn && css) themes().then((themes) => dress(themes.clean(css).css), () => {});
+  };
+  /** For the settings: what there is to put on, and what is on. */
+  function wardrobe(_, tell) {
+    themes().then((themes) => tell({ looks: themes.list(), old: stored('nekous_custom_theme_css') ?? '' }), () => tell({ unfetched: true }));
+    tell({ drawing: looks.drawing || stored('nekous_effects') || 'auto', safe: document.documentElement.dataset.drawing === 'safe' });
+    return () => {};
+  }
+  /** Puts on what someone wrote, and says which rules were left out. */
+  function putOn(css, tell) {
+    themes().then((themes) => {
+      const { css: clean, left } = themes.clean(css);
+      dress(clean);
+      tell({ left });
+    }, () => tell({ unfetched: true }));
+    return () => {};
+  }
   try {
-    look(...(JSON.parse(localStorage.getItem('look')) ?? []));
+    look(...(JSON.parse(stored('look')) ?? []));
+    if (stored('worn')) dress(stored('worn'));
   } catch {
     look();
   }
@@ -1877,7 +1955,7 @@ window.purrlor = (() => {
     };
   };
 
-  const listeners = { spot, emoji, swipe, sort, keep, feed, player, story, backstep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), play: ongoing('play', lives), onair, hotkeys, press, playing: ongoing('playing', sharing), test: ongoing('test'), unlock, tabs, bring, crop, record, spoken, carrying };
+  const listeners = { spot, emoji, swipe, sort, keep, feed, player, story, backstep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), play: ongoing('play', lives), onair, hotkeys, press, wardrobe, putOn, playing: ongoing('playing', sharing), test: ongoing('test'), unlock, tabs, bring, crop, record, spoken, carrying };
   const stops = new Map();
   let next = 0;
   /** Starts one of the above that go on telling. `tell` gets JSON text. The number is for `stop`. */
@@ -1896,5 +1974,5 @@ window.purrlor = (() => {
     stops.delete(number);
   }
 
-  return { listen, stop, recorded, speak, speakFrom, carry, unpick, cropped, bringPiece, bringFile, bringMoved, dropMoved, oldSession, oldTaken, isOld, upload, still, source, sound, ring, pauseStory, insert, bottom, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, copy, hold, call, early, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, together, whole, download, saveText, tellTabs, persist };
+  return { listen, stop, recorded, speak, speakFrom, carry, unpick, cropped, bringPiece, bringFile, bringMoved, dropMoved, oldSession, oldTaken, isOld, upload, still, source, sound, ring, pauseStory, insert, bottom, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, wear, undress, copy, hold, call, early, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, together, whole, download, saveText, tellTabs, persist };
 })();

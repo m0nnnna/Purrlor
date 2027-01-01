@@ -450,6 +450,9 @@ pub fn FeedList(feed: Feed, #[props(default)] show: Show, #[props(default)] grid
     };
     rsx! {
         div { class: "feed-wrap",
+            if matches!(feed, Feed::Home | Feed::Everyone) {
+                crate::look::FeedPictureBehind {}
+            }
             div { id: "{id}", class: if grid { "feed grid-feed" } else { "feed" }, tabindex: "0", role: "region", "aria-label": "{label}",
                 div { class: if grid && matches!(feed, Feed::Watch | Feed::WatchFollowing) { "column watch" } else { "column" },
                     {children}

@@ -212,6 +212,7 @@ impl Doing<'_> {
             Action::ReminderDrop { message } => self.reminder_drop(message).await,
             Action::PostHide { post, hidden } => self.post_hide(post, hidden).await,
             Action::PersonBlock { account, blocked } => self.person_block(account, blocked).await,
+            Action::FeedPicture { picture } => self.feed_picture(picture).await,
             Action::HearingSet { hearing } => self.hearing_set(hearing).await,
             Action::PostMute { post, muted } => self.post_mute(post, muted).await,
             Action::StatusSet { status } => self.status_set(status).await,

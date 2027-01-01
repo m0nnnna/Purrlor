@@ -228,6 +228,7 @@ fn every_frame_reads_back() {
         Action::PostPin { post: id(21), pinned: true },
         Action::PostMute { post: id(21), muted: true },
         Action::HearingSet { hearing: Hearing { likes: false, comments: true, follows: true, words: vec!["cat*".into()] } },
+        Action::FeedPicture { picture: Some(FeedPicture { media: format!("purr.example/{}", "ab".repeat(32)), dim: 60 }) },
         Action::CommentCreate { post: id(21), comment: id(23), text: "purr".into(), reply: Some(id(24)), files: vec![a_file()] },
         Action::CommentEdit { post: id(21), comment: id(23), text: "prr".into() },
         Action::CommentDelete { post: id(21), comment: id(23) },

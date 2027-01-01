@@ -1,10 +1,26 @@
 //! What someone has chosen to hear about, and seen: it goes in their own log, so every device agrees.
-use purrlor_protocol::{Change, Code, Hearing, Id, Level, LogId, MAX_KEYWORD, MAX_KEYWORDS};
+use purrlor_protocol::{Change, Code, FeedPicture, Hearing, Id, Level, LogId, MAX_DIM, MAX_KEYWORD, MAX_KEYWORDS, Shows, hash_of, is_hash, shows};
 
 use super::{Doing, Done};
-use crate::read::Here;
+use crate::{media, read::Here};
 
 impl Doing<'_> {
+    /// The picture behind their own feeds. Nobody else can fetch it because of that.
+    pub(super) async fn feed_picture(&mut self, picture: Option<FeedPicture>) -> Done {
+        let me = self.who.account;
+        let old: Option<String> = sqlx::query_scalar("delete from feed_pictures where account = $1 returning hash").bind(me.0).fetch_optional(self.write.db()).await?;
+        self.freed.extend(old);
+        if let Some(FeedPicture { media, dim }) = picture {
+            let hash = Some(hash_of(&media)).filter(|hash| is_hash(hash)).ok_or(Code::NotFound)?;
+            let file = media::Sight::new(me).find(self.app, self.write.db(), hash).await?.ok_or(Code::NotFound)?;
+            if dim > MAX_DIM || shows(&file.kind) != Shows::Picture {
+                return Err(Code::BadRequest.into());
+            }
+            sqlx::query("insert into feed_pictures (account, hash, dim) values ($1, $2, $3)").bind(me.0).bind(hash).bind(i16::from(dim)).execute(self.write.db()).await?;
+        }
+        self.done().await
+    }
+
     /// It is in no log: only the server goes by it.
     pub(super) async fn hearing_set(&mut self, hearing: Hearing) -> Done {
         let mut words: Vec<String> = Vec::new();

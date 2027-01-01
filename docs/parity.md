@@ -51,11 +51,11 @@ app keeps data for it, its import (`docs/importing.md`).
 - [x] A shared screen in a window of its own
 
 ## Look
-- [ ] One's own CSS, with the old themes to start from
-- [ ] Less drawing for weak machines
-- [ ] IRC mode
-- [ ] A background for the feed
-- [ ] The clock above the members
+- [x] One's own CSS, with the old themes to start from
+- [x] Less drawing for weak machines
+- [x] IRC mode
+- [x] A background for the feed
+- [x] The clock above the members
 
 ## Visitors and new people
 - [ ] Pages of streams and videos for people who aren't signed in, and how many are online

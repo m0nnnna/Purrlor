@@ -426,6 +426,11 @@ all three are unless switched off. `get hearing` gives it back. A word counts wh
 `?` stand for any letters and for one. One's home server looks for them, also in Spaces of other servers, and never in DMs.
 - `mentions` holds full names, role IDs and whether everyone is meant. An app draws only those as chips.
 
+**Behind one's feeds.** `feed.picture { picture?: { media, dim } }` keeps a picture that an app shows behind Following and
+Everyone, and how much of its own background it lays over it, 0 to 90 percent. `get feed.picture` gives it back, on every
+device. Nobody else is told of it or can fetch the file because of it. Everything else about how the app looks is kept on each
+device, and the server never learns of it.
+
 ### Unread counts and notifications
 
 The server keeps a marker per person per channel, moved by `read { channel, n }`. It only moves

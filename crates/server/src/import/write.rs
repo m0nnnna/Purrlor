@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use purrlor_protocol::{
     Commission, MAX_JOBS, MAX_OFFER, MAX_OFFERS, MAX_OFFER_ABOUT, MAX_PLACES, MAX_PRICE, MAX_STAGE, MAX_STAGES, MAX_TAGGED, Offer, TAG_SCALE, Tagged, Taking, VideoList,
-    Badge, Level, MAX_GIVEN, MAX_KEYWORD, MAX_KEYWORDS, Used, is_project,
+    Badge, Level, MAX_DIM, MAX_GIVEN, MAX_KEYWORD, MAX_KEYWORDS, Used, is_project,
     CalendarEvent, Coming, MAX_EVENT_PLACE, MAX_EVENT_TEXT, MAX_EVENT_TITLE, MAX_NEWS, Party, Plan, playable,
     Audience, File, Id, LogId, MAX_BIO, MAX_VOICE, MAX_WAVE, Voice, Hook, MAX_HOOK_NAME, hash_of, MAX_COMMENT, MAX_DISPLAY, MAX_DURATION, MAX_EMOTES, MAX_FOLLOWS, MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_CAPTION, MAX_FRIENDS, MAX_LINE_LENGTH, MAX_PAGE_SPACES, MAX_PEOPLE, MAX_PINS, MAX_REACTIONS, MAX_SIGNATURE, MAX_TAGS, MAX_TEXT, MAX_TITLE, MAX_WAIT, MAX_WORD, MAX_WORDS,
     Album, Background, Border, Effect, Fit, Font, Marks, Mentions, Page, PageBlock, PageLink, PageSpace, PageStyle, Permission, Person, Piece, Poll, Reaction, Record, Replies, Shows, Side, Stroke, Track, encode, is_color, is_page_link, is_reaction, shows,
@@ -243,7 +243,7 @@ impl<'a> Writer<'a> {
     async fn clear(&mut self) -> Result<()> {
         sqlx::query("delete from spaces using old_spaces where old_spaces.space = spaces.id").execute(&mut *self.db).await?;
         let people: Vec<Uuid> = self.people.values().map(|(id, _)| id.0).collect();
-        for table in ["posts", "follows", "commission_waits", "commission_agreed", "blocks", "profile_media", "profiles", "guestbook", "old_data", "statuses", "saved", "reminders", "hearing", "post_mutes", "server_emotes", "badge_given"] {
+        for table in ["posts", "follows", "commission_waits", "commission_agreed", "blocks", "profile_media", "profiles", "guestbook", "old_data", "statuses", "saved", "reminders", "hearing", "feed_pictures", "post_mutes", "server_emotes", "badge_given"] {
             sqlx::query(sqlx::AssertSqlSafe(format!("delete from {table} where account = any($1)"))).bind(&people).execute(&mut *self.db).await?;
         }
         Ok(())
@@ -937,6 +937,11 @@ impl<'a> Writer<'a> {
             order.sort_unstable();
             if !order.is_empty() {
                 sqlx::query("insert into space_order (account, spaces) values ($1, $2) on conflict (account) do nothing").bind(me).bind(order.into_iter().map(|(_, space)| space).collect::<Vec<_>>()).execute(&mut *self.db).await?;
+            }
+            let behind = &person.kept["xyz.nekous.feed_background"];
+            if let Some(file) = self.picture(&behind["url"]) {
+                sqlx::query("insert into feed_pictures (account, hash, dim) values ($1, $2, $3) on conflict (account) do nothing")
+                    .bind(me).bind(file.hash()).bind(behind["dim"].as_f64().unwrap_or(60.0).clamp(0.0, f64::from(MAX_DIM)) as i16).execute(&mut *self.db).await?;
             }
             for one in person.kept["xyz.nekous.saved_messages"]["items"].as_array().into_iter().flatten() {
                 let Some(event) = one["eventId"].as_str() else { continue };

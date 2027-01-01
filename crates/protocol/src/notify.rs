@@ -85,6 +85,16 @@ impl Default for Hearing {
     }
 }
 
+/// What is behind someone's own feeds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeedPicture {
+    pub media: String,
+    /// How much of the app's own background lies over it, in percent, up to `MAX_DIM`.
+    pub dim: u8,
+}
+
+pub const MAX_DIM: u8 = 90;
+
 pub const MAX_KEYWORDS: usize = 30;
 /// Characters in one of them.
 pub const MAX_KEYWORD: usize = 50;
