@@ -51,6 +51,7 @@ pub fn Me() -> Element {
                         "Blocked" => rsx! { BlockedList {} },
                         "Your data" => rsx! { YourData {} },
                         "Desktop" => desktop_settings(),
+                        "Install" => install(),
                         _ => rsx! { Security {} },
                     }
                     hr {}
@@ -74,7 +75,17 @@ fn tabs() -> Vec<&'static str> {
     if cfg!(feature = "desktop") {
         names.push("Desktop");
     }
+    if cfg!(target_family = "wasm") {
+        names.push("Install");
+    }
     names
+}
+
+fn install() -> Element {
+    #[cfg(target_family = "wasm")]
+    return rsx! { crate::web_app::Install {} };
+    #[cfg(not(target_family = "wasm"))]
+    rsx! {}
 }
 
 fn desktop_settings() -> Element {

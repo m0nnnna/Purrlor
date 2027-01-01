@@ -2,7 +2,7 @@
 //! next to it (`.br`).
 use std::path::Path;
 
-use axum::{Router, extract::Request, middleware::map_request, http::{HeaderName, HeaderValue, header}, response::{IntoResponse, Response}};
+use axum::{Router, extract::Request, middleware::map_request, http::{HeaderName, HeaderValue, header}, response::{IntoResponse, Redirect, Response}, routing::get};
 use crate::config::Livekit;
 use tower_http::{services::{ServeDir, ServeFile}, set_header::SetResponseHeaderLayer};
 
@@ -51,6 +51,8 @@ pub fn files<S: Clone + Send + Sync + 'static>(folder: &Path, policy: impl Fn() 
     let hashed = Router::new().fallback_service(ServeDir::new(folder.join("app")).precompressed_br()).layer(header(header::CACHE_CONTROL, "public, max-age=31536000, immutable"));
     Router::new()
         .nest_service("/app", hashed)
+        // What is shared into an installed app goes to its service worker (sw.js). It comes here if that is gone.
+        .route("/share", get(async || Redirect::to("/")).post(async || Redirect::to("/")))
         .fallback_service(ServeDir::new(folder).precompressed_br().fallback(app))
         .layer(map_request(whole))
         .layer(SetResponseHeaderLayer::if_not_present(header::CACHE_CONTROL, keep))

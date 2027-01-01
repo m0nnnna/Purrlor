@@ -5,13 +5,13 @@ use std::{fs, path::PathBuf, sync::{Mutex, PoisonError}};
 
 use dioxus::{mobile::{use_asset_handler, wry::http}, prelude::*};
 use futures_channel::oneshot;
-use purrlor_core::protocol::{Code, Failure, Id, Kind, Permission};
+use purrlor_core::protocol::{Code, Failure};
 use serde_json::{Value, json};
 
 use crate::{
     call::use_calls, golive::use_air, host, page::{self, use_page},
-    phone::{News, Push, Share, place_of_link},
-    state::{App, At, may, use_app}, ui::Dialog,
+    phone::{News, Push, place_of_link}, share::{ShareTo, Sharing},
+    state::{At, use_app}, ui::Dialog,
 };
 
 /// Puts an opened file where Android's own code can take it to Downloads. The answer is what to call the place.
@@ -62,7 +62,6 @@ pub struct Phone {
     pub push: Signal<Push>,
     /// A place to go to, once there is a screen that can.
     pub open: Signal<Option<String>>,
-    share: Signal<Option<Share>>,
     change: Signal<bool>,
 }
 
@@ -73,7 +72,7 @@ pub fn use_phone() -> Phone {
 impl Phone {
     /// Call once, in the outermost component.
     pub fn provide() {
-        let phone = Self { push: use_signal(Push::default), open: use_signal(|| None), share: use_signal(|| None), change: use_signal(|| false) };
+        let phone = Self { push: use_signal(Push::default), open: use_signal(|| None), change: use_signal(|| false) };
         use_context_provider(|| phone);
     }
 }
@@ -136,6 +135,7 @@ pub fn Screen(onin: EventHandler<()>) -> Element {
     let calls = use_calls();
     let air = use_air();
     let mut phone = use_phone();
+    let mut sharing = use_context::<Sharing>().0;
     use_asset_handler("fonts", |request, answer| {
         let name = request.uri().path().rsplit('/').next().unwrap_or_default();
         answer.respond(match FONTS.iter().find(|(known, _)| *known == name) {
@@ -179,7 +179,7 @@ pub fn Screen(onin: EventHandler<()>) -> Element {
             phone.push.set(push);
         }
         if let Some(share) = news.share.filter(|share| !share.is_empty()) {
-            phone.share.set(Some(share));
+            sharing.set(Some(share));
         }
         if news.change {
             phone.change.set(true);
@@ -198,7 +198,7 @@ pub fn Screen(onin: EventHandler<()>) -> Element {
 
     let signed_in = app.account().is_some() && (app.at)() != At::Connect;
     rsx! {
-        if signed_in && phone.share.read().is_some() {
+        if signed_in && sharing.read().is_some() {
             ShareTo {}
         }
         if signed_in && (phone.change)() {
@@ -234,69 +234,6 @@ fn shared_file(request: &http::Request<Vec<u8>>) -> http::Response<Vec<u8>> {
     match read() {
         Some(piece) => response(200, "application/octet-stream", piece, None),
         None => response(404, "text/plain", Vec::new(), None),
-    }
-}
-
-// --- Sharing into the app --------------------------------------------------------------------------------------
-
-/// Where something that was shared can go.
-#[derive(Clone, PartialEq)]
-struct Target {
-    at: At,
-    name: String,
-    /// The box's own id, and its text field's.
-    form: String,
-    field: String,
-}
-
-fn targets(app: App) -> Vec<Target> {
-    let me = app.account().map(|account| account.id).unwrap_or(Id(Default::default()));
-    let talk = |space: Id, channel: Id, name: String| Target { at: At::Space(space, Some(channel)), name, form: format!("compose-{channel}"), field: format!("write-{channel}") };
-    let mut found = vec![Target { at: At::Feed(purrlor_core::protocol::Feed::Home), name: "A new post".into(), form: "post-new".into(), field: "post-new-text".into() }];
-    let dms = app.look(|store| store.dms());
-    found.extend(dms.into_iter().map(|(space, badge)| talk(space.id, badge.channel.id, crate::dms::title(&space, me))));
-    for space in app.look(|store| store.spaces()) {
-        let Some(place) = app.place(space.id) else { continue };
-        for badge in app.channels(space.id) {
-            if badge.channel.kind == Kind::Text && may(&place, Permission::MessageSend, Some(&badge.channel)) {
-                found.push(talk(space.id, badge.channel.id, format!("#{} · {}", badge.channel.name, space.name)));
-            }
-        }
-    }
-    found
-}
-
-#[component]
-fn ShareTo() -> Element {
-    let app = use_app();
-    let phone = use_phone();
-    let mut share = phone.share;
-    let Some(what) = share() else { return rsx! {} };
-    let count = what.files.len();
-    let pick = use_callback(move |target: Target| {
-        let Some(what) = share.write().take() else { return };
-        app.close();
-        app.go(target.at);
-        page::call("sharePut", &[json!({ "form": target.form, "field": target.field, "text": what.words(), "files": what.files })]);
-    });
-    rsx! {
-        Dialog { title: "Share to", onclose: move |()| share.set(None),
-            div { class: "body",
-                if !what.words().is_empty() {
-                    p { class: "quiet shared-words", {what.words()} }
-                }
-                if count > 0 {
-                    p { class: "quiet", if count == 1 { "1 file" } else { "{count} files" } }
-                }
-                ul { class: "things",
-                    for target in targets(app) {
-                        li { key: "{target.form}",
-                            button { class: "wide", r#type: "button", onclick: { let target = target.clone(); move |_| pick.call(target.clone()) }, "{target.name}" }
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 

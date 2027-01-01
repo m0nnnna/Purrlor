@@ -78,32 +78,5 @@
     return new File(pieces, one.name, { type: one.type });
   }
 
-  /** Waits until the box is there and listens, then gives it the files, as if they were dropped on it. */
-  async function give(form, files, tries = 50) {
-    const box = document.getElementById(form);
-    const data = new DataTransfer();
-    files.forEach((file) => data.items.add(file));
-    // Not bubbling, so only the box's own listener can say that it took them.
-    const drop = new DragEvent('drop', { dataTransfer: data, cancelable: true });
-    if (box && !box.dispatchEvent(drop)) return true;
-    if (!tries) return false;
-    await new Promise((yes) => setTimeout(yes, 100));
-    return give(form, files, tries - 1);
-  }
-
-  purrlor.sharePut = async ({ form, field, text, files }) => {
-    for (let tries = 0; tries < 50 && !document.getElementById(field); tries++) await new Promise((yes) => setTimeout(yes, 100));
-    try {
-      if (files.length) await give(form, await Promise.all(files.map(fetched)));
-    } catch (error) {
-      console.warn('not shared:', error.message);
-    }
-    if (!text) return;
-    // After the box has put its draft in.
-    await new Promise((yes) => setTimeout(yes, 300));
-    const box = document.getElementById(field);
-    if (!box) return;
-    box.setSelectionRange(box.value.length, box.value.length);
-    purrlor.insert(field, box.value && !box.value.endsWith('\n') ? `\n${text}` : text);
-  };
+  purrlor.sharedFile = fetched;
 })();

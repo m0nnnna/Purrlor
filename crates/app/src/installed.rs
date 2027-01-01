@@ -361,12 +361,7 @@ pub fn Desktop() -> Element {
         move || window.set_close_behavior(if to_tray() { WindowCloseBehaviour::WindowHides } else { WindowCloseBehaviour::WindowCloses })
     });
 
-    // What waits for them personally: what is unread in a DM, and mentions everywhere else.
-    let unread = use_memo(move || {
-        let counts = app.look(|store| store.unread());
-        let dms: Vec<_> = app.look(|store| store.dms()).into_iter().map(|(space, _)| space.id).collect();
-        counts.into_iter().map(|(space, (unread, mentions))| if dms.contains(&space) { unread } else { mentions }).sum::<i64>()
-    });
+    let unread = use_memo(move || app.waiting());
     use_effect(move || {
         // The server's name is known once signed in.
         app.changed();

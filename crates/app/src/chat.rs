@@ -1273,6 +1273,7 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
     // Again when the members arrive.
     let offered = { let _ = crowd.read(); offers(&text.read()) };
     let place = if talk.thread.is_some() { "Reply in the thread".into() } else if talk.dm { format!("Message {name}") } else { format!("Message #{name}") };
+    let coverable = !talk.dm && (nsfw() || !files.read().is_empty());
     rsx! {
         form { id: "{form}", class: "composer", "data-secret": if talk.dm { "true" }, onsubmit: move |event| { event.prevent_default(); send.call(()); },
             if let Some(message) = reply() {
@@ -1288,6 +1289,10 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
                 Offers { field: field.clone(), begun, found }
             }
             Chosen { files }
+            // Beside the words there is no room for it on a phone.
+            if coverable && (app.narrow)() {
+                div { class: "row cover", Toggle { on: nsfw } }
+            }
             if recording() {
                 Recorder { space, channel, thread: talk.thread, reply, dm: talk.dm, onend: move |()| recording.set(false) }
             }
@@ -1345,7 +1350,7 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
                         }
                     }},
                 }
-                if !talk.dm && (nsfw() || !files.read().is_empty()) {
+                if coverable && !(app.narrow)() {
                     Toggle { on: nsfw }
                 }
                 if !talk.dm && talk.thread.is_none() {

@@ -80,6 +80,13 @@ fn unread(app: App, me: Id, blocked: &std::collections::BTreeSet<String>) -> Vec
     })
 }
 
+fn install_hint() -> Element {
+    #[cfg(target_family = "wasm")]
+    return rsx! { crate::web_app::InstallHint {} };
+    #[cfg(not(target_family = "wasm"))]
+    rsx! {}
+}
+
 #[component]
 pub fn Home() -> Element {
     let app = use_app();
@@ -138,6 +145,7 @@ pub fn Home() -> Element {
             div { class: "feed", tabindex: "0", role: "region", "aria-label": "What's happening",
                 div { class: "column",
                     Stories { home: true }
+                    {install_hint()}
                     OldThere {}
                     if spaces() == 0 {
                         section { class: "newcomer",

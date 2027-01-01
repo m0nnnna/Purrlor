@@ -383,6 +383,7 @@ time { font: 12px/1.4 var(--mono); color: var(--faint); }
 .tool { display: grid; place-items: center; width: 40px; height: 40px; flex: none; color: var(--faint); }
 .tool:hover, .tool[aria-expanded="true"] { color: var(--text); }
 .composer { position: relative; }
+.composer .cover { padding: 0 0 6px; }
 .chosen { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 0; max-height: 30vh; overflow-y: auto; }
 .chosen li { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; padding: 2px 2px 2px 10px; background: var(--raised); border: 1px solid var(--line); }
 .chosen li[data-failed] { border-color: var(--danger); }
@@ -751,6 +752,9 @@ figure.block > :is(a, button) .picture { margin: 0 auto; }
 .signatures li { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
 .signatures li > div { flex: 1; min-width: 0; }
 .brought { display: grid; justify-items: start; gap: 10px; margin: 0 0 14px; padding: 14px; background: var(--raised); border: 1px solid var(--accent); }
+.install-hint { display: none; align-items: center; gap: 10px; margin: 0 0 14px; padding: 10px 12px; background: var(--raised); border: 1px solid var(--accent); }
+.install-hint p { flex: 1; margin: 0; }
+@media (max-width: 760px) { .install-hint { display: flex; } }
 /* What plays from someone's page, until it is stopped. */
 .tunes { position: fixed; inset-block-end: max(12px, env(safe-area-inset-bottom)); inset-inline-end: 12px; z-index: 5; display: grid; gap: 4px; width: min(320px, calc(100vw - 24px)); padding: 8px 10px 10px; background: var(--raised); border: 1px solid var(--accent); box-shadow: 0 8px 30px rgb(0 0 0 / 0.4); }
 .tunes .row { flex-wrap: nowrap; gap: 2px; }

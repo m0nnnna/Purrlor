@@ -1,7 +1,7 @@
 //! What the Android app tells the screens, read. Nothing here needs a phone, so it is tested on any computer.
 use serde::Deserialize;
 
-use crate::state::{At, invite_in};
+use crate::{share::Share, state::{At, invite_in}};
 
 /// One piece of news from the app (crates/deploy/android). Each holds one of these.
 #[derive(Debug, Default, Deserialize)]
@@ -35,40 +35,6 @@ pub struct Push {
     pub distributor: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct Share {
-    pub subject: String,
-    pub text: String,
-    pub files: Vec<Shared>,
-}
-
-/// A file that was shared, which the app has copied into its cache.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize, serde::Serialize)]
-#[serde(default)]
-pub struct Shared {
-    /// What it is called in the cache.
-    pub id: String,
-    pub name: String,
-    #[serde(rename = "type")]
-    pub kind: String,
-    pub size: u64,
-}
-
-impl Share {
-    /// What goes into the box: the subject and the text, each on its own line. Many apps put the one in the other,
-    /// so it isn't said twice.
-    pub fn words(&self) -> String {
-        let (subject, text) = (self.subject.trim(), self.text.trim());
-        let subject = if text.contains(subject) { "" } else { subject };
-        [subject, text].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n")
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.words().is_empty() && self.files.is_empty()
-    }
-}
-
 /// Where a link leads in the app of someone signed in to the server at `origin`. `None` if it isn't for the app:
 /// a browser shows it then.
 pub fn place_of_link(link: &str, origin: &str) -> Option<String> {
@@ -95,16 +61,6 @@ mod tests {
 
     const ID: &str = "0199e5e0-0000-7000-8000-000000000001";
 
-    #[test]
-    fn a_share_says_nothing_twice() {
-        let share = |subject: &str, text: &str| Share { subject: subject.into(), text: text.into(), files: vec![] }.words();
-        assert_eq!(share("Cats", "https://example.org/cats"), "Cats\nhttps://example.org/cats");
-        assert_eq!(share("Cats", "Cats are great"), "Cats are great");
-        assert_eq!(share("", "  look  "), "look");
-        assert_eq!(share("Cats", ""), "Cats");
-        assert!(Share::default().is_empty());
-        assert!(!Share { files: vec![Shared::default()], ..Share::default() }.is_empty());
-    }
 
     #[test]
     fn links_to_ones_own_server_open_in_the_app() {

@@ -572,6 +572,15 @@ impl App {
         }
     }
 
+    /// What waits for them personally: what is unread in a DM, and mentions everywhere else. It is the number on the
+    /// icon of an installed app.
+    #[cfg(any(feature = "desktop", target_family = "wasm"))]
+    pub fn waiting(&self) -> i64 {
+        let counts = self.look(|store| store.unread());
+        let dms: Vec<_> = self.look(|store| store.dms()).into_iter().map(|(space, _)| space.id).collect();
+        counts.into_iter().map(|(space, (unread, mentions))| if dms.contains(&space) { unread } else { mentions }).sum()
+    }
+
     pub fn note(&self, name: &str) -> Option<String> {
         self.now().and_then(|client| client.store(|store| store.note(name)).ok().flatten())
     }

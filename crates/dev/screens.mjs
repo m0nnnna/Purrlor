@@ -4304,6 +4304,89 @@ const parts = {
     await inside.locator('.title').waitFor();
   },
 
+  /** Installed from the browser: the button for it, the number on its icon, and what other apps share into it. */
+  async installed() {
+    const reed = await signUp('reed');
+    await makeSpace(reed, 'Marsh');
+    const link = await invite(reed);
+    const rush = await signUp('rush');
+    await join_(rush, link);
+
+    // A phone's browser offers to install it.
+    await rush.setViewportSize({ width: 390, height: 780 });
+    await rush.addInitScript(() => {
+      navigator.setAppBadge = async (count) => void (window.badge = count);
+      navigator.clearAppBadge = async () => void (window.badge = 0);
+      if (sessionStorage.standalone) Object.defineProperty(navigator, 'standalone', { value: true });
+    });
+    await rush.goto(`${origin}/`);
+    const offer = () => rush.evaluate(() => {
+      const event = new Event('beforeinstallprompt', { cancelable: true });
+      event.prompt = async () => void (window.prompted = (window.prompted ?? 0) + 1);
+      dispatchEvent(event);
+    });
+    const hint = rush.locator('.install-hint');
+    await offer();
+    await hint.getByRole('button', { name: 'Install' }).waitFor();
+    await shot(rush, 'install-hint');
+    await hint.getByRole('button', { name: 'Install' }).click();
+    await hint.waitFor({ state: 'detached' });
+    await eventually(() => rush.evaluate(() => window.prompted === 1), 'the browser asks');
+    await offer();
+    await you(rush, 'Settings');
+    await rush.getByRole('tab', { name: 'Install' }).click();
+    await button(rush.locator('.dialog'), 'Install').click();
+    await eventually(() => rush.evaluate(() => window.prompted === 2), 'and once more from the settings');
+    await rush.keyboard.press('Escape');
+    assert.equal(await hint.count(), 0);
+
+    // What is for them counts, and no other talk.
+    await say(reed, 'Just saying');
+    await say(reed, 'Look here @rush');
+    await eventually(() => rush.evaluate(() => window.badge === 1), 'one mention');
+
+    // Installed: another app shares a picture and a link into it. The browser posts such a form to the service worker.
+    await rush.evaluate(() => (sessionStorage.standalone = 'yes'));
+    await rush.reload();
+    await rush.evaluate(async () => void (await navigator.serviceWorker.ready));
+    // Our own pages may not send forms, so it is done from a page that stands for the other app.
+    await rush.route(`${origin}/other-app`, (route) => route.fulfill({ contentType: 'text/html', body: '<p>Another app</p>' }));
+    const share = async (...what) => {
+      await rush.goto(`${origin}/other-app`);
+      await post(...what);
+    };
+    const post = (title, text, url, picture) => rush.evaluate(({ title, text, url, picture }) => {
+      const form = Object.assign(document.createElement('form'), { method: 'POST', action: '/share', enctype: 'multipart/form-data' });
+      for (const [name, value] of Object.entries({ title, text, url })) form.append(Object.assign(document.createElement('input'), { name, value }));
+      const files = Object.assign(document.createElement('input'), { type: 'file', name: 'files' });
+      const data = new DataTransfer();
+      if (picture) data.items.add(new File([Uint8Array.from(atob(picture), (letter) => letter.charCodeAt(0))], 'pond.png', { type: 'image/png' }));
+      files.files = data.files;
+      form.append(files);
+      document.body.append(form);
+      form.submit();
+    }, { title, text, url, picture });
+    await share('A pond', 'Look at this', 'https://pond.example/1', png(60, 40).toString('base64'));
+    const to = rush.getByRole('dialog', { name: 'Share to' });
+    await to.getByText('https://pond.example/1').waitFor();
+    await to.getByText('1 file').waitFor();
+    await shot(rush, 'share-to');
+    await button(to, '#general · Marsh').click();
+    await eventually(async () => (await rush.getByPlaceholder('Message #general').inputValue()) === 'A pond\nLook at this\nhttps://pond.example/1', 'the words are in the box');
+    await rush.locator('.composer').getByText('pond.png').waitFor();
+    await button(rush, 'Send').click();
+    await message(reed, 'Look at this').locator('img').first().waitFor();
+    // Once only, and nothing when they think better of it.
+    await rush.reload();
+    await seen(rush, 'Look at this');
+    assert.equal(await to.count(), 0);
+    await share('', 'Never mind', '');
+    await to.getByText('Never mind').waitFor();
+    await rush.keyboard.press('Escape');
+    await to.waitFor({ state: 'detached' });
+    await eventually(() => rush.evaluate(async () => !(await caches.has('purrlor-shared'))), 'nothing is left of it');
+  },
+
   /** Music from a page: one song after the other, in any order, again, and by the keys of the device. */
   async music() {
     const page = await signUp('lilac');

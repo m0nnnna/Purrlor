@@ -1907,7 +1907,7 @@ window.purrlor = (() => {
   };
   const apple = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   const state = () => {
-    if (apple() && !navigator.standalone && !matchMedia('(display-mode: standalone)').matches) return 'install';
+    if (apple() && !alone()) return 'install';
     if (!('Notification' in window)) return 'unsupported';
     if (Notification.permission === 'denied') return 'denied';
     return Notification.permission === 'granted' && chosen() ? 'on' : 'off';
@@ -2154,6 +2154,92 @@ window.purrlor = (() => {
     };
   };
 
+  // --- An installed app ---------------------------------------------------------------------------------------
+  const alone = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+  // The browser says once, and early, that it could install this. Our own button asks for it then.
+  let offer = null;
+  let installing = null;
+  addEventListener('beforeinstallprompt', (event) => {
+    event.preventDefault();
+    offer = event;
+    installing?.();
+  });
+  function installed(_, tell) {
+    const ends = new AbortController();
+    installing = () => tell({ how: alone() ? 'done' : offer ? 'ask' : apple() ? 'apple' : 'menu' });
+    addEventListener('appinstalled', () => {
+      offer = null;
+      worker().catch(() => {});
+      tell({ how: 'done' });
+    }, { signal: ends.signal });
+    // It takes what is shared into the installed app (sw.js).
+    if (alone() && 'serviceWorker' in navigator) worker().catch((error) => console.info('no service worker:', error.message));
+    installing();
+    return () => {
+      installing = null;
+      ends.abort();
+    };
+  }
+  async function install() {
+    // It can be used once. The browser makes another if they didn't want to.
+    const asked = offer;
+    offer = null;
+    await asked?.prompt().catch(() => {});
+    installing?.();
+  }
+  /** The number on the icon. */
+  const badge = (count) => void (count > 0 ? navigator.setAppBadge?.(count) : navigator.clearAppBadge?.())?.catch(() => {});
+
+  // --- Sharing into the app -----------------------------------------------------------------------------------
+  // The service worker put it into this cache. It waits there while someone signs in, but not for long.
+  const SHARED = 'purrlor-shared';
+  function takeShared(_, tell) {
+    (async () => {
+      if (!window.caches || !(await caches.has(SHARED))) return;
+      const words = await (await (await caches.open(SHARED)).match('/share/words'))?.json();
+      if (words && Date.now() - words.at < 3600_000) tell(words);
+      else await caches.delete(SHARED);
+    })().catch((error) => console.info('not shared:', error.message));
+    return () => {};
+  }
+  const unshare = () => void window.caches?.delete(SHARED).catch(() => {});
+  /** Android has its own (android.js). */
+  const sharedFile = async (one) => {
+    const kept = await (await caches.open(SHARED)).match(`/share/${one.id}`);
+    if (!kept) throw new Error('the file is gone');
+    return new File([await kept.blob()], one.name, { type: one.type });
+  };
+
+  /** Waits until the box is there and listens, then gives it the files, as if they were dropped on it. */
+  async function give(form, files, tries = 50) {
+    const box = document.getElementById(form);
+    const data = new DataTransfer();
+    files.forEach((file) => data.items.add(file));
+    // Not bubbling, so only the box's own listener can say that it took them.
+    const drop = new DragEvent('drop', { dataTransfer: data, cancelable: true });
+    if (box && !box.dispatchEvent(drop)) return true;
+    if (!tries) return false;
+    await new Promise((yes) => setTimeout(yes, 100));
+    return give(form, files, tries - 1);
+  }
+
+  async function sharePut({ form, field, text, files }) {
+    for (let tries = 0; tries < 50 && !document.getElementById(field); tries++) await new Promise((yes) => setTimeout(yes, 100));
+    try {
+      if (files.length) await give(form, await Promise.all(files.map((one) => window.purrlor.sharedFile(one))));
+    } catch (error) {
+      console.warn('not shared:', error.message);
+    }
+    unshare();
+    if (!text) return;
+    // After the box has put its draft in.
+    await new Promise((yes) => setTimeout(yes, 300));
+    const box = document.getElementById(field);
+    if (!box) return;
+    box.setSelectionRange(box.value.length, box.value.length);
+    insert(field, box.value && !box.value.endsWith('\n') ? `\n${text}` : text);
+  }
+
   // --- Music ------------------------------------------------------------------------------------------------
   // What the keys, the lock screen and a headset are about: the music, or else a call (call.js).
   const KEYS = ['play', 'pause', 'previoustrack', 'nexttrack', 'stop', 'seekto'];
@@ -2217,7 +2303,7 @@ window.purrlor = (() => {
     }
   }
 
-  const listeners = { music, spot, emoji, swipe, sort, keep, feed, player, story, backstep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), play: ongoing('play', lives), onair, hotkeys, press, wardrobe, putOn, playing: ongoing('playing', sharing), test: ongoing('test'), unlock, tabs, bring, crop, record, spoken, carrying };
+  const listeners = { music, installed, shared: takeShared, spot, emoji, swipe, sort, keep, feed, player, story, backstep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), play: ongoing('play', lives), onair, hotkeys, press, wardrobe, putOn, playing: ongoing('playing', sharing), test: ongoing('test'), unlock, tabs, bring, crop, record, spoken, carrying };
   const stops = new Map();
   let next = 0;
   /** Starts one of the above that go on telling. `tell` gets JSON text. The number is for `stop`. */
@@ -2236,5 +2322,5 @@ window.purrlor = (() => {
     stops.delete(number);
   }
 
-  return { listen, stop, onKeys, tune, reports, recorded, speak, speakFrom, carry, unpick, cropped, bringPiece, bringFile, bringMoved, dropMoved, oldSession, oldTaken, isOld, upload, still, source, sound, ring, pauseStory, insert, bottom, reach, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, wear, undress, copy, hold, call, lookAround, early, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, together, whole, download, saveText, tellTabs, persist, terms };
+  return { listen, stop, install, badge, sharePut, sharedFile, unshare, onKeys, tune, reports, recorded, speak, speakFrom, carry, unpick, cropped, bringPiece, bringFile, bringMoved, dropMoved, oldSession, oldTaken, isOld, upload, still, source, sound, ring, pauseStory, insert, bottom, reach, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, wear, undress, copy, hold, call, lookAround, early, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, together, whole, download, saveText, tellTabs, persist, terms };
 })();

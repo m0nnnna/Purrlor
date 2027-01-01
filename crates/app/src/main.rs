@@ -62,6 +62,9 @@ mod profile;
 mod reports;
 mod saved;
 mod search;
+#[cfg(any(target_os = "android", target_family = "wasm", test))]
+#[cfg_attr(not(any(target_os = "android", target_family = "wasm")), allow(dead_code))]
+mod share;
 mod shell;
 mod sign_in;
 mod social;
@@ -82,6 +85,8 @@ mod voice;
 mod video;
 #[cfg(target_family = "wasm")]
 mod visitor;
+#[cfg(target_family = "wasm")]
+mod web_app;
 mod welcome;
 mod words;
 mod write;
@@ -134,6 +139,8 @@ fn Root() -> Element {
     around::provide_around();
     embeds::provide_playing();
     music::provide_tunes();
+    #[cfg(any(target_family = "wasm", target_os = "android"))]
+    share::provide_sharing();
     themed::provide_pointed();
     look::provide_feed_back();
     let air = golive::Air::provide();
@@ -252,13 +259,15 @@ fn Root() -> Element {
     }
 }
 
-/// The tray, updates and the rest of being a program, or what the phone says.
+/// The tray, updates and the rest of being a program, or what the phone or an installed web app needs.
 #[cfg_attr(not(target_os = "android"), allow(unused_variables))]
 fn program(onin: EventHandler<()>) -> Element {
     #[cfg(feature = "desktop")]
     return rsx! { installed::Desktop {} };
     #[cfg(target_os = "android")]
     return rsx! { android::Screen { onin } };
-    #[cfg(not(any(feature = "desktop", target_os = "android")))]
+    #[cfg(target_family = "wasm")]
+    return rsx! { web_app::WebApp {} };
+    #[cfg(not(any(feature = "desktop", target_os = "android", target_family = "wasm")))]
     rsx! {}
 }
