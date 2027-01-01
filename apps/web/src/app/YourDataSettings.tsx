@@ -170,8 +170,8 @@ export function MoveMyMessages() {
     <section className="nu-your-data__section" data-nu-role="your-data-move">
       <h3 className="nu-your-data__heading">Move my messages</h3>
       <p className="nu-field__hint">
-        For moving to the new Purrlor. Everything else comes over by itself, but your direct messages and encrypted
-        channels can only be read here, with your keys.{' '}
+        For moving to the new Purrlor. Its server brings the rest over by itself, but not your direct messages and groups,
+        what is in no Space, or what is encrypted: only you can bring those.{' '}
         {OLD_VERSION
           ? 'This reads them and takes them to the new Purrlor, where only you can open them. Leave this page open until it goes there.'
           : 'This puts them in one file, which you open in the new Purrlor under Settings → Messages.'}
@@ -211,7 +211,7 @@ export function MoveMyMessages() {
       {result && (
         <p className="nu-field__hint" role="status" data-nu-role="your-data-move-done">
           {result.counts.messages === 0
-            ? 'There are no direct messages or encrypted channels to move. '
+            ? 'There are no direct messages, groups or encrypted channels to move. '
             : `Done: ${plural(result.counts.messages, 'message', 'messages')} from ${plural(result.counts.talks, 'conversation', 'conversations')}${
                 includeFiles ? `, ${plural(result.counts.files, 'file', 'files')}` : ''
               }. `}

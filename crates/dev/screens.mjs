@@ -4158,7 +4158,7 @@ const parts = {
     const [fern] = talks;
     const later = pack({ id: randomUUID(), from: 'old.example', at: at + 90 * day, talks: [
       { ...fern, room: '!fern:old.example', messages: [{ ...fern.messages[0], text: 'Where is the **walnut**?' }, ...fern.messages.slice(1, 4), { at: at + day + 2000, by: 'Fern', text: '', files: [place(1, 'gone.mp4', 'text/plain')] }] },
-      { ...talks[1], room: '!den:old.example', messages: more },
+      { ...talks[1], dm: true, room: '!den:old.example', messages: more },
     ] });
     await page.reload();
     await page.locator('.shell').waitFor();
@@ -4194,6 +4194,7 @@ const parts = {
     assert(had.every((hash) => have.includes(hash)), 'what was here was not sent again');
     await talk('Den: secrets');
     await page.getByText('Line 3949 of the long talk').waitFor();
+    assert.equal(await page.locator('.channel.dm', { hasText: 'Den: secrets' }).locator('.avatar').count(), 1, 'the newer file says that it is a DM');
     await shot(page, 'old-again');
     for (let turn = 0; turn < 300 && !(await page.getByText('Line 0 of the long talk').count()); turn += 1) {
       await page.evaluate(() => document.querySelector('.scroller').scrollBy(0, -3000));

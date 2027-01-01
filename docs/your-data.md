@@ -32,8 +32,8 @@ with few messages from them is quick. Files are stored, not compressed (`zip.ts`
 
 ## Move my messages
 
-For moving to the rebuilt Purrlor: the DMs and encrypted channels, which its importer can't read, in one file with
-both sides of each conversation (`moveMessages.ts`). Edits are applied, deleted messages left out, and polls and
+For moving to the rebuilt Purrlor: what its importer doesn't bring, in one file with both sides of each conversation
+(`moveMessages.ts`). That is every room in no Space, and what is encrypted in the others. Edits are applied, deleted messages left out, and polls and
 stickers become text and pictures. In a channel that was encrypted later on, only the encrypted messages go in: the
 importer brings the others. `docs/importing.md` has the file's format.
 
