@@ -144,9 +144,17 @@ pub fn use_social() -> Social {
 pub fn about(action: &Action) -> Option<Id> {
     match *action {
         Action::PostCreate { post, .. } | Action::PostEdit { post, .. } | Action::PostAudience { post, .. } | Action::PostDelete { post } | Action::PostUnembed { post, .. } | Action::PostLike { post, .. } | Action::PostView { post }
-        | Action::CommentCreate { post, .. } | Action::CommentEdit { post, .. } | Action::CommentDelete { post, .. }
+        | Action::CommentCreate { post, .. } | Action::CommentEdit { post, .. } | Action::CommentDelete { post, .. } | Action::CommentLike { post, .. }
         | Action::PostHide { post, .. } | Action::NsfwMark { about: Reported::Post { post } | Reported::Comment { post, .. }, .. } => Some(post),
         _ => None,
+    }
+}
+
+/// What liking a comment does to it.
+pub fn like(comment: &mut Comment, liked: bool) {
+    if comment.liked != liked {
+        comment.liked = liked;
+        comment.likes = (comment.likes + if liked { 1 } else { -1 }).max(0);
     }
 }
 
@@ -380,6 +388,9 @@ impl Social {
                     for there in thread.comments.iter_mut().filter(|there| there.id == *comment) {
                         (there.text, there.edited) = (text.clone(), true);
                     }
+                }
+                Action::CommentLike { comment, liked, .. } => {
+                    thread.comments.iter_mut().filter(|there| there.id == *comment).for_each(|there| like(there, *liked));
                 }
                 Action::NsfwMark { about: Reported::Comment { comment, .. }, nsfw } => {
                     for there in thread.comments.iter_mut().filter(|there| there.id == *comment) {
@@ -740,7 +751,7 @@ mod tests {
 
     #[test]
     fn earlier_comments_stay_under_a_newer_page() {
-        let comment = |n| Comment { id: Id::new(), n, at: 0, by: post().by, text: String::new(), edited: false, reply: None, files: vec![], mentions: vec![], nsfw: false, nsfw_forced: false };
+        let comment = |n| Comment { likes: 0, liked: false, id: Id::new(), n, at: 0, by: post().by, text: String::new(), edited: false, reply: None, files: vec![], mentions: vec![], nsfw: false, nsfw_forced: false };
         let numbers = |all: Vec<Comment>| all.iter().map(|comment| comment.n).collect::<Vec<_>>();
         let had: Vec<_> = (1..=4).map(comment).collect();
         // The third was deleted, and one is new.

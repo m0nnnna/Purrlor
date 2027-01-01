@@ -2,11 +2,11 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use purrlor_core::{Pending, Status, now, protocol::{Action, Answer, Audience, Id, MAX_TEXT, Mentions, Permission, Person, Post, Query, Reported}};
+use purrlor_core::{Pending, Status, now, protocol::{Action, Answer, Audience, Id, MAX_TEXT, Mentions, Permission, Post, Query, Reported}};
 use serde_json::json;
 
 use crate::{
-    chat::Text, embeds::Embeds, files::Files, host, mentions::Marks, page, social::{Face, To, Who, allowed, audience_name, audiences, home, is_bare, profile_of, use_social, visiting, with_waiting},
+    chat::Text, people::FollowButton, embeds::Embeds, files::Files, host, mentions::Marks, page, social::{Face, To, Who, allowed, audience_name, audiences, home, is_bare, profile_of, use_social, visiting, with_waiting},
     state::{App, Ask, At, Open, use_app}, ui::{Dialog, Icon, Spinner}, video::{InPost, Player, views}, words, write::{Compose, Edit}, nsfw::{self, Plate, Tag, use_covers},
 };
 
@@ -140,37 +140,8 @@ fn Head(post: Rc<Post>, #[props(default)] follow: bool) -> Element {
                 }
             }
             if follow {
-                FollowPerson { key: "{post.by.account}", person: post.by.clone() }
+                FollowButton { key: "{post.by.account}", person: post.by.clone() }
             }
-        }
-    }
-}
-
-/// Follows whoever a video is by, or stops.
-#[component]
-fn FollowPerson(person: Person) -> Element {
-    let app = use_app();
-    let social = use_social();
-    let addresses = use_context::<crate::files::Addresses>();
-    let mut busy = use_signal(|| false);
-    use_effect(move || {
-        if (app.status)() == Status::Online && social.follows.read().is_none() {
-            social.load_follows(app, addresses);
-        }
-    });
-    let account = person.account;
-    let Some(following) = social.follows.read().as_ref().map(|follows| follows.people.iter().any(|there| there.account == account)) else { return rsx! {} };
-    rsx! {
-        button { class: if following { "wide follow" } else { "main follow" }, r#type: "button", disabled: busy(), "aria-pressed": if following { "true" } else { "false" },
-            onclick: move |_| {
-                let person = person.clone();
-                async move {
-                    busy.set(true);
-                    social.follow_person(app, person, !following).await;
-                    busy.set(false);
-                }
-            },
-            if following { "Following" } else { "Follow" }
         }
     }
 }
@@ -269,6 +240,9 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
                 p { class: "quoted-post gone", if visiting { "Something was shared that isn’t public. Sign in to see it." } else { "The original post isn't there any more, or isn't for you." } }
             }
         }
+        if full && likes > 0 && !visiting {
+            button { class: "link liked-by", r#type: "button", onclick: move |_| app.show(Open::Likes(id, None)), if likes == 1 { "Liked by 1 person" } else { "Liked by {likes} people" } }
+        }
         if visiting {
             Counts { id, likes, comments: post.comments, reposts: post.reposts }
         } else {
@@ -309,6 +283,9 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
                     span { class: "act", title: "Reposts", Icon { name: "repost" } span { "{post.reposts}" } }
                 }
                 Menu { label: "More", icon: "more",
+                    if likes > 0 {
+                        button { r#type: "button", onclick: move |_| app.show(Open::Likes(id, None)), "See who likes it" }
+                    }
                     button { r#type: "button", onclick: move |_| { page::call("copy", &[json!(format!("{}{}", host::origin(), At::Post(id).path()))]); app.say("Copied."); }, "Copy the link" }
                     if may_edit {
                         button {

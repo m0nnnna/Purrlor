@@ -27,6 +27,7 @@ mod hooks;
 mod host;
 #[cfg(all(feature = "desktop", not(target_family = "wasm")))]
 mod installed;
+mod likes;
 mod live;
 mod manage;
 mod marks;

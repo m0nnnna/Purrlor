@@ -120,7 +120,7 @@ pub async fn route_query(app: &App, query: &Query) -> Result<Route> {
         Query::Invites { space } | Query::Bans { space } | Query::Audit { space, .. } | Query::DmKeys { space, .. } | Query::Voice { space, .. } | Query::Feed { feed: Feed::Space(space), .. } => of_space(app, *space).await,
         Query::Invite { server, .. } => Ok(to(app, server.as_deref())),
         Query::Feed { feed: Feed::Person(person), .. } | Query::Guestbook { account: person, .. } => of_person(app, *person).await,
-        Query::Post { post } | Query::Comments { post, .. } => of_post(app, *post).await,
+        Query::Post { post } | Query::Comments { post, .. } | Query::Likes { post, .. } => of_post(app, *post).await,
         Query::Profile { name } => Ok(match app.stored_name(name).split_once(':') {
             Some((_, server)) => to(app, Some(server)),
             None => Route::Here,
@@ -130,7 +130,7 @@ pub async fn route_query(app: &App, query: &Query) -> Result<Route> {
 }
 
 pub fn may_ask(query: &Query) -> bool {
-    matches!(query, Query::Reports { space: Some(_), .. } | Query::Webhooks { .. } | Query::Words { .. } | Query::Message { .. } | Query::Pins { .. } | Query::Thread { .. } | Query::Threads { .. } | Query::Invites { .. } | Query::Bans { .. } | Query::Audit { .. } | Query::DmKeys { .. } | Query::Voice { .. } | Query::Invite { .. } | Query::Post { .. } | Query::Comments { .. } | Query::Profile { .. } | Query::Guestbook { .. }
+    matches!(query, Query::Reports { space: Some(_), .. } | Query::Webhooks { .. } | Query::Words { .. } | Query::Message { .. } | Query::Pins { .. } | Query::Thread { .. } | Query::Threads { .. } | Query::Invites { .. } | Query::Bans { .. } | Query::Audit { .. } | Query::DmKeys { .. } | Query::Voice { .. } | Query::Invite { .. } | Query::Post { .. } | Query::Comments { .. } | Query::Likes { .. } | Query::Profile { .. } | Query::Guestbook { .. }
         | Query::Feed { feed: Feed::Space(_) | Feed::Person(_), .. })
 }
 
@@ -371,6 +371,15 @@ async fn localised(app: &App, peer: &Peer, who: &Who, about: Option<Id>, answer:
             own_comments(app, &mut tx, peer, post, &mut comments).await?;
             comments.iter().for_each(|comment| opens.comment(comment));
             Answer::Comments { comments, more, files: opens.done() }
+        }
+        // Only for likes: nothing else that is answered so is asked of another server.
+        Answer::People { mut people, .. } => {
+            people.truncate(purrlor_protocol::LIKERS);
+            for person in &people {
+                news::store_person(app, &mut tx, peer, person).await?;
+                opens.person(person);
+            }
+            Answer::People { people, files: opens.done() }
         }
         Answer::Profile { profile, .. } => {
             news::store_profile(app, &mut tx, peer, &profile).await?;

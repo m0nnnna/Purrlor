@@ -808,7 +808,7 @@ impl Engine {
                         // It goes once the server has said who is there now.
                     } else if failure.code.may_pass() {
                         self.later.insert(pending.seq, now + failure.wait.map_or(AGAIN, |ms| ms as i64));
-                    } else if matches!(pending.action, Action::MessageReact { .. } | Action::PollVote { .. } | Action::NotifyLevel { .. } | Action::SecuritySeen { .. } | Action::PostLike { .. } | Action::PostsSeen { .. } | Action::ActivitySeen { .. } | Action::PostView { .. } | Action::StorySeen { .. }) {
+                    } else if matches!(pending.action, Action::MessageReact { .. } | Action::PollVote { .. } | Action::NotifyLevel { .. } | Action::SecuritySeen { .. } | Action::PostLike { .. } | Action::CommentLike { .. } | Action::PostsSeen { .. } | Action::ActivitySeen { .. } | Action::PostView { .. } | Action::StorySeen { .. }) {
                         // There is nothing of theirs to keep, and nowhere to show it.
                         self.store.unqueue(pending.seq)?;
                     } else {

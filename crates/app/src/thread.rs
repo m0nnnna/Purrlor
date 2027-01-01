@@ -4,7 +4,7 @@ use purrlor_core::{Pending, Status, now, protocol::{Action, Answer, Audience, Co
 use serde_json::json;
 
 use crate::{
-    card::{Card, Menu, Refused, marks}, chat::Text, nsfw::{self, Plate, Tag}, files::{self, Files}, page, social::{Face, To, Who, about, allowed, profile_of, timed_out, use_social, with_waiting}, system,
+    card::{Card, Menu, Refused, marks}, chat::Text, nsfw::{self, Plate, Tag}, files::{self, Files}, page, social::{like, Face, To, Who, about, allowed, profile_of, timed_out, use_social, with_waiting}, system,
     state::{Ask, Open, use_app}, ui::Icon, video::MoreFrom, words, write::{Edit, Writer},
 };
 
@@ -106,6 +106,7 @@ pub fn PostPage(id: Id) -> Element {
         match &pending.action {
             Action::CommentDelete { comment, .. } => comments.retain(|there| there.id != *comment),
             Action::CommentEdit { comment, text, .. } => comments.iter_mut().filter(|there| there.id == *comment).for_each(|there| (there.text, there.edited) = (text.clone(), true)),
+            Action::CommentLike { comment, liked, .. } => comments.iter_mut().filter(|there| there.id == *comment).for_each(|there| like(there, *liked)),
             Action::NsfwMark { about: Reported::Comment { comment, .. }, nsfw } => comments.iter_mut().filter(|there| there.id == *comment).for_each(|there| there.nsfw = *nsfw),
             _ => {}
         }
@@ -135,7 +136,7 @@ pub fn PostPage(id: Id) -> Element {
                     ul {
                         for comment in comments {
                             CommentRow {
-                                key: "{comment.id}", post: id, refused: refused(comment.id), mine: me == Some(comment.by.account), may, moderates, delete: moderates || me == Some(comment.by.account),
+                                key: "{comment.id}", post: id, react: comment.liked || allowed(app, audience, Permission::MessageReact), refused: refused(comment.id), mine: me == Some(comment.by.account), may, moderates, delete: moderates || me == Some(comment.by.account),
                                 comment,
                                 onreply: move |to| {
                                     replying.set(Some(to));
@@ -179,13 +180,14 @@ pub fn PostPage(id: Id) -> Element {
 }
 
 #[component]
-fn CommentRow(post: Id, comment: Comment, refused: Option<Pending>, mine: bool, may: bool, moderates: bool, delete: bool, onreply: EventHandler<(Id, String)>) -> Element {
+fn CommentRow(post: Id, comment: Comment, react: bool, refused: Option<Pending>, mine: bool, may: bool, moderates: bool, delete: bool, onreply: EventHandler<(Id, String)>) -> Element {
     let app = use_app();
     let social = use_social();
     let mut editing = use_signal(|| false);
     let mut mark = use_signal(|| false);
     let covers = nsfw::use_covers();
     let id = comment.id;
+    let (liked, likes) = (comment.liked, comment.likes);
     let covered = covers.over(id, comment.nsfw, mine);
     let (marked, for_me) = (comment.nsfw, covers.is_mine(id));
     let may_mark = moderates || (mine && !comment.nsfw_forced);
@@ -193,6 +195,7 @@ fn CommentRow(post: Id, comment: Comment, refused: Option<Pending>, mine: bool, 
     let by = comment.by.clone();
     let name = crate::social::called(&by);
     let ask = Ask { title: "Delete this comment?".into(), text: "It is gone for everyone and can't be brought back.".into(), yes: "Delete it".into(), action: Action::CommentDelete { post, comment: id } };
+    let heart = if likes > 0 { format!("Like the comment of {name}, {likes}") } else { format!("Like the comment of {name}") };
     let answered = comment.reply.as_ref().map(|reply| crate::social::called(&reply.by));
     rsx! {
         li { class: "comment", "data-comment": "{id}",
@@ -239,10 +242,21 @@ fn CommentRow(post: Id, comment: Comment, refused: Option<Pending>, mine: bool, 
                 }
             }
             div { class: "on-it",
+                button { class: "act like", r#type: "button", disabled: !react, "data-on": if liked { "true" }, "aria-pressed": if liked { "true" } else { "false" },
+                    title: if liked { "Take back your like" } else { "Like" }, "aria-label": "{heart}",
+                    onclick: move |_| social.act(app, Action::CommentLike { post, comment: id, liked: !liked }),
+                    Icon { name: "heart" }
+                    if likes > 0 {
+                        span { "{likes}" }
+                    }
+                }
                 if may {
                     button { class: "link", r#type: "button", "aria-label": "Answer {name}", onclick: move |_| onreply.call((id, name.clone())), "Answer" }
                 }
                 Menu { label: "Comment", icon: "more",
+                    if likes > 0 {
+                        button { r#type: "button", onclick: move |_| app.show(Open::Likes(post, Some(id))), "See who likes it" }
+                    }
                     if mine && may {
                         button { r#type: "button", onclick: move |_| { mark.set(marked); editing.set(true); }, "Edit" }
                     }

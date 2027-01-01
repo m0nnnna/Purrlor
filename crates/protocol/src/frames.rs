@@ -492,6 +492,8 @@ pub enum Action as ReadAction {
     PostUnembed { post: Id, url: String },
     #[serde(rename = "post.like")]
     PostLike { post: Id, liked: bool },
+    #[serde(rename = "comment.like")]
+    CommentLike { post: Id, comment: Id, liked: bool },
     /// `reply` is the comment it answers.
     #[serde(rename = "comment.create")]
     CommentCreate {
@@ -616,7 +618,7 @@ impl Action {
     pub fn post(&self) -> Option<Id> {
         match *self {
             Self::PostEdit { post, .. } | Self::PostAudience { post, .. } | Self::PostDelete { post } | Self::PostUnembed { post, .. } | Self::PostLike { post, .. } | Self::PostView { post }
-            | Self::CommentCreate { post, .. } | Self::CommentEdit { post, .. } | Self::CommentDelete { post, .. }
+            | Self::CommentCreate { post, .. } | Self::CommentEdit { post, .. } | Self::CommentDelete { post, .. } | Self::CommentLike { post, .. }
             | Self::PostHide { post, .. } | Self::NsfwMark { about: Reported::Post { post } | Reported::Comment { post, .. }, .. } => Some(post),
             _ => None,
         }
@@ -786,6 +788,13 @@ pub enum Query {
     /// Comments before this one.
     #[serde(rename = "comments")]
     Comments { post: Id, before: i64 },
+    /// Who likes a post, or a comment of it, the latest first. Answered as people.
+    #[serde(rename = "likes")]
+    Likes {
+        post: Id,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        comment: Option<Id>,
+    },
     /// By name, with or without the server.
     #[serde(rename = "profile")]
     Profile { name: String },

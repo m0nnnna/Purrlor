@@ -5,7 +5,7 @@ use serde_json::json;
 
 use crate::{
     around, builder::EditProfile, call::{CallBar, ChooseSource, Inside, TalkKey, use_voice}, card::{AudienceWindow, RepostWindow}, chat::Chat, dms::{DmPeople, Dms, KeysWindow, NewDm, NoDm}, forward::Forward, feed::SocialScreen, files::Viewer, host, golive::{self, AirBar, EndAsk, GoLive}, home::Home, live, me::Me, members::{Members, MemberCard}, notify::{ChannelNotify, SecurityAlert, use_notify}, old::{self, Bringing, OLD_APP, OldList, OldTalkView, use_beside}, page,
-    manage::{Manage, Part}, marks::Pins, nsfw, people, profile::Following, reports::{ReportWindow, Reports}, saved::{self, SavedMessages}, search::Search, social, space::{ChannelSettings, SpaceSettings},
+    manage::{Manage, Part}, likes::LikedBy, marks::Pins, nsfw, people, profile::Following, reports::{ReportWindow, Reports}, saved::{self, SavedMessages}, search::Search, social, space::{ChannelSettings, SpaceSettings},
     state::{Ask, At, Open, Watching, invite_in, may, provide_crowd, use_app}, stories::{NewStory, StoryViewer}, ui::{Avatar, Dialog, Field, Icon, Pick, Spinner, Switch}, video::{Edit as EditVideo, Upload}, words,
 };
 
@@ -155,6 +155,7 @@ pub fn Shell() -> Element {
             Some(Open::Audience(post)) => rsx! { AudienceWindow { key: "{post.id}", post } },
             Some(Open::EditProfile) => rsx! { EditProfile {} },
             Some(Open::Following) => rsx! { Following {} },
+            Some(Open::Likes(post, comment)) => rsx! { LikedBy { post, comment } },
             Some(Open::Upload) => rsx! { Upload {} },
             Some(Open::EditVideo(post)) => rsx! { EditVideo { key: "{post.id}", post } },
             Some(Open::NewStory) => rsx! { NewStory {} },

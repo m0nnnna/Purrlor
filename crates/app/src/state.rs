@@ -194,6 +194,8 @@ pub enum Open {
     EditProfile,
     /// Who and which Spaces one follows.
     Following,
+    /// Who liked a post, or a comment of it.
+    Likes(Id, Option<Id>),
     /// Putting a video on WATCH.
     Upload,
     /// Changing a video of one's own.

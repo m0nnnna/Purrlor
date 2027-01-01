@@ -96,3 +96,32 @@ pub fn Nickname(space: Id, account: Id, now: String, mine: bool) -> Element {
         }
     }
 }
+
+/// Follows someone, or stops.
+#[component]
+pub fn FollowButton(person: purrlor_core::protocol::Person) -> Element {
+    let app = use_app();
+    let social = crate::social::use_social();
+    let addresses = use_context::<crate::files::Addresses>();
+    let mut busy = use_signal(|| false);
+    use_effect(move || {
+        if (app.status)() == purrlor_core::Status::Online && social.follows.read().is_none() {
+            social.load_follows(app, addresses);
+        }
+    });
+    let account = person.account;
+    let Some(following) = social.follows.read().as_ref().map(|follows| follows.people.iter().any(|there| there.account == account)) else { return rsx! {} };
+    rsx! {
+        button { class: if following { "wide follow" } else { "main follow" }, r#type: "button", disabled: busy(), "aria-pressed": if following { "true" } else { "false" },
+            onclick: move |_| {
+                let person = person.clone();
+                async move {
+                    busy.set(true);
+                    social.follow_person(app, person, !following).await;
+                    busy.set(false);
+                }
+            },
+            if following { "Following" } else { "Follow" }
+        }
+    }
+}

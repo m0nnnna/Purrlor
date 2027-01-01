@@ -798,6 +798,9 @@ is written once (`seen!` in `server/src/posts.rs`). A post one can't see is `not
 - `post.delete { post }` takes its comments, files and bare reposts along. The author can, also when they have left the Space;
   in a Space whoever has `message.delete` (it is in the audit log); elsewhere an admin of the server, for a post
   they can see. A deleted ID is remembered for 30 days, so that one sent again late doesn't come back.
+- `comment.like { post, comment, liked }`, by whom `post.like` would be allowed. `get likes { post, comment? }` says who likes a post or
+  a comment of it, the latest 100 first, to anyone who can see the post, and is answered as `people`. A like of a comment is
+  told to its author: `like` with the comment as `about`.
 - `comment.create { post, comment, text, reply?, files }`, `comment.edit`, `comment.delete`: up to 2,000
   characters. A post's author may delete any comment on it.
 - `follow.person { account, following }` and `follow.space { space, following }`. Leaving a Space ends the latter.

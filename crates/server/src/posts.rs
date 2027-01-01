@@ -1,7 +1,7 @@
 //! Reading posts: feeds, comments, profiles, and who hears of what. `docs/protocol.md`, "Posts and feeds".
 use std::{collections::{BTreeMap, HashMap}, sync::Arc};
 
-use purrlor_protocol::{Activity, Address, Addresses, Answer, Answered, Audience, COMMENTS, Code, Comment, Embed, Feed, File, Happened, Id, MAX_FOLLOWS, POSTS, PageBlock, PageStyle, Person, Post, PostsAt, Profile, Video, decode, text};
+use purrlor_protocol::{Activity, Address, Addresses, Answer, Answered, Audience, COMMENTS, Code, Comment, Embed, Feed, File, Happened, Id, LIKERS, MAX_FOLLOWS, POSTS, PageBlock, PageStyle, Person, Post, PostsAt, Profile, Video, decode, text};
 use sqlx::{FromRow, PgConnection, types::Uuid};
 
 use crate::{App, actions::list, auth::sessions::Who, error::Result, hub::Wire, log::now, media, pages, read::{self, FITS, Here}};
@@ -330,6 +330,8 @@ struct CommentRow {
     to_name: Option<String>,
     to_display: Option<String>,
     to_avatar: Option<String>,
+    likes: i64,
+    liked: bool,
     nsfw: bool,
     nsfw_forced: bool,
 }
@@ -339,7 +341,7 @@ struct CommentRow {
 /// they can see the post.
 async fn some_comments(app: &App, db: &mut PgConnection, viewer: Id, post: Id, before: i64) -> Result<(Vec<Comment>, bool)> {
     let mut rows: Vec<CommentRow> = sqlx::query_as(concat!(
-        "select c.*, a.name, o.display, o.avatar, t.account as to_account, ta.name as to_name, tp.display as to_display, tp.avatar as to_avatar
+        "select c.*, exists (select from comment_likes l where l.comment = c.id and l.account = $4) as liked, a.name, o.display, o.avatar, t.account as to_account, ta.name as to_name, tp.display as to_display, tp.avatar as to_avatar
          from comments c join accounts a on a.id = c.account left join profiles o on o.account = c.account
          left join comments t on t.id = c.reply left join accounts ta on ta.id = t.account left join profiles tp on tp.account = t.account
          where c.post = $1 and c.n < $2 and ", heeds!("$4", "c.account"), " order by c.n desc limit $3",
@@ -349,7 +351,7 @@ async fn some_comments(app: &App, db: &mut PgConnection, viewer: Id, post: Id, b
     let comment = |row: CommentRow| {
         let to = row.to_account.zip(row.to_name).map(|(account, name)| Someone { account, name, display: row.to_display, avatar: row.to_avatar });
         let reply = row.reply.zip(to).map(|(comment, to)| Answered { comment: Id(comment), by: to.person(app) });
-        Comment { id: Id(row.id), n: row.n, at: row.at, by: row.by.person(app), text: row.text, edited: row.edited, reply, files: list(row.files), mentions: list(row.mentions), nsfw: row.nsfw || row.nsfw_forced, nsfw_forced: row.nsfw_forced }
+        Comment { id: Id(row.id), n: row.n, at: row.at, by: row.by.person(app), text: row.text, edited: row.edited, reply, files: list(row.files), mentions: list(row.mentions), likes: row.likes, liked: row.liked, nsfw: row.nsfw || row.nsfw_forced, nsfw_forced: row.nsfw_forced }
     };
     Ok((rows.into_iter().rev().map(comment).collect(), more))
 }
@@ -376,6 +378,22 @@ pub async fn comments(app: &App, db: &mut PgConnection, who: &Who, post: Id, bef
     let mut opens = Opens::new(app, who.account);
     comments.iter().for_each(|comment| opens.comment(comment));
     Ok(Answer::Comments { comments, more, files: opens.done() })
+}
+
+/// Who likes a post or one of its comments, the latest first.
+pub async fn likes(app: &App, db: &mut PgConnection, who: &Who, post: Id, comment: Option<Id>) -> Result<Answer> {
+    if !sees(db, who.account, post).await? {
+        return Err(Code::NotFound.into());
+    }
+    let query = match comment {
+        None => concat!("select a.id as account, a.name, o.display, o.avatar from post_likes l join accounts a on a.id = l.account left join profiles o on o.account = a.id where l.post = $1 and $2::uuid is null and ", heeds!("$3", "l.account"), " order by l.at desc, a.id limit $4"),
+        Some(_) => concat!("select a.id as account, a.name, o.display, o.avatar from comment_likes l join comments c on c.id = l.comment join accounts a on a.id = l.account left join profiles o on o.account = a.id where c.post = $1 and c.id = $2 and ", heeds!("$3", "l.account"), " order by l.at desc, a.id limit $4"),
+    };
+    let rows: Vec<Someone> = sqlx::query_as(query).bind(post.0).bind(comment.map(|id| id.0)).bind(who.account.0).bind(LIKERS as i64).fetch_all(db).await?;
+    let people: Vec<Person> = rows.into_iter().map(|row| row.person(app)).collect();
+    let mut opens = Opens::new(app, who.account);
+    people.iter().for_each(|person| opens.person(person));
+    Ok(Answer::People { people, files: opens.done() })
 }
 
 #[derive(FromRow)]

@@ -926,3 +926,42 @@ async fn one_post_is_on_top_of_a_profile(db: PgPool) {
     mochi.ok(Action::PostDelete { post: second }).await;
     assert_eq!(pinned(mochi.profile("mochi").await.unwrap()), None);
 }
+
+#[sqlx::test]
+async fn comments_are_liked_and_it_shows_by_whom(db: PgPool) {
+    let Den { server: _server, space, mut mochi, mut luna, mut tofu } = den(db).await;
+    let post = mochi.post(Audience::Public, "hi").await;
+    let comment = luna.comment(post, "purr", None).await;
+    let like = |liked| Action::CommentLike { post, comment, liked };
+    for cat in [&mut mochi, &mut tofu] {
+        cat.ok(like(true)).await;
+        cat.ok(like(true)).await;
+    }
+    let counts = |comments: Vec<Comment>| (comments[0].likes, comments[0].liked);
+    assert_eq!(counts(mochi.one(post).await.unwrap().1), (2, true));
+    assert_eq!(counts(luna.one(post).await.unwrap().1), (2, false));
+    let told: Vec<_> = luna.activity().await.into_iter().map(|one| (one.what, one.about, one.text)).collect();
+    assert_eq!(told, [(Happened::Like, Some(comment), "purr".to_owned()), (Happened::Like, Some(comment), "purr".into())]);
+    mochi.ok(Action::PostLike { post, liked: true }).await;
+    luna.ok(Action::PostLike { post, liked: true }).await;
+    luna.ok(Action::PostLike { post, liked: false }).await;
+    async fn likers(cat: &mut Cat, post: Id, comment: Option<Id>) -> Result<Vec<String>, Code> {
+        cat.live.get(Query::Likes { post, comment }).await.map(|answer| match answer {
+            Answer::People { people, .. } => people.into_iter().map(|person| person.name).collect(),
+            other => panic!("{other:?}"),
+        })
+    }
+    assert_eq!(likers(&mut luna, post, Some(comment)).await.unwrap(), [tofu.name.clone(), mochi.name.clone()], "the latest first");
+    assert_eq!(likers(&mut luna, post, None).await.unwrap(), [mochi.name.clone()]);
+    mochi.ok(like(false)).await;
+    assert_eq!((counts(mochi.one(post).await.unwrap().1), luna.activity().await.len()), ((1, false), 1));
+    luna.ok(Action::PersonBlock { account: tofu.id, blocked: true }).await;
+    assert_eq!(likers(&mut luna, post, Some(comment)).await.unwrap(), [""; 0]);
+    assert_eq!(tofu.no(Action::CommentLike { post, comment: Id::new(), liked: true }).await, Code::NotFound);
+    // Who can't see the post can neither like what is under it nor learn who did.
+    let hidden = mochi.post(Audience::Space(space), "ours").await;
+    let under = luna.comment(hidden, "yes", None).await;
+    assert_eq!(tofu.no(Action::CommentLike { post: hidden, comment: under, liked: true }).await, Code::NotFound);
+    assert_eq!(likers(&mut tofu, hidden, Some(under)).await, Err(Code::NotFound));
+    assert_eq!(likers(&mut luna, post, Some(under)).await.unwrap(), [""; 0], "a comment of another post");
+}

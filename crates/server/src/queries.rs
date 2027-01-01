@@ -146,6 +146,7 @@ pub async fn answer(app: &App, who: &Who, query: Query) -> Result<Answer> {
         Query::StreamSetup {} => streams::setup(app, &mut db, who).await,
         Query::StreamMuted {} => streams::muted(app, &mut db, who).await,
         Query::Post { post } => posts::one(app, &mut db, who, post).await,
+        Query::Likes { post, comment } => posts::likes(app, &mut db, who, post, comment).await,
         Query::Comments { post, before } => posts::comments(app, &mut db, who, post, before).await,
         Query::Profile { name } => posts::profile(app, &mut db, who, &name).await,
         Query::People { accounts } => posts::people(app, &mut db, who, &accounts).await,

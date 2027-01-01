@@ -12,6 +12,8 @@ pub const MAX_COMMENT: usize = 2000;
 /// Posts in one page of a feed, and comments in one page of a post.
 pub const POSTS: usize = 20;
 pub const COMMENTS: usize = 50;
+/// People an answer about likes names at most.
+pub const LIKERS: usize = 100;
 /// Of a profile, in characters.
 pub const MAX_DISPLAY: usize = 50;
 pub const MAX_BIO: usize = 500;
@@ -290,11 +292,20 @@ pub struct Comment {
     pub files: Vec<File>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mentions: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub likes: i64,
+    /// This person likes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub liked: bool,
     /// As of a post.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nsfw: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nsfw_forced: bool,
+}
+
+fn is_none(count: &i64) -> bool {
+    *count == 0
 }
 
 /// What opens the files of an answer, so that nobody has to ask again.

@@ -5,8 +5,9 @@ use serde_json::json;
 
 use crate::{files, page::use_page, social::{Face, To, called, use_social}, state::{At, use_app}, words};
 
-fn did(what: Happened) -> &'static str {
+fn did(what: Happened, comment: bool) -> &'static str {
     match what {
+        Happened::Like if comment => "liked your comment",
         Happened::Like => "liked your post",
         Happened::Repost => "reposted your post",
         Happened::Comment => "commented on your post",
@@ -147,7 +148,7 @@ fn Row(one: Activity, new: bool) -> Element {
                 Face { person: one.by.clone() }
                 span {
                     b { {called(&one.by)} }
-                    " @{crate::social::handle(&one.by.name, &crate::social::home(app))} {did(one.what)}"
+                    " @{crate::social::handle(&one.by.name, &crate::social::home(app))} {did(one.what, one.about.is_some())}"
                     if !words.is_empty() {
                         small { "{words}" }
                     }

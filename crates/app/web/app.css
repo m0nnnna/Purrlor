@@ -550,6 +550,7 @@ a.who-wrote:hover b { text-decoration: underline; }
 .comment .by { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; color: var(--faint); font-size: 13px; }
 .comment .by .who-wrote { color: var(--text); font-size: 15px; }
 .comment .about { color: var(--faint); font-size: 13px; }
+.liked-by { align-self: start; margin-top: 8px; font-size: 13px; }
 .on-it { display: flex; align-items: center; gap: 4px; }
 
 .profile { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 0 14px; padding-bottom: 14px; }

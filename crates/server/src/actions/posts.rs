@@ -528,7 +528,7 @@ impl Doing<'_> {
             let gone = sqlx::query("delete from post_likes where post = $1 and account = $2").bind(id.0).bind(me).execute(self.write.db()).await?;
             if gone.rows_affected() > 0 {
                 sqlx::query("update posts set likes = likes - 1 where id = $1").bind(id.0).execute(self.write.db()).await?;
-                sqlx::query("delete from activity where post = $1 and by = $2 and what = 'like'").bind(id.0).bind(me).execute(self.write.db()).await?;
+                sqlx::query("delete from activity where post = $1 and by = $2 and what = 'like' and comment is null").bind(id.0).bind(me).execute(self.write.db()).await?;
                 self.write.jobs.push(Job::Unseen(Id(there.account)));
             }
             return self.done().await;
@@ -541,6 +541,33 @@ impl Doing<'_> {
         if new.rows_affected() > 0 {
             sqlx::query("update posts set likes = likes + 1 where id = $1").bind(id.0).execute(self.write.db()).await?;
             self.happened(Happened::Like, &[there.account], id, None, None).await?;
+        }
+        self.done().await
+    }
+
+    pub(super) async fn comment_like(&mut self, post: Id, id: Id, liked: bool) -> Done {
+        let (_, here) = self.visible(post).await?;
+        let me = self.who.account.0;
+        let by: Option<Uuid> = sqlx::query_scalar("select account from comments where id = $1 and post = $2").bind(id.0).bind(post.0).fetch_optional(self.write.db()).await?;
+        let by = by.ok_or(Code::NotFound)?;
+        if !liked {
+            let gone = sqlx::query("delete from comment_likes where comment = $1 and account = $2").bind(id.0).bind(me).execute(self.write.db()).await?;
+            if gone.rows_affected() > 0 {
+                sqlx::query("update comments set likes = likes - 1 where id = $1").bind(id.0).execute(self.write.db()).await?;
+                sqlx::query("delete from activity where comment = $1 and by = $2 and what = 'like'").bind(id.0).bind(me).execute(self.write.db()).await?;
+                self.write.jobs.push(Job::Unseen(Id(by)));
+            }
+            return self.done().await;
+        }
+        if let Some(here) = &here {
+            here.need(Permission::MessageReact, None)?;
+        }
+        self.not_blocked(by).await?;
+        let at = self.write.at;
+        let new = sqlx::query("insert into comment_likes (comment, account, at) values ($1, $2, $3) on conflict do nothing").bind(id.0).bind(me).bind(at).execute(self.write.db()).await?;
+        if new.rows_affected() > 0 {
+            sqlx::query("update comments set likes = likes + 1 where id = $1").bind(id.0).execute(self.write.db()).await?;
+            self.happened(Happened::Like, &[by], post, Some(id), None).await?;
         }
         self.done().await
     }

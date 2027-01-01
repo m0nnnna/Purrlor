@@ -1348,3 +1348,24 @@ async fn a_pinned_post_and_hashtags_of_elsewhere(db: PgPool) {
     let Ok(Answer::Profile { profile, .. }) = luna.live.get(name()).await else { panic!() };
     assert_eq!(profile.pinned, None);
 }
+
+#[sqlx::test]
+async fn comments_elsewhere_are_liked(db: PgPool) {
+    let two = Two::new(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let (post, comment) = (Id::new(), Id::new());
+    mochi.ok(Action::PostCreate { post, audience: Audience::Public, text: "hi".into(), files: vec![], repost: None, video: None, nsfw: false }).await;
+    let Ok(Answer::Profile { .. }) = luna.live.get(Query::Profile { name: "@mochi:purr.example".into() }).await else { panic!() };
+    let Ok(Answer::Feed { posts, .. }) = luna.live.get(Query::Feed { feed: Feed::Person(mochi.id), before: None, files: false, videos: false }).await else { panic!() };
+    assert_eq!(posts.len(), 1);
+    luna.ok(Action::CommentCreate { post, comment, text: "purr".into(), reply: None, files: vec![] }).await;
+    mochi.ok(Action::CommentLike { post, comment, liked: true }).await;
+    luna.ok(Action::CommentLike { post, comment, liked: true }).await;
+    let Ok(Answer::Post { comments, .. }) = luna.live.get(Query::Post { post }).await else { panic!() };
+    assert_eq!((comments[0].likes, comments[0].liked), (2, true));
+    let Ok(Answer::People { people, .. }) = luna.live.get(Query::Likes { post, comment: Some(comment) }).await else { panic!() };
+    assert_eq!(people.into_iter().map(|person| person.name).collect::<Vec<_>>(), [luna.name.clone(), mochi.name.clone()]);
+    let told = soon("she hears of it", || async { sqlx::query_scalar::<_, String>("select what from activity where about = $1 or comment = $1").bind(comment.0).fetch_optional(&two.meow.db).await.unwrap() }).await;
+    assert_eq!(told, "like");
+}

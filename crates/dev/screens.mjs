@@ -2099,6 +2099,40 @@ const parts = {
     await mira.locator('.members section[data-out] .member').filter({ hasText: 'nori' }).waitFor({ timeout: 15_000 });
   },
 
+  // Liking comments, and who liked what.
+  async likes() {
+    const ivy = await signUp('hedera');
+    await ivy.goto(`${origin}/everyone`);
+    await write(ivy, 'Who likes ivy?', 'Everyone');
+    await post(ivy, 'Who likes ivy?').waitFor();
+    await post(ivy, 'Who likes ivy?').getByRole('link', { name: 'Comments' }).click();
+    await ivy.getByPlaceholder('Write a comment').fill('I do');
+    await button(ivy, 'Send').click();
+    await ivy.locator('.comment:not(.unsent)', { hasText: 'I do' }).waitFor();
+    const oak = await signUp('quercus');
+    await oak.goto(ivy.url());
+    const heart = (page) => page.locator('.comment').getByRole('button', { name: /^Like the comment of hedera/ });
+    await heart(oak).click();
+    await oak.locator('.comment .like[data-on]', { hasText: '1' }).waitFor();
+    await post(oak, 'Who likes ivy?').getByRole('button', { name: /^Like/ }).first().click();
+    await button(oak, 'Liked by 1 person').waitFor();
+    await ivy.reload();
+    await ivy.locator('.comment .like:not([data-on])', { hasText: '1' }).waitFor();
+    await ivy.locator('.comment').getByRole('button', { name: 'Comment', exact: true }).click();
+    await button(ivy, 'See who likes it').click();
+    const window = ivy.locator('.dialog', { hasText: 'Liked by' });
+    await window.getByText('quercus').first().waitFor();
+    await shot(ivy, 'likes-window');
+    await window.getByRole('button', { name: 'Follow', exact: true }).click();
+    await window.getByRole('button', { name: 'Following', exact: true }).waitFor();
+    await ivy.keyboard.press('Escape');
+    await shot(ivy, 'likes-post');
+    await ivy.goto(`${origin}/activity`);
+    await ivy.getByText('liked your comment').waitFor();
+    await heart(oak).click();
+    await oak.locator('.comment .like:not([data-on])').waitFor();
+  },
+
   // Hashtags, looking for posts, and the one on top of a profile.
   async found() {
     const fern = await signUp('maidenhair');

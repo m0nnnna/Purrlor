@@ -422,13 +422,17 @@ async fn about_post(app: &App, account: Id, post: Id, from: i64, quiet: bool) ->
     let (by, count) = (app.stored_name(&newest.by.name), new.len());
     let title = if quiet {
         // Whoever likes it and reposts it is one person.
-        let did = if newest.what == Happened::Repost { "reposted" } else { "liked" };
-        let others = new.iter().filter(|each| each.what == newest.what && each.by.account != newest.by.account).map(|each| each.by.account).collect::<BTreeSet<_>>().len();
+        let did = match (newest.what, newest.about) {
+            (Happened::Repost, _) => "reposted your post",
+            (_, Some(_)) => "liked your comment",
+            _ => "liked your post",
+        };
+        let others = new.iter().filter(|each| each.what == newest.what && each.about.is_some() == newest.about.is_some() && each.by.account != newest.by.account).map(|each| each.by.account).collect::<BTreeSet<_>>().len();
         match others {
-            0 => format!("{by} {did} your post"),
-            1 => format!("{by} and 1 other {did} your post"),
-            99.. => format!("{by} and 99+ others {did} your post"),
-            _ => format!("{by} and {others} others {did} your post"),
+            0 => format!("{by} {did}"),
+            1 => format!("{by} and 1 other {did}"),
+            99.. => format!("{by} and 99+ others {did}"),
+            _ => format!("{by} and {others} others {did}"),
         }
     } else if count > 1 {
         format!("{} new on a post", if count >= 100 { "100+".into() } else { count.to_string() })

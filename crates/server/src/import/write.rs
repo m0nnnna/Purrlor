@@ -1118,14 +1118,26 @@ impl<'a> Writer<'a> {
                         self.tally.left("likes", self.missing(&event.by));
                         continue;
                     };
-                    let new = sqlx::query("insert into post_likes (post, account) values ($1, $2) on conflict do nothing").bind(post).bind(by).execute(&mut *self.db).await?;
+                    let new = sqlx::query("insert into post_likes (post, account, at) values ($1, $2, $3) on conflict do nothing").bind(post).bind(by).bind(event.at).execute(&mut *self.db).await?;
                     if new.rows_affected() == 0 {
                         self.tally.left("likes", "made twice");
                     }
                 }
                 "xyz.nekous.comment_like" => {
                     self.tally.found("likes of comments", 1);
-                    self.tally.left("likes of comments", "comments can't be liked here");
+                    let Some(comment) = event.content["xyz.nekous.comment"].as_str().filter(|comment| made.contains(comment)).map(uuid) else {
+                        self.tally.left("likes of comments", "of comments that are gone");
+                        continue;
+                    };
+                    let Some(by) = self.local(&event.by) else {
+                        self.tally.left("likes of comments", self.missing(&event.by));
+                        continue;
+                    };
+                    let new = sqlx::query("insert into comment_likes (comment, account, at) values ($1, $2, $3) on conflict do nothing").bind(comment).bind(by).bind(event.at).execute(&mut *self.db).await?;
+                    if new.rows_affected() == 0 {
+                        self.tally.left("likes of comments", "made twice");
+                    }
+                    sqlx::query("update comments set likes = likes + $2 where id = $1").bind(comment).bind(new.rows_affected() as i64).execute(&mut *self.db).await?;
                 }
                 COMMENT => {
                     self.tally.found("comments", 1);
@@ -1159,7 +1171,7 @@ impl<'a> Writer<'a> {
 
     /// Counts what is here now, from the tables themselves.
     async fn count(&mut self) -> Result<()> {
-        const HERE: [(&str, &str); 17] = [
+        const HERE: [(&str, &str); 18] = [
             ("accounts", "select count(*) from old_people"),
             ("Spaces", "select count(*) from old_spaces"),
             ("members", "select count(*) from members m join old_spaces o on o.space = m.space"),
@@ -1174,6 +1186,7 @@ impl<'a> Writer<'a> {
             ("comments", "select count(*) from comments c join posts p on p.id = c.post join old_people o on o.account = p.account"),
             ("follows", "select count(*) from follows f join old_people o on o.account = f.account"),
             ("blocks", "select count(*) from blocks b join old_people o on o.account = b.account"),
+            ("likes of comments", "select count(*) from comment_likes l join comments c on c.id = l.comment join posts p on p.id = c.post join old_people o on o.account = p.account"),
             ("webhooks", "select count(*) from webhooks w join channels c on c.id = w.channel join old_spaces o on o.space = c.space"),
             ("saved messages", "select count(*) from saved s join old_people o on o.account = s.account"),
             ("files", "select count(*) from old_files where address = any($1)"),

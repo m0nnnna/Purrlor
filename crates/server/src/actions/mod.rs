@@ -248,6 +248,7 @@ impl Doing<'_> {
             Action::PostDelete { post } => self.post_delete(post).await,
             Action::PostUnembed { post, url } => self.post_unembed(post, url).await,
             Action::PostLike { post, liked } => self.post_like(post, liked).await,
+            Action::CommentLike { post, comment, liked } => self.comment_like(post, comment, liked).await,
             Action::CommentCreate { post, comment, text, reply, files } => self.comment_create(post, comment, text, reply, files).await,
             Action::CommentEdit { post, comment, text } => self.comment_edit(post, comment, text).await,
             Action::CommentDelete { post, comment } => self.comment_delete(post, comment).await,
