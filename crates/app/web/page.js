@@ -188,7 +188,23 @@ window.purrlor = (() => {
     };
     // Once this frame is painted: new rows are made then, and the next frame only has to paint them.
     const soon = () => (frame ||= requestAnimationFrame(() => setTimeout(look)));
+    // A long message opens and closes where it is, also at the very end. Closed from further down, its beginning comes
+    // back into view: what they were reading is gone.
+    let fold = null;
+    const unfold = (event) => {
+      const box = event.target.closest('.unfold')?.previousElementSibling;
+      if (box) fold = { box, high: box.offsetHeight, top: place(box) - list.scrollTop, at: performance.now() };
+    };
     const settle = () => {
+      if (fold && (!fold.box.isConnected || performance.now() - fold.at > 2000)) fold = null;
+      if (fold && fold.box.offsetHeight !== fold.high) {
+        list.scrollTop = place(fold.box) - (fold.box.offsetHeight > fold.high ? fold.top : Math.max(fold.top, 8));
+        fold = null;
+        pin(last() && end() - list.scrollTop < 2);
+        before = list.scrollTop;
+        remember();
+        return soon();
+      }
       // They may have scrolled since we last heard: that is theirs, and only the rest is ours to undo.
       const theirs = anchors ? 0 : before - list.scrollTop;
       // The row under the mouse changes with the first turn of the wheel, before we hear of the scrolling.
@@ -251,6 +267,8 @@ window.purrlor = (() => {
     sizes.observe(list.querySelector('.rows'));
     list.addEventListener('scroll', scrolled, { passive: true });
     list.addEventListener('wheel', wheel, { passive: true });
+    // Before Rust hears of it.
+    list.addEventListener('click', unfold, true);
     lists.set(id, {
       bottom: () => {
         pin(true);
@@ -271,6 +289,7 @@ window.purrlor = (() => {
       sizes.disconnect();
       list.removeEventListener('scroll', scrolled);
       list.removeEventListener('wheel', wheel);
+      list.removeEventListener('click', unfold, true);
       lists.delete(id);
     };
   }

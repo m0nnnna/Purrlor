@@ -4569,6 +4569,58 @@ const parts = {
     await sage.getByText('deleted the emote round').waitFor();
   },
 
+  /** A long message is shown in part, until someone wants all of it. Nothing jumps meanwhile. */
+  async folding() {
+    const yuzu = await signUp('yuzu');
+    await makeSpace(yuzu, 'Library');
+    const tale = (name, lines) => `${name} begins\n${Array.from({ length: lines }, (_, n) => `${name}, line ${n + 2}`).join('\n')}`;
+    await say(yuzu, tale('Short', 13));
+    await say(yuzu, tale('First', 40));
+    for (let n = 1; n <= 4; n++) await say(yuzu, `Between ${n}`);
+    await say(yuzu, Array.from({ length: 260 }, (_, n) => `word${n}`).join(' '));
+    await say(yuzu, tale('Last', 30));
+    await wait(1500);
+    for (const search of ['', '?ownanchor']) {
+      await yuzu.goto(origin + new URL(yuzu.url()).pathname + search);
+      await seen(yuzu, 'Last begins');
+      // The saved copy may still have one that was being sent.
+      await yuzu.locator('.row[data-sending]').first().waitFor({ state: 'detached' });
+      await wait(1000);
+      assert.equal(await message(yuzu, 'Short begins').locator('.fold').count(), 0);
+      assert.equal(await yuzu.locator('.fold[data-folded]').count(), 3);
+      assert.match(await message(yuzu, 'word1 ').locator('.unfold').textContent(), /^Show more \(260 words\)$/);
+      const end = () => yuzu.evaluate(() => { const list = document.querySelector('.scroller'); return Math.round(list.scrollHeight - list.clientHeight - list.scrollTop); });
+      await eventually(async () => (await end()) <= 2, 'at the end');
+      const top = (text) => message(yuzu, text).locator('.fold').evaluate((fold) => Math.round(fold.getBoundingClientRect().top));
+      // At the very end it opens downwards, from where it is.
+      const was = await top('Last begins');
+      await message(yuzu, 'Last begins').locator('.unfold').click();
+      await message(yuzu, 'Last begins').getByRole('button', { name: 'Show less' }).waitFor();
+      await wait(300);
+      assert.ok(Math.abs((await top('Last begins')) - was) <= 2, `it stays where it was ${search}: ${was}, now ${await top('Last begins')}`);
+      assert.ok((await end()) > 100, 'there is more of it below');
+      await yuzu.evaluate(() => { const list = document.querySelector('.scroller'); list.scrollTop = list.scrollHeight; });
+      await wait(300);
+      // Closed from its end, its beginning comes into view.
+      await message(yuzu, 'Last begins').locator('.unfold').click();
+      await message(yuzu, 'Last begins').locator('.fold[data-folded]').waitFor();
+      await wait(300);
+      const edge = await yuzu.evaluate(() => document.querySelector('.scroller').getBoundingClientRect().top);
+      assert.ok((await top('Last begins')) >= edge, `its beginning is there ${search}`);
+      if (!search) await shot(yuzu, 'folded');
+      // Further up, what is around it stays too.
+      await yuzu.mouse.move(5, 5);
+      await wait(100);
+      await message(yuzu, 'First begins').evaluate((row) => row.scrollIntoView({ block: 'center' }));
+      await wait(500);
+      const before = await top('First begins');
+      await message(yuzu, 'First begins').locator('.unfold').click();
+      await message(yuzu, 'First begins').getByRole('button', { name: 'Show less' }).waitFor();
+      await wait(300);
+      assert.ok(Math.abs((await top('First begins')) - before) <= 2, `this one too ${search}: ${before}, now ${await top('First begins')}`);
+    }
+  },
+
   /** A link's preview: read by the server, so that a reader's browser never asks the site. */
   async embeds() {
     const bay = await signUp('bay');

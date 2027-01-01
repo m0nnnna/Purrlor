@@ -647,7 +647,11 @@ pub fn Row(line: Line) -> Element {
                     } else if let Some(event) = message.marks.event {
                         Told { space: talk.space, event, Text { text: message.text.clone(), edited: message.edited, marks } }
                     } else if !message.text.is_empty() {
-                        Text { text: message.text.clone(), edited: message.edited, marks, who: called.clone(), onedited: move |()| app.show(Open::Versions(talk.space, talk.channel, id)) }
+                        {
+                            let words = long(&message.text);
+                            let text = rsx! { Text { text: message.text.clone(), edited: message.edited, marks, who: called.clone(), onedited: move |()| app.show(Open::Versions(talk.space, talk.channel, id)) } };
+                            match words { Some(words) => rsx! { Folding { words, {text} } }, None => text }
+                        }
                     }
                     if !message.files.is_empty() {
                         Files { files: message.files.clone() }
@@ -970,6 +974,25 @@ fn Sheet(message: Message, root: bool, adding: Signal<bool>, sheet: Signal<bool>
                 }
             }
         }
+    }
+}
+
+/// How many words a message has that is folded for its length: over 200 of them, or over 15 lines. Its text says so, and
+/// nothing is measured, so the list doesn't pay for it.
+fn long(text: &str) -> Option<usize> {
+    let long = text.bytes().filter(|byte| *byte == b'\n').count() >= 15 || (text.len() > 400 && text.split_whitespace().nth(200).is_some());
+    long.then(|| text.split_whitespace().count())
+}
+
+/// A message's text. A long one shows its beginning until someone wants the rest, so that it doesn't bury the others.
+/// `keep` in the page holds the list still meanwhile.
+#[component]
+fn Folding(words: usize, children: Element) -> Element {
+    let mut open = use_signal(|| false);
+    let words = if words >= 1000 { format!("{},{:03}", words / 1000, words % 1000) } else { words.to_string() };
+    rsx! {
+        div { class: "fold", "data-folded": if !open() { "true" }, {children} }
+        button { class: "link unfold", r#type: "button", "aria-expanded": open(), onclick: move |_| open.toggle(), if open() { "Show less" } else if words == "1" { "Show more (1 word)" } else { "Show more ({words} words)" } }
     }
 }
 
@@ -1393,5 +1416,17 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
         if polling() {
             NewPoll { space, channel, onclose: move |()| polling.set(false) }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::long;
+
+    #[test]
+    fn what_is_long_is_said_by_its_words() {
+        assert_eq!(long("Hello there"), None);
+        assert_eq!((long(&"cat ".repeat(200)), long(&"cat ".repeat(201))), (None, Some(201)));
+        assert_eq!((long(&["a"; 15].join("\n")), long(&["a"; 16].join("\n"))), (None, Some(16)));
     }
 }
