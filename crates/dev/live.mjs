@@ -936,6 +936,8 @@ const parts = {
     const loud = window.getByRole('switch', { name: 'Sound of the screen' }).or(window.getByLabel('Sound of the screen')).first();
     await loud.click();
     await eventually(async () => (await shared())[0] === 'audio live false,video live true', 'its sound is off');
+    // The bar knows it a moment before the server does.
+    await eventually(() => on.sql(`select count(*) from streams where id = '${on.id('kim')}' and ended is null`) === '1', 'the new stream is there');
     const current = on.id('kim');
     await button(window, 'Share another screen').click();
     await eventually(async () => (await shared()).length === 2 && (await shared())[0].includes('video ended'), 'the one before is let go');
