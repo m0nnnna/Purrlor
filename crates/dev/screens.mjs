@@ -4349,7 +4349,7 @@ const parts = {
     const long = Array.from({ length: 2450 }, (_, n) => ({ at: at + n * 60_000, by: n % 7 > 3 ? 'Bramble' : 'Fern', ...(n % 7 > 3 && { me: true }), text: `Line ${n} of the long talk` }));
     const talks = [
       { name: 'Fern', dm: true, people: ['Fern'], messages: [
-        { at, by: 'Fern', text: 'Where is the **acorn**?' },
+        { at, by: 'Fern', text: 'Where is the **acorn**?', reacted: [['🌰', ['Bramble', 'Fern']]] },
         { at: at + 1000, by: 'Bramble', me: true, text: '> Fern: Where is the **acorn**?\nUnder the stone', files: [place(0, 'map.png', 'image/png')] },
         { at: at + day, by: 'Fern', text: '', files: [place(1, 'notes.txt', 'text/plain')] },
         { at: at + day + 1000, by: 'Fern', text: 'And these', files: [place(2, 'torn.png', 'image/png')], lost: [] },
@@ -4418,6 +4418,7 @@ const parts = {
     await button(page, 'Save notes.txt').click();
     assert.equal(readFileSync(await (await saving).path(), 'utf8'), 'not a picture at all');
     assert.equal(await page.locator('.piece .day').count(), 2);
+    await page.locator('.piece .reaction[title="Bramble, Fern"]', { hasText: '🌰 2' }).waitFor();
     await shot(page, 'old-talk');
     // A long one, from its end back to its start, without a gap.
     await talk('Den: secrets');

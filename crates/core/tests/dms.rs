@@ -365,7 +365,7 @@ async fn what_was_brought_from_the_old_server(db: PgPool) {
     let server = serve(&db).await;
     let mochi = Cat::new(&server, "mochi").await;
     assert_eq!(mochi.client.old_shelf().await, Ok(None));
-    let (book, line) = (Id::new(), |text: &str| OldLine { at: 5, by: "Tom".into(), me: false, text: text.into(), files: vec![], lost: vec!["cat.mov".into()] });
+    let (book, line) = (Id::new(), |text: &str| OldLine { at: 5, by: "Tom".into(), me: false, text: text.into(), files: vec![], lost: vec!["cat.mov".into()], reacted: vec![("👍".into(), vec!["Tom".into()])] });
     let (first, second) = (old_id(book, 0, 0), old_id(book, 0, 1));
     assert!(first == old_id(book, 0, 0) && first != second && first != old_id(book, 1, 0));
     let piece = OldPiece { lines: vec![line("an old secret")] };

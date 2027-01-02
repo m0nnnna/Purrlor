@@ -82,6 +82,8 @@ struct BookLine {
     files: Vec<BookFile>,
     #[serde(default)]
     lost: Vec<String>,
+    #[serde(default)]
+    reacted: Vec<(String, Vec<String>)>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -336,6 +338,7 @@ impl Bringer {
                 }
                 if newer {
                     old.text.clone_from(&new.line.text);
+                    old.reacted.clone_from(&new.line.reacted);
                 }
                 Ok(old)
             }
@@ -387,7 +390,7 @@ impl Bringer {
         self.asked.set(Some(tell));
         page::call("bringPiece", &[json!(PICK), json!(talk), json!(piece)]);
         let lines = told.await.ok().and_then(Result::ok).ok_or(Code::BadRequest)?;
-        Ok(lines.into_iter().map(|BookLine { at, by, me, text, files: wanted, lost }| Line { line: OldLine { at, by, me, text, files: vec![], lost }, wanted }).collect())
+        Ok(lines.into_iter().map(|BookLine { at, by, me, text, files: wanted, lost, reacted }| Line { line: OldLine { at, by, me, text, files: vec![], lost, reacted }, wanted }).collect())
     }
 
     async fn piece(&mut self, talk: u32, piece: usize) -> Result<OldPiece, Stop> {
@@ -770,6 +773,13 @@ fn Page(piece: Shown, today: i64) -> Element {
                                 }
                                 for name in &line.lost {
                                     p { class: "text gone", "{name} didn't come along." }
+                                }
+                                if !line.reacted.is_empty() {
+                                    p { class: "reactions",
+                                        for (what, by) in &line.reacted {
+                                            span { class: "reaction", title: by.join(", "), "{what} {by.len()}" }
+                                        }
+                                    }
                                 }
                             }
                         }

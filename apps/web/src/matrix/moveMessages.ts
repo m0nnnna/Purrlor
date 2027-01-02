@@ -5,6 +5,9 @@ import { readChannelType } from './channelType';
 import { collectMedia, fetchMediaBytes, type MediaRef } from './dataExport';
 import { readFeedMarker } from './feed';
 import { isRedacted } from './ownEvents';
+import { isPollEndEvent, isPollResponseEvent, parsePollEnd, parsePollResponse, parsePollStart } from './polls';
+import { tallyPoll, type PollDefinition, type PollResponseInput } from './pollTally';
+import { REACTION_SHORTCODE_FIELD } from './reactions';
 import { findParentSpaceId } from './spaceChildren';
 import { listSpacelessRooms } from './spacelessRooms';
 
@@ -21,7 +24,7 @@ import { listSpacelessRooms } from './spacelessRooms';
 export const MAGIC = 'purrlor messages 1\n';
 
 export type MovedFile = { name: string; type: string; from: number; size: number };
-export type MovedMessage = { at: number; by: string; me?: true; text: string; files?: MovedFile[]; lost?: string[] };
+export type MovedMessage = { at: number; by: string; me?: true; text: string; files?: MovedFile[]; lost?: string[]; /** What people reacted with, and who. */ reacted?: [what: string, by: string[]][] };
 /** `room` is how the new app knows a conversation again that it has from an earlier file. */
 export type MovedTalk = { room: string; name: string; dm: boolean; people: string[]; messages: MovedMessage[] };
 export type MoveIndex = { id: string; from: string; at: number; talks: MovedTalk[] };
@@ -163,8 +166,24 @@ type Said = MovedMessage & { ref?: MediaRef };
 /** A room's events as the messages someone reads there: edits applied, deleted ones gone. */
 export function messagesOf(events: MatrixEvent[], me: string, nameOf: (userId: string) => string, onlyEncrypted = false): { said: Said[]; undecryptable: number } {
   const said = new Map<string, Said & { sender: string }>();
+  const polls = new Map<string, { definition: PollDefinition; responses: PollResponseInput[]; endTs?: number }>();
   let undecryptable = 0;
   for (const event of events) {
+    // Reactions are never encrypted, also where what they are about is.
+    if (event.getType() === EventType.Reaction && !isRedacted(event)) {
+      const content = event.getContent<Content>();
+      const { event_id: about, key } = object(content['m.relates_to']);
+      const before = said.get(string(about));
+      const shortcode = string(content[REACTION_SHORTCODE_FIELD]).replace(/^:|:$/g, '');
+      const what = string(key).startsWith('mxc://') ? `:${shortcode || 'emote'}:` : string(key);
+      const by = nameOf(event.getSender() ?? '');
+      if (!before || !what) continue;
+      const all = (before.reacted ??= []);
+      const same = all.find(([other]) => other === what);
+      if (!same) all.push([what, [by]]);
+      else if (!same[1].includes(by)) same[1].push(by);
+      continue;
+    }
     if (isRedacted(event) || (onlyEncrypted && !event.isEncrypted())) continue;
     if (event.isDecryptionFailure()) {
       undecryptable += 1;
@@ -180,12 +199,27 @@ export function messagesOf(events: MatrixEvent[], me: string, nameOf: (userId: s
       if (before?.sender === sender && now) before.text = now.text;
       continue;
     }
+    if (isPollResponseEvent(event)) {
+      const vote = parsePollResponse(event);
+      if (vote) polls.get(vote.pollEventId)?.responses.push({ senderId: sender, ts: event.getTs(), answerIds: vote.answerIds });
+      continue;
+    }
+    if (isPollEndEvent(event)) {
+      const end = parsePollEnd(event)?.pollEventId ?? '';
+      const poll = polls.get(end);
+      // Anyone can send this. Who asked may end it; whether someone else was a moderator then isn't known any more.
+      if (poll && said.get(end)?.sender === sender) poll.endTs ??= event.getTs();
+      continue;
+    }
     const saying = sayingOf(event.getType(), content);
     if (!saying) continue;
-    const answered = said.get(string(object(relation['m.in_reply_to']).event_id));
-    const quote = answered && !relation.is_falling_back ? `> ${answered.by}: ${(answered.text || (answered.ref?.name ?? '')).split('\n').find((line) => line && !line.startsWith('>'))?.slice(0, 120) ?? ''}\n` : '';
+    // In a thread, what answers nothing in particular says what the thread is about.
+    const answered = said.get(string(relation.is_falling_back || !relation['m.in_reply_to'] ? relation.rel_type === 'm.thread' && relation.event_id : object(relation['m.in_reply_to']).event_id));
+    const quote = answered ? `> ${answered.by}: ${(answered.text || (answered.ref?.name ?? '')).split('\n').find((line) => line && !line.startsWith('>'))?.slice(0, 120) ?? ''}\n` : '';
     const ref = saying.file ? collectMedia({ ...content, info: { mimetype: object(content.info).mimetype } })[0] : undefined;
     if (!saying.text && !ref) continue;
+    const definition = parsePollStart(event);
+    if (definition) polls.set(event.getId() ?? '', { definition, responses: [] });
     said.set(event.getId() ?? `${said.size}`, {
       at: event.getTs(),
       by: nameOf(sender),
@@ -194,6 +228,11 @@ export function messagesOf(events: MatrixEvent[], me: string, nameOf: (userId: s
       sender,
       ...(ref && { ref: { ...ref, name: string(content.filename) || ref.name } }),
     });
+  }
+  for (const [id, poll] of polls) {
+    const { counts, totalVotes } = tallyPoll(poll);
+    const asked = said.get(id);
+    if (asked && totalVotes > 0) asked.text = [poll.definition.question, ...poll.definition.answers.map((answer) => `- ${answer.text} (${counts[answer.id]})`)].join('\n');
   }
   return { said: [...said.values()].map(({ sender: _, ...message }) => message), undecryptable };
 }
