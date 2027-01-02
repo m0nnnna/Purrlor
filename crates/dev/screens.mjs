@@ -6365,7 +6365,7 @@ const parts = {
     const osier = await signUp('osier');
     await makeSpace(osier, 'Osier bed');
     const link = await invite(osier);
-    const orache = await signUp('orache');
+    const orache = await signUp('osage');
     await join_(orache, link);
     await orache.goto(`${origin}/following`);
     const spaces = orache.getByRole('navigation', { name: 'Posts in your Spaces' });
