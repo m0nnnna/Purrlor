@@ -436,7 +436,7 @@ message never waits for this. Links in code and spoilers, and ones written `<htt
   (`carried` in `crates/protocol/src/media.rs`): only for links that are in the text, no address that would be asked for, and no
   picture of more than 1024 by 1024, which is read from the picture itself. A `message.embeds` about an encrypted message counts for nothing.
 - **Before sending**, an app may show what the links will show, with the same question. For a message in a Space it says which
-  (`get links.look { links, space }`): that needs no `dms`, only that the person is in that Space and that it isn't a DM. An
+  (`get links.look { links, space }`): that needs no `dms`, only that the person is in that Space and that it isn't a DM, and nothing is needed for a post (`post: true`). An
   older server says `forbidden`, and then there is nothing to show. An app doesn't ask about an address that someone is still typing.
 
 ### Search
@@ -980,6 +980,14 @@ manager turns it off or the Space is no longer `public`. Whoever isn't in an ope
   told to its author: `like` with the comment as `about`.
 - `comment.create { post, comment, text, reply?, files }`, `comment.edit`, `comment.delete`: up to 2,000
   characters. A post's author may delete any comment on it.
+- `comment.repost { post, of, comment, audience, text, files }` makes a post that shows a comment: `of` is the post that is on. It goes no
+  further than a repost of that post would, and without text and files there is one per person and comment. The post has `repost` and
+  `remark: { post, to, audience, open, comment }`, with who wrote the post that the comment is on as `to`. Everything else is as for any post:
+  `post.delete` takes it back, and a comment has `reposts` and `reposted` as a post does. When the comment is deleted, bare reposts of it go too, and others
+  have no `remark`. Apps older than this show such a post as one whose original is gone.
+- The text of a post or a comment knows what that of a [message](#messages) does, and also `# Headings` of six sizes, `1. numbered lists`, which begin
+  where the first number says, a line across (`---`, `***`, `___`), and these inside `> quotes`. Without the space it is words: `#tag`, `1.5 cats`.
+  `parse_post` in the shared crate reads it. In previews the signs are left out.
 - `follow.person { account, following }` and `follow.space { space, following, server? }`, of a Space one is in, or of an open one: `server` is where
   that is, if it is on another that this one has nothing of yet. Leaving a Space ends it. `get follows` names those one isn't in as `open`.
   `get circle { account, following?, after? }` gives who follows someone, or whom they follow, as `people`: by name, 100 at a
@@ -993,14 +1001,14 @@ manager turns it off or the Space is no longer `public`. Whoever isn't in an ope
 In a Space, posting takes `post.create`, commenting `message.send`, liking `message.react` and attaching
 `message.files`. A timeout stops all of it there. DMs have no posts.
 
-**Reading** is `get feed { feed, before?, files? }`, 20 at a time and newest first:
+**Reading** is `get feed { feed, before?, files?, mine? }`, 20 at a time and newest first:
 
 | Feed | What is in it |
 |---|---|
 | `home` | One's own, those of people one follows, and those of Spaces one follows |
 | `everyone` | Those that are `public` or `signed_in`, and those of open Spaces |
 | `hidden` | Those that were hidden and that this person could [show again](#not-safe-for-work) |
-| `space:<id>` | That Space's |
+| `space:<id>` | That Space's. `mine` leaves only one's own; an older server sends everyone's, so an app goes by the author too |
 | `person:<id>` | One person's. `files` leaves only those with pictures or videos |
 | `liked` | What one likes oneself, by when it was posted. Nobody else can ask for it |
 
@@ -1008,10 +1016,11 @@ An answer holds the posts with their authors, counts, whether you liked or repos
 `files`, the [addresses](#media) of every picture in it: **one request a page**. `get post { post }` gives one with
 its newest 50 comments, and `get comments { post, before }` those before.
 
-**Searching.** `get posts { text, before? }` gives those that have every word in their text, their title or their author's names,
+**Searching.** `get posts { text, before?, following? }` gives those that have every word in their text, their title or their author's names,
 matched as in [message search](#search), among the public ones offered here and the others this person may see. If `text` is
 one hashtag (`#cats`), it gives those that have it. A repost with words of its own is found by the text and title of the
-post that it quotes too, each word in either of the two, as long as the person could find that post itself. `get tags` gives up to 6 `{ tag, posts }`: what most public posts of the
+post that it quotes too, each word in either of the two, as long as the person could find that post itself. With `following` it looks only among what is in
+one's `home` feed; an older server looks through everything. `get tags` gives up to 6 `{ tag, posts }`: what most public posts of the
 last 24 hours have. A hashtag is `#` and letters, digits or `_`, at most 64 with a letter among them, not within a word or a
 link; capitals don't matter. The server finds them by itself in what is written, also in posts of other servers.
 
@@ -1025,10 +1034,12 @@ where `at` came with the page. The server tells it of newer posts by others with
 A Space's log has `space.posts { last }` when someone posts there, and `posts.seen { space, n }` notes how far one has
 looked, on all devices, so that a Space can show that it has new posts.
 
-**What others did** (`like`, `repost`, `comment`, `reply`, `thread`, `mention`, `tagged`, `follow`, and `open`, [an artist one waits for](#pages)) is `get activity { before? }`, 50 at a
+**What others did** (`like`, `repost`, `comment`, `reply`, `thread`, `mention`, `tagged`, `follow`, and `open`, [an artist one waits for](#pages)) is `get activity { before?, mentions? }`, 50 at a
 time, and kept for 90 days. It is only there while it is so: an unlike or a deletion takes it away. Each thing is
 told once, as what concerns the person most (a reply, then a mention, then `thread`, then a comment). `thread` is an answer in a thread of comments
-that they wrote in: a comment, its answers and theirs. Up to 50 hear of it, those who wrote there last. `activity.seen { n }`
+that they wrote in: a comment, its answers and theirs. Up to 50 hear of it, those who wrote there last. With `quote`, `about` is a repost that has words
+of its own, which are the `text`; with `remark` it is of a comment of theirs on the `post`. `mentions` gives only those where somebody speaks to them: `mention`, `reply`, `thread`,
+`tagged`, and what is said in channels. An app tells of likes and reposts of one thing together, and of who followed on one day. `activity.seen { n }`
 notes how far, and `{ "t": "now", "activity": 4 }` says how many are unseen, on connecting if there are any and when it changes.
 Notices and pushes go by [the same decision](#unread-counts-and-notifications) as a message's: comments, replies
 and mentions like a message, with the post's page as the address. Likes and reposts make no sound, are gathered for
@@ -1125,7 +1136,7 @@ off act at once. The app uses the same addresses signed in and out: `/everyone` 
 
 **What is shown.** A post whose audience is `public`, of someone who isn't deactivated or hidden by an admin.
 Never anything for people who are signed in, of a Space, for followers or oneself, a story or a DM. A repost carries the original only if that is
-shown too; otherwise all there is to see is that something was shared. Likes, reposts and comments are numbers;
+shown too; otherwise all there is to see is that something was shared. Bare reposts of comments are left out. Likes, reposts and comments are numbers;
 nobody is listed, and nothing says who was mentioned. Comments aren't shown. A video is a post, and plays on its page.
 
 **Names** look as they do to everyone else, also of someone whose page is off: whoever wrote a post, streams or writes in a
@@ -1550,9 +1561,10 @@ come back in the copy, so what it did is there when it looks (after ten seconds 
 the same). The other requests are `get` (a query, for one
 person), `before { space, channel, before }`, `keys { accounts, claim }`, `find { text }` (its own people whose name
 has this in it, without saying who looks; a server that doesn't know it answers `bad_request`),
-`spaces { text }` (its public Spaces, likewise), `faces { names }` (how to show up to 100 of its own people, answered like `find`) and `tell`:
+`spaces { text }` (its public Spaces, likewise), `comment { post, comment }` (one that everyone with an account may see, with the post it is on, to
+show it in a post here: from then on that server hears `comment { … }` when it changes and `comment_gone { id }` once it isn't for everyone any more), `faces { names }` (how to show up to 100 of its own people, answered like `find`) and `tell`:
 
-- `happened { id, account, what, by, at, post, about?, text }`: someone commented on, answered, liked, reposted or
+- `happened { id, account, what, by, at, post, about?, quote?, remark?, text }`: someone commented on, answered, liked, reposted or
   mentioned one of yours. The `id` counts once, however often it is told.
 - `open { account, by, at }`: an artist one of yours waits for takes commissions again.
 - `invited { account, invite, space, name, by, at }`: someone invites one of yours to a Space of the server that tells. `uninvited { account,
@@ -1591,7 +1603,7 @@ and deletes what was copied from it.
 ### What isn't there
 
 - Moving a Space or an account to another server.
-- Live streams of peers. Reposts of something elsewhere aren't counted there.
+- Live streams of peers. Reposts of something elsewhere, a post or a comment, aren't counted there.
 - Starting a group DM needs every server of the people in it to answer.
 - Someone could be in two calls at once, on two servers.
 - A message deleted before a server first heard of it leaves nothing there, not even that it was deleted.

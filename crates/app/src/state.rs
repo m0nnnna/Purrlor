@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, rc::Rc};
 
 use dioxus::prelude::*;
 use futures_channel::oneshot;
-use purrlor_core::{Badge, Called, Client, Place, Status, Store, now, protocol::{Account, Action, Channel, Code, Failure, File, Feed, Id, Kind, Member, Message, PageStyle, Permission, Person, Post, Reported}};
+use purrlor_core::{Badge, Called, Client, Place, Status, Store, now, protocol::{Account, Action, Channel, Code, Failure, File, Feed, Id, Kind, Member, Message, PageStyle, Permission, Person, Post, Remark, Reported}};
 use serde_json::{Value, json};
 
 use crate::{host, manage::Part, page, words};
@@ -210,6 +210,8 @@ pub enum Open {
     Search(Id, Option<Id>),
     /// Reposting a post with words of one's own.
     Repost(Rc<Post>),
+    /// The same of a comment.
+    Quote(Rc<Remark>),
     /// Who a post of one's own is for.
     Audience(Rc<Post>),
     /// One's own profile and page.
@@ -569,6 +571,14 @@ impl App {
                 self.remember(space, channel);
             }
             page::call("go", &[json!(at.path()), json!(false)]);
+            self.at.set(at);
+        }
+    }
+
+    /// The same in place of where they are, so that going back doesn't lead through it.
+    pub fn turn(mut self, at: At) {
+        if *self.at.peek() != at {
+            page::call("go", &[json!(at.path()), json!(true)]);
             self.at.set(at);
         }
     }

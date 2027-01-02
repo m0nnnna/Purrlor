@@ -1760,9 +1760,8 @@ impl<'a> Writer<'a> {
                 post.edited = said.edited;
                 post.open = matches!(to, Audience::Space(_)) && open.is_some_and(|since| said.event.at >= since);
                 if copy.is_object() {
-                    // What was under someone's post can't be reposted here.
                     post.of_comment = copy["commentOn"].is_object();
-                    post.of = Some(if post.of_comment { String::new() } else { text_of(copy, "eventId").to_owned() });
+                    post.of = Some(text_of(copy, "eventId").to_owned());
                 }
                 if post.of.is_none() && post.text.is_empty() && post.files.is_empty() {
                     self.tally.left("posts", "with nothing in them");
@@ -1816,7 +1815,7 @@ impl<'a> Writer<'a> {
         let mut bare = HashSet::new();
         let mut leave = vec![false; all.len()];
         for at in 0..all.len() {
-            let Some(of) = all[at].of.clone() else { continue };
+            let Some(of) = all[at].of.clone().filter(|_| !all[at].of_comment) else { continue };
             let mut original = known.get(&of).copied();
             // Reposting a repost without a word reposts what that shows.
             if let Some(there) = original.filter(|there| all[*there].is_bare()) {
@@ -1832,9 +1831,8 @@ impl<'a> Writer<'a> {
                 leave[at] = match all[at].original {
                     None => {
                         self.tally.left("posts", match original {
-                            _ if all[at].of_comment => "reposts of a comment without a word of their own: only posts can be reposted here",
-                            Some(_) => "reposts of what was posted in a Space, outside of it and without a word of their own: here it stays in there",
-                            None => "reposts of what is gone or on another server",
+                            Some(_) => STAYS,
+                            None => GONE,
                         });
                         true
                     }
@@ -1846,6 +1844,34 @@ impl<'a> Writer<'a> {
                         again
                     }
                 };
+            }
+        }
+        // The same of comments, once it is known which posts they can be on. One on a repost of a comment comes after it.
+        let comments: HashMap<String, usize> = feeds.iter().flat_map(|(room, _)| latest(&room.history)).filter(|said| said.event.kind == COMMENT && self.local(&said.event.by).is_some())
+            .filter_map(|said| Some((said.event.id.clone(), *known.get(said.event.about("m.reference")?)?))).collect();
+        let mut remarks: Vec<(usize, Uuid)> = Vec::new();
+        let mut again: Vec<usize> = (0..all.len()).filter(|at| all[*at].of_comment).collect();
+        again.sort_by_key(|at| all[*at].at);
+        for at in again {
+            let of = all[at].of.clone().unwrap_or_default();
+            let under = comments.get(&of).copied().filter(|there| !leave[*there]);
+            if all[at].to == Audience::Public && under.is_some_and(|there| all[there].to == Audience::SignedIn || all[there].open) {
+                all[at].to = Audience::SignedIn;
+            }
+            let comment = uuid(&of);
+            let why = match under {
+                None => Some(GONE),
+                Some(there) if !all[at].to.may_repost_open(all[there].to, all[there].open) => Some(STAYS),
+                Some(_) if all[at].is_bare() && !bare.insert((all[at].by, Id(comment))) => Some("reposted twice"),
+                Some(_) => None,
+            };
+            match why {
+                None => remarks.push((at, comment)),
+                Some(why) if all[at].is_bare() => {
+                    self.tally.left("posts", why);
+                    leave[at] = true;
+                }
+                Some(_) => {}
             }
         }
         let mut order: Vec<usize> = (0..all.len()).filter(|at| !leave[*at]).collect();
@@ -1863,6 +1889,10 @@ impl<'a> Writer<'a> {
         }
         for (room, _) in &feeds {
             self.answers(room, &known, &all, &leave).await?;
+        }
+        for (at, comment) in remarks {
+            sqlx::query("update posts p set of_comment = c.id, of_post = c.post, bare = $3 from comments c where p.id = $1 and c.id = $2").bind(all[at].id.0).bind(comment).bind(all[at].is_bare()).execute(&mut *self.db).await?;
+            sqlx::query("update comments set reposts = reposts + 1 where id = $1").bind(comment).execute(&mut *self.db).await?;
         }
         sqlx::query("update posts p set likes = (select count(*) from post_likes where post = p.id), comments = (select count(*) from comments where post = p.id), reposts = (select count(*) from posts where original = p.id) where p.account = any($1)")
             .bind(self.people.values().map(|(id, _)| id.0).collect::<Vec<_>>()).execute(&mut *self.db).await?;
@@ -2072,6 +2102,10 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 }
+
+/// Why a repost without a word of its own stays behind.
+const GONE: &str = "reposts of what is gone or on another server";
+const STAYS: &str = "reposts of what was posted in a Space, outside of it and without a word of their own: here it stays in there";
 
 /// A report as the old server told its admins of it, in words.
 struct Told<'a> {

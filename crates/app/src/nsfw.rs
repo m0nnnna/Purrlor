@@ -252,7 +252,7 @@ mod tests {
     #[test]
     fn a_cover_is_changed_with_as_little_as_it_takes() {
         let by = Person { account: Id::new(), name: "@mochi:x".into(), display: String::new(), avatar: None, color: None };
-        let post = |nsfw, warning: &str| Post { pinned: false, muted: false, id: Id::new(), n: 5, at: 0, by: by.clone(), audience: Audience::Public, open: None, video: None, text: "hi".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 0, comments: 0, reposts: 0, liked: false, reposted: None, repost: false, original: None, nsfw, nsfw_forced: false, nsfw_own: false, warning: warning.into(), hidden: false };
+        let post = |nsfw, warning: &str| Post { pinned: false, muted: false, id: Id::new(), n: 5, at: 0, by: by.clone(), audience: Audience::Public, open: None, video: None, text: "hi".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 0, comments: 0, reposts: 0, liked: false, reposted: None, repost: false, original: None, remark: None, nsfw, nsfw_forced: false, nsfw_own: false, warning: warning.into(), hidden: false };
         let does = |post: &Post, nsfw, warning: Option<&str>| recover(post, nsfw, warning).into_iter().map(|action| match action {
             Action::PostWarning { text, .. } => format!("warn {text}"),
             Action::NsfwMark { nsfw, .. } => format!("mark {nsfw}"),

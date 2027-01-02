@@ -80,6 +80,10 @@ app keeps data for it, its import (`docs/importing.md`).
 
 - Picking someone after an `@` writes the name of their account into the box, which nobody else has. Once sent it shows what they are
   called. Typing what they are called works too.
+- Comments open on the post's page and not inside the feed: it is there at once, going back leads to the same place in the feed, and
+  long threads have room. The feed stays one that loads fast.
+- "Put it on WATCH too" is off until someone turns it on, and then stays on. A post and its video are one thing here, with the same
+  likes and comments, and one on WATCH opens its own page, while any other plays in the feed. So it takes one video a post.
 - Who is called like someone else is shown as `Luna (@mochi)`, also when only capitals, spaces or hidden letters differ.
 - The list of one's devices shows no IP addresses: the server doesn't keep them, so nobody who gets hold of it learns
   where people were. It shows the device, when it was last used and when it signed in.
@@ -137,7 +141,7 @@ The old app's code was gone through once more, screen by screen. What the list a
 A background that stays where it is while scrolling is how every picture behind a page is here. Links to a live stream of the
 old app lead to the person's page, since live streams don't come along.
 
-### Posts and Spaces
+### Posts, Spaces and servers
 
 - [x] Videos and posts that only people who are signed in can see, here and on other servers
 - [x] A content warning in one's own words on a post, shown in its place until someone opens it
@@ -149,6 +153,23 @@ old app lead to the person's page, since live streams don't come along.
 - [x] A server that reaches the internet only through a proxy (`PURRLOR_PROXY`). Mail doesn't go through it, as before
 
 ## The fourth comparison (2027-01-01)
+
+### Posts, comments and notifications
+
+- [x] Headings, numbered lists and lines across in posts and comments
+- [x] Reposting a comment, also with words of one's own, and taking that back, with its count, here and between servers
+- [x] While writing a post: what its links will show, and sending it without that
+- [x] Notifications: only the mentions, one line for several likes, reposts or new followers ("Ann and 5 others"), also along the bottom, and
+  "quoted your post", which leads to what was said
+- [x] The pictures of a profile as tiles, which open the post
+- [x] Beside the feed: the posts of each Space, with a mark where there are new ones; and in a Space's posts, only one's own
+- [x] Looking for posts and videos while typing, with how many there are, and only among those one follows; what is trending also in
+  Following; a button for the newest
+- [x] Pressing the words of a post opens it
+- [x] Mentions and the people in a picture are offered from all of one's Spaces, by the names they go by
+- [x] Videos in posts begin again when they are over, stop when they are off the screen, and can be downloaded
+- [x] Writing a post on one's own profile
+- [x] A video goes on WATCH too without being given a title, and the choice is kept for the next one
 
 ### Pages, music, stories and going live
 

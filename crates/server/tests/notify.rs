@@ -951,7 +951,7 @@ async fn who_is_blocked_rings_nobody(db: PgPool) {
 }
 
 async fn happened(live: &mut Live) -> Vec<Activity> {
-    match live.get(Query::Activity { before: None }).await.unwrap() {
+    match live.get(Query::Activity { before: None, mentions: false }).await.unwrap() {
         Answer::Activity { activity, .. } => activity,
         other => panic!("{other:?}"),
     }

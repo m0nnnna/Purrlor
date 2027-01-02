@@ -919,7 +919,7 @@ const parts = {
     await eventually(async () => !(await post(mochi, 'Words for everyone').count()), 'gone from the screen');
     await eventually(() => sql("select count(*) from posts where text = 'Words for **everyone**'") === '0', 'deleted');
     await stranger.goto(`${origin}/u/nettle`);
-    await post(stranger, 'Look at this').getByText("The original post isn't there any more").waitFor();
+    await post(stranger, 'Look at this').getByText("What it shared isn't there any more").waitFor();
   },
 
   /** The pages for people who aren't signed in: what is there for them, what isn't, and getting in from there. */
@@ -2422,7 +2422,7 @@ const parts = {
     assert.equal(await mochi.locator('.activity li[data-new]').count(), 0, 'seen is remembered');
 
     // Older ones stay when something new comes, and what is being read doesn't move.
-    sql(`insert into activity (id, account, at, what, by, post, seen) select gen_random_uuid(), a.id, 0, 'like', b.id, '${id}', true from accounts a, accounts b, generate_series(1, 90) where a.name = 'sowthistle' and b.name = 'plantain'`);
+    sql(`insert into activity (id, account, at, what, by, post, seen) select gen_random_uuid(), a.id, 0, 'mention', b.id, '${id}', true from accounts a, accounts b, generate_series(1, 90) where a.name = 'sowthistle' and b.name = 'plantain'`);
     await mochi.reload();
     await button(mochi, 'Show older').click();
     await eventually(async () => (await mochi.locator('.activity li').count()) === 92, 'all of them');
@@ -2439,6 +2439,25 @@ const parts = {
     await mochi.locator('.activity li').first().waitFor();
     await mochi.locator('.activity .happened').first().click();
     await mochi.waitForURL(`${origin}/p/${id}`);
+
+    // Likes of one post are told together, also along the bottom, and what somebody says about it leads to that.
+    sql(`with cats as (insert into accounts (id, name, password) values (gen_random_uuid(), 'okra', ''), (gen_random_uuid(), 'otter', ''), (gen_random_uuid(), 'ocelot', '') returning id) insert into activity (id, account, at, what, by, post, seen) select gen_random_uuid(), a.id, 1, 'like', cats.id, '${id}', true from accounts a, cats where a.name = 'sowthistle'`);
+    await post(pepper, 'A small thistle').getByRole('button', { name: /^Repost/ }).click();
+    await button(pepper, 'Repost with your words').click();
+    await pepper.getByRole('textbox', { name: 'Add your words' }).fill('Mind the prickles');
+    await pepper.getByRole('dialog').getByRole('button', { name: 'Post', exact: true }).click();
+    await eventually(() => sql("select count(*) from posts where text = 'Mind the prickles'") === '1', 'quoted');
+    await mochi.goto(`${origin}/activity`);
+    await mochi.locator('.activity li', { hasText: /(okra|otter|ocelot) and 2 others liked your post/ }).waitFor();
+    await mochi.locator('.ticker li', { hasText: 'plantain quoted your post' }).first().waitFor();
+    await shot(mochi, 'activity-together');
+    await mochi.locator('.activity').locator('..').getByRole('button', { name: 'Mentions', exact: true }).click();
+    await mochi.locator('.activity li', { hasText: 'mentioned you' }).first().waitFor();
+    assert.equal(await mochi.locator('.activity li', { hasText: /liked|quoted/ }).count(), 0, 'only who speaks to them');
+    await mochi.locator('.activity').locator('..').getByRole('button', { name: 'All', exact: true }).click();
+    await mochi.locator('.activity li', { hasText: 'plantain @plantain quoted your post' }).locator('a').click();
+    await mochi.locator('article.post', { hasText: 'Mind the prickles' }).waitFor();
+    assert.notEqual(mochi.url(), `${origin}/p/${id}`);
   },
 
   /** A post written offline is sent later, a draft is kept, and a refused post says so. */
@@ -6523,6 +6542,161 @@ const parts = {
 
   /** Who sees a post: people who are signed in and nobody else, and what a Space shows to people who aren't in it. A warning
    *  in one's own words, threads that tell whoever wrote in them, and someone who looks after the shared emotes. */
+  async remarks() {
+    const mochi = await signUp('orchid');
+    const pepper = await signUp('oregano');
+    await mochi.goto(`${origin}/everyone`);
+    await write(mochi, 'Which hat is best?');
+    await post(mochi, 'Which hat is best?').waitFor();
+    await eventually(() => sql("select count(*) from posts where text = 'Which hat is best?'") === '1', 'posted');
+    const path = `/p/${sql("select id from posts where text = 'Which hat is best?'")}`;
+    await pepper.goto(`${origin}${path}`);
+    await pepper.getByPlaceholder('Write a comment').fill('The **green** one');
+    await pepper.getByPlaceholder('Write a comment').press('Enter');
+    const comment = (page) => page.locator('.comment', { hasText: 'The green one' });
+    await eventually(() => sql("select count(*) from comments where text = 'The **green** one'") === '1', 'commented');
+
+    // A comment is reposted like a post is.
+    await mochi.goto(`${origin}${path}`);
+    await comment(mochi).getByRole('button', { name: 'Repost the comment' }).click();
+    await button(mochi, 'Repost now').click();
+    await comment(mochi).getByRole('button', { name: 'Repost the comment, 1' }).waitFor();
+    await eventually(() => sql("select reposts from comments where text = 'The **green** one'") === '1', 'counted');
+    await mochi.goto(`${origin}/u/orchid`);
+    const shared = mochi.getByRole('article', { name: 'Repost by orchid' });
+    await shared.getByText('The green one').waitFor();
+    await shared.getByRole('link', { name: 'Comment on a post by orchid' }).waitFor();
+    await shot(mochi, 'remark-bare');
+    await shared.getByRole('button', { name: 'Like', exact: true }).click();
+    await eventually(() => sql("select likes from comments where text = 'The **green** one'") === '1', 'liked from there');
+    await shared.getByRole('button', { name: 'Like, 1' }).waitFor();
+
+    // With words of one's own, and from where it is shared.
+    await shared.getByRole('button', { name: 'Repost the comment, 1' }).click();
+    await button(mochi, 'Repost with your words').click();
+    await mochi.getByRole('dialog').locator('.quoted-post', { hasText: 'The green one' }).waitFor();
+    await mochi.getByRole('textbox', { name: 'Add your words' }).fill('Green it is');
+    await mochi.getByRole('dialog').getByRole('button', { name: 'Post', exact: true }).click();
+    await post(mochi, 'Green it is').locator('.quoted-post', { hasText: 'The green one' }).waitFor();
+    await shot(mochi, 'remark-quote');
+
+    // Taken back, with what it counted, without loading anything again.
+    await shared.getByRole('button', { name: 'Repost the comment, 2' }).click();
+    await button(mochi, 'Take back your repost').click();
+    await shared.waitFor({ state: 'detached' });
+    await eventually(() => sql("select reposts from comments where text = 'The **green** one'") === '1', 'taken back');
+    await post(mochi, 'Green it is').getByRole('link', { name: 'Comment on a post by orchid' }).click();
+    await mochi.waitForURL(`${origin}${path}`);
+    await comment(mochi).getByRole('button', { name: 'Repost the comment, 1' }).waitFor();
+
+    // The comment goes, and what was said about it stays.
+    await comment(pepper).getByRole('button', { name: 'Comment', exact: true }).click();
+    await button(pepper, 'Delete').click();
+    await button(pepper, 'Delete it').click();
+    await eventually(() => sql("select count(*) from comments where text = 'The **green** one'") === '0', 'deleted');
+    await mochi.goto(`${origin}/u/orchid`);
+    await mochi.reload();
+    await post(mochi, 'Green it is').getByText("What it shared isn't there any more").waitFor();
+  },
+  /** What is beside the feed, looking for posts while typing, one's own in a Space, and the pictures of a profile. */
+  async beside() {
+    const osier = await signUp('osier');
+    await makeSpace(osier, 'Osier bed');
+    const link = await invite(osier);
+    const orache = await signUp('osage');
+    await join_(orache, link);
+    await orache.goto(`${origin}/following`);
+    const spaces = orache.getByRole('navigation', { name: 'Posts in your Spaces' });
+    await spaces.getByRole('button', { name: 'Osier bed', exact: true }).waitFor();
+    await osier.goto(`${origin}/following`);
+    await osier.getByRole('navigation', { name: 'Posts in your Spaces' }).getByRole('button', { name: /^Osier bed/ }).click();
+    await write(osier, 'Cut the osiers today');
+    await post(osier, 'Cut the osiers').waitFor();
+    // Whoever reads their own feed sees that there is something new over there.
+    await spaces.getByRole('button', { name: 'Osier bed, new posts' }).waitFor();
+    await shot(orache, 'beside-new');
+    await spaces.getByRole('button', { name: 'Osier bed, new posts' }).click();
+    await post(orache, 'Cut the osiers').waitFor();
+    await write(orache, 'I made a basket of them');
+    await post(orache, 'I made a basket').waitFor();
+    await button(orache, 'Yours').click();
+    await post(orache, 'Cut the osiers').waitFor({ state: 'detached' });
+    await post(orache, 'I made a basket').waitFor();
+    await shot(orache, 'beside-yours');
+    await button(orache, 'Everyone').click();
+    await post(orache, 'Cut the osiers').waitFor();
+    await orache.goto(`${origin}/following`);
+    await spaces.getByRole('button', { name: 'Osier bed', exact: true }).waitFor();
+
+    // Found while it is typed, in one's own feed or everywhere, and one step back is where they were.
+    await osier.goto(`${origin}/everyone`);
+    await write(osier, 'Willow weaving for all', 'Everyone');
+    await post(osier, 'Willow weaving').waitFor();
+    const box = orache.getByRole('searchbox', { name: 'Search posts' });
+    await box.pressSequentially('willow weav', { delay: 40 });
+    await orache.getByText('Nobody you follow has posted that.').waitFor();
+    await button(orache, 'Everyone').click();
+    await post(orache, 'Willow weaving').waitFor();
+    await orache.getByText('Posts with “willow weav” · 1 found').waitFor();
+    await shot(orache, 'beside-found');
+    await box.press('End');
+    await box.pressSequentially('ing');
+    await orache.waitForURL(`${origin}/search/willow%20weaving`);
+    assert.equal(await box.inputValue(), 'willow weaving');
+    await orache.goBack();
+    await orache.waitForURL(`${origin}/following`);
+    await eventually(async () => (await box.inputValue()) === '', 'and the box is empty');
+    await box.fill('willow');
+    await orache.waitForURL(`${origin}/search/willow`);
+    await box.press('Escape');
+    await orache.waitForURL(/(following|everyone)$/);
+
+    // One's own profile has the box to write in, and its pictures are tiles that open the post.
+    await osier.goto(`${origin}/u/osier`);
+    await write(osier, 'From my own page', 'Everyone');
+    await post(osier, 'From my own page').waitFor();
+    for (const [name, text] of [['one.png', 'A basket'], ['two.png', 'Another basket']]) {
+      await choose(osier, 'Add pictures or videos', { name, mimeType: 'image/png', buffer: png(600, 315) });
+      await osier.locator('.chosen li small').waitFor();
+      await write(osier, text, 'Everyone');
+      await post(osier, text).waitFor();
+    }
+    // A video in a post goes on from the beginning, stops when it is scrolled away, and can be saved.
+    await choose(osier, 'Add pictures or videos', await clip('weaving', 3));
+    await osier.locator('.chosen li small').waitFor();
+    await write(osier, 'How it is done', 'Everyone');
+    const video = post(osier, 'How it is done').locator('.files video');
+    await video.waitFor();
+    assert.match(await post(osier, 'How it is done').getByRole('link', { name: /^Download weaving/ }).getAttribute('href'), /name=weaving/);
+    await osier.setViewportSize({ width: 1000, height: 420 });
+    await video.scrollIntoViewIfNeeded();
+    await video.evaluate((video) => ((video.muted = true), video.play()));
+    await eventually(() => video.evaluate((video) => video.loop && !video.paused), 'it plays');
+    await shot(osier, 'beside-video');
+    await osier.locator('.feed').evaluate((feed) => (feed.scrollTop = 0));
+    await eventually(() => video.evaluate((video) => video.paused), 'and stops out of sight');
+    await osier.setViewportSize({ width: 1280, height: 800 });
+    await osier.getByRole('button', { name: 'Pictures' }).or(osier.getByRole('tab', { name: 'Pictures' })).or(osier.getByRole('link', { name: 'Pictures' })).first().click();
+    await eventually(async () => await osier.locator('.pictured img').count() === 2 && await osier.locator('.pictured video').count() === 1, 'two pictures and a video');
+    const [wide, high] = await osier.locator('.pictured').first().evaluate((tile) => [tile.offsetWidth, tile.offsetHeight]);
+    assert(Math.abs(wide - high) < 2 && wide > 100, `a square: ${wide} by ${high}`);
+    await shot(osier, 'beside-pictures');
+    await osier.getByRole('link', { name: 'Another basket' }).click();
+    await osier.waitForURL(/\/p\//);
+
+    // Pressing the words of a post opens it, and selecting them doesn't.
+    await orache.goto(`${origin}/u/osier`);
+    const words = post(orache, 'From my own page').getByText('From my own page');
+    const at = await words.boundingBox();
+    await orache.mouse.move(at.x + 4, at.y + 8);
+    await orache.mouse.down();
+    await orache.mouse.move(at.x + 90, at.y + 8, { steps: 5 });
+    await orache.mouse.up();
+    await wait(200);
+    assert.equal(new URL(orache.url()).pathname, '/u/osier');
+    await words.click();
+    await orache.waitForURL(/\/p\//);
+  },
   async audiences() {
     const quill = await signUp('quillwort');
     await makeSpace(quill, 'Quay');
@@ -6620,7 +6794,7 @@ const parts = {
     const open = id('The Quay is open');
     const first = sql(`insert into comments (id, post, n, account, at, text) select gen_random_uuid(), '${open}', 1, id, 1, 'Ahoy' from accounts where name = 'quamash' returning id`).split('\n')[0];
     sql(`insert into comments (id, post, n, account, at, text, reply) select gen_random_uuid(), '${open}', 2, id, 2, 'Ahoy to you', '${first}' from accounts where name = 'quillwort'`);
-    const third = await signUp('teasel');
+    const third = await signUp('oxalis');
     await join_(third, link);
     await third.goto(`${origin}/p/${open}`);
     await button(third.locator('.comment', { hasText: 'Ahoy to you' }), 'Answer quillwort').click();

@@ -76,7 +76,7 @@ server already, and it can only be brought to an empty one.
 | Roles | the levels become Moderator and Admin and the Space's own roles, each allowed what its level was. Someone who was invited to a private channel and hadn't answered is let into it; whoever was invited to a Space still is, under Notifications |
 | Channels | order, categories, topics, pictures, slowmode, NSFW, no players, who can see and write. Someone let into a private channel gets a role for it |
 | Messages | with their date, author, edits and what they said before, replies, threads, reactions, pins, polls with votes, mentions, files and voice messages |
-| Posts | with pictures, likes, content warnings, who is in them, comments and their likes, reposts, and who can see them; the one pinned to a profile; private posts; videos with their views, those only for people who are signed in too. What was written with a repost of a comment, or with one of a Space's post outside of it, comes without what it was about |
+| Posts | with pictures, likes, content warnings, who is in them, comments and their likes, reposts, and who can see them; the one pinned to a profile; private posts; videos with their views, those only for people who are signed in too. What was written with a repost of a Space's post outside of it comes without what it was about |
 | Reports to a Space's moderators | open ones as open, and settled ones with who did what and when. Not those by people of other servers |
 | Reports to the admins of the server | all as open ones, under Server admin, since the old one didn't note what came of them. Those that the Space's moderators have as well are there once, and whole channels and Spaces can't be reported here |
 | The status text | beside one's name |
@@ -110,9 +110,8 @@ only does of what someone here looked at lately; the importer counts the rest.
 **What stays behind**, each counted in what the importer prints: encrypted messages and DMs, second
 hearts from one person, reactions that are neither an emoji nor an emote, reposts of what is gone, and
 stories, streams and replays, which last days at most, files an admin took down, votes that were changed or came too late, badges and parts of
-pages that can't be like that here, people who were muted in a Space or channel by another Matrix app, and what was cut because it is longer than there is room for here ("texts cut short"). Also reposts without a word of their own that the new
-Purrlor has no such thing for: of a comment, since only posts can be reposted, and of what was posted in a Space, outside of it, since
-here that stays in there. **Channels that were taken out of their Space** are counted with the DMs: nobody saw them in the Space any more, and whoever is
+pages that can't be like that here, people who were muted in a Space or channel by another Matrix app, and what was cut because it is longer than there is room for here ("texts cut short"). Also reposts without a word of their own
+of what was posted in a Space, outside of it, since here that stays in there. **Channels that were taken out of their Space** are counted with the DMs: nobody saw them in the Space any more, and whoever is
 still in one brings its messages along themselves.
 
 **Not counted, and not brought**: which emotes one used last, which stories one has seen, whether one DM is louder than the others, and the token server's `audit.log`, which stays in the backup.

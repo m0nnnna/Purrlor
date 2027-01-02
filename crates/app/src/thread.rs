@@ -1,10 +1,12 @@
 //! One post on a page of its own, with its comments.
+use std::rc::Rc;
+
 use dioxus::prelude::*;
-use purrlor_core::{Pending, Status, now, protocol::{Action, Answer, Audience, Code, Comment, Id, MAX_COMMENT, Nsfw, Permission, Query, Reported}};
+use purrlor_core::{Pending, Status, now, protocol::{Action, Answer, Audience, Code, Comment, Id, MAX_COMMENT, Nsfw, Permission, Post, Query, Remark, Reported}};
 use serde_json::json;
 
 use crate::{
-    card::{Card, Menu, Refused, marks}, chat::Text, nsfw::{self, Plate, Tag}, files::{self, Files}, page, social::{answered_in, like, Thread, Face, To, Who, about, allowed, profile_of, timed_out, use_social, with_waiting}, system,
+    card::{Card, Menu, Refused, Share, marks}, chat::Text, nsfw::{self, Plate, Tag}, files::{self, Files}, page, social::{answered_in, recount, Thread, Face, To, Who, about, allowed, profile_of, timed_out, use_social, with_waiting}, system,
     state::{Ask, Open, use_app}, ui::Icon, video::MoreFrom, words, write::{Edit, Writer},
 };
 
@@ -110,13 +112,10 @@ pub fn PostPage(id: Id) -> Element {
     let waiting: Vec<&Pending> = queue.waiting.iter().filter(|pending| about(&pending.action) == Some(id)).collect();
     // The server's own comments, as they are about to be, then the ones it doesn't have yet.
     let mut comments = thread.comments.clone();
-    for pending in waiting.iter().filter(|pending| pending.failed.is_none()) {
+    for pending in queue.waiting.iter().filter(|pending| pending.failed.is_none()) {
         match &pending.action {
             Action::CommentDelete { comment, .. } => comments.retain(|there| there.id != *comment),
-            Action::CommentEdit { comment, text, .. } => comments.iter_mut().filter(|there| there.id == *comment).for_each(|there| (there.text, there.edited) = (text.clone(), true)),
-            Action::CommentLike { comment, liked, .. } => comments.iter_mut().filter(|there| there.id == *comment).for_each(|there| like(there, *liked)),
-            Action::NsfwMark { about: Reported::Comment { comment, .. }, nsfw } => comments.iter_mut().filter(|there| there.id == *comment).for_each(|there| (there.nsfw, there.nsfw_forced) = (*nsfw || there.nsfw_own, *nsfw && there.nsfw_forced)),
-            _ => {}
+            action => comments.iter_mut().for_each(|there| recount(there, action)),
         }
     }
     let new: Vec<Pending> = waiting.iter().copied().chain(queue.going.iter().filter(|pending| about(&pending.action) == Some(id)))
@@ -134,7 +133,7 @@ pub fn PostPage(id: Id) -> Element {
     rsx! {
         div { class: "feed", tabindex: "0", role: "region", "aria-label": if watching { "The video and its comments" } else { "The post and its comments" },
             div { class: if watching { "column watching" } else { "column" },
-                Card { key: "{id}", post, full: true }
+                Card { key: "{id}", post: post.clone(), full: true }
                 section { class: "comments", "aria-label": "Comments",
                     if thread.more {
                         button { class: "link", r#type: "button", disabled: loading() || !online, onclick: earlier, "Earlier comments" }
@@ -150,7 +149,7 @@ pub fn PostPage(id: Id) -> Element {
                     ul {
                         for comment in comments {
                             CommentRow {
-                                key: "{comment.id}", post: id, react: comment.liked || allowed(app, audience, Permission::MessageReact), refused: refused(comment.id), mine: me == Some(comment.by.account), may, moderates, delete: moderates || me == Some(comment.by.account),
+                                key: "{comment.id}", post: post.clone(), react: comment.liked || allowed(app, audience, Permission::MessageReact), refused: refused(comment.id), mine: me == Some(comment.by.account), may, moderates, delete: moderates || me == Some(comment.by.account),
                                 comment,
                                 onreply: move |to| {
                                     replying.set(Some(to));
@@ -194,13 +193,15 @@ pub fn PostPage(id: Id) -> Element {
 }
 
 #[component]
-fn CommentRow(post: Id, comment: Comment, react: bool, refused: Option<Pending>, mine: bool, may: bool, moderates: bool, delete: bool, onreply: EventHandler<(Id, String)>) -> Element {
+fn CommentRow(post: Rc<Post>, comment: Comment, react: bool, refused: Option<Pending>, mine: bool, may: bool, moderates: bool, delete: bool, onreply: EventHandler<(Id, String)>) -> Element {
     let app = use_app();
     let social = use_social();
     let mut editing = use_signal(|| false);
     let mut mark = use_signal(|| false);
     let covers = nsfw::use_covers();
     let id = comment.id;
+    let remark = Rc::new(Remark { post: post.id, to: post.by.clone(), audience: post.audience, open: post.open.is_some(), comment: comment.clone() });
+    let post = post.id;
     let (liked, likes) = (comment.liked, comment.likes);
     let covered = covers.over(id, comment.nsfw, mine);
     let (marked, for_me) = (comment.nsfw, covers.is_mine(id));
@@ -265,6 +266,7 @@ fn CommentRow(post: Id, comment: Comment, react: bool, refused: Option<Pending>,
                         span { "{likes}" }
                     }
                 }
+                Share { remark }
                 if may {
                     button { class: "link", r#type: "button", "aria-label": "Answer {name}", onclick: move |_| onreply.call((id, name.clone())), "Answer" }
                 }
@@ -307,7 +309,7 @@ fn UnsentComment(pending: Pending) -> Element {
             span {}
             div {
                 if !text.is_empty() {
-                    Text { text, edited: false, marks: None }
+                    Text { text, edited: false, marks: None, tags: true }
                 }
                 if !files.is_empty() {
                     Files { files }

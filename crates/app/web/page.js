@@ -1441,6 +1441,28 @@ window.purrlor = (() => {
   }
   const near = (id) => by(id)?.scrollIntoView({ block: 'nearest' });
 
+  /** In a feed, pressing the words of a post opens it. A link, a button or a spoiler among them does what it does, and words
+   *  that are being selected or copied stay. */
+  addEventListener('click', (event) => {
+    const words = event.target.closest?.('[data-opens]');
+    if (!words || event.defaultPrevented || event.target.closest('a, button, pre, summary') || !getSelection().isCollapsed) return;
+    words.closest('article')?.querySelector('a.when')?.click();
+  });
+
+  /** A video in a post begins again when it is over, and stops once it is off the screen. */
+  const playing = new IntersectionObserver((all) => {
+    for (const { target, isIntersecting } of all) {
+      if (isIntersecting) continue;
+      target.pause();
+      playing.unobserve(target);
+    }
+  });
+  addEventListener('play', ({ target }) => {
+    if (!target.matches?.('.post .files video')) return;
+    target.loop = true;
+    playing.observe(target);
+  }, true);
+
   /** One video or sound at a time. The pictures of a call go on whatever else plays. */
   addEventListener('play', (event) => 'who' in event.target.dataset || document.querySelectorAll('video:not([data-who]), audio').forEach((other) => other !== event.target && other.pause()), true);
   /** A file that plays in a message or a post stops once it is scrolled away. Voice messages go on. */

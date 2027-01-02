@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::{Account, Action, Attending, CalendarEvent, Channel, Emote, Event, File, Happened, Here, Id, InCall, Member, Person, PersonKeys, Position, Post, Query, Role, Space};
+use crate::{Account, Action, Attending, CalendarEvent, Channel, Emote, Event, File, Happened, Here, Id, InCall, Member, Person, PersonKeys, Position, Post, Query, Remark, Role, Space};
 
 /// The version of what servers say to each other. Its own, since servers and apps are updated apart.
 pub const PEER_PROTOCOL: u32 = 1;
@@ -133,6 +133,10 @@ pub enum News {
         file: Option<Box<File>>,
     },
     StoryGone { id: Id },
+    /// A comment the server that is told holds, because a post there shows it.
+    Comment(Box<Remark>),
+    /// It is gone, or not for anyone there any more.
+    CommentGone { id: Id },
     /// How one of its people is shown.
     Person(Person),
     /// The keys and devices of one of its people, for DMs.
@@ -228,6 +232,9 @@ pub enum PeerAsk {
     Spaces { #[serde(default)] text: String, #[serde(default)] skip: u32 },
     /// How to show some of the asked server's own people, at most 100. Answered like `find`.
     Faces { names: Vec<String> },
+    /// A comment on a post of the asked server that any of the other's people may see, to show it in a post there. Answered
+    /// like `get post`, with that one comment.
+    Comment { post: Id, comment: Id },
     /// The asked server's own emotes and badges for everyone. Answered like an app, without what is about one person.
     Directory { #[serde(default, skip_serializing_if = "String::is_empty")] known: String },
     /// Something the asked server's people should hear of.
@@ -255,6 +262,11 @@ pub enum Told {
         /// Which comment, or the repost.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         about: Option<Id>,
+        /// As in [`Activity`](crate::Activity).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        quote: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        remark: bool,
         /// How that begins, or the post itself. Plain text.
         #[serde(default)]
         text: String,

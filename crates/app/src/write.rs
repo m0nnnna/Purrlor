@@ -2,11 +2,11 @@
 use std::{collections::BTreeMap, rc::Rc};
 
 use dioxus::prelude::*;
-use purrlor_core::{protocol::{Action, Audience, File, Id, MAX_POST_FILES, MAX_TEXT, MAX_TITLE, Permission, Post, Shows, Tagged}, text};
+use purrlor_core::{protocol::{Action, Audience, File, Id, MAX_POST_FILES, MAX_TEXT, MAX_TITLE, Permission, Post, Remark, Shows, Tagged}, text};
 use serde_json::{Value, json};
 
 use crate::{
-    chat::done, emotes::{Emotes, Picker}, mentions, nsfw::{self, Toggle, Warn}, page, social::{allowed, audience_name, audiences, timed_out, use_social},
+    chat::done, emotes::{Emotes, Picker}, later::{Later, What}, mentions, nsfw::{self, Toggle, Warn}, page, social::{allowed, audience_name, audiences, timed_out, use_social},
     state::{App, use_app}, suggest::{OFFERED, Suggestions, use_suggest}, tags::Tagger, ui::{Field, Icon, Pick}, upload::{Chosen, Sending, limit, use_uploads_checked},
     video::{ThumbChoice, is_playable, part, use_thumbnail},
 };
@@ -17,6 +17,14 @@ fn watchable(attached: &[Sending]) -> Option<Sending> {
         [one] if is_playable(&one.kind) && one.duration > 0.0 => Some(one.clone()),
         _ => None,
     }
+}
+
+/// What a video is called if nobody says: the first line of the post, or else its file without the ending.
+fn title_of(text: &str, file: &str) -> String {
+    let named = || crate::video::title_of(file);
+    let title = text.lines().map(purrlor_core::protocol::text::plain_post).find(|line| !line.trim().is_empty()).unwrap_or_else(named);
+    let title: String = title.trim().chars().take(MAX_TITLE).collect();
+    if title.is_empty() { "A video".into() } else { title }
 }
 
 /// Keys of the files a draft brought back. The page counts up from one.
@@ -59,6 +67,9 @@ pub fn Writer(
     /// A video of the post may be as large as a video of WATCH.
     #[props(default)]
     videos: bool,
+    /// Links in it will show what they lead to.
+    #[props(default)]
+    links: bool,
     /// Told what is attached.
     onfiles: Option<EventHandler<Vec<Sending>>>,
     children: Element,
@@ -68,6 +79,7 @@ pub fn Writer(
     let kept: Value = use_hook(|| app.note(&draft).and_then(|note| serde_json::from_str(&note).ok()).unwrap_or_default());
     let first = use_hook(|| kept["text"].as_str().unwrap_or_default().to_owned());
     let mut text = use_signal(|| first.clone());
+    let mut bare = use_signal(Vec::<String>::new);
     let field = format!("{id}-text");
     let emotes = use_memo(use_reactive!(|space| emotes_of(app, space)));
     use_context_provider(|| Emotes(emotes));
@@ -100,15 +112,16 @@ pub fn Writer(
         let field = field.clone();
         move || if focus { page::opened(&field) } else { page::call("grow", &[json!(field)]) }
     });
-    // Whom one may mean: the Space's people, or else those they follow and those of the last Space. Each by full name, with
+    // Whom one may mean: the Space's people, or else those they follow and those of all their Spaces. Each by full name, with
     // what the Space calls them, and with all of it what they are called.
     let around = move || {
-        let last = space.or_else(|| app.note("last").and_then(|last| last.parse().ok()));
-        let crowd = last.map(|space| app.crowd(space)).unwrap_or_default();
+        let crowd = space.map(|space| app.crowd(space)).unwrap_or_default();
         let called = if space.is_some() { crowd.1.clone() } else { app.names() };
-        // Outside of a Space nobody is called what one of them calls them.
-        let mut names: BTreeMap<String, String> = crowd.0.values().map(|member| (member.name.clone(), if space.is_some() { member.nick.clone() } else { String::new() })).collect();
-        if space.is_none() {
+        let mut names: BTreeMap<String, String> = crowd.0.values().map(|member| (member.name.clone(), member.nick.clone())).collect();
+        if let (None, Some(client)) = (space, app.now()) {
+            // Outside of a Space nobody is called what one of them calls them.
+            let spaces = client.store(|store| store.spaces()).unwrap_or_default();
+            names.extend(spaces.into_iter().flat_map(|space| client.members(space.id)).map(|member| (member.name, String::new())));
             names.extend(social.follows.read().iter().flat_map(|follows| &follows.people).map(|person| (person.name.clone(), String::new())));
         }
         (names, called)
@@ -129,12 +142,13 @@ pub fn Writer(
                 let (names, called) = around();
                 now = text::with_people(&now, names.iter().map(|(name, nick)| (name.as_str(), nick.as_str())), &called, &[]);
             }
-            let now = text::with_emotes(&now, &emotes.peek());
+            let now = text::without_embeds(&text::with_emotes(&now, &emotes.peek()), &bare.peek());
             let sent: Vec<File> = files.peek().iter().filter_map(|one| one.file.clone()).collect();
             if (now.is_empty() && sent.is_empty() && !empty) || now.chars().count() > most || !onsend.call((now, sent)) {
                 return;
             }
             files.write().clear();
+            bare.write().clear();
             text.set(String::new());
             keep.call(());
             page::call("put", &[json!(field), json!("")]);
@@ -181,6 +195,9 @@ pub fn Writer(
                 Picker { field: field.clone() }
             }
             Suggestions { of: suggest }
+            if links && text.read().contains("://") {
+                Later { what: What::InPost(text, bare) }
+            }
             Chosen { files, ontag: move |key| { social.load_follows(app, addresses); tagging.set(Some(key)); } }
             div { class: "under",
                 if attach {
@@ -203,13 +220,14 @@ pub fn Writer(
     }
 }
 
-/// The box for a new post. In a Space's feed it posts there, and `repost` is shown inside it.
+/// The box for a new post. In a Space's feed it posts there, and `repost` or `remark` is shown inside it.
 #[component]
-pub fn Compose(#[props(default)] space: Option<Id>, repost: Option<Rc<Post>>, onsent: Option<EventHandler<()>>) -> Element {
+pub fn Compose(#[props(default)] space: Option<Id>, repost: Option<Rc<Post>>, remark: Option<Rc<Remark>>, onsent: Option<EventHandler<()>>) -> Element {
     let app = use_app();
     let social = use_social();
-    let original = repost.as_ref().map(|post| (post.id, post.audience));
-    let open = repost.as_ref().is_some_and(|post| post.open.is_some());
+    let of = remark.as_ref().map(|remark| (remark.post, remark.comment.id));
+    let original = repost.as_ref().map(|post| (post.id, post.audience)).or(remark.as_ref().map(|remark| (remark.comment.id, remark.audience)));
+    let open = repost.as_ref().is_some_and(|post| post.open.is_some()) || remark.as_ref().is_some_and(|remark| remark.open);
     let mut options = audiences(app);
     if let Some((_, audience)) = original {
         options.retain(|to| to.may_repost_open(audience, open));
@@ -226,7 +244,8 @@ pub fn Compose(#[props(default)] space: Option<Id>, repost: Option<Rc<Post>>, on
     let audience = [chosen(), next, Audience::OnlyMe].into_iter().find(|to| options.contains(to)).or(options.first().copied()).unwrap_or(Audience::OnlyMe);
     // One video alone can go on WATCH too, which asks for a title and nothing else.
     let mut attached = use_signal(Vec::<Sending>::new);
-    let mut watched = use_signal(|| false);
+    // What was chosen the last time is so again.
+    let mut watched = use_signal(|| app.note("watch too").is_some_and(|note| !note.is_empty()));
     let mut marked = use_signal(|| false);
     let id = match (space, original) {
         (_, Some((post, _))) => format!("repost-{post}"),
@@ -245,7 +264,7 @@ pub fn Compose(#[props(default)] space: Option<Id>, repost: Option<Rc<Post>>, on
     let mut title = use_signal(String::new);
     let thumb = use_hook(|| format!("watch-thumb-{}", Id::new()));
     let mut thumbnail = use_thumbnail(thumb.clone());
-    let one = repost.is_none().then(|| watchable(&attached.read())).flatten();
+    let one = original.is_none().then(|| watchable(&attached.read())).flatten();
     let mut stilled = use_hook(|| CopyValue::new(None::<u64>));
     use_effect({
         let thumb = thumb.clone();
@@ -277,15 +296,12 @@ pub fn Compose(#[props(default)] space: Option<Id>, repost: Option<Rc<Post>>, on
         let one = watchable(&attached.peek()).filter(|_| *watched.peek());
         let video = match one {
             Some(one) => {
-                if title.peek().trim().is_empty() {
-                    app.say("Give the video a title.");
-                    return false;
-                }
+                let named = Some(title.peek().trim().to_owned()).filter(|title| !title.is_empty()).unwrap_or_else(|| title_of(&text, &one.name));
                 let Some(picture) = thumbnail.peek().last().and_then(|one| one.file.clone()) else {
                     app.say("Wait for its picture, or choose one.");
                     return false;
                 };
-                Some(part(&title.peek(), &one, picture))
+                Some(part(&named, &one, picture))
             }
             None if files.iter().any(|file| file.size > limit(app, false)) => {
                 app.say_bad("That video is too large for a post. Put it on WATCH too, which takes larger ones.");
@@ -293,8 +309,11 @@ pub fn Compose(#[props(default)] space: Option<Id>, repost: Option<Rc<Post>>, on
             }
             None => None,
         };
-        social.act(app, Action::PostCreate { post: Id::new(), audience, text, files, repost: original.map(|(post, _)| post), video, nsfw: marked.replace(false), warning: nsfw::warned(warning.replace(None).as_deref()) });
-        watched.set(false);
+        let (post, nsfw, warning) = (Id::new(), marked.replace(false), nsfw::warned(warning.replace(None).as_deref()));
+        social.act(app, match of {
+            Some((of, comment)) => Action::CommentRepost { post, of, comment, audience, text, files, nsfw, warning },
+            None => Action::PostCreate { post, audience, text, files, repost: original.map(|(post, _)| post), video, nsfw, warning },
+        });
         title.set(String::new());
         if let Some(onsent) = onsent {
             onsent.call(());
@@ -317,22 +336,22 @@ pub fn Compose(#[props(default)] space: Option<Id>, repost: Option<Rc<Post>>, on
     };
     rsx! {
         Writer {
-            id: id.clone(), draft: format!("draft {id}"), label: if repost.is_some() { "Add your words" } else { "Write a post" }, most: MAX_TEXT, attach, space: inside,
-            focus: repost.is_some(), button: "Post", onsend: send, videos: repost.is_none(),
+            id: id.clone(), draft: format!("draft {id}"), label: if original.is_some() { "Add your words" } else { "Write a post" }, most: MAX_TEXT, attach, space: inside,
+            focus: original.is_some(), button: "Post", onsend: send, videos: original.is_none(), links: true,
             onfiles: move |now: Vec<Sending>| {
                 if *attached.peek() != now {
-                    if watchable(&now).is_none() {
-                        watched.set(false);
+                    if watchable(&now).is_none() && !title.peek().is_empty() {
+                        title.set(String::new());
                     }
                     attached.set(now);
                 }
             },
             Toggle { on: marked }
             Warn { text: warning }
-            if audience == Audience::Public && repost.is_none() {
+            if audience == Audience::Public && original.is_none() {
                 p { class: "quiet reach", "Anyone on the web can see this, even without signing in." }
             }
-            if audience == Audience::SignedIn && repost.is_none() {
+            if audience == Audience::SignedIn && original.is_none() {
                 p { class: "quiet reach", "For everyone with an account, here or on another Purrlor server. Not for the rest of the web." }
             }
             if inside.is_some_and(|space| app.place(space).is_some_and(|there| there.space.open)) {
@@ -341,11 +360,11 @@ pub fn Compose(#[props(default)] space: Option<Id>, repost: Option<Rc<Post>>, on
             div { id: "{thumb}", class: "on-watch",
                 if one.is_some() {
                     label { class: "check",
-                        input { r#type: "checkbox", checked: watched(), onchange: move |event| watched.set(event.checked()) }
+                        input { r#type: "checkbox", checked: watched(), onchange: move |event| { watched.set(event.checked()); app.set_note("watch too", if event.checked() { "on" } else { "" }); } }
                         "Put it on WATCH too"
                     }
                     if watched() {
-                        Field { label: "Title", value: title, most: MAX_TITLE as i64 }
+                        Field { label: "Title", value: title, most: MAX_TITLE as i64, placeholder: "The first line of your post, or the file’s name" }
                         ThumbChoice { element: thumb.clone(), list: thumbnail }
                     }
                 }
@@ -412,5 +431,17 @@ pub fn Edit(id: String, text: String, most: usize, empty: bool, mark: Option<Sig
                 button { class: "link", r#type: "button", onclick: move |_| save.call(()), "Save" }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::title_of;
+
+    #[test]
+    fn a_video_has_a_title() {
+        assert_eq!(title_of("\n# A **nap**\nand more", "a.mp4"), "A nap");
+        assert_eq!((title_of("", "my_long__nap.v2.mp4"), title_of(" ", ".mp4")), ("my long nap.v2".into(), "A video".into()));
+        assert_eq!(title_of(&"é".repeat(500), "").chars().count(), super::MAX_TITLE);
     }
 }

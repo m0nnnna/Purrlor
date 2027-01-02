@@ -524,7 +524,7 @@ async fn one_person_is_invited_by_name(db: PgPool) {
     }
     den.luna.no(ask(Id::new(), "@tofu:purr.example"), Code::Conflict).await;
     den.luna.no(ask(Id::new(), "nobody"), Code::NotFound).await;
-    let Ok(Answer::Activity { activity, .. }) = miso.live.get(Query::Activity { before: None }).await else { panic!() };
+    let Ok(Answer::Activity { activity, .. }) = miso.live.get(Query::Activity { before: None, mentions: false }).await else { panic!() };
     assert_eq!(activity.iter().map(|one| (one.what, one.about, one.space, one.text.as_str())).collect::<Vec<_>>(), [(Happened::Invited, Some(invite), Some(space), "Cats")], "once, and the newest");
     assert!(matches!(den.luna.live.get(Query::Invites { space }).await, Ok(Answer::Invites { invites }) if invites.len() == 1 && invites[0].to.as_deref() == Some("@miso:purr.example")));
     let join = |invite| Action::SpaceJoin { space, invite: Some(invite), server: None };
@@ -532,7 +532,7 @@ async fn one_person_is_invited_by_name(db: PgPool) {
     miso.no(join(old), Code::NotFound).await;
     miso.ok(join(invite)).await;
     miso.ok(Action::InviteDrop { invite }).await;
-    assert!(matches!(miso.live.get(Query::Activity { before: None }).await, Ok(Answer::Activity { activity, .. }) if activity.is_empty()));
+    assert!(matches!(miso.live.get(Query::Activity { before: None, mentions: false }).await, Ok(Answer::Activity { activity, .. }) if activity.is_empty()));
 
     // Not someone who is banned, or who has blocked them. Whoever declines can't come with it after all.
     den.mochi.ok(Action::MemberBan { space, account: miso.id, reason: String::new() }).await;

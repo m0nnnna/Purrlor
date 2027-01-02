@@ -108,7 +108,7 @@ async fn own_things(purr: &Server) -> Vec<String> {
         "select r::text from channel_rules r join channels c on c.id = r.channel join spaces s on s.id = c.space where s.home is null", "select m::text from messages m join channels c on c.id = m.channel join spaces s on s.id = c.space where s.home is null",
         "select m::text from members m join spaces s on s.id = m.space where s.home is null", "select m::text from member_roles m join spaces s on s.id = m.space where s.home is null", "select c::text from calls c join spaces s on s.id = c.space where s.home is null",
         "select m::text from emotes m join spaces s on s.id = m.space where s.home is null", "select e::text from events e join spaces s on e.log = 's/' || s.id where s.home is null", "select l::text from logs l join spaces s on l.id = 's/' || s.id where s.home is null",
-        "select (p.id, p.account, p.audience, p.space, p.text, p.likes, p.comments, p.reposts, p.home)::text from posts p where home is null", "select s::text from stories s", "select x::text from activity x",
+        "select (p.id, p.account, p.audience, p.space, p.text, p.likes, p.comments, p.reposts, p.home, p.of_comment)::text from posts p where home is null", "select c::text from comments c", "select s::text from stories s", "select x::text from activity x",
     ] {
         let rows: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("{query} order by 1"))).fetch_all(&purr.db).await.unwrap();
         all.push(format!("{query}\n{}", rows.join("\n")));
@@ -134,6 +134,7 @@ async fn a_server_that_lies_changes_nothing_that_isnt_its_own(db: PgPool) {
     let purr = server_called(db, "purr.example", 1, |_| {}).await;
     let mut mochi = Cat::new(&purr, "mochi").await;
     let mut tofu = Cat::new(&purr, "tofu").await;
+    let mut reader = Cat::new(&purr, "reader").await;
     let (space, general) = mochi.live.space().await;
     let (message, _) = mochi.live.say(space, general, "mine").await;
     let sofa = Id::new();
@@ -260,6 +261,29 @@ async fn a_server_that_lies_changes_nothing_that_isnt_its_own(db: PgPool) {
     assert_eq!(own_things(&purr).await, before);
     begin(&mut rogue, den, &state).await;
 
+    // A post of its own that shows a comment nobody wrote: on a post from here, on one of a third server, on one only few may see.
+    let on = |post: Id, to: &Person, audience: Audience| {
+        let comment = Comment { id: Id::new(), n: 1, at: 1, by: mochi_there.clone(), text: "Hacked".into(), edited: false, reply: None, files: vec![], mentions: vec![], likes: 0, liked: false, reposts: 0, reposted: None, nsfw: false, nsfw_forced: false, nsfw_own: false };
+        Remark { post, to: to.clone(), audience, open: false, comment }
+    };
+    for remark in [on(post, &rogue.eve, Audience::Public), on(Id::new(), &pip, Audience::Public), on(Id::new(), &rogue.eve, Audience::Followers), on(Id::new(), &rogue.eve, Audience::Space(space)), on(post, &mochi_there, Audience::Public)] {
+        let shows = Post { repost: true, remark: Some(Box::new(remark.clone())), ..person_post(&rogue.eve, Id::new(), Audience::Public, "see what mochi said") };
+        rogue.say(&purr, news(News::Post(Box::new(shows.clone())))).await;
+        rogue.say(&purr, news(News::Comment(Box::new(remark.clone())))).await;
+        let kept: i64 = sqlx::query_scalar("select (select count(*) from comments_away) + (select count(*) from posts where of_comment is not null)").fetch_one(&purr.db).await.unwrap();
+        assert_eq!(kept, 0, "{remark:?}");
+        assert!(reader.one(shows.id).await.unwrap().0.remark.is_none());
+    }
+    assert_eq!(own_things(&purr).await, before);
+    // On a post of its own it says who said what, as it does when one looks at that post. But another can't change it.
+    let fine = on(Id::new(), &rogue.eve, Audience::Public);
+    let shows = Post { repost: true, remark: Some(Box::new(fine.clone())), ..person_post(&rogue.eve, Id::new(), Audience::Public, "") };
+    rogue.say(&purr, news(News::Post(Box::new(shows.clone())))).await;
+    assert_eq!(reader.one(shows.id).await.unwrap().0.remark.unwrap().comment.text, "Hacked");
+    rogue.say(&purr, news(News::CommentGone { id: fine.comment.id })).await;
+    assert!(!anywhere(&purr, "Hacked").await && reader.one(shows.id).await.is_err());
+    assert_eq!(own_things(&purr).await, before);
+
     // Numbers that leave something out are not taken, and the next copy has it all.
     rogue.say(&purr, batch(den, next + 3, vec![event(next + 3, Some(lair), Change::MessageNew(words(Id::new(), next + 3)))], None)).await;
     let (epoch, number): (i32, i64) = sqlx::query_as("select s.epoch, l.last from spaces s join logs l on l.id = 's/' || s.id where s.id = $1").bind(den.0).fetch_one(&purr.db).await.unwrap();
@@ -283,7 +307,7 @@ async fn a_server_that_lies_changes_nothing_that_isnt_its_own(db: PgPool) {
             frame => assert!(!matches!(frame, FromServer::Move { .. }), "{frame:?}"),
         }
     }
-    let told = PeerAsk::Tell { told: Told::Happened { id: Id::new(), account: mochi.id, what: Happened::Like, by: mochi_there, at: now() * 1000, post, about: None, text: "a lie".into() } };
+    let told = PeerAsk::Tell { told: Told::Happened { id: Id::new(), account: mochi.id, what: Happened::Like, by: mochi_there, at: now() * 1000, post, about: None, quote: false, remark: false, text: "a lie".into() } };
     rogue.key.ask(&purr, &told).await.unwrap();
     assert_eq!(own_things(&purr).await, before);
 }
@@ -394,8 +418,17 @@ async fn a_server_learns_only_what_its_people_may_see(db: PgPool) {
     let answer = rogue.key.ask(&purr, &PeerAsk::Keys { accounts: vec![mochi.id, tofu.id], claim: true }).await;
     let Some(FromServer::Got { answer: Answer::DmKeys { people, .. }, .. }) = answer else { panic!("{answer:?}") };
     assert_eq!(people.iter().map(|person| person.keys.account).collect::<Vec<_>>(), [mochi.id, tofu.id].into_iter().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>(), "public keys, for who knows them");
+    // Comments as the post they are on.
+    for (audience, may) in [(Audience::Public, true), (Audience::SignedIn, false), (Audience::Followers, false), (Audience::Space(space), false)] {
+        let (post, comment) = (mochi.post(audience, "a post").await, Id::new());
+        mochi.ok(Action::CommentCreate { post, comment, text: "a word".into(), reply: None, files: vec![] }).await;
+        let answer = rogue.key.ask(&purr, &PeerAsk::Comment { post, comment }).await;
+        assert_eq!(matches!(answer, Some(FromServer::Got { .. })), may, "{audience:?} {answer:?}");
+        let other = rogue.key.ask(&purr, &PeerAsk::Comment { post: Id::new(), comment }).await;
+        assert!(matches!(other, Some(FromServer::Error { .. })), "{other:?}");
+    }
     // Someone it makes up is a stranger everywhere.
-    for query in [Query::Feed { feed: Feed::Person(mochi.id), before: None, files: false, videos: false }, Query::Feed { feed: Feed::Space(space), before: None, files: false, videos: false }] {
+    for query in [Query::Feed { feed: Feed::Person(mochi.id), before: None, files: false, videos: false, mine: false }, Query::Feed { feed: Feed::Space(space), before: None, files: false, videos: false, mine: false }] {
         let by = Account { id: Id::new(), name: format!("@ghost:{ROGUE}") };
         let answer = rogue.key.ask(&purr, &PeerAsk::Get { by, session: Id::new(), query }).await;
         assert!(!format!("{answer:?}").contains("for "), "{answer:?}");
@@ -490,7 +523,7 @@ async fn what_a_server_says_twice_or_out_of_date_counts_once(db: PgPool) {
     ] };
     rogue.say(&purr, news.clone()).await;
     rogue.say(&purr, news).await;
-    let happened = PeerAsk::Tell { told: Told::Happened { id: told, account: mochi.id, what: Happened::Mention, by: rogue.eve.clone(), at: now() * 1000, post, about: None, text: "hi".into() } };
+    let happened = PeerAsk::Tell { told: Told::Happened { id: told, account: mochi.id, what: Happened::Mention, by: rogue.eve.clone(), at: now() * 1000, post, about: None, quote: false, remark: false, text: "hi".into() } };
     for _ in 0..2 {
         assert_eq!(rogue.key.ask(&purr, &happened).await, Some(FromServer::Pong));
     }

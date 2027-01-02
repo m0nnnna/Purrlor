@@ -1,7 +1,7 @@
 //! Reading posts: feeds, comments, profiles, and who hears of what. `docs/protocol.md`, "Posts and feeds".
 use std::{collections::{BTreeMap, HashMap}, sync::Arc};
 
-use purrlor_protocol::{Activity, Address, Addresses, Answer, Answered, Audience, COMMENTS, Code, Comment, Embed, Feed, File, Happened, Id, InSpace, LIKERS, MAX_FOLLOWS, POSTS, PageBlock, PageStyle, Person, Post, PostsAt, Profile, Video, decode, text};
+use purrlor_protocol::{Activity, Address, Addresses, Answer, Answered, Audience, COMMENTS, Code, Comment, Embed, Feed, File, Happened, Id, InSpace, LIKERS, MAX_FOLLOWS, POSTS, PageBlock, PageStyle, Person, Post, PostsAt, Profile, Remark, Video, decode, text};
 use sqlx::{FromRow, PgConnection, types::Uuid};
 
 use crate::{App, actions::list, auth::sessions::Who, error::Result, hub::Wire, log::now, media, pages, read::{self, FITS, Here}};
@@ -53,6 +53,21 @@ macro_rules! stays {
 }
 pub(crate) use stays;
 
+/// What is read of each comment, for the person with this number.
+macro_rules! commented {
+    ($who:literal) => {
+        concat!("c.*, exists (select from comment_likes l where l.comment = c.id and l.account = ", $who, ") as liked, (select b.id from posts b where b.of_comment = c.id and b.account = ", $who, " and b.bare) as reposted,
+            a.name, o.display, o.avatar, t.account as to_account, ta.name as to_name, tp.display as to_display, tp.avatar as to_avatar")
+    };
+}
+
+macro_rules! comments_of {
+    () => {
+        "comments c join accounts a on a.id = c.account left join profiles o on o.account = c.account
+         left join comments t on t.id = c.reply left join accounts ta on ta.id = t.account left join profiles tp on tp.account = t.account"
+    };
+}
+
 /// What a page of activity holds at most.
 const HAPPENED: usize = 50;
 /// People looked up at once.
@@ -70,9 +85,17 @@ pub fn audience(name: &str, space: Option<Uuid>) -> Audience {
     }
 }
 
-/// Plain words, spoilers hidden, not too long.
+/// What a message begins with, in plain words: spoilers hidden, and not too long.
 pub fn preview(said: &str) -> String {
-    let line = text::plain(said);
+    shortened(&text::plain(said))
+}
+
+/// The same of a post or a comment.
+pub fn preview_post(said: &str) -> String {
+    shortened(&text::plain_post(said))
+}
+
+fn shortened(line: &str) -> String {
     let line = line.trim();
     match line.char_indices().nth(PREVIEW) {
         Some((end, _)) => format!("{}…", &line[..end]),
@@ -120,6 +143,7 @@ struct Row {
     repost: bool,
     bare: bool,
     original: Option<Uuid>,
+    of_comment: Option<Uuid>,
     likes: i64,
     comments: i64,
     reposts: i64,
@@ -173,15 +197,68 @@ async fn whole(app: &App, db: &mut PgConnection, viewer: Option<Id>, ids: &[Uuid
     let mut wanted: Vec<Uuid> = found.iter().filter_map(|row| row.original).collect();
     wanted.sort_unstable();
     wanted.dedup();
-    let originals: HashMap<Uuid, Post> = rows(db, viewer, &wanted).await?.into_iter().map(|row| (row.id, post(app, row).0)).collect();
+    let shown = rows(db, viewer, &wanted).await?;
+    // Most show no comment, and then nothing is asked.
+    let wanted: Vec<Uuid> = found.iter().chain(&shown).filter_map(|row| row.of_comment).collect();
+    let remarks = if wanted.is_empty() { HashMap::new() } else { remarks(app, db, viewer, &wanted).await? };
+    let remarked = |post: &mut Post, comment: Option<Uuid>| {
+        let shown = comment.and_then(|id| remarks.get(&id)).filter(|shown| viewer.is_some() || shown.audience.is_wide() || shown.open || shown.audience == post.audience);
+        post.remark = shown.cloned().map(Box::new);
+    };
+    let originals: HashMap<Uuid, Post> = shown.into_iter().map(|row| {
+        let (id, comment, mut post) = (row.id, row.of_comment, post(app, row).0);
+        remarked(&mut post, comment);
+        (id, post)
+    }).collect();
     // Someone's bare repost of what isn't there for this person shows them nothing.
-    found.retain(|row| !row.bare || viewer.is_none_or(|viewer| viewer.0 == row.by.account) || row.original.is_some_and(|id| originals.contains_key(&id)));
+    found.retain(|row| !row.bare || viewer.is_none_or(|viewer| viewer.0 == row.by.account) || row.original.is_some_and(|id| originals.contains_key(&id)) || row.of_comment.is_some_and(|id| remarks.contains_key(&id)));
     Ok(found.into_iter().map(|row| {
+        let comment = row.of_comment;
         let (mut post, original) = post(app, row);
         let shown = original.and_then(|id| originals.get(&id)).filter(|shown| viewer.is_some() || shown.audience.is_wide() || shown.open.is_some() || shown.audience == post.audience);
         post.original = shown.cloned().map(Box::new);
+        remarked(&mut post, comment);
         post
     }).collect())
+}
+
+#[derive(FromRow)]
+struct RemarkRow {
+    #[sqlx(flatten)]
+    comment: CommentRow,
+    audience: String,
+    space: Option<Uuid>,
+    open: bool,
+    whose: Uuid,
+}
+
+/// Comments that posts show, as far as this person may see them, by their IDs.
+pub(crate) async fn remarks(app: &App, db: &mut PgConnection, viewer: Option<Id>, ids: &[Uuid]) -> Result<HashMap<Uuid, Remark>> {
+    let (who, mut all) = (viewer.map(|viewer| viewer.0), HashMap::new());
+    let rows: Vec<RemarkRow> = sqlx::query_as(concat!(
+        "select ", commented!("$1"), ", p.audience, p.space, p.open, p.account as whose from ", comments_of!(), " join posts p on p.id = c.post where c.id = any($2) and (($1 is null and not p.shut) or ", seen!("p", "$1"), ")"
+    )).bind(who).bind(ids).fetch_all(&mut *db).await?;
+    let whose: Vec<Uuid> = rows.iter().map(|row| row.whose).collect();
+    let people: HashMap<Uuid, Person> = persons(app, db, &whose).await?.into_iter().map(|person| (person.account.0, Person { color: None, ..person })).collect();
+    for row in rows {
+        let Some(to) = people.get(&row.whose).cloned() else { continue };
+        let (id, post) = (row.comment.id, Id(row.comment.post));
+        all.insert(id, Remark { post, to, audience: audience(&row.audience, row.space), open: row.open, comment: comment(app, row.comment) });
+    }
+    if app.peers.none() {
+        return Ok(all);
+    }
+    type Away = (Uuid, Vec<u8>, i64, Option<Uuid>);
+    let away: Vec<Away> = sqlx::query_as(
+        "select w.comment, w.remark, (select count(*) from posts b where b.of_comment = w.comment and b.home is null), (select b.id from posts b where b.of_comment = w.comment and b.account = $1 and b.bare)
+         from comments_away w where w.comment = any($2) and ($1 is null or w.space is null or exists (select from members m where m.space = w.space and m.account = $1))",
+    ).bind(who).bind(ids).fetch_all(db).await?;
+    for (id, bytes, ours, reposted) in away {
+        let Ok(mut remark) = decode::<Remark>(&bytes) else { continue };
+        (remark.comment.reposts, remark.comment.reposted) = (remark.comment.reposts + ours, reposted.map(Id));
+        all.insert(id, remark);
+    }
+    Ok(all)
 }
 
 fn post(app: &App, row: Row) -> (Post, Option<Uuid>) {
@@ -192,7 +269,7 @@ fn post(app: &App, row: Row) -> (Post, Option<Uuid>) {
     let post = Post {
         id: Id(row.id), n: row.n, at: row.at, by: row.by.person(app), audience: audience(&row.audience, row.space), open, text: row.text, edited: row.edited,
         files: list(row.files), embeds: list(row.embeds), mentions: list(row.mentions), likes: row.likes, comments: row.comments, reposts: row.reposts,
-        liked: row.liked, reposted: row.reposted.map(Id), repost: row.repost, original: None, video,
+        liked: row.liked, reposted: row.reposted.map(Id), repost: row.repost, original: None, remark: None, video,
         nsfw: row.nsfw || row.nsfw_forced, nsfw_forced: row.nsfw_forced, nsfw_own: row.nsfw && row.nsfw_forced, warning: row.warning, hidden: row.shut, pinned: row.pinned, muted: row.muted,
     };
     (post, row.original)
@@ -236,6 +313,9 @@ impl<'a> Opens<'a> {
         if let Some(original) = &post.original {
             self.post(original);
         }
+        if let Some(remark) = &post.remark {
+            self.comment(&remark.comment);
+        }
     }
 
     pub(crate) fn comment(&mut self, comment: &Comment) {
@@ -259,6 +339,8 @@ pub enum Only {
     /// With pictures or videos.
     Files,
     Videos,
+    /// Of a Space, whoever asks wrote them.
+    Mine,
 }
 
 /// The home feed's query, or that of the videos in it. Everyone's newest post says how far back a page can go at
@@ -290,6 +372,7 @@ async fn newest(db: &mut PgConnection, viewer: Id, feed: Feed, before: i64, only
     let (query, whose) = match feed {
         Feed::Home => (followed!(""), None),
         Feed::Everyone => (concat!("select n, id, account from posts where ", wide!("posts"), " and not shut and ", shared!("home"), " and ", stays!("posts.account"), " and n < $2 and ", heeds!("$1", "posts.account"), " order by n desc limit $3"), None),
+        Feed::Space(space) if only == Only::Mine => (concat!("select p.n, p.id, p.account from posts p where p.account = $1 and p.space = $4 and p.n < $2 and ", seen!("p", "$1"), " order by p.n desc limit $3"), Some(space)),
         Feed::Space(space) => (concat!("with inside as materialized (select from members where space = $4 and account = $1)
             select n, id, account from (
                 (select n, id, account from posts where space = $4 and n < $2 and (open or exists (select from inside)) and (not shut or sees_hidden($1, account, space)) and ", heeds!("$1", "posts.account"), " order by n desc limit $3)
@@ -348,6 +431,7 @@ pub async fn page(app: &App, db: &mut PgConnection, who: &Who, places: Vec<Place
 #[derive(FromRow)]
 struct CommentRow {
     id: Uuid,
+    post: Uuid,
     n: i64,
     at: i64,
     #[sqlx(flatten)]
@@ -363,8 +447,16 @@ struct CommentRow {
     to_avatar: Option<String>,
     likes: i64,
     liked: bool,
+    reposts: i64,
+    reposted: Option<Uuid>,
     nsfw: bool,
     nsfw_forced: bool,
+}
+
+fn comment(app: &App, row: CommentRow) -> Comment {
+    let to = row.to_account.zip(row.to_name).map(|(account, name)| Someone { account, name, display: row.to_display, avatar: row.to_avatar, color: None });
+    let reply = row.reply.zip(to).map(|(comment, to)| Answered { comment: Id(comment), by: to.person(app) });
+    Comment { id: Id(row.id), n: row.n, at: row.at, by: row.by.person(app), text: row.text, edited: row.edited, reply, files: list(row.files), mentions: list(row.mentions), likes: row.likes, liked: row.liked, reposts: row.reposts, reposted: row.reposted.map(Id), nsfw: row.nsfw || row.nsfw_forced, nsfw_forced: row.nsfw_forced, nsfw_own: row.nsfw && row.nsfw_forced }
 }
 
 /// A page of a post's comments, oldest first, and whether there are some before them. Those of people they have
@@ -372,19 +464,11 @@ struct CommentRow {
 /// they can see the post.
 async fn some_comments(app: &App, db: &mut PgConnection, viewer: Id, post: Id, before: i64) -> Result<(Vec<Comment>, bool)> {
     let mut rows: Vec<CommentRow> = sqlx::query_as(concat!(
-        "select c.*, exists (select from comment_likes l where l.comment = c.id and l.account = $4) as liked, a.name, o.display, o.avatar, t.account as to_account, ta.name as to_name, tp.display as to_display, tp.avatar as to_avatar
-         from comments c join accounts a on a.id = c.account left join profiles o on o.account = c.account
-         left join comments t on t.id = c.reply left join accounts ta on ta.id = t.account left join profiles tp on tp.account = t.account
-         where c.post = $1 and c.n < $2 and ", heeds!("$4", "c.account"), " order by c.n desc limit $3",
+        "select ", commented!("$4"), " from ", comments_of!(), " where c.post = $1 and c.n < $2 and ", heeds!("$4", "c.account"), " order by c.n desc limit $3",
     )).bind(post.0).bind(before).bind(COMMENTS as i64 + 1).bind(viewer.0).fetch_all(db).await?;
     let more = rows.len() > COMMENTS;
     rows.truncate(COMMENTS);
-    let comment = |row: CommentRow| {
-        let to = row.to_account.zip(row.to_name).map(|(account, name)| Someone { account, name, display: row.to_display, avatar: row.to_avatar, color: None });
-        let reply = row.reply.zip(to).map(|(comment, to)| Answered { comment: Id(comment), by: to.person(app) });
-        Comment { id: Id(row.id), n: row.n, at: row.at, by: row.by.person(app), text: row.text, edited: row.edited, reply, files: list(row.files), mentions: list(row.mentions), likes: row.likes, liked: row.liked, nsfw: row.nsfw || row.nsfw_forced, nsfw_forced: row.nsfw_forced, nsfw_own: row.nsfw && row.nsfw_forced }
-    };
-    Ok((rows.into_iter().rev().map(comment).collect(), more))
+    Ok((rows.into_iter().rev().map(|row| comment(app, row)).collect(), more))
 }
 
 pub async fn one(app: &App, db: &mut PgConnection, who: &Who, id: Id) -> Result<Answer> {
@@ -588,6 +672,8 @@ struct Line {
     space: Option<Uuid>,
     channel: Option<Uuid>,
     home: Option<String>,
+    quote: bool,
+    remark: bool,
     text: String,
     seen: bool,
 }
@@ -605,12 +691,12 @@ macro_rules! known {
 macro_rules! happened {
     ($more:literal) => {
         concat!(
-            "select x.n, x.id, x.at, x.what, x.by as account, a.name, o.display, o.avatar, coalesce(x.post, x.id) as post, coalesce(x.comment, x.repost, x.message, x.about) as about, coalesce(x.space, x.invited) as space, x.channel, x.home,
+            "select x.n, x.id, x.at, x.what, x.by as account, a.name, o.display, o.avatar, coalesce(x.post, x.id) as post, coalesce(x.repost, x.comment, x.message, x.about) as about, coalesce(x.space, x.invited) as space, x.channel, x.home, x.quote, x.remark,
                 case when x.said is not null then x.said
+                    when x.quote and r.warning <> '' then 'Content warning: ' || r.warning when x.quote and (r.nsfw or r.nsfw_forced) then 'Marked NSFW' when x.quote and r.text <> '' then r.text
                     when c.id is null and p.account <> x.account and p.warning <> '' then 'Content warning: ' || p.warning
                     when (c.id is not null and c.account <> x.account and (c.nsfw or c.nsfw_forced)) or (c.id is null and p.account <> x.account and (p.nsfw or p.nsfw_forced)) then 'Marked NSFW'
-                    when c.id is null and r.warning <> '' then 'Content warning: ' || r.warning when c.id is null and (r.nsfw or r.nsfw_forced) then 'Marked NSFW'
-                    when c.id is not null then c.text when r.text <> '' then r.text else coalesce(nullif(p.text, ''), p.title, '') end as text, x.seen
+                    when c.id is not null then c.text else coalesce(nullif(p.text, ''), p.title, '') end as text, x.seen
              from activity x join accounts a on a.id = x.by left join posts p on p.id = x.post left join profiles o on o.account = x.by
              left join comments c on c.id = x.comment left join posts r on r.id = x.repost
              where ", known!(), " ", $more
@@ -619,11 +705,12 @@ macro_rules! happened {
 }
 
 fn line(app: &App, row: Line) -> Activity {
-    Activity { id: Id(row.id), n: row.n, at: row.at, what: Happened::from_name(&row.what), by: row.by.person(app), post: Id(row.post), about: row.about.map(Id), space: row.space.map(Id), channel: row.channel.map(Id), server: row.home, text: preview(&row.text), seen: row.seen }
+    let text = if row.channel.is_some() || row.what == Happened::Invited.name() { preview(&row.text) } else { preview_post(&row.text) };
+    Activity { id: Id(row.id), n: row.n, at: row.at, what: Happened::from_name(&row.what), by: row.by.person(app), post: Id(row.post), about: row.about.map(Id), space: row.space.map(Id), channel: row.channel.map(Id), server: row.home, quote: row.quote, remark: row.remark, text, seen: row.seen }
 }
 
-pub async fn activity(app: &App, db: &mut PgConnection, who: &Who, before: Option<i64>) -> Result<Answer> {
-    let mut rows: Vec<Line> = sqlx::query_as(happened!("and x.n < $2 order by x.n desc limit $3")).bind(who.account.0).bind(before.unwrap_or(i64::MAX)).bind(HAPPENED as i64 + 1).fetch_all(db).await?;
+pub async fn activity(app: &App, db: &mut PgConnection, who: &Who, before: Option<i64>, mentions: bool) -> Result<Answer> {
+    let mut rows: Vec<Line> = sqlx::query_as(happened!("and x.n < $2 and (not $4 or x.what = any($5)) order by x.n desc limit $3")).bind(who.account.0).bind(before.unwrap_or(i64::MAX)).bind(HAPPENED as i64 + 1).bind(mentions).bind(Happened::MENTIONS.map(Happened::name)).fetch_all(db).await?;
     let more = rows.len() > HAPPENED;
     rows.truncate(HAPPENED);
     let activity: Vec<Activity> = rows.into_iter().map(|row| line(app, row)).collect();

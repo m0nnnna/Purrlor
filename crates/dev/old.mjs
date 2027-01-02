@@ -309,7 +309,7 @@ export async function fill(at) {
   await settle(mochi, under, 'dismissed');
   await report(mochi, 'post', mine, anchor, luna.id, mochi, { content_kind: 'post', post_id: anchor });
   await report(mochi, 'word', general, root, mochi.id, luna, { excerpt: 'catnip!', automod: { word: 'catnip', deleted: true } });
-  // Reposts without a word that the new one can't have: of a comment, and of what is only for a Space.
+  // Reposts without a word: of a comment, and of what is only for a Space, which the new one can't have.
   await luna.send(hers, 'xyz.nekous.post', { body: '', 'xyz.nekous.repost_of': { ...copy, eventId: comment, sender: luna.id, body: 'So cute', commentOn: { eventId: post, sender: mochi.id } } });
   await luna.send(hers, 'xyz.nekous.post', { body: '', 'xyz.nekous.repost_of': { ...copy, eventId: cafe, body: 'Only for the café', origin: { kind: 'space', spaceId: space } } });
   // What someone says of themselves, and whom they want nothing to do with.

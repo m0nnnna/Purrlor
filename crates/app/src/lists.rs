@@ -89,7 +89,7 @@ pub fn EditLists(id: u32, parts: Parts, lists: Vec<VideoList>) -> Element {
         let (client, me) = (app.now()?, app.account()?.id);
         let (mut all, mut before) = (Vec::<(Id, String)>::new(), None);
         loop {
-            let Ok(Answer::Feed { posts, more, .. }) = client.get(Query::Feed { feed: Feed::Person(me), before, files: false, videos: true }).await else { return None };
+            let Ok(Answer::Feed { posts, more, .. }) = client.get(Query::Feed { feed: Feed::Person(me), before, files: false, videos: true, mine: false }).await else { return None };
             before = posts.last().map(|post| post.n);
             all.extend(posts.into_iter().filter_map(|post| Some((post.id, post.video?.title))));
             if !more || before.is_none() || all.len() >= MAX_LISTED {

@@ -256,15 +256,18 @@ async fn links_in_posts_have_embeds_too(db: PgPool) {
 #[sqlx::test]
 async fn links_for_a_dm_are_looked_up_and_not_kept(db: PgPool) {
     let mut den = den(db).await;
-    let look = |links: &[&str]| Query::LinksLook { links: links.iter().map(|link| (*link).into()).collect(), space: None };
+    let look = |links: &[&str]| Query::LinksLook { links: links.iter().map(|link| (*link).into()).collect(), space: None, post: false };
     assert_eq!(den.mochi.get(look(&["http://cats.test/page"])).await.unwrap_err(), Code::Forbidden);
     assert!(asked(&den.seen).is_empty());
     // For what is being written in a Space nobody has to allow it, but only in one they are in, and no DM is one.
     let luna = den.server.sign_up("luna").await;
     let (mut luna, _) = den.server.hello(&luna, &[], 0).await;
     let (space, _) = den.mochi.space().await;
-    let ahead = |space| Query::LinksLook { links: vec!["http://cats.test/page".into()], space: Some(space) };
+    let ahead = |space| Query::LinksLook { links: vec!["http://cats.test/page".into()], space: Some(space), post: false };
     let Ok(Answer::LinksLook { embeds }) = den.mochi.get(ahead(space)).await else { panic!() };
+    // The same for a post, which everyone may write.
+    let in_post = Query::LinksLook { links: vec!["http://cats.test/page".into()], space: None, post: true };
+    assert!(matches!(den.mochi.get(in_post).await, Ok(Answer::LinksLook { embeds: there }) if there == embeds));
     assert_eq!(embeds.iter().map(|embed| embed.title.as_str()).collect::<Vec<_>>(), ["A cat"]);
     assert_eq!(luna.get(ahead(space)).await.unwrap_err(), Code::Forbidden);
     sqlx::query("update spaces set dm = 'pair' where id = $1").bind(space.0).execute(&den.server.db).await.expect("as if it were one");
@@ -303,7 +306,7 @@ async fn a_server_that_looks_at_no_links(db: PgPool) {
     set(false).await;
     den.mochi.say(den.space, den.channel, "http://cats.test/page").await;
     for space in [None, Some(den.space)] {
-        let Ok(Answer::LinksLook { embeds }) = den.mochi.get(Query::LinksLook { links: vec!["http://cats.test/page".into()], space }).await else { panic!() };
+        let Ok(Answer::LinksLook { embeds }) = den.mochi.get(Query::LinksLook { links: vec!["http://cats.test/page".into()], space, post: false }).await else { panic!() };
         assert!(embeds.is_empty());
     }
     den.mochi.act(Action::PostCreate { post: Id::new(), audience: Audience::Public, text: "http://cats.test/page".into(), files: vec![], warning: String::new(), repost: None, video: None, nsfw: false }).await.unwrap();
@@ -327,12 +330,12 @@ async fn one_persons_slow_links_hold_up_nobody_else(db: PgPool) {
     }
     devices[0].act(wants.clone()).await.unwrap();
     luna.act(wants).await.unwrap();
-    let slow = Query::LinksLook { links: (0..3).map(|n| format!("http://cats.test/slow?{n}")).collect(), space: None };
+    let slow = Query::LinksLook { links: (0..3).map(|n| format!("http://cats.test/slow?{n}")).collect(), space: None, post: false };
     let all = futures_util::future::join_all(devices.iter_mut().map(|device| device.get(slow.clone())));
     let hers = async {
         tokio::time::sleep(Duration::from_millis(500)).await;
         let from = Instant::now();
-        let Ok(Answer::LinksLook { embeds }) = luna.get(Query::LinksLook { links: vec!["http://cats.test/page".into()], space: None }).await else { panic!() };
+        let Ok(Answer::LinksLook { embeds }) = luna.get(Query::LinksLook { links: vec!["http://cats.test/page".into()], space: None, post: false }).await else { panic!() };
         assert!(embeds.len() == 1 && from.elapsed() < Duration::from_secs(3), "{} after {:?}", embeds.len(), from.elapsed());
     };
     let (answers, ()) = tokio::join!(all, hers);

@@ -183,7 +183,7 @@ pub fn MoreFrom(person: Person, but: Id) -> Element {
             return Vec::new();
         }
         match app.now() {
-            Some(client) => match client.get(Query::Feed { feed: Feed::Person(account), before: None, files: false, videos: true }).await {
+            Some(client) => match client.get(Query::Feed { feed: Feed::Person(account), before: None, files: false, videos: true, mine: false }).await {
                 Ok(Answer::Feed { posts, files, .. }) => {
                     addresses.take(files);
                     posts.into_iter().filter(|post| post.id != but).take(6).map(Rc::new).collect()
@@ -304,7 +304,7 @@ fn Description(id: &'static str, value: Signal<String>, label: &'static str) -> 
 }
 
 /// What a video is called by its file: without the ending and what stands for spaces.
-fn title_of(file: &str) -> String {
+pub fn title_of(file: &str) -> String {
     let name = file.rsplit_once('.').map_or(file, |(name, _)| name).replace('_', " ");
     name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_TITLE).collect()
 }

@@ -76,6 +76,8 @@ pub enum Show {
     /// Only posts with pictures and videos.
     Files,
     Videos,
+    /// One's own in a Space.
+    Mine,
     /// Videos with some words in them: the number of the words (`Social::term`).
     Words(usize),
 }
@@ -181,6 +183,8 @@ pub struct Social {
     /// missing it.
     made: CopyValue<Vec<Rc<Post>>>,
     pub activity: Signal<Option<(Vec<Activity>, bool)>>,
+    /// The mentions among them.
+    pub mentions: Signal<Option<(Vec<Activity>, bool)>>,
     /// The words videos were looked for by.
     terms: CopyValue<Vec<String>>,
     /// The rows of stories, for Home and for WATCH.
@@ -195,6 +199,10 @@ pub struct Social {
     pub queue: Memo<Rc<Queue>>,
     /// What was last seen waiting, and what has been done since. The difference is what the server has answered.
     had: CopyValue<Vec<Pending>>,
+    /// What is looked for is only among what is in the home feed.
+    pub near: Signal<bool>,
+    /// Counts how often someone wanted the newest of the feed on the screen.
+    pub again: Signal<u32>,
     /// Which feed the server was last told is on the screen, counted so that only that one takes it back.
     pub watching: CopyValue<u64>,
 }
@@ -233,7 +241,7 @@ pub fn use_social() -> Social {
 /// The post something in the outbox is about.
 pub fn about(action: &Action) -> Option<Id> {
     match *action {
-        Action::PostCreate { post, .. } | Action::PostEdit { post, .. } | Action::PostWarning { post, .. } | Action::PostAudience { post, .. } | Action::PostDelete { post } | Action::PostUnembed { post, .. } | Action::PostLike { post, .. } | Action::PostView { post }
+        Action::PostCreate { post, .. } | Action::CommentRepost { post, .. } | Action::PostEdit { post, .. } | Action::PostWarning { post, .. } | Action::PostAudience { post, .. } | Action::PostDelete { post } | Action::PostUnembed { post, .. } | Action::PostLike { post, .. } | Action::PostView { post }
         | Action::CommentCreate { post, .. } | Action::CommentEdit { post, .. } | Action::CommentDelete { post, .. } | Action::CommentLike { post, .. }
         | Action::PostHide { post, .. } | Action::PostMute { post, .. } | Action::NsfwMark { about: Reported::Post { post } | Reported::Comment { post, .. }, .. } => Some(post),
         _ => None,
@@ -248,6 +256,30 @@ pub fn like(comment: &mut Comment, liked: bool) {
     }
 }
 
+/// What an action does to a comment, wherever it is shown.
+pub fn recount(comment: &mut Comment, action: &Action) {
+    match action {
+        Action::CommentLike { comment: of, liked, .. } if *of == comment.id => like(comment, *liked),
+        Action::CommentEdit { comment: of, text, .. } if *of == comment.id => (comment.text, comment.edited) = (text.clone(), true),
+        Action::NsfwMark { about: Reported::Comment { comment: of, .. }, nsfw } if *of == comment.id => (comment.nsfw, comment.nsfw_forced) = (*nsfw || comment.nsfw_own, *nsfw && comment.nsfw_forced),
+        Action::CommentRepost { comment: of, post: new, text, files, .. } if *of == comment.id && comment.reposted != Some(*new) => {
+            comment.reposts += 1;
+            if text.trim().is_empty() && files.is_empty() {
+                comment.reposted = Some(*new);
+            }
+        }
+        // Their own repost of it is taken back.
+        Action::PostDelete { post: of } if comment.reposted == Some(*of) => (comment.reposted, comment.reposts) = (None, (comment.reposts - 1).max(0)),
+        _ => {}
+    }
+}
+
+/// For whom someone may repost what is for these people: what is for everyone anyway, or within the same Space.
+pub fn repost_to(app: App, audience: Audience, open: bool) -> Option<Audience> {
+    let space = matches!(audience, Audience::Space(_));
+    if audience.is_wide() || (space && allowed(app, audience, Permission::PostCreate)) { Some(audience) } else { open.then_some(Audience::SignedIn) }
+}
+
 /// A repost without a word of its own.
 pub fn is_bare(post: &Post) -> bool {
     post.repost && post.text.is_empty() && post.files.is_empty()
@@ -257,6 +289,9 @@ pub fn is_bare(post: &Post) -> bool {
 pub fn apply(post: &mut Post, action: &Action) {
     if let Some(original) = &mut post.original {
         apply(original, action);
+    }
+    if let Some(remark) = &mut post.remark {
+        recount(&mut remark.comment, action);
     }
     let id = post.id;
     match action {
@@ -308,7 +343,8 @@ pub fn apply(post: &mut Post, action: &Action) {
 pub fn with_waiting(post: &Rc<Post>, waiting: &[Pending]) -> Option<Rc<Post>> {
     let touches = |action: &Action| {
         let ids = |post: &Post| about(action) == Some(post.id) || matches!(action, Action::PostCreate { repost: Some(of), .. } if *of == post.id) || matches!(action, Action::PostDelete { post: of } if post.reposted == Some(*of));
-        ids(post) || post.original.as_deref().is_some_and(ids)
+        let on = |post: &Post| post.remark.as_ref().is_some_and(|remark| about(action) == Some(remark.post) || matches!(action, Action::CommentRepost { comment: of, .. } if *of == remark.comment.id) || matches!(action, Action::PostDelete { post: of } if remark.comment.reposted == Some(*of)));
+        ids(post) || on(post) || post.original.as_deref().is_some_and(|original| ids(original) || on(original))
     };
     let mut done = post.clone();
     for pending in waiting.iter().filter(|pending| pending.failed.is_none() && touches(&pending.action)) {
@@ -461,7 +497,7 @@ impl Social {
     /// A post that is gone, with the reposts of nothing else.
     pub fn gone(mut self, id: Id) {
         self.made.write().retain(|post| post.id != id);
-        let lost = |post: &Rc<Post>| post.id == id || (is_bare(post) && post.original.as_ref().is_some_and(|original| original.id == id));
+        let lost = |post: &Rc<Post>| post.id == id || (is_bare(post) && (post.original.as_ref().is_some_and(|original| original.id == id) || post.remark.as_ref().is_some_and(|remark| remark.post == id || remark.comment.id == id)));
         let there = self.feeds.peek().iter().any(|(_, kept)| kept.posts.iter().any(lost));
         if there {
             self.feeds.write().iter_mut().for_each(|(_, kept)| kept.posts.retain(|post| !lost(post)));
@@ -472,6 +508,9 @@ impl Social {
         self.change(|post| {
             if post.original.as_ref().is_some_and(|original| original.id == id) {
                 Rc::make_mut(post).original = None;
+            }
+            if post.remark.as_ref().is_some_and(|remark| remark.post == id || remark.comment.id == id) {
+                Rc::make_mut(post).remark = None;
             }
         });
     }
@@ -494,6 +533,9 @@ impl Social {
 
     /// What has left the outbox, as far as it shows before the server is asked how things are.
     fn done(mut self, action: &Action) {
+        if let Some(thread) = &mut *self.thread.write() {
+            thread.comments.iter_mut().for_each(|there| recount(there, action));
+        }
         if let Action::PostDelete { post } = action {
             self.change(|there| apply(Rc::make_mut(there), action));
             return self.gone(*post);
@@ -512,24 +554,11 @@ impl Social {
                 self.feeds.write().iter_mut().for_each(|(which, kept)| kept.posts.retain(|there| !out(*which, there)));
             }
         }
-        if let Some(thread) = &mut *self.thread.write() {
-            match action {
-                Action::CommentDelete { comment, .. } => thread.comments.retain(|there| there.id != *comment),
-                Action::CommentEdit { comment, text, .. } => {
-                    for there in thread.comments.iter_mut().filter(|there| there.id == *comment) {
-                        (there.text, there.edited) = (text.clone(), true);
-                    }
-                }
-                Action::CommentLike { comment, liked, .. } => {
-                    thread.comments.iter_mut().filter(|there| there.id == *comment).for_each(|there| like(there, *liked));
-                }
-                Action::NsfwMark { about: Reported::Comment { comment, .. }, nsfw } => {
-                    for there in thread.comments.iter_mut().filter(|there| there.id == *comment) {
-                        (there.nsfw, there.nsfw_forced) = (*nsfw || there.nsfw_own, *nsfw && there.nsfw_forced);
-                    }
-                }
-                _ => {}
+        if let Action::CommentDelete { comment, .. } = action {
+            if let Some(thread) = &mut *self.thread.write() {
+                thread.comments.retain(|there| there.id != *comment);
             }
+            self.gone(*comment);
         }
     }
 
@@ -618,6 +647,14 @@ impl Social {
                 addresses.take(files);
                 let post: Rc<Post> = Rc::from(post);
                 self.put(&post);
+                // And its comments, where posts show one.
+                self.change(|there| {
+                    if let Some(new) = there.remark.as_ref().and_then(|remark| comments.iter().find(|new| new.id == remark.comment.id && **new != remark.comment))
+                        && let Some(remark) = &mut Rc::make_mut(there).remark
+                    {
+                        remark.comment = new.clone();
+                    }
+                });
                 let had = self.thread.peek().clone().filter(|thread| thread.post.id == id);
                 if open || had.is_some() {
                     let (comments, more) = joined(had.as_ref().map(|had| (&had.comments[..], had.more)), comments, more);
@@ -661,6 +698,9 @@ pub fn provide() {
         follows: use_signal(|| None),
         made: use_hook(|| CopyValue::new(Vec::new())),
         activity: use_signal(|| None),
+        mentions: use_signal(|| None),
+        near: use_signal(|| false),
+        again: use_signal(|| 0),
         terms: use_hook(|| CopyValue::new(Vec::new())),
         stories: use_signal(Default::default),
         viewing: use_signal(|| None),
@@ -703,7 +743,7 @@ pub fn provide() {
             let Pending { seq, action, failed, .. } = pending.clone();
             // One that was refused and is let go of did nothing.
             if failed.is_none() {
-                if matches!(action, Action::PostCreate { .. } | Action::CommentCreate { .. }) {
+                if matches!(action, Action::PostCreate { .. } | Action::CommentRepost { .. } | Action::CommentCreate { .. }) {
                     going.write().push(pending);
                 }
                 social.done(&action);
@@ -711,13 +751,13 @@ pub fn provide() {
             let Some(id) = about(&action) else { continue };
             spawn(async move {
                 let new = social.ask(app, addresses, id, false).await;
-                if let (Ok(post), Action::PostCreate { .. }) = (new, &action) {
+                if let (Ok(post), Action::PostCreate { .. } | Action::CommentRepost { .. }) = (new, &action) {
                     social.add(&post);
                 }
                 if going.peek().iter().any(|there| there.seq == seq) {
                     going.write().retain(|there| there.seq != seq);
                 }
-                if let Action::PostCreate { repost: Some(original), .. } = action {
+                if let Action::PostCreate { repost: Some(original), .. } | Action::CommentRepost { of: original, .. } = action {
                     let _ = social.ask(app, addresses, original, false).await;
                 }
             });
@@ -933,10 +973,11 @@ pub fn audiences(app: App) -> Vec<Audience> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use purrlor_core::protocol::Remark;
 
     fn post() -> Post {
         let by = Person { account: Id::new(), name: "@mochi:x".into(), display: String::new(), avatar: None, color: None };
-        Post { pinned: false, muted: false, id: Id::new(), n: 5, at: 0, by, audience: Audience::Public, open: None, video: None, text: "hi".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 2, comments: 1, reposts: 0, liked: false, reposted: None, repost: false, original: None, nsfw: false, nsfw_forced: false, nsfw_own: false, warning: String::new(), hidden: false }
+        Post { pinned: false, muted: false, id: Id::new(), n: 5, at: 0, by, audience: Audience::Public, open: None, video: None, text: "hi".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 2, comments: 1, reposts: 0, liked: false, reposted: None, repost: false, original: None, remark: None, nsfw: false, nsfw_forced: false, nsfw_own: false, warning: String::new(), hidden: false }
     }
 
     #[test]
@@ -990,11 +1031,20 @@ mod tests {
         let comment = waits(Action::CommentCreate { post: id, comment: Id::new(), text: "a".into(), reply: None, files: vec![] }, None);
         let showing = with_waiting(&Rc::new(showing), &[comment]).expect("it stays");
         assert_eq!((showing.comments, showing.original.as_ref().expect("it stays").comments), (1, 2));
+        // The same of a comment, which a post shows.
+        let (mut shows, comment, new) = (post(), Id::new(), Id::new());
+        let said = Comment { likes: 1, liked: false, reposts: 2, reposted: None, id: comment, n: 1, at: 0, by: post().by, text: "a".into(), edited: false, reply: None, files: vec![], mentions: vec![], nsfw: false, nsfw_forced: false, nsfw_own: false };
+        (shows.repost, shows.remark) = (true, Some(Box::new(Remark { post: id, to: post().by, audience: Audience::Public, open: false, comment: said })));
+        let counts = |post: &Post| post.remark.as_ref().map(|remark| (remark.comment.likes, remark.comment.reposts, remark.comment.reposted)).expect("it shows one");
+        let share = Action::CommentRepost { post: new, of: id, comment, audience: Audience::Public, text: String::new(), files: vec![], nsfw: false, warning: String::new() };
+        let done = with_waiting(&Rc::new(shows), &[waits(Action::CommentLike { post: id, comment, liked: true }, None), waits(share, None)]).expect("it stays");
+        assert_eq!(counts(&done), (2, 3, Some(new)));
+        assert_eq!(counts(&with_waiting(&done, &[waits(Action::PostDelete { post: new }, None)]).expect("it stays")), (2, 2, None));
     }
 
     #[test]
     fn earlier_comments_stay_under_a_newer_page() {
-        let comment = |n| Comment { likes: 0, liked: false, id: Id::new(), n, at: 0, by: post().by, text: String::new(), edited: false, reply: None, files: vec![], mentions: vec![], nsfw: false, nsfw_forced: false, nsfw_own: false };
+        let comment = |n| Comment { likes: 0, liked: false, reposts: 0, reposted: None, id: Id::new(), n, at: 0, by: post().by, text: String::new(), edited: false, reply: None, files: vec![], mentions: vec![], nsfw: false, nsfw_forced: false, nsfw_own: false };
         let numbers = |all: Vec<Comment>| all.iter().map(|comment| comment.n).collect::<Vec<_>>();
         let had: Vec<_> = (1..=4).map(comment).collect();
         // The third was deleted, and one is new.

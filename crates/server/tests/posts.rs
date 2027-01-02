@@ -53,7 +53,7 @@ impl Cat {
     }
 
     async fn page(&mut self, feed: Feed, before: Option<i64>) -> (Vec<Post>, bool, i64) {
-        match self.live.get(Query::Feed { feed, before, files: false, videos: false }).await.unwrap() {
+        match self.live.get(Query::Feed { feed, before, files: false, videos: false, mine: false }).await.unwrap() {
             Answer::Feed { posts, more, at, .. } => (posts, more, at),
             other => panic!("{other:?}"),
         }
@@ -78,7 +78,7 @@ impl Cat {
     }
 
     async fn activity(&mut self) -> Vec<Activity> {
-        match self.live.get(Query::Activity { before: None }).await.unwrap() {
+        match self.live.get(Query::Activity { before: None, mentions: false }).await.unwrap() {
             Answer::Activity { activity, .. } => activity,
             other => panic!("{other:?}"),
         }
@@ -163,10 +163,10 @@ async fn each_audience_sees_what_it_should(db: PgPool) {
             }
         }
     }
-    assert!(luna.live.get(Query::Feed { feed: Feed::Space(space), before: None, files: false, videos: false }).await.is_ok());
-    assert_eq!(tofu.live.get(Query::Feed { feed: Feed::Space(space), before: None, files: false, videos: false }).await, Err(Code::NotFound));
+    assert!(luna.live.get(Query::Feed { feed: Feed::Space(space), before: None, files: false, videos: false, mine: false }).await.is_ok());
+    assert_eq!(tofu.live.get(Query::Feed { feed: Feed::Space(space), before: None, files: false, videos: false, mine: false }).await, Err(Code::NotFound));
     assert_eq!(tofu.no(make(Id::new(), Audience::Space(space), "let me in")).await, Code::NotFound);
-    assert_eq!(tofu.live.get(Query::Feed { feed: Feed::Unknown, before: None, files: false, videos: false }).await, Err(Code::BadRequest));
+    assert_eq!(tofu.live.get(Query::Feed { feed: Feed::Unknown, before: None, files: false, videos: false, mine: false }).await, Err(Code::BadRequest));
     // What isn't followed any more is gone, and so is a Space's once one has left: also one's own.
     tofu.ok(Action::FollowPerson { account: mochi.id, following: false }).await;
     assert!(!tofu.feed(Feed::Person(mochi.id)).await.contains(&"followers".into()));
@@ -390,7 +390,7 @@ async fn the_home_feed_is_who_one_follows(db: PgPool) {
     // Only those with something to look at.
     let picture = upload(&server, &tofu.token, &png(40, 30, 1)).await;
     tofu.ok(Action::PostCreate { post: Id::new(), audience: Audience::Public, text: "a picture".into(), files: vec![picture.clone()], repost: None, video: None, nsfw: false, warning: String::new() }).await;
-    let Answer::Feed { posts, files, .. } = luna.live.get(Query::Feed { feed: Feed::Person(tofu.id), before: None, files: true, videos: false }).await.unwrap() else { panic!() };
+    let Answer::Feed { posts, files, .. } = luna.live.get(Query::Feed { feed: Feed::Person(tofu.id), before: None, files: true, videos: false, mine: false }).await.unwrap() else { panic!() };
     assert_eq!(posts.len(), 1);
     assert_eq!(server.fetch(&picture.media, &files.addresses[0].query).await.status(), StatusCode::OK, "it comes with what opens it");
 }
@@ -416,7 +416,7 @@ async fn an_open_space_shows_its_posts_to_others(db: PgPool) {
     let (posts, ..) = tofu.page(Feed::Everyone, None).await;
     assert_eq!(posts[0].open.as_deref().map(|open| (open.id, !open.name.is_empty())), Some((space, true)));
     assert_eq!(tofu.one(closed).await.err(), Some(Code::NotFound));
-    let Answer::Feed { posts, .. } = tofu.live.get(Query::Posts { text: "for".into(), before: None }).await.unwrap() else { panic!() };
+    let Answer::Feed { posts, .. } = tofu.live.get(Query::Posts { text: "for".into(), before: None, following: false }).await.unwrap() else { panic!() };
     assert_eq!(posts.iter().map(|post| post.id).collect::<Vec<_>>(), [open]);
     assert_eq!(tofu.activity().await.len(), 1, "a mention they can read");
     assert!(tofu.feed(Feed::Home).await.is_empty());
@@ -449,10 +449,99 @@ async fn an_open_space_shows_its_posts_to_others(db: PgPool) {
     // No longer a public Space, which ends it too, and doesn't begin by itself.
     mochi.ok(set(false)).await;
     mochi.ok(set(true)).await;
-    assert_eq!(tofu.live.get(Query::Feed { feed: Feed::Space(space), before: None, files: false, videos: false }).await.err(), Some(Code::NotFound));
+    assert_eq!(tofu.live.get(Query::Feed { feed: Feed::Space(space), before: None, files: false, videos: false, mine: false }).await.err(), Some(Code::NotFound));
     mochi.post(Audience::Space(space), "ours").await;
     assert_eq!(tofu.feed(Feed::Everyone).await, ["look"]);
     tofu.ok(Action::FollowSpace { space, following: false, server: None }).await;
+}
+
+#[sqlx::test]
+async fn comments_are_reposted_and_quoted(db: PgPool) {
+    let Den { server, space, mut mochi, mut luna, mut tofu } = den(db).await;
+    let show = |of: Id, comment: Id, audience: Audience, text: &str| { let post = Id::new(); (post, Action::CommentRepost { post, of, comment, audience, text: text.into(), files: vec![], nsfw: false, warning: String::new() }) };
+    let post = mochi.post(Audience::Public, "a question").await;
+    let comment = luna.comment(post, "# An answer", None).await;
+    let other = luna.comment(post, "another", None).await;
+    let (bare, share) = show(post, comment, Audience::Public, "");
+    tofu.ok(share.clone()).await;
+    // Sent again after a lost answer it is the same one, and there is one of them at most.
+    tofu.ok(share).await;
+    assert_eq!(tofu.no(show(post, comment, Audience::Public, " ").1).await, Code::Conflict);
+    let (quote, say) = show(post, comment, Audience::SignedIn, "well said");
+    tofu.ok(say).await;
+    // Each with the comment, who it answers, and its counts.
+    for id in [bare, quote] {
+        let (there, _) = mochi.one(id).await.unwrap();
+        let remark = there.remark.unwrap();
+        assert!(there.repost && there.original.is_none());
+        assert_eq!((remark.comment.text.as_str(), remark.comment.by.name.as_str(), remark.to.name.as_str(), remark.post, remark.audience), ("# An answer", "@luna:purr.example", "@mochi:purr.example", post, Audience::Public));
+        assert_eq!((remark.comment.reposts, remark.comment.reposted), (2, None));
+    }
+    let comments = tofu.one(post).await.unwrap().1;
+    assert_eq!(comments.iter().map(|comment| (comment.reposts, comment.reposted)).collect::<Vec<_>>(), [(2, Some(bare)), (0, None)]);
+    assert_eq!(mochi.one(post).await.unwrap().0.reposts, 0, "the post itself wasn't");
+    // A quote of the quote shows both, and a feed has them too.
+    let over = mochi.repost(Audience::SignedIn, "look", quote).await.unwrap();
+    let feed = luna.page(Feed::Everyone, None).await.0;
+    let of = |id: Id| feed.iter().find(|post| post.id == id).unwrap();
+    assert_eq!(of(over).original.as_ref().unwrap().remark.as_ref().unwrap().comment.id, comment);
+    assert_eq!(of(bare).remark.as_ref().unwrap().comment.id, comment);
+    // Its author hears of it, and not the one whose post it is on.
+    let heard: Vec<_> = luna.activity().await.into_iter().map(|one| (one.what, one.post, one.about, one.quote, one.remark, one.text)).collect();
+    assert_eq!(heard, [(Happened::Repost, post, Some(quote), true, true, "well said".into()), (Happened::Repost, post, Some(bare), false, true, "An answer".into())]);
+    assert_eq!(mochi.activity().await.iter().filter(|one| one.what == Happened::Repost).count(), 0);
+    let Ok(Answer::Activity { activity, .. }) = luna.live.get(Query::Activity { before: None, mentions: true }).await else { panic!() };
+    assert_eq!(activity, [], "nobody spoke to her");
+    // Of a post it is said the same way.
+    luna.repost(Audience::Public, "mine now", post).await.unwrap();
+    luna.repost(Audience::Public, "", post).await.unwrap();
+    assert_eq!(mochi.activity().await.into_iter().filter(|one| one.what == Happened::Repost).map(|one| (one.quote, one.remark, one.text)).collect::<Vec<_>>(), [(false, false, "a question".into()), (true, false, "mine now".into())]);
+    // Visitors aren't shown comments.
+    let public = server.http.get(format!("http://{}/api/v1/public/feed", server.address)).send().await.unwrap().text().await.unwrap();
+    assert!(public.contains("a question") && !public.contains("An answer") && !public.contains(&bare.to_string()), "{public}");
+
+    // It goes no further than the post it is on.
+    let few = mochi.post(Audience::Followers, "for friends").await;
+    let word = mochi.comment(few, "psst", None).await;
+    assert_eq!(tofu.no(show(few, word, Audience::Public, "").1).await, Code::NotFound);
+    assert_eq!(mochi.no(show(few, word, Audience::Public, "").1).await, Code::Forbidden);
+    let inside = mochi.post(Audience::Space(space), "for the den").await;
+    let word = luna.comment(inside, "ours", None).await;
+    assert_eq!(luna.no(show(inside, word, Audience::Public, "").1).await, Code::Forbidden);
+    let (ours, share) = show(inside, word, Audience::Space(space), "");
+    luna.ok(share).await;
+    assert_eq!(mochi.one(ours).await.unwrap().0.remark.unwrap().comment.text, "ours");
+    assert!(!tofu.sees(ours).await);
+    assert_eq!(tofu.no(show(post, Id::new(), Audience::Public, "").1).await, Code::NotFound);
+    assert_eq!(tofu.no(show(inside, comment, Audience::Public, "").1).await, Code::NotFound);
+    assert_eq!(luna.no(Action::PostAudience { post: ours, audience: Audience::Public }).await, Code::Forbidden);
+    tofu.ok(Action::PostAudience { post: quote, audience: Audience::Public }).await;
+    mochi.ok(Action::PostAudience { post: inside, audience: Audience::Space(space) }).await;
+
+    // Taken back, edited, gone.
+    tofu.ok(Action::PostDelete { post: bare }).await;
+    assert_eq!(tofu.one(post).await.unwrap().1.iter().map(|comment| (comment.reposts, comment.reposted)).collect::<Vec<_>>(), [(1, None), (0, None)]);
+    let (again, share) = show(post, comment, Audience::Public, "");
+    tofu.ok(share).await;
+    luna.ok(Action::CommentEdit { post, comment, text: "better".into() }).await;
+    assert_eq!(mochi.one(again).await.unwrap().0.remark.unwrap().comment.text, "better");
+    luna.ok(Action::CommentDelete { post, comment }).await;
+    assert!(!mochi.sees(again).await && !tofu.sees(again).await);
+    let (left, _) = mochi.one(quote).await.unwrap();
+    assert!(left.repost && left.remark.is_none() && left.text == "well said");
+    assert_eq!(luna.activity().await.iter().filter(|one| one.what == Happened::Repost).count(), 0);
+    // With the post the comment goes too.
+    let (last, share) = show(post, other, Audience::Public, "");
+    tofu.ok(share).await;
+    mochi.ok(Action::PostDelete { post }).await;
+    assert!(!tofu.sees(last).await);
+    // A Space goes with what was shared in it.
+    let wide = mochi.post(Audience::Public, "wide").await;
+    let word = mochi.comment(wide, "hear", None).await;
+    luna.ok(show(wide, word, Audience::Space(space), "").1).await;
+    assert_eq!(mochi.one(wide).await.unwrap().1[0].reposts, 1);
+    mochi.ok(Action::SpaceDelete { space }).await;
+    assert_eq!(mochi.one(wide).await.unwrap().1[0].reposts, 0);
 }
 
 /// Everything posted while others read turns up exactly once, in order, whichever way it is read.
@@ -898,12 +987,13 @@ async fn a_hundred_thousand_posts_are_no_slower(db: PgPool) {
         before = all.last().copied();
     }
     // The videos among them, one in ten, and finding them.
-    let videos = |feed, before| Query::Feed { feed, before, files: false, videos: matches!(feed, Feed::Person(_)) };
+    let videos = |feed, before| Query::Feed { feed, before, files: false, videos: matches!(feed, Feed::Person(_)), mine: false };
     let mut queries: Vec<Query> = [Feed::Watch, Feed::WatchFollowing, Feed::Person(busy)].into_iter().flat_map(|feed| [videos(feed, None), videos(feed, Some(50_000))]).collect();
     queries.extend(["nap", "nap 5000", "kitten7", "nothing"].map(|text| Query::Videos { text: text.into(), before: None }));
     // Posts by their own words and by those of one they quote: rare ones, common ones and both.
-    queries.extend(["meow", "nothing", "50021", "look meow", "look 50021", "meow nothing", "kitten7 meow look"].map(|text| Query::Posts { text: text.into(), before: None }));
-    queries.push(Query::Posts { text: "look meow".into(), before: Some(150_000) });
+    queries.extend(["meow", "nothing", "50021", "look meow", "look 50021", "meow nothing", "kitten7 meow look"].map(|text| Query::Posts { text: text.into(), before: None, following: false }));
+    queries.push(Query::Posts { text: "look meow".into(), before: Some(150_000), following: false });
+    queries.extend(["meow", "nothing", "50021", "look meow"].map(|text| Query::Posts { text: text.into(), before: None, following: true }));
     assert_eq!(luna.find("meow look 50021").await, ["look 50021"]);
     for query in queries {
         let mut best = Duration::MAX;
@@ -1055,7 +1145,7 @@ async fn a_new_picture_is_heard_of_by_whoever_shows_the_old_one(db: PgPool) {
 
 impl Cat {
     async fn find(&mut self, text: &str) -> Vec<String> {
-        match self.live.get(Query::Posts { text: text.into(), before: None }).await.unwrap() {
+        match self.live.get(Query::Posts { text: text.into(), before: None, following: false }).await.unwrap() {
             Answer::Feed { posts, .. } => posts.into_iter().map(|post| post.text).collect(),
             other => panic!("{other:?}"),
         }
@@ -1086,13 +1176,29 @@ async fn posts_are_found_by_words_and_tags(db: PgPool) {
     assert_eq!(tofu.find("mochi window").await.len(), 1, "or of who wrote it");
     assert_eq!(tofu.find("#МЯУ").await.len(), 1);
     assert_eq!(tofu.find("#1").await.len(), 1, "no tag, so a word");
-    assert_eq!(tofu.live.get(Query::Posts { text: " ".into(), before: None }).await.err(), Some(Code::BadRequest));
+    assert_eq!(tofu.live.get(Query::Posts { text: " ".into(), before: None, following: false }).await.err(), Some(Code::BadRequest));
     tofu.follow(mochi.id).await;
     assert_eq!(tofu.find("secret").await, ["A secret nap"]);
+    // Only among those whose posts are in the home feed: whom one follows and oneself.
+    luna.post(Audience::Public, "No #nap for me").await;
+    let near = async |cat: &mut Cat, text: &str| {
+        let Answer::Feed { posts, .. } = cat.live.get(Query::Posts { text: text.into(), before: None, following: true }).await.unwrap() else { panic!() };
+        posts.into_iter().map(|post| post.text).collect::<Vec<_>>()
+    };
+    assert_eq!(near(&mut tofu, "#nap").await, ["A sunny #Nap by the window"]);
+    assert_eq!(near(&mut tofu, "nap").await, ["A secret nap", "A sunny #Nap by the window"]);
+    assert_eq!(near(&mut luna, "nap").await, ["No #nap for me"]);
+    // And one's own in a Space.
+    luna.post(Audience::Space(space), "Mine in the den").await;
+    for (cat, wanted) in [(&mut luna, vec!["Mine in the den"]), (&mut mochi, vec!["A #nap for the den"])] {
+        let Answer::Feed { posts, more, .. } = cat.live.get(Query::Feed { feed: Feed::Space(space), before: None, files: false, videos: false, mine: true }).await.unwrap() else { panic!() };
+        assert_eq!((posts.iter().map(|post| post.text.as_str()).collect::<Vec<_>>(), more), (wanted, false));
+    }
+    assert_eq!(tofu.live.get(Query::Feed { feed: Feed::Space(space), before: None, files: false, videos: false, mine: true }).await.err(), Some(Code::NotFound));
     // Only what everyone can see is trending, each post once.
     luna.post(Audience::Public, "#cats #Cats #nap").await;
     luna.post(Audience::Public, "#cats").await;
-    assert_eq!(tofu.trends().await, [("cats".to_owned(), 3), ("nap".into(), 2), ("мяу".into(), 1)]);
+    assert_eq!(tofu.trends().await, [("cats".to_owned(), 3), ("nap".into(), 3), ("мяу".into(), 1)]);
     mochi.ok(Action::PostEdit { post: edited, text: "no tags".into(), video: None }).await;
     assert!(tofu.find("#мяу").await.is_empty());
     tofu.ok(Action::PersonBlock { account: luna.id, blocked: true }).await;

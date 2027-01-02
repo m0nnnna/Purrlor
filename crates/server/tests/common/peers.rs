@@ -91,7 +91,7 @@ impl Cat {
     }
 
     pub async fn page(&mut self, feed: Feed, before: Option<i64>) -> Vec<Post> {
-        match self.live.get(Query::Feed { feed, before, files: false, videos: false }).await.unwrap() {
+        match self.live.get(Query::Feed { feed, before, files: false, videos: false, mine: false }).await.unwrap() {
             Answer::Feed { posts, .. } => posts,
             other => panic!("{other:?}"),
         }
@@ -111,7 +111,7 @@ impl Cat {
     }
 
     pub async fn activity(&mut self) -> Vec<Activity> {
-        match self.live.get(Query::Activity { before: None }).await.unwrap() {
+        match self.live.get(Query::Activity { before: None, mentions: false }).await.unwrap() {
             Answer::Activity { activity, .. } => activity,
             other => panic!("{other:?}"),
         }

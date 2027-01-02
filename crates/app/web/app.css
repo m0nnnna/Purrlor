@@ -303,6 +303,11 @@ time { font: 12px/1.4 var(--mono); color: var(--faint); }
 .text small { font-size: 12px; }
 .text blockquote { padding-inline-start: 10px; border-inline-start: 3px solid var(--line); color: var(--soft); }
 .text ul { list-style: square; padding-inline-start: 20px; }
+.text ol { padding-inline-start: 2.2em; }
+div.text :is(h3, h4, h5) { padding-top: 4px; font-size: 1.05em; font-weight: 700; color: var(--text); }
+div.text h3 { font-size: 1.4em; }
+div.text h4 { font-size: 1.2em; }
+.text blockquote > * + * { margin-top: 4px; }
 .text :not(pre) > code { padding: 1px 5px; background: var(--raised); }
 .text pre { padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); overflow-x: auto; font-size: 14px; }
 .gone { color: var(--faint); font-style: italic; }
@@ -988,9 +993,23 @@ figure.block > :is(a, button) .picture { margin: 0 auto; }
 .column.watching { width: min(960px, 100%); }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr)); gap: 16px 14px; padding-top: 14px; }
 /* A place not drawn yet is as large as a video there: nothing moves when it is. */
+.grid.pictures { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+.pictured { position: relative; display: block; aspect-ratio: 1; overflow: hidden; background: var(--raised); color: var(--text); }
+.pictured > .picture { display: block; width: 100% !important; height: 100%; max-width: none; background-size: cover; }
+.pictured :is(img, video) { display: block; width: 100%; height: 100%; object-fit: cover; }
+.pictured:is(:hover, :focus-visible) :is(img, video) { filter: brightness(1.12); }
+.pictured .no-cover { position: absolute; inset: 0; display: grid; place-content: center; place-items: center; gap: 4px; padding: 6px; color: var(--faint); text-align: center; }
+.pictured .no-cover b { max-height: 3em; overflow: hidden; font-size: 13px; font-weight: 400; line-height: 1.5; overflow-wrap: anywhere; }
+.pictured .more, .pictured .plays { position: absolute; inset: 6px 6px auto auto; padding: 0 6px; background: rgb(0 0 0 / 0.72); color: #fff; font: 12px/20px var(--mono); }
+.pictured .plays { inset: 6px auto auto 6px; padding: 3px; line-height: 0; }
+.pictured .plays .icon { width: 14px; height: 14px; }
 .grid .slot:empty { height: auto; }
 .grid .slot:empty::before { content: ""; display: block; aspect-ratio: 16 / 9; }
 .grid .slot:empty::after { content: ""; display: block; height: 96px; }
+.grid.pictures .slot:empty::before { aspect-ratio: 1; }
+.grid.pictures .slot:empty::after { content: none; }
+.spaces-posts .avatar { flex: none; width: 22px; height: 22px; font-size: 10px; }
+.post [data-opens] { cursor: pointer; }
 .thumb { position: relative; display: block; aspect-ratio: 16 / 9; background: #000 center / cover no-repeat; overflow: hidden; }
 .thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .thumb .running { position: absolute; inset: auto 6px 6px auto; padding: 0 6px; background: rgb(0 0 0 / 0.78); color: #fff; font: 12px/1.6 var(--mono); }

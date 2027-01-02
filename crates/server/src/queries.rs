@@ -77,8 +77,8 @@ async fn find(app: &App, who: &Who, query: Query) -> Result<Answer> {
             return Ok(Answer::Found { people: peers::find_elsewhere(app, who, text).await? });
         }
     }
-    if let Query::LinksLook { links, space } = query {
-        return Ok(Answer::LinksLook { embeds: crate::embed::look(app, who.account, links, space).await? });
+    if let Query::LinksLook { links, space, post } = query {
+        return Ok(Answer::LinksLook { embeds: crate::embed::look(app, who.account, links, space, post).await? });
     }
     if let Query::Spaces { text, elsewhere: true, server, skip } = &query {
         app.buckets.take(format!("find {}", who.account), app.config.limits.finds)?;
@@ -138,8 +138,8 @@ async fn find(app: &App, who: &Who, query: Query) -> Result<Answer> {
             let lines = rows.into_iter().map(|Line { id, at, by, action, about, detail }| Audit { id, at, by, action, about, detail }).collect();
             Ok(Answer::Audit { lines, more })
         }
-        Query::Feed { feed, before, files, videos } => {
-            let only = if videos { Only::Videos } else if files { Only::Files } else { Only::All };
+        Query::Feed { feed, before, files, videos, mine } => {
+            let only = if mine && matches!(feed, purrlor_protocol::Feed::Space(_)) { Only::Mine } else if videos { Only::Videos } else if files { Only::Files } else { Only::All };
             posts::feed(app, &mut db, who, feed, before, only).await
         }
         Query::Videos { text, before } => {
@@ -148,17 +148,17 @@ async fn find(app: &App, who: &Who, query: Query) -> Result<Answer> {
                 return Err(Code::BadRequest.into());
             }
             app.buckets.take(format!("search {}", who.account), app.config.limits.searches)?;
-            posts_with(app, &mut db, who, words, before, true).await
+            posts_with(app, &mut db, who, words, before, Among::Videos).await
         }
-        Query::Posts { text, before } => {
+        Query::Posts { text, before, following } => {
             let words = words(&text)?;
             if words.is_empty() {
                 return Err(Code::BadRequest.into());
             }
             app.buckets.take(format!("search {}", who.account), app.config.limits.searches)?;
             match only_tag(&text) {
-                Some(tag) => tagged(app, &mut db, who, &tag, before).await,
-                None => posts_with(app, &mut db, who, words, before, false).await,
+                Some(tag) => tagged(app, &mut db, who, &tag, before, following).await,
+                None => posts_with(app, &mut db, who, words, before, if following { Among::Followed } else { Among::All }).await,
             }
         }
         Query::Tags {} => {
@@ -188,7 +188,7 @@ async fn find(app: &App, who: &Who, query: Query) -> Result<Answer> {
         Query::Find { text, .. } => Ok(Answer::Found { people: peers::find_here(app, &mut db, who, &text).await? }),
         Query::Directory { known } => crate::directory::answer(app, &mut db, who, &known).await,
         Query::Follows {} => posts::follows(app, &mut db, who).await,
-        Query::Activity { before } => posts::activity(app, &mut db, who, before).await,
+        Query::Activity { before, mentions } => posts::activity(app, &mut db, who, before, mentions).await,
         Query::Media { media } => {
             if media.len() > ADDRESSES {
                 return Err(Code::TooLarge.into());
@@ -495,13 +495,32 @@ macro_rules! offered {
     };
 }
 
+/// Whose posts are in someone's home feed, and which Spaces'.
+struct Near {
+    people: Vec<Uuid>,
+    spaces: Vec<Uuid>,
+}
+
+async fn near(db: &mut PgConnection, who: Id) -> Result<Near> {
+    let people = sqlx::query_scalar("select person from follows where account = $1 union select $1").bind(who.0).fetch_all(&mut *db).await?;
+    Ok(Near { people, spaces: sqlx::query_scalar("select space from space_follows where account = $1").bind(who.0).fetch_all(db).await? })
+}
+
+/// What is looked through for words.
+#[derive(Clone, Copy, PartialEq)]
+enum Among {
+    All,
+    Followed,
+    Videos,
+}
+
 /// So few posts with a word that it is best to begin with them.
 const FEW: usize = 1000;
 
 /// The posts that have each of these words in their title or text, or are by one of those who are called so. With
 /// `quoting`, those that quote another, and each word is there or in the text or title of that one, which this person
-/// has to be able to find too.
-fn having(query: &mut QueryBuilder<Postgres>, who: Id, which: &'static str, words: &[(String, Vec<Uuid>)], before: Option<i64>, quoting: bool) {
+/// has to be able to find too. With `near`, only those.
+fn having(query: &mut QueryBuilder<Postgres>, (who, near): (Id, Option<&Near>), which: &'static str, words: &[(String, Vec<Uuid>)], before: Option<i64>, quoting: bool) {
     query.push("select p.n, p.id, p.account from posts p ").push(if quoting { "join posts q on q.id = p.original " } else { "" }).push("cross join (select ").push_bind(who.0).push("::uuid as id) v where ").push(which);
     if quoting {
         query.push(concat!(" and ", offered!("q", "q.account", "q.home")));
@@ -516,6 +535,9 @@ fn having(query: &mut QueryBuilder<Postgres>, who: Id, which: &'static str, word
         }
         query.push(")");
     }
+    if let Some(near) = near {
+        query.push(" and (p.account = any(").push_bind(near.people.clone()).push(") or p.space = any(").push_bind(near.spaces.clone()).push(") or p.of_space = any(").push_bind(near.spaces.clone()).push("))");
+    }
     if let Some(before) = before {
         query.push(" and p.n < ").push_bind(before);
     }
@@ -523,7 +545,7 @@ fn having(query: &mut QueryBuilder<Postgres>, who: Id, which: &'static str, word
 
 /// Posts that have each word in their title, their text or their author's names, or in a post that they quote. Or public
 /// videos that do, themselves.
-async fn posts_with(app: &App, db: &mut PgConnection, who: &Who, words: Vec<String>, before: Option<i64>, videos: bool) -> Result<Answer> {
+async fn posts_with(app: &App, db: &mut PgConnection, who: &Who, words: Vec<String>, before: Option<i64>, among: Among) -> Result<Answer> {
     sqlx::query("set local statement_timeout = '3s'").execute(&mut *db).await?;
     let at: i64 = sqlx::query_scalar("select last from feed_clock").fetch_one(&mut *db).await?;
     let most = purrlor_protocol::POSTS as i64 + 1;
@@ -534,9 +556,9 @@ async fn posts_with(app: &App, db: &mut PgConnection, who: &Who, words: Vec<Stri
         let authors = query.build_query_scalar::<Uuid>().fetch_all(&mut *db).await?;
         all.push((word, authors));
     }
-    if videos {
+    if among == Among::Videos {
         let mut query = QueryBuilder::<Postgres>::new("");
-        having(&mut query, who.account, concat!("p.title is not null and ", posts::wide!("p"), " and ", posts::shared!("p.home"), " and ", posts::heeds!("v.id", "p.account"), " and ", posts::seen!("p", "v.id")), &all, before, false);
+        having(&mut query, (who.account, None), concat!("p.title is not null and ", posts::wide!("p"), " and ", posts::shared!("p.home"), " and ", posts::heeds!("v.id", "p.account"), " and ", posts::seen!("p", "v.id")), &all, before, false);
         query.push(" order by p.n desc limit ").push_bind(most);
         let places = query.build_query_as().fetch_all(&mut *db).await?;
         return posts::page(app, db, who, places, at).await;
@@ -556,10 +578,12 @@ async fn posts_with(app: &App, db: &mut PgConnection, who: &Who, words: Vec<Stri
             rare = Some(have);
         }
     }
+    let near = if among == Among::Followed { Some(near(db, who.account).await?) } else { None };
+    let (by, which) = ((who.account, near.as_ref()), offered!("p", "p.account", "p.home"));
     let mut query = QueryBuilder::<Postgres>::new("(");
-    having(&mut query, who.account, offered!("p", "p.account", "p.home"), &all, before, false);
+    having(&mut query, by, which, &all, before, false);
     query.push(" order by p.n desc limit ").push_bind(most).push(") union (");
-    having(&mut query, who.account, offered!("p", "p.account", "p.home"), &all, before, true);
+    having(&mut query, by, which, &all, before, true);
     if let Some(rare) = &rare {
         query.push(" and (p.id = any(").push_bind(rare).push(") or p.original = any(").push_bind(rare).push("))");
     }
@@ -569,11 +593,14 @@ async fn posts_with(app: &App, db: &mut PgConnection, who: &Who, words: Vec<Stri
 }
 
 /// Posts with a hashtag.
-async fn tagged(app: &App, db: &mut PgConnection, who: &Who, tag: &str, before: Option<i64>) -> Result<Answer> {
+async fn tagged(app: &App, db: &mut PgConnection, who: &Who, tag: &str, before: Option<i64>, following: bool) -> Result<Answer> {
     sqlx::query("set local statement_timeout = '3s'").execute(&mut *db).await?;
     let at: i64 = sqlx::query_scalar("select last from feed_clock").fetch_one(&mut *db).await?;
-    let places = sqlx::query_as(concat!("select p.n, p.id, p.account from posts p cross join (select $1::uuid as id) v where p.tags @> array[lower($2 collate pg_c_utf8)] and p.n < $3 and ", offered!("p", "p.account", "p.home"), " order by p.n desc limit $4"))
-        .bind(who.account.0).bind(tag).bind(before.unwrap_or(i64::MAX)).bind(purrlor_protocol::POSTS as i64 + 1).fetch_all(&mut *db).await?;
+    let near = if following { Some(near(db, who.account).await?) } else { None };
+    let (people, spaces) = near.map(|near| (near.people, near.spaces)).unzip();
+    let places = sqlx::query_as(concat!("select p.n, p.id, p.account from posts p cross join (select $1::uuid as id) v where p.tags @> array[lower($2 collate pg_c_utf8)] and p.n < $3 and ", offered!("p", "p.account", "p.home"), "
+            and ($5::uuid[] is null or p.account = any($5) or p.space = any($6::uuid[]) or p.of_space = any($6)) order by p.n desc limit $4"))
+        .bind(who.account.0).bind(tag).bind(before.unwrap_or(i64::MAX)).bind(purrlor_protocol::POSTS as i64 + 1).bind(people).bind(spaces).fetch_all(&mut *db).await?;
     posts::page(app, db, who, places, at).await
 }
 
