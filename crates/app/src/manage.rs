@@ -2,6 +2,7 @@
 //! did. The server checks all of it again, and asks for a confirmation before anything changes.
 mod everyone;
 mod health;
+pub use everyone::Emotes;
 
 use dioxus::prelude::*;
 use purrlor_core::{now, protocol::Id};

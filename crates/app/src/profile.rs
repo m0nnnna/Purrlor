@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use purrlor_core::{Status, protocol::{Answer, Code, Feed, Person, Post, Profile as Theirs, Query, Reported, is_color}};
+use purrlor_core::{Status, protocol::{Answer, Code, Feed, InSpace, Person, Post, Profile as Theirs, Query, Reported, is_color}};
 
 use crate::{
     card::Card, dms, feed::FeedList, people::BlockButton, files, live::{self, LiveNow, Past}, social::{Face, Portrait, Known, Show, Social, To, Who, called, handle, home, use_social},
@@ -338,7 +338,7 @@ pub fn Following() -> Element {
                         }
                     }
                     h3 { "Spaces" }
-                    if spaces.is_empty() {
+                    if spaces.is_empty() && follows.open.is_empty() {
                         p { class: "quiet", "You're in no Spaces yet." }
                     }
                     ul { class: "things",
@@ -348,9 +348,22 @@ pub fn Following() -> Element {
                                 button { class: "link", r#type: "button", "aria-pressed": if follows.spaces.contains(&space.id) { "true" } else { "false" }, "aria-label": "Follow {space.name}",
                                     onclick: {
                                         let follows = follows.spaces.contains(&space.id);
-                                        move |_| async move { social.follow_space(app, space.id, !follows).await }
+                                        move |_| async move { social.follow_space(app, InSpace { id: space.id, name: String::new() }, None, !follows).await }
                                     },
                                     if follows.spaces.contains(&space.id) { "Unfollow" } else { "Follow" }
+                                }
+                            }
+                        }
+                        // From outside: what such a Space posts shows in the feed only.
+                        for space in follows.open.iter().cloned() {
+                            li { key: "{space.id}",
+                                b { class: "who-wrote", if space.name.is_empty() { "A Space that doesn't show its posts now" } else { "{space.name}" } }
+                                button { class: "link", r#type: "button", "aria-label": "Stop following {space.name}",
+                                    onclick: move |_| {
+                                        let space = space.clone();
+                                        async move { social.follow_space(app, space, None, false).await }
+                                    },
+                                    "Unfollow"
                                 }
                             }
                         }

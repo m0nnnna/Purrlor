@@ -33,13 +33,13 @@ impl Cat {
 
     async fn post(&mut self, audience: Audience, text: &str, files: Vec<File>) -> Id {
         let post = Id::new();
-        self.ok(Action::PostCreate { post, audience, text: text.into(), files, repost: None, video: None, nsfw: false }).await;
+        self.ok(Action::PostCreate { post, audience, text: text.into(), files, repost: None, video: None, nsfw: false, warning: String::new() }).await;
         post
     }
 
     async fn repost(&mut self, text: &str, of: Id) -> Id {
         let post = Id::new();
-        self.ok(Action::PostCreate { post, audience: Audience::Public, text: text.into(), files: vec![], repost: Some(of), video: None, nsfw: false }).await;
+        self.ok(Action::PostCreate { post, audience: Audience::Public, text: text.into(), files: vec![], repost: Some(of), video: None, nsfw: false, warning: String::new() }).await;
         post
     }
 
@@ -86,6 +86,7 @@ async fn only_public_posts_are_there(db: PgPool) {
     luna.ok(Action::SpaceJoin { space, invite: None, server: None }).await;
     let public = mochi.post(Audience::Public, "for all, @luna", vec![]).await;
     let hidden = [
+        mochi.post(Audience::SignedIn, "for who is signed in", vec![]).await,
         mochi.post(Audience::Followers, "for followers", vec![]).await,
         mochi.post(Audience::OnlyMe, "for me", vec![]).await,
         // Even of a Space anyone may join.
@@ -123,11 +124,13 @@ async fn a_repost_shows_only_what_is_public_itself(db: PgPool) {
     let shown = feed(&server, "").await;
     assert_eq!(shown.posts[0].original.as_ref().unwrap().text, "the original");
 
-    mochi.ok(Action::PostAudience { post: original, audience: Audience::Followers }).await;
-    let (_, body) = visit(&server, &format!("/api/v1/public/posts/{quote}")).await;
-    assert!(!body.contains("the original") && !body.contains(&mochi.id.to_string()) && !body.contains(&original.to_string()), "{body}");
-    let post = serde_json::from_str::<PublicPosts>(&body).unwrap().posts.remove(0);
-    assert!(post.repost && post.original.is_none());
+    for audience in [Audience::SignedIn, Audience::Followers] {
+        mochi.ok(Action::PostAudience { post: original, audience }).await;
+        let (_, body) = visit(&server, &format!("/api/v1/public/posts/{quote}")).await;
+        assert!(!body.contains("the original") && !body.contains(&mochi.id.to_string()) && !body.contains(&original.to_string()), "{body}");
+        let post = serde_json::from_str::<PublicPosts>(&body).unwrap().posts.remove(0);
+        assert!(post.repost && post.original.is_none());
+    }
 }
 
 #[sqlx::test]
@@ -137,6 +140,7 @@ async fn a_page_is_there_only_when_its_owner_switched_it_on(db: PgPool) {
     mochi.profile("cats and naps", None).await;
     mochi.post(Audience::Public, "for all", vec![]).await;
     mochi.post(Audience::Followers, "for followers", vec![]).await;
+    mochi.post(Audience::SignedIn, "for who is signed in", vec![]).await;
 
     let nobody = visit(&server, "/api/v1/public/profiles/nobody").await;
     assert_eq!(nobody.0, StatusCode::NOT_FOUND);
@@ -415,6 +419,12 @@ async fn links_say_only_what_anyone_may_see(db: PgPool) {
     assert!(!page.contains("<script>alert") && page.contains("&lt;script&gt;alert") && page.contains("og:title"), "{page}");
     assert!(page.contains("Mochi &lt;3 (@mochi:purr.example) on Purrlor"), "{page}");
 
+    // Of a post with a warning, the warning alone.
+    let warned = Id::new();
+    mochi.ok(Action::PostCreate { post: warned, audience: Audience::Public, text: "eight legs".into(), files: vec![], repost: None, video: None, nsfw: false, warning: "<spiders>".into() }).await;
+    let (_, page) = visit(&server, &format!("/p/{warned}")).await;
+    assert!(page.contains("Content warning: &lt;spiders&gt;") && !page.contains("eight legs"), "{page}");
+
     let none = visit(&server, &format!("/p/{}", Id::new())).await;
     assert!(none.0 == StatusCode::OK && none.1.contains("Sign in to see this page"), "{none:?}");
     assert_eq!(visit(&server, &format!("/p/{followers}")).await, none);
@@ -435,6 +445,11 @@ async fn links_say_only_what_anyone_may_see(db: PgPool) {
     for other in [of(&spicy).await, visit(&server, "/u/mochi/art/0123456789abcdef").await.1, visit(&server, "/u/mochi/art/").await.1] {
         assert!(!other.contains("Secret") && !other.contains(spicy.hash()), "{other}");
     }
+    // The album, by any picture in it that visitors see.
+    let album = async |file: &File| visit(&server, &format!("/u/mochi/art-album/{}", &file.hash()[..16])).await.1;
+    let card = album(&art).await;
+    assert!(card.contains("og:title\" content=\"Pictures · Mochi &lt;3 (@mochi:purr.example)\"") && card.contains(&format!("/media/{}?of=mochi", art.media)), "{card}");
+    assert!(!album(&spicy).await.contains("Pictures ·"));
 }
 
 #[sqlx::test]
@@ -545,7 +560,15 @@ async fn second_steps_admins_and_accounts_from_the_command_line(db: PgPool) {
     hung_up(&mut live).await;
     assert_eq!(me(&server, &token).await, StatusCode::OK);
 
-    let said = admin::status(&db).await.unwrap();
+    // The server notices a moment after the app that the connection is gone.
+    let mut said = admin::status(&db).await.unwrap();
+    for _ in 0..50 {
+        if said.contains("connected  0") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        said = admin::status(&db).await.unwrap();
+    }
     assert!(said.contains("people     2") && said.contains("admins     1") && said.contains("connected  0"), "{said}");
     assert_eq!(admin::people(&db).await.unwrap().len(), 2);
 }

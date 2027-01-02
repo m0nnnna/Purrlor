@@ -19,7 +19,7 @@ use sqlx::{PgConnection, types::Uuid};
 use tokio::{sync::{Semaphore, SemaphorePermit}, time::{Instant, timeout, timeout_at}};
 
 use crate::{App, error::{Error, Result}, log::Write, media};
-use crate::guard::{self, TestSites};
+use crate::{guard::{self, TestSites}, outgoing::Way};
 
 /// Messages whose links are being read at once, for everyone together and for one person.
 const AT_ONCE: usize = 8;
@@ -38,9 +38,8 @@ pub struct Embeds {
 }
 
 impl Embeds {
-    pub fn new() -> std::result::Result<Self, String> {
-        let sites = TestSites::default();
-        Ok(Self { fetch: fetch::Fetcher::new(sites.clone())?, sites, running: Semaphore::new(AT_ONCE), people: Default::default() })
+    pub fn new(way: &Way, sites: TestSites) -> std::result::Result<Self, String> {
+        Ok(Self { fetch: fetch::Fetcher::new(way, sites.clone())?, sites, running: Semaphore::new(AT_ONCE), people: Default::default() })
     }
 }
 

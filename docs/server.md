@@ -290,4 +290,26 @@ admin sets the same thing in the app.
 | `PURRLOR_LINK_PREVIEWS` * | `off`: the server looks at no link that people send, so it never asks another site for anything because of one |
 | `PURRLOR_PUBLIC_SCALE` | How many times more one address may ask of the public pages than it may now (1, which is 60 pages and 200 files at once, and 2 and 10 more each second), for a server many people come to from one address |
 | `PURRLOR_UPLINK_MBPS`, `PURRLOR_STREAMS_MOST`, `PURRLOR_STREAM_KBPS`, `PURRLOR_STREAM_HOURS`, `PURRLOR_REPLAY_HOURS`, `PURRLOR_REPLAYS_GB` * | For streams: `compose.yml` says what they do |
+| `PURRLOR_PROXY`, `PURRLOR_PROXY_NAMES` | For a server that reaches the internet only through a proxy: see below |
 | `PURRLOR_BUILD_JOBS` | How many processors a build may use |
+
+### Through a proxy
+
+`PURRLOR_PROXY=http://proxy.example:3128` sends everything through an HTTP proxy that the server asks of others: link previews,
+notifications (the push services of browsers), other servers and relays. With a name and a password:
+`http://name:password@proxy.example:3128`, where `@`, `:` and `/` in them are written as `%40`, `%3A` and `%2F`. It has to be
+reachable from the container: a proxy on this very machine is `http://host.docker.internal:3128`, and has to listen on more
+than 127.0.0.1. `http_proxy` and its like don't count here. Only the proxy's `CONNECT` is used, also for `http://` pages:
+if it refuses that for port 80, links to such pages have no preview.
+
+Links are written by anyone, so they must not lead into your network. That holds with a proxy too: each name is looked up
+here, only public addresses pass, and the proxy is told that address and not the name. So:
+
+- **This server has to be able to look names up.** One that can't has no previews and no notifications, and finds no servers through relays.
+- Some proxies only let names through. `PURRLOR_PROXY_NAMES=on` tells them the name, once it has been looked up and checked
+  here. The proxy looks it up again then, and somebody could have their name lead elsewhere by that time, to an
+  address inside the network the proxy is in. Nothing here can prevent that, so let the proxy refuse private addresses itself.
+- Servers that you approved yourself are asked by name, and without the proxy if the name leads to a private address.
+
+Not through it go: calls and live streams, which people send to this server; mail (a mail server has to be reachable as it is);
+and the downloads of Docker and of the installer, which have settings of their own.

@@ -2,10 +2,10 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use purrlor_core::{Status, protocol::{Action, Answer, Code, Feed, Id, InCall, Level, Post, Query, Space}};
+use purrlor_core::{Status, protocol::{Action, Answer, Code, Feed, Id, InCall, InSpace, Level, Post, Query, Space}};
 
 use crate::{
-    call::CallBar, card::Card, dms, emotes::Emotes, feed::topped, files, live::{self, Refresh, StreamCard, use_lives}, old::OldThere, people::use_blocked, social::{Emblem, Show, To, Which, use_social},
+    card::Card, dms, emotes::Emotes, feed::topped, files, live::{self, Refresh, StreamCard, use_lives}, old::OldThere, people::use_blocked, social::{Emblem, FollowSpace, Show, To, Which, use_social}, call::{CallBar, use_calls},
     state::{App, At, Open, use_app}, stories::Stories, ui::{Avatar, Icon}, words, write::emotes_of,
 };
 
@@ -210,10 +210,19 @@ fn CallCard(call: Going) -> Element {
     let app = use_app();
     let count = call.people.len();
     let people = if count == 1 { "1 person".to_owned() } else { format!("{count} people") };
+    let screen = call.people.iter().any(|person| person.screen);
+    let calls = use_calls();
+    let there = move || {
+        app.go(At::Space(call.space, Some(call.channel)));
+        calls.join(call.space, call.channel);
+    };
     rsx! {
-        button { class: "tile-link", r#type: "button", "aria-label": "{call.name} in {call.of}, {people} in the call", onclick: move |_| app.go(At::Space(call.space, Some(call.channel))),
+        button { class: "tile-link", r#type: "button", title: "Join the call", "aria-label": "Join {call.name} in {call.of}, {people} in the call", onclick: move |_| there(),
             Icon { name: "volume" }
             span { b { "{call.name}" } small { "{call.of}" } }
+            if screen {
+                small { class: "shares", Icon { name: "screen" } "Screen shared" }
+            }
             span { class: "callers",
                 for person in call.people.iter().take(FACES) {
                     Avatar { key: "{person.account}", name: person.name.clone(), small: true }
@@ -305,6 +314,9 @@ pub fn Explore(online: Memo<bool>) -> Element {
                                         if !space.description.is_empty() {
                                             p { "{space.description}" }
                                         }
+                                    }
+                                    if space.open {
+                                        FollowSpace { space: InSpace { id: space.id, name: space.name.clone() }, server: space.server.clone() }
                                     }
                                     button { class: "wide", r#type: "button", "aria-label": "Join {space.name}", disabled: busy().is_some(), onclick: { let space = space.clone(); move |_| join(space.clone()) }, if busy() == Some(space.id) { "Joining…" } else { "Join" } }
                                 }

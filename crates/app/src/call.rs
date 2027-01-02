@@ -471,15 +471,15 @@ pub fn use_voice() {
             calls.change(|chosen| chosen.mic = false);
         }
     });
-    // What others see of them: whether they are muted or deafened, also those who aren't in the call. The server has it
+    // What others see of them: whether they are muted, deafened or share a screen, also those who aren't in the call. The server has it
     // from here, and is told when what it says is something else. An older one doesn't know it, and that is all right.
     let call = use_memo(move || calls.now.read().as_ref().filter(|call| call.live.state == State::On).map(|call| (call.space, call.channel)));
     let untold = use_memo(move || {
         let (space, channel) = call().filter(|_| (app.status)() == Status::Online)?;
         let me = app.place(space)?.me.account;
         let said = app.look(|store| store.calls(space)).into_iter().find(|person| person.account == me && person.channel == channel)?;
-        let now = (!calls.mic() || muted(), (calls.deaf)());
-        ((said.muted, said.deaf) != now).then_some((space, channel, now))
+        let now = (!calls.mic() || muted(), (calls.deaf)(), calls.now.read().as_ref().is_some_and(|call| call.live.screen));
+        ((said.muted, said.deaf, said.screen) != now).then_some((space, channel, now))
     });
     use_effect(move || {
         let Some(news) = untold() else { return };
@@ -487,8 +487,8 @@ pub fn use_voice() {
             // Whoever changes their mind at once said nothing.
             sleep(Duration::from_millis(300)).await;
             let Some(client) = app.now().filter(|_| *untold.peek() == Some(news)) else { return };
-            let (space, channel, (muted, deaf)) = news;
-            let _ = client.act_now(Action::VoiceState { space, channel, muted, deaf }).await;
+            let (space, channel, (muted, deaf, screen)) = news;
+            let _ = client.act_now(Action::VoiceState { space, channel, muted, deaf, screen }).await;
         });
     });
     use_drop(move || {
@@ -555,6 +555,7 @@ pub fn Inside(space: Id, channel: Id) -> Element {
                         span { class: "called", {people::called(&crowd.read(), &person.name)} }
                         if person.muted { Quiet { what: "Muted", icon: "mic-off" } }
                         if person.deaf { Quiet { what: "Deafened", icon: "deaf" } }
+                        if person.screen { Quiet { what: "Shares a screen", icon: "screen" } }
                     }
                 }
             }
@@ -562,7 +563,7 @@ pub fn Inside(space: Id, channel: Id) -> Element {
     }
 }
 
-/// That someone in a call is muted or deafened.
+/// That someone in a call is muted or deafened, or shares a screen.
 #[component]
 fn Quiet(what: &'static str, icon: &'static str) -> Element {
     rsx! { span { class: "quiet-one", role: "img", title: what, "aria-label": what, Icon { name: icon } } }

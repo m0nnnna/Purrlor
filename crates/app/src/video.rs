@@ -2,11 +2,11 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use purrlor_core::{Status, now, protocol::{Action, Answer, Audience, Feed, File, Id, MAX_TEXT, MAX_TITLE, Permission, Person, Post, Query, Reported, Shows, Video, VideoChange}};
+use purrlor_core::{Status, now, protocol::{Action, Answer, Audience, Feed, File, Id, MAX_TEXT, MAX_TITLE, Permission, Person, Post, Query, Shows, Video, VideoChange}};
 use serde_json::json;
 
 use crate::{
-    card::Menu, nsfw::{Toggle, use_covers}, files::{self, Picture}, page::{self, use_page}, social::{To, Who, allowed, audience_name, audiences, called, profile_of, use_social, with_waiting},
+    card::Menu, nsfw::{self, Toggle, Warn, use_covers}, files::{self, Picture}, page::{self, use_page}, social::{To, Who, allowed, audience_name, audiences, called, profile_of, use_social, with_waiting},
     state::{App, Ask, At, Open, use_app}, ui::{Dialog, Field, Icon, Pick}, upload::{Chosen, Sending, limit, use_uploads, use_uploads_checked}, words,
 };
 
@@ -39,11 +39,11 @@ pub fn views(count: i64) -> String {
 
 /// The picture of a video, with its length on it. Its room is there before it is.
 #[component]
-pub fn Thumb(video: Video, #[props(default)] covered: bool) -> Element {
+pub fn Thumb(video: Video, #[props(default)] covered: bool, #[props(default)] warning: String) -> Element {
     if covered {
         return rsx! {
             span { class: "thumb",
-                span { class: "no-cover", Icon { name: "eye-off" } b { "NSFW" } }
+                span { class: "no-cover", Icon { name: "eye-off" } if warning.is_empty() { b { "NSFW" } } else { b { class: "words", "{warning}" } } }
                 span { class: "running", "{running(video.duration)}" }
             }
         };
@@ -67,10 +67,10 @@ fn ThumbAt(file: File, duration: u32) -> Element {
 
 /// A video in a feed of posts: it opens the video's own page.
 #[component]
-pub fn InPost(id: Id, video: Video, covered: bool) -> Element {
+pub fn InPost(id: Id, video: Video, covered: bool, warning: String) -> Element {
     rsx! {
         To { at: At::Post(id), class: "video-link",
-            Thumb { video: video.clone(), covered }
+            Thumb { video: video.clone(), covered, warning }
             b { "{video.title}" }
         }
     }
@@ -90,7 +90,7 @@ pub fn Tile(post: Rc<Post>, #[props(default)] manage: bool) -> Element {
     let edit = post.clone();
     rsx! {
         article { class: "video-card", "aria-label": "{video.title}",
-            To { at: at.clone(), hidden: true, Thumb { video: video.clone(), covered } }
+            To { at: at.clone(), hidden: true, Thumb { video: video.clone(), covered, warning: post.warning.clone() } }
             div { class: "words",
                 h3 { To { at, "{video.title}" } }
                 Who { person: post.by.clone() }
@@ -303,6 +303,12 @@ fn Description(id: &'static str, value: Signal<String>, label: &'static str) -> 
     }
 }
 
+/// What a video is called by its file: without the ending and what stands for spaces.
+fn title_of(file: &str) -> String {
+    let name = file.rsplit_once('.').map_or(file, |(name, _)| name).replace('_', " ");
+    name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_TITLE).collect()
+}
+
 #[component]
 pub fn Upload() -> Element {
     let app = use_app();
@@ -314,17 +320,26 @@ pub fn Upload() -> Element {
     let thumbnail = use_thumbnail("upload-thumb".into());
     // A picture is taken from a new video by itself.
     let mut stilled = use_hook(|| CopyValue::new(None::<u64>));
+    let mut named = use_hook(|| CopyValue::new(String::new()));
     use_effect(move || {
         let Some((key, duration)) = video.read().first().map(|one| (one.key, one.duration)) else { return };
         if *stilled.peek() != Some(key) {
             stilled.set(Some(key));
+            // What the file is called will do, until they write something better.
+            let mut title = title;
+            if title.peek().trim().is_empty() || *title.peek() == *named.peek() {
+                let name = title_of(&video.peek()[0].name);
+                named.set(name.clone());
+                title.set(name);
+            }
             page::call("still", &[json!(key), json!("upload-thumb"), json!(duration)]);
         }
     });
     let marked = use_signal(|| false);
+    let warning = use_signal(|| None::<String>);
     let mut leaving = use_signal(|| false);
     let mut leave = move |()| {
-        if title.peek().is_empty() && text.peek().is_empty() && video.peek().is_empty() {
+        if (title.peek().is_empty() || *title.peek() == *named.peek()) && text.peek().is_empty() && video.peek().is_empty() {
             return app.close();
         }
         leaving.set(true);
@@ -348,10 +363,10 @@ pub fn Upload() -> Element {
                         event.prevent_default();
                         let (Some(one), Some(picture)) = (video.peek().first().cloned(), thumbnail.peek().last().and_then(|one| one.file.clone())) else { return };
                         let Some(file) = one.file.clone() else { return };
-                        if title.peek().trim().is_empty() {
+                        if title.peek().trim().is_empty() || nsfw::lacks(app, warning.peek().as_deref()) {
                             return;
                         }
-                        social.act(app, Action::PostCreate { post: Id::new(), audience, text: text.peek().trim().to_owned(), files: vec![file], repost: None, video: Some(part(&title.peek(), &one, picture)), nsfw: *marked.peek() });
+                        social.act(app, Action::PostCreate { post: Id::new(), audience, text: text.peek().trim().to_owned(), files: vec![file], repost: None, video: Some(part(&title.peek(), &one, picture)), nsfw: *marked.peek(), warning: nsfw::warned(warning.peek().as_deref()) });
                         app.close();
                         app.say(if *app.status.peek() == Status::Online { "Added." } else { "It is added when you're back." });
                     },
@@ -363,7 +378,7 @@ pub fn Upload() -> Element {
                     }
                     Field { label: "Title", value: title, most: MAX_TITLE as i64, focus: true }
                     Description { id: "upload-about", value: text, label: "Description" }
-                    div { class: "row", Toggle { on: marked } }
+                    div { class: "row covers", Toggle { on: marked } Warn { text: warning } }
                     div { id: "upload-thumb",
                         if !empty {
                             ThumbChoice { element: "upload-thumb", list: thumbnail }
@@ -396,11 +411,13 @@ pub fn Edit(post: Rc<Post>) -> Element {
     let text = use_signal(|| post.text.clone());
     let thumbnail = use_thumbnail("edit-thumb".into());
     // What a moderator marked stays so.
-    let (was, may_mark) = (post.nsfw, !post.nsfw_forced);
+    let may_mark = !post.nsfw_forced;
+    let (was, warned) = nsfw::cover_of(&post);
     let marked = use_signal(|| was);
+    let warning = use_signal(|| warned.clone());
     let changed = {
         let (old_title, old_text) = (video.title.clone(), post.text.clone());
-        move || *title.peek() != old_title || *text.peek() != old_text || *marked.peek() != was || !thumbnail.peek().is_empty()
+        move || *title.peek() != old_title || *text.peek() != old_text || *marked.peek() != was || *warning.peek() != warned || !thumbnail.peek().is_empty()
     };
     let mut leaving = use_signal(|| false);
     let dirty = changed.clone();
@@ -427,20 +444,25 @@ pub fn Edit(post: Rc<Post>) -> Element {
                         if new_title.is_empty() {
                             return app.say("It needs a title.");
                         }
+                        if nsfw::lacks(app, warning.peek().as_deref()) {
+                            return;
+                        }
+                        let changes = nsfw::recover(&post, *marked.peek(), warning.peek().as_deref());
+                        changes.into_iter().for_each(|change| social.act(app, change));
                         let thumbnail = thumbnail.peek().last().and_then(|one| one.file.clone());
                         if new_title != old_title || new_text != old_text || thumbnail.is_some() {
                             let change = VideoChange { title: (new_title != old_title).then_some(new_title), thumbnail };
                             social.act(app, Action::PostEdit { post: id, text: new_text, video: Some(Box::new(change)) });
                         }
-                        if *marked.peek() != was {
-                            social.act(app, Action::NsfwMark { about: Reported::Post { post: id }, nsfw: !was });
-                        }
                         app.close();
                     },
                     Field { label: "Title", value: title, most: MAX_TITLE as i64, focus: true }
                     Description { id: "edit-about", value: text, label: "Description" }
-                    if may_mark {
-                        div { class: "row", Toggle { on: marked } }
+                    div { class: "row covers",
+                        if may_mark {
+                            Toggle { on: marked }
+                        }
+                        Warn { text: warning }
                     }
                     div { id: "edit-thumb",
                         if thumbnail.read().is_empty() {
@@ -470,6 +492,7 @@ mod tests {
     fn lengths_of_videos() {
         assert_eq!([0, 65, 3600, 36_610].map(running), ["0:00", "1:05", "1:00:00", "10:10:10"]);
         assert_eq!(line("\tA\tcat \n"), "A cat");
+        assert_eq!([title_of("my_cat__2026.final.mp4"), title_of(".mp4")], ["my cat 2026.final", ""]);
         assert_eq!([views(0), views(1), views(2)], ["0 views", "1 view", "2 views"]);
     }
 }

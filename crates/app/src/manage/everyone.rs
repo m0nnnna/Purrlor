@@ -30,37 +30,80 @@ fn short(name: &str) -> String {
     words::short(name).trim_start_matches('@').to_owned()
 }
 
+/// For admins, and for those they let look after the emotes, who see it in their settings.
 #[component]
 pub fn Emotes() -> Element {
-    let (all, again) = use_asked(|| "admin/emotes".into());
+    let (all, mut again) = use_asked(|| "admin/emotes".into());
     let change = use_change(again);
+    let app = use_app();
+    let mut sure = use_signal(|| None::<Sure>);
+    let mut keeper = use_signal(String::new);
+    let add = move |event: FormEvent| async move {
+        event.prevent_default();
+        let who = short(keeper.peek().trim());
+        if app.ask("PUT", &format!("admin/emotes/keepers/{who}"), Some(json!({ "keeps": true }))).await.is_some() {
+            keeper.set(String::new());
+            again += 1;
+        }
+    };
     let Some(Ok(all)) = all() else { return waiting(&all()) };
-    let (emotes, stopped) = (list(&all, "emotes"), list(&all, "stopped"));
+    let (emotes, stopped, keepers, admin) = (list(&all, "emotes"), list(&all, "stopped"), list(&all, "keepers"), on(&all, "admin"));
+    // By whose they are, in the order the server has them.
+    let mut people: Vec<(String, Vec<Value>)> = Vec::new();
+    for one in emotes {
+        let by = text(&one, "by").to_owned();
+        match people.iter_mut().find(|(name, _)| *name == by) {
+            Some((_, all)) => all.push(one),
+            None => people.push((by, vec![one])),
+        }
+    }
     rsx! {
         section { "aria-label": "Shared emotes",
             h3 { "Shared emotes" }
             p { class: "quiet", "Anyone can use these everywhere. One that you hide is gone for everyone here, and its picture can't be shared again." }
-            if emotes.is_empty() {
+            if people.is_empty() {
                 p { class: "quiet", "Nobody shares any yet. People do that in their settings, under Emotes." }
             }
-            ul { class: "things",
-                for one in emotes {
-                    {
-                        let (name, by, id) = (text(&one, "name").to_owned(), text(&one, "by").to_owned(), text(&one, "id").to_owned());
-                        let (hidden, own, may) = (on(&one, "hidden"), one["server"].is_null(), on(&one, "may_share"));
-                        let emote = Emote { id: id.parse::<Id>().unwrap_or_default(), name: name.clone(), media: text(&one, "media").into(), used: Used::Emote };
-                        let who = short(&by);
-                        rsx! {
-                            li { key: "{id}", "data-off": if hidden { "true" },
-                                Image { emote }
-                                div { ":{name}:" small { "{words::short(&by)}" if hidden { ", hidden" } } }
+            for (by, all) in people {
+                {
+                    let (who, name) = (short(&by), words::short(&by).to_owned());
+                    let (own, may) = (all.iter().any(|one| one["server"].is_null()), all.iter().all(|one| on(one, "may_share")));
+                    let left = all.iter().filter(|one| !on(one, "hidden")).count();
+                    let ask = Sure {
+                        title: format!("Remove all emotes of {name}?"), yes: "Remove all", method: "DELETE", path: format!("admin/emotes/of/{}", if own { &who } else { &by }), body: Value::Null, reason: None, danger: true,
+                        about: if own { "Everything they share is gone for everyone. They can share new ones, unless you stop that too." } else { "They are on another server, so what they share now is hidden for everyone here. What they add later shows." },
+                    };
+                    rsx! {
+                        ul { key: "{by}", class: "things", "aria-label": "Emotes of {name}",
+                            li {
+                                div { b { "{name}" } small { if all.len() == 1 { "1 emote" } else { "{all.len()} emotes" } } }
                                 if own {
                                     button { class: "link", r#type: "button", "aria-label": if may { "Stop {who} from sharing" } else { "Let {who} share" }, onclick: move |_| change.call(("PUT", format!("admin/sharing/{who}"), json!({ "share": !may }))), if may { "No more from them" } else { "Let them share" } }
                                 }
-                                button { class: if hidden { "link" } else { "link danger" }, r#type: "button", "aria-label": if hidden { "Show {name}" } else { "Hide {name}" }, onclick: move |_| change.call(("PUT", format!("admin/emotes/{id}"), json!({ "hidden": !hidden }))), if hidden { "Show" } else { "Hide" } }
+                                if left > 0 {
+                                    button { class: "link danger", r#type: "button", "aria-label": "Remove all emotes of {name}", onclick: move |_| sure.set(Some(ask.clone())), "Remove all" }
+                                }
+                            }
+                            for one in all {
+                                One { key: "{text(&one, \"id\")}", one: one.clone(), change }
                             }
                         }
                     }
+                }
+            }
+        }
+        if admin {
+            section { "aria-label": "Who looks after them",
+                h3 { "Who looks after them" }
+                p { class: "quiet", "They find this in their settings, under Emotes, can hide and remove what people share, and stop someone from sharing. Admins can anyway." }
+                ul { class: "things",
+                    for who in keepers.iter().filter_map(Value::as_str).map(str::to_owned) {
+                        li { key: "{who}", div { "{who}" } button { class: "link", r#type: "button", "aria-label": "{who} no longer looks after them", onclick: move |_| change.call(("PUT", format!("admin/emotes/keepers/{who}"), json!({ "keeps": false }))), "Not any more" } }
+                    }
+                }
+                form { onsubmit: add,
+                    Field { label: "Their name", value: keeper, most: 64 }
+                    button { class: "wide", disabled: keeper.read().trim().is_empty(), "Let them look after the emotes" }
                 }
             }
         }
@@ -73,6 +116,20 @@ pub fn Emotes() -> Element {
                     }
                 }
             }
+        }
+        Certain { sure, ondone: move |_| { again += 1; spawn(async move { refresh(app).await; }); } }
+    }
+}
+
+#[component]
+fn One(one: Value, change: Callback<(&'static str, String, Value)>) -> Element {
+    let (name, id, hidden) = (text(&one, "name").to_owned(), text(&one, "id").to_owned(), on(&one, "hidden"));
+    let emote = Emote { id: id.parse::<Id>().unwrap_or_default(), name: name.clone(), media: text(&one, "media").into(), used: Used::Emote };
+    rsx! {
+        li { "data-off": if hidden { "true" },
+            Image { emote }
+            div { ":{name}:" if hidden { small { "hidden" } } }
+            button { class: if hidden { "link" } else { "link danger" }, r#type: "button", "aria-label": if hidden { "Show {name}" } else { "Hide {name}" }, onclick: move |_| change.call(("PUT", format!("admin/emotes/{id}"), json!({ "hidden": !hidden }))), if hidden { "Show" } else { "Hide" } }
         }
     }
 }

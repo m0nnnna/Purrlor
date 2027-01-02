@@ -3,13 +3,13 @@
 use std::{collections::{BTreeMap, BTreeSet}, sync::Arc, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
-use purrlor_protocol::{Account, Attending, CalendarEvent, Change, Channel, Code, Coming, Emote, Event, File, FromPeer, FromServer, Hook, Id, InCall, Kind, LogId, MAX_DISPLAY, MAX_HOOK_NAME, MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_PEER_FRAME, MAX_REACTIONS, MAX_TEXT, Marks, Member, Mentions, Message, PAGE, PEER_PROTOCOL, PeerAsk, Placed, Position, Rule, Space, State, ToPeer, decode, encode, hash_of, is_hash, is_reaction, text};
+use purrlor_protocol::{Account, Attending, CalendarEvent, Change, Channel, Code, Coming, Emote, Event, File, FromPeer, FromServer, Hook, Id, InCall, Kind, LogId, MAX_DISPLAY, MAX_HOOK_NAME, MAX_MARKS, MAX_OPTION, MAX_OPTIONS, MAX_PEER_FRAME, MAX_REACTIONS, MAX_TEXT, Marks, Member, Mentions, Message, PAGE, PEER_PROTOCOL, PeerAsk, Placed, Position, Rule, SIGNED_IN, THREAD, Space, State, ToPeer, decode, encode, hash_of, is_hash, is_reaction, text};
 use sqlx::{PgConnection, types::Uuid};
 use tokio::time::{Instant, sleep, timeout};
 use tokio_tungstenite::{client_async_tls_with_config, connect_async_with_config, tungstenite::{Message as Frame, client::IntoClientRequest, protocol::WebSocketConfig}};
 
-use super::{Peer, files, malformed, news, own_calls, people, relay, send, sign, told};
-use crate::{App, actions::{self, Stored}, calendar, error::Result, here, hub::{Stop, Writes}, log::{Write, now}, notify::Job, read};
+use super::{Peer, files, malformed, news, own_calls, people, send, sign, told};
+use crate::{App, actions::{self, Stored}, calendar, error::Result, here, hub::{Stop, Writes}, log::{Write, now}, notify::Job, outgoing::To, read};
 
 const FIRST_TRY: Duration = Duration::from_secs(1);
 const LAST_TRY: Duration = Duration::from_secs(60);
@@ -59,10 +59,11 @@ async fn run(app: &App, peer: &Arc<Peer>) -> Result<()> {
     request.headers_mut().extend(sign::sign(&app.peers.key, &app.config.domain, "GET", &address, b"", now() / 1000));
     let limits = WebSocketConfig::default().max_message_size(Some(MAX_PEER_FRAME)).max_frame_size(Some(MAX_PEER_FRAME));
     let connect = async {
-        // Nobody here chose it, so its name must not lead inside.
-        if peer.relayed && app.config.secure() {
+        // If nobody here chose it, its name must not lead inside.
+        let strange = peer.relayed && app.config.secure();
+        if strange || app.peers.way.is_proxy() {
             let to = reqwest::Url::parse(&peer.origin).ok()?;
-            let stream = relay::reach(&to).await?;
+            let stream = app.peers.way.reach(&to, if strange { To::Anywhere } else { To::Approved }).await?;
             return Some(client_async_tls_with_config(request, stream, Some(limits), None).await);
         }
         Some(connect_async_with_config(request, Some(limits), true).await)
@@ -74,7 +75,7 @@ async fn run(app: &App, peer: &Arc<Peer>) -> Result<()> {
     let rows: Vec<(Uuid, i32, i64)> = sqlx::query_as("select s.id, s.epoch, l.last from spaces s join logs l on l.id = 's/' || s.id where s.home = $1").bind(&peer.domain).fetch_all(&app.db).await?;
     let spaces = rows.into_iter().map(|(id, epoch, n)| (Id(id), Position { epoch, n })).collect();
     let (epoch, n): (i32, i64) = sqlx::query_as("select epoch, news from peers where id = $1").bind(peer.id.0).fetch_optional(&app.db).await?.ok_or(Code::NotFound)?;
-    let hello = FromPeer::Hello { protocol: PEER_PROTOCOL, everyone: peer.everyone, calls: own_calls(app), spaces, news: Position { epoch, n } };
+    let hello = FromPeer::Hello { protocol: PEER_PROTOCOL, everyone: peer.everyone, calls: own_calls(app), spaces, news: Position { epoch, n }, knows: vec![SIGNED_IN.into(), THREAD.into()] };
     socket.send(Frame::binary(encode(&hello))).await.map_err(|_| Code::HomeOffline)?;
 
     // Members of a Space that is on its way whole.
@@ -194,7 +195,7 @@ async fn picture(app: &App, db: &mut PgConnection, peer: &Peer, media: Option<&s
 /// A Space of another server as it is called here, with its picture noted.
 pub async fn as_here(app: &App, db: &mut PgConnection, peer: &Peer, space: &Space) -> Result<Space> {
     let icon = picture(app, db, peer, space.icon.as_deref()).await?;
-    Ok(Space { server: Some(peer.domain.clone()), icon, ..space.clone() })
+    Ok(Space { server: Some(peer.domain.clone()), icon, open: space.open && space.public && space.dm.is_none(), ..space.clone() })
 }
 
 /// Makes the tables say what this state says. `held` is the number from which on a new channel's messages come by
@@ -210,9 +211,13 @@ async fn store_state(app: &App, db: &mut PgConnection, peer: &Peer, state: &Stat
     let old = read::space(app, db, space.id).await?;
     let there = as_here(app, db, peer, space).await?;
     let icon = there.icon.as_deref().map(hash_of).map(str::to_owned);
+    let there_open = there.open;
     let mut changed = old != Some(there);
-    sqlx::query("update spaces set name = $2, description = $3, owner = $4, public = $5, dm = $6, icon = $7, news = $8 where id = $1").bind(space.id.0).bind(&space.name).bind(&space.description).bind(space.owner.0).bind(space.public)
-        .bind(space.dm.as_ref().map(|dm| if dm.pair { "pair" } else { "group" })).bind(icon).bind(space.news).execute(&mut *db).await?;
+    sqlx::query("update spaces set name = $2, description = $3, owner = $4, public = $5, dm = $6, icon = $7, news = $8, open_posts = $9 where id = $1").bind(space.id.0).bind(&space.name).bind(&space.description).bind(space.owner.0).bind(space.public)
+        .bind(space.dm.as_ref().map(|dm| if dm.pair { "pair" } else { "group" })).bind(icon).bind(space.news).bind(there_open).execute(&mut *db).await?;
+    if !there_open {
+        sqlx::query("update posts set open = false where space = $1 and open").bind(space.id.0).execute(&mut *db).await?;
+    }
 
     let roles = read::roles(db, space.id).await?;
     if roles != state.roles {
@@ -320,8 +325,8 @@ async fn store_emote(app: &App, db: &mut PgConnection, peer: &Peer, space: Id, e
 async fn joined_call(app: &App, db: &mut PgConnection, peer: &Peer, space: Id, call: &InCall) -> Result<()> {
     if people::note_one(app, db, &peer.domain, &Account { id: call.account, name: call.name.clone() }).await? {
         // Its word doesn't end a call that is somewhere else.
-        sqlx::query("insert into calls (account, space, channel, since, muted, deaf) select $1, $2, id, $4, $6, $7 from channels where id = $3 and space = $2 on conflict (account) do update set space = $2, channel = $3, since = $4, muted = $6, deaf = $7 where calls.space in (select id from spaces where home = $5)")
-            .bind(call.account.0).bind(space.0).bind(call.channel.0).bind(now()).bind(&peer.domain).bind(call.muted).bind(call.deaf).execute(db).await?;
+        sqlx::query("insert into calls (account, space, channel, since, muted, deaf, screen) select $1, $2, id, $4, $6, $7, $8 from channels where id = $3 and space = $2 on conflict (account) do update set space = $2, channel = $3, since = $4, muted = $6, deaf = $7, screen = $8 where calls.space in (select id from spaces where home = $5)")
+            .bind(call.account.0).bind(space.0).bind(call.channel.0).bind(now()).bind(&peer.domain).bind(call.muted).bind(call.deaf).bind(call.screen).execute(db).await?;
     }
     Ok(())
 }

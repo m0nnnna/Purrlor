@@ -8,11 +8,14 @@ use serde_json::{Value, json};
 
 use crate::{
     call::use_calls, files::{self, Picture}, host, page::{self, use_page}, social::{Face, To, Who, called},
-    state::{App, At, encoded, use_app}, ui::{Dialog, Field, Icon, Pick, Switch}, video::{PICTURES, ThumbChoice, running, use_thumbnail}, words,
+    state::{App, At, encoded, use_app}, ui::{Dialog, Field, Icon, Pick, Switch}, upload::use_uploads, video::{PICTURES, ThumbChoice, running, use_thumbnail}, words,
 };
 
 /// The web view of Linux has no WebRTC.
 const CAN_SEND: bool = !cfg!(all(target_os = "linux", feature = "desktop"));
+
+/// The element that uploads pictures of the stream.
+const FRAME: &str = "air-frame";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -40,8 +43,8 @@ fn word(value: &Value) -> String {
 pub struct OnAir {
     pub stage: Stage,
     screen: bool,
-    /// Whether the microphone is on. Without one there is nothing to mute.
-    mic: Option<bool>,
+    /// Whether the microphone is on. It is asked for when it first is.
+    mic: bool,
     /// Whether the screen's own sound goes along. Without one there is nothing to switch.
     sound: Option<bool>,
     camera: String,
@@ -189,7 +192,7 @@ impl Air {
 
     fn capture(mut self, screen: bool, mic: bool) {
         self.failed.set(None);
-        self.now.set(Some(OnAir { stage: Stage::Asking, screen, mic: None, sound: None, camera: String::new(), cameras: Vec::new(), stream: None, since: 0, viewers: 0, unseen: 0 }));
+        self.now.set(Some(OnAir { stage: Stage::Asking, screen, mic: false, sound: None, camera: String::new(), cameras: Vec::new(), stream: None, since: 0, viewers: 0, unseen: 0 }));
         send("capture", json!({ "screen": screen, "mic": mic }));
     }
 
@@ -200,8 +203,8 @@ impl Air {
     }
 
     fn mic(self) {
-        let Some(on) = self.now.peek().as_ref().and_then(|air| air.mic) else { return };
-        self.change(|air| air.mic = Some(!on));
+        let Some(on) = self.now.peek().as_ref().map(|air| air.mic) else { return };
+        self.change(|air| air.mic = !on);
         send("mic", json!(!on));
     }
 
@@ -224,7 +227,7 @@ impl Air {
             self.change(|air| {
                 air.stage = Stage::Preview;
                 air.screen = captured["screen"] == true;
-                air.mic = (captured["mic"] == true).then_some(true);
+                air.mic = captured["mic"] == true;
                 air.sound = (captured["sound"] == true).then_some(true);
                 air.camera = word(&captured["camera"]);
                 air.cameras = captured["cameras"].as_array().into_iter().flatten().map(|camera| Camera { id: word(&camera["id"]), name: word(&camera["name"]) }).collect();
@@ -233,6 +236,9 @@ impl Air {
             let why = refused(what, news["why"].as_str().unwrap_or_default());
             // Another camera that can't be had leaves the one in use.
             if live || self.now.peek().as_ref().is_some_and(|air| air.stage == Stage::Preview) {
+                if news["mic"] == false {
+                    self.change(|air| air.mic = false);
+                }
                 if let Some(old) = news["camera"].as_str() {
                     self.change(|air| air.camera = old.to_owned());
                 }
@@ -327,21 +333,56 @@ pub fn AirBar() -> Element {
         _ => "You're live",
     };
     let watching = crate::live::watching(on.viewers);
-    let glyph: &'static str = if on.mic == Some(false) { "mic-off" } else { "mic" };
+    let glyph: &'static str = if on.mic { "mic" } else { "mic-off" };
     rsx! {
         section { class: "airbar", "aria-label": "Your stream",
             b { role: "status", "{title}" }
             if let Some(stream) = on.stream {
+                Frames { key: "{stream}", stream }
                 To { at: At::Live(stream), class: "where", "{watching}" }
             } else {
                 span { class: "where" }
             }
-            if let Some(mic) = on.mic {
-                button { class: "plain", r#type: "button", "data-off": if !mic { "true" }, title: if mic { "Mute" } else { "Unmute" }, "aria-label": if mic { "Mute the stream" } else { "Unmute the stream" }, onclick: move |_| air.mic(), Icon { name: glyph } }
-            }
+            button { class: "plain", r#type: "button", "data-off": if !on.mic { "true" }, title: if on.mic { "Mute" } else { "Unmute" }, "aria-label": if on.mic { "Mute the stream" } else { "Unmute the stream" }, onclick: move |_| air.mic(), Icon { name: glyph } }
             button { class: "end-stream", r#type: "button", onclick: move |_| asking.set(true), "End" }
         }
     }
+}
+
+/// Without a picture of one's own choosing, cards and link previews have one of the stream itself, which is made anew
+/// every minute.
+#[component]
+fn Frames(stream: Id) -> Element {
+    let (app, air) = (use_app(), use_air());
+    let addresses = use_context::<files::Addresses>();
+    let files = use_uploads(FRAME.into(), 1, false);
+    let chosen = move || async move { setup(app, addresses).await.is_none_or(|setup| setup.cover.is_some()) };
+    use_future(move || async move {
+        let mut wait = 3;
+        loop {
+            sleep(Duration::from_secs(wait)).await;
+            let on = air.now.peek().as_ref().is_some_and(|air| air.stage == Stage::Live);
+            wait = if on { 60 } else { 3 };
+            if on && !chosen().await {
+                send("frame", json!(FRAME));
+            }
+        }
+    });
+    use_effect(move || {
+        let Some((key, file)) = files.read().iter().find(|one| one.file.is_some() || one.failed.is_some()).map(|one| (one.key, one.file.clone())) else { return };
+        let mut files = files;
+        files.write().clear();
+        page::call("unpick", &[json!(key)]);
+        // One that didn't arrive is made up for by the next.
+        if let Some((client, file)) = app.now().zip(file) {
+            spawn(async move {
+                if !chosen().await {
+                    let _ = client.act_now(Action::StreamSet { stream: Some(stream), title: None, cover: Some(file.media) }).await;
+                }
+            });
+        }
+    });
+    rsx! { div { id: FRAME, hidden: true } }
 }
 
 #[component]
@@ -504,6 +545,9 @@ fn Details(setup: Rc<StreamSetup>, title: Signal<String>, load: Callback<()>) ->
             },
             Field { label: "Title", value: title, most: MAX_TITLE as i64, hint: "For your next stream, and the one that is live." }
             div { id: "live-thumb",
+                if setup.cover.is_none() && thumbnail.read().is_empty() && CAN_SEND {
+                    p { class: "quiet", "From this browser, a stream without one shows a picture of itself, renewed every minute." }
+                }
                 if thumbnail.read().is_empty() {
                     div { class: "row thumb-choice",
                         match &setup.cover {
@@ -589,7 +633,7 @@ fn Obs(setup: Rc<StreamSetup>, load: Callback<()>) -> Element {
 #[component]
 fn Browser(setup: Rc<StreamSetup>, title: Signal<String>) -> Element {
     let (app, air, calls) = (use_app(), use_air(), use_calls());
-    let mut mic = use_signal(|| true);
+    let mut mic = use_signal(|| false);
     let on = (air.now)();
     if calls.now.read().is_some() {
         return rsx! { p { class: "quiet", "You're in a call. Leave it first: this browser can't be in a call and live at once." } };
@@ -646,9 +690,7 @@ fn Browser(setup: Rc<StreamSetup>, title: Signal<String>) -> Element {
                     if on.stage != Stage::Preview {
                         Numbers { since: on.since, viewers: on.viewers }
                     }
-                    if let Some(open) = on.mic {
-                        Switch { label: "Microphone", on: open, onchange: move |_| air.mic() }
-                    }
+                    Switch { label: "Microphone", on: on.mic, onchange: move |_| air.mic() }
                     if let Some(open) = on.sound {
                         Switch { label: "Sound of the screen", on: open, onchange: move |_| air.sound() }
                     }
@@ -728,7 +770,7 @@ pub fn TellOthers(stream: Id, title: String) -> Element {
             let text = text.clone();
             async move {
                 busy.set(true);
-                if app.settle(Action::PostCreate { post: Id::new(), audience: Audience::Public, text, files: vec![], repost: None, video: None, nsfw: false }).await {
+                if app.settle(Action::PostCreate { post: Id::new(), audience: Audience::Public, text, files: vec![], warning: String::new(), repost: None, video: None, nsfw: false }).await {
                     told.set(Some(stream));
                 }
                 busy.set(false);

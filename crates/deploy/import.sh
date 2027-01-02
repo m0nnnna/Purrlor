@@ -160,25 +160,45 @@ take() {
   if [ -z "$(env_here "$2")" ]; then set_env "$2" "$said"; echo "  $2=$said, from $1 there"
   elif [ "$(env_here "$2")" != "$said" ]; then echo "  $2 stays $(env_here "$2"). There, $1 was $said."; fi
 }
+# count THERE HERE MOST: the same for a number of things. There it could be 1.5 or beyond what can be here, and with a number
+# that it doesn't take the server wouldn't start. Anything else counted for nothing there.
+count() {
+  said=$(env_there "$1")
+  case $said in ''|*[!0-9.]*|.*|*.*.*) return 0 ;; esac
+  whole=${said%%.*}
+  case $said in *.*[1-9]*) whole=$(expr "$whole" + 1) ;; esac
+  [ "$whole" -ge 1 ] || return 0
+  [ "$whole" -le "$3" ] || whole=$3
+  if [ -z "$(env_here "$2")" ]; then set_env "$2" "$whole"; echo "  $2=$whole, from $1 there"
+  elif [ "$(env_here "$2")" != "$whole" ]; then echo "  $2 stays $(env_here "$2"). There, $1 was $said."; fi
+}
 take MATRIX_MAX_UPLOAD_BYTES PURRLOR_UPLOAD_LIMIT 1048576
 take WATCH_MAX_BYTES PURRLOR_VIDEO_LIMIT 1048576
 take PURRLOR_ANDROID_PACKAGE PURRLOR_ANDROID_PACKAGE
 take PURRLOR_ANDROID_CERT_SHA256 PURRLOR_ANDROID_CERT_SHA256
-take WATCH_MAX_VIDEOS PURRLOR_VIDEOS_MOST
-take STREAM_UPLINK_MBPS PURRLOR_UPLINK_MBPS
-take STREAM_MAX_LIVE PURRLOR_STREAMS_MOST
-take STREAM_MAX_HOURS PURRLOR_STREAM_HOURS
-take STREAM_REPLAY_HOURS PURRLOR_REPLAY_HOURS
-take PUBLIC_WEB_RATE_SCALE PURRLOR_PUBLIC_SCALE
+count WATCH_MAX_VIDEOS PURRLOR_VIDEOS_MOST 100000
+count STREAM_UPLINK_MBPS PURRLOR_UPLINK_MBPS 100000
+count STREAM_MAX_LIVE PURRLOR_STREAMS_MOST 100
+count STREAM_MAX_HOURS PURRLOR_STREAM_HOURS 720
+count STREAM_REPLAY_HOURS PURRLOR_REPLAY_HOURS 8760
+count PUBLIC_WEB_RATE_SCALE PURRLOR_PUBLIC_SCALE 1000
 # An empty list of sites switched previews of links off for everyone.
 if [ "$(env_there MATRIX_URL_PREVIEWS | tr -d ' ')" = '[]' ] && [ -z "$(env_here PURRLOR_LINK_PREVIEWS)" ]; then
   set_env PURRLOR_LINK_PREVIEWS off; echo "  PURRLOR_LINK_PREVIEWS=off, as there"
+fi
+# Its own containers went by CONTAINER_PROXY, if that was another. It can have a password in it, so it isn't shown.
+proxy=$(env_there CONTAINER_PROXY); [ -n "$proxy" ] || proxy=$(env_there OUTBOUND_PROXY)
+if [ -n "$proxy" ] && [ -z "$(env_here PURRLOR_PROXY)" ]; then
+  case $proxy in
+    http://?*) set_env PURRLOR_PROXY "$proxy"; echo "  PURRLOR_PROXY is set, to the proxy from there" ;;
+    *) echo "  OUTBOUND_PROXY is set there, and isn't an address like http://proxy.example:3128. See docs/server.md, \"Through a proxy\"." ;;
+  esac
 fi
 # Not taken: while this one is only tried, nobody is to hear of it, and its backups aren't to lie among the others'.
 for one in PURRLOR_ALERT_URL:"alerts <url>" PURRLOR_BACKUP_COPY_TO:"backup copy-to <where>" PURRLOR_BACKUP_KEEP:"backup schedule daily <how many>"; do
   [ -z "$(env_there "${one%%:*}")" ] || [ -n "$(env_here "${one%%:*}")" ] || echo "  ${one%%:*} is set there, and not here. To have it here too: purrlor ${one#*:}"
 done
-for one in BUG_REPORT_ADMINS STREAM_VIEWER_CAP OUTBOUND_PROXY MATRIX_REGISTRATION_TOKEN; do
+for one in BUG_REPORT_ADMINS STREAM_VIEWER_CAP MATRIX_REGISTRATION_TOKEN; do
   [ -z "$(env_there "$one")" ] || echo "  $one is set there. What is like it here is in the app, under Server admin, or in docs/server.md, \"Settings\"."
 done
 say "Terms of Service"

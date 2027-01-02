@@ -147,7 +147,8 @@ Voice messages are recorded by `record` in `app/web/page.js`; `app/src/voice.rs`
 Hashtags are found by `text::tagged` in the protocol crate for the screen and by `post_tags` in the database for searching; the two have to agree (`posts`, `found`).
 What programs write through webhooks comes in at `server/src/hooks.rs`; `app/src/hooks.rs` has their settings (`webhooks`). `spoken` covers both, with a microphone that Chromium makes up.
 `server/src/mine.rs` packs someone's own data and closes accounts; `yours` covers it.
-`server/src/guard.rs` is what keeps both link previews and push away from addresses that aren't public.
+`server/src/guard.rs` is what keeps both link previews and push away from addresses that aren't public. With a
+proxy (`PURRLOR_PROXY`) `server/src/outgoing.rs` makes the same check on the way to it.
 
 ## Posts
 

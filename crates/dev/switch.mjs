@@ -199,7 +199,7 @@ try {
     const away = ((Date.now() - stoppedAt) / 1000).toFixed(1);
     docker('run', '--rm', '--volumes-from', live, '-v', `${into}:/backup`, 'postgres:18-alpine', 'sh', '-c', `tar -czhf /backup/matrix-db.tar.gz -C /var/lib/continuwuity/.purrlor-snapshot . && chmod 644 /backup/matrix-db.tar.gz; ${thaw}; ! ls -A /var/lib/continuwuity | grep -q snapshot`);
     cpSync(there.kept, join(into, 'token-server'), { recursive: true });
-    writeFileSync(join(into, 'env'), `MATRIX_SERVER_NAME="${DOMAIN}"\nMATRIX_BOT_USER_ID=@conduit:${DOMAIN}\nMATRIX_MAX_UPLOAD_BYTES=209715200\nWATCH_MAX_BYTES=9000000000\nPURRLOR_ANDROID_PACKAGE=xyz.nekous.purrlor\nPURRLOR_ALERT_URL=https://ntfy.example/secret\n`);
+    writeFileSync(join(into, 'env'), `MATRIX_SERVER_NAME="${DOMAIN}"\nMATRIX_BOT_USER_ID=@conduit:${DOMAIN}\nMATRIX_MAX_UPLOAD_BYTES=209715200\nWATCH_MAX_BYTES=9000000000\nWATCH_MAX_VIDEOS=200000\nSTREAM_MAX_HOURS=1.5\nPUBLIC_WEB_RATE_SCALE=x\nPURRLOR_ANDROID_PACKAGE=xyz.nekous.purrlor\nPURRLOR_ALERT_URL=https://ntfy.example/secret\n`);
     writeFileSync(join(into, 'terms.html'), `<!doctype html><main><h1>Our ${name} terms</h1></main>`);
     writeFileSync(join(into, 'MANIFEST'), 'purrlor-backup 1\n');
     execFileSync('tar', ['-czf', `${into}.tar.gz`, '-C', into, '.']);
@@ -213,6 +213,8 @@ try {
   assert.match(imported, /PURRLOR_ALERT_URL is set there, and not here/);
   assert(!imported.includes('ntfy.example/secret'), 'what may be secret isn\'t printed');
   assert.deepEqual([settings().PURRLOR_VIDEO_LIMIT, settings().PURRLOR_ANDROID_PACKAGE, settings().PURRLOR_OLD_NAME, settings().PURRLOR_OLD_SERVER], ['4096', 'xyz.nekous.purrlor', DOMAIN, 'http://old:8008']);
+  // What the new server wouldn't start with is made to fit, or left.
+  assert.deepEqual([settings().PURRLOR_VIDEOS_MOST, settings().PURRLOR_STREAM_HOURS, settings().PURRLOR_PUBLIC_SCALE || ''], ['100000', '2', '']);
   assert.match(settings().COMPOSE_PROFILES, /(^|,)old(,|$)/);
   assert.match(log(live).toLowerCase(), /./);
   assert(!log(live).includes('purrlor-import'), 'the one that people use was never asked for anything');

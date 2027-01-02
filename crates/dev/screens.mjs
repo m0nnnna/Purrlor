@@ -5385,6 +5385,177 @@ const parts = {
     assert.equal(await window_.getByLabel('How loud it is for you').count(), 0, 'nothing that does nothing');
   },
 
+  /** Putting what is in the parts of a page in order, links to whole albums, and what a visitor of a page can do with them. */
+  async arranging() {
+    const page = await signUp('iris');
+    const path = `${origin}/u/iris`;
+    await page.goto(path);
+    const edit = async (tab = 'Your page') => {
+      await button(page, 'Edit profile').click();
+      await page.getByRole('tab', { name: tab }).click();
+    };
+    const save = async () => {
+      await button(page, 'Save').click();
+      await page.locator('.dialog').waitFor({ state: 'detached' });
+    };
+    await edit();
+    await button(page, 'Add your music').click();
+    const pick = async (name, at, files) => {
+      const chooser = page.waitForEvent('filechooser');
+      await button(page, name).nth(at).click();
+      await (await chooser).setFiles(files);
+    };
+    await pick('Add songs', 0, [['one', 2], ['two', 3], ['three', 4]].map(([name, long]) => ({ name: `${name}.wav`, mimeType: 'audio/wav', buffer: wav(long) })));
+    await field(page, 'Song 3').waitFor();
+    await field(page, 'Name of the album').fill('Early');
+    await button(page, 'Add an album').click();
+    await field(page, 'Name of the album').nth(1).fill('Late');
+    await pick('Add songs', 1, { name: 'four.wav', mimeType: 'audio/wav', buffer: wav(100) });
+    const songs = () => page.locator('.builder-fields .songs').evaluateAll((all) => all.map((list) => [...list.querySelectorAll('input[id*="-song-"]')].map((song) => song.value).join()).join(' | '));
+    const are = (wanted, what) => eventually(async () => (await songs()) === wanted, `${what}: ${wanted}`);
+    await are('one,two,three | four', 'as they were added');
+    // By the buttons, which keep the focus.
+    await button(page, 'Move song 1 down').first().click();
+    await are('two,one,three | four', 'one down');
+    await eventually(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label') === 'Move song 2 down'), 'the focus goes with it');
+    await page.keyboard.press('Enter');
+    await are('two,three,one | four', 'and again');
+    await eventually(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label') === 'Move song 3 down'), 'the focus goes on');
+    await page.keyboard.press('Enter');
+    await are('two,three | one,four', 'into the next album');
+    // By keys, from the field itself.
+    await field(page, 'Song 2').first().press('Alt+ArrowUp');
+    await are('three,two | one,four', 'Alt with an arrow');
+    await page.getByLabel('Album of song 2', { exact: true }).last().selectOption('Early');
+    await are('three,two,four | one', 'into an album by choosing it');
+    // By dragging.
+    const drag = async (from, to, where = 0.2) => {
+      // The focus goes to what was moved before, which may scroll there.
+      await wait(200);
+      await to.evaluate((one) => one.scrollIntoView({ block: 'start' }));
+      const [start, end] = [await from.boundingBox(), await to.boundingBox()];
+      await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(end.x + 30, end.y + end.height * where, { steps: 8 });
+      await page.mouse.up();
+    };
+    const song = (at) => page.locator('.builder-fields .songs > li').nth(at);
+    await drag(song(2).locator('.grip'), song(0));
+    await are('four,three,two | one', 'dragged');
+    // What is typed after that goes to the right song.
+    await field(page, 'Song 1').first().fill('first');
+    await field(page, 'Name of the album').first().fill('Oldest');
+    await button(page, 'Move album 1 down').click();
+    await are('one | first,three,two', 'the albums');
+    assert.deepEqual(await field(page, 'Name of the album').evaluateAll((all) => all.map((one) => one.value)), ['Late', 'Oldest']);
+    await shot(page, 'arranging-music');
+
+    // The same for pictures, links and what is ticked.
+    await button(page, 'Add a gallery').click();
+    await pick('Add pictures', 0, [300, 310, 320].map((side) => ({ name: `${side}.png`, mimeType: 'image/png', buffer: png(side, 300) })));
+    const pictures = page.locator('.builder-fields .picked > li');
+    await pictures.nth(2).waitFor();
+    for (const [at, tags] of [[0, 'Cat'], [1, 'dog'], [2, 'cat, night']]) {
+      await page.getByText(`About picture ${at + 1}`).click();
+      await pictures.nth(at).getByLabel('Name', { exact: true }).fill(['Ada', 'Bo', 'Cy'][at]);
+      await pictures.nth(at).getByLabel('Tags, with commas between').fill(tags);
+    }
+    await pictures.nth(1).getByRole('switch', { name: /Mature/ }).click();
+    await button(page, 'Move picture 3 up').click();
+    await button(page, 'Add links').click();
+    for (const [at, name] of ['Den', 'Nest'].entries()) {
+      await button(page, 'Add a link').click();
+      await field(page, 'Name of the link').nth(at).fill(name);
+      await field(page, 'Address').nth(at).fill(`https://${name.toLowerCase()}.example/`);
+    }
+    await button(page, 'Move link 2 up').click();
+    assert.equal(await field(page, 'Name of the link').first().inputValue(), 'Nest');
+    await button(page, 'Add a guestbook').click();
+    await page.getByLabel('Before signing again, someone waits').selectOption('A minute');
+    await shot(page, 'arranging-rest');
+    await save();
+    assert.equal(await page.locator('.builder').count(), 0);
+    const shown = page.locator('.themed');
+    assert.deepEqual(await shown.locator('a[href*=".example/"] b').allTextContents(), ['Nest', 'Den']);
+
+    // How long an album is, and a song that stops when it is pressed again.
+    const record = (name) => shown.locator('.record', { hasText: name });
+    assert.match(await record('Late').textContent(), /1 song · 0:02/);
+    assert.match(await record('Oldest').textContent(), /3 songs · 1:47/);
+    await record('Oldest').click();
+    await button(page, 'Play three').click();
+    await eventually(() => page.evaluate(() => !document.getElementById('music').paused), 'it plays');
+    await button(page, 'Pause three').click();
+    await eventually(() => page.evaluate(() => document.getElementById('music').paused), 'it stops');
+    assert.match(await record('Oldest').textContent(), /^Oldest.*Playing/);
+    await button(page, 'Play three').click();
+    await eventually(() => page.evaluate(() => !document.getElementById('music').paused), 'it goes on');
+    await button(page, 'Stop the music').click();
+
+    // Only the pictures with one tag, however it was written.
+    const only = shown.getByRole('group', { name: 'Only pictures tagged' });
+    const names = () => shown.locator('.pieces b').allTextContents();
+    assert.deepEqual(await names(), ['Ada', 'Cy', 'Bo']);
+    await only.getByRole('button', { name: '#Cat' }).click();
+    await eventually(async () => String(await names()) === 'Ada,Cy', 'the cats');
+    await only.getByRole('button', { name: '#Cat' }).click();
+    await eventually(async () => String(await names()) === 'Ada,Cy,Bo', 'all again');
+    await shot(page, 'arranging-page');
+
+    // A link to a whole album, also for visitors.
+    await page.evaluate(() => { navigator.clipboard.writeText = async (text) => void (window.copied = text); });
+    await button(page, 'Copy a link to the album Oldest').click();
+    await eventually(() => page.evaluate(() => window.copied), 'copied');
+    const link = await page.evaluate(() => window.copied);
+    assert.match(link, /\/u\/iris\/music-album\/[0-9a-f]{16}$/);
+    await button(page, 'Copy a link to the album Pictures').click();
+    await eventually(() => page.evaluate(() => window.copied.includes('/art-album/')), 'copied too');
+    await page.goto(link);
+    await button(page, 'Play first').waitFor();
+    assert.equal(await shown.locator('.record[aria-expanded="true"]').count(), 1);
+    assert.match(await (await fetch(link)).text(), /Sign in to see this page/);
+    sql("update accounts set public_page = true where name = 'iris'");
+    assert.match(await (await fetch(link)).text(), /og:title" content="Oldest · /);
+    const visitor = await device('a visitor of iris');
+    await visitor.goto(link);
+    await button(visitor, 'Play first').waitFor();
+
+    // The guestbook counts, and says how long it is until the next.
+    const ivo = await signUp('ivo');
+    await ivo.goto(path);
+    const book = ivo.getByRole('textbox', { name: 'Write in the guestbook' });
+    await ivo.getByText('One signature every 1:00 from each person.').waitFor();
+    await book.fill('Lovely');
+    await ivo.getByText('6 / 500').waitFor();
+    await button(ivo, 'Sign').click();
+    await ivo.getByText(/You can sign again in 0:5\d\./).waitFor();
+    await book.fill('Again');
+    assert(await button(ivo, 'Sign').isDisabled());
+    await shot(ivo, 'arranging-guestbook');
+
+    // Colours that can't be read are put right with a press.
+    await edit('Look');
+    await page.getByRole('group', { name: 'Looks to begin with' }).getByRole('button').nth(1).click();
+    await page.getByLabel('Parts', { exact: true }).fill('#808080');
+    await page.getByLabel('Text', { exact: true }).first().fill('#808080');
+    await page.getByText('hard to read').waitFor();
+    await button(page, 'Fix it').click();
+    await page.getByText('hard to read').waitFor({ state: 'detached' });
+    await page.keyboard.press('Escape');
+
+    // A chosen video shows before it is a story, and gives a video on WATCH its title.
+    const file = await clip('an_iris__blooms', 2);
+    await page.goto(`${origin}/following`);
+    await button(page, 'Add to your story').click();
+    await choose(page, 'Choose a picture or a video', file);
+    await eventually(() => page.locator('.chosen-video').evaluate((video) => video.videoWidth > 0), 'the video shows');
+    await shot(page, 'arranging-story');
+    await page.goto(`${origin}/watch`);
+    await button(page, 'Put a video on WATCH').click();
+    await choose(page, 'Choose an MP4 or WebM', file);
+    await eventually(async () => (await field(page, 'Title').inputValue()) === 'an iris blooms', 'its title is the name of the file');
+  },
+
   /** Finding an old message and being taken to it, in the middle of a long channel. */
   async search() {
     const page = await signUp('cress');
@@ -5955,6 +6126,132 @@ const parts = {
     await you(aspen, 'Settings');
     await aspen.getByRole('tab', { name: 'Emotes' }).click();
     await aspen.getByText('You share 0 of 50.').waitFor();
+  },
+
+  /** Who sees a post: people who are signed in and nobody else, and what a Space shows to people who aren't in it. A warning
+   *  in one's own words, threads that tell whoever wrote in them, and someone who looks after the shared emotes. */
+  async audiences() {
+    const quill = await signUp('quillwort');
+    await makeSpace(quill, 'Quay');
+    const link = await invite(quill);
+    const member = await signUp('quamash');
+    await join_(member, link);
+    const outside = await signUp('quassia');
+    const visitor = await device('a visitor');
+    const more = async (page, text, what) => {
+      await post(page, text).getByRole('button', { name: 'More', exact: true }).click();
+      await page.getByRole('group', { name: 'More' }).getByRole('button', { name: what, exact: true }).click();
+    };
+    const id = (text) => sql(`select id from posts where text = '${text}'`);
+
+    // For people who are signed in: the others are told nothing of it, not even by its address.
+    await quill.goto(`${origin}/everyone`);
+    await quill.locator('.column > .writer').getByLabel('Who sees it').selectOption({ label: 'People who are signed in' });
+    await quill.getByText('Not for the rest of the web.').waitFor();
+    await shot(quill, 'audience-signed-in');
+    await write(quill, 'Quay news for those with an account');
+    await write(quill, 'Quay news for the whole web', 'Everyone');
+    await eventually(() => id('Quay news for the whole web'), 'posted');
+    await outside.goto(`${origin}/everyone`);
+    await reach(outside, 'Quay news for those with an account');
+    await visitor.goto(`${origin}/feed`);
+    await reach(visitor, 'Quay news for the whole web');
+    assert.equal(await visitor.getByText('Quay news for those with an account').count(), 0);
+    await visitor.goto(`${origin}/p/${id('Quay news for those with an account')}`);
+    await visitor.getByRole('heading', { name: 'Sign in to see this page' }).waitFor();
+
+    // A warning takes the place of everything behind it, also in notifications. Begun without words it isn't sent.
+    const writer = quill.locator('.column > .writer');
+    await button(writer, 'Content warning').click();
+    await writer.locator('textarea').fill('The ferry sinks @quassia');
+    await button(writer, 'Post').click();
+    await wait(300);
+    assert.equal(id('The ferry sinks @quassia'), '');
+    await field(writer, 'What you warn of').fill('how the film ends');
+    await shot(quill, 'warning-written');
+    await button(writer, 'Post').click();
+    await eventually(() => id('The ferry sinks @quassia'), 'posted with its warning');
+    await outside.goto(`${origin}/p/${id('The ferry sinks @quassia')}`);
+    const plate = outside.getByRole('button', { name: /Content warning: how the film ends/ });
+    await plate.waitFor();
+    assert(!(await outside.locator('body').innerText()).includes('ferry'), 'nothing of it is in the page');
+    await shot(outside, 'warning-covered');
+    await plate.click();
+    await post(outside, 'The ferry sinks').waitFor();
+    await button(outside, 'CW. Cover it again').click();
+    await plate.waitFor();
+    await outside.goto(`${origin}/activity`);
+    await outside.getByText('mentioned you').first().waitFor();
+    assert(!(await outside.locator('main').innerText()).includes('ferry'), 'nor among what others did');
+
+    // A Space keeps its posts to itself until its managers say otherwise, and what was there then stays inside.
+    const space = sql("select id from spaces where name = 'Quay'");
+    await quill.goto(`${origin}/everyone`);
+    await write(quill, 'Only the Quay hears this', 'Quay');
+    await quill.goto(`${origin}/s/${space}/${sql(`select id from channels where space = '${space}' and name = 'general'`)}`);
+    await quill.locator('.channels .title').click();
+    const settings = quill.getByRole('dialog');
+    const shows = settings.getByRole('switch', { name: /^Show its posts to people who aren't in it/ });
+    assert.equal(await shows.count(), 0, 'nobody may join it yet');
+    await settings.getByLabel(/^Anyone may join/).click();
+    await button(settings, 'Save').click();
+    await shows.click();
+    await eventually(() => sql(`select open_posts from spaces where id = '${space}'`) === 't', 'open');
+    await shot(quill, 'space-open');
+    await quill.goto(`${origin}/everyone`);
+    await write(quill, 'The Quay is open', 'Quay');
+    await eventually(() => id('The Quay is open'), 'posted there');
+
+    // Someone who isn't in it finds the Space, follows it, and reads what it shows.
+    await outside.goto(origin);
+    await button(outside, 'Home').click();
+    const tile = outside.locator('.to-join', { hasText: 'Quay' });
+    await button(tile, 'Add to your feed').click();
+    await button(tile, 'In your feed').waitFor();
+    await shot(outside, 'space-followed');
+    await outside.goto(`${origin}/following`);
+    await reach(outside, 'The Quay is open');
+    await post(outside, 'The Quay is open').getByText('Quay, and people who are signed in').waitFor();
+    assert.equal(await outside.getByText('Only the Quay hears this').count(), 0);
+    assert(await post(outside, 'The Quay is open').getByRole('button', { name: /^Like/ }).isDisabled(), 'only members like it');
+    await shot(outside, 'space-post-outside');
+    await outside.goto(`${origin}/p/${id('The Quay is open')}`);
+    await outside.getByText('Only people who are in the Space can comment.').waitFor();
+    await visitor.goto(`${origin}/p/${id('The Quay is open')}`);
+    await visitor.getByRole('heading', { name: 'Sign in to see this page' }).waitFor();
+    await outside.goto(`${origin}/following`);
+    await more(outside, 'The Quay is open', 'Stop following Quay');
+    await eventually(() => sql(`select count(*) from space_follows f join accounts a on a.id = f.account where a.name = 'quassia'`) === '0', 'followed no more');
+
+    // Whoever wrote in a thread hears of the next answer in it.
+    const open = id('The Quay is open');
+    const first = sql(`insert into comments (id, post, n, account, at, text) select gen_random_uuid(), '${open}', 1, id, 1, 'Ahoy' from accounts where name = 'quamash' returning id`).split('\n')[0];
+    sql(`insert into comments (id, post, n, account, at, text, reply) select gen_random_uuid(), '${open}', 2, id, 2, 'Ahoy to you', '${first}' from accounts where name = 'quillwort'`);
+    const third = await signUp('quercus');
+    await join_(third, link);
+    await third.goto(`${origin}/p/${open}`);
+    await button(third.locator('.comment', { hasText: 'Ahoy to you' }), 'Answer quillwort').click();
+    const box = third.locator('.writer', { hasText: 'Answering quillwort' });
+    await box.locator('textarea').fill('Three cheers');
+    await button(box, 'Send').click();
+    await member.goto(`${origin}/activity`);
+    await member.getByText('answered in a thread you’re in').waitFor();
+
+    // Someone an admin lets look after the emotes does it in their settings.
+    sql("update accounts set admin = true where name = 'quillwort'");
+    sql(`insert into server_emotes (id, account, by, name, media, used, at) select gen_random_uuid(), a.id, '@quassia:' || '${new URL(origin).hostname}', 'quack', repeat('a', 64), 'both', 1 from accounts a where a.name = 'quassia'`);
+    await quill.goto(`${origin}/admin/emotes`);
+    await field(quill, 'Their name').fill('quamash');
+    await button(quill, 'Let them look after the emotes').click();
+    await button(quill, 'quamash no longer looks after them').waitFor();
+    await shot(quill, 'emotes-keepers');
+    await member.goto(origin);
+    await you(member, 'Settings');
+    await member.getByRole('tab', { name: 'Emotes' }).click();
+    await button(member, 'Remove all emotes of quassia').click();
+    await shot(member, 'emotes-kept');
+    await button(member.getByRole('dialog', { name: /Remove all emotes of/ }), 'Remove all').click();
+    await eventually(() => sql("select count(*) from server_emotes where name = 'quack'") === '0', 'all of them are gone');
   },
 
   /** What is NOT SAFE FOR WORK: marked by whoever wrote it, by a moderator, or by someone for themselves, and posts that are hidden. */

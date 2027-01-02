@@ -40,6 +40,8 @@ export async function media(what, more = {}) {
   containers.add(container);
   execFileSync('docker', ['run', '-d', '--name', container, '--network', 'host', '--user', `${process.getuid()}:${process.getgid()}`, '-v', `${join(import.meta.dirname, '../deploy/mediamtx.yml')}:/mediamtx.yml:ro`, '-v', `${folder}:/recordings`,
     ...Object.entries(settings).flatMap(([name, value]) => ['-e', `${name}=${value}`]), 'bluenviron/mediamtx:1.23.0']);
+  // A busy computer takes a while to start it.
+  for (let tries = 0; tries < 300 && !(await fetch(`http://127.0.0.1:${webrtc}/`).catch(() => null)); tries++) await new Promise((done) => setTimeout(done, 100));
   const stop = async () => {
     execFileSync('docker', ['rm', '-f', container]);
     containers.delete(container);

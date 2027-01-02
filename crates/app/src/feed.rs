@@ -3,11 +3,11 @@
 use std::{collections::HashSet, rc::Rc};
 
 use dioxus::prelude::*;
-use purrlor_core::{Pending, Status, protocol::{Action, Answer, Audience, Code, Feed, Id, Post, Query, Trend, text}};
+use purrlor_core::{Pending, Status, protocol::{Action, Answer, Audience, Code, Feed, Id, InSpace, Post, Query, Trend, text}};
 use serde_json::json;
 
 use crate::{
-    activity::ActivityList, call::CallBar, card::{Card, Unsent}, files, live::{self, LiveTab, Refresh, TabName}, page::{self, use_page}, profile::Profile, social::{self, Kept, Show, Spot, To, Which, use_social},
+    activity::ActivityList, call::CallBar, card::{Card, Unsent}, files, live::{self, LiveTab, Refresh, TabName}, page::{self, use_page}, profile::Profile, social::{self, FollowSpace, Kept, Show, Spot, To, Which, use_social},
     state::{App, At, MAX_WORDS, Open, Watching, use_app}, stories::Stories, stream::{NotHere, StreamScreen}, thread::PostPage, ui::Icon, video::Tile, words, write::{Compose, emotes_of},
 };
 
@@ -88,7 +88,7 @@ pub fn SocialScreen(at: At) -> Element {
                 }
                 h2 { "{title}" }
                 if let At::Feed(Feed::Space(space)) = at {
-                    FollowSpace { key: "{space}", space }
+                    FollowSpace { key: "{space}", space: InSpace { id: space, name: String::new() } }
                 }
                 if let Some(words) = match &at { At::Found(words) => Some(words.clone()), At::Feed(Feed::Home | Feed::Everyone) => Some(String::new()), _ => None } {
                     for words in [words] {
@@ -241,31 +241,6 @@ fn Find(words: String, videos: bool) -> Element {
     }
 }
 
-/// Whether a Space's posts show in one's feed.
-#[component]
-fn FollowSpace(space: Id) -> Element {
-    let app = use_app();
-    let social = use_social();
-    let addresses = use_context::<files::Addresses>();
-    let mut busy = use_signal(|| false);
-    use_effect(move || {
-        if (app.status)() == Status::Online && social.follows.read().is_none() {
-            social.load_follows(app, addresses);
-        }
-    });
-    let Some(following) = social.follows.read().as_ref().map(|follows| follows.spaces.contains(&space)) else { return rsx! {} };
-    rsx! {
-        button { class: "link follow", r#type: "button", disabled: busy(), title: if following { "Its posts show in your feed. Press to stop." } else { "Show its posts in your feed" }, "aria-pressed": if following { "true" } else { "false" },
-            onclick: move |_| async move {
-                busy.set(true);
-                social.follow_space(app, space, !following).await;
-                busy.set(false);
-            },
-            if following { "In your feed" } else { "Add to your feed" }
-        }
-    }
-}
-
 /// Whether a post of one's own that isn't there yet will be one of this feed's.
 fn will_be_in((feed, show): Which, action: &Action, me: Id) -> bool {
     let Action::PostCreate { audience, video, files, .. } = action else { return false };
@@ -274,10 +249,10 @@ fn will_be_in((feed, show): Which, action: &Action, me: Id) -> bool {
     }
     match feed {
         Feed::Home => true,
-        Feed::Everyone => *audience == Audience::Public,
+        Feed::Everyone => audience.is_wide(),
         Feed::Space(space) => *audience == Audience::Space(space),
         Feed::Person(person) => person == me,
-        Feed::Watch => video.is_some() && *audience == Audience::Public,
+        Feed::Watch => video.is_some() && audience.is_wide(),
         Feed::WatchFollowing => video.is_some(),
         Feed::Hidden | Feed::Liked | Feed::Unknown => false,
     }
@@ -574,7 +549,7 @@ mod tests {
 
     fn kept(numbers: &[i64], ids: &[Id]) -> Kept {
         let by = Person { account: Id::new(), name: "@a:x".into(), display: String::new(), avatar: None, color: None };
-        let posts = numbers.iter().map(|&n| Rc::new(Post { pinned: false, muted: false, id: ids[n as usize], n, at: 0, by: by.clone(), audience: Audience::Public, video: None, text: String::new(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 0, comments: 0, reposts: 0, liked: false, reposted: None, repost: false, original: None, nsfw: false, nsfw_forced: false, nsfw_own: false, hidden: false })).collect();
+        let posts = numbers.iter().map(|&n| Rc::new(Post { pinned: false, muted: false, id: ids[n as usize], n, at: 0, by: by.clone(), audience: Audience::Public, open: None, video: None, text: String::new(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 0, comments: 0, reposts: 0, liked: false, reposted: None, repost: false, original: None, nsfw: false, nsfw_forced: false, nsfw_own: false, warning: String::new(), hidden: false })).collect();
         Kept { posts, more: true, at: numbers.first().copied().unwrap_or(0) }
     }
 

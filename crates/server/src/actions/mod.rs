@@ -195,6 +195,7 @@ impl Doing<'_> {
             Action::MemberBan { space, account, reason } => self.member_ban(space, account, &reason).await,
             Action::MemberUnban { space, account } => self.member_unban(space, account).await,
             Action::MemberNick { space, account, nick } => self.member_nick(space, account, &nick).await,
+            Action::SpaceOpen { space, open } => self.space_open(space, open).await,
             Action::SpaceWords { space, words } => self.space_words(space, words).await,
             Action::NewsWrite { space, text, tell } => self.news_write(space, &text, tell).await,
             Action::NewsSeen { space, at } => self.news_seen(space, at).await,
@@ -236,7 +237,7 @@ impl Doing<'_> {
             Action::MessageUnembed { space, channel, message, url } => self.message_unembed(space, channel, message, url).await,
             Action::VoiceMute { space, account, muted } => self.voice_mute(space, account, muted).await,
             Action::VoiceMove { space, account, channel } => self.voice_move(space, account, channel).await,
-            Action::VoiceState { space, channel, muted, deaf } => self.voice_state(space, channel, muted, deaf).await,
+            Action::VoiceState { space, channel, muted, deaf, screen } => self.voice_state(space, channel, muted, deaf, screen).await,
             Action::EmoteAdd { space, emote, name, media, used } => self.emote_add(space, emote, name, media, used).await,
             Action::EmoteRename { space, emote, name, used } => self.emote_rename(space, emote, name, used).await,
             Action::EmoteDelete { space, emote } => self.emote_delete(space, emote).await,
@@ -254,13 +255,11 @@ impl Doing<'_> {
             Action::KeysGot { recovered } => self.keys_got(recovered).await,
             Action::OldKeep { id, sealed, files } => self.old_keep(id, sealed, files).await,
             Action::OldDrop {} => self.old_drop().await,
-            Action::PostCreate { post, audience, text, files, repost, video, nsfw } => {
-                let done = self.post_create(post, audience, text, files, repost, video).await?;
-                if nsfw {
-                    sqlx::query("update posts set nsfw = true where id = $1 and account = $2").bind(post.0).bind(self.who.account.0).execute(self.write.db()).await?;
-                }
-                Ok(done)
+            Action::PostCreate { post, audience, text, files, repost, video, nsfw, warning } => {
+                let cover = posts::Cover { nsfw, warning };
+                self.post_create(post, audience, (text, files, cover), repost, video).await
             }
+            Action::PostWarning { post, text } => self.post_warning(post, &text).await,
             Action::PostEdit { post, text, video } => self.post_edit(post, text, video).await,
             Action::PostView { post } => self.post_view(post).await,
             Action::StoryCreate { story, text, file } => self.story_create(story, text, file).await,
@@ -284,7 +283,7 @@ impl Doing<'_> {
             Action::CommentEdit { post, comment, text } => self.comment_edit(post, comment, text).await,
             Action::CommentDelete { post, comment } => self.comment_delete(post, comment).await,
             Action::FollowPerson { account, following } => self.follow_person(account, following).await,
-            Action::FollowSpace { space, following } => self.follow_space(space, following).await,
+            Action::FollowSpace { space, following, .. } => self.follow_space(space, following).await,
             Action::PostPin { post, pinned } => self.post_pin(post, pinned).await,
             change @ Action::ProfileChange { .. } => self.profile_change(change).await,
             Action::GuestbookSign { account, signature, text } => self.guestbook_sign(account, signature, &text).await,

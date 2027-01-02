@@ -236,6 +236,9 @@ export async function fill(at) {
   await luna.send(hers, 'xyz.nekous.post', { body: 'Look at this', 'xyz.nekous.repost_of': copy });
   await luna.send(hers, 'xyz.nekous.post', { body: '', 'xyz.nekous.repost_of': { ...copy, eventId: removed } });
   const cafe = await mochi.send(inside, 'xyz.nekous.post', { body: 'Only for the café', 'xyz.nekous.attachments': [{ kind: 'image', file: await mochi.hide(png(200, 100, [10, 200, 200])), name: 'cup.png', info: info('image/png', 200, 100), tags: [{ user_id: luna.id, x: 2500, y: 99999 }, { user_id: '@friend:other.example', x: 1, y: 1 }] }] });
+  // From here on its posts are for everyone: the app says so of the Space, and of everyone's posts in it.
+  for (const room of [space, inside]) await mochi.state(room, 'm.room.history_visibility', { history_visibility: 'world_readable' });
+  await mochi.send(inside, 'xyz.nekous.post', { body: 'Come by the café' });
   await mochi.keep('xyz.nekous.private_posts', { items: [{ id: 'p1', spaceId: '', body: 'Dear diary', createdAt: Date.now() - 86_400_000 }] });
   for (const someone of [luna, felix, felix]) await react(someone, mine, post, '❤️');
   await react(felix, mine, post, '😂');
@@ -308,7 +311,7 @@ export async function fill(at) {
   await luna.keep('m.ignored_user_list', { ignored_users: { [`@nova:${DOMAIN}`]: {} } });
 
   // What is there for everyone: emotes by name and whose, badges, and one that someone made up.
-  const library = await mochi.room({ room_alias_name: 'purrlor-emotes', creation_content: { type: 'xyz.nekous.emote_library' }, power_level_content_override: { users: { [felix.id]: -1 }, events: { 'im.ponies.room_emotes': 0 } } });
+  const library = await mochi.room({ room_alias_name: 'purrlor-emotes', creation_content: { type: 'xyz.nekous.emote_library' }, power_level_content_override: { users: { [felix.id]: -1, [luna.id]: 50 }, events: { 'im.ponies.room_emotes': 0 } } });
   await luna.join(library);
   await felix.join(library);
   await luna.state(library, 'im.ponies.room_emotes', { images: { moon: { url: blue, usage: ['emoticon'], 'xyz.nekous.added_at': 2000 }, rude: { url: pink, 'xyz.nekous.added_at': 3000 } } }, luna.id);

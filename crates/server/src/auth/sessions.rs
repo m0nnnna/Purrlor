@@ -125,6 +125,18 @@ impl FromRequestParts<App> for Overseer {
     }
 }
 
+/// An admin, or someone who looks after the shared emotes. `who.confirmed` says whether they proved it was them just now.
+pub struct Keeper(pub Who);
+
+impl FromRequestParts<App> for Keeper {
+    type Rejection = crate::Error;
+    async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self> {
+        let SignedIn(who) = SignedIn::from_request_parts(parts, app).await?;
+        let keeps = who.admin || sqlx::query_scalar("select keeps_emotes from accounts where id = $1").bind(who.account.0).fetch_one(&app.db).await?;
+        if keeps { Ok(Self(who)) } else { Err(Code::Forbidden.into()) }
+    }
+}
+
 /// Where a request comes from, for limits. One home has a whole /64 of IPv6 addresses, so those count as one.
 pub struct Address(pub String);
 

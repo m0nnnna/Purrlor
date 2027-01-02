@@ -8,9 +8,10 @@ use crate::{File, Id, Person, Player, again};
 pub const MAX_BLOCKS: usize = 40;
 /// Pictures that show at once: the background, pictures by themselves and covers.
 pub const MAX_PAGE_PICTURES: usize = 40;
-pub const MAX_PAGE_LINKS: usize = 40;
+/// As many as the old app let into twelve to a part. A page's size is what really bounds these.
+pub const MAX_PAGE_LINKS: usize = 480;
 /// In all galleries of a page together, which open an album at a time.
-pub const MAX_ALBUMS: usize = 20;
+pub const MAX_ALBUMS: usize = 200;
 pub const MAX_PIECES: usize = 200;
 pub const MAX_TAGS: usize = 6;
 /// In all music of a page together.
@@ -18,6 +19,8 @@ pub const MAX_RECORDS: usize = 20;
 pub const MAX_TRACKS: usize = 100;
 pub const MAX_FRIENDS: usize = 8;
 pub const MAX_PAGE_SPACES: usize = 8;
+/// The words of one part, in characters, with the marks that make them bold and so on.
+pub const MAX_PAGE_TEXT: usize = 8000;
 /// Titles and other single lines, and what is said about something, in characters.
 pub const MAX_LINE_LENGTH: usize = 100;
 pub const MAX_CAPTION: usize = 200;
@@ -26,7 +29,7 @@ pub const MAX_SIGNATURE: usize = 500;
 pub const MAX_WAIT: u32 = 3600;
 /// Lists of videos on a page, and videos in all of them together.
 pub const MAX_LISTS: usize = 20;
-pub const MAX_LISTED: usize = 500;
+pub const MAX_LISTED: usize = 4000;
 /// What an artist offers, what they are working on and the steps of that, and the most places of one offer.
 pub const MAX_OFFERS: usize = 12;
 pub const MAX_JOBS: usize = 40;

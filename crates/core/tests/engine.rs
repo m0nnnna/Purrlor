@@ -52,7 +52,7 @@ impl Test {
 
     fn snapshot(&mut self, epoch: i32, n: i64) {
         let state = Snapshot::Space {
-            space: Space { id: self.space, name: "Cats".into(), description: String::new(), owner: Id::new(), public: false, dm: None, server: None, icon: None, news: 0 },
+            space: Space { id: self.space, name: "Cats".into(), description: String::new(), owner: Id::new(), public: false, open: false, dm: None, server: None, icon: None, news: 0 },
             roles: vec![role(self.space, 0, &[Permission::ChannelSee, Permission::MessageSend])],
             me: Member { account: self.account, name: ME.into(), roles: vec![], timeout: 0, muted: false, nick: String::new() },
             channels: vec![channel(self.channel, "general", 0)],
@@ -699,7 +699,7 @@ fn a_saved_copy_from_before_calls_is_brought_up_to_date() {
     drop(db);
     let mut store = Store::open(&path).unwrap();
     assert_eq!(store.note("at").unwrap().as_deref(), Some("here"));
-    let (space, person) = (Id::new(), InCall { channel: Id::new(), account: Id::new(), name: "@luna:purr.example".into(), muted: false, deaf: false });
+    let (space, person) = (Id::new(), InCall { channel: Id::new(), account: Id::new(), name: "@luna:purr.example".into(), muted: false, deaf: false, screen: false });
     store.write(|change| change.set_in_call(space, &person)).unwrap();
     assert_eq!(store.calls(space).unwrap(), [person]);
 }
@@ -709,7 +709,7 @@ fn who_is_in_a_call_follows_its_events() {
     let mut test = Test::new();
     let (lounge, attic) = (Id::new(), Id::new());
     let made = |id, name| Change::ChannelChanged(Channel { kind: Kind::Voice, ..channel(id, name, 1) });
-    let luna = |channel| InCall { channel, account: Id(uuid::Uuid::from_bytes([7; 16])), name: "@luna:purr.example".into(), muted: false, deaf: false };
+    let luna = |channel| InCall { channel, account: Id(uuid::Uuid::from_bytes([7; 16])), name: "@luna:purr.example".into(), muted: false, deaf: false, screen: false };
     test.batch(10, 13, vec![event(11, Some(lounge), made(lounge, "Lounge")), event(12, Some(attic), made(attic, "Attic")), event(13, None, Change::VoiceJoined(luna(lounge)))]);
     assert_eq!(test.engine.store.calls(test.space).unwrap(), [luna(lounge)]);
     // From one to the other, and out.
@@ -897,7 +897,7 @@ fn what_is_done_to_a_post_goes_in_order_and_holds_up_nothing_else() {
     let mut test = Test::new();
     dos(test.engine.outgoing());
     let (post, other) = (Id::new(), Id::new());
-    let make = |post| Action::PostCreate { post, audience: Audience::Public, text: "hi".into(), files: vec![], repost: None, video: None, nsfw: false };
+    let make = |post| Action::PostCreate { post, audience: Audience::Public, text: "hi".into(), files: vec![], repost: None, video: None, nsfw: false, warning: String::new() };
     test.engine.act(make(post), 1).unwrap();
     test.engine.act(Action::PostLike { post, liked: true }, 1).unwrap();
     test.engine.act(make(other), 1).unwrap();
@@ -916,7 +916,7 @@ fn a_story_that_waited_a_day_is_not_sent_as_new() {
     test.engine.hello(None).unwrap();
     test.engine.act(story("yesterday's"), 1_000).unwrap();
     test.engine.act(story("just now"), STORY_LIFE).unwrap();
-    test.engine.act(Action::PostCreate { post: Id::new(), audience: Audience::Public, text: "posts keep".into(), files: vec![], repost: None, video: None, nsfw: false }, 1_000).unwrap();
+    test.engine.act(Action::PostCreate { post: Id::new(), audience: Audience::Public, text: "posts keep".into(), files: vec![], repost: None, video: None, nsfw: false, warning: String::new() }, 1_000).unwrap();
     assert!(dos(test.engine.outgoing()).is_empty(), "not greeted yet");
     let welcome = FromServer::Welcome { protocol: 1, session: Id::new(), features: vec![], time: 0, limits: Limits { message: MAX_TEXT, upload: 1, video: 1 } };
     test.engine.receive(welcome, STORY_LIFE + 1_000).unwrap();

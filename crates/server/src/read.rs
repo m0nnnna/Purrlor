@@ -100,9 +100,9 @@ pub async fn shape(app: &App, db: &mut PgConnection, id: Id, place: &Place) -> R
 }
 
 pub async fn space(app: &App, db: &mut PgConnection, id: Id) -> Result<Option<Space>> {
-    type Row = (String, String, Uuid, bool, Option<String>, Option<String>, Option<String>, i64);
-    let row: Option<Row> = sqlx::query_as("select name, description, owner, public, dm, home, icon, news from spaces where id = $1").bind(id.0).fetch_optional(&mut *db).await?;
-    let Some((name, description, owner, public, dm, server, icon, news)) = row else { return Ok(None) };
+    type Row = (String, String, Uuid, bool, bool, Option<String>, Option<String>, Option<String>, i64);
+    let row: Option<Row> = sqlx::query_as("select name, description, owner, public, open_posts, dm, home, icon, news from spaces where id = $1").bind(id.0).fetch_optional(&mut *db).await?;
+    let Some((name, description, owner, public, open, dm, server, icon, news)) = row else { return Ok(None) };
     let dm = match dm {
         Some(dm) => {
             let people: Vec<(Uuid, String)> = sqlx::query_as("select a.id, a.name from members m join accounts a on a.id = m.account where m.space = $1 order by m.since, a.id").bind(id.0).fetch_all(db).await?;
@@ -110,7 +110,7 @@ pub async fn space(app: &App, db: &mut PgConnection, id: Id) -> Result<Option<Sp
         }
         None => None,
     };
-    Ok(Some(Space { id, name, description, owner: Id(owner), public, dm, server, icon: icon.map(|hash| app.media_name(&hash)), news }))
+    Ok(Some(Space { id, name, description, owner: Id(owner), public, open, dm, server, icon: icon.map(|hash| app.media_name(&hash)), news }))
 }
 
 /// The number a member can read from: in a DM only what was written since they came.
@@ -142,8 +142,8 @@ pub fn used_as(used: Used) -> &'static str {
 
 /// Everyone in a Space's voice channels, hidden ones included.
 pub async fn calls(app: &App, db: &mut PgConnection, space: Id) -> Result<Vec<InCall>> {
-    let rows: Vec<(Uuid, Uuid, String, bool, bool)> = sqlx::query_as("select c.channel, c.account, a.name, c.muted, c.deaf from calls c join accounts a on a.id = c.account where c.space = $1 order by c.account").bind(space.0).fetch_all(db).await?;
-    Ok(rows.into_iter().map(|(channel, account, name, muted, deaf)| InCall { channel: Id(channel), account: Id(account), name: app.full_name(&name), muted, deaf }).collect())
+    let rows: Vec<(Uuid, Uuid, String, bool, bool, bool)> = sqlx::query_as("select c.channel, c.account, a.name, c.muted, c.deaf, c.screen from calls c join accounts a on a.id = c.account where c.space = $1 order by c.account").bind(space.0).fetch_all(db).await?;
+    Ok(rows.into_iter().map(|(channel, account, name, muted, deaf, screen)| InCall { channel: Id(channel), account: Id(account), name: app.full_name(&name), muted, deaf, screen }).collect())
 }
 
 /// A Space's roles, lowest first.

@@ -1,23 +1,32 @@
 //! Reading posts: feeds, comments, profiles, and who hears of what. `docs/protocol.md`, "Posts and feeds".
 use std::{collections::{BTreeMap, HashMap}, sync::Arc};
 
-use purrlor_protocol::{Activity, Address, Addresses, Answer, Answered, Audience, COMMENTS, Code, Comment, Embed, Feed, File, Happened, Id, LIKERS, MAX_FOLLOWS, POSTS, PageBlock, PageStyle, Person, Post, PostsAt, Profile, Video, decode, text};
+use purrlor_protocol::{Activity, Address, Addresses, Answer, Answered, Audience, COMMENTS, Code, Comment, Embed, Feed, File, Happened, Id, InSpace, LIKERS, MAX_FOLLOWS, POSTS, PageBlock, PageStyle, Person, Post, PostsAt, Profile, Video, decode, text};
 use sqlx::{FromRow, PgConnection, types::Uuid};
 
 use crate::{App, actions::list, auth::sessions::Who, error::Result, hub::Wire, log::now, media, pages, read::{self, FITS, Here}};
 
 /// The one rule about who may see a post, for every query: `seen!("p", "$1")` is whether account `$1` may see
-/// the post `p`. Its comments, files and what happened to it go by the same.
+/// the post `p`. Its comments, files and what happened to it go by the same. What people who aren't signed in may
+/// see is asked in `public.rs` alone.
 macro_rules! seen {
     ($post:literal, $who:literal) => {
         concat!(
-            "((not ", $post, ".shut or sees_hidden(", $who, ", ", $post, ".account, ", $post, ".space)) and (", $post, ".audience = 'public' or (", $post, ".account = ", $who, " and ", $post, ".audience <> 'space')
+            "((not ", $post, ".shut or sees_hidden(", $who, ", ", $post, ".account, ", $post, ".space)) and (", $post, ".audience in ('public', 'signed_in') or (", $post, ".account = ", $who, " and ", $post, ".audience <> 'space')
               or (", $post, ".audience = 'followers' and exists (select from follows sf where sf.account = ", $who, " and sf.person = ", $post, ".account))
-              or (", $post, ".audience = 'space' and exists (select from members sm where sm.space = ", $post, ".space and sm.account = ", $who, "))))"
+              or (", $post, ".audience = 'space' and (", $post, ".open or exists (select from members sm where sm.space = ", $post, ".space and sm.account = ", $who, ")))))"
         )
     };
 }
 pub(crate) use seen;
+
+/// For everyone with an account, also as an open post of a Space. The indexes of everyone's feeds say it in these words.
+macro_rules! wide {
+    ($post:literal) => {
+        concat!("(", $post, ".audience in ('public', 'signed_in') or ", $post, ".open)")
+    };
+}
+pub(crate) use wide;
 
 /// Whether a post or account is of this server, or of one whose public posts everyone here is to see: both
 /// admins have to want that.
@@ -98,6 +107,11 @@ struct Row {
     by: Someone,
     audience: String,
     space: Option<Uuid>,
+    open: bool,
+    of_space: Option<Uuid>,
+    place: String,
+    /// What the Space of an open one is called.
+    called: Option<String>,
     text: String,
     edited: bool,
     files: Option<Vec<u8>>,
@@ -117,6 +131,7 @@ struct Row {
     views: i64,
     nsfw: bool,
     nsfw_forced: bool,
+    warning: String,
     shut: bool,
     pinned: bool,
     muted: bool,
@@ -127,7 +142,7 @@ async fn rows(db: &mut PgConnection, viewer: Option<Id>, ids: &[Uuid]) -> Result
         return Ok(Vec::new());
     }
     Ok(sqlx::query_as(concat!(
-        "select p.*, a.name, o.display, o.avatar,
+        "select p.*, a.name, o.display, o.avatar, (select s.name from spaces s where p.open and s.id = p.space) as called,
             exists (select from post_likes l where l.post = p.id and l.account = $1) as liked,
             (select b.id from posts b where b.original = p.id and b.account = $1 and b.bare) as reposted, coalesce(o.pinned = p.id, false) as pinned,
             exists (select from post_mutes u where u.account = $1 and u.post = p.id) as muted
@@ -141,7 +156,7 @@ pub(crate) async fn load(app: &App, db: &mut PgConnection, viewer: Id, ids: &[Uu
     whole(app, db, Some(viewer), ids).await
 }
 
-/// These posts for a server that may have them. What they repost is for as many or more.
+/// These posts for a server that may have them, with what they repost as far as that is for as many or more.
 pub(crate) async fn plain(app: &App, db: &mut PgConnection, ids: &[Uuid]) -> Result<Vec<Post>> {
     whole(app, db, None, ids).await
 }
@@ -163,7 +178,8 @@ async fn whole(app: &App, db: &mut PgConnection, viewer: Option<Id>, ids: &[Uuid
     found.retain(|row| !row.bare || viewer.is_none_or(|viewer| viewer.0 == row.by.account) || row.original.is_some_and(|id| originals.contains_key(&id)));
     Ok(found.into_iter().map(|row| {
         let (mut post, original) = post(app, row);
-        post.original = original.and_then(|id| originals.get(&id)).cloned().map(Box::new);
+        let shown = original.and_then(|id| originals.get(&id)).filter(|shown| viewer.is_some() || shown.audience.is_wide() || shown.open.is_some() || shown.audience == post.audience);
+        post.original = shown.cloned().map(Box::new);
         post
     }).collect())
 }
@@ -171,11 +187,13 @@ async fn whole(app: &App, db: &mut PgConnection, viewer: Option<Id>, ids: &[Uuid
 fn post(app: &App, row: Row) -> (Post, Option<Uuid>) {
     let video = row.title.zip(row.thumbnail.and_then(|bytes| decode(&bytes).ok()))
         .map(|(title, thumbnail)| Box::new(Video { title, duration: row.duration.unwrap_or(0) as u32, thumbnail, views: row.views }));
+    let open = if row.open { row.space.zip(row.called) } else { row.of_space.map(|space| (space, row.place)) };
+    let open = open.map(|(id, name)| Box::new(InSpace { id: Id(id), name }));
     let post = Post {
-        id: Id(row.id), n: row.n, at: row.at, by: row.by.person(app), audience: audience(&row.audience, row.space), text: row.text, edited: row.edited,
+        id: Id(row.id), n: row.n, at: row.at, by: row.by.person(app), audience: audience(&row.audience, row.space), open, text: row.text, edited: row.edited,
         files: list(row.files), embeds: list(row.embeds), mentions: list(row.mentions), likes: row.likes, comments: row.comments, reposts: row.reposts,
         liked: row.liked, reposted: row.reposted.map(Id), repost: row.repost, original: None, video,
-        nsfw: row.nsfw || row.nsfw_forced, nsfw_forced: row.nsfw_forced, nsfw_own: row.nsfw && row.nsfw_forced, hidden: row.shut, pinned: row.pinned, muted: row.muted,
+        nsfw: row.nsfw || row.nsfw_forced, nsfw_forced: row.nsfw_forced, nsfw_own: row.nsfw && row.nsfw_forced, warning: row.warning, hidden: row.shut, pinned: row.pinned, muted: row.muted,
     };
     (post, row.original)
 }
@@ -258,6 +276,9 @@ macro_rules! followed {
                 union
                 select x.* from space_follows s
                     cross join lateral (select p.n, p.id, p.account from posts p where p.space = s.space and p.n < $2", $only, " and ", seen!("p", "$1"), " and ", heeds!("$1", "p.account"), " order by p.n desc limit $3) x where s.account = $1
+                union
+                select x.* from space_follows s
+                    cross join lateral (select p.n, p.id, p.account from posts p where p.of_space = s.space and p.n < $2", $only, " and not p.shut and ", heeds!("$1", "p.account"), " order by p.n desc limit $3) x where s.account = $1
              ) found order by n desc limit $3"
         )
     };
@@ -268,9 +289,13 @@ macro_rules! followed {
 async fn newest(db: &mut PgConnection, viewer: Id, feed: Feed, before: i64, only: Only, most: i64) -> Result<Vec<Place>> {
     let (query, whose) = match feed {
         Feed::Home => (followed!(""), None),
-        Feed::Everyone => (concat!("select n, id, account from posts where audience = 'public' and not shut and ", shared!("home"), " and ", stays!("posts.account"), " and n < $2 and ", heeds!("$1", "posts.account"), " order by n desc limit $3"), None),
-        Feed::Space(space) => (concat!("select n, id, account from posts where space = $4 and n < $2 and (not shut or sees_hidden($1, account, space)) and ", heeds!("$1", "posts.account"), " order by n desc limit $3"), Some(space)),
-        Feed::Watch => (concat!("select p.n, p.id, p.account from posts p where p.title is not null and p.audience = 'public' and not p.shut and ", shared!("p.home"), " and ", stays!("p.account"), " and p.n < $2 and ", heeds!("$1", "p.account"), " and ", seen!("p", "$1"), " order by p.n desc limit $3"), None),
+        Feed::Everyone => (concat!("select n, id, account from posts where ", wide!("posts"), " and not shut and ", shared!("home"), " and ", stays!("posts.account"), " and n < $2 and ", heeds!("$1", "posts.account"), " order by n desc limit $3"), None),
+        Feed::Space(space) => (concat!("with inside as materialized (select from members where space = $4 and account = $1)
+            select n, id, account from (
+                (select n, id, account from posts where space = $4 and n < $2 and (open or exists (select from inside)) and (not shut or sees_hidden($1, account, space)) and ", heeds!("$1", "posts.account"), " order by n desc limit $3)
+                union all (select n, id, account from posts where of_space = $4 and n < $2 and not shut and ", heeds!("$1", "posts.account"), " order by n desc limit $3)
+            ) found order by n desc limit $3"), Some(space)),
+        Feed::Watch => (concat!("select p.n, p.id, p.account from posts p where p.title is not null and ", wide!("p"), " and not p.shut and ", shared!("p.home"), " and ", stays!("p.account"), " and p.n < $2 and ", heeds!("$1", "p.account"), " and ", seen!("p", "$1"), " order by p.n desc limit $3"), None),
         Feed::WatchFollowing => (followed!(" and p.title is not null"), None),
         Feed::Person(person) if only == Only::Videos => (concat!("select p.n, p.id, p.account from posts p where p.account = $4 and p.title is not null and p.n < $2 and ", seen!("p", "$1"), " order by p.n desc limit $3"), Some(person)),
         Feed::Person(person) if only == Only::Files => (concat!("select p.n, p.id, p.account from posts p where p.account = $4 and p.files is not null and p.n < $2 and ", seen!("p", "$1"), " order by p.n desc limit $3"), Some(person)),
@@ -286,12 +311,12 @@ async fn newest(db: &mut PgConnection, viewer: Id, feed: Feed, before: i64, only
     Ok(query.fetch_all(db).await?)
 }
 
-/// `not_found` for the posts of a Space they aren't in.
+/// `not_found` for the posts of a Space they aren't in, if it doesn't show them to others.
 async fn may_read(app: &App, db: &mut PgConnection, who: &Who, feed: Feed) -> Result<()> {
-    if let Feed::Space(space) = feed {
-        Here::find(app, db, who, space, now()).await?;
-    }
-    Ok(())
+    let Feed::Space(space) = feed else { return Ok(()) };
+    let Err(error) = Here::find(app, &mut *db, who, space, now()).await else { return Ok(()) };
+    let open: bool = error.0.code == Code::NotFound && sqlx::query_scalar("select exists (select from spaces where id = $1 and open_posts) or exists (select from posts where of_space = $1)").bind(space.0).fetch_one(db).await?;
+    if open { Ok(()) } else { Err(error) }
 }
 
 pub async fn feed(app: &App, db: &mut PgConnection, who: &Who, feed: Feed, before: Option<i64>, only: Only) -> Result<Answer> {
@@ -530,9 +555,15 @@ pub async fn faces(app: &App, db: &mut PgConnection, who: &Who, names: &[String]
 pub async fn follows(app: &App, db: &mut PgConnection, who: &Who) -> Result<Answer> {
     let rows = sqlx::query_as("select a.id as account, a.name, o.display, o.avatar from follows f join accounts a on a.id = f.person left join profiles o on o.account = a.id where f.account = $1 order by a.name limit $2")
         .bind(who.account.0).bind(MAX_FOLLOWS).fetch_all(&mut *db).await?;
-    let spaces: Vec<Uuid> = sqlx::query_scalar("select space from space_follows where account = $1 order by space").bind(who.account.0).fetch_all(db).await?;
+    // One they aren't in is named as long as anyone may know of it.
+    let spaces: Vec<(Uuid, bool, Option<String>)> = sqlx::query_as(
+        "select f.space, exists (select from members m where m.space = f.space and m.account = $1),
+            coalesce((select name from spaces s where s.id = f.space and s.public), (select place from posts p where p.of_space = f.space order by p.n desc limit 1))
+         from space_follows f where f.account = $1 order by f.space",
+    ).bind(who.account.0).fetch_all(db).await?;
     let (people, files) = shown(app, who.account, rows);
-    Ok(Answer::Follows { people, spaces: spaces.into_iter().map(Id).collect(), files })
+    let open = spaces.iter().filter(|(_, inside, _)| !inside).map(|(space, _, name)| InSpace { id: Id(*space), name: name.clone().unwrap_or_default() }).collect();
+    Ok(Answer::Follows { people, spaces: spaces.into_iter().map(|(space, ..)| Id(space)).collect(), open, files })
 }
 
 #[derive(FromRow)]
@@ -566,7 +597,9 @@ macro_rules! happened {
         concat!(
             "select x.n, x.id, x.at, x.what, x.by as account, a.name, o.display, o.avatar, coalesce(x.post, x.id) as post, coalesce(x.comment, x.repost, x.message, x.about) as about, x.space, x.channel,
                 case when x.said is not null then x.said
+                    when c.id is null and p.account <> x.account and p.warning <> '' then 'Content warning: ' || p.warning
                     when (c.id is not null and c.account <> x.account and (c.nsfw or c.nsfw_forced)) or (c.id is null and p.account <> x.account and (p.nsfw or p.nsfw_forced)) then 'Marked NSFW'
+                    when c.id is null and r.warning <> '' then 'Content warning: ' || r.warning when c.id is null and (r.nsfw or r.nsfw_forced) then 'Marked NSFW'
                     when c.id is not null then c.text when r.text <> '' then r.text else coalesce(nullif(p.text, ''), p.title, '') end as text, x.seen
              from activity x join accounts a on a.id = x.by left join posts p on p.id = x.post left join profiles o on o.account = x.by
              left join comments c on c.id = x.comment left join posts r on r.id = x.repost
@@ -642,8 +675,8 @@ pub async fn announce(app: &App, post: Id) -> Result<()> {
     accounts.dedup();
     type Theirs = (Uuid, Uuid, Option<Uuid>, bool, bool, bool);
     let rows: Vec<Theirs> = sqlx::query_as(concat!(
-        "select v.id, p.account, p.space, p.audience = 'public' and ", shared!("p.home"), ",
-            exists (select from follows where account = v.id and person = p.account) or exists (select from space_follows where account = v.id and space = p.space), p.title is not null
+        "select v.id, p.account, coalesce(p.space, p.of_space), ", wide!("p"), " and ", shared!("p.home"), ",
+            exists (select from follows where account = v.id and person = p.account) or exists (select from space_follows where account = v.id and space = coalesce(p.space, p.of_space)), p.title is not null
          from posts p cross join unnest($2::uuid[]) v(id) where p.id = $1 and p.account <> v.id and ", heeds!("v.id", "p.account"), " and ", seen!("p", "v.id")
     )).bind(post.0).bind(&accounts).fetch_all(&app.db).await?;
     let of: HashMap<Uuid, Theirs> = rows.into_iter().map(|row| (row.0, row)).collect();

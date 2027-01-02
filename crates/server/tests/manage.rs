@@ -133,6 +133,9 @@ async fn people_are_looked_after(db: PgPool) {
     let names = async |query: &str| see(&server, &boss, query).await["people"].as_array().unwrap().iter().map(|person| person["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
     assert_eq!(names("people").await, ["boss", "luna", "tofu"]);
     assert_eq!(names("people?find=UN").await, ["luna"]);
+    // By email address, as someone writes who has forgotten their name.
+    sqlx::query("update accounts set email = 'Luna@cats.example' where name = 'luna'").execute(&server.db).await.unwrap();
+    assert_eq!(names("people?find=luna%40CATS.example").await, ["luna"]);
     assert_eq!(names("people?find=%25").await, Vec::<String>::new(), "a sign that stands for any letters elsewhere");
     assert_eq!(names("people?after=boss").await, ["luna", "tofu"]);
 
