@@ -36,6 +36,8 @@ Pages for people who aren't signed in:
 purrlor-server pages                         who has theirs on, and who is hidden
 purrlor-server pages hide <name>             hide someone, their public posts too
 purrlor-server pages unhide <name>
+purrlor-server pages off <name>
+purrlor-server pages on <name>
 
 Live streams and their replays. --reason \"why\" goes in the audit log:
 purrlor-server streams                       which there are
@@ -264,18 +266,22 @@ async fn people(db: &sqlx::PgPool, args: &[&str], reason: &str) -> Result<(), St
                 println!("{name:<32}  since {made}  {what:<11}  {email}");
             }
         }
-        ["pages", "hide" | "unhide", name] => {
-            let hidden = args[1] == "hide";
-            admin::hide(&config, db, name, hidden, reason).await?;
-            println!("{name} is {}", if hidden { "hidden: nobody else sees their page, and nothing of theirs is shown to people who aren't signed in. Their profile tells them." } else { "no longer hidden." });
+        ["pages", what @ ("hide" | "unhide" | "off" | "on"), name] => {
+            admin::page(&config, db, name, what, reason).await?;
+            println!("{name}{}", match what {
+                "hide" => " is hidden: nobody else sees their page, and nothing of theirs is shown to people who aren't signed in. Their profile tells them.",
+                "unhide" => " is no longer hidden.",
+                "off" => "'s page isn't shown to people who aren't signed in, whatever their own switch says. Their public posts still are.",
+                _ => "'s own switch decides again whether people who aren't signed in see their page.",
+            });
         }
         _ => {
             let all = admin::pages(db).await.map_err(broken)?;
             if all.is_empty() {
                 println!("Nobody's page is on, and nobody is hidden.");
             }
-            for (name, on, hidden) in all {
-                println!("{name:<32}  page {}{}", if on { "on" } else { "off" }, if hidden { ", hidden by an admin" } else { "" });
+            for (name, on, hidden, shut) in all {
+                println!("{name:<32}  page {}{}{}", if on { "on" } else { "off" }, if shut { ", kept from visitors by an admin" } else { "" }, if hidden { ", hidden by an admin" } else { "" });
             }
         }
     }
@@ -407,7 +413,7 @@ async fn run() -> Result<(), String> {
         args[..],
         [] | ["restored"] | ["status"] | ["signups", "on" | "off"] | ["signups", "code"] | ["signups", "code", "new" | "off"] | ["signups", "email", "on" | "off"] | ["email", _] | ["email", _, _] | ["audit"] | ["audit", _] | ["import", _, ..]
             | ["people"] | ["people", "list"] | ["account", _] | ["account", _, "admin"] | ["admin", _] | ["admin", _, "off"]
-            | ["password" | "second" | "deactivate", _] | ["pages"] | ["pages", "list"] | ["pages", "hide" | "unhide", _]
+            | ["password" | "second" | "deactivate", _] | ["pages"] | ["pages", "list"] | ["pages", "hide" | "unhide" | "off" | "on", _]
             | ["errors"] | ["errors", "server" | "web" | "recent" | "clear"] | ["metrics"] | ["metrics", "prometheus" | "new-token"]
             | ["streams"] | ["streams", "end" | "delete" | "chat" | "files", _]
             | ["takedown"] | ["takedown", "list" | "run"] | ["takedown", "file" | "restore", _, ..] | ["takedown", "user", _] | ["takedown", "album", _, _]

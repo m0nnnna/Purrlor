@@ -62,6 +62,8 @@ mod here {
         fn old_taken();
         #[wasm_bindgen(js_namespace = purrlor, js_name = isOld)]
         fn is_old() -> bool;
+        #[wasm_bindgen(js_namespace = purrlor, js_name = oldChoices)]
+        fn old_choices() -> String;
         #[wasm_bindgen(js_namespace = purrlor)]
         async fn load() -> js_sys::Uint8Array;
         #[wasm_bindgen(js_namespace = purrlor, catch)]
@@ -109,7 +111,44 @@ mod here {
     /// After signing in: the store in use goes on, since only this tab may have it.
     pub async fn open_again(client: Option<Rc<Client>>) -> (Store, bool) {
         let copy = client.and_then(|client| client.store(|store| store.copy()).ok()).unwrap_or_default();
-        (super::restore(&copy), true)
+        let mut store = super::restore(&copy);
+        bring_choices(&mut store).await;
+        (store, true)
+    }
+
+    /// What someone chose in the old app in this browser comes along once, where nothing is chosen here yet.
+    async fn bring_choices(store: &mut Store) {
+        if !matches!(store.note("old choices"), Ok(None)) {
+            return;
+        }
+        let Ok(old) = serde_json::from_str::<OldChoices>(&old_choices()) else { return };
+        let mut notes = old.notes;
+        // Rooms and categories have other names here, which the server knows.
+        let things: Vec<String> = old.nsfw.iter().cloned().chain(old.folded.iter().flat_map(|(space, inside)| std::iter::once(space.clone()).chain(inside.iter().map(move |one| format!("{space} category {one}"))))).take(MOST_BROUGHT).collect();
+        if !things.is_empty() && let Ok(answer) = request("POST", "auth/brought", Some(json!({ "things": things }))).await {
+            let mut ids = answer.as_array().into_iter().flatten().filter_map(Value::as_str);
+            notes.extend(ids.by_ref().take(old.nsfw.len()).map(|channel| (format!("nsfw {channel}"), "yes".to_owned())));
+            for (_, inside) in old.folded {
+                let Some(space) = ids.next() else { break };
+                notes.push((format!("folded {space}"), ids.by_ref().take(inside.len()).collect::<Vec<_>>().join(" ")));
+            }
+        }
+        for (name, text) in notes {
+            if matches!(store.note(&name), Ok(None)) {
+                let _ = store.set_note(&name, &text);
+            }
+        }
+        let _ = store.set_note("old choices", "taken");
+    }
+
+    /// As many rooms and categories come along.
+    const MOST_BROUGHT: usize = 500;
+
+    #[derive(serde::Deserialize)]
+    struct OldChoices {
+        notes: Vec<(String, String)>,
+        nsfw: Vec<String>,
+        folded: Vec<(String, Vec<String>)>,
     }
 
     async fn claim(first: futures_channel::oneshot::Sender<bool>) {

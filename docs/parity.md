@@ -166,16 +166,6 @@ old app lead to the person's page, since live streams don't come along.
 - [x] Writing a post on one's own profile
 - [x] A video goes on WATCH too without being given a title, and the choice is kept for the next one
 
-### Names and writing
-
-- [x] Everyone goes by the name on their profile, or their nickname in a Space: in chats, DMs and their titles, lists, calls, polls,
-      notifications, search, and the terminal app. It changes everywhere at once, is there offline, and two of a name are told apart
-- [x] Suggestions at the cursor and not only at the end, chosen with the arrow keys; Escape closes them and keeps the reply
-- [x] Ordinary emoji by name after a `:`, such as `:smi`
-- [x] Suggestions by any part of a name, and by any of a person's names
-- [x] Typing `@Luna Cat` in full mentions them
-- [x] Anyone may mention a role, and `@room` and `@everynyan` mean everyone
-
 ### Pages, music, stories and going live
 
 - [x] Songs, albums, pictures, links, friends, Spaces, lists of videos and commissions in the order one likes: by buttons, by
@@ -189,3 +179,51 @@ old app lead to the person's page, since live streams don't come along.
 - [x] A chosen video shows before it is a story, and a video on WATCH is called what its file is called
 - [x] The card of a call on Home joins it, and says that a screen is shared; so does the list of who is in a call
 - [x] As many links, albums and videos in lists on a page as the old app took, texts with all their marks, and songs in AAC or WebM
+
+### Visitors, and running a server
+
+- [x] A relay for calls from networks that let only websites through, off unless asked for (`docs/server.md`, "Strict networks"). The old one's
+  way over TLS never worked: LiveKit tells everyone port 443, whatever port it was given
+- [x] No previews of links for the whole server: Server admin, or `PURRLOR_LINK_PREVIEWS=off`
+- [x] Keeping someone's page from visitors while their posts stay public: Server admin, People, or `purrlor pages off`
+- [x] How many videos one person can have and how long a stream may go on: Server admin, or `.env`. How much visitors from one address may ask for: `.env`
+- [x] The newest public posts beside the sign-in form, and a link to all of them. They are fetched once the form is there
+- [x] Lists of videos on a page for visitors, with those that are for everyone
+- [x] Visitors are told how many mature pictures of a page they don't see
+- [x] What the old app kept in the browser comes along: `docs/importing.md`, "What was kept in the browser"
+- [x] The list of members stays hidden on a device where it was hidden
+- [x] Notifications go on in a browser that had them
+- [x] `purrlor doctor` says what may be wrong, and not only that something is. Alerts tell of a part that crashed and runs again, and keep
+  quiet while it is stopped on purpose
+- [x] Looking at the password one types for a new account, in place of typing it twice
+- [x] The name of whose page it is in the tab's title, for visitors too
+
+**Different on purpose.** `purrlor reports`, `bugs` and `badges` aren't there: all three are under Server admin, which works on a phone too.
+Pushes say what the old ones did, and lead to the message itself. What one address may ask of the public pages is the same as it was.
+
+### What the move from the old app loses
+
+- [x] The picture of a channel and the one behind the feeds: the importer looked them up and had never fetched them. It now notices if that happens
+- [x] A refusal of the old server stops the import, rather than passing for "nothing there"
+- [x] What people said whom the reader of a room blocks
+- [x] How much each person hears of each Space and channel, also where they never chose, or left the channel
+- [x] Reports to the admins of the server
+- [x] Status texts and nicknames of up to 256 characters, as there
+- [x] People who were invited to a private channel; what bugs can be reported of; old settings by name
+- [x] Texts look as they did: `\`, `__`, code in the middle of a line, "@Moderators", emotes that a webhook wrote by name
+- [x] Emotes in the words of a page, which everyone who sees the page sees
+- [x] Reactions, threads and votes in what people bring along themselves
+- [x] Everything that is left out or cut is counted, with why
+
+Different on purpose: nobody is invited to a Space by name here, so those invitations are counted only; and whoever left a channel
+still sees it here, but hears nothing of it.
+
+### Names and writing
+
+- [x] Everyone goes by the name on their profile, or their nickname in a Space: in chats, DMs and their titles, lists, calls, polls,
+      notifications, search, and the terminal app. It changes everywhere at once, is there offline, and two of a name are told apart
+- [x] Suggestions at the cursor and not only at the end, chosen with the arrow keys; Escape closes them and keeps the reply
+- [x] Ordinary emoji by name after a `:`, such as `:smi`
+- [x] Suggestions by any part of a name, and by any of a person's names
+- [x] Typing `@Luna Cat` in full mentions them
+- [x] Anyone may mention a role, and `@room` and `@everynyan` mean everyone

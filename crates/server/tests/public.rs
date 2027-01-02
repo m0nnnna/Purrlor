@@ -245,6 +245,7 @@ async fn visitors_see_a_page_as_it_looks_but_not_what_is_for_members(db: PgPool)
     let shown: PublicProfile = serde_json::from_str(&body).unwrap();
     let hashes: Vec<&str> = shown.profile.page.files().map(File::hash).collect();
     assert_eq!(hashes, [art.hash()], "nothing mature");
+    assert_eq!(shown.mature, 1, "but that there is");
     assert!(!body.contains(spicy.hash()) && !body.contains("dog"), "{body}");
     // Luna's own page is on, tofu's isn't.
     assert!(matches!(&shown.profile.page.0[1], PageBlock::Friends { people, .. } if people.len() == 1 && people[0].account == luna.id), "{body}");
@@ -265,16 +266,28 @@ async fn hidden_by_an_admin_and_deactivated_show_nothing(db: PgPool) {
     let nobody = visit(&server, "/api/v1/public/profiles/nobody").await;
     let none = visit(&server, &format!("/api/v1/public/posts/{}", Id::new())).await;
 
-    admin::hide(&server.config, &db, "@mochi", true, "spam").await.unwrap();
+    admin::page(&server.config, &db, "@mochi", "hide", "spam").await.unwrap();
     assert_eq!(visit(&server, "/api/v1/public/profiles/mochi").await, nobody);
     assert_eq!(visit(&server, &format!("/api/v1/public/posts/{post}")).await, none);
     assert!(feed(&server, "").await.posts.is_empty());
     assert_eq!(file(&server, &face.media, "of=mochi").await, StatusCode::NOT_FOUND);
     assert_eq!(file(&server, &face.media, &format!("post={post}")).await, StatusCode::NOT_FOUND);
-    assert_eq!(admin::pages(&db).await.unwrap(), [("mochi".into(), true, true)]);
+    assert_eq!(admin::pages(&db).await.unwrap(), [("mochi".into(), true, true, false)]);
 
-    admin::hide(&server.config, &db, "mochi", false, "").await.unwrap();
+    admin::page(&server.config, &db, "mochi", "unhide", "").await.unwrap();
     assert_eq!(feed(&server, "").await.posts.len(), 1);
+    assert_eq!(visit(&server, "/api/v1/public/profiles/mochi").await.0, StatusCode::OK);
+
+    // Only the page: what they post for everyone stays.
+    admin::page(&server.config, &db, "mochi", "off", "").await.unwrap();
+    assert_eq!(visit(&server, "/api/v1/public/profiles/mochi").await, nobody);
+    assert_eq!(visit(&server, "/api/v1/public/feed?author=mochi").await, nobody);
+    assert_eq!(file(&server, &face.media, "of=mochi").await, StatusCode::NOT_FOUND);
+    assert_eq!((feed(&server, "").await.posts.len(), file(&server, &face.media, &format!("post={post}")).await), (1, StatusCode::OK));
+    assert_eq!(server.call(Method::GET, "public-page", &mochi.token, json!(null)).await.1, json!({ "on": true, "shut": true }));
+    switch(&server, &mochi.token, true).await;
+    assert_eq!(visit(&server, "/api/v1/public/profiles/mochi").await, nobody, "their own switch doesn't undo it");
+    admin::page(&server.config, &db, "mochi", "on", "").await.unwrap();
     assert_eq!(visit(&server, "/api/v1/public/profiles/mochi").await.0, StatusCode::OK);
 
     sqlx::query("update accounts set gone = 1 where name = 'mochi'").execute(&db).await.unwrap();
@@ -380,9 +393,9 @@ async fn the_post_on_top_of_a_page_is_there_if_anyone_may_see_it(db: PgPool) {
     assert!(body.contains("look") && !body.contains("the original") && !body.contains(&theirs.to_string()) && !body.contains(&luna.id.to_string()), "{body}");
 
     // And nothing of someone whose page an admin has hidden.
-    admin::hide(&server.config, &db, "mochi", true, "").await.unwrap();
+    admin::page(&server.config, &db, "mochi", "hide", "").await.unwrap();
     assert_eq!(page().await, nobody);
-    admin::hide(&server.config, &db, "mochi", false, "").await.unwrap();
+    admin::page(&server.config, &db, "mochi", "unhide", "").await.unwrap();
     switch(&server, &mochi.token, false).await;
     assert_eq!(page().await, nobody);
 }

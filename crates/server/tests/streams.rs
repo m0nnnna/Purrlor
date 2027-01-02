@@ -753,6 +753,8 @@ async fn an_admin_switches_them_off_and_on(db: PgPool) {
     assert_eq!(den.start(den.luna.id, &setup.key, "one").await, 200);
     den.mochi.live(1).await;
     assert!(features(&den, &den.mochi.token).await);
+    assert_eq!(set(&den, json!({ "stream_hours": 3 })).await.1["stream_hours"], json!(3));
+    assert_eq!(set(&den, json!({ "stream_hours": 0 })).await.0, 400);
 
     let (status, now) = set(&den, json!({ "streams": false })).await;
     assert_eq!((status, &now["streams"]), (200, &json!(false)));

@@ -90,7 +90,7 @@ async fn settings_count_at_once_and_after_a_restart(db: PgPool) {
     let no = server.post("sign-up", "", json!({ "name": "late", "password": PASSWORD, "app": "test" })).await;
     assert_eq!(no.0, StatusCode::FORBIDDEN);
 
-    for wrong in [json!({ "upload_mb": 0 }), json!({ "upload_mb": 5000 }), json!({ "sign_up": "yes" }), json!({ "secret": "x" })] {
+    for wrong in [json!({ "videos_most": 0 }), json!({ "upload_mb": 0 }), json!({ "upload_mb": 5000 }), json!({ "sign_up": "yes" }), json!({ "secret": "x" })] {
         assert_eq!(ask(&server, &boss, Method::PATCH, "settings", wrong.clone()).await.0, StatusCode::BAD_REQUEST, "{wrong}");
     }
     // There is nothing beside this server that could do it.
@@ -98,6 +98,8 @@ async fn settings_count_at_once_and_after_a_restart(db: PgPool) {
         assert_eq!(ask(&server, &boss, Method::PATCH, "settings", wrong.clone()).await.0, StatusCode::NOT_FOUND, "{wrong}");
     }
     assert_eq!(log(&server, &boss).await, ["boss: signing up turned off -", "boss: largest file set to 7 MB -"]);
+    let (_, now) = ask(&server, &boss, Method::PATCH, "settings", json!({ "videos_most": 3, "previews": false })).await;
+    assert_eq!((&now["videos_most"], &now["previews"]), (&json!(3), &json!(false)));
 
     server.close();
     let server = server.again().await;

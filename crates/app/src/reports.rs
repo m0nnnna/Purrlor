@@ -221,7 +221,10 @@ pub fn Reports(space: Option<Id>) -> Element {
                                                 {thing(&report.about)}
                                             }
                                         }
-                                        To { at: At::Person(social::handle(&report.author.name, &social::home(app))), class: "link", "Their profile" }
+                                        // Of some that came from the old app nobody knows who wrote it.
+                                        if !report.author.name.is_empty() {
+                                            To { at: At::Person(social::handle(&report.author.name, &social::home(app))), class: "link", "Their profile" }
+                                        }
                                         if report.done.is_none() {
                                             for (name, action, how) in milder(&report.about).into_iter().filter(|_| !report.is_hearsay()) {
                                                 button { key: "{name}", class: "link", r#type: "button",

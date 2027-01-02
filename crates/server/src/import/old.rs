@@ -10,13 +10,31 @@ use webauthn_rs::prelude::Url;
 const AT_ONCE: usize = 8;
 const PAGE: &str = "500";
 /// Of what someone keeps for themselves, what is read.
-const KEPT: [&str; 14] = ["xyz.nekous.profile_page_draft", "xyz.nekous.embed_settings", "xyz.nekous.onboarding", "xyz.nekous.feed_background", "xyz.nekous.commission_alerts", "xyz.nekous.notification_settings", "xyz.nekous.post_notifications", "xyz.nekous.reminders", "xyz.nekous.news_seen", "xyz.nekous.follows", "xyz.nekous.saved_messages", "xyz.nekous.private_posts", "xyz.nekous.space_nicknames", "m.ignored_user_list"];
+const KEPT: [&str; 16] = ["im.ponies.user_emotes", "xyz.nekous.left_channels", "xyz.nekous.profile_page_draft", "xyz.nekous.embed_settings", "xyz.nekous.onboarding", "xyz.nekous.feed_background", "xyz.nekous.commission_alerts", "xyz.nekous.notification_settings", "xyz.nekous.post_notifications", "xyz.nekous.reminders", "xyz.nekous.news_seen", "xyz.nekous.follows", "xyz.nekous.saved_messages", "xyz.nekous.private_posts", "xyz.nekous.space_nicknames", "m.ignored_user_list"];
 
 /// What a voice channel can be, by another way of making one.
 pub const CALL: &str = "org.matrix.msc3417.call";
 
 /// What they are told of, beside those.
 pub const RULES: &str = "m.push_rules";
+
+/// What the old server may say no to, and what that means. Any other no stops the import: taken for "there is nothing", it
+/// would lose something without a word.
+#[derive(Clone, Copy, PartialEq)]
+pub enum May {
+    /// There has to be an answer.
+    Not,
+    /// It can be something that was never set.
+    BeUnset,
+    /// That too, or a server where nobody sees who is online.
+    BeOff,
+}
+
+impl May {
+    fn say(self, status: u16, code: &str) -> bool {
+        matches!((self, status, code), (Self::BeUnset | Self::BeOff, 404, "M_NOT_FOUND") | (Self::BeOff, 403, "M_FORBIDDEN"))
+    }
+}
 
 pub struct Old {
     http: reqwest::Client,
@@ -69,7 +87,7 @@ pub struct Person {
     pub status: String,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Room {
     pub id: String,
     /// Who it is read as: whoever made it, or else someone who is in it.
@@ -121,6 +139,11 @@ impl Room {
         self.set("m.room.create")["type"] == "xyz.nekous.review_room"
     }
 
+    /// Where the old server itself tells its admins of things.
+    pub fn is_admins(&self, was: &str) -> bool {
+        self.maker() == format!("@conduit:{was}") && self.set("m.room.canonical_alias")["alias"] == format!("#admins:{was}")
+    }
+
     pub fn encrypted(&self) -> bool {
         !self.set("m.room.encryption").is_null()
     }
@@ -165,6 +188,12 @@ impl Room {
 pub struct World {
     pub people: BTreeMap<String, Person>,
     pub rooms: BTreeMap<String, Room>,
+    /// Things said or set that don't even say by whom or when.
+    pub broken: usize,
+    /// Rooms whose first moment the old server didn't show, so more may be missing.
+    pub cut: usize,
+    /// People who are blocked by everyone in a room, as often as there are rooms, and so can't be read there.
+    pub unheard: usize,
 }
 
 impl World {
@@ -233,71 +262,92 @@ impl Old {
         }
     }
 
-    /// Null for what isn't there or isn't for this person.
-    pub async fn get(&self, path: &[&str], ask: &[(&str, &str)], me: &str) -> Result<Value, String> {
+    /// Null for what isn't there, if it may be like that.
+    pub async fn get(&self, path: &[&str], ask: &[(&str, &str)], me: &str, may: May) -> Result<Value, String> {
         let answer = self.ask(self.url(path, ask, me)?).await?;
-        match answer.status().as_u16() {
+        let status = answer.status().as_u16();
+        match status {
             200 => answer.json().await.map_err(|error| format!("the old server, asked for {}: {}", path.join("/"), error.without_url())),
             401 => Err("the old server doesn't know this token".into()),
-            _ => Ok(Value::Null),
+            _ => {
+                let said: Value = answer.json().await.unwrap_or_default();
+                let code = text(&said, &["errcode"]);
+                if may.say(status, code) { Ok(Value::Null) } else { Err(format!("the old server, asked for {}, says no: {status} {}", path.join("/"), code.chars().take(40).collect::<String>())) }
+            }
         }
     }
 
     /// A file, or nothing if it is lost.
     pub async fn file(&self, address: &str, me: &str) -> Result<Option<reqwest::Response>, String> {
         let Some((server, id)) = address.strip_prefix("mxc://").and_then(|rest| rest.split_once('/')) else { return Ok(None) };
-        let answer = self.ask(self.url(&["v1", "media", "download", server, id], &[], me)?).await?;
-        Ok(answer.status().is_success().then_some(answer))
+        let mut again = false;
+        loop {
+            let answer = self.ask(self.url(&["v1", "media", "download", server, id], &[], me)?).await?;
+            match answer.status().as_u16() {
+                200 => return Ok(Some(answer)),
+                404 => return Ok(None),
+                // Continuwuity's way of saying that there is no such file, and of saying that something went wrong.
+                400 if again => return Ok(None),
+                400 => tokio::time::sleep(Duration::from_millis(200)).await,
+                status => return Err(format!("the old server, asked for a file, says no: {status}")),
+            }
+            again = true;
+        }
     }
 
     async fn person(&self, name: &str) -> Result<(Person, Vec<String>), String> {
-        let mut person = Person { profile: self.get(&["v3", "profile", name], &[], name).await?, ..Person::default() };
+        let mut person = Person { profile: self.get(&["v3", "profile", name], &[], name, May::BeUnset).await?, ..Person::default() };
         for what in KEPT {
-            person.kept.insert(what, self.get(&["v3", "user", name, "account_data", what], &[], name).await?);
+            person.kept.insert(what, self.get(&["v3", "user", name, "account_data", what], &[], name, May::BeUnset).await?);
         }
-        person.kept.insert(RULES, self.get(&["v3", "pushrules", ""], &[], name).await?);
-        person.status = text(&self.get(&["v3", "presence", name, "status"], &[], name).await?, &["status_msg"]).to_owned();
-        let joined = self.get(&["v3", "joined_rooms"], &[], name).await?;
-        Ok((person, joined["joined_rooms"].as_array().into_iter().flatten().filter_map(|room| room.as_str().map(str::to_owned)).collect()))
+        person.kept.insert(RULES, self.get(&["v3", "pushrules", ""], &[], name, May::BeUnset).await?);
+        person.status = text(&self.get(&["v3", "presence", name, "status"], &[], name, May::BeOff).await?, &["status_msg"]).to_owned();
+        let joined = self.get(&["v3", "joined_rooms"], &[], name, May::Not).await?;
+        let joined = joined["joined_rooms"].as_array().ok_or_else(|| format!("the old server doesn't say what {name} is in"))?;
+        Ok((person, joined.iter().filter_map(|room| room.as_str().map(str::to_owned)).collect()))
     }
 
-    async fn room(&self, id: &str, inside: &[String]) -> Result<Room, String> {
+    /// A room without its history, and how many of its settings can't be read.
+    async fn room(&self, id: &str, inside: &[String]) -> Result<(Room, usize), String> {
         let mut room = Room { id: id.into(), reader: inside[0].clone(), ..Room::default() };
-        let state = self.get(&["v3", "rooms", id, "state"], &[], &room.reader).await?;
-        room.state = state.as_array().into_iter().flatten().filter_map(Event::read).map(|event| ((event.kind.clone(), event.key.clone().unwrap_or_default()), event)).collect();
+        let state = self.get(&["v3", "rooms", id, "state"], &[], &room.reader, May::Not).await?;
+        let state = state.as_array().ok_or_else(|| format!("the old server doesn't say what {id} is like"))?;
+        let events: Vec<Event> = state.iter().filter_map(Event::read).collect();
+        let broken = state.len() - events.len();
+        room.state = events.into_iter().map(|event| ((event.kind.clone(), event.key.clone().unwrap_or_default()), event)).collect();
         if let Some(maker) = inside.iter().find(|name| *name == room.maker()) {
             room.reader = maker.clone();
         }
         if room.is_space() {
-            room.public = self.get(&["v3", "directory", "list", "room", id], &[], &room.reader).await?["visibility"] == "public";
+            room.public = self.get(&["v3", "directory", "list", "room", id], &[], &room.reader, May::Not).await?["visibility"] == "public";
             for name in inside {
-                let order = self.get(&["v3", "user", name, "rooms", id, "account_data", "org.matrix.msc3230.space_order"], &[], name).await?;
+                let order = self.get(&["v3", "user", name, "rooms", id, "account_data", "org.matrix.msc3230.space_order"], &[], name, May::BeUnset).await?;
                 room.orders.extend(order["order"].as_str().map(|order| (name.clone(), order.to_owned())));
             }
         }
-        Ok(room)
+        Ok((room, broken))
     }
 
-    /// Everything that was said in a room, oldest first.
-    async fn history(&self, room: &str, me: &str) -> Result<Vec<Event>, String> {
-        let (mut all, mut from) = (Vec::new(), String::new());
+    /// Everything that was said in a room that this person is shown, oldest first, and how much of it can't be read.
+    async fn history(&self, room: &str, me: &str) -> Result<(Vec<Event>, usize), String> {
+        let (mut all, mut broken, mut from) = (Vec::new(), 0, String::new());
         loop {
             let mut ask = vec![("dir", "b"), ("limit", PAGE)];
             if !from.is_empty() {
                 ask.push(("from", &from));
             }
-            let page = self.get(&["v3", "rooms", room, "messages"], &ask, me).await?;
-            if page.is_null() {
-                return Err(format!("the old server doesn't show {me} what was said in {room}"));
-            }
-            all.extend(page["chunk"].as_array().into_iter().flatten().filter_map(Event::read));
+            let page = self.get(&["v3", "rooms", room, "messages"], &ask, me, May::Not).await?;
+            let chunk = page["chunk"].as_array().ok_or_else(|| format!("the old server doesn't show {me} what was said in {room}"))?;
+            let before = all.len();
+            all.extend(chunk.iter().filter_map(Event::read));
+            broken += chunk.len() - (all.len() - before);
             match page["end"].as_str() {
                 Some(end) if end != from => from = end.into(),
                 _ => break,
             }
         }
         all.reverse();
-        Ok(all)
+        Ok((all, broken))
     }
 
     /// Everything there is but the files.
@@ -312,34 +362,110 @@ impl Old {
         // In the same order every time.
         inside.values_mut().for_each(|names| names.sort_unstable());
         let mut looked = stream::iter(&inside).map(async |(id, inside)| self.room(id, inside).await).buffer_unordered(AT_ONCE);
-        while let Some(room) = looked.try_next().await? {
+        while let Some((room, broken)) = looked.try_next().await? {
+            world.broken += broken;
             world.rooms.insert(room.id.clone(), room);
         }
         drop(looked);
         tracing::info!("{} people, {} rooms", world.people.len(), world.rooms.len());
         let ours = |room: &&Room| world.people.contains_key(room.maker());
-        let mut read: Vec<(String, String)> = world.rooms.values().filter(|room| room.feed().is_some()).filter(ours).map(|room| (room.id.clone(), room.reader.clone())).collect();
+        let mut read: Vec<&Room> = world.rooms.values().filter(|room| room.feed().is_some()).filter(ours).collect();
         for space in world.rooms.values().filter(|room| room.is_space()).filter(ours) {
-            read.extend(world.channels(space).0.into_iter().map(|room| (room.id.clone(), room.reader.clone())));
+            read.extend(world.channels(space).0);
         }
-        read.extend(world.rooms.values().filter(|room| room.is_reports()).map(|room| (room.id.clone(), room.reader.clone())));
-        read.sort_unstable();
-        read.dedup();
-        let mut looked = stream::iter(&read).map(async |(room, me)| Ok::<_, String>((room, self.history(room, me).await?))).buffer_unordered(AT_ONCE);
-        let mut histories = Vec::new();
-        while let Some((room, history)) = looked.try_next().await? {
-            if (histories.len() + 1).is_multiple_of(20) {
-                tracing::info!("read {} of {} rooms", histories.len() + 1, read.len());
+        let was = people.first().and_then(|name| name.split_once(':')).map_or("", |(_, was)| was);
+        read.extend(world.rooms.values().filter(|room| room.is_reports() || room.is_admins(was)));
+        read.sort_unstable_by(|one, other| one.id.cmp(&other.id));
+        read.dedup_by(|one, other| one.id == other.id);
+        let plan: Vec<(&Room, Vec<&str>, usize)> = read.into_iter().map(|room| {
+            let (readers, unheard) = world.readers(room, inside.get(&room.id).map_or(&[], Vec::as_slice));
+            (room, readers, unheard)
+        }).collect();
+        let mut looked = stream::iter(&plan).map(async |(room, readers, _)| {
+            let (mut all, mut broken) = (Vec::new(), 0);
+            for me in readers {
+                let (theirs, unread) = self.history(&room.id, me).await?;
+                (all, broken) = (woven(all, theirs), broken.max(unread));
             }
-            histories.push((room, history));
+            Ok::<_, String>((room.id.clone(), all, broken))
+        }).buffer_unordered(AT_ONCE);
+        let mut histories = Vec::new();
+        while let Some(one) = looked.try_next().await? {
+            if (histories.len() + 1).is_multiple_of(20) {
+                tracing::info!("read {} of {} rooms", histories.len() + 1, plan.len());
+            }
+            histories.push(one);
         }
-        for (room, history) in histories {
-            if let Some(room) = world.rooms.get_mut(room) {
+        drop(looked);
+        let unheard: usize = plan.iter().map(|(.., unheard)| unheard).sum();
+        world.unheard = unheard;
+        for (id, history, broken) in histories {
+            world.broken += broken;
+            if let Some(room) = world.rooms.get_mut(&id) {
+                // Nobody here could be shown the beginning of what was made elsewhere.
+                world.cut += usize::from(world.people.contains_key(room.maker()) && history.iter().all(|event| event.kind != "m.room.create"));
                 room.history = history;
             }
         }
         Ok(world)
     }
+}
+
+impl World {
+    /// As whom a room has to be read to see everything that was said in it, and how many people in it nobody can hear. The old
+    /// server shows nobody what someone said whom they block, and some rooms only what was said since one came.
+    fn readers<'a>(&'a self, room: &'a Room, inside: &'a [String]) -> (Vec<&'a str>, usize) {
+        let blocked = |name: &str| self.people.get(name).and_then(|person| person.kept.get("m.ignored_user_list")?["ignored_users"].as_object()).into_iter().flatten().map(|(who, _)| who.as_str()).collect::<HashSet<&str>>();
+        let whole = matches!(text(room.set("m.room.history_visibility"), &["history_visibility"]), "" | "shared" | "world_readable");
+        let first = [room.reader.as_str()].into_iter().chain(inside.iter().map(String::as_str).filter(|name| *name != room.reader));
+        let was: HashSet<&str> = room.all("m.room.member").into_iter().filter_map(|event| event.key.as_deref()).collect();
+        let (mut readers, mut unheard): (Vec<&str>, Option<HashSet<&str>>) = (Vec::new(), None);
+        for name in first {
+            let theirs: HashSet<&str> = blocked(name).into_iter().filter(|who| was.contains(who)).collect();
+            let left = unheard.as_ref().map_or_else(|| theirs.clone(), |so_far| so_far.intersection(&theirs).copied().collect());
+            if !whole || unheard.as_ref().is_none_or(|so_far| left.len() < so_far.len()) {
+                readers.push(name);
+                unheard = Some(left);
+            }
+        }
+        // They can still see what they said themselves, even if they have left.
+        let mut silent: Vec<&str> = unheard.unwrap_or_default().into_iter().collect();
+        silent.sort_unstable();
+        silent.retain(|who| {
+            let here = self.people.contains_key(*who);
+            if here && !readers.contains(who) {
+                readers.push(who);
+            }
+            !here
+        });
+        (readers, silent.len())
+    }
+}
+
+/// One history out of what two people saw of it, each in the order it happened.
+fn woven(one: Vec<Event>, other: Vec<Event>) -> Vec<Event> {
+    if one.is_empty() || other.is_empty() {
+        return if one.is_empty() { other } else { one };
+    }
+    let there: HashSet<String> = one.iter().map(|event| event.id.clone()).collect();
+    let (mut all, mut done) = (Vec::with_capacity(one.len().max(other.len())), HashSet::new());
+    let mut rest = one.into_iter();
+    for event in other {
+        if !there.contains(&event.id) {
+            all.push(event);
+        } else if !done.contains(&event.id) {
+            for theirs in rest.by_ref() {
+                let same = theirs.id == event.id;
+                done.insert(theirs.id.clone());
+                all.push(theirs);
+                if same {
+                    break;
+                }
+            }
+        }
+    }
+    all.extend(rest);
+    all
 }
 
 #[cfg(test)]
@@ -364,5 +490,42 @@ mod tests {
         assert_eq!(apart, [("!dm", false), ("!none", true), ("!out", true)]);
         let channels: Vec<&str> = world.rooms.get("!space").map(|space| world.channels(space).0.into_iter().map(|room| room.id.as_str()).collect()).unwrap_or_default();
         assert_eq!(channels, ["!in"]);
+    }
+
+    #[test]
+    fn only_what_was_never_set_may_be_missing() {
+        assert!(May::BeUnset.say(404, "M_NOT_FOUND") && May::BeOff.say(403, "M_FORBIDDEN"));
+        for (may, status, code) in [(May::Not, 404, "M_NOT_FOUND"), (May::BeUnset, 403, "M_FORBIDDEN"), (May::BeUnset, 404, "M_UNRECOGNIZED"), (May::BeUnset, 404, ""), (May::BeUnset, 400, "M_UNKNOWN"), (May::BeOff, 405, "M_UNRECOGNIZED")] {
+            assert!(!may.say(status, code), "{status} {code}");
+        }
+    }
+
+    #[test]
+    fn what_someone_blocks_is_read_as_someone_else() {
+        let was = |who: &str| set("m.room.member", who, json!({ "membership": "join" }));
+        let person = |blocks: &[&str]| Person { kept: HashMap::from([("m.ignored_user_list", json!({ "ignored_users": blocks.iter().map(|who| (who.to_string(), json!({}))).collect::<serde_json::Map<_, _>>() }))]), ..Person::default() };
+        let world = |people: &[(&str, &[&str])]| World { people: people.iter().map(|(name, blocks)| (name.to_string(), person(blocks))).collect(), ..World::default() };
+        let room = |more: Vec<Event>| Room { reader: "@a:b".into(), ..Room::of("!r", [was("@a:b"), was("@b:b"), was("@c:b"), was("@x:y")].into_iter().chain(more).collect()) };
+        let inside = ["@a:b", "@b:b"].map(str::to_owned);
+        let (open, all) = (room(vec![]), vec!["@a:b", "@b:b"]);
+        assert_eq!(world(&[("@a:b", &["@elsewhere:b"]), ("@b:b", &[])]).readers(&open, &inside), (vec!["@a:b"], 0), "somebody who was never here hides nothing");
+        assert_eq!(world(&[("@a:b", &["@b:b"]), ("@b:b", &[])]).readers(&open, &inside), (all.clone(), 0));
+        // Everybody blocks someone who has left, and someone of another server.
+        assert_eq!(world(&[("@a:b", &["@c:b", "@x:y"]), ("@b:b", &["@c:b", "@x:y"]), ("@c:b", &[])]).readers(&open, &inside), (vec!["@a:b", "@c:b"], 1));
+        let young = room(vec![set("m.room.history_visibility", "", json!({ "history_visibility": "joined" }))]);
+        assert_eq!(world(&[("@a:b", &[]), ("@b:b", &[])]).readers(&young, &inside), (all, 0), "each saw only what came after them");
+    }
+
+    #[test]
+    fn two_views_of_a_room_become_one() {
+        let list = |ids: &str| ids.chars().map(|id| Event { id: id.into(), ..Event::default() }).collect::<Vec<_>>();
+        for (one, other, both) in [("", "ab", "ab"), ("ab", "", "ab"), ("acd", "abd", "abcd"), ("ab", "cd", "cdab"), ("abc", "cb", "abc"), ("abc", "abc", "abc"), ("bd", "abcde", "abcde")] {
+            let mut all: Vec<char> = woven(list(one), list(other)).iter().filter_map(|event| event.id.chars().next()).collect();
+            if (one, other) == ("acd", "abd") {
+                // Nobody can say which of the two between came first.
+                all.sort_unstable();
+            }
+            assert_eq!(all.into_iter().collect::<String>(), both, "{one} and {other}");
+        }
     }
 }

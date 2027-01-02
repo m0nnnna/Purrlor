@@ -60,7 +60,7 @@ case "$1 $2" in
   "manifest inspect") [ -f "$STAND/registry/${3##*:}" ]; exit ;;
   "pull -q") mkdir -p "$STAND/pulled"; cp "$STAND/registry/${3##*:}" "$STAND/pulled/" 2>/dev/null && exit 0; echo "Error response from daemon: manifest unknown" >&2; exit 1 ;;
   "image inspect") case "$5" in *:sha-*) cat "$STAND/pulled/${5##*:}" 2>/dev/null ;; *:before) cat "$STAND/before" 2>/dev/null ;; *) cat "$STAND/label" 2>/dev/null ;; esac; exit ;;
-  "inspect -f") echo sha256:running; exit 0 ;;
+  "inspect -f") case "$3" in *RestartCount*) cat "$STAND/restarts" 2>/dev/null || echo 0 ;; *) echo sha256:running ;; esac; exit 0 ;;
   "tag sha256:running") cp "$STAND/running" "$STAND/before"; exit ;;
   "tag "*:latest) cp "$STAND/label" "$STAND/before" 2>/dev/null; exit ;;
   "tag "*:before) cp "$STAND/before" "$STAND/label"; exit ;;
@@ -105,6 +105,7 @@ echo "curl $*" >> "$LOG"
 case "$*" in *"/healthz") ! cmp -s "$STAND/running" "$STAND/broken" || exit 1 ;; esac
 case "$*" in
   *"/api/v1/live") printf '%s' "${LIVE:-101}" ;;
+  *"%{http_code}"*) printf 200 ;;
   *"/api/v1/server") echo '{"domain":"chat.example"}' ;;
   *"/healthz") echo ok ;;
   *) echo "${CALLS_SAY:-OK}" ;;
@@ -163,6 +164,7 @@ check "settings are private" '[ "$(stat -c %a "$PURRLOR_ENV_FILE")" = 600 ]'
 check "secrets are long" 'grep -Eqx "POSTGRES_PASSWORD=[0-9a-f]{64}" "$PURRLOR_ENV_FILE" && grep -Eqx "PURRLOR_LIVEKIT_SECRET=[0-9a-f]{64}" "$PURRLOR_ENV_FILE"'
 check "profiles" 'env_is COMPOSE_PROFILES https,calls,streams'
 check "it says what a relay is, and uses the usual one" 'grep -q "purrlor-server relay add purr.meowops.net" "$LOG" && echo "$out" | grep -q "nothing that people write"'
+check "no relay for calls unless one asks for it" '! grep -q PURRLOR_TURN "$PURRLOR_ENV_FILE" && ! grep -q "3479/udp" "$LOG"'
 check "calls have a name and an address" 'env_is PURRLOR_LIVEKIT wss://calls.purr.example && env_is PURRLOR_LIVEKIT_IP 203.0.113.7'
 check "streams wait to be switched on in the app" 'env_is PURRLOR_STREAMS_START off && env_is PURRLOR_STREAMS rtmp://purr.example:1936/live && env_is PURRLOR_MEDIAMTX_IP 203.0.113.7 && grep -Eqx "PURRLOR_MEDIAMTX_SECRET=[0-9a-f]{64}" "$PURRLOR_ENV_FILE"'
 check "the firewall is opened, SSH first" '[ "$(line_of "ufw allow OpenSSH")" -lt "$(line_of "ufw allow 443/tcp")" ] && grep -q "ufw allow 7982/udp" "$LOG"'
@@ -208,6 +210,14 @@ out="$(home env SETUP_IP=203.0.113.9)"; code=$?
 check "the proxy's side of it" '[ $code -eq 0 ] && grep -qx PURRLOR_BIND=192.168.1.20 "$WORK/env4" && grep -q "http://192.168.1.20:8080/healthz" "$LOG"'
 check "and what nginx needs" '[ "$(grep -c "proxy_pass http://192.168.1.20:8080;" "$REPO/deploy/nginx.conf")" = 2 ] && grep -q "proxy_pass http://192.168.1.20:7880;" "$REPO/deploy/nginx.conf" && grep -q "server_name home.example talk.home.example;" "$REPO/deploy/nginx.conf"'
 cp "$REPO/deploy/nginx.conf" "${KEEP_NGINX:-/dev/null}"
+out="$(home env SETUP_TURN=yes)"; code=$?
+check "a relay for calls: one port more" '[ $code -eq 0 ] && grep -qx PURRLOR_TURN_UDP=3478 "$WORK/env4" && grep -q "7882/udp 3478/udp" <<<"$out" && ! grep -q "PURRLOR_TURN=." "$WORK/env4" && [ ! -e "$REPO/deploy/turn.conf" ]'
+out="$(home env SETUP_TURN_DOMAIN=turn.home.example)"; code=$?
+check "with a name, at port 443 too, through nginx" '[ $code -eq 0 ] && grep -qx PURRLOR_TURN=turn.home.example "$WORK/env4" && grep -q "proxy_pass 192.168.1.20:5349;" "$REPO/deploy/turn.conf"'
+out="$(home env)"; code=$?
+check "it stays as it was chosen" '[ $code -eq 0 ] && grep -qx PURRLOR_TURN=turn.home.example "$WORK/env4" && grep -qx PURRLOR_TURN_UDP=3478 "$WORK/env4"'
+out="$(home env SETUP_TURN=no)"; code=$?
+check "until one says no" '[ $code -eq 0 ] && ! grep -q "PURRLOR_TURN[A-Z_]*=." "$WORK/env4" && ! grep -q "3478/udp" <<<"$out"'
 check "streams" 'grep -qx PURRLOR_STREAMS=rtmp://two.example/live "$WORK/env2" && grep -qx PURRLOR_STREAMS_START=on "$WORK/env2" && grep -qx COMPOSE_PROFILES=streams "$WORK/env2"'
 
 # --- beside the Purrlor before this one ----------------------------------------------------------
@@ -242,6 +252,11 @@ again SETUP_RTC_TCP=17981 SETUP_RTC_UDP=7982
 check "a port that is taken" '[ $code -ne 0 ] && grep -q "Port 7982 is taken" <<<"$out"'
 again SETUP_RTC_TCP=17981 SETUP_WEBRTC_PORT=18190
 check "ports of one's choice, for a router that has given the usual ones away" '[ $code -eq 0 ] && at PURRLOR_RTC_TCP=17981 && at PURRLOR_WEBRTC_PORT=18190 && grep -q "17981/tcp 7983/udp 1936/tcp 18190/udp" <<<"$out"'
+printf 'rtc:\n  udp_port: 7882\n# turn:\n#   enabled: true\nlogging:\n  enabled: true\n' > "$OLD/deploy/livekit.yaml"; beside SETUP_ROOM=skip
+check "no relay for calls, as today's has none" '[ $code -eq 0 ] && ! grep -q PURRLOR_TURN "$WORK/env7"'
+printf 'turn:\n  enabled: true\n  udp_port: 3478\nkeys:\n' > "$OLD/deploy/livekit.yaml"; beside SETUP_ROOM=skip
+check "one if today's has one, at a port of its own" '[ $code -eq 0 ] && at PURRLOR_TURN_UDP=3479 && ! grep -q "PURRLOR_TURN=." "$WORK/env7"'
+rm "$OLD/deploy/livekit.yaml"
 beside SETUP_ROOM=skip SETUP_CALLS_DOMAIN=livekit.purr.example; check "not today's name for calls" '[ $code -ne 0 ] && grep -q "has its calls" <<<"$out"'
 beside SETUP_ROOM=skip SETUP_ORIGIN=purr.two.example; check "nor its address" '[ $code -ne 0 ] && grep -q "leads to the old one until the switch" <<<"$out"'
 cat > "$STUBS/du" <<'FAKE'
@@ -297,7 +312,7 @@ rm "$WORK/volumes" "$WORK/label"; rm -f "${BIN:?}"/purrlor*; rm -rf "$REPO/deplo
 out="$(PURRLOR_ENV_FILE="$WORK/env4" "$REPO/deploy/purrlor" doctor 2>&1 </dev/null)"
 check "the live connection and calls are there" 'grep -q "ok   the live connection" <<<"$out" && grep -q "ok   calls (wss://talk.home.example)" <<<"$out"'
 out="$(PURRLOR_ENV_FILE="$WORK/env4" LIVE=400 CALLS_SAY="<title>401 Unauthorized</title>" "$REPO/deploy/purrlor" doctor 2>&1 </dev/null)"; code=$?
-check "a proxy that passes on only pages, and calls that lead to another site" '[ $code -ne 0 ] && grep -q "FAIL the live connection" <<<"$out" && grep -q "FAIL calls" <<<"$out" && grep -q "deploy/nginx.conf" <<<"$out"'
+check "a proxy that passes on only pages, and calls that lead to another site" '[ $code -ne 0 ] && grep -q "FAIL the live connection" <<<"$out" && grep -q "FAIL calls.*: .*another site" <<<"$out" && grep -q "deploy/nginx.conf" <<<"$out"'
 
 # --- backups -------------------------------------------------------------------------------------
 
@@ -641,6 +656,19 @@ bring "$WORK/old.html"; code=$?
 check "but never over what was written here" '[ $code -eq 0 ] && grep -q "new terms" "$TERMS" && grep -q "stay behind" <<<"$out"'
 check "import.sh does this" 'grep -q "^terms_bring \"\$work/terms.html\"" "$HERE/../deploy/import.sh"'
 
+# --- and its settings ----------------------------------------------------------------------------
+
+mkdir -p "$WORK/came"
+printf '%s\n' MATRIX_MAX_UPLOAD_BYTES=104857600 'WATCH_MAX_VIDEOS="50"' STREAM_MAX_HOURS=1.5 STREAM_MAX_LIVE=5000 STREAM_REPLAY_HOURS=often MATRIX_URL_PREVIEWS=[] OUTBOUND_PROXY=http://me:hush3@proxy.example:3128 DOH_SERVER=x PURRLOR_INSTANCE_NAME= PURRLOR_METRICS_TOKEN=hush MATRIX_BOT_PASSWORD=hush2 MATRIX_ALLOW_REGISTRATION=true > "$WORK/came/env"
+echo PURRLOR_DOMAIN=x.example > "$WORK/came/.env"
+sed -n -e '/^set_env() {/,/^env_here() {/p' -e '/^env_there() {/p' -e '/^say "Settings"/,/^say "Terms/p' "$HERE/../deploy/import.sh" | grep -v '^say ' > "$WORK/came/settings.sh"
+out="$(cd "$WORK/came" && work=$WORK/came sh -eu settings.sh 2>&1)"; code=$?
+check "what was set there is taken" '[ $code -eq 0 ] && grep -qx PURRLOR_UPLOAD_LIMIT=100 "$WORK/came/.env"'
+came() { grep -qxF "$1" "$WORK/came/.env"; }
+check "numbers that the server wouldn't start with are made to fit, or left" 'came PURRLOR_VIDEOS_MOST=50 && came PURRLOR_STREAM_HOURS=2 && came PURRLOR_STREAMS_MOST=100 && ! grep -q REPLAY_HOURS "$WORK/came/.env"'
+check "no previews stay none, and the proxy stays" 'came PURRLOR_LINK_PREVIEWS=off && came PURRLOR_PROXY=http://me:hush3@proxy.example:3128 && ! grep -q "_PROXY is set there\|PREVIEWS is set there" <<<"$out"'
+check "or at least named, and no secret is said" 'grep -q "DOH_SERVER is set there. Nothing" <<<"$out" && grep -q "METRICS_TOKEN is set" <<<"$out" && grep -q "ALLOW_REGISTRATION is set there. What" <<<"$out" && ! grep -q "hush\|INSTANCE_NAME\|BOT" <<<"$out"'
+
 # --- people --------------------------------------------------------------------------------------
 
 export SERVER_UP=1
@@ -655,6 +683,9 @@ run pages hide pepper --yes; code=$?
 check "hiding needs a reason" '[ $code -ne 0 ] && ! grep -q "pages hide" "$LOG"'
 run pages hide pepper --reason spam --yes
 check "and passes it on" 'grep -q "purrlor-server pages hide pepper --reason spam" "$LOG"'
+run pages off pepper --yes; code=$?; check "so does keeping only the page from visitors" '[ $code -ne 0 ] && ! grep -q "pages off" "$LOG"'
+run pages off pepper --reason spam --yes; run pages on pepper
+check "and back" 'grep -q "purrlor-server pages off pepper --reason spam" "$LOG" && grep -q "purrlor-server pages on pepper" "$LOG"'
 out="$(printf 'long enough\n' | "$REPO/deploy/purrlor" user add mochi --admin 2>&1)"
 check "a new account's password goes in on standard input" 'grep -q "purrlor-server account mochi admin" "$LOG" && [ "$(cat "$VOLS/typed")" = "long enough" ] && ! grep -q "long enough" "$LOG"'
 out="$(printf 'short\n' | "$REPO/deploy/purrlor" user add mochi 2>&1)"; code=$?
@@ -695,6 +726,15 @@ ERRORS=9 WEB_ERRORS=3 run alerts check
 check "many errors are told" 'grep -q "the server had many errors" <<<"$out" && ! grep -q "browsers" <<<"$out"'
 run alerts check
 check "and that they stopped" 'grep -q "Fine again" <<<"$out"'
+echo 2 > "$WORK/restarts"; run alerts check
+check "one that crashed, though it runs again" 'grep -q "purrlor crashed and was started again" <<<"$out"'
+run alerts check; check "once" '! grep -q "crashed" <<<"$out"'
+touch -d "20 minutes ago" "$WORK"/state/crashed-*; run alerts check; check "and no longer than that" 'grep -q "Fine again" <<<"$out"'; rm "$WORK/restarts"
+touch "$WORK/state/paused"; CURL_FAILS=1 PURRLOR_ALERT_WAIT=0 run alerts check
+check "nothing while it is stopped on purpose" '! grep -q "answering" <<<"$out"'
+touch -d "3 hours ago" "$WORK/state/paused"; CURL_FAILS=1 PURRLOR_ALERT_WAIT=0 run alerts check
+check "unless that never ended" 'grep -q "the server isn.t answering" <<<"$out"'
+rm "$WORK/state/paused"; run alerts check
 
 MEDIA="$VOLS/$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' "$PURRLOR_ENV_FILE")_media"
 mkdir -p "$MEDIA/ab" "$MEDIA/tmp"; echo meow > "$MEDIA/ab/one"; echo purr > "$MEDIA/ab/two"; echo half > "$MEDIA/tmp/part"

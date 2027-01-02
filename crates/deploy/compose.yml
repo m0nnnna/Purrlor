@@ -17,6 +17,10 @@
 #   PURRLOR_LIVEKIT_IP=203.0.113.7                   this server's public address
 #   PURRLOR_LIVEKIT_SECRET=<something else long>     at least 32 characters
 # Open ports 7881 (TCP) and 7882 (UDP) to the world: sound and pictures don't go through the proxy.
+# For people whose network lets neither through, LiveKit has a relay, which is off unless one of these is there:
+#   PURRLOR_TURN_UDP=3478                            the port the relay listens on: open it too (UDP)
+#   PURRLOR_TURN=turn.test.purr.example              with a name, also as what looks like HTTPS: docs/server.md, "Strict networks"
+#   PURRLOR_TURN_TLS=5349                            where the proxy sends what comes to that name at port 443, without its TLS
 #
 # For live streams, add these and start with: docker compose --profile streams up -d --build (or with both profiles)
 #   PURRLOR_STREAMS=rtmp://test.purr.example/live    what people put into OBS
@@ -27,7 +31,7 @@
 # the server could read the stream key.
 # PURRLOR_UPLINK_MBPS (100 without it) is what the server can send. Viewers get 70% of it, so a stream of 5 Mbps has
 # room for 14. PURRLOR_STREAMS_MOST (2) is how many can be live, PURRLOR_STREAM_KBPS (6000) the most each may send,
-# PURRLOR_REPLAY_HOURS (72) how long replays stay, 0 for none, and PURRLOR_REPLAYS_GB (50) what they may take.
+# PURRLOR_STREAM_HOURS (12) how long one may go on, PURRLOR_REPLAY_HOURS (72) how long replays stay, 0 for none, and PURRLOR_REPLAYS_GB (50) what they may take.
 #
 # PURRLOR_PROXY=http://proxy.example:3128 is for a server that reaches the internet only through a proxy.
 #
@@ -52,6 +56,11 @@ services:
       PURRLOR_BEHIND_PROXY: "on"
       PURRLOR_UPLOAD_LIMIT: ${PURRLOR_UPLOAD_LIMIT:-}
       PURRLOR_VIDEO_LIMIT: ${PURRLOR_VIDEO_LIMIT:-}
+      PURRLOR_VIDEOS_MOST: ${PURRLOR_VIDEOS_MOST:-}
+      # "off": the server never looks at what a link leads to.
+      PURRLOR_LINK_PREVIEWS: ${PURRLOR_LINK_PREVIEWS:-}
+      # So many times more than usual may one address ask for while nobody is signed in there.
+      PURRLOR_PUBLIC_SCALE: ${PURRLOR_PUBLIC_SCALE:-}
       PURRLOR_TERMS: /custom/terms.html
       # How this reaches the internet, if only through a proxy: docs/server.md, "Through a proxy".
       PURRLOR_PROXY: ${PURRLOR_PROXY:-}
@@ -64,6 +73,7 @@ services:
       PURRLOR_LIVEKIT_INSIDE: http://livekit:7880
       PURRLOR_LIVEKIT_KEY: purrlor
       PURRLOR_LIVEKIT_SECRET: ${PURRLOR_LIVEKIT_SECRET:-}
+      PURRLOR_CALLS_START: ${PURRLOR_CALLS_START:-}
       # The same for live streams.
       PURRLOR_STREAMS: ${PURRLOR_STREAMS:-}
       # On or off until an admin says otherwise in the app.
@@ -73,6 +83,7 @@ services:
       PURRLOR_UPLINK_MBPS: ${PURRLOR_UPLINK_MBPS:-}
       PURRLOR_STREAMS_MOST: ${PURRLOR_STREAMS_MOST:-}
       PURRLOR_STREAM_KBPS: ${PURRLOR_STREAM_KBPS:-}
+      PURRLOR_STREAM_HOURS: ${PURRLOR_STREAM_HOURS:-}
       PURRLOR_REPLAY_HOURS: ${PURRLOR_REPLAY_HOURS:-}
       PURRLOR_REPLAYS_GB: ${PURRLOR_REPLAYS_GB:-}
       # Whoever came from the server before this one and signs in for the first time is asked for there.
@@ -107,9 +118,14 @@ services:
         port: 7880
         rtc: { udp_port: ${PURRLOR_RTC_UDP:-7882}, tcp_port: ${PURRLOR_RTC_TCP:-7881}, use_external_ip: false }
         room: { empty_timeout: 10, departure_timeout: 10, max_participants: 50 }
+        # The relay. It tells apps port 443 for the name, whatever tls_port is, so something else has that port and the
+        # certificate. It sends to no private address unless it is told to, and at home LiveKit's own is one.
+        turn: { enabled: ${PURRLOR_TURN_UDP:+true}, udp_port: ${PURRLOR_TURN_UDP:-3478}, domain: "${PURRLOR_TURN:-}", tls_port: ${PURRLOR_TURN:+5349}, external_tls: true, allow_restricted_peer_cidrs: ["${PURRLOR_LIVEKIT_IP:-127.0.0.1}/32"] }
         # How the server hears who comes and goes.
         webhook: { api_key: purrlor, urls: ["http://purrlor:8080/api/v1/voice/news"] }
-    ports: ["${PURRLOR_BIND:-127.0.0.1}:${PURRLOR_LIVEKIT_PORT:-7880}:7880", "${PURRLOR_RTC_TCP:-7881}:${PURRLOR_RTC_TCP:-7881}", "${PURRLOR_RTC_UDP:-7882}:${PURRLOR_RTC_UDP:-7882}/udp"]
+    ports: ["${PURRLOR_BIND:-127.0.0.1}:${PURRLOR_LIVEKIT_PORT:-7880}:7880", "${PURRLOR_RTC_TCP:-7881}:${PURRLOR_RTC_TCP:-7881}", "${PURRLOR_RTC_UDP:-7882}:${PURRLOR_RTC_UDP:-7882}/udp",
+      # The relay's. Without it, any port of this machine that is free, which only the machine itself reaches and nothing answers.
+      "${PURRLOR_TURN_UDP:-127.0.0.1:}:${PURRLOR_TURN_UDP:-3478}/udp", "${PURRLOR_TURN_TLS:+${PURRLOR_BIND:-127.0.0.1}:}${PURRLOR_TURN_TLS:-127.0.0.1:}:5349"]
   mediamtx:
     profiles: [streams]
     image: bluenviron/mediamtx:1.23.0

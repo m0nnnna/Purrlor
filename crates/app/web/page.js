@@ -998,6 +998,7 @@ window.purrlor = (() => {
         at: counted(line.at), by: worded(line.by, 200), me: line.me === true, text: worded(line.text, 60_000),
         files: listed(line.files).slice(0, 10).map((one) => ({ name: worded(one.name, 200) || 'file', type: worded(one.type, 100), from: counted(one.from), size: counted(one.size) })),
         lost: listed(line.lost).slice(0, 10).map((name) => worded(name, 200)),
+        reacted: listed(line.reacted).slice(0, 20).map((one) => [worded(listed(one)[0], 64), listed(listed(one)[1]).slice(0, 100).map((name) => worded(name, 200))]).filter(([what]) => what),
       }));
       const pieces = [];
       let bytes = 0;
@@ -1837,6 +1838,50 @@ window.purrlor = (() => {
     } catch {}
   };
   const reports = (on) => putBy('reports', on ? null : 'off');
+  /** What was chosen in the old app in this browser, as notes of this one, and the rooms and categories it is about. */
+  function oldChoices() {
+    const read = (name) => {
+      try {
+        return JSON.parse(stored(name)) ?? {};
+      } catch {
+        return {};
+      }
+    };
+    const notes = [];
+    const note = (name, text) => text && notes.push([name, text]);
+    const percent = (loud) => (loud >= 0 && loud <= 1 ? Math.round(loud * 100) : undefined);
+    const audio = read('nekous_audio_settings');
+    if (stored('nekous_audio_settings')) {
+      note('sounds', [String(audio.messageSoundStyle ?? ''), percent(audio.messageSoundVolume), audio.messageSentSound === false && '-sent', audio.messageReceivedSound === false && '-received', audio.messageReceivedOnlyAway === true && 'away'].filter((part) => part || part === 0).join(' '));
+    }
+    const text = (what) => (typeof what === 'string' && what ? what : undefined);
+    const yes = (what) => (typeof what === 'boolean' ? what : undefined);
+    const loud = (name) => percent(Number(stored(name) || undefined));
+    // What isn't there stays as it is here: JSON leaves it out.
+    const voice = JSON.stringify({
+      input: text(audio.inputDeviceId), output: text(audio.outputDeviceId), echo: yes(audio.echoCancellation), noise: yes(audio.noiseSuppression), gain: yes(audio.autoGainControl), loud: percent(audio.outputVolume),
+      talk: stored('nekous_ptt_enabled') === 'true' || undefined, key: text(stored('nekous_ptt_key')), mute: text(stored('nekous_mute_key')), deafen: text(stored('nekous_deafen_key')),
+      sound: stored('purrlor_screen_share_system_audio') === 'true' || undefined, film: loud('nekous_watch_together_volume'), music: loud('nekous_listen_together_volume'),
+    });
+    if (voice !== '{}') note('voice', voice);
+    const [shuffle, repeat] = [stored('nekous_music_shuffle') === '1', stored('nekous_music_repeat')];
+    if (shuffle || repeat) note('music', `${shuffle ? 'shuffled' : 'ordered'} ${/^(all|one)$/.test(repeat) ? repeat : 'off'} 100`);
+    if (stored('nekous_ticker') === 'off') note('ticker', 'off');
+    if (stored('nekous_page_effects_off') === '1') note('no effects', '1');
+    if (stored('nekous_member_list_hidden') === 'true') note('members', 'hidden');
+    if (stored('nekous_install_hint_dismissed') === '1') note('install hint', 'gone');
+    if (stored('nekous_error_reports_off') === '1') {
+      note('reports', 'off');
+      reports(false);
+    }
+    const names = (all) => listed(all).filter((name) => typeof name === 'string');
+    const folded = [];
+    try {
+      const start = 'nekous_collapsed_categories:';
+      for (const key of Object.keys(localStorage)) if (key.startsWith(start)) folded.push([key.slice(start.length), names(read(key))]);
+    } catch {}
+    return JSON.stringify({ notes, nsfw: names(read('nu.nsfwAccepted')), folded });
+  }
   const looks = { theme: '', accent: '', drawing: null, density: null };
   /** A look of one's own (themes.js), as a style sheet after all others. */
   let worn = null;
@@ -2139,6 +2184,21 @@ window.purrlor = (() => {
     await subscription.unsubscribe();
   }
 
+  /**
+   * Whoever had the old app push to this browser still has the permission and its subscription, which leads nowhere
+   * now. They go on here without being asked again, once.
+   */
+  async function fromOld() {
+    const name = (person) => person.split(':')[0];
+    if (stored('notify') || stored('old-notify') || !stored('nekous_user_id') || name(stored('nekous_user_id')) !== name(person) || Notification.permission !== 'granted') return;
+    const had = await (await registered())?.pushManager?.getSubscription();
+    putBy('old-notify', 'taken');
+    if (!had) return;
+    choose(true);
+    report();
+    await resubscribe();
+  }
+
   function notices(who, tell) {
     person = who;
     watcher = tell;
@@ -2149,6 +2209,7 @@ window.purrlor = (() => {
     addEventListener('focus', again);
     report();
     if (state() === 'on') resubscribe();
+    else fromOld().catch((error) => console.info('notifications stay off:', error.message));
     return () => {
       navigator.serviceWorker?.removeEventListener('message', heard);
       removeEventListener('focus', again);
@@ -2525,5 +2586,5 @@ window.purrlor = (() => {
     stops.delete(number);
   }
 
-  return { listen, stop, install, badge, sharePut, sharedFile, unshare, onKeys, tune, reports, recorded, speak, speakFrom, carry, unpick, cropped, bringPiece, bringFile, bringMoved, dropMoved, oldSession, oldTaken, isOld, upload, still, source, sound, ring, pauseStory, insert, complete, findEmoji, near, bottom, reach, show, focus, follow, enter, top: toTop, grow, fill, put, raise, go, back, title, look, wear, undress, copy, hold, call, lookAround, early, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, together, whole, download, saveText, tellTabs, persist, terms };
+  return { listen, stop, install, badge, sharePut, sharedFile, unshare, onKeys, tune, reports, oldChoices, recorded, speak, speakFrom, carry, unpick, cropped, bringPiece, bringFile, bringMoved, dropMoved, oldSession, oldTaken, isOld, upload, still, source, sound, ring, pauseStory, insert, complete, findEmoji, near, bottom, reach, show, focus, follow, enter, top: toTop, grow, fill, put, raise, go, back, title, look, wear, undress, copy, hold, call, lookAround, early, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, together, whole, download, saveText, tellTabs, persist, terms };
 })();

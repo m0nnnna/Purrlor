@@ -23,6 +23,8 @@ pub struct Config {
     /// Whether calls and streams are on until an admin says otherwise in the app, where there is what they need.
     pub calls_on: bool,
     pub streams_on: bool,
+    /// Whether the server looks at what links lead to, until an admin says otherwise in the app.
+    pub previews_on: bool,
     /// Without it there are no live streams.
     pub streams: Option<Mediamtx>,
     /// The folder with the web app, if this server is to serve it.
@@ -117,6 +119,8 @@ pub struct Limits {
     pub upload: u64,
     /// The largest file of a video post, which may be more.
     pub video: u64,
+    /// The most videos one person may have.
+    pub videos: u32,
     /// Bytes uploaded a second per person, and how many at once.
     pub uploads: (f64, f64),
     /// Searches a second per person, and how many at once.
@@ -152,6 +156,7 @@ impl Default for Limits {
             reads: (10.0, 50.0),
             upload: 100 * 1024 * 1024,
             video: 500 * 1024 * 1024,
+            videos: purrlor_protocol::MAX_VIDEOS as u32,
             // A gigabyte at once, and then about that much an hour.
             uploads: (300_000.0, 1024.0 * 1024.0 * 1024.0),
             searches: (1.0, 10.0),
@@ -225,6 +230,7 @@ impl Config {
                 set.bitrate = number("PURRLOR_STREAM_KBPS", set.bitrate.into(), 100_000)?.max(500) as u32;
                 set.uplink = number("PURRLOR_UPLINK_MBPS", set.uplink.into(), 100_000)?.max(1) as u32;
                 set.most = number("PURRLOR_STREAMS_MOST", set.most as u64, 100)?.max(1) as usize;
+                set.longest = Duration::from_secs(number("PURRLOR_STREAM_HOURS", 12, 720)?.max(1) * 60 * 60);
                 set.keep = Duration::from_secs(number("PURRLOR_REPLAY_HOURS", 72, 24 * 365)? * 60 * 60);
                 set.room = number("PURRLOR_REPLAYS_GB", 50, 100_000)? << 30;
                 Some(set)
@@ -241,6 +247,7 @@ impl Config {
             streams,
             calls_on: !off("PURRLOR_CALLS_START")?,
             streams_on: !off("PURRLOR_STREAMS_START")?,
+            previews_on: !off("PURRLOR_LINK_PREVIEWS")?,
             domain: need("PURRLOR_DOMAIN")?.to_lowercase(),
             origin,
             sign_up: on("PURRLOR_SIGN_UP")?,
@@ -251,7 +258,18 @@ impl Config {
                     None => Ok(None),
                     Some(said) => said.parse::<u64>().ok().filter(|most| (1..=4096).contains(most)).map(|most| Some(most * 1024 * 1024)).ok_or(format!("{name} is a number of megabytes, at most 4096")),
                 };
-                Limits::sized(megabytes("PURRLOR_UPLOAD_LIMIT")?, megabytes("PURRLOR_VIDEO_LIMIT")?)
+                let number = |name: &str, usual: u32, most: u32| match get(name) {
+                    None => Ok(usual),
+                    Some(said) => said.parse().ok().filter(|said| (1..=most).contains(said)).ok_or(format!("{name} is a number from 1 to {most}")),
+                };
+                let mut limits = Limits::sized(megabytes("PURRLOR_UPLOAD_LIMIT")?, megabytes("PURRLOR_VIDEO_LIMIT")?);
+                limits.videos = number("PURRLOR_VIDEOS_MOST", limits.videos, 100_000)?;
+                // Where many visitors share one address, or the proxy in front doesn't say whose it is.
+                let more = f64::from(number("PURRLOR_PUBLIC_SCALE", 1, 1000)?);
+                for (second, once) in [&mut limits.public_pages, &mut limits.public_files] {
+                    (*second, *once) = (*second * more, *once * more);
+                }
+                limits
             },
             media: need("PURRLOR_MEDIA")?.into(),
             web: get("PURRLOR_WEB").map(Into::into),

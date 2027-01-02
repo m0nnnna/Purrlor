@@ -11,7 +11,7 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
-use purrlor_protocol::{Address as Opens, Addresses, Badge, Code, Embed, File, Id, POSTS, Page, PageBlock, PageStyle, Person, Post, Profile, PublicPosts, PublicProfile, PublicStreams, Online, Shows, Stream, decode, is_hash, shows};
+use purrlor_protocol::{Address as Opens, Addresses, Badge, Code, Embed, File, Id, POSTS, Page, PageBlock, PageStyle, Person, Post, Profile, PublicPosts, PublicProfile, PublicStreams, Online, Shows, Stream, VideoList, decode, is_hash, shows};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgConnection, types::Uuid};
 
@@ -34,10 +34,12 @@ macro_rules! public {
 /// server's people have switched on isn't known here, so theirs are never shown.
 macro_rules! opted_in {
     () => {
-        "a.server is null and a.public_page and not a.public_hidden and a.gone is null"
+        "a.server is null and a.public_page and not a.public_hidden and not a.page_shut and a.gone is null"
     };
 }
 
+/// As many videos of a list on a page a visitor gets.
+const LISTED: usize = 12;
 /// How long anything may keep a public file.
 const FILE_AGE: u32 = 600;
 /// How long an address in an answer is good for. It is checked each time it is used, whatever this says.
@@ -235,6 +237,28 @@ async fn found(app: &App, db: &mut PgConnection, name: &str) -> Result<Found> {
     Ok(found.ok_or(Code::NotFound)?)
 }
 
+/// Puts the lists of videos back on a page for visitors, with those of its owner's that anyone may see and no more of
+/// each than a list shows at first, and gives these.
+async fn listed(app: &App, db: &mut PgConnection, owner: Id, lists: Vec<Vec<VideoList>>, page: &mut Page) -> Result<Vec<Post>> {
+    let all: Vec<Uuid> = lists.iter().flatten().flat_map(|list| &list.posts).map(|post| post.0).collect();
+    if all.is_empty() {
+        return Ok(Vec::new());
+    }
+    let seen: HashSet<Id> = sqlx::query_scalar::<_, Uuid>(concat!("select p.id from posts p where p.id = any($1) and p.account = $2 and p.title is not null and ", public!()))
+        .bind(&all).bind(owner.0).fetch_all(&mut *db).await?.into_iter().map(Id).collect();
+    let mut wanted = HashSet::new();
+    let blocks = page.0.iter_mut().filter_map(|block| match block { PageBlock::Videos { lists, .. } => Some(lists), _ => None });
+    for (block, mut lists) in blocks.zip(lists) {
+        for list in &mut lists {
+            list.posts = list.posts.iter().filter(|post| seen.contains(post)).take(LISTED).copied().collect();
+            wanted.extend(list.posts.iter().map(|post| post.0));
+        }
+        lists.retain(|list| !list.posts.is_empty());
+        *block = lists;
+    }
+    open(app, db, &wanted.into_iter().collect::<Vec<_>>()).await
+}
+
 async fn shown(app: &App, db: &mut PgConnection, name: &str) -> Result<PublicProfile> {
     let row = found(app, db, name).await?;
     let banner: Option<File> = row.banner.and_then(|bytes| decode(&bytes).ok());
@@ -243,13 +267,21 @@ async fn shown(app: &App, db: &mut PgConnection, name: &str) -> Result<PublicPro
     let mut pinned = open(app, db, row.pinned.as_slice()).await?.pop().map(|post| Box::new(Post { pinned: true, ..post }));
     let worn = dress(app, db, std::iter::once(&mut person).chain(writers(pinned.as_deref_mut()))).await?;
     let (page, style) = pages::read(row.page, row.style);
+    let mature = page.mature();
+    let lists: Vec<Vec<VideoList>> = page.0.iter().filter_map(|block| match block { PageBlock::Videos { lists, .. } => Some(lists.clone()), _ => None }).collect();
     let mut page = page.for_visitors();
     pages::fill(app, db, person.account, None, &mut page).await?;
+    let videos = listed(app, db, person.account, lists, &mut page).await?;
     let (mut files, query) = (Files::default(), format!("of={}", person.name.trim_start_matches('@').split(':').next().unwrap_or_default()));
     files.add(&person.avatar, &query);
     files.files(&banner, &query);
-    pinned.iter().for_each(|post| files.post(post));
+    pinned.iter().map(|post| &**post).chain(&videos).for_each(|post| files.post(post));
     files.files(page.files().chain(style.as_deref().and_then(PageStyle::picture)), &query);
+    let written = pages::emotes_of(&page);
+    if !written.is_empty() {
+        let shown: Vec<String> = sqlx::query_scalar("select hash from profile_media where account = $1 and hash = any($2) and not members").bind(person.account.0).bind(written).fetch_all(&mut *db).await?;
+        files.add(&shown.iter().map(|hash| app.media_name(hash)).collect::<Vec<_>>(), &query);
+    }
     for block in &page.0 {
         if let PageBlock::Friends { people, .. } = block {
             for friend in people {
@@ -258,7 +290,7 @@ async fn shown(app: &App, db: &mut PgConnection, name: &str) -> Result<PublicPro
         }
     }
     let profile = Profile { person, bio: row.bio.unwrap_or_default(), color: row.color.unwrap_or_default(), banner, page, style, brought: false, hidden: false, following: false, followers: None, follows: None, waiting: false, pinned };
-    Ok(PublicProfile { profile, worn, files: files.done() })
+    Ok(PublicProfile { profile, videos, mature, worn, files: files.done() })
 }
 
 /// `GET /api/v1/public/profiles/<name>`
@@ -461,14 +493,16 @@ pub async fn page(app: &App, folder: &Path, address: &str, link: Link) -> Result
 
 // Their own switch.
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, FromRow)]
 pub struct Switch {
     on: bool,
+    /// Whether an admin says no, whatever this says.
+    #[serde(default)]
+    shut: bool,
 }
 
 pub async fn switch(State(app): State<App>, SignedIn(who): SignedIn) -> Result<Json<Switch>> {
-    let on = sqlx::query_scalar("select public_page from accounts where id = $1").bind(who.account.0).fetch_one(&app.db).await?;
-    Ok(Json(Switch { on }))
+    Ok(Json(sqlx::query_as("select public_page as \"on\", page_shut or public_hidden as shut from accounts where id = $1").bind(who.account.0).fetch_one(&app.db).await?))
 }
 
 pub async fn set_switch(State(app): State<App>, SignedIn(who): SignedIn, Json(new): Json<Switch>) -> Result<StatusCode> {

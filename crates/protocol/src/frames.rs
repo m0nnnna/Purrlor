@@ -111,7 +111,7 @@ impl Default for Status {
     }
 }
 
-pub const MAX_STATUS: usize = 100;
+pub const MAX_STATUS: usize = 256;
 pub const MAX_TYPING: usize = 30;
 
 /// How someone is at this moment.

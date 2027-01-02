@@ -39,7 +39,7 @@ its calls are at `calls-purr.example`. What is said to be there after each step 
 
 - **Two DNS records**, for `new.purr.example` and `calls-purr.example`, to where `purr.example` leads, and **a certificate** on nginx that covers both.
 - **The router** forwards these to the server, beside today's 7881 and 7882: **7981/tcp and 7982/udp** (calls), **1936/tcp** (OBS) and **8190/udp**
-  (streams from a browser). If it sends one of them to another machine, such as a test server, choose another: step 3 says how. Each
+  (streams from a browser). If today's has a relay for calls (`turn:` in its `deploy/livekit.yaml`), the new one gets one too: **3479/udp**. If it sends one of them to another machine, such as a test server, choose another: step 3 says how. Each
   has the same number on both sides.
 - **Room** on the server: about five times what today's Purrlor holds, and 3 GB. Step 3 measures it, and stops if it isn't there.
 - **Who you are on today's Purrlor**: that name becomes the admin.
@@ -84,8 +84,8 @@ sudo SETUP_IMAGES=/mnt/deploy/purrlor-rust bash /opt/purrlor-next/crates/deploy/
 
 It finds today's Purrlor and takes ports of its own. It asks whether an old Purrlor will be brought over (**yes**), the server's name (**`purr.example`**, which
 can't be changed later), the address to try it at (`new.purr.example`), HTTPS (**front**), the address nginx reaches this machine at (it suggests today's), calls and
-their name, the public address, a relay, and nightly backups (**no** for now). It makes **no account**: one with a name that somebody has on today's would be in the way of theirs, and
-then nothing can be brought over. If a port is given away on the router, put `SETUP_RTC_TCP=17981`, `SETUP_RTC_UDP=`, `SETUP_RTMP_PORT=` or `SETUP_WEBRTC_PORT=` before `bash`; it can be run again with them.
+their name, the public address, a relay for calls (it suggests what today's has; `none` for its name unless you want what [server.md](server.md), "Strict networks", says), a relay between servers, and nightly backups (**no** for now). It makes **no account**: one with a name that somebody has on today's would be in the way of theirs, and
+then nothing can be brought over. If a port is given away on the router, put `SETUP_RTC_TCP=17981`, `SETUP_RTC_UDP=`, `SETUP_RTMP_PORT=`, `SETUP_WEBRTC_PORT=` or `SETUP_TURN_UDP=` before `bash`; it can be run again with them.
 
 Without the folder, leave `SETUP_IMAGES` out and answer `edge`: then the image comes from GitHub, if it is built and public. Nothing is ever built
 on a machine that today's Purrlor runs on unless one says so.
@@ -214,7 +214,7 @@ If the new one gets a machine of its own, everything is the same but for this:
 - Step 3, on the new machine: `setup.sh` can't find today's Purrlor, so say **yes** when it asks whether one will be brought over, and give the address at which nginx reaches today's machine when it asks for that
   (`SETUP_OLD=yes SETUP_OLD_AT=192.0.2.10`). That is `BIND_ADDR` in today's `.env`, and can't be `127.0.0.1`.
 - Steps 5 and 7: copy the backup over first (`scp`), and import it from there. The old server's image has to be as new as today's or newer, which it is unless you set `OLD_IMAGE`.
-- The ports are the usual ones (7881, 7882, 1935, 8189), and one router can send each only to one machine. While today's has calls, take others: `SETUP_RTC_TCP=7981 SETUP_RTC_UDP=7982`.
+- The ports are the usual ones (7881, 7882, 1935, 8189), and one router can send each only to one machine. While today's has calls, take others: `SETUP_RTC_TCP=7981 SETUP_RTC_UDP=7982`, and `SETUP_TURN=yes SETUP_TURN_UDP=3479` if today's has a relay for calls, which `setup.sh` can't see here.
 - Only nginx's machine should reach the ports that it sends to, on both.
 
 **What goes on working by itself.** People sign in with the name and password they had. Links that were shared lead to
@@ -223,7 +223,10 @@ managers can delete. A link to a video, an album, a song or a kind of commission
 apps people have open the new Purrlor in their window, since they only show what the server serves; the new apps are
 separate downloads until the release that replaces them.
 
-**What people have to do again:** turn on notifications, in the browser and in the apps, and set up the second step.
+What was chosen in one browser only comes along too, the first time the new one is opened in it: docs/importing.md, "What was kept in the browser". Notifications
+go on in a browser that had them, if its person is signed in there.
+
+**What people have to do again:** turn on notifications in the apps, and set up the second step.
 
 ## The way back
 

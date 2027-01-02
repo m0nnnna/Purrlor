@@ -1812,6 +1812,7 @@ const parts = {
     await phone.getByRole('heading', { name: 'Welcome' }).waitFor();
     await phone.getByText('Sign in to read and sign this guestbook.').waitFor();
     assert.equal(await phone.locator('.pieces li').count(), 1, 'nothing mature for people who aren\'t signed in');
+    await phone.getByText('1 mature picture on this page is hidden unless you’re signed in.').waitFor({ state: 'attached' });
     assert.equal(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await shot(phone, 'page-phone');
 
@@ -2294,6 +2295,16 @@ const parts = {
     await card(mochi, 'How I draw').waitFor();
     await mochi.getByText('Commissions: closed').first().waitFor();
     await mochi.getByText('campion (others see “Client”)').waitFor();
+    // People who aren't signed in see the videos that are for everyone too, and can watch them.
+    sql("update accounts set public_page = true where name = 'larkspur'");
+    const visitor = await device('larkspur-visitor');
+    await visitor.goto(`${origin}/u/larkspur`);
+    const listed = visitor.locator('.video-list').filter({ has: visitor.locator('h4', { hasText: 'Lessons' }) });
+    await listed.locator('.video-card', { hasText: 'How I draw' }).waitFor();
+    assert.equal(await visitor.title(), 'larkspur on Purrlor');
+    await listed.getByRole('link', { name: 'How I draw' }).click();
+    await visitor.locator('video').waitFor();
+    await visitor.context().close();
 
     // The client may be named, and is told when they open again.
     await pepper.goto(`${origin}/u/larkspur`);
@@ -4534,7 +4545,7 @@ const parts = {
     const long = Array.from({ length: 2450 }, (_, n) => ({ at: at + n * 60_000, by: n % 7 > 3 ? 'Bramble' : 'Fern', ...(n % 7 > 3 && { me: true }), text: `Line ${n} of the long talk` }));
     const talks = [
       { name: 'Fern', dm: true, people: ['Fern'], messages: [
-        { at, by: 'Fern', text: 'Where is the **acorn**?' },
+        { at, by: 'Fern', text: 'Where is the **acorn**?', reacted: [['🌰', ['Bramble', 'Fern']]] },
         { at: at + 1000, by: 'Bramble', me: true, text: '> Fern: Where is the **acorn**?\nUnder the stone', files: [place(0, 'map.png', 'image/png')] },
         { at: at + day, by: 'Fern', text: '', files: [place(1, 'notes.txt', 'text/plain')] },
         { at: at + day + 1000, by: 'Fern', text: 'And these', files: [place(2, 'torn.png', 'image/png')], lost: [] },
@@ -4603,6 +4614,7 @@ const parts = {
     await button(page, 'Save notes.txt').click();
     assert.equal(readFileSync(await (await saving).path(), 'utf8'), 'not a picture at all');
     assert.equal(await page.locator('.piece .day').count(), 2);
+    await page.locator('.piece .reaction[title="Bramble, Fern"]', { hasText: '🌰 2' }).waitFor();
     await shot(page, 'old-talk');
     // A long one, from its end back to its start, without a gap.
     await talk('Den: secrets');
@@ -6663,6 +6675,131 @@ const parts = {
     await boss.getByRole('dialog', { name: 'Delete what is taken down?' }).getByRole('button', { name: 'Delete for good' }).click();
     await boss.getByText('deleted for good').waitFor();
     assert.equal(await gone(), 404);
+  },
+
+  // Who comes to the sign-in page sees what people post, and who used the old app in this browser finds what they chose there.
+  async newcomers() {
+    const junebug = await signUp('junebug');
+    await makeSpace(junebug, 'Jungle');
+    const space = new URL(junebug.url()).pathname.split('/')[2];
+    sql(`insert into channels (id, space, name, position, kind) values (gen_random_uuid(), '${space}', 'Old things', 8, 'category');
+      insert into channels (id, space, name, position, kind, parent) select gen_random_uuid(), space, 'attic', 9, 'text', id from channels where space = '${space}' and kind = 'category';
+      update channels set nsfw = true where space = '${space}' and name = 'attic'`);
+    const [category, attic] = ['Old things', 'attic'].map((name) => sql(`select id from channels where space = '${space}' and name = '${name}'`));
+    await junebug.goto(`${origin}/everyone`);
+    await write(junebug, 'Junebug berries are ripe', 'Everyone');
+    await eventually(() => sql("select count(*) from posts where text = 'Junebug berries are ripe'") === '1', 'posted');
+
+    const page = await device('junebug-again');
+    // What the old app kept in this browser. Its rooms have other names here, which the server works out from theirs.
+    await page.context().addInitScript(([space]) => {
+      if (localStorage.getItem('nekous_density')) return;
+      const had = {
+        nekous_density: 'comfortable', nekous_ticker: 'off', nekous_mute_key: 'Ctrl+KeyM', nekous_ptt_enabled: 'true', nekous_ptt_key: 'Mouse4', nekous_member_list_hidden: 'true', nekous_listen_together_volume: '0.25',
+        nekous_audio_settings: JSON.stringify({ messageSoundStyle: 'glass', messageSoundVolume: 0.2, messageSentSound: false, outputVolume: 0.5, noiseSuppression: false }),
+        'nu.nsfwAccepted': '["!attic:old.example"]', 'nekous_collapsed_categories:!jungle:old.example': '["things"]',
+      };
+      for (const [name, text] of Object.entries(had)) localStorage.setItem(name, text);
+    }, [space]);
+    const asked = [];
+    await page.route('**/api/v1/auth/brought', async (route) => {
+      asked.push(...route.request().postDataJSON().things);
+      const answer = await route.fetch();
+      assert.equal((await answer.json()).length, 3);
+      await route.fulfill({ json: [attic, space, category] });
+    });
+    // The form is there before the posts are, and stays where it is when they come.
+    let go;
+    const held = new Promise((done) => (go = done));
+    await page.route('**/api/v1/public/feed', async (route) => {
+      await held;
+      await route.continue();
+    });
+    await page.goto(origin);
+    await field(page, 'Name').fill('junebug');
+    // Its card glides in first.
+    await page.locator('.gate .card').evaluate((card) => Promise.all(card.getAnimations().map((one) => one.finished)).then(() => {}));
+    const before = await field(page, 'Name').boundingBox();
+    assert.equal(await page.locator('.newest').count(), 0);
+    go();
+    const newest = page.getByRole('region', { name: 'What people are posting' });
+    await newest.locator('article.post', { hasText: 'Junebug berries are ripe' }).waitFor();
+    assert.deepEqual(await field(page, 'Name').boundingBox(), before, 'the form stays');
+    assert(await newest.locator('article.post').count() <= 8);
+    await shot(page, 'newest-posts');
+    await page.setViewportSize({ width: 360, height: 740 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await newest.getByRole('link', { name: 'See them all' }).scrollIntoViewIfNeeded();
+    await shot(page, 'newest-posts-phone');
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await newest.getByRole('link', { name: 'See them all' }).click();
+    await page.getByRole('heading', { name: 'Public posts' }).waitFor();
+    assert.equal(new URL(page.url()).pathname, '/everyone');
+    await button(page, 'Sign in').first().click();
+    assert.equal(await page.locator('.newest').count(), 0, 'not for whoever comes from there');
+
+    await field(page, 'Name').fill('junebug');
+    await field(page, 'Password').fill(password);
+    await page.locator('button.main', { hasText: 'Sign in' }).click();
+    await page.locator('.shell').waitFor();
+    assert.deepEqual(asked, ['!attic:old.example', '!jungle:old.example', '!jungle:old.example category things']);
+    await page.goto(`${origin}/s/${space}/${attic}`);
+    await page.getByPlaceholder('Message #attic').waitFor();
+    assert.equal(await page.locator('.nsfw-door').count(), 0, 'they had been asked there');
+    await page.locator('.channels', { hasText: 'Old things' }).waitFor();
+    await page.goto(`${origin}/s/${space}`);
+    await page.getByPlaceholder('Message #general').waitFor();
+    assert.equal(await page.locator('.channels').getByText('attic').count(), 0, 'folded');
+    assert.equal(await button(page, 'Members').getAttribute('aria-pressed'), 'false');
+    await you(page, 'Settings');
+    await page.getByRole('tab', { name: 'Notifications' }).click();
+    assert.equal(await page.getByRole('switch', { name: /Show what's new along the bottom/ }).isChecked(), false);
+    await page.locator('.dialog select', { hasText: 'Marimba' }).waitFor();
+    assert.equal(await page.locator('.dialog select', { hasText: 'Marimba' }).inputValue(), 'glass');
+    await page.locator('.dialog select', { hasText: 'Marimba' }).selectOption('pop');
+    await page.keyboard.press('Escape');
+    // Once: what is chosen here from now on counts.
+    await button(page, 'Members').click();
+    await wait(1500);
+    await page.reload();
+    await page.getByPlaceholder('Message #general').waitFor();
+    assert.equal(await button(page, 'Members').getAttribute('aria-pressed'), 'true');
+    await you(page, 'Settings');
+    await page.getByRole('tab', { name: 'Notifications' }).click();
+    await page.locator('.dialog select', { hasText: 'Marimba' }).waitFor();
+    assert.equal(await page.locator('.dialog select', { hasText: 'Marimba' }).inputValue(), 'pop');
+    await page.keyboard.press('Escape');
+
+    // Notifications go on in a browser that had them from the old app: its permission is there, and so is what it had asked its
+    // push service for, which is of no use here.
+    const told = await device('junebug-told', { on: await wholeBrowser(), permissions: ['notifications'] });
+    await told.context().addInitScript(() => {
+      localStorage.setItem('nekous_user_id', '@junebug:old.example');
+      const made = (endpoint, options) => ({ endpoint, options, toJSON: () => ({ endpoint, keys: { p256dh: 'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4', auth: 'BTBZMqHH6r4Tts7J_aSIgg' } }), unsubscribe: async () => !(window.now = null) });
+      window.now = made('http://cats.test/old', { applicationServerKey: new Uint8Array([4, 2]).buffer });
+      PushManager.prototype.getSubscription = async () => window.now;
+      PushManager.prototype.subscribe = async (options) => (window.now = made('http://cats.test/newcomer', options));
+    });
+    await told.goto(origin);
+    await told.evaluate(() => navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready).then(() => {}));
+    await field(told, 'Name').fill('junebug');
+    await field(told, 'Password').fill(password);
+    await told.locator('button.main', { hasText: 'Sign in' }).click();
+    await told.locator('.shell').waitFor();
+    await eventually(() => sql("select count(*) from push_subscriptions where endpoint = 'http://cats.test/newcomer'") === '1', 'told by the new one');
+    await you(told, 'Settings');
+    await told.getByRole('tab', { name: 'Notifications' }).click();
+    assert.equal(await told.getByRole('switch', { name: 'Notify me on this device' }).isChecked(), true);
+    await told.context().close();
+
+    // Who signs up can look at the password they typed: nobody can mail them another.
+    const jasmine = await device('jasmine');
+    await jasmine.goto(origin);
+    await button(jasmine, 'Make an account').click();
+    await field(jasmine, 'Password').fill('sweet tea leaves');
+    await jasmine.getByLabel('Show what I typed').check();
+    assert.equal(await field(jasmine, 'Password').getAttribute('type'), 'text');
+    assert.equal(await field(jasmine, 'Password').inputValue(), 'sweet tea leaves');
   },
 
   async nsfw() {

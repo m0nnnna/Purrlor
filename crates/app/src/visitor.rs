@@ -4,10 +4,11 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
+use serde_json::json;
 use purrlor_core::{now, protocol::{Code, Feed, Id, Post, Profile, PublicPosts, PublicProfile, PublicStreams}};
 
 use crate::{
-    card::Card, everyone::wear, files::{self, Viewer}, host, live::{self, Lists}, people, profile::{Banner, OnAir, ShareButton, colour}, sign_in::SignIn, social::{self, Closed, Face, OnlineNow, Visitor, called, get},
+    card::Card, everyone::wear, files::{self, Viewer}, host, lists::Given, live::{self, Lists}, page, people, profile::{Banner, OnAir, ShareButton, colour}, sign_in::SignIn, social::{self, Closed, Face, OnlineNow, Visitor, called, get},
     state::{At, Open, use_app}, stream::StreamScreen, terms::Terms, themed::{On, Parts, Themed, is_empty, use_pointed}, ui::Icon, words,
 };
 
@@ -58,6 +59,48 @@ pub fn Public(onin: EventHandler<()>) -> Element {
         }
         if terms() {
             Terms { onclose: move |()| terms.set(false) }
+        }
+        if let Some(Open::View(file)) = (app.open)() {
+            Viewer { key: "{file.media}", file }
+        }
+    }
+}
+
+/// How many of the newest posts show beside the sign-in form.
+const NEWEST: usize = 8;
+
+/// The newest public posts, beside the sign-in form. Nothing where there are none, or where they can't be had.
+#[component]
+pub fn Newest() -> Element {
+    use_context_provider(|| Visitor);
+    social::provide();
+    crate::nsfw::provide();
+    people::provide_blocked();
+    let app = use_app();
+    let addresses = use_context::<files::Addresses>();
+    let posts = use_resource(move || async move {
+        let page = get::<PublicPosts>("public/feed".into()).await.ok()?;
+        addresses.take(page.files);
+        wear(app, &page.worn);
+        Some(page.posts.into_iter().take(NEWEST).map(Rc::new).collect::<Vec<_>>())
+    });
+    let Some(Some(posts)) = posts() else { return rsx! {} };
+    if posts.is_empty() {
+        return rsx! {};
+    }
+    let all = move |event: MouseEvent| {
+        event.prevent_default();
+        app.go(At::Feed(Feed::Everyone));
+    };
+    rsx! {
+        section { class: "newest", tabindex: "0", "aria-labelledby": "newest",
+            header {
+                h2 { id: "newest", "What people are posting" }
+                a { class: "link", href: "/everyone", onclick: all, "See them all" }
+            }
+            for post in posts {
+                Card { key: "{post.id}", post }
+            }
         }
         if let Some(Open::View(file)) = (app.open)() {
             Viewer { key: "{file.media}", file }
@@ -204,13 +247,13 @@ fn Theirs(name: String, sign_in: EventHandler<()>) -> Element {
             get::<PublicProfile>(path).await.map(|shown| {
                 addresses.take(shown.files);
                 wear(app, &shown.worn);
-                Rc::new(shown.profile)
+                (Rc::new(shown.profile), shown.mature, Given(shown.videos.into_iter().map(Rc::new).collect()))
             })
         }
     });
     let said = match found() {
         None => rsx! { p { class: "quiet", role: "status", "Loading…" } },
-        Some(Ok(profile)) => return rsx! { Page { profile, name: whom } },
+        Some(Ok((profile, mature, Given(videos)))) => return rsx! { Page { profile, mature, videos, name: whom } },
         Some(Err(failure)) if failure.code == Code::NotFound => rsx! { Closed { sign_in } },
         Some(Err(failure)) => rsx! { p { class: "wrong", "{words::failure(&failure)}" } },
     };
@@ -218,7 +261,8 @@ fn Theirs(name: String, sign_in: EventHandler<()>) -> Element {
 }
 
 #[component]
-fn Page(profile: Rc<Profile>, name: String) -> Element {
+fn Page(profile: Rc<Profile>, mature: usize, videos: Rc<[Rc<Post>]>, name: String) -> Element {
+    use_context_provider(|| Given(videos));
     let app = use_app();
     let person = profile.person.clone();
     let pinned = profile.pinned.clone().map(Rc::<Post>::from);
@@ -226,6 +270,10 @@ fn Page(profile: Rc<Profile>, name: String) -> Element {
     // Where there is no room beside the posts, the page is behind a button.
     let mut parts = use_signal(|| false);
     use_pointed(&person.name, move || parts.set(true));
+    // The server says so of the page that was asked for, but one can get here from another.
+    let title = format!("{} on Purrlor", called(&person));
+    use_hook(move || page::call("title", &[json!(title)]));
+    use_drop(|| page::call("title", &[json!("Purrlor")]));
     let list = use_live(name.clone());
     let on_air = list.read().as_ref().is_some_and(|lists| !lists.live.is_empty());
     rsx! {
@@ -249,6 +297,9 @@ fn Page(profile: Rc<Profile>, name: String) -> Element {
                         div { class: "buttons", ShareButton { person: person.clone() } }
                         if !profile.bio.is_empty() {
                             p { class: "bio", "{profile.bio}" }
+                        }
+                        if mature > 0 {
+                            p { class: "quiet", if mature == 1 { "1 mature picture on this page is" } else { "{mature} mature pictures on this page are" } " hidden unless you’re signed in." }
                         }
                     }
                     live::LiveNow { list }

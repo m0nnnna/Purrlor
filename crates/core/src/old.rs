@@ -75,6 +75,9 @@ pub struct OldLine {
     /// Files that didn't come along, by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lost: Vec<String>,
+    /// What people reacted with, and their names. Files from before 2027-01-01 don't say.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reacted: Vec<(String, Vec<String>)>,
 }
 
 /// The ID of a piece. The same one each time, so that one sent twice is there once.
@@ -217,7 +220,7 @@ mod tests {
     use super::*;
 
     fn line(at: i64, text: &str) -> OldLine {
-        OldLine { at, by: "Tom".into(), me: false, text: text.into(), files: vec![], lost: vec![] }
+        OldLine { at, by: "Tom".into(), me: false, text: text.into(), files: vec![], lost: vec![], reacted: vec![] }
     }
 
     fn pieces(all: &[&[(i64, &str)]]) -> Vec<OldPiece> {

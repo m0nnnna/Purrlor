@@ -42,7 +42,7 @@ async fn people_come_and_go(db: PgPool) {
     luna.wait().await;
     assert_eq!(luna.state(&mochi), Presence::Offline);
     assert!(!luna.people.contains_key(&mochi));
-    for bad in ["x".repeat(101), "a\u{7}b".into()] {
+    for bad in ["x".repeat(MAX_STATUS + 1), "a\u{7}b".into()] {
         assert_eq!(tofu.live.act(status(Presence::Online, &bad)).await, Err(Code::BadRequest));
     }
 }

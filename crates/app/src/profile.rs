@@ -180,7 +180,7 @@ pub fn ShareButton(person: Person, #[props(default)] own: bool) -> Element {
     let share = move |_| {
         let (place, title) = (At::Person(handle(&person.name, &home(app))), called(&person));
         async move {
-            if app.hand_on(&place, &title).await && own && host::request("GET", "auth/public-page", None).await.is_ok_and(|answer| answer["on"] == false) {
+            if app.hand_on(&place, &title).await && own && host::request("GET", "auth/public-page", None).await.is_ok_and(|answer| answer["on"] == false && answer["shut"] != true) {
                 app.say("Only people who are signed in can open it, until you show your page to everyone. That is under “Edit profile”.");
             }
         }

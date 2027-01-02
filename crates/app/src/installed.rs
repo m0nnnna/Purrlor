@@ -428,7 +428,7 @@ pub fn Desktop() -> Element {
     use_future(move || async move {
         let mut page = eval(MEND);
         while page.recv::<bool>().await.is_ok() {
-            members.set(true);
+            members.set(app.note("members").is_none());
         }
     });
 

@@ -10,6 +10,7 @@
 #
 # Every question can be answered in the environment instead, which is how dev/deploy.test.sh runs it:
 #   SETUP_DOMAIN  SETUP_HTTPS (here|front)  SETUP_BIND  SETUP_CALLS SETUP_STREAMS (yes|no)  SETUP_CALLS_DOMAIN  SETUP_IP
+#   SETUP_TURN (yes|no: a relay for calls)  SETUP_TURN_DOMAIN (a name|none)  SETUP_TURN_UDP (its port)
 #   SETUP_OLD (yes|no: an old Purrlor is to be brought over)  SETUP_ORIGIN (where to try it until then)  SETUP_OLD_AT (the
 #   address nginx reaches the old one at)  SETUP_ROOM (skip)  SETUP_RTC_TCP SETUP_RTC_UDP SETUP_RTMP_PORT SETUP_WEBRTC_PORT (ports)
 #   SETUP_CHANNEL (stable|edge|build)  SETUP_RELAY (a server's name|none|own)  SETUP_SIGN_UP (on|off)  SETUP_ADMIN  SETUP_ADMIN_PASSWORD  SETUP_BACKUPS SETUP_FIREWALL (yes|no)
@@ -364,10 +365,34 @@ if yes_to SETUP_CALLS "Turn on voice and video calls?" yes; then
   free PURRLOR_LIVEKIT_PORT "$rtc"
   free PURRLOR_RTC_TCP $((rtc + 1)) "" "${SETUP_RTC_TCP:-}"
   free PURRLOR_RTC_UDP $((rtc + 2)) udp "${SETUP_RTC_UDP:-}"
+
+  # A relay, for networks that let neither of those ports through.
+  relays=no
+  [ -z "$(env_get PURRLOR_TURN_UDP)" ] || SETUP_TURN="${SETUP_TURN:-yes}"
+  # Today's has one if its LiveKit was told so.
+  [ -z "$TODAY" ] || ! sed -n '/^turn:/,/^[a-z]/p' "$TODAY/deploy/livekit.yaml" 2>/dev/null | grep -Eq '^ +enabled: *true' || relays=yes
+  [ "$relays" = no ] || echo "  Today's Purrlor has a relay for calls."
+  if yes_to SETUP_TURN "Add a relay for calls, for people whose network blocks the usual ports? It needs one more port" "$relays"; then
+    if [ "$NAME" = purrlor-next ]; then turn=3479; else turn=3478; fi
+    free PURRLOR_TURN_UDP "$turn" udp "${SETUP_TURN_UDP:-}"
+    if [ "$HERE" = no ] && { [ -z "$(env_get PURRLOR_TURN)" ] || [ -n "${SETUP_TURN_DOMAIN:-}" ]; }; then
+      echo "  Networks that let only HTTPS through need it at port 443 too, under a name of its own. What's in front has to"
+      echo "  pass that name on (docs/server.md, \"Strict networks\"), so say none unless you want to set that up."
+      ask SETUP_TURN_DOMAIN "Name for the relay, or none" none
+      if [ "$SETUP_TURN_DOMAIN" = none ]; then env_set PURRLOR_TURN ""; env_set PURRLOR_TURN_TLS ""
+      else
+        printf '%s' "$SETUP_TURN_DOMAIN" | grep -Eq '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$' || die "'$SETUP_TURN_DOMAIN' isn't a domain name."
+        env_set PURRLOR_TURN "$SETUP_TURN_DOMAIN"
+        if [ "$NAME" = purrlor-next ]; then free PURRLOR_TURN_TLS 5350; else free PURRLOR_TURN_TLS 5349; fi
+      fi
+    fi
+  else SETUP_TURN=no; fi
 else
   env_set PURRLOR_LIVEKIT ""
   env_set PURRLOR_CALLS_SITE ""
+  SETUP_TURN=no
 fi
+[ "$SETUP_TURN" != no ] || for key in PURRLOR_TURN_UDP PURRLOR_TURN PURRLOR_TURN_TLS; do [ -z "$(env_get "$key")" ] || env_set "$key" ""; done
 
 # What streams need is always there, so that an admin can switch them on and off in the app. The answer is how it starts.
 ! on streams || [ "$(env_get PURRLOR_STREAMS_START)" = off ] || SETUP_STREAMS="${SETUP_STREAMS:-yes}"
@@ -398,6 +423,7 @@ say "Firewall"
 ports=()
 [ "$HERE" = no ] || ports+=(80/tcp 443/tcp 443/udp)
 ! on calls || ports+=("$(env_get PURRLOR_RTC_TCP)/tcp" "$(env_get PURRLOR_RTC_UDP)/udp")
+[ -z "$(env_get PURRLOR_TURN_UDP)" ] || ports+=("$(env_get PURRLOR_TURN_UDP)/udp")
 ! on streams || ports+=("$(env_get PURRLOR_RTMP_PORT)/tcp" "$(env_get PURRLOR_WEBRTC_PORT)/udp")
 if [ "${#ports[@]}" -eq 0 ]; then
   echo "  ok   nothing to open"
@@ -583,6 +609,27 @@ server {
 }
 NGINX
 }
+# turn_stream -> nginx's part for the relay's name. It isn't a website, so it can't be among nginx's sites.
+turn_stream() {
+  local name; name="$(env_get PURRLOR_TURN)"
+  cat <<NGINX
+# The relay for calls behind nginx, written by setup.sh: docs/server.md, "Strict networks". It goes into nginx.conf itself,
+# beside \`http { }\` and not inside it, and needs nginx's stream module (Debian: libnginx-mod-stream, Alpine: nginx-mod-stream).
+#
+# This is for an address that no site of nginx listens on: put it in place of ADDRESS, and have DNS for $name
+# lead there. If all there is is one address, the names have to be told apart first: the same page says how.
+stream {
+    server {
+        listen ADDRESS:443 ssl;
+        ssl_certificate /etc/letsencrypt/live/$name/fullchain.pem;
+        ssl_certificate_key /etc/letsencrypt/live/$name/privkey.pem;
+        proxy_pass $BIND:$(env_get PURRLOR_TURN_TLS);
+        # A call is quiet when nobody speaks.
+        proxy_timeout 1h;
+    }
+}
+NGINX
+}
 if [ "$HERE" = no ]; then
   site="$DIR/nginx.conf"
   nginx_site "$(env_get PURRLOR_ORIGIN)" "$([ -z "$TRIAL" ] || [ "$(env_get PURRLOR_ORIGIN)" = "$TRIAL" ] || echo moved)" > "$site"
@@ -594,6 +641,11 @@ if [ "$HERE" = no ]; then
   echo "    - requests of up to 9 MB let through (client_max_body_size 9m;), since files come in parts of 8"
   echo "    - answers under /api/v1/streams/ neither held back nor cached (proxy_buffering off;)"
   ! on calls || echo "  and $(env_get PURRLOR_LIVEKIT) to http://$BIND:$(env_get PURRLOR_LIVEKIT_PORT), websockets too."
+  if [ -n "$(env_get PURRLOR_TURN)" ]; then
+    turn_stream > "$DIR/turn.conf"
+    chmod 644 "$DIR/turn.conf"
+    echo "  The relay's name, $(env_get PURRLOR_TURN), isn't a website: $DIR/turn.conf is nginx's part for it."
+  fi
 else
   calls=""
   ! on calls || calls=" and $(env_get PURRLOR_CALLS_SITE)"

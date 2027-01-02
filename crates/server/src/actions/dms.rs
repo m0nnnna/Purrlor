@@ -183,6 +183,11 @@ impl Doing<'_> {
         if identity.is_none_or(|identity| identity != device.identity[..]) {
             return Err(Code::Conflict.into());
         }
+        // Signed out, or the account closed, while this was on its way.
+        let there: Option<i32> = sqlx::query_scalar("select 1 from sessions where id = $1 for key share").bind(session).fetch_optional(self.write.db()).await?;
+        if there.is_none() {
+            return Err(Code::SignedOut.into());
+        }
         sqlx::query("delete from devices where session = $1 and key <> $2").bind(session).bind(&device.key[..]).execute(self.write.db()).await?;
         sqlx::query("insert into devices (session, account, key, signed, here) values ($1, $2, $3, $4, $1) on conflict do nothing")
             .bind(session).bind(self.who.account.0).bind(&device.key[..]).bind(&device.signed[..]).execute(self.write.db()).await?;

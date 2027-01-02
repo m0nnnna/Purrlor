@@ -240,7 +240,7 @@ pub fn Chat(space: Id, channel: Id) -> Element {
                 if talk.dm {
                     button { class: "plain", title: "Who is in this", "aria-label": "Who is in this", onclick: move |_| app.show(Open::Dm(space)), Icon { name: "people" } }
                 } else {
-                    button { class: "plain", title: "Members", "aria-label": "Members", "aria-pressed": if members() { "true" } else { "false" }, onclick: move |_| members.toggle(), Icon { name: "people" } }
+                    button { class: "plain", title: "Members", "aria-label": "Members", "aria-pressed": if members() { "true" } else { "false" }, onclick: move |_| { members.toggle(); if !*app.narrow.peek() { app.set_note("members", if *members.peek() { "" } else { "hidden" }); } }, Icon { name: "people" } }
                 }
             }
             if voice {

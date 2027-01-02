@@ -124,6 +124,32 @@ async fn den(db: PgPool) -> Den {
     den_with(server(db).await).await
 }
 
+/// The lists on a page that is on name only the videos that anyone may see, and those come along with their pictures.
+#[sqlx::test]
+async fn visitors_see_the_public_videos_listed_on_a_page(db: PgPool) {
+    let Den { server, mut mochi, mut luna, .. } = den(db).await;
+    let (open, clip) = publish(&server, &mut mochi, Audience::Public, "nap", 1).await;
+    let (close, _) = publish(&server, &mut mochi, Audience::Followers, "secret nap", 2).await;
+    let (other, _) = publish(&server, &mut luna, Audience::Public, "not mochi's", 3).await;
+    let list = |title: &str, posts: Vec<Id>| VideoList { title: title.into(), posts };
+    let page = Page(vec![PageBlock::Videos { title: String::new(), side: Side::Left, lists: vec![list("Naps", vec![close, open]), list("Secrets", vec![close])] }]);
+    mochi.ok(Action::ProfileChange { display: None, bio: None, color: None, avatar: None, banner: None, page: Some(page), style: None, plain: false }).await;
+    let (status, _) = server.call(reqwest::Method::PUT, "public-page", &mochi.token, serde_json::json!({ "on": true })).await;
+    assert!(status.is_success());
+    let visit = async || server.http.get(format!("http://{}/api/v1/public/profiles/mochi", server.address)).send().await.unwrap().text().await.unwrap();
+    let body = visit().await;
+    assert!(!body.contains(&close.to_string()) && !body.contains("ecret") && !body.contains(&other.to_string()), "{body}");
+    let shown: PublicProfile = serde_json::from_str(&body).unwrap();
+    assert!(matches!(&shown.profile.page.0[..], [PageBlock::Videos { lists, .. }] if *lists == [list("Naps", vec![open])]), "{body}");
+    assert_eq!(shown.videos.iter().map(|post| (post.id, post.video.as_ref().unwrap().title.as_str())).collect::<Vec<_>>(), [(open, "nap")]);
+    let picture = shown.files.addresses.iter().find(|address| address.media == clip.thumbnail.media).unwrap();
+    assert!(server.fetch(&picture.media, &picture.query).await.status().is_success());
+    // It goes with the video.
+    mochi.ok(Action::PostDelete { post: open }).await;
+    let shown: PublicProfile = serde_json::from_str(&visit().await).unwrap();
+    assert!(shown.videos.is_empty() && matches!(&shown.profile.page.0[..], [PageBlock::Videos { lists, .. }] if lists.is_empty()));
+}
+
 #[sqlx::test]
 async fn each_audience_sees_its_videos_and_no_others(db: PgPool) {
     let Den { server, space, mut mochi, mut luna, mut tofu } = den(db).await;
@@ -228,6 +254,12 @@ async fn a_video_is_checked(db: PgPool) {
     // As many as one may have, and no more.
     sqlx::query("insert into posts (id, account, n, at, audience, text, title, duration) select gen_random_uuid(), $1, -at, at, 'only_me', '', 'old', 1 from generate_series(1, $2) at")
         .bind(mochi.id.0).bind(MAX_VIDEOS - 2).execute(&server.db).await.unwrap();
+    assert_eq!(mochi.no(make(one(), None, fine())).await, Code::TooLarge);
+    // Unless an admin allows more.
+    sqlx::query("update accounts set admin = true where id = $1").bind(mochi.id.0).execute(&server.db).await.unwrap();
+    let set = server.http.patch(format!("http://{}/api/v1/admin/settings", server.address)).bearer_auth(&mochi.token).json(&serde_json::json!({ "videos_most": MAX_VIDEOS + 1 })).send().await.unwrap();
+    assert!(set.status().is_success());
+    mochi.ok(make(one(), None, fine())).await;
     assert_eq!(mochi.no(make(one(), None, fine())).await, Code::TooLarge);
     let comment = Action::PostCreate { post: Id::new(), audience: Audience::Public, text: "posts still go".into(), files: vec![], repost: None, video: None, nsfw: false, warning: String::new() };
     mochi.ok(comment).await;

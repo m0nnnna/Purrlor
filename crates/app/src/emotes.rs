@@ -3,7 +3,7 @@ use dioxus::prelude::*;
 use purrlor_core::protocol::{Action, Emote, Id, MAX_EMOTE_SIZE, MAX_EMOTES, Used, hash_of};
 use serde_json::json;
 
-use crate::{files::use_src, page::{self, use_page}, state::{App, use_app}, ui::{Field, Icon, Pick, Tabs}, upload::use_uploads};
+use crate::{files::use_src, page::{self, use_page}, state::{App, use_app}, themed::On, ui::{Field, Icon, Pick, Tabs}, upload::use_uploads};
 
 /// The emotes of the Space on the screen.
 #[derive(Clone, Copy)]
@@ -22,12 +22,20 @@ pub fn Drawn(name: String, hash: String) -> Element {
     }
 }
 
-/// One that was deleted, or that someone has just begun to share.
+/// One that was deleted, or that someone has just begun to share. On someone's page it may be there only as a part of that page.
 #[component]
 fn Unknown(name: String, hash: String) -> Element {
     let app = use_app();
+    let page = try_use_context::<Signal<On>>();
+    let src = use_src(page.and_then(|page| page.read().name.split_once(':').map(|(_, server)| format!("{server}/{hash}"))).unwrap_or_default());
     use_effect(move || crate::everyone::missing(app, &hash));
-    rsx! { ":{name}:" }
+    rsx! {
+        if let Some(src) = src() {
+            span { class: "emote", title: ":{name}:", img { src: "{src}", alt: ":{name}:", decoding: "async" } }
+        } else {
+            ":{name}:"
+        }
+    }
 }
 
 #[component]

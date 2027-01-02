@@ -9,14 +9,16 @@ use crate::{host, state::{At, use_app}, terms::Agreed, ui::{Field, Icon}, words}
 
 /// The frame around all of these.
 #[component]
-pub fn Gate(title: String, children: Element) -> Element {
+pub fn Gate(title: String, children: Element, beside: Option<Element>) -> Element {
+    let class = if beside.is_some() { "gate entry" } else { "gate" };
     rsx! {
-        main { class: "gate",
+        main { class,
             div { class: "card",
                 p { class: "mark", "Purrlor" }
                 h1 { "{title}" }
                 {children}
             }
+            {beside}
         }
     }
 }
@@ -96,18 +98,26 @@ pub fn SignIn(onin: EventHandler<()>, #[props(default)] making: bool, onback: Op
         busy.set(false);
     };
 
+    let mut plain = use_signal(|| false);
     if let Some((steps, ticket)) = second() {
         return rsx! { Second { steps, ticket, onin, onback: move |()| second.set(None) } };
     }
     if let Some(ticket) = confirming() {
         return rsx! { ConfirmEmail { ticket, email: email(), onin, onback: move |()| confirming.set(None) } };
     }
+    // Whoever comes from reading has seen them. They wait until the form is there.
+    let newest = (!making() && onback.is_none()).then(|| rsx! { if server().is_some() { crate::visitor::Newest {} } });
+    let shown_as = if making() && plain() { "text" } else { "password" };
     let password_kind = if making() { "new-password" } else { "current-password" };
     rsx! {
-        Gate { title: if making() { "Make an account" } else { "Sign in" },
+        Gate { title: if making() { "Make an account" } else { "Sign in" }, beside: newest,
             form { onsubmit: submit,
                 Field { label: "Name", value: name, autocomplete: "username", focus: true, hint: if domain.is_empty() { String::new() } else { format!("on {domain}") } }
-                Field { label: "Password", value: password, kind: "password", autocomplete: password_kind }
+                Field { label: "Password", value: password, kind: shown_as, autocomplete: password_kind }
+                if making() {
+                    // One that was mistyped can't be found out later, and nobody can mail another.
+                    label { class: "check", input { r#type: "checkbox", checked: plain(), onchange: move |event| plain.set(event.checked()) } "Show what I typed" }
+                }
                 if making() && with_email {
                     Field { label: "Email address", value: email, kind: "email", autocomplete: "email", hint: "You get a code there. Only the people who run this server can see the address." }
                 }

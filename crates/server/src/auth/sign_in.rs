@@ -114,6 +114,20 @@ pub async fn moved(State(app): State<App>, Address(address): Address, headers: H
     Ok(Json(json!({ "second": steps, "ticket": app.tickets.issue(Ticket::Second(account)) })).into_response())
 }
 
+#[derive(Deserialize)]
+pub struct Brought {
+    things: Vec<String>,
+}
+
+/// What rooms of the old server, and categories in them (`<room> category <its ID there>`), are called here. Nothing is
+/// looked up: it says nothing of whether they are here.
+pub async fn brought(SignedIn(_): SignedIn, Json(asked): Json<Brought>) -> Result<Response> {
+    if asked.things.len() > 500 || asked.things.iter().any(|thing| thing.len() > 600) {
+        return Err(Code::TooLarge.into());
+    }
+    Ok(Json(asked.things.iter().map(|thing| crate::import::id(thing)).collect::<Vec<Id>>()).into_response())
+}
+
 /// Where someone's password is known.
 enum Kept {
     Here(String),

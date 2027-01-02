@@ -6,7 +6,7 @@ use std::{rc::Rc, time::Duration};
 use data_encoding::BASE64;
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
-use purrlor_core::{Pending, Status, now, sleep, protocol::{names, decode, encode, Action, Activity, Answer, Audience, Code, Comment, Failure, Feed, Id, InSpace, Online, Permission, Person, Post, Profile, Query, Reported, Space, Trend}};
+use purrlor_core::{Pending, Status, now, sleep, protocol::{decode, encode, Action, Activity, Answer, Audience, Code, Comment, Failure, Feed, Id, InSpace, Online, Permission, Person, Post, Profile, Query, Reported, Space, Trend, names}};
 
 use crate::{faces, files, host, state::{App, At, may, use_app}, stories, ui::Avatar, words};
 

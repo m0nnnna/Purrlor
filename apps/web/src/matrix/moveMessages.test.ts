@@ -24,6 +24,28 @@ describe('messagesOf', () => {
     expect(read([first, reply, again]).map((message) => message.text)).toEqual(['food?', '> tom: food?\nyes', '> tom: yes\nnow']);
   });
 
+  it('says what a thread is about, what people reacted with, and how they voted', () => {
+    const root = event({ msgtype: 'm.text', body: 'trip?\nsoon' });
+    const about = (event_id?: string, more = {}) => ({ 'm.relates_to': { rel_type: 'm.thread', event_id, ...more } });
+    const inside = event({ msgtype: 'm.text', body: 'where', ...about(root.getId(), { is_falling_back: true, 'm.in_reply_to': { event_id: root.getId() } }) });
+    const answer = event({ msgtype: 'm.text', body: 'sea', ...about(root.getId(), { 'm.in_reply_to': { event_id: inside.getId() } }) });
+    const react = (sender: string, key: string, more = {}, extra = {}) => event({ 'm.relates_to': { rel_type: 'm.annotation', event_id: root.getId(), key }, ...more }, { type: 'm.reaction', sender, ...extra });
+    const poll = event({ 'org.matrix.msc3381.poll.start': { question: { 'org.matrix.msc1767.text': 'tea?' }, answers: [{ id: 'y', 'org.matrix.msc1767.text': 'yes' }, { id: 'n', 'org.matrix.msc1767.text': 'no' }] } }, { type: 'org.matrix.msc3381.poll.start' });
+    const vote = (sender: string, id: string) => event({ 'm.relates_to': { rel_type: 'm.reference', event_id: poll.getId() }, 'org.matrix.msc3381.poll.response': { answers: [id] } }, { type: 'org.matrix.msc3381.poll.response', sender });
+    const end = () => event({ 'm.relates_to': { rel_type: 'm.reference', event_id: poll.getId() }, 'org.matrix.msc3381.poll.end': {}, body: 'over' }, { type: 'org.matrix.msc3381.poll.end' });
+    const said = read([
+      root, inside, answer, react('@me:x', '👍'), react('@tom:x', '👍'), react('@tom:x', 'mxc://x/w', { 'com.beeper.reaction.shortcode': ':wave:' }),
+      react('@tom:x', '🙈', {}, { unsigned: { redacted_because: { type: 'm.room.redaction' } } }),
+      poll, vote('@me:x', 'n'), vote('@tom:x', 'y'), vote('@me:x', 'y'), end(), vote('@tom:x', 'n'),
+    ]);
+    expect(said.map(({ text, reacted }) => [text, reacted])).toEqual([
+      ['trip?\nsoon', [['👍', ['me', 'tom']], [':wave:', ['tom']]]],
+      ['> tom: trip?\nwhere', undefined],
+      ['> tom: where\nsea', undefined],
+      ['tea?\n- yes (2)\n- no (0)', undefined],
+    ]);
+  });
+
   it('knows files with and without words, stickers, polls, and what is no message', () => {
     const file = { url: 'mxc://x/abc', key: {}, iv: 'i', hashes: {} };
     const said = read([
