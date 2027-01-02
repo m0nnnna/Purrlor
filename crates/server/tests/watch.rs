@@ -63,11 +63,11 @@ impl Cat {
 }
 
 fn feed(feed: Feed) -> Query {
-    Query::Feed { feed, before: None, files: false, videos: false }
+    Query::Feed { feed, before: None, files: false, videos: false, mine: false }
 }
 
 fn videos_of(cat: Id) -> Query {
-    Query::Feed { feed: Feed::Person(cat), before: None, files: false, videos: true }
+    Query::Feed { feed: Feed::Person(cat), before: None, files: false, videos: true, mine: false }
 }
 
 fn search(text: &str) -> Query {
@@ -388,7 +388,7 @@ async fn pages_of_videos_miss_and_repeat_nothing(db: PgPool) {
         for query in [Feed::Watch, Feed::WatchFollowing] {
             let (mut before, mut last) = (None, i64::MAX);
             loop {
-                let (posts, more, _) = luna.page(Query::Feed { feed: query, before, files: false, videos: false }).await;
+                let (posts, more, _) = luna.page(Query::Feed { feed: query, before, files: false, videos: false, mine: false }).await;
                 for post in &posts {
                     assert!(post.n < last);
                     last = post.n;

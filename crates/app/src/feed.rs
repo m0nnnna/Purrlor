@@ -1,13 +1,13 @@
 //! The screens for feeds, posts, profiles and activity: their frame, and a feed. A feed only draws the posts
 //! near the screen (`page.js`, `feed`), and never moves by itself.
-use std::{collections::HashSet, rc::Rc};
+use std::{collections::HashSet, rc::Rc, time::Duration};
 
 use dioxus::prelude::*;
 use purrlor_core::{Pending, Status, protocol::{Action, Answer, Audience, Code, Feed, Id, InSpace, Post, Query, Trend, text}};
 use serde_json::json;
 
 use crate::{
-    activity::ActivityList, call::CallBar, card::{Card, Unsent}, files, live::{self, LiveTab, Refresh, TabName}, page::{self, use_page}, profile::Profile, social::{self, FollowSpace, Kept, Show, Spot, To, Which, use_social},
+    activity::ActivityList, call::CallBar, card::{Card, Pictured, Unsent}, files, live::{self, LiveTab, Refresh, TabName}, page::{self, use_page}, profile::Profile, social::{self, FollowSpace, Kept, Show, Spot, To, Which, use_social},
     state::{App, At, MAX_WORDS, Open, Watching, use_app}, stories::Stories, stream::{NotHere, StreamScreen}, thread::PostPage, ui::Icon, video::Tile, words, write::{Compose, emotes_of},
 };
 
@@ -20,6 +20,8 @@ const GRID_FIRST: usize = 9;
 const GRID_AHEAD: usize = 9;
 /// How many more pages are asked for at most when someone is far down in a feed from this device, which keeps two of it.
 const DEEPER: usize = 3;
+/// How long after a letter what was typed is looked for.
+const THOUGHT: Duration = Duration::from_millis(350);
 
 /// Back to the list of Spaces and channels, on a phone.
 fn to_list(app: App) {
@@ -40,6 +42,13 @@ pub fn SocialScreen(at: At) -> Element {
     let mine = app.account().map(|account| social::handle(&account.name, &social::home(app))).unwrap_or_default();
     let narrow = (app.narrow)();
     let streams = use_memo(move || live::on(app));
+    // Searching begins with everyone's posts wherever it isn't begun from one's own feed.
+    use_effect(move || {
+        let mut near = social.near;
+        if !matches!((app.at)(), At::Found(_) | At::Post(_)) && *near.peek() {
+            near.set(false);
+        }
+    });
     let title = match &at {
         At::Feed(Feed::Everyone) => "Everyone".to_owned(),
         At::Feed(Feed::Space(space)) => format!("Posts in {}", app.place(*space).map(|place| place.space.name).unwrap_or_default()),
@@ -91,14 +100,13 @@ pub fn SocialScreen(at: At) -> Element {
                     FollowSpace { key: "{space}", space: InSpace { id: space, name: String::new() } }
                 }
                 if let Some(words) = match &at { At::Found(words) => Some(words.clone()), At::Feed(Feed::Home | Feed::Everyone) => Some(String::new()), _ => None } {
-                    for words in [words] {
-                        Find { key: "{words}", words, videos: false }
-                    }
+                    Find { words, videos: false }
+                }
+                if places && !own {
+                    button { class: "plain", r#type: "button", title: "Show what's new", "aria-label": "Show what's new", onclick: move |_| { let mut again = social.again; again += 1; }, Icon { name: "repeat" } }
                 }
                 if let At::Watch(watching) = &at {
-                    for words in [match watching { Watching::Search(words) => words.clone(), _ => String::new() }] {
-                        Find { key: "{words}", words, videos: true }
-                    }
+                    Find { words: match watching { Watching::Search(words) => words.clone(), _ => String::new() }, videos: true }
                     if streams() {
                         button { class: "plain", r#type: "button", title: "Go live", "aria-label": "Go live", onclick: move |_| app.show(Open::GoLive), Icon { name: "live" } }
                     }
@@ -131,9 +139,7 @@ pub fn SocialScreen(at: At) -> Element {
             for key in [key] {
                 match at.clone() {
                     At::Feed(Feed::Space(space)) => rsx! {
-                        FeedList { key: "{key}", feed: Feed::Space(space), label: "Posts in this Space", empty: "Nobody has posted here yet.",
-                            Compose { space }
-                        }
+                        PostsIn { key: "{key}", space }
                     },
                     At::Feed(Feed::Everyone) => rsx! {
                         FeedList { key: "{key}", feed: Feed::Everyone, label: "Everyone's posts", empty: "Nobody has posted for everyone yet.",
@@ -150,6 +156,7 @@ pub fn SocialScreen(at: At) -> Element {
                         FeedList { key: "{key}", feed: Feed::Home, label: "Your feed", empty: "Nothing here yet. Follow people from their profiles, or Spaces from their posts, and what they post shows here.",
                             Stories { home: true }
                             Compose {}
+                            Trending {}
                             button { class: "link", r#type: "button", onclick: move |_| app.show(Open::Following), "Who you follow" }
                         }
                     },
@@ -159,11 +166,14 @@ pub fn SocialScreen(at: At) -> Element {
                             p { class: "nothing quiet", "Look for words in posts, for who wrote them, or for a #tag." }
                         } }
                     },
-                    At::Found(words) => rsx! {
-                        FeedList { key: "{key}", feed: Feed::Everyone, show: Show::Words(social.term(&words)), label: "Posts found", empty: "No posts you can see have that.",
-                            p { class: "quiet found-for", if text::only_tag(&words).is_some() { "Posts with {words}" } else { "Posts with “{words}”" } }
+                    At::Found(words) => {
+                        let which = (if (social.near)() { Feed::Home } else { Feed::Everyone }, Show::Words(social.term(&words)));
+                        rsx! {
+                            FeedList { key: "{key} {which.0}", feed: which.0, show: which.1, label: "Posts found", empty: if which.0 == Feed::Home { "Nobody you follow has posted that." } else { "No posts you can see have that." },
+                                Finding { words, which }
+                            }
                         }
-                    },
+                    }
                     At::Post(post) => rsx! { PostPage { key: "{key}", id: post } },
                     At::Watch(Watching::Latest) => rsx! {
                         FeedList { key: "{key}", feed: Feed::Watch, grid: true, label: "The newest videos", empty: "No videos for everyone yet.",
@@ -219,24 +229,145 @@ fn Trending() -> Element {
     }
 }
 
-/// The box that looks among posts, or among videos. Its words are part of the address.
+/// The box that looks among posts, or among videos, while someone types. Its words are part of the address.
 #[component]
 fn Find(words: String, videos: bool) -> Element {
     let app = use_app();
+    let social = use_social();
+    let first = use_hook(|| words.clone());
     let mut typed = use_hook(|| CopyValue::new(words.clone()));
+    let mut turn = use_hook(|| CopyValue::new(0_u32));
+    // What the address was last made to say from here. More may have been typed by the time it does.
+    let mut asked = use_hook(|| CopyValue::new(words.clone()));
+    let id = if videos { "find-videos" } else { "find-posts" };
+    // A hashtag was pressed, or they went back.
+    use_effect(use_reactive!(|words| {
+        if *asked.peek() != words {
+            page::call("put", &[json!(id), json!(words)]);
+            typed.set(words.clone());
+            asked.set(words);
+        }
+    }));
+    let look = use_callback(move |()| {
+        let words = typed.peek().trim().to_owned();
+        asked.set(words.clone());
+        let here = app.at.peek().clone();
+        let to = match (videos, words.is_empty()) {
+            (true, true) => At::Watch(Watching::Latest),
+            (true, false) => At::Watch(Watching::Search(words)),
+            (false, true) => At::Feed(if *social.near.peek() { Feed::Home } else { Feed::Everyone }),
+            (false, false) => At::Found(words),
+        };
+        let mut near = social.near;
+        match here {
+            At::Found(_) | At::Watch(Watching::Search(_)) => app.turn(to),
+            // Nothing was looked for, and nothing is.
+            _ if typed.peek().trim().is_empty() => {}
+            At::Feed(feed) => {
+                near.set(feed == Feed::Home);
+                app.go(to);
+            }
+            _ => app.go(to),
+        }
+    });
     let what = if videos { "Search videos" } else { "Search posts" };
     rsx! {
         form { class: "find-videos", role: "search",
             onsubmit: move |event| {
                 event.prevent_default();
-                let words = typed.peek().trim().to_owned();
-                app.go(match videos {
-                    true => At::Watch(if words.is_empty() { Watching::Latest } else { Watching::Search(words) }),
-                    false => At::Found(words),
-                });
+                turn += 1;
+                look.call(());
             },
-            input { r#type: "search", initial_value: "{words}", maxlength: MAX_WORDS as i64, placeholder: "{what}", "aria-label": "{what}", oninput: move |event| typed.set(event.value()) }
+            input { id, r#type: "search", initial_value: "{first}", maxlength: MAX_WORDS as i64, placeholder: "{what}", "aria-label": "{what}",
+                oninput: move |event| {
+                    typed.set(event.value());
+                    turn += 1;
+                    let this = *turn.peek();
+                    spawn(async move {
+                        purrlor_core::sleep(THOUGHT).await;
+                        // One letter is in nearly everything.
+                        if *turn.peek() == this && typed.peek().trim().chars().count() != 1 {
+                            look.call(());
+                        }
+                    });
+                },
+                onkeydown: move |event: KeyboardEvent| if event.key() == Key::Escape && !typed.peek().is_empty() {
+                    event.prevent_default();
+                    page::call("put", &[json!(id), json!("")]);
+                    typed.set(String::new());
+                    turn += 1;
+                    look.call(());
+                },
+            }
             button { class: "plain", title: "Search", "aria-label": "Search", Icon { name: "search" } }
+        }
+    }
+}
+
+/// What was looked for, how much of it there is, and where.
+#[component]
+fn Finding(words: String, which: Which) -> Element {
+    let social = use_social();
+    let mut near = social.near;
+    let found = use_memo(use_reactive!(|which| social.kept(which).map(|kept| (kept.posts.len(), kept.more))));
+    let count = match found() {
+        Some((many, true)) => format!(" · more than {many} found"),
+        Some((many, false)) => format!(" · {many} found"),
+        None => String::new(),
+    };
+    rsx! {
+        div { class: "places", role: "group", "aria-label": "Where to look",
+            for (only, name) in [(true, "Following"), (false, "Everyone")] {
+                button { key: "{name}", r#type: "button", "aria-pressed": if near() == only { "true" } else { "false" }, onclick: move |_| near.set(only), "{name}" }
+            }
+        }
+        p { class: "quiet found-for", role: "status", if text::only_tag(&words).is_some() { "Posts with {words}{count}" } else { "Posts with “{words}”{count}" } }
+    }
+}
+
+/// A Space's posts: everyone's, or one's own.
+#[component]
+fn PostsIn(space: Id) -> Element {
+    let mut mine = use_signal(|| false);
+    let only = mine();
+    rsx! {
+        for show in [if only { Show::Mine } else { Show::All }] {
+            FeedList { key: "{only}", feed: Feed::Space(space), show, label: if only { "Your posts in this Space" } else { "Posts in this Space" }, empty: if only { "You haven't posted here yet." } else { "Nobody has posted here yet." },
+                Compose { space }
+                div { class: "places", role: "group", "aria-label": "Whose posts",
+                    for (own, name) in [(false, "Everyone"), (true, "Yours")] {
+                        button { key: "{name}", r#type: "button", "aria-pressed": if only == own { "true" } else { "false" }, onclick: move |_| mine.set(own), "{name}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Beside the feed: the posts of each Space, with a mark where there are new ones. On a phone there is no room for it.
+#[component]
+pub fn SpacesPosts() -> Element {
+    let app = use_app();
+    let spaces = use_memo(move || app.look(|store| store.spaces()?.into_iter().map(|space| Ok((store.posts_at(space.id)?, space))).collect::<Result<Vec<_>, _>>()));
+    if spaces.read().is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        nav { class: "channels spaces-posts", "aria-label": "Posts in your Spaces",
+            header { h2 { "Posts in your Spaces" } }
+            div { class: "list",
+                for (at, space) in spaces() {
+                    div { key: "{space.id}", class: "channel", "data-unread": if at.last > at.seen { "true" },
+                        button { r#type: "button", "aria-label": if at.last > at.seen { "{space.name}, new posts" } else { "{space.name}" }, onclick: move |_| app.go(At::Feed(Feed::Space(space.id))),
+                            social::Emblem { space: space.clone() }
+                            span { "{space.name}" }
+                            if at.last > at.seen {
+                                b { class: "dot" }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -311,8 +442,8 @@ pub fn FeedList(feed: Feed, #[props(default)] show: Show, #[props(default)] grid
             let ask = async |before| {
                 let query = match show {
                     Show::Words(term) if feed == Feed::Watch => Query::Videos { text: social.words(term), before },
-                    Show::Words(term) => Query::Posts { text: social.words(term), before },
-                    _ => Query::Feed { feed, before, files: show == Show::Files, videos: show == Show::Videos },
+                    Show::Words(term) => Query::Posts { text: social.words(term), before, following: feed == Feed::Home },
+                    _ => Query::Feed { feed, before, files: show == Show::Files, videos: show == Show::Videos, mine: show == Show::Mine },
                 };
                 match app.now() {
                     Some(client) => client.get(query).await,
@@ -335,8 +466,13 @@ pub fn FeedList(feed: Feed, #[props(default)] show: Show, #[props(default)] grid
                 }
             }
             match answer {
-                Ok(Answer::Feed { posts, more, at, files }) => {
+                Ok(Answer::Feed { mut posts, more, at, files }) => {
                     addresses.take(files);
+                    if show == Show::Mine {
+                        // An older server sends everyone's.
+                        let me = app.account().map(|account| account.id);
+                        posts.retain(|post| Some(post.by.account) == me);
+                    }
                     let posts: Vec<Rc<Post>> = posts.into_iter().map(Rc::new).collect();
                     let old = social.old(which);
                     if before.is_none() {
@@ -363,6 +499,19 @@ pub fn FeedList(feed: Feed, #[props(default)] show: Show, #[props(default)] grid
             }
             loading.set(false);
         });
+    });
+    // Someone wants the newest.
+    let mut wanted = use_hook(|| CopyValue::new(*social.again.peek()));
+    use_effect({
+        let id = id.clone();
+        move || {
+            let now = (social.again)();
+            if wanted.replace(now) != now {
+                failed.set(None);
+                load.call(true);
+                page::call("top", &[json!(id)]);
+            }
+        }
     });
     // Also once there is a connection again.
     use_effect(move || {
@@ -413,7 +562,7 @@ pub fn FeedList(feed: Feed, #[props(default)] show: Show, #[props(default)] grid
 
     // A Space's posts count as seen once the top of them is in front of someone.
     use_effect(move || {
-        let Feed::Space(space) = feed else { return };
+        let (Feed::Space(space), Show::All) = which else { return };
         let Some(at) = since() else { return };
         let there = app.look(|store| store.posts_at(space));
         if (app.looking)() && at_top() && there.last > there.seen && at > there.seen {
@@ -476,9 +625,9 @@ pub fn FeedList(feed: Feed, #[props(default)] show: Show, #[props(default)] grid
                                 p { class: "nothing quiet", "{empty}" }
                             }
                             if grid {
-                                div { class: "grid",
+                                div { class: if show == Show::Files { "grid pictures" } else { "grid" },
                                     for post in kept.posts.iter().cloned() {
-                                        Slot { key: "{post.id}", manage: matches!(feed, Feed::Person(person) if person == me), post, drawn, grid }
+                                        Slot { key: "{post.id}", manage: matches!(feed, Feed::Person(person) if person == me), pictures: show == Show::Files, post, drawn, grid }
                                     }
                                 }
                             } else {
@@ -529,13 +678,15 @@ pub fn FeedList(feed: Feed, #[props(default)] show: Show, #[props(default)] grid
 
 /// A post's place in a feed. It is only drawn while it is near the screen.
 #[component]
-fn Slot(post: Rc<Post>, drawn: Signal<HashSet<Id>>, #[props(default)] grid: bool, #[props(default)] manage: bool) -> Element {
+fn Slot(post: Rc<Post>, drawn: Signal<HashSet<Id>>, #[props(default)] grid: bool, #[props(default)] manage: bool, #[props(default)] pictures: bool) -> Element {
     let id = post.id;
     let on = use_memo(move || drawn.read().contains(&id));
     rsx! {
         div { class: "slot", "data-post": "{id}",
             if on() {
-                if grid {
+                if pictures {
+                    Pictured { post }
+                } else if grid {
                     Tile { post, manage }
                 } else {
                     Card { post }

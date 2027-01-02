@@ -575,6 +575,14 @@ impl App {
         }
     }
 
+    /// The same in place of where they are, so that going back doesn't lead through it.
+    pub fn turn(mut self, at: At) {
+        if *self.at.peek() != at {
+            page::call("go", &[json!(at.path()), json!(true)]);
+            self.at.set(at);
+        }
+    }
+
     /// Waits for something that was just made. It is there once the server's news of it has come.
     pub async fn when_there<T>(&self, there: impl Fn() -> Option<T>) -> Option<T> {
         let mut changed = self.now()?.changed();

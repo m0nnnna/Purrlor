@@ -993,14 +993,14 @@ manager turns it off or the Space is no longer `public`. Whoever isn't in an ope
 In a Space, posting takes `post.create`, commenting `message.send`, liking `message.react` and attaching
 `message.files`. A timeout stops all of it there. DMs have no posts.
 
-**Reading** is `get feed { feed, before?, files? }`, 20 at a time and newest first:
+**Reading** is `get feed { feed, before?, files?, mine? }`, 20 at a time and newest first:
 
 | Feed | What is in it |
 |---|---|
 | `home` | One's own, those of people one follows, and those of Spaces one follows |
 | `everyone` | Those that are `public` or `signed_in`, and those of open Spaces |
 | `hidden` | Those that were hidden and that this person could [show again](#not-safe-for-work) |
-| `space:<id>` | That Space's |
+| `space:<id>` | That Space's. `mine` leaves only one's own; an older server sends everyone's, so an app goes by the author too |
 | `person:<id>` | One person's. `files` leaves only those with pictures or videos |
 | `liked` | What one likes oneself, by when it was posted. Nobody else can ask for it |
 
@@ -1008,10 +1008,11 @@ An answer holds the posts with their authors, counts, whether you liked or repos
 `files`, the [addresses](#media) of every picture in it: **one request a page**. `get post { post }` gives one with
 its newest 50 comments, and `get comments { post, before }` those before.
 
-**Searching.** `get posts { text, before? }` gives those that have every word in their text, their title or their author's names,
+**Searching.** `get posts { text, before?, following? }` gives those that have every word in their text, their title or their author's names,
 matched as in [message search](#search), among the public ones offered here and the others this person may see. If `text` is
 one hashtag (`#cats`), it gives those that have it. A repost with words of its own is found by the text and title of the
-post that it quotes too, each word in either of the two, as long as the person could find that post itself. `get tags` gives up to 6 `{ tag, posts }`: what most public posts of the
+post that it quotes too, each word in either of the two, as long as the person could find that post itself. With `following` it looks only among what is in
+one's `home` feed; an older server looks through everything. `get tags` gives up to 6 `{ tag, posts }`: what most public posts of the
 last 24 hours have. A hashtag is `#` and letters, digits or `_`, at most 64 with a letter among them, not within a word or a
 link; capitals don't matter. The server finds them by itself in what is written, also in posts of other servers.
 

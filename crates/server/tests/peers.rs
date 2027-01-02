@@ -304,7 +304,7 @@ async fn only_a_peer_is_heard_and_only_about_its_own_people(db: PgPool) {
     let by_luna = |action: Action| PeerAsk::Do { by: by(&luna), session: luna.session, action, known: vec![] };
     refused(meow.ask(&two.purr, &by_luna(Action::SpaceCreate { space: Id::new(), name: "Mine".into() })).await, Code::NotFound);
     refused(meow.ask(&two.purr, &by_luna(make(Id::new(), Audience::Public, "here?"))).await, Code::NotFound);
-    for query in [Query::Keys {}, Query::Members { space, after: None }, Query::Feed { feed: Feed::Home, before: None, files: false, videos: false }, Query::Activity { before: None, mentions: false }] {
+    for query in [Query::Keys {}, Query::Members { space, after: None }, Query::Feed { feed: Feed::Home, before: None, files: false, videos: false, mine: false }, Query::Activity { before: None, mentions: false }] {
         refused(meow.ask(&two.purr, &PeerAsk::Get { by: by(&luna), session: luna.session, query }).await, Code::NotFound);
     }
     // purr.example has something done to its own Space on meow.example, which only has a copy.
@@ -603,7 +603,7 @@ async fn a_spaces_posts_and_what_is_on_them(db: PgPool) {
     assert_eq!(two.purr.fetch(&file.media, &query).await.bytes().await.unwrap(), bytes);
     // Not for someone who isn't in it, on either server.
     assert_eq!(tofu.one(post).await.err(), Some(Code::NotFound));
-    assert_eq!(tofu.live.get(Query::Feed { feed: Feed::Space(space), before: None, files: false, videos: false }).await, Err(Code::NotFound));
+    assert_eq!(tofu.live.get(Query::Feed { feed: Feed::Space(space), before: None, files: false, videos: false, mine: false }).await, Err(Code::NotFound));
     tofu.no(Action::PostLike { post, liked: true }, Code::NotFound).await;
     // A comment with a picture, which is only passed through.
     let shown = upload(&two.purr, &mochi.token, &png(33, 21, 5)).await;
@@ -970,7 +970,7 @@ async fn a_post_that_goes_while_another_server_looks(db: PgPool) {
     let mut deleting = two.purr.db.begin().await.unwrap();
     sqlx::query("delete from posts where id = $1").bind(post.0).execute(&mut *deleting).await.unwrap();
     tokio::join!(
-        async { assert!(matches!(luna.live.get(Query::Feed { feed: Feed::Person(mochi.id), before: None, files: false, videos: false }).await, Ok(Answer::Feed { .. }))) },
+        async { assert!(matches!(luna.live.get(Query::Feed { feed: Feed::Person(mochi.id), before: None, files: false, videos: false, mine: false }).await, Ok(Answer::Feed { .. }))) },
         async {
             tokio::time::sleep(Duration::from_millis(300)).await;
             deleting.commit().await.unwrap();
@@ -1069,7 +1069,7 @@ async fn an_answer_from_before_the_news_is_not_kept(db: PgPool) {
     let post = mochi.post(Audience::Public, "for everyone, for now").await;
     soon("it is there", || async { (count(&two.meow, "posts").await == 1).then_some(()) }).await;
     link.hold_answers(true);
-    let feed = Query::Feed { feed: Feed::Person(mochi.id), before: None, files: false, videos: false };
+    let feed = Query::Feed { feed: Feed::Person(mochi.id), before: None, files: false, videos: false, mine: false };
     tokio::join!(async { drop(luna.live.get(feed).await) }, async {
         // The page is on its way, with the post as it was.
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -1479,7 +1479,7 @@ async fn a_pinned_post_and_hashtags_of_elsewhere(db: PgPool) {
     let Ok(Answer::Profile { profile, .. }) = luna.live.get(name()).await else { panic!() };
     assert_eq!(profile.pinned.map(|post| post.text).as_deref(), Some("On top, with a #tag"));
     luna.ok(Action::FollowPerson { account: mochi.id, following: true }).await;
-    let Ok(Answer::Feed { posts, .. }) = luna.live.get(Query::Posts { text: "#tag".into(), before: None }).await else { panic!() };
+    let Ok(Answer::Feed { posts, .. }) = luna.live.get(Query::Posts { text: "#tag".into(), before: None, following: false }).await else { panic!() };
     assert_eq!(posts.len(), 1, "her server finds tags in it too");
     mochi.ok(Action::PostPin { post, pinned: false }).await;
     let Ok(Answer::Profile { profile, .. }) = luna.live.get(name()).await else { panic!() };
@@ -1494,7 +1494,7 @@ async fn comments_elsewhere_are_liked(db: PgPool) {
     let (post, comment) = (Id::new(), Id::new());
     mochi.ok(Action::PostCreate { post, audience: Audience::Public, text: "hi".into(), files: vec![], repost: None, video: None, nsfw: false, warning: String::new() }).await;
     let Ok(Answer::Profile { .. }) = luna.live.get(Query::Profile { name: "@mochi:purr.example".into() }).await else { panic!() };
-    let Ok(Answer::Feed { posts, .. }) = luna.live.get(Query::Feed { feed: Feed::Person(mochi.id), before: None, files: false, videos: false }).await else { panic!() };
+    let Ok(Answer::Feed { posts, .. }) = luna.live.get(Query::Feed { feed: Feed::Person(mochi.id), before: None, files: false, videos: false, mine: false }).await else { panic!() };
     assert_eq!(posts.len(), 1);
     luna.ok(Action::CommentCreate { post, comment, text: "purr".into(), reply: None, files: vec![] }).await;
     mochi.ok(Action::CommentLike { post, comment, liked: true }).await;

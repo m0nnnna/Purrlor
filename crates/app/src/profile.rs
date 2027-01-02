@@ -7,7 +7,7 @@ use purrlor_core::{Status, protocol::{Answer, Code, Feed, InSpace, Person, Post,
 
 use crate::{
     card::Card, dms, feed::FeedList, people::BlockButton, files, live::{self, LiveNow, Past}, social::{Face, Portrait, Known, Show, Social, To, Who, called, handle, home, use_social},
-    state::{App, At, Open, use_app}, host, themed::{On, Parts, Themed, is_empty, use_pointed}, ui::{Dialog, Icon}, words,
+    state::{App, At, Open, use_app}, host, themed::{On, Parts, Themed, is_empty, use_pointed}, ui::{Dialog, Icon}, words, write::Compose,
 };
 
 const TABS: [&str; 5] = ["Posts", "Pictures", "Videos", "Likes", "Page"];
@@ -154,9 +154,12 @@ pub fn Profile(name: String) -> Element {
         Themed { style: profile.style.clone(), page: profile.page.clone(), about,
             // A list of one, so that each tab has its own.
             for key in [format!("{person}-{tab}")] {
-                FeedList { key: "{key}", feed: if tab == "Likes" { Feed::Liked } else { Feed::Person(person) }, show, grid: show == Show::Videos, label, empty, but: pinned.as_ref().map(|post| post.id),
+                FeedList { key: "{key}", feed: if tab == "Likes" { Feed::Liked } else { Feed::Person(person) }, show, grid: matches!(show, Show::Videos | Show::Files), label, empty, but: pinned.as_ref().map(|post| post.id),
                     below: (show == Show::Videos).then(|| rsx! { Past { list: theirs, account: person } }),
                     {head.clone()}
+                    if own && tab == TABS[0] {
+                        Compose {}
+                    }
                     if let Some(post) = pinned.clone() {
                         p { class: "pinned-post", Icon { name: "pin" } "Pinned" }
                         Card { post }

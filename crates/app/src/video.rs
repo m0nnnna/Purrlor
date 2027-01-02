@@ -183,7 +183,7 @@ pub fn MoreFrom(person: Person, but: Id) -> Element {
             return Vec::new();
         }
         match app.now() {
-            Some(client) => match client.get(Query::Feed { feed: Feed::Person(account), before: None, files: false, videos: true }).await {
+            Some(client) => match client.get(Query::Feed { feed: Feed::Person(account), before: None, files: false, videos: true, mine: false }).await {
                 Ok(Answer::Feed { posts, files, .. }) => {
                     addresses.take(files);
                     posts.into_iter().filter(|post| post.id != but).take(6).map(Rc::new).collect()

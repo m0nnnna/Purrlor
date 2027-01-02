@@ -116,7 +116,7 @@ pub fn Home() -> Element {
         asked.set(true);
         spawn(async move {
             let Some(client) = app.now() else { return };
-            if let Ok(Answer::Feed { posts, more, at, files }) = client.get(Query::Feed { feed: Feed::Home, before: None, files: false, videos: false }).await {
+            if let Ok(Answer::Feed { posts, more, at, files }) = client.get(Query::Feed { feed: Feed::Home, before: None, files: false, videos: false, mine: false }).await {
                 addresses.take(files);
                 social.keep(FOLLOWED, topped(social.old(FOLLOWED), posts.into_iter().map(Rc::new).collect(), more, at));
             }

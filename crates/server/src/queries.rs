@@ -138,8 +138,8 @@ async fn find(app: &App, who: &Who, query: Query) -> Result<Answer> {
             let lines = rows.into_iter().map(|Line { id, at, by, action, about, detail }| Audit { id, at, by, action, about, detail }).collect();
             Ok(Answer::Audit { lines, more })
         }
-        Query::Feed { feed, before, files, videos } => {
-            let only = if videos { Only::Videos } else if files { Only::Files } else { Only::All };
+        Query::Feed { feed, before, files, videos, mine } => {
+            let only = if mine && matches!(feed, purrlor_protocol::Feed::Space(_)) { Only::Mine } else if videos { Only::Videos } else if files { Only::Files } else { Only::All };
             posts::feed(app, &mut db, who, feed, before, only).await
         }
         Query::Videos { text, before } => {
@@ -148,17 +148,17 @@ async fn find(app: &App, who: &Who, query: Query) -> Result<Answer> {
                 return Err(Code::BadRequest.into());
             }
             app.buckets.take(format!("search {}", who.account), app.config.limits.searches)?;
-            posts_with(app, &mut db, who, words, before, true).await
+            posts_with(app, &mut db, who, words, before, Among::Videos).await
         }
-        Query::Posts { text, before } => {
+        Query::Posts { text, before, following } => {
             let words = words(&text)?;
             if words.is_empty() {
                 return Err(Code::BadRequest.into());
             }
             app.buckets.take(format!("search {}", who.account), app.config.limits.searches)?;
             match only_tag(&text) {
-                Some(tag) => tagged(app, &mut db, who, &tag, before).await,
-                None => posts_with(app, &mut db, who, words, before, false).await,
+                Some(tag) => tagged(app, &mut db, who, &tag, before, following).await,
+                None => posts_with(app, &mut db, who, words, before, if following { Among::Followed } else { Among::All }).await,
             }
         }
         Query::Tags {} => {
@@ -495,6 +495,21 @@ macro_rules! offered {
     };
 }
 
+/// The same, of those that are in this person's home feed.
+macro_rules! followed {
+    () => {
+        concat!(offered!("p", "p.account", "p.home"), " and (p.account = v.id or exists (select from follows f where f.account = v.id and f.person = p.account) or exists (select from space_follows f where f.account = v.id and f.space in (p.space, p.of_space)))")
+    };
+}
+
+/// What is looked through for words.
+#[derive(Clone, Copy, PartialEq)]
+enum Among {
+    All,
+    Followed,
+    Videos,
+}
+
 /// So few posts with a word that it is best to begin with them.
 const FEW: usize = 1000;
 
@@ -523,7 +538,7 @@ fn having(query: &mut QueryBuilder<Postgres>, who: Id, which: &'static str, word
 
 /// Posts that have each word in their title, their text or their author's names, or in a post that they quote. Or public
 /// videos that do, themselves.
-async fn posts_with(app: &App, db: &mut PgConnection, who: &Who, words: Vec<String>, before: Option<i64>, videos: bool) -> Result<Answer> {
+async fn posts_with(app: &App, db: &mut PgConnection, who: &Who, words: Vec<String>, before: Option<i64>, among: Among) -> Result<Answer> {
     sqlx::query("set local statement_timeout = '3s'").execute(&mut *db).await?;
     let at: i64 = sqlx::query_scalar("select last from feed_clock").fetch_one(&mut *db).await?;
     let most = purrlor_protocol::POSTS as i64 + 1;
@@ -534,7 +549,7 @@ async fn posts_with(app: &App, db: &mut PgConnection, who: &Who, words: Vec<Stri
         let authors = query.build_query_scalar::<Uuid>().fetch_all(&mut *db).await?;
         all.push((word, authors));
     }
-    if videos {
+    if among == Among::Videos {
         let mut query = QueryBuilder::<Postgres>::new("");
         having(&mut query, who.account, concat!("p.title is not null and ", posts::wide!("p"), " and ", posts::shared!("p.home"), " and ", posts::heeds!("v.id", "p.account"), " and ", posts::seen!("p", "v.id")), &all, before, false);
         query.push(" order by p.n desc limit ").push_bind(most);
@@ -556,10 +571,11 @@ async fn posts_with(app: &App, db: &mut PgConnection, who: &Who, words: Vec<Stri
             rare = Some(have);
         }
     }
+    let which = if among == Among::Followed { followed!() } else { offered!("p", "p.account", "p.home") };
     let mut query = QueryBuilder::<Postgres>::new("(");
-    having(&mut query, who.account, offered!("p", "p.account", "p.home"), &all, before, false);
+    having(&mut query, who.account, which, &all, before, false);
     query.push(" order by p.n desc limit ").push_bind(most).push(") union (");
-    having(&mut query, who.account, offered!("p", "p.account", "p.home"), &all, before, true);
+    having(&mut query, who.account, which, &all, before, true);
     if let Some(rare) = &rare {
         query.push(" and (p.id = any(").push_bind(rare).push(") or p.original = any(").push_bind(rare).push("))");
     }
@@ -569,10 +585,15 @@ async fn posts_with(app: &App, db: &mut PgConnection, who: &Who, words: Vec<Stri
 }
 
 /// Posts with a hashtag.
-async fn tagged(app: &App, db: &mut PgConnection, who: &Who, tag: &str, before: Option<i64>) -> Result<Answer> {
+async fn tagged(app: &App, db: &mut PgConnection, who: &Who, tag: &str, before: Option<i64>, following: bool) -> Result<Answer> {
     sqlx::query("set local statement_timeout = '3s'").execute(&mut *db).await?;
     let at: i64 = sqlx::query_scalar("select last from feed_clock").fetch_one(&mut *db).await?;
-    let places = sqlx::query_as(concat!("select p.n, p.id, p.account from posts p cross join (select $1::uuid as id) v where p.tags @> array[lower($2 collate pg_c_utf8)] and p.n < $3 and ", offered!("p", "p.account", "p.home"), " order by p.n desc limit $4"))
+    let query = if following {
+        concat!("select p.n, p.id, p.account from posts p cross join (select $1::uuid as id) v where p.tags @> array[lower($2 collate pg_c_utf8)] and p.n < $3 and ", followed!(), " order by p.n desc limit $4")
+    } else {
+        concat!("select p.n, p.id, p.account from posts p cross join (select $1::uuid as id) v where p.tags @> array[lower($2 collate pg_c_utf8)] and p.n < $3 and ", offered!("p", "p.account", "p.home"), " order by p.n desc limit $4")
+    };
+    let places = sqlx::query_as(query)
         .bind(who.account.0).bind(tag).bind(before.unwrap_or(i64::MAX)).bind(purrlor_protocol::POSTS as i64 + 1).fetch_all(&mut *db).await?;
     posts::page(app, db, who, places, at).await
 }

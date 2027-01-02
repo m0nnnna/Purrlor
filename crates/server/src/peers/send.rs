@@ -330,7 +330,7 @@ async fn after(app: &App, peer: &Arc<Peer>, who: &Who, action: &Action) -> Resul
         Action::FollowPerson { account, following } => {
             if *following {
                 sqlx::query("insert into follows (account, person) select $1, id from accounts where id = $2 on conflict do nothing").bind(who.account.0).bind(account.0).execute(&app.db).await?;
-                later(app, who, Query::Feed { feed: Feed::Person(*account), before: None, files: false, videos: false });
+                later(app, who, Query::Feed { feed: Feed::Person(*account), before: None, files: false, videos: false, mine: false });
             } else {
                 sqlx::query("delete from follows where account = $1 and person = $2").bind(who.account.0).bind(account.0).execute(&app.db).await?;
             }
@@ -338,7 +338,7 @@ async fn after(app: &App, peer: &Arc<Peer>, who: &Who, action: &Action) -> Resul
         Action::FollowSpace { space, following, .. } => {
             if *following {
                 sqlx::query("insert into space_follows (space, account, home) values ($1, $2, $3) on conflict do nothing").bind(space.0).bind(who.account.0).bind(&peer.domain).execute(&app.db).await?;
-                later(app, who, Query::Feed { feed: Feed::Space(*space), before: None, files: false, videos: false });
+                later(app, who, Query::Feed { feed: Feed::Space(*space), before: None, files: false, videos: false, mine: false });
             } else {
                 sqlx::query("delete from space_follows where space = $1 and account = $2").bind(space.0).bind(who.account.0).execute(&app.db).await?;
             }
@@ -347,7 +347,7 @@ async fn after(app: &App, peer: &Arc<Peer>, who: &Who, action: &Action) -> Resul
             let query = if *on { "insert into commission_waits (account, artist) select $1, id from accounts where id = $2 on conflict do nothing" } else { "delete from commission_waits where account = $1 and artist = $2" };
             sqlx::query(query).bind(who.account.0).bind(account.0).execute(&app.db).await?;
         }
-        Action::SpaceJoin { space, .. } => later(app, who, Query::Feed { feed: Feed::Space(*space), before: None, files: false, videos: false }),
+        Action::SpaceJoin { space, .. } => later(app, who, Query::Feed { feed: Feed::Space(*space), before: None, files: false, videos: false, mine: false }),
         Action::PostCreate { post, .. } | Action::CommentRepost { post, .. } => {
             // So that it is there when they look.
             let _ = answer(app, peer, who, Query::Post { post: *post }).await;

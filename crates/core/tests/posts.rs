@@ -54,7 +54,7 @@ async fn a_bad_network_posts_everything_once(db: PgPool) {
 
     let (mut posts, mut before) = (Vec::new(), None);
     loop {
-        let Ok(Answer::Feed { posts: page, more, .. }) = mochi.get(Query::Feed { feed: Feed::Home, before, files: false, videos: false }).await else { panic!() };
+        let Ok(Answer::Feed { posts: page, more, .. }) = mochi.get(Query::Feed { feed: Feed::Home, before, files: false, videos: false, mine: false }).await else { panic!() };
         before = page.last().map(|post| post.n);
         posts.extend(page);
         if !more { break }
@@ -105,7 +105,7 @@ async fn a_bad_network_publishes_videos_and_stories_once(db: PgPool) {
     assert!(cuts > 10, "only {cuts} cuts");
     line.breaks.store(false, Relaxed);
     until("everything to be sent", || mochi.unsent().unwrap() == 0).await;
-    let Ok(Answer::Feed { posts, .. }) = mochi.get(Query::Feed { feed: Feed::Watch, before: None, files: false, videos: false }).await else { panic!() };
+    let Ok(Answer::Feed { posts, .. }) = mochi.get(Query::Feed { feed: Feed::Watch, before: None, files: false, videos: false, mine: false }).await else { panic!() };
     let videos: Vec<(String, i64)> = posts.into_iter().map(|post| post.video.map(|video| (video.title, video.views)).unwrap()).collect();
     assert_eq!(videos, (0..EACH).rev().map(|at| (at.to_string(), 1)).collect::<Vec<_>>());
     let Ok(Answer::Stories { people, .. }) = mochi.get(Query::Stories { home: true }).await else { panic!() };

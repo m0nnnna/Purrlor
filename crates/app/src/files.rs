@@ -388,6 +388,9 @@ fn Shown(file: File) -> Element {
             let (wide, high) = fitted(&file, 420, 320);
             rsx! {
                 {open}
+                if let Some(src) = src.as_ref().filter(|_| !secret) {
+                    a { class: "link save-video", href: "{src}&name={escaped(&name)}", download: "{name}", target: "_blank", rel: "noopener noreferrer", "aria-label": "Download {name}", Icon { name: "download" } "Download" }
+                }
                 video { class: "video", style: "width:{wide}px;aspect-ratio:{wide}/{high}", src, controls: true, autoplay: secret, preload: "metadata", "playsinline": "true", "aria-label": "{name}" }
             }
         }

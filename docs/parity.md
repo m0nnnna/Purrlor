@@ -79,6 +79,10 @@ app keeps data for it, its import (`docs/importing.md`).
 
 - Picking someone after an `@` writes the name of their account into the box, which nobody else has. Once sent it shows what they are
   called. Typing what they are called works too.
+- Comments open on the post's page and not inside the feed: it is there at once, going back leads to the same place in the feed, and
+  long threads have room. The feed stays one that loads fast.
+- "Put it on WATCH too" is off until someone turns it on, and then stays on. A post and its video are one thing here, with the same
+  likes and comments, and one on WATCH opens its own page, while any other plays in the feed. So it takes one video a post.
 - Who is called like someone else is shown as `Luna (@mochi)`, also when only capitals, spaces or hidden letters differ.
 
 ## In neither
@@ -151,6 +155,15 @@ old app lead to the person's page, since live streams don't come along.
 - [x] While writing a post: what its links will show, and sending it without that
 - [x] Notifications: only the mentions, one line for several likes, reposts or new followers ("Ann and 5 others"), also along the bottom, and
   "quoted your post", which leads to what was said
+- [x] The pictures of a profile as tiles, which open the post
+- [x] Beside the feed: the posts of each Space, with a mark where there are new ones; and in a Space's posts, only one's own
+- [x] Looking for posts and videos while typing, with how many there are, and only among those one follows; what is trending also in
+  Following; a button for the newest
+- [x] Pressing the words of a post opens it
+- [x] Mentions and the people in a picture are offered from all of one's Spaces, by the names they go by
+- [x] Videos in posts begin again when they are over, stop when they are off the screen, and can be downloaded
+- [x] Writing a post on one's own profile
+- [x] A video goes on WATCH too without being given a title, and the choice is kept for the next one
 
 ### Names and writing
 

@@ -129,7 +129,7 @@ pub fn Tagger(file: File, offers: Callback<String, Vec<Offer>>, onchange: EventH
                     }
                     div { class: "row",
                         for one in found.clone() {
-                            button { key: "{one.write}", class: "wide", r#type: "button", onclick: { let mut choose = choose.clone(); move |_| choose(&one.write) }, "@{one.write}" }
+                            button { key: "{one.write}", class: "wide", r#type: "button", onclick: { let mut choose = choose.clone(); move |_| choose(&one.write) }, if one.called.is_empty() { "@{one.write}" } else { "{one.called} " small { "{one.about}" } } }
                         }
                     }
                 }

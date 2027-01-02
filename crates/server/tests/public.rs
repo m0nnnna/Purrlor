@@ -511,7 +511,7 @@ async fn deactivating_closes_an_account_for_good(db: PgPool) {
         assert!(feed(&server, "").await.posts.is_empty());
         assert_eq!(visit(&server, &format!("/api/v1/public/profiles/{name}")).await.0, StatusCode::NOT_FOUND);
         assert!(admin::password(&server.config, &db, name, "").await.is_err());
-        match luna.live.get(Query::Feed { feed: Feed::Everyone, before: None, files: false, videos: false }).await.unwrap() {
+        match luna.live.get(Query::Feed { feed: Feed::Everyone, before: None, files: false, videos: false, mine: false }).await.unwrap() {
             Answer::Feed { posts, .. } => assert!(posts.is_empty()),
             other => panic!("{other:?}"),
         }

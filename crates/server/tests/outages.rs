@@ -444,7 +444,7 @@ impl Actor {
         } else {
             Feed::Person(self.run.who[self.random.random_range(0..6)].id)
         };
-        let Some(Answer::Feed { posts, .. }) = self.get(Query::Feed { feed, before: None, files: false, videos: false }).await else { return };
+        let Some(Answer::Feed { posts, .. }) = self.get(Query::Feed { feed, before: None, files: false, videos: false, mine: false }).await else { return };
         let Some(post) = pick(&mut self.random, &posts) else { return };
         let post = post.id;
         match self.random.random_range(0..6) {

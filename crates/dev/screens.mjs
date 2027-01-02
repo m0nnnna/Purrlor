@@ -6189,6 +6189,90 @@ const parts = {
     await mochi.reload();
     await post(mochi, 'Green it is').getByText("What it shared isn't there any more").waitFor();
   },
+  /** What is beside the feed, looking for posts while typing, one's own in a Space, and the pictures of a profile. */
+  async beside() {
+    const osier = await signUp('osier');
+    await makeSpace(osier, 'Osier bed');
+    const link = await invite(osier);
+    const orache = await signUp('orache');
+    await join_(orache, link);
+    await orache.goto(`${origin}/following`);
+    const spaces = orache.getByRole('navigation', { name: 'Posts in your Spaces' });
+    await spaces.getByRole('button', { name: 'Osier bed', exact: true }).waitFor();
+    await osier.goto(`${origin}/following`);
+    await osier.getByRole('navigation', { name: 'Posts in your Spaces' }).getByRole('button', { name: /^Osier bed/ }).click();
+    await write(osier, 'Cut the osiers today');
+    await post(osier, 'Cut the osiers').waitFor();
+    // Whoever reads their own feed sees that there is something new over there.
+    await spaces.getByRole('button', { name: 'Osier bed, new posts' }).waitFor();
+    await shot(orache, 'beside-new');
+    await spaces.getByRole('button', { name: 'Osier bed, new posts' }).click();
+    await post(orache, 'Cut the osiers').waitFor();
+    await write(orache, 'I made a basket of them');
+    await post(orache, 'I made a basket').waitFor();
+    await button(orache, 'Yours').click();
+    await post(orache, 'Cut the osiers').waitFor({ state: 'detached' });
+    await post(orache, 'I made a basket').waitFor();
+    await shot(orache, 'beside-yours');
+    await button(orache, 'Everyone').click();
+    await post(orache, 'Cut the osiers').waitFor();
+    await orache.goto(`${origin}/following`);
+    await spaces.getByRole('button', { name: 'Osier bed', exact: true }).waitFor();
+
+    // Found while it is typed, in one's own feed or everywhere, and one step back is where they were.
+    await osier.goto(`${origin}/everyone`);
+    await write(osier, 'Willow weaving for all', 'Everyone');
+    await post(osier, 'Willow weaving').waitFor();
+    const box = orache.getByRole('searchbox', { name: 'Search posts' });
+    await box.pressSequentially('willow weav', { delay: 40 });
+    await orache.getByText('Nobody you follow has posted that.').waitFor();
+    await button(orache, 'Everyone').click();
+    await post(orache, 'Willow weaving').waitFor();
+    await orache.getByText('Posts with “willow weav” · 1 found').waitFor();
+    await shot(orache, 'beside-found');
+    await box.press('End');
+    await box.pressSequentially('ing');
+    await orache.waitForURL(`${origin}/search/willow%20weaving`);
+    assert.equal(await box.inputValue(), 'willow weaving');
+    await orache.goBack();
+    await orache.waitForURL(`${origin}/following`);
+    await eventually(async () => (await box.inputValue()) === '', 'and the box is empty');
+    await box.fill('willow');
+    await orache.waitForURL(`${origin}/search/willow`);
+    await box.press('Escape');
+    await orache.waitForURL(/(following|everyone)$/);
+
+    // One's own profile has the box to write in, and its pictures are tiles that open the post.
+    await osier.goto(`${origin}/u/osier`);
+    await write(osier, 'From my own page', 'Everyone');
+    await post(osier, 'From my own page').waitFor();
+    for (const [name, text] of [['one.png', 'A basket'], ['two.png', 'Another basket']]) {
+      await choose(osier, 'Add pictures or videos', { name, mimeType: 'image/png', buffer: png(600, 315) });
+      await osier.locator('.chosen li small').waitFor();
+      await write(osier, text, 'Everyone');
+      await post(osier, text).waitFor();
+    }
+    await osier.getByRole('button', { name: 'Pictures' }).or(osier.getByRole('tab', { name: 'Pictures' })).or(osier.getByRole('link', { name: 'Pictures' })).first().click();
+    await eventually(async () => await osier.locator('.pictured img').count() === 2, 'two tiles');
+    const [wide, high] = await osier.locator('.pictured').first().evaluate((tile) => [tile.offsetWidth, tile.offsetHeight]);
+    assert(Math.abs(wide - high) < 2 && wide > 100, `a square: ${wide} by ${high}`);
+    await shot(osier, 'beside-pictures');
+    await osier.getByRole('link', { name: 'Another basket' }).click();
+    await osier.waitForURL(/\/p\//);
+
+    // Pressing the words of a post opens it, and selecting them doesn't.
+    await orache.goto(`${origin}/u/osier`);
+    const words = post(orache, 'From my own page').getByText('From my own page');
+    const at = await words.boundingBox();
+    await orache.mouse.move(at.x + 4, at.y + 8);
+    await orache.mouse.down();
+    await orache.mouse.move(at.x + 90, at.y + 8, { steps: 5 });
+    await orache.mouse.up();
+    await wait(200);
+    assert.equal(new URL(orache.url()).pathname, '/u/osier');
+    await words.click();
+    await orache.waitForURL(/\/p\//);
+  },
   async audiences() {
     const quill = await signUp('quillwort');
     await makeSpace(quill, 'Quay');

@@ -868,6 +868,9 @@ pub enum Query {
         /// Only videos. For one person's.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         videos: bool,
+        /// Only their own, in a Space's.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        mine: bool,
     },
     /// Public videos whose title, description or author have these words, newest first. Answered as a feed.
     #[serde(rename = "videos")]
@@ -883,6 +886,9 @@ pub enum Query {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<i64>,
+        /// Only what is in their home feed.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        following: bool,
     },
     /// The hashtags that most public posts of the last day have.
     #[serde(rename = "tags")]

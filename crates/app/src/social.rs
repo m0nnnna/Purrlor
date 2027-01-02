@@ -76,6 +76,8 @@ pub enum Show {
     /// Only posts with pictures and videos.
     Files,
     Videos,
+    /// One's own in a Space.
+    Mine,
     /// Videos with some words in them: the number of the words (`Social::term`).
     Words(usize),
 }
@@ -197,6 +199,10 @@ pub struct Social {
     pub queue: Memo<Rc<Queue>>,
     /// What was last seen waiting, and what has been done since. The difference is what the server has answered.
     had: CopyValue<Vec<Pending>>,
+    /// What is looked for is only among what is in the home feed.
+    pub near: Signal<bool>,
+    /// Counts how often someone wanted the newest of the feed on the screen.
+    pub again: Signal<u32>,
     /// Which feed the server was last told is on the screen, counted so that only that one takes it back.
     pub watching: CopyValue<u64>,
 }
@@ -693,6 +699,8 @@ pub fn provide() {
         made: use_hook(|| CopyValue::new(Vec::new())),
         activity: use_signal(|| None),
         mentions: use_signal(|| None),
+        near: use_signal(|| false),
+        again: use_signal(|| 0),
         terms: use_hook(|| CopyValue::new(Vec::new())),
         stories: use_signal(Default::default),
         viewing: use_signal(|| None),

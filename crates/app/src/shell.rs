@@ -4,7 +4,7 @@ use purrlor_core::{Badge, Status, now, protocol::{Action, Answer, Channel, Feed,
 use serde_json::json;
 
 use crate::{
-    around, call::{CallBar, ChooseSource, Inside, use_voice}, calendar::DueCards, chat::Chat, dms::{Dms, NoDm}, feed::SocialScreen, files, golive::{self, AirBar, EndAsk}, home::Home, host, later::{Later, What, use_later}, live,
+    around, call::{CallBar, ChooseSource, Inside, use_voice}, calendar::DueCards, chat::Chat, dms::{Dms, NoDm}, feed::{SocialScreen, SpacesPosts}, files, golive::{self, AirBar, EndAsk}, home::Home, host, later::{Later, What, use_later}, live,
     manage::Part, members::Members, notify::{SecurityAlert, use_notify}, nsfw, old::{self, Bringing, OLD_APP, use_beside}, page::{self, use_page}, people, saved, social,
     state::{App, Ask, At, Open, Watching, invite_in, may, provide_crowd, use_app}, stories::StoryViewer, ui::{Avatar, Dialog, Field, Icon, Pick, Spinner, Switch}, words,
 };
@@ -117,6 +117,9 @@ pub fn Shell() -> Element {
             } else if social {
                 if let Some(space) = space {
                     Channels { key: "{space}", space, open: None, posts: true }
+                }
+                if matches!(at, At::Feed(Feed::Home | Feed::Everyone) | At::Found(_)) && !(app.narrow)() {
+                    SpacesPosts {}
                 }
                 SocialScreen { at: at.clone() }
             } else if at == At::Dms {

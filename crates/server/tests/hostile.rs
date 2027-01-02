@@ -428,7 +428,7 @@ async fn a_server_learns_only_what_its_people_may_see(db: PgPool) {
         assert!(matches!(other, Some(FromServer::Error { .. })), "{other:?}");
     }
     // Someone it makes up is a stranger everywhere.
-    for query in [Query::Feed { feed: Feed::Person(mochi.id), before: None, files: false, videos: false }, Query::Feed { feed: Feed::Space(space), before: None, files: false, videos: false }] {
+    for query in [Query::Feed { feed: Feed::Person(mochi.id), before: None, files: false, videos: false, mine: false }, Query::Feed { feed: Feed::Space(space), before: None, files: false, videos: false, mine: false }] {
         let by = Account { id: Id::new(), name: format!("@ghost:{ROGUE}") };
         let answer = rogue.key.ask(&purr, &PeerAsk::Get { by, session: Id::new(), query }).await;
         assert!(!format!("{answer:?}").contains("for "), "{answer:?}");

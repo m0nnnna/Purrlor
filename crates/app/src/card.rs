@@ -2,11 +2,11 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use purrlor_core::{Pending, Status, now, protocol::{Action, Answer, Audience, Id, MAX_TEXT, Mentions, Nsfw, Permission, Post, Query, Remark, Reported}};
+use purrlor_core::{Pending, Status, now, protocol::{Action, Answer, Audience, Id, MAX_TEXT, Mentions, Nsfw, Permission, Post, Query, Remark, Reported, Shows}};
 use serde_json::json;
 
 use crate::{
-    chat::Text, people::FollowButton, embeds::Embeds, files::Files, host, mentions::Marks, page, social::{Face, FollowSpace, To, Who, allowed, answered_in, audience_name, audiences, home, is_bare, profile_of, repost_to, use_social, visiting, who_sees, with_waiting},
+    chat::Text, people::FollowButton, embeds::Embeds, files::{Files, Picture}, host, mentions::Marks, page, social::{Face, FollowSpace, To, Who, allowed, answered_in, audience_name, audiences, home, is_bare, profile_of, repost_to, use_social, visiting, who_sees, with_waiting},
     state::{App, Ask, At, Open, use_app}, ui::{Dialog, Icon, Spinner}, video::{InPost, Player, views}, words, write::{Compose, Edit}, nsfw::{self, Plate, Tag, use_covers},
 };
 
@@ -148,6 +148,47 @@ fn Head(post: Rc<Post>, #[props(default)] follow: bool) -> Element {
     }
 }
 
+/// The first picture of a post, or its video, in a grid. It opens the post.
+#[component]
+pub fn Pictured(post: Rc<Post>) -> Element {
+    let app = use_app();
+    let waiting = (use_social().queue)();
+    let Some(post) = with_waiting(&post, &waiting.waiting) else { return rsx! {} };
+    let Some(file) = post.files.first().cloned() else { return rsx! {} };
+    let covered = use_covers().over(post.id, post.nsfw, app.account().is_some_and(|account| account.id == post.by.account)) || file.spoiler;
+    let words = if post.warning.is_empty() { purrlor_core::protocol::text::plain_post(&post.text).chars().take(120).collect::<String>() } else { format!("Content warning: {}", post.warning) };
+    let more = post.files.len() - 1;
+    let still = post.video.as_ref().map(|video| video.thumbnail.clone()).or((file.shown_as() == Shows::Picture).then(|| file.clone()));
+    rsx! {
+        To { at: At::Post(post.id), class: "pictured", label: if words.is_empty() { format!("A post by {}", crate::social::called(&post.by)) } else { words.clone() },
+            if covered {
+                span { class: "no-cover", Icon { name: "eye-off" } if !post.warning.is_empty() { b { class: "words", "{post.warning}" } } }
+            } else if let Some(still) = still {
+                Picture { key: "{still.media}", file: still, wide: 320, high: 320 }
+            } else {
+                Moving { key: "{file.media}", file: file.clone() }
+            }
+            if !covered && file.shown_as() == Shows::Video {
+                i { class: "plays", Icon { name: "play" } }
+            }
+            if more > 0 {
+                b { class: "more", "+{more}" }
+            }
+        }
+    }
+}
+
+/// The first moment of a video that has no picture of its own.
+#[component]
+fn Moving(file: purrlor_core::protocol::File) -> Element {
+    let src = crate::files::use_src(file.media.clone());
+    rsx! {
+        if let Some(src) = src() {
+            video { src: "{src}#t=0.1", muted: true, preload: "metadata", "playsinline": "true", tabindex: "-1", "aria-hidden": "true" }
+        }
+    }
+}
+
 /// How a post has been taken, for someone who can only read it.
 #[component]
 fn Counts(id: Id, likes: i64, comments: i64, reposts: i64) -> Element {
@@ -232,7 +273,10 @@ fn Body(post: Rc<Post>, full: bool) -> Element {
                 oncancel: move |()| editing.set(false),
             }
         } else if !covered && !post.text.is_empty() {
-            Text { text: post.text.clone(), edited: false, marks: marks(app, &post.mentions), tags: true }
+            // Pressing the words opens the post, too: `page.js`.
+            div { "data-opens": if !full { "" },
+                Text { text: post.text.clone(), edited: false, marks: marks(app, &post.mentions), tags: true }
+            }
         }
         match post.video.as_deref() {
             Some(video) if !full => rsx! { InPost { id, video: video.clone(), covered, warning: post.warning.clone() } },

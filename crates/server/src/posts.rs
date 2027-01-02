@@ -339,6 +339,8 @@ pub enum Only {
     /// With pictures or videos.
     Files,
     Videos,
+    /// Of a Space, whoever asks wrote them.
+    Mine,
 }
 
 /// The home feed's query, or that of the videos in it. Everyone's newest post says how far back a page can go at
@@ -370,6 +372,7 @@ async fn newest(db: &mut PgConnection, viewer: Id, feed: Feed, before: i64, only
     let (query, whose) = match feed {
         Feed::Home => (followed!(""), None),
         Feed::Everyone => (concat!("select n, id, account from posts where ", wide!("posts"), " and not shut and ", shared!("home"), " and ", stays!("posts.account"), " and n < $2 and ", heeds!("$1", "posts.account"), " order by n desc limit $3"), None),
+        Feed::Space(space) if only == Only::Mine => (concat!("select p.n, p.id, p.account from posts p where p.account = $1 and p.space = $4 and p.n < $2 and ", seen!("p", "$1"), " order by p.n desc limit $3"), Some(space)),
         Feed::Space(space) => (concat!("with inside as materialized (select from members where space = $4 and account = $1)
             select n, id, account from (
                 (select n, id, account from posts where space = $4 and n < $2 and (open or exists (select from inside)) and (not shut or sees_hidden($1, account, space)) and ", heeds!("$1", "posts.account"), " order by n desc limit $3)
