@@ -733,10 +733,10 @@ check "and that they stopped" 'grep -q "Fine again" <<<"$out"'
 echo 2 > "$WORK/restarts"; run alerts check
 check "one that crashed, though it runs again" 'grep -q "purrlor crashed and was started again" <<<"$out"'
 run alerts check; check "once" '! grep -q "crashed" <<<"$out"'
-touch -d "20 minutes ago" "$WORK"/state/crashed-*; run alerts check; check "and no longer than that" 'grep -q "Fine again" <<<"$out"'; rm "$WORK/restarts"
+touch -d "@$(($(date +%s) - 1200))" "$WORK"/state/crashed-*; run alerts check; check "and no longer than that" 'grep -q "Fine again" <<<"$out"'; rm "$WORK/restarts"
 touch "$WORK/state/paused"; CURL_FAILS=1 PURRLOR_ALERT_WAIT=0 run alerts check
 check "nothing while it is stopped on purpose" '! grep -q "answering" <<<"$out"'
-touch -d "3 hours ago" "$WORK/state/paused"; CURL_FAILS=1 PURRLOR_ALERT_WAIT=0 run alerts check
+touch -d "@$(($(date +%s) - 10800))" "$WORK/state/paused"; CURL_FAILS=1 PURRLOR_ALERT_WAIT=0 run alerts check
 check "unless that never ended" 'grep -q "the server isn.t answering" <<<"$out"'
 rm "$WORK/state/paused"; run alerts check
 
