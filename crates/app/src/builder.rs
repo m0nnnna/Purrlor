@@ -703,7 +703,7 @@ fn Look(style: Signal<Option<PageStyle>>) -> Element {
 
 /// Black or white for what is hard to read on the parts, whichever is further from them.
 fn readable(style: &mut PageStyle) {
-    let best = if contrast("#111111", &style.block) >= contrast("#ffffff", &style.block) { "#111111" } else { "#ffffff" };
+    let best = if contrast("#000000", &style.block) >= contrast("#ffffff", &style.block) { "#000000" } else { "#ffffff" };
     if contrast(&style.text, &style.block) < 4.5 {
         style.text = best.into();
     }
