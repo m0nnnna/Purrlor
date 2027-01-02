@@ -76,6 +76,7 @@ app keeps data for it, its import (`docs/importing.md`).
 ## Different on purpose
 - Checking devices with emoji: DMs use MLS, with a recovery key (`docs/protocol.md`).
 - Encrypted channels: only DMs are end-to-end encrypted.
+- Names of people have at most 50 letters, since they stand beside everything one writes. Longer ones are cut when they are brought over.
 
 ## In neither
 Searching in DMs (the old app's search asks the server, which can't read them), calls in DMs, and approving followers.
