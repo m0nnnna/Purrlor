@@ -100,14 +100,14 @@ wins over what `.env` says. The rest is done on the server.
 
 | Command | |
 |---|---|
-| `purrlor status`, `purrlor doctor` | Is it running, how much is in it; does it answer from outside |
+| `purrlor status`, `purrlor doctor` | Is it running, how much is in it; does it answer from outside, and if not, what may be wrong |
 | `purrlor logs [service]`, `purrlor restart` | |
 | `purrlor update` | The newest Purrlor, downloaded and started (`--check` only looks: exit code 10 means that one is waiting) |
 | `purrlor update --stable`, `--edge` | The same, and from then on it follows the releases, or every change |
 | `purrlor channel` | What it follows, and where its images come from |
 | `purrlor update --back` | Back to the version before, while the new one doesn't answer: see below |
 | `purrlor update --from <folder>` | The same, with an image built on another machine: see below |
-| `purrlor alerts <url>` | A message (ntfy, Discord, Slack) when it is down, the disk is filling or a backup failed |
+| `purrlor alerts <url>` | A message (ntfy, Discord, Slack) when it is down or crashed and started again, the disk is filling or a backup failed. Quiet while it updates, restores or imports |
 | `purrlor user list`, `add`, `reset-password`, `remove-second`, `deactivate`, `admin` | People |
 | `purrlor user email <name> [address]` | Change someone's email address, or take it out |
 | `purrlor open-signups`, `close-signups` | Whether anyone can make an account |
