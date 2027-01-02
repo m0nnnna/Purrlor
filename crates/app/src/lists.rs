@@ -4,7 +4,7 @@ use std::{collections::HashMap, rc::Rc};
 use dioxus::prelude::*;
 use purrlor_core::{Status, protocol::{Answer, Feed, Id, MAX_LISTED, MAX_LISTS, PageBlock, Post, Query, VideoList}};
 
-use crate::{builder::{Line, Parts, change}, files, state::use_app, themed::On, ui::Icon, video::Tile};
+use crate::{builder::{Line, Parts, change}, files, order::{InOrder, Moved, Order}, state::use_app, themed::On, ui::Icon, video::Tile};
 
 /// As many of a list show at first.
 const FIRST: usize = 12;
@@ -97,15 +97,17 @@ pub fn EditLists(id: u32, parts: Parts, lists: Vec<VideoList>) -> Element {
         }
     });
     let count = lists.len();
+    let moved = use_context::<Moved>().times(id);
     rsx! {
         p { class: "quiet", "Your videos show under “Videos” either way. A list without any is left out." }
         for (at, list) in lists.into_iter().enumerate() {
-            section { key: "{count}-{at}", class: "album",
+            section { key: "{moved}-{count}-{at}", class: "album", "data-drag": "list-{id}", "data-id": "0/{at}",
                 div { class: "link-row",
                     Line { id: "part-{id}-list-{at}", label: "Name of the list", value: list.title, oninput: move |new| lists_of(parts, id, |lists| lists[at].title = new) }
                     if count > 1 {
                         button { class: "plain", r#type: "button", "aria-label": "Remove this list", title: "Remove this list", onclick: move |_| lists_of(parts, id, |lists| drop(lists.remove(at))), Icon { name: "close" } }
                     }
+                    Order { parts, part: id, kind: "list", at: (0, at), all: vec![count], name: "list {at + 1}" }
                 }
                 match mine() {
                     None => rsx! { p { class: "quiet", role: "status", "Loading your videos…" } },
@@ -114,6 +116,7 @@ pub fn EditLists(id: u32, parts: Parts, lists: Vec<VideoList>) -> Element {
                         if mine.is_empty() {
                             p { class: "quiet", "Put a video on WATCH first." }
                         }
+                        InOrder { parts, part: id, kind: "video", list: at, names: list.posts.iter().map(|post| mine.iter().find(|(video, _)| video == post).map_or_else(|| "A video".to_owned(), |(_, title)| title.clone())).collect::<Vec<_>>() }
                         for (video, title) in mine {
                             label { key: "{video}", class: "check",
                                 input { r#type: "checkbox", checked: list.posts.contains(&video), onchange: move |event| lists_of(parts, id, |lists| {

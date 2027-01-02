@@ -241,7 +241,7 @@ impl Doing<'_> {
             Action::MessageUnembed { space, channel, message, url } => self.message_unembed(space, channel, message, url).await,
             Action::VoiceMute { space, account, muted } => self.voice_mute(space, account, muted).await,
             Action::VoiceMove { space, account, channel } => self.voice_move(space, account, channel).await,
-            Action::VoiceState { space, channel, muted, deaf } => self.voice_state(space, channel, muted, deaf).await,
+            Action::VoiceState { space, channel, muted, deaf, screen } => self.voice_state(space, channel, muted, deaf, screen).await,
             Action::EmoteAdd { space, emote, name, media, used } => self.emote_add(space, emote, name, media, used).await,
             Action::EmoteRename { space, emote, name, used } => self.emote_rename(space, emote, name, used).await,
             Action::EmoteDelete { space, emote } => self.emote_delete(space, emote).await,

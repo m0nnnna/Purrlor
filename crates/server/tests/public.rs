@@ -432,6 +432,11 @@ async fn links_say_only_what_anyone_may_see(db: PgPool) {
     for other in [of(&spicy).await, visit(&server, "/u/mochi/art/0123456789abcdef").await.1, visit(&server, "/u/mochi/art/").await.1] {
         assert!(!other.contains("Secret") && !other.contains(spicy.hash()), "{other}");
     }
+    // The album, by any picture in it that visitors see.
+    let album = async |file: &File| visit(&server, &format!("/u/mochi/art-album/{}", &file.hash()[..16])).await.1;
+    let card = album(&art).await;
+    assert!(card.contains("og:title\" content=\"Pictures · Mochi &lt;3 (@mochi:purr.example)\"") && card.contains(&format!("/media/{}?of=mochi", art.media)), "{card}");
+    assert!(!album(&spicy).await.contains("Pictures ·"));
 }
 
 #[sqlx::test]
@@ -542,7 +547,15 @@ async fn second_steps_admins_and_accounts_from_the_command_line(db: PgPool) {
     hung_up(&mut live).await;
     assert_eq!(me(&server, &token).await, StatusCode::OK);
 
-    let said = admin::status(&db).await.unwrap();
+    // The server notices a moment after the app that the connection is gone.
+    let mut said = admin::status(&db).await.unwrap();
+    for _ in 0..50 {
+        if said.contains("connected  0") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        said = admin::status(&db).await.unwrap();
+    }
     assert!(said.contains("people     2") && said.contains("admins     1") && said.contains("connected  0"), "{said}");
     assert_eq!(admin::people(&db).await.unwrap().len(), 2);
 }

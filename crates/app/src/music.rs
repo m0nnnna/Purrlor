@@ -130,6 +130,15 @@ impl Tunes {
         }
     }
 
+    /// Whether it is heard now.
+    pub fn sounds(self) -> bool {
+        self.sound.read().on
+    }
+
+    pub fn toggle(self) {
+        page::call("tune", &[json!("toggle")]);
+    }
+
     fn go(mut self, to: Option<usize>) {
         let Some(to) = to else { return };
         let Some((old, new)) = self.queue.peek().as_ref().map(|queue| (queue.now().track.file.media.clone(), queue.songs[to].track.file.media.clone())) else { return };

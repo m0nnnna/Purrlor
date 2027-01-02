@@ -5559,6 +5559,177 @@ const parts = {
     assert.equal(await window_.getByLabel('How loud it is for you').count(), 0, 'nothing that does nothing');
   },
 
+  /** Putting what is in the parts of a page in order, links to whole albums, and what a visitor of a page can do with them. */
+  async arranging() {
+    const page = await signUp('iris');
+    const path = `${origin}/u/iris`;
+    await page.goto(path);
+    const edit = async (tab = 'Your page') => {
+      await button(page, 'Edit profile').click();
+      await page.getByRole('tab', { name: tab }).click();
+    };
+    const save = async () => {
+      await button(page, 'Save').click();
+      await page.locator('.dialog').waitFor({ state: 'detached' });
+    };
+    await edit();
+    await button(page, 'Add your music').click();
+    const pick = async (name, at, files) => {
+      const chooser = page.waitForEvent('filechooser');
+      await button(page, name).nth(at).click();
+      await (await chooser).setFiles(files);
+    };
+    await pick('Add songs', 0, [['one', 2], ['two', 3], ['three', 4]].map(([name, long]) => ({ name: `${name}.wav`, mimeType: 'audio/wav', buffer: wav(long) })));
+    await field(page, 'Song 3').waitFor();
+    await field(page, 'Name of the album').fill('Early');
+    await button(page, 'Add an album').click();
+    await field(page, 'Name of the album').nth(1).fill('Late');
+    await pick('Add songs', 1, { name: 'four.wav', mimeType: 'audio/wav', buffer: wav(100) });
+    const songs = () => page.locator('.builder-fields .songs').evaluateAll((all) => all.map((list) => [...list.querySelectorAll('input[id*="-song-"]')].map((song) => song.value).join()).join(' | '));
+    const are = (wanted, what) => eventually(async () => (await songs()) === wanted, `${what}: ${wanted}`);
+    await are('one,two,three | four', 'as they were added');
+    // By the buttons, which keep the focus.
+    await button(page, 'Move song 1 down').first().click();
+    await are('two,one,three | four', 'one down');
+    await eventually(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label') === 'Move song 2 down'), 'the focus goes with it');
+    await page.keyboard.press('Enter');
+    await are('two,three,one | four', 'and again');
+    await eventually(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label') === 'Move song 3 down'), 'the focus goes on');
+    await page.keyboard.press('Enter');
+    await are('two,three | one,four', 'into the next album');
+    // By keys, from the field itself.
+    await field(page, 'Song 2').first().press('Alt+ArrowUp');
+    await are('three,two | one,four', 'Alt with an arrow');
+    await page.getByLabel('Album of song 2', { exact: true }).last().selectOption('Early');
+    await are('three,two,four | one', 'into an album by choosing it');
+    // By dragging.
+    const drag = async (from, to, where = 0.2) => {
+      // The focus goes to what was moved before, which may scroll there.
+      await wait(200);
+      await to.evaluate((one) => one.scrollIntoView({ block: 'start' }));
+      const [start, end] = [await from.boundingBox(), await to.boundingBox()];
+      await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(end.x + 30, end.y + end.height * where, { steps: 8 });
+      await page.mouse.up();
+    };
+    const song = (at) => page.locator('.builder-fields .songs > li').nth(at);
+    await drag(song(2).locator('.grip'), song(0));
+    await are('four,three,two | one', 'dragged');
+    // What is typed after that goes to the right song.
+    await field(page, 'Song 1').first().fill('first');
+    await field(page, 'Name of the album').first().fill('Oldest');
+    await button(page, 'Move album 1 down').click();
+    await are('one | first,three,two', 'the albums');
+    assert.deepEqual(await field(page, 'Name of the album').evaluateAll((all) => all.map((one) => one.value)), ['Late', 'Oldest']);
+    await shot(page, 'arranging-music');
+
+    // The same for pictures, links and what is ticked.
+    await button(page, 'Add a gallery').click();
+    await pick('Add pictures', 0, [300, 310, 320].map((side) => ({ name: `${side}.png`, mimeType: 'image/png', buffer: png(side, 300) })));
+    const pictures = page.locator('.builder-fields .picked > li');
+    await pictures.nth(2).waitFor();
+    for (const [at, tags] of [[0, 'Cat'], [1, 'dog'], [2, 'cat, night']]) {
+      await page.getByText(`About picture ${at + 1}`).click();
+      await pictures.nth(at).getByLabel('Name', { exact: true }).fill(['Ada', 'Bo', 'Cy'][at]);
+      await pictures.nth(at).getByLabel('Tags, with commas between').fill(tags);
+    }
+    await pictures.nth(1).getByRole('switch', { name: /Mature/ }).click();
+    await button(page, 'Move picture 3 up').click();
+    await button(page, 'Add links').click();
+    for (const [at, name] of ['Den', 'Nest'].entries()) {
+      await button(page, 'Add a link').click();
+      await field(page, 'Name of the link').nth(at).fill(name);
+      await field(page, 'Address').nth(at).fill(`https://${name.toLowerCase()}.example/`);
+    }
+    await button(page, 'Move link 2 up').click();
+    assert.equal(await field(page, 'Name of the link').first().inputValue(), 'Nest');
+    await button(page, 'Add a guestbook').click();
+    await page.getByLabel('Before signing again, someone waits').selectOption('A minute');
+    await shot(page, 'arranging-rest');
+    await save();
+    assert.equal(await page.locator('.builder').count(), 0);
+    const shown = page.locator('.themed');
+    assert.deepEqual(await shown.locator('a[href*=".example/"] b').allTextContents(), ['Nest', 'Den']);
+
+    // How long an album is, and a song that stops when it is pressed again.
+    const record = (name) => shown.locator('.record', { hasText: name });
+    assert.match(await record('Late').textContent(), /1 song · 0:02/);
+    assert.match(await record('Oldest').textContent(), /3 songs · 1:47/);
+    await record('Oldest').click();
+    await button(page, 'Play three').click();
+    await eventually(() => page.evaluate(() => !document.getElementById('music').paused), 'it plays');
+    await button(page, 'Pause three').click();
+    await eventually(() => page.evaluate(() => document.getElementById('music').paused), 'it stops');
+    assert.match(await record('Oldest').textContent(), /^Oldest.*Playing/);
+    await button(page, 'Play three').click();
+    await eventually(() => page.evaluate(() => !document.getElementById('music').paused), 'it goes on');
+    await button(page, 'Stop the music').click();
+
+    // Only the pictures with one tag, however it was written.
+    const only = shown.getByRole('group', { name: 'Only pictures tagged' });
+    const names = () => shown.locator('.pieces b').allTextContents();
+    assert.deepEqual(await names(), ['Ada', 'Cy', 'Bo']);
+    await only.getByRole('button', { name: '#Cat' }).click();
+    await eventually(async () => String(await names()) === 'Ada,Cy', 'the cats');
+    await only.getByRole('button', { name: '#Cat' }).click();
+    await eventually(async () => String(await names()) === 'Ada,Cy,Bo', 'all again');
+    await shot(page, 'arranging-page');
+
+    // A link to a whole album, also for visitors.
+    await page.evaluate(() => { navigator.clipboard.writeText = async (text) => void (window.copied = text); });
+    await button(page, 'Copy a link to the album Oldest').click();
+    await eventually(() => page.evaluate(() => window.copied), 'copied');
+    const link = await page.evaluate(() => window.copied);
+    assert.match(link, /\/u\/iris\/music-album\/[0-9a-f]{16}$/);
+    await button(page, 'Copy a link to the album Pictures').click();
+    await eventually(() => page.evaluate(() => window.copied.includes('/art-album/')), 'copied too');
+    await page.goto(link);
+    await button(page, 'Play first').waitFor();
+    assert.equal(await shown.locator('.record[aria-expanded="true"]').count(), 1);
+    assert.match(await (await fetch(link)).text(), /Sign in to see this page/);
+    sql("update accounts set public_page = true where name = 'iris'");
+    assert.match(await (await fetch(link)).text(), /og:title" content="Oldest · /);
+    const visitor = await device('a visitor of iris');
+    await visitor.goto(link);
+    await button(visitor, 'Play first').waitFor();
+
+    // The guestbook counts, and says how long it is until the next.
+    const ivo = await signUp('ivo');
+    await ivo.goto(path);
+    const book = ivo.getByRole('textbox', { name: 'Write in the guestbook' });
+    await ivo.getByText('One signature every 1:00 from each person.').waitFor();
+    await book.fill('Lovely');
+    await ivo.getByText('6 / 500').waitFor();
+    await button(ivo, 'Sign').click();
+    await ivo.getByText(/You can sign again in 0:5\d\./).waitFor();
+    await book.fill('Again');
+    assert(await button(ivo, 'Sign').isDisabled());
+    await shot(ivo, 'arranging-guestbook');
+
+    // Colours that can't be read are put right with a press.
+    await edit('Look');
+    await page.getByRole('group', { name: 'Looks to begin with' }).getByRole('button').nth(1).click();
+    await page.getByLabel('Parts', { exact: true }).fill('#808080');
+    await page.getByLabel('Text', { exact: true }).first().fill('#808080');
+    await page.getByText('hard to read').waitFor();
+    await button(page, 'Fix it').click();
+    await page.getByText('hard to read').waitFor({ state: 'detached' });
+    await page.keyboard.press('Escape');
+
+    // A chosen video shows before it is a story, and gives a video on WATCH its title.
+    const file = await clip('an_iris__blooms', 2);
+    await page.goto(`${origin}/following`);
+    await button(page, 'Add to your story').click();
+    await choose(page, 'Choose a picture or a video', file);
+    await eventually(() => page.locator('.chosen-video').evaluate((video) => video.videoWidth > 0), 'the video shows');
+    await shot(page, 'arranging-story');
+    await page.goto(`${origin}/watch`);
+    await button(page, 'Put a video on WATCH').click();
+    await choose(page, 'Choose an MP4 or WebM', file);
+    await eventually(async () => (await field(page, 'Title').inputValue()) === 'an iris blooms', 'its title is the name of the file');
+  },
+
   /** Finding an old message and being taken to it, in the middle of a long channel. */
   async search() {
     const page = await signUp('cress');

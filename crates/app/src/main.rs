@@ -52,6 +52,7 @@ mod news;
 mod notify;
 mod nsfw;
 mod old;
+mod order;
 mod page;
 mod people;
 mod polls;

@@ -793,7 +793,7 @@ const parts = {
     await button(window, 'Camera').click();
     await window.locator('video.preview').waitFor();
     await eventually(() => window.locator('video.preview').evaluate((video) => video.videoWidth > 0), 'a preview');
-    assert.deepEqual(await tracks(kim), { all: 2, on: 2, open: 0 });
+    assert.deepEqual(await tracks(kim), { all: 1, on: 1, open: 0 }, 'without the microphone');
     await both(kim, 'golive-preview');
     // Closing the window lets go of the camera.
     await kim.keyboard.press('Escape');
@@ -823,7 +823,12 @@ const parts = {
     await button(window, 'Post to your feed').waitFor();
     await both(kim, 'golive-numbers');
     assert.equal(await button(window, 'Share another screen').count(), 0, 'it is a camera');
-    on.step('a preview, then live from the browser');
+    // Nobody chose a picture, so cards have one of the stream, which isn't kept for the next one.
+    const cover = () => on.sql(`select coalesce(cover_hash, '') from streams where id = '${id}'`);
+    await eventually(cover, 'a picture of the stream', 20);
+    const first = cover();
+    assert.equal(on.sql(`select count(*) from stream_setups where cover is null`), on.sql('select count(*) from stream_setups'));
+    on.step('a preview, then live from the browser, with a picture of the stream');
 
     // Around the app meanwhile, without reloading.
     await kim.keyboard.press('Escape');
@@ -832,9 +837,12 @@ const parts = {
     await button(kim, 'WATCH').click();
     await bar.getByText("You're live").waitFor();
     await eventually(async () => (await bar.textContent()).includes('1 watching'), 'the bar says who watches', 20);
-    assert.equal((await tracks(kim)).on, 2);
+    assert.equal((await tracks(kim)).on, 1);
     assert.equal(await kim.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))), true, 'closing the tab warns');
     await both(kim, 'airbar');
+    // The microphone is asked for now.
+    await button(bar, 'Unmute the stream').click();
+    await eventually(async () => (await tracks(kim)).on === 2, 'the microphone is on');
     await button(bar, 'Mute the stream').click();
     assert.equal(await kim.evaluate(() => held.tracks.findLast((track) => track.kind === 'audio' && track.readyState === 'live').enabled), false);
     await button(bar, 'Unmute the stream').click();
@@ -852,6 +860,25 @@ const parts = {
     await bar.getByText("You're live").waitFor({ timeout: 60_000 });
     await eventually(() => on.sql(`select count(*) from streams where id = '${id}' and away is null and ended is null`) === '1', 'the same stream again', 30);
     on.step('the connection breaks and is made again');
+
+    await eventually(() => cover() && cover() !== first, 'another picture after a minute', 75);
+    // One they choose stays.
+    await button(kim, 'Go live').first().click();
+    const pictured = join(on.folder, 'pictured.png');
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=640x360', '-frames:v', '1', pictured]);
+    const chooser = kim.waitForEvent('filechooser');
+    await button(window, 'Choose a picture').click();
+    await (await chooser).setFiles(pictured);
+    await button(window, 'Save').click();
+    await kim.getByText('Saved.').first().waitFor();
+    const own = cover();
+    assert.equal(own, on.sql("select cover_hash from stream_setups where cover is not null"));
+    await wait(63_000);
+    assert.equal(cover(), own, 'the one they chose stays');
+    await button(window, 'Remove it').click();
+    await eventually(() => on.sql('select count(*) from stream_setups where cover is not null') === '0', 'removed');
+    await kim.keyboard.press('Escape');
+    on.step('a new picture every minute, until they choose one');
 
     // End, from the bar: asked first.
     await button(bar, 'End').click();
@@ -873,6 +900,7 @@ const parts = {
     await button(window, 'Make the key work again').click();
     await window.getByText('rests for').waitFor({ state: 'detached' });
     // With the microphone, the two sounds go as one, and Cancel stops them all.
+    await window.getByRole('switch', { name: 'With the microphone' }).or(window.getByLabel('With the microphone')).first().click();
     await button(window, 'Screen').click();
     await window.locator('video.preview').waitFor();
     assert((await tracks(kim)).on >= 2);
@@ -901,13 +929,15 @@ const parts = {
     assert((await tracks(kim)).on >= 1);
     await button(window, 'Go live').click();
     await bar.getByText("You're live").waitFor({ timeout: 30_000 });
-    assert.equal(await bar.getByRole('button', { name: /mute the stream/i }).count(), 0, 'no microphone to mute');
+    assert.equal(await button(bar, 'Unmute the stream').count(), 1, 'the microphone is off');
     // The screen's sound off and on, and another screen while live: the same stream goes on.
     const shared = () => kim.evaluate(() => window.shared.map((stream) => stream.getTracks().map((track) => `${track.kind} ${track.readyState} ${track.enabled}`).sort().join()));
     assert.deepEqual(await shared(), ['audio live true,video live true']);
     const loud = window.getByRole('switch', { name: 'Sound of the screen' }).or(window.getByLabel('Sound of the screen')).first();
     await loud.click();
     await eventually(async () => (await shared())[0] === 'audio live false,video live true', 'its sound is off');
+    // The bar knows it a moment before the server does.
+    await eventually(() => on.sql(`select count(*) from streams where id = '${on.id('kim')}' and ended is null`) === '1', 'the new stream is there');
     const current = on.id('kim');
     await button(window, 'Share another screen').click();
     await eventually(async () => (await shared()).length === 2 && (await shared())[0].includes('video ended'), 'the one before is let go');

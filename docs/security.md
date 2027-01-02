@@ -32,7 +32,8 @@ there, including what it says that they reacted to or voted for.
 - **DMs:** MLS between devices; each message has its own key, sealed to every member. Files are encrypted before they
   are sent. An account vouches for its devices, and people can compare numbers.
 - **Outside addresses** (link previews, push services): only the public internet, checked after the name is looked up
-  and after each redirect (`guard.rs`).
+  and after each redirect (`guard.rs`), also on the way to a proxy (`outgoing.rs`), which is told the address that was checked. With
+  `PURRLOR_PROXY_NAMES=on` it looks the name up again itself: `docs/server.md` says what that leaves open.
 - **Files** come from the app's own address with `nosniff` and a policy that runs nothing. Only fixed kinds of pictures, videos
   and sound are shown in a page. Where and with what a picture was taken is removed from it.
 - **The page** runs only its own scripts, and loads frames of seven players, when someone presses play. In a call, a YouTube video that

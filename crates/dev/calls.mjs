@@ -202,7 +202,10 @@ try {
   await insideIs(cy, 'Lounge', ['ada', 'bo']);
   await Promise.all([speaks(ada, 'bo'), speaks(bo, 'ada')]);
   await button(cy, 'Home').click();
-  await cy.getByRole('region', { name: 'Live now' }).getByRole('button', { name: /^Lounge in .*, 2 people in the call$/ }).click();
+  await cy.getByRole('region', { name: 'Live now' }).getByRole('button', { name: /^Join Lounge in .*, 2 people in the call$/ }).click();
+  // That joins it.
+  await insideIs(ada, 'Lounge', ['ada', 'bo', 'cy']);
+  await button(cy, 'Leave the call').first().click();
   await insideIs(cy, 'Lounge', ['ada', 'bo']);
   await button(cy, 'Home').click();
   await shot(cy, 'home-call');
@@ -245,6 +248,11 @@ try {
   const size = await moving(ada, "bo's screen");
   await ada.locator('.tile[data-big][data-screen]').waitFor();
   await shot(ada, 'call-screen');
+  await looks(cy, 'bo', 'Shares a screen').waitFor();
+  await button(cy, 'Home').click();
+  await cy.getByRole('region', { name: 'Live now' }).getByText('Screen shared').waitFor();
+  await shot(cy, 'home-screen');
+  await cy.goBack();
   // What plays there is as loud as they want, and the voice stays as it was.
   if (await tile(ada, "bo's screen").locator('.loud').count()) {
     await tile(ada, "bo's screen").getByLabel("How loud bo's screen is for you").fill('20');

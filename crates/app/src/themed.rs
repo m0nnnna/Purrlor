@@ -1,8 +1,10 @@
 //! The page someone made of their profile: its look around everything, and its parts on both sides of the posts. All
 //! of the look goes through `style_of`, which only writes what `PageStyle::is_sane` lets through.
+use std::time::Duration;
+
 use dioxus::prelude::*;
 use serde_json::json;
-use purrlor_core::{Status, now, protocol::{Action, Album, Answer, Background, Border, Code, Effect, Embed, EmbedKind, File, Fit, Font, Id, MAX_SIGNATURE, Page, PageBlock, PageSpace, PageStyle, Person, Piece, Query, Record, Side, Signature, Stroke, is_color, is_page_link}};
+use purrlor_core::{Status, now, sleep, protocol::{Action, Album, Answer, Background, Border, Code, Effect, Embed, EmbedKind, File, Fit, Font, Id, MAX_SIGNATURE, Page, PageBlock, PageSpace, PageStyle, Person, Piece, Query, Record, Side, Signature, Stroke, is_color, is_page_link}};
 
 use crate::{
     chat::Text, embeds::{Media, Playing}, files::{self, Picture, fitted}, host, page, social::{Face, Who, called, home, profile_of, To},
@@ -205,6 +207,9 @@ fn Falling(effect: Effect) -> Element {
 
 pub const ART: &str = "art";
 pub const MUSIC: &str = "music";
+/// A whole album, by the file of anything in it: albums have no name of their own that stays.
+pub const PICTURES: &str = "art-album";
+pub const SONGS: &str = "music-album";
 pub const OFFERS: &str = "commissions";
 
 /// One thing on someone's page that a link is to: `/u/<name>/<what>/<key>`. It is found by what it is, not by its
@@ -220,7 +225,7 @@ impl Point {
     fn read(path: &str) -> Option<Self> {
         let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
         match parts[..] {
-            ["u", name, what @ (ART | MUSIC | OFFERS), key] => Some(Self { name: name.into(), what: what.into(), key: decoded(key) }),
+            ["u", name, what @ (ART | MUSIC | PICTURES | SONGS | OFFERS), key] => Some(Self { name: name.into(), what: what.into(), key: decoded(key) }),
             _ => None,
         }
     }
@@ -400,7 +405,7 @@ fn Block(block: PageBlock) -> Element {
                 }
             }
         },
-        PageBlock::Guestbook { followed, .. } => rsx! { Guestbook { followed } },
+        PageBlock::Guestbook { followed, wait, .. } => rsx! { Guestbook { followed, wait } },
         PageBlock::Videos { lists, .. } => rsx! { crate::lists::Lists { lists } },
         PageBlock::Commissions { taking, note, offers, stages, jobs, .. } => rsx! { crate::commissions::Commissions { taking, note, offers, stages, jobs } },
     };
@@ -441,6 +446,9 @@ pub fn site_of(url: &str) -> String {
 fn Gallery(albums: Vec<Album>) -> Element {
     let app = use_app();
     let mut open = use_signal(|| None::<usize>);
+    // The link that led to this album, and the tag whose pictures alone are shown.
+    let mut spotted = use_signal(String::new);
+    let mut only = use_signal(|| None::<String>);
     let count = albums.len();
     let point = use_point(ART, {
         let albums = albums.clone();
@@ -448,6 +456,7 @@ fn Gallery(albums: Vec<Album>) -> Element {
             let found = albums.iter().enumerate().find_map(|(at, album)| Some((at, album.pieces.iter().find(|piece| key_of(&piece.file) == key)?)));
             if let Some((at, piece)) = found {
                 open.set(Some(at));
+                only.set(None);
                 if first && !piece.mature {
                     app.show(Open::View(piece.file.clone()));
                 }
@@ -455,20 +464,49 @@ fn Gallery(albums: Vec<Album>) -> Element {
             found.is_some()
         }
     });
+    use_point(PICTURES, {
+        let albums = albums.clone();
+        move |key, _| {
+            let found = albums.iter().position(|album| album.pieces.iter().any(|piece| key_of(&piece.file) == key));
+            if let Some(at) = found {
+                open.set(Some(at));
+                spotted.set(key.to_owned());
+            }
+            found.is_some()
+        }
+    });
     let shown = open().filter(|at| *at < count).or((count == 1 && albums[0].title.is_empty()).then_some(0));
     if let Some(album) = shown.and_then(|at| albums.get(at)) {
+        let called = if album.title.is_empty() { "Pictures" } else { &*album.title };
+        let tags = tags_of(album);
+        let wanted = only().filter(|only| tags.iter().any(|tag| same(tag, only)));
+        // By one that visitors see too, or the link would lead them nowhere.
+        let key = album.pieces.iter().find(|piece| !piece.mature).or(album.pieces.first()).map(|piece| key_of(&piece.file));
         return rsx! {
-            if count > 1 || !album.title.is_empty() {
-                div { class: "row",
-                    button { class: "plain", r#type: "button", "aria-label": "All albums", title: "All albums", onclick: move |_| open.set(None), Icon { name: "back" } }
-                    b { if album.title.is_empty() { "Pictures" } else { "{album.title}" } }
+            div { class: "row", "data-spot": spot(PICTURES, &spotted()),
+                if count > 1 || !album.title.is_empty() {
+                    button { class: "plain", r#type: "button", "aria-label": "All albums", title: "All albums", onclick: move |_| { open.set(None); only.set(None); }, Icon { name: "back" } }
+                    b { "{called}" }
+                }
+                if let Some(of) = key {
+                    CopyLink { key: "{of}", what: PICTURES, of, called: "the album {called}" }
                 }
             }
             if !album.about.is_empty() {
                 p { class: "quiet", "{album.about}" }
             }
+            if tags.len() > 1 {
+                div { class: "only-tag", role: "group", "aria-label": "Only pictures tagged",
+                    for tag in tags {
+                        button { key: "{tag}", r#type: "button", "aria-pressed": if wanted.as_deref().is_some_and(|only| same(&tag, only)) { "true" } else { "false" },
+                            onclick: { let tag = tag.clone(); move |_| { let on = only.peek().as_deref() == Some(&*tag); only.set((!on).then(|| tag.clone())); } },
+                            "#{tag}"
+                        }
+                    }
+                }
+            }
             ul { class: "pieces",
-                for (at, piece) in album.pieces.iter().cloned().enumerate() {
+                for (at, piece) in album.pieces.iter().cloned().enumerate().filter(|(_, piece)| wanted.as_deref().is_none_or(|only| piece.tags.iter().any(|tag| same(tag, only)))) {
                     li { key: "{at}-{piece.file.media}", "data-spot": spot(ART, &key_of(&piece.file)), "data-linked": if point() == Some(key_of(&piece.file)) { "true" }, Shown { piece: piece.clone() } }
                 }
             }
@@ -491,6 +529,21 @@ fn Gallery(albums: Vec<Album>) -> Element {
             }
         }
     }
+}
+
+fn same(one: &str, other: &str) -> bool {
+    one.to_lowercase() == other.to_lowercase()
+}
+
+/// What its pictures are tagged with, each once.
+fn tags_of(album: &Album) -> Vec<String> {
+    let mut all: Vec<String> = vec![];
+    for tag in album.pieces.iter().flat_map(|piece| &piece.tags) {
+        if !all.iter().any(|there| same(there, tag)) {
+            all.push(tag.clone());
+        }
+    }
+    all
 }
 
 #[component]
@@ -578,7 +631,7 @@ fn SpaceRow(space: PageSpace) -> Element {
 // --- Guestbook ----------------------------------------------------------------------------------------------
 
 #[component]
-fn Guestbook(followed: bool) -> Element {
+fn Guestbook(followed: bool, wait: u32) -> Element {
     let app = use_app();
     let on = use_context::<Signal<On>>();
     let addresses = use_context::<files::Addresses>();
@@ -613,6 +666,28 @@ fn Guestbook(followed: bool) -> Element {
             load.call(false);
         }
     });
+    let me = app.account().map(|account| account.id);
+    // How long they wait before they can sign again, by what they signed last.
+    let ends = use_memo(use_reactive!(|wait| {
+        let last = signatures.read().iter().flatten().filter(|one| Some(one.by.account) == me).map(|one| one.at).max();
+        last.filter(|_| wait > 0 && !on.read().own).map_or(0, |at| at + i64::from(wait) * 1000)
+    }));
+    let mut left = use_signal(|| 0_u32);
+    use_effect(move || {
+        let until = ends();
+        spawn(async move {
+            while *ends.peek() == until {
+                let now = u32::try_from((until - now() + 999) / 1000).unwrap_or(0);
+                if *left.peek() != now {
+                    left.set(now);
+                }
+                if now == 0 {
+                    break;
+                }
+                sleep(Duration::from_secs(1)).await;
+            }
+        });
+    });
     if on.read().visiting {
         return rsx! { p { class: "quiet", "Sign in to read and sign this guestbook." } };
     }
@@ -634,11 +709,19 @@ fn Guestbook(followed: bool) -> Element {
             busy.set(false);
         });
     };
-    let me = app.account().map(|account| account.id);
     rsx! {
         form { class: "sign", onsubmit: sign,
             textarea { rows: 2, maxlength: MAX_SIGNATURE as i64, placeholder: "Write something nice", "aria-label": "Write in the guestbook", value: "{text}", oninput: move |event| text.set(event.value()) }
-            button { class: "wide", disabled: busy() || text.read().trim().is_empty(), "Sign" }
+            button { class: "wide", disabled: busy() || left() > 0 || text.read().trim().is_empty(), "Sign" }
+            small { class: "quiet",
+                if left() > 0 {
+                    "You can sign again in {long(left())}."
+                } else if !text.read().is_empty() {
+                    "{text.read().chars().count()} / {MAX_SIGNATURE}"
+                } else if wait > 0 && !on.read().own {
+                    "One signature every {long(wait)} from each person."
+                }
+            }
         }
         if followed && !on.read().own {
             p { class: "quiet", "Only people {words::short(&on.read().name)} follows can sign." }
@@ -687,9 +770,20 @@ pub fn provide_pointed() {
     use_context_provider(|| Pointed { at: pointed, shown });
 }
 
-/// Minutes and seconds.
+/// Minutes and seconds, and hours when there are any.
 pub fn long(seconds: u32) -> String {
-    format!("{}:{:02}", seconds / 60, seconds % 60)
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 { format!("{hours}:{minutes:02}:{seconds:02}") } else { format!("{minutes}:{seconds:02}") }
+}
+
+/// What is said of an album below its name. How long it takes only if that is known of each song.
+fn about_record(record: &Record, plays: bool) -> String {
+    let mut all: Vec<String> = plays.then(|| "Playing".into()).into_iter().chain(record.year.map(|year| year.to_string())).collect();
+    all.push(if record.tracks.len() == 1 { "1 song".into() } else { format!("{} songs", record.tracks.len()) });
+    if !record.tracks.is_empty() && record.tracks.iter().all(|track| track.seconds > 0) {
+        all.push(long(record.tracks.iter().fold(0, |sum, track| sum.saturating_add(track.seconds))));
+    }
+    all.join(" · ")
 }
 
 #[component]
@@ -708,11 +802,21 @@ fn Music(records: Vec<Record>) -> Element {
             found.is_some()
         }
     });
+    let whole = use_point(SONGS, {
+        let records = records.clone();
+        move |key, _| {
+            let found = records.iter().position(|record| record.tracks.iter().any(|track| key_of(&track.file) == key));
+            if let Some(at) = found {
+                open.set(at);
+            }
+            found.is_some()
+        }
+    });
     let now = use_memo(move || tunes.queue.read().as_ref().map(|queue| queue.now().track.file.media.clone()));
     rsx! {
         ul { class: "records",
             for (at, record) in records.into_iter().enumerate() {
-                li { key: "{at}",
+                li { key: "{at}", "data-spot": whole().filter(|key| record.tracks.iter().any(|track| key_of(&track.file) == *key)).map(|key| spot(SONGS, &key)),
                     button { class: "record", r#type: "button", "aria-expanded": if open() == at { "true" } else { "false" }, onclick: move |_| open.set(if open() == at { usize::MAX } else { at }),
                         if let Some(cover) = record.cover.clone() {
                             Picture { file: cover, wide: 56, high: 56 }
@@ -721,26 +825,46 @@ fn Music(records: Vec<Record>) -> Element {
                         }
                         span {
                             b { if record.title.is_empty() { "Songs" } else { "{record.title}" } }
-                            small { if let Some(year) = record.year { "{year} · " } if record.tracks.len() == 1 { "1 song" } else { "{record.tracks.len()} songs" } }
+                            small { {about_record(&record, record.tracks.iter().any(|track| now().as_ref() == Some(&track.file.media)))} }
                         }
                     }
                     if open() == at {
                         if !record.about.is_empty() {
                             p { class: "quiet", "{record.about}" }
                         }
+                        if let Some(first) = record.tracks.first() {
+                            div { class: "row",
+                                button { class: "wide", r#type: "button",
+                                    onclick: {
+                                        let record = record.clone();
+                                        move |_| {
+                                            playing.set(None);
+                                            tunes.play(&record, 0, |track| link_to(&on.peek(), MUSIC, &key_of(&track.file)));
+                                        }
+                                    },
+                                    Icon { name: "play" }
+                                    "Play the album"
+                                }
+                                CopyLink { what: SONGS, of: key_of(&first.file), called: if record.title.is_empty() { "the album".to_owned() } else { format!("the album {}", record.title) } }
+                            }
+                        }
                         ol { class: "tracks",
                             for (place, track) in record.tracks.iter().cloned().enumerate() {
                                 li { key: "{place}", "data-spot": spot(MUSIC, &key_of(&track.file)), "data-linked": if point() == Some(key_of(&track.file)) { "true" },
-                                    button { r#type: "button", "aria-label": "Play {track.title}", "aria-current": if now() == Some(track.file.media.clone()) { "true" },
+                                    button { r#type: "button", "aria-label": if now() == Some(track.file.media.clone()) && tunes.sounds() { "Pause {track.title}" } else { "Play {track.title}" }, "aria-current": if now() == Some(track.file.media.clone()) { "true" },
                                         onclick: {
-                                            let record = record.clone();
+                                            let (record, media) = (record.clone(), track.file.media.clone());
                                             move |_| {
+                                                // The one that is on stops, and goes on.
+                                                if now() == Some(media.clone()) && playing.peek().is_none() {
+                                                    return tunes.toggle();
+                                                }
                                                 // Not two at once.
                                                 playing.set(None);
                                                 tunes.play(&record, place, |track| link_to(&on.peek(), MUSIC, &key_of(&track.file)));
                                             }
                                         },
-                                        Icon { name: "play" }
+                                        if now() == Some(track.file.media.clone()) && tunes.sounds() { Icon { name: "pause" } } else { Icon { name: "play" } }
                                         span { b { "{track.title}" } if !track.artist.is_empty() { small { "{track.artist}" } } }
                                         if track.seconds > 0 {
                                             small { {long(track.seconds)} }
@@ -796,10 +920,19 @@ mod tests {
     }
 
     #[test]
+    fn an_album_says_how_long_it_is() {
+        let track = |seconds| purrlor_core::protocol::Track { title: String::new(), file: File::default(), artist: String::new(), seconds };
+        let record = |tracks| Record { title: String::new(), year: Some(2024), about: String::new(), cover: None, tracks };
+        assert_eq!(about_record(&record(vec![track(3000), track(605)]), false), "2024 · 2 songs · 1:00:05");
+        assert_eq!(about_record(&record(vec![track(3000), track(0)]), true), "Playing · 2024 · 2 songs");
+    }
+
+    #[test]
     fn links_say_where_they_lead() {
         for (url, site) in [("https://www.cats.example/a?b", "cats.example"), ("https://good.example@evil.example/", "evil.example"), ("https://cats.example", "cats.example")] {
             assert_eq!(site_of(url), site);
         }
         assert_eq!(long(61), "1:01");
+        assert_eq!(long(3661), "1:01:01");
     }
 }

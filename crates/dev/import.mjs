@@ -129,7 +129,7 @@ try {
     '|public|t|t|t|0|0|0||0', 'Look at this|public|t|t|f|0|0|0||0', 'Only for the café|space|f|f|f|0|0|0||0', 'Come by the café|space|f|f|f|0|0|0||0',
   ].join('\n').split('\n'), 'posts and videos');
   same(`select s.name, p.text from posts p join spaces s on s.id = p.space and s.open_posts where p.open`, ['Cat Café|Come by the café'], 'what people outside a Space saw, and nothing from before that');
-  same(`select warning || ': ' || text from posts where nsfw union all select text from messages where position('\\x646e736677f5'::bytea in marks) > 0`, ['spiders: Be careful', 'Look, a sunset'], 'what was covered there is covered here');
+  same(`select warning || ': ' || text from posts where nsfw union all select text from messages where position('spoiler'::bytea in files) > 0`, ['spiders: Be careful', 'Look, a sunset'], 'what was covered there is covered here');
   same(`select c.text, a.name, r.text from comments c join accounts a on a.id = c.account left join comments r on r.id = c.reply order by c.at`, ['So cute|luna|', 'Thanks @luna|mochi|So cute', 'Pretty|luna|'], 'comments');
   same(`select a.name, m.text, s.at from saved s join accounts a on a.id = s.account join messages m on m.id = s.message`, ['luna|Look, a sunset|1700000000000'], 'saved messages');
   same(`select n.text, n.by, s.news = n.at, (select string_agg(a.name, ',') from posts_seen p join accounts a on a.id = p.account where p.news = s.news) from space_news n join spaces s on s.id = n.space`, ['We have **moved**|@mochi:cats.test|t|luna'], 'the news');
@@ -165,7 +165,7 @@ try {
   };
   counted('DMs and groups', 3, 0, '-1  channels taken out of their Space: people bring them along themselves', '-2  people bring theirs along themselves');
   counted('reports', 8, 5, '-1  of people of other servers', '-1  put there by someone who is no moderator', '-1  there twice');
-  counted('posts', 9, 7, '-1  reposts of what is gone or on another server', '-1  reposts of what was posted in a Space, outside of it and without a word of their own: here it stays in there');
+  counted('posts', 10, 8, '-1  reposts of what is gone or on another server', '-1  reposts of what was posted in a Space, outside of it and without a word of their own: here it stays in there');
   counted('status texts', 1, 1);
   counted('page drafts', 1, 1);
   same(`select display, bio, color, avatar is not null, banner is not null, page is not null from profiles p join accounts a on a.id = p.account where a.name = 'mochi'`, ['Mochi the Cat|Naps a lot.|#ffb547|t|t|t'], 'the profile');
@@ -374,7 +374,7 @@ try {
   assert.match(await (await fetch(`${server.origin}/config.json`)).text(), /^\{.*"homeserver"/, 'the old apps open this server');
   // Also those to one thing on someone's page. What didn't come along leads to the page.
   const leads = async (address) => (await fetch(server.origin + address, { redirect: 'manual' })).headers.get('location');
-  for (const [address, now] of [['/@mochi/music/m/1', /^\/u\/mochi\/music\/[0-9a-f]{16}$/], ['/@mochi/music/m/9', /^\/u\/mochi\/music\/[0-9a-f]{16}$/], [`/@mochi:${DOMAIN}/art/x/2`, /^\/u\/mochi\/art\/[0-9a-f]{16}$/],
+  for (const [address, now] of [['/@mochi/music/m/1', /^\/u\/mochi\/music\/[0-9a-f]{16}$/], ['/@mochi/music/m', /^\/u\/mochi\/music-album\/[0-9a-f]{16}$/], ['/@mochi/art/x', /^\/u\/mochi\/art-album\/[0-9a-f]{16}$/], ['/@mochi/music/m/9', /^\/u\/mochi\/music-album\/[0-9a-f]{16}$/], [`/@mochi:${DOMAIN}/art/x/2`, /^\/u\/mochi\/art\/[0-9a-f]{16}$/],
     ['/@mochi/video/videovideovideo1', /^\/p\/[-0-9a-f]{36}$/], ['/@mochi/commissions/t', /^\/u\/mochi\/commissions\/Icon$/], ['/@mochi/art/gone', /^\/u\/mochi$/], ['/@mochi/live/0123456789abcdef', /^\/u\/mochi$/]]) assert.match(await leads(address), now, address);
   assert.notEqual(await leads('/@mochi/art/x/2'), await leads('/@mochi/art/x'), 'each picture');
   await page.goto(`${server.origin}/@mochi/music/m/1`);

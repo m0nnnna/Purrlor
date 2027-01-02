@@ -21,7 +21,7 @@ fn watchable(attached: &[Sending]) -> Option<Sending> {
 
 /// What a video is called if nobody says: the first line of the post, or else its file without the ending.
 fn title_of(text: &str, file: &str) -> String {
-    let named = || file.rsplit_once('.').map_or(file, |(name, _)| name).replace(['_', '-'], " ");
+    let named = || crate::video::title_of(file);
     let title = text.lines().map(purrlor_core::protocol::text::plain_post).find(|line| !line.trim().is_empty()).unwrap_or_else(named);
     let title: String = title.trim().chars().take(MAX_TITLE).collect();
     if title.is_empty() { "A video".into() } else { title }
@@ -441,7 +441,7 @@ mod tests {
     #[test]
     fn a_video_has_a_title() {
         assert_eq!(title_of("\n# A **nap**\nand more", "a.mp4"), "A nap");
-        assert_eq!((title_of("", "my_long-nap.v2.mp4"), title_of(" ", ".mp4")), ("my long nap.v2".into(), "A video".into()));
+        assert_eq!((title_of("", "my_long__nap.v2.mp4"), title_of(" ", ".mp4")), ("my long nap.v2".into(), "A video".into()));
         assert_eq!(title_of(&"é".repeat(500), "").chars().count(), super::MAX_TITLE);
     }
 }

@@ -1073,6 +1073,7 @@ app's own look). `crates/protocol/src/page.rs` has the types and limits, `crates
   other site loads before someone presses play.
 - **Friends** are up to eight. Others see only those who follow the owner back, and someone who isn't signed in only
   those whose own page they could open. The owner sees all of them, or saving would lose the rest.
+- **Songs** can be anything that plays as sound, also a WebM or MP4 of sound alone: the server notes what begins like a video as `audio/…`.
 - **Mature** pictures are covered until pressed, and aren't there at all for people who aren't signed in: neither in the page
   nor by their address.
 - **The guestbook** is asked for by itself (`Query::Guestbook`, newest first, thirty at a time). `GuestbookSign` goes by its rules: only
@@ -1157,7 +1158,8 @@ title, text, address, picture, and the page's colour. Everything is escaped, and
 security policy stays as it is. What isn't shown gets one and the same card, "Sign in to see this page".
 
 **One thing on a page** has an address too: `/u/<name>/art/<key>` and `/u/<name>/music/<key>`, where the key is the first 16 letters of
-the hash of the picture's or song's file, and `/u/<name>/commissions/<name of the offer>`. Apps open the page there. They hold when
+the hash of the picture's or song's file, and `/u/<name>/commissions/<name of the offer>`. `/u/<name>/art-album/<key>` and `/u/<name>/music-album/<key>` are the whole album that has this file in it:
+albums have no name that stays. Apps link to one by its first song, and by its first picture that isn't mature, since visitors don't get those. Apps open the page there. They hold when
 the page is put in another order, and lead to the page alone once the thing is gone from it.
 
 **Limits** are per address: see [Limits](#limits). Over them, the API answers `slow_down` and a link gets the page
@@ -1241,7 +1243,7 @@ is live a few seconds after it starts to come.
 
 | Action | |
 |---|---|
-| `stream.set { stream?, title?, cover? }` | Title (100 characters, may be empty) and picture of the next stream and of the one that is live. With `stream`, of that one alone, which may be over |
+| `stream.set { stream?, title?, cover? }` | Title (100 characters, may be empty) and picture of the next stream and of the one that is live. With `stream`, of that one alone, which may be over. An app that streams itself and whose person chose no picture (`cover` in `stream.setup`) gives the stream one of itself after three seconds and then every minute |
 | `stream.key { key }` | A new stream key, by an ID the app makes. The old one stops working at once, also for a stream that is live |
 | `stream.end { stream }` | The streamer, or an admin of the server. OBS is cut off, and the key rests for an hour, since OBS tries again by itself |
 | `stream.ready {}` | The key works again, ten seconds after the last stream at the soonest. Not if an admin ended it |
@@ -1306,9 +1308,9 @@ is there, and looks at everything once a minute besides, so lost or late news le
 app that is being closed says so with `POST /api/v1/voice/leave { "channel" }`: LiveKit alone would wait
 a while for it to come back.
 
-**Muted and deafened** is what someone's app says of itself: `voice.state { space, channel, muted, deaf }` while they are in that call
+**Muted and deafened** is what someone's app says of itself: `voice.state { space, channel, muted, deaf, screen }` while they are in that call
 (otherwise `not_found`), again when it changes and after each time they join. Whoever sees who is in hears of it as
-another `voice.joined` with `muted` and `deaf`, which are left out when they aren't so, and both are among the `calls` of the snapshot.
+another `voice.joined` with `muted`, `deaf` and `screen` (they share one), which are left out when they aren't so, and all are among the `calls` of the snapshot.
 An older server doesn't know the action, and an app shows nothing then.
 
 **Losing it.** Whoever may not be in the call any more is taken out: kicked, banned, timed out, signed out of
@@ -1644,7 +1646,7 @@ and deletes what was copied from it.
 | People one person follows | 2,000 |
 | Things one person covers for themselves, posts they mute | 5,000, 5,000 |
 | Words one person listens for, characters in one | 30, 50 |
-| A profile's page | 40 blocks, 20 pictures, 128 KB; 500 videos in 20 lists; 12 offers, 40 commissions in 8 steps |
+| A profile's page | 40 blocks, 40 pictures, 480 links, 200 albums with 200 pictures, 20 records with 100 songs, 8000 characters in a text, 256 KB in all; 4000 videos in 20 lists; 12 offers, 40 commissions in 8 steps |
 | People in one picture | 20 |
 | Links read for embeds | 30 at once per person, then 1 in 2 seconds; 8 at once on the server, 2 per person |
 | People in a group DM | 25 |

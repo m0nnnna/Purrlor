@@ -303,6 +303,12 @@ fn Description(id: &'static str, value: Signal<String>, label: &'static str) -> 
     }
 }
 
+/// What a video is called by its file: without the ending and what stands for spaces.
+pub fn title_of(file: &str) -> String {
+    let name = file.rsplit_once('.').map_or(file, |(name, _)| name).replace('_', " ");
+    name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_TITLE).collect()
+}
+
 #[component]
 pub fn Upload() -> Element {
     let app = use_app();
@@ -314,10 +320,18 @@ pub fn Upload() -> Element {
     let thumbnail = use_thumbnail("upload-thumb".into());
     // A picture is taken from a new video by itself.
     let mut stilled = use_hook(|| CopyValue::new(None::<u64>));
+    let mut named = use_hook(|| CopyValue::new(String::new()));
     use_effect(move || {
         let Some((key, duration)) = video.read().first().map(|one| (one.key, one.duration)) else { return };
         if *stilled.peek() != Some(key) {
             stilled.set(Some(key));
+            // What the file is called will do, until they write something better.
+            let mut title = title;
+            if title.peek().trim().is_empty() || *title.peek() == *named.peek() {
+                let name = title_of(&video.peek()[0].name);
+                named.set(name.clone());
+                title.set(name);
+            }
             page::call("still", &[json!(key), json!("upload-thumb"), json!(duration)]);
         }
     });
@@ -325,7 +339,7 @@ pub fn Upload() -> Element {
     let warning = use_signal(|| None::<String>);
     let mut leaving = use_signal(|| false);
     let mut leave = move |()| {
-        if title.peek().is_empty() && text.peek().is_empty() && video.peek().is_empty() {
+        if (title.peek().is_empty() || *title.peek() == *named.peek()) && text.peek().is_empty() && video.peek().is_empty() {
             return app.close();
         }
         leaving.set(true);
@@ -478,6 +492,7 @@ mod tests {
     fn lengths_of_videos() {
         assert_eq!([0, 65, 3600, 36_610].map(running), ["0:00", "1:05", "1:00:00", "10:10:10"]);
         assert_eq!(line("\tA\tcat \n"), "A cat");
+        assert_eq!([title_of("my_cat__2026.final.mp4"), title_of(".mp4")], ["my cat 2026.final", ""]);
         assert_eq!([views(0), views(1), views(2)], ["0 views", "1 view", "2 views"]);
     }
 }

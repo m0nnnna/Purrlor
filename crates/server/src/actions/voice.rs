@@ -44,14 +44,14 @@ impl Doing<'_> {
         Ok((LogId::Space(space), last))
     }
 
-    /// Muted or deafened, as their own app says. Who is in the call is said again with it.
-    pub(super) async fn voice_state(&mut self, space: Id, channel: Id, muted: bool, deaf: bool) -> Done {
+    /// Muted or deafened, or sharing a screen, as their own app says. Who is in the call is said again with it.
+    pub(super) async fn voice_state(&mut self, space: Id, channel: Id, muted: bool, deaf: bool, screen: bool) -> Done {
         let (_, last) = self.enter(space).await?;
-        let before: (bool, bool) = sqlx::query_as("select muted, deaf from calls where space = $1 and channel = $2 and account = $3").bind(space.0).bind(channel.0).bind(self.who.account.0).fetch_optional(self.write.db()).await?.ok_or(Code::NotFound)?;
-        if before == (muted, deaf) {
+        let before: (bool, bool, bool) = sqlx::query_as("select muted, deaf, screen from calls where space = $1 and channel = $2 and account = $3").bind(space.0).bind(channel.0).bind(self.who.account.0).fetch_optional(self.write.db()).await?.ok_or(Code::NotFound)?;
+        if before == (muted, deaf, screen) {
             return Ok((LogId::Space(space), last));
         }
-        sqlx::query("update calls set muted = $2, deaf = $3 where account = $1").bind(self.who.account.0).bind(muted).bind(deaf).execute(self.write.db()).await?;
-        self.tell(space, Change::VoiceJoined(InCall { channel, account: self.who.account, name: self.who.name.clone(), muted, deaf })).await
+        sqlx::query("update calls set muted = $2, deaf = $3, screen = $4 where account = $1").bind(self.who.account.0).bind(muted).bind(deaf).bind(screen).execute(self.write.db()).await?;
+        self.tell(space, Change::VoiceJoined(InCall { channel, account: self.who.account, name: self.who.name.clone(), muted, deaf, screen })).await
     }
 }
