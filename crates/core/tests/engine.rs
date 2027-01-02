@@ -699,7 +699,7 @@ fn a_saved_copy_from_before_calls_is_brought_up_to_date() {
     drop(db);
     let mut store = Store::open(&path).unwrap();
     assert_eq!(store.note("at").unwrap().as_deref(), Some("here"));
-    let (space, person) = (Id::new(), InCall { channel: Id::new(), account: Id::new(), name: "@luna:purr.example".into(), muted: false, deaf: false });
+    let (space, person) = (Id::new(), InCall { channel: Id::new(), account: Id::new(), name: "@luna:purr.example".into(), muted: false, deaf: false, screen: false });
     store.write(|change| change.set_in_call(space, &person)).unwrap();
     assert_eq!(store.calls(space).unwrap(), [person]);
 }
@@ -709,7 +709,7 @@ fn who_is_in_a_call_follows_its_events() {
     let mut test = Test::new();
     let (lounge, attic) = (Id::new(), Id::new());
     let made = |id, name| Change::ChannelChanged(Channel { kind: Kind::Voice, ..channel(id, name, 1) });
-    let luna = |channel| InCall { channel, account: Id(uuid::Uuid::from_bytes([7; 16])), name: "@luna:purr.example".into(), muted: false, deaf: false };
+    let luna = |channel| InCall { channel, account: Id(uuid::Uuid::from_bytes([7; 16])), name: "@luna:purr.example".into(), muted: false, deaf: false, screen: false };
     test.batch(10, 13, vec![event(11, Some(lounge), made(lounge, "Lounge")), event(12, Some(attic), made(attic, "Attic")), event(13, None, Change::VoiceJoined(luna(lounge)))]);
     assert_eq!(test.engine.store.calls(test.space).unwrap(), [luna(lounge)]);
     // From one to the other, and out.

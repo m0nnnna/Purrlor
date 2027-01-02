@@ -1067,7 +1067,7 @@ impl Doing<'_> {
 
     /// One of the page's files, as the server knows it.
     async fn known(&mut self, file: &mut File, shows: Shows) -> Result<()> {
-        let found = self.files(vec![std::mem::take(file)]).await?.pop().filter(|file| file.shown_as() == shows);
+        let found = self.files(vec![std::mem::take(file)]).await?.pop().map(|file| if shows == Shows::Audio { file.as_sound() } else { file }).filter(|file| file.shown_as() == shows);
         *file = found.ok_or(Code::BadRequest)?;
         Ok(())
     }

@@ -33,7 +33,8 @@ pub fn sniff(start: &[u8]) -> Option<&'static str> {
         () if at(0, b"RIFF") && at(8, b"WAVE") => "audio/wav",
         () if at(0, b"OggS") => if start.windows(6).any(|part| part == b"theora") { "video/ogg" } else { "audio/ogg" },
         () if at(0, b"fLaC") => "audio/flac",
-        () if at(0, b"ID3") || at(0, b"\xff\xfb") || at(0, b"\xff\xf3") || at(0, b"\xff\xf2") => "audio/mpeg",
+        () if at(0, b"ID3") || at(0, b"\xff\xfb") || at(0, b"\xff\xfa") || at(0, b"\xff\xf3") || at(0, b"\xff\xf2") || at(0, b"\xff\xe3") => "audio/mpeg",
+        () if at(0, b"\xff\xf1") || at(0, b"\xff\xf9") => "audio/aac",
         () if at(0, b"\x1a\x45\xdf\xa3") && start.windows(4).any(|part| part == b"webm") => "video/webm",
         () if brand(&[b"M4A ", b"M4B "]) => "audio/mp4",
         () if brand(&[b"qt  "]) => "video/quicktime",
@@ -540,6 +541,7 @@ mod tests {
         assert_eq!(sniff(b"<!DOCTYPE html>"), Some("application/octet-stream"));
         assert_eq!(sniff(b"\0\0\0\x18ftypheic"), None);
         assert_eq!(sniff(b"\0\0\0\x18ftypisom"), Some("video/mp4"));
+        assert_eq!(sniff(b"\xff\xf1\x50\x80"), Some("audio/aac"));
         assert_eq!(sniff(b"RIFF\0\0\0\0WAVEfmt "), Some("audio/wav"));
     }
 }

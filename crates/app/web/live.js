@@ -1,6 +1,6 @@
 // Live streams: playing one (with hls.js, fetched when someone first does), and streaming from this browser (WHIP).
 // The browser fetches this when it is first needed, and the desktop app has it in its page. page.js calls it.
-window.purrlorLive = ({ by, script, start, tell: news }) => {
+window.purrlorLive = ({ by, script, start, give, tell: news }) => {
   // --- Watching --------------------------------------------------------------------------------------------
   const players = new Map();
   let library = null;
@@ -227,18 +227,13 @@ window.purrlorLive = ({ by, script, start, tell: news }) => {
       if (gone()) return;
       const video = shown.getVideoTracks()[0];
       const spoken = voice?.getAudioTracks()[0] ?? null;
-      let sound = spoken;
       // The server passes on one sound: the screen's and the microphone go together. It is there without either too, or
-      // a screen with sound couldn't take the place of one without.
-      if (screen) {
-        it.context = new AudioContext();
-        it.into = it.context.createMediaStreamDestination();
-        if (spoken) it.context.createMediaStreamSource(new MediaStream([spoken])).connect(it.into);
-        hears(it, shown.getAudioTracks()[0]);
-        sound = it.into.stream.getAudioTracks()[0];
-      }
-      it.spoken = spoken;
-      it.media = new MediaStream([video, ...(sound ? [sound] : [])]);
+      // a screen with sound couldn't take the place of one without, nor the microphone be turned on later.
+      it.context = new AudioContext();
+      it.into = it.context.createMediaStreamDestination();
+      speaks(it, spoken);
+      if (screen) hears(it, shown.getAudioTracks()[0]);
+      it.media = new MediaStream([video, it.into.stream.getAudioTracks()[0]]);
       // "Stop sharing" in the browser's own bar, or a camera that is pulled out.
       video.onended = () => ended(mine, screen ? 'screen' : 'camera');
       const cameras = screen ? [] : (await navigator.mediaDevices.enumerateDevices()).filter((one) => one.kind === 'videoinput').map((one, at) => ({ id: one.deviceId, name: one.label || `Camera ${at + 1}` }));
@@ -250,6 +245,10 @@ window.purrlorLive = ({ by, script, start, tell: news }) => {
       stop();
       news({ no: what, why: error.name });
     }
+  }
+  function speaks(it, track) {
+    it.spoken = track;
+    if (track) it.context.createMediaStreamSource(new MediaStream([track])).connect(it.into);
   }
   /** Has this be the screen's sound, in place of what was. */
   function hears(it, track) {
@@ -369,9 +368,28 @@ window.purrlorLive = ({ by, script, start, tell: news }) => {
     });
   }
 
-  const mic = (on) => {
-    if (own?.spoken) own.spoken.enabled = on;
-  };
+  /** Asked for only when it is first turned on. */
+  async function mic(on) {
+    const it = own;
+    if (!it?.media) return;
+    it.talks = on;
+    if (it.spoken) return void (it.spoken.enabled = on);
+    if (!on || it.asks) return;
+    const mine = generation;
+    it.asks = true;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (mine !== generation) return stream.getTracks().forEach((track) => track.stop());
+      it.streams.push(stream);
+      speaks(it, stream.getAudioTracks()[0]);
+      it.spoken.enabled = it.talks;
+    } catch (error) {
+      console.info('no mic:', error.name);
+      if (mine === generation) news({ no: 'mic', why: error.name, mic: false });
+    } finally {
+      it.asks = false;
+    }
+  }
   const sound = (on) => {
     if (!own) return;
     own.loud = on;
@@ -441,5 +459,28 @@ window.purrlorLive = ({ by, script, start, tell: news }) => {
     }
   }
 
-  return { play, player, capture, show, send, mic, sound, camera, screen, stop };
+  /** Hands a picture of what is being sent to what uploads for this element: 640 by 360, filled. */
+  async function frame(id) {
+    const track = own?.on && own.media?.getVideoTracks()[0];
+    if (!track) return;
+    const video = Object.assign(document.createElement('video'), { muted: true, playsInline: true, srcObject: new MediaStream([track]) });
+    try {
+      await video.play();
+      if (!video.videoWidth) return;
+      const canvas = Object.assign(document.createElement('canvas'), { width: 640, height: 360 });
+      const scale = Math.max(640 / video.videoWidth, 360 / video.videoHeight);
+      const [width, height] = [video.videoWidth * scale, video.videoHeight * scale];
+      canvas.getContext('2d').drawImage(video, (640 - width) / 2, (360 - height) / 2, width, height);
+      const blob = await new Promise((done) => canvas.toBlob(done, 'image/jpeg', 0.75));
+      if (blob && own?.on) give(id, new File([blob], 'stream.jpg', { type: 'image/jpeg' }));
+    } catch (error) {
+      // The next one may do.
+      console.info('no picture of the stream:', error.name);
+    } finally {
+      video.pause();
+      video.srcObject = null;
+    }
+  }
+
+  return { play, player, capture, show, frame, send, mic, sound, camera, screen, stop };
 };

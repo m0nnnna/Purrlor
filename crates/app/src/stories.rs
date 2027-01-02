@@ -459,6 +459,13 @@ fn StoryFile(media: String, video: bool, video_id: String, text: String) -> Elem
     }
 }
 
+/// A video that someone chose, before it is a story.
+#[component]
+fn ChosenVideo(file: u64) -> Element {
+    use_page("chosen", file.to_string(), |_| {});
+    rsx! { video { id: "chosen-{file}", class: "chosen-video", controls: true, "playsinline": "true", preload: "auto", "aria-label": "Your video" } }
+}
+
 /// Adding a story: a picture or a video, or only words.
 #[component]
 pub fn NewStory() -> Element {
@@ -515,6 +522,9 @@ pub fn NewStory() -> Element {
                             button { class: "wide", r#type: "button", "data-pick": "new-story", "data-accept": "{STORY_FILES}", "data-one": "true", Icon { name: "attach" } "Choose a picture or a video" }
                         }
                         Chosen { files }
+                        for one in files().into_iter().filter(|one| one.failed.is_none() && one.kind.starts_with("video/")) {
+                            ChosenVideo { key: "{one.key}", file: one.key }
+                        }
                         if let Some(file) = file.filter(|file| file.shown_as() == Shows::Picture) {
                             files::Picture { key: "{file.media}", wide: files::fitted(&file, 240, 240).0, high: files::fitted(&file, 240, 240).1, file }
                         }

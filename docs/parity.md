@@ -76,6 +76,7 @@ app keeps data for it, its import (`docs/importing.md`).
 ## Different on purpose
 - Checking devices with emoji: DMs use MLS, with a recovery key (`docs/protocol.md`).
 - Encrypted channels: only DMs are end-to-end encrypted.
+- Names of people have at most 50 letters, since they stand beside everything one writes. Longer ones are cut when they are brought over.
 
 ## In neither
 Searching in DMs (the old app's search asks the server, which can't read them), calls in DMs, and approving followers.
@@ -137,3 +138,19 @@ old app lead to the person's page, since live streams don't come along.
 - [x] Everyone who wrote in a comment's thread hears of the next one, up to 50
 - [x] People who look after the shared emotes without being admins, and removing all of one person's at once
 - [x] A server that reaches the internet only through a proxy (`PURRLOR_PROXY`). Mail doesn't go through it, as before
+
+## The fourth comparison (2027-01-01)
+
+### Pages, music, stories and going live
+
+- [x] Songs, albums, pictures, links, friends, Spaces, lists of videos and commissions in the order one likes: by buttons, by
+  Alt and the arrow keys, or by dragging; a song or a picture also goes into another album
+- [x] A stream from the browser shows a picture of itself on cards and in link previews, a new one every minute, until one is chosen
+- [x] Going live starts with the microphone off, and it can be turned on at any time
+- [x] Only the pictures of an album that have a certain tag
+- [x] A link to a whole album of music or pictures, also where old links to albums lead
+- [x] How long an album is, one button that plays it, and a song that pauses when it is pressed again
+- [x] "Fix it" for colours that are hard to read, and the guestbook's count of letters and time until the next
+- [x] A chosen video shows before it is a story, and a video on WATCH is called what its file is called
+- [x] The card of a call on Home joins it, and says that a screen is shared; so does the list of who is in a call
+- [x] As many links, albums and videos in lists on a page as the old app took, texts with all their marks, and songs in AAC or WebM

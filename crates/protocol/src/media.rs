@@ -99,7 +99,12 @@ impl File {
     /// A voice message is sound, whatever it is packed in: from its beginning a recording looks like a video.
     pub fn spoken(mut self, voice: Option<Voice>) -> Self {
         self.voice = voice.filter(Voice::is_fine).filter(|_| matches!(self.shown_as(), Shows::Audio | Shows::Video));
-        if let (Some(_), Some(rest)) = (&self.voice, self.kind.strip_prefix("video/")) {
+        if self.voice.is_some() { self.as_sound() } else { self }
+    }
+
+    /// The same as sound alone: what is a song or a voice can look like a video from its beginning.
+    pub fn as_sound(mut self) -> Self {
+        if let Some(rest) = self.kind.strip_prefix("video/") {
             self.kind = format!("audio/{rest}");
         }
         self
@@ -150,7 +155,7 @@ pub fn shows(kind: &str) -> Shows {
     match kind {
         "image/png" | "image/jpeg" | "image/gif" | "image/webp" => Shows::Picture,
         "video/mp4" | "video/webm" | "video/ogg" => Shows::Video,
-        "audio/mpeg" | "audio/ogg" | "audio/wav" | "audio/flac" | "audio/mp4" | "audio/webm" => Shows::Audio,
+        "audio/mpeg" | "audio/ogg" | "audio/wav" | "audio/flac" | "audio/mp4" | "audio/webm" | "audio/aac" => Shows::Audio,
         _ => Shows::Nothing,
     }
 }
