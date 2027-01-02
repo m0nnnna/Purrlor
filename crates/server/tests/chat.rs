@@ -271,7 +271,7 @@ async fn nicknames(db: PgPool) {
     luna.ok(nick(luna.id, "Moon")).await;
     luna.no(nick(tofu.id, "Bean"), Code::Forbidden).await;
     mochi.ok(nick(tofu.id, "Bean")).await;
-    luna.no(nick(luna.id, &"x".repeat(200)), Code::TooLarge).await;
+    luna.no(nick(luna.id, &"x".repeat(MAX_DISPLAY + 1)), Code::TooLarge).await;
     luna.no(nick(luna.id, "a\u{7}b"), Code::BadRequest).await;
     let Answer::Members { members, .. } = tofu.live.get(Query::Members { space, after: None }).await.unwrap() else { panic!() };
     let mut named: Vec<_> = members.into_iter().map(|member| member.nick).collect();

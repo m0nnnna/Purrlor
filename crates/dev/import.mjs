@@ -384,6 +384,8 @@ try {
   for (const [address, text] of [['/u/mochi', 'My very first post'], ['/watch', 'Many colours'], ['/everyone', 'My very first post']]) {
     await page.goto(server.origin + address);
     await page.getByText(text).first().waitFor();
+    // An emote in the words of a page, which no list of emotes has.
+    if (address === '/u/mochi') await page.locator('.themed .emote img[alt=":leaf:"]').first().waitFor();
     await page.waitForTimeout(500);
     await shot(address.slice(1).replace('/', '-'));
   }

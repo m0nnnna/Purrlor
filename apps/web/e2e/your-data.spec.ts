@@ -116,7 +116,8 @@ test('Move my messages: both sides of DMs and encrypted rooms, with their files,
   const dm = await api<{ room_id: string }>(alice, 'POST', '/createRoom', { preset: 'trusted_private_chat', is_direct: true, invite: [bob.userId] });
   await api(bob, 'POST', `/join/${encodeURIComponent(dm.room_id)}`, {});
   await api(alice, 'PUT', `/user/${encodeURIComponent(alice.userId)}/account_data/m.direct`, { [bob.userId]: [dm.room_id] });
-  await sendText(bob, dm.room_id, 'psst from bob');
+  const psst = await sendText(bob, dm.room_id, 'psst from bob');
+  await api(alice, 'PUT', `/rooms/${encodeURIComponent(dm.room_id)}/send/m.reaction/${uniqueName('txn')}`, { 'm.relates_to': { rel_type: 'm.annotation', event_id: psst, key: '🌰' } });
   const secretRoom = uniqueName('secret');
   await api(alice, 'POST', '/createRoom', {
     name: secretRoom,
@@ -144,10 +145,11 @@ test('Move my messages: both sides of DMs and encrypted rooms, with their files,
   expect(bytes.subarray(0, magic.length).toString()).toBe(magic);
   const start = magic.length + 4 + bytes.readUInt32BE(magic.length);
   const index = JSON.parse(bytes.subarray(magic.length + 4, start).toString('utf8')) as {
-    talks: { room: string; name: string; dm: boolean; people: string[]; messages: { by: string; me?: boolean; text: string; files?: { name: string; from: number; size: number }[] }[] }[];
+    talks: { room: string; name: string; dm: boolean; people: string[]; messages: { by: string; me?: boolean; text: string; reacted?: [string, string[]][]; files?: { name: string; from: number; size: number }[] }[] }[];
   };
   const said = (roomId: string) => index.talks.find((one) => one.room === roomId)?.messages.map((message) => [message.by, message.text, message.me ?? false]);
   expect(said(dm.room_id)).toEqual([[bob.localpart, 'psst from bob', false]]);
+  expect(index.talks.find((one) => one.room === dm.room_id)?.messages[0].reacted).toEqual([['🌰', [alice.localpart]]]);
   expect(said(theirs.room_id)).toEqual([[carol.localpart, 'carol began this', false], [alice.localpart, 'and alice answers', true]]);
   expect(index.talks.find((one) => one.room === theirs.room_id)).toMatchObject({ dm: true, people: [carol.localpart] });
   expect(said(out.room_id)?.map(([, text]) => text)).toEqual(['up in the attic']);

@@ -1615,6 +1615,8 @@ impl<'a> Writer<'a> {
             }
             "image" => PageBlock::Picture { side, file: self.on_page(&block["url"])?, caption: line(block, "caption", MAX_CAPTION), link: Some(text_of(block, "link")).filter(|link| is_page_link(link)).unwrap_or_default().into() },
             "gallery" | "art" => {
+                let tags = |piece: &Value| self.notes.add("tags of pictures on pages", "more than one can have", all(piece, "tags").len().saturating_sub(MAX_TAGS));
+                all(block, "albums").iter().flat_map(|album| all(album, "pieces")).chain(all(block, "images")).for_each(tags);
                 let piece = |piece: &Value, about: &str, mature: bool| Some(Piece {
                     file: self.on_page(&piece["url"])?, title: line(piece, "title", MAX_LINE_LENGTH), about: line(piece, about, MAX_CAPTION),
                     tags: all(piece, "tags").iter().filter_map(Value::as_str).map(|tag| say::cut(tag.trim_start_matches('#'), 24)).take(MAX_TAGS).collect(), mature,
@@ -1668,12 +1670,12 @@ impl<'a> Writer<'a> {
                 words: all(block, "blockedWords").iter().filter_map(Value::as_str).map(|word| say::cut(word, MAX_WORD)).filter(|word| !word.is_empty()).take(MAX_WORDS).collect(),
             },
             "videos" => {
-                // Those that are gone stay out.
                 let there = room.all("xyz.nekous.video").into_iter().filter(|event| event.content["url"].is_string()).filter_map(|event| event.key.as_deref()).collect::<HashSet<_>>();
                 let lists: Vec<VideoList> = all(block, "playlists").iter().map(|list| VideoList {
                     title: line(list, "title", MAX_LINE_LENGTH),
                     posts: all(list, "videoIds").iter().filter_map(Value::as_str).filter(|key| there.contains(key)).map(|key| video_id(room, key)).collect(),
                 }).filter(|list| !list.posts.is_empty()).collect();
+                self.notes.add("videos in lists on pages", "that are gone", all(block, "playlists").iter().map(|list| all(list, "videoIds").len()).sum::<usize>() - lists.iter().map(|list| list.posts.len()).sum::<usize>());
                 if lists.is_empty() {
                     return None;
                 }
