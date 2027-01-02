@@ -6041,18 +6041,18 @@ const parts = {
 
   // Who comes to the sign-in page sees what people post, and who used the old app in this browser finds what they chose there.
   async newcomers() {
-    const juniper = await signUp('juniper');
-    await makeSpace(juniper, 'Jungle');
-    const space = new URL(juniper.url()).pathname.split('/')[2];
+    const junebug = await signUp('junebug');
+    await makeSpace(junebug, 'Jungle');
+    const space = new URL(junebug.url()).pathname.split('/')[2];
     sql(`insert into channels (id, space, name, position, kind) values (gen_random_uuid(), '${space}', 'Old things', 8, 'category');
       insert into channels (id, space, name, position, kind, parent) select gen_random_uuid(), space, 'attic', 9, 'text', id from channels where space = '${space}' and kind = 'category';
       update channels set nsfw = true where space = '${space}' and name = 'attic'`);
     const [category, attic] = ['Old things', 'attic'].map((name) => sql(`select id from channels where space = '${space}' and name = '${name}'`));
-    await juniper.goto(`${origin}/everyone`);
-    await write(juniper, 'Juniper berries are ripe', 'Everyone');
-    await eventually(() => sql("select count(*) from posts where text = 'Juniper berries are ripe'") === '1', 'posted');
+    await junebug.goto(`${origin}/everyone`);
+    await write(junebug, 'Junebug berries are ripe', 'Everyone');
+    await eventually(() => sql("select count(*) from posts where text = 'Junebug berries are ripe'") === '1', 'posted');
 
-    const page = await device('juniper-again');
+    const page = await device('junebug-again');
     // What the old app kept in this browser. Its rooms have other names here, which the server works out from theirs.
     await page.context().addInitScript(([space]) => {
       if (localStorage.getItem('nekous_density')) return;
@@ -6078,12 +6078,14 @@ const parts = {
       await route.continue();
     });
     await page.goto(origin);
-    await field(page, 'Name').fill('juniper');
+    await field(page, 'Name').fill('junebug');
+    // Its card glides in first.
+    await page.locator('.gate .card').evaluate((card) => Promise.all(card.getAnimations().map((one) => one.finished)).then(() => {}));
     const before = await field(page, 'Name').boundingBox();
     assert.equal(await page.locator('.newest').count(), 0);
     go();
     const newest = page.getByRole('region', { name: 'What people are posting' });
-    await newest.locator('article.post', { hasText: 'Juniper berries are ripe' }).waitFor();
+    await newest.locator('article.post', { hasText: 'Junebug berries are ripe' }).waitFor();
     assert.deepEqual(await field(page, 'Name').boundingBox(), before, 'the form stays');
     assert(await newest.locator('article.post').count() <= 8);
     await shot(page, 'newest-posts');
@@ -6098,7 +6100,7 @@ const parts = {
     await button(page, 'Sign in').first().click();
     assert.equal(await page.locator('.newest').count(), 0, 'not for whoever comes from there');
 
-    await field(page, 'Name').fill('juniper');
+    await field(page, 'Name').fill('junebug');
     await field(page, 'Password').fill(password);
     await page.locator('button.main', { hasText: 'Sign in' }).click();
     await page.locator('.shell').waitFor();
@@ -6132,9 +6134,9 @@ const parts = {
 
     // Notifications go on in a browser that had them from the old app: its permission is there, and so is what it had asked its
     // push service for, which is of no use here.
-    const told = await device('juniper-told', { on: await wholeBrowser(), permissions: ['notifications'] });
+    const told = await device('junebug-told', { on: await wholeBrowser(), permissions: ['notifications'] });
     await told.context().addInitScript(() => {
-      localStorage.setItem('nekous_user_id', '@juniper:old.example');
+      localStorage.setItem('nekous_user_id', '@junebug:old.example');
       const made = (endpoint, options) => ({ endpoint, options, toJSON: () => ({ endpoint, keys: { p256dh: 'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4', auth: 'BTBZMqHH6r4Tts7J_aSIgg' } }), unsubscribe: async () => !(window.now = null) });
       window.now = made('http://cats.test/old', { applicationServerKey: new Uint8Array([4, 2]).buffer });
       PushManager.prototype.getSubscription = async () => window.now;
@@ -6142,7 +6144,7 @@ const parts = {
     });
     await told.goto(origin);
     await told.evaluate(() => navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready).then(() => {}));
-    await field(told, 'Name').fill('juniper');
+    await field(told, 'Name').fill('junebug');
     await field(told, 'Password').fill(password);
     await told.locator('button.main', { hasText: 'Sign in' }).click();
     await told.locator('.shell').waitFor();
