@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Modal } from '../components/Modal';
+import { BASE } from './oldVersion';
 import './TermsOfService.css';
 
 /**
@@ -8,7 +9,7 @@ import './TermsOfService.css';
  * puts it in place) and updates never replace. The image ships a sample (public/terms.html) for an
  * install that hasn't written its own yet.
  */
-const TERMS_URL = '/terms.html';
+const TERMS_URL = `${BASE}terms.html`;
 
 /** The part of the terms page shown in the app: what's inside its <main>, without anything that
  *  could run or restyle the app. Null when the page has no <main>, which is also what the dev

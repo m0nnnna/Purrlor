@@ -145,7 +145,7 @@ export function uniqueName(name: string, taken: Set<string>): string {
   return candidate;
 }
 
-function directRoomIds(mx: MatrixClient): Set<string> {
+export function directRoomIds(mx: MatrixClient): Set<string> {
   const content = mx.getAccountData(EventType.Direct)?.getContent<Record<string, string[]>>() ?? {};
   return new Set(Object.values(content).flat());
 }
@@ -167,7 +167,7 @@ function roomLabel(mx: MatrixClient, room: Room, kind: RoomKind): string {
   return space ? `${space.name} - ${room.name || room.roomId}` : room.name || room.roomId;
 }
 
-async function fetchMediaBytes(mx: MatrixClient, ref: MediaRef): Promise<Uint8Array> {
+export async function fetchMediaBytes(mx: MatrixClient, ref: MediaRef): Promise<Uint8Array> {
   const useAuth = await needsMediaAuthentication(mx);
   const url = mx.mxcUrlToHttp(ref.mxc, undefined, undefined, undefined, undefined, undefined, useAuth);
   if (!url) throw new Error('Not a file link');

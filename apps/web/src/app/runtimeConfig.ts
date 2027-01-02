@@ -1,3 +1,5 @@
+import { BASE } from './oldVersion';
+
 /**
  * Per-deployment settings read at page load from `/config.json`, which the web container writes
  * at startup from its environment (apps/web/deploy/40-purrlor-config.sh) — so one built image can
@@ -20,11 +22,14 @@ export type RuntimeConfig = {
   /** This deployment's push gateway: what background notifications use until someone picks
    *  another in Account Settings. */
   pushGateway?: string;
+  /** Anything here means that people are about to move to the rebuilt Purrlor (docs/importing.md):
+   *  Account Settings → Your data then offers "Move my messages". */
+  moving?: string;
 };
 
 let config: RuntimeConfig = {};
 
-const FIELDS = ['homeserver', 'livekitUrl', 'tokenEndpoint', 'pushGateway'] as const;
+const FIELDS = ['homeserver', 'livekitUrl', 'tokenEndpoint', 'pushGateway', 'moving'] as const;
 
 export function parseRuntimeConfig(raw: unknown): RuntimeConfig {
   if (!raw || typeof raw !== 'object') return {};
@@ -42,7 +47,7 @@ export function parseRuntimeConfig(raw: unknown): RuntimeConfig {
  *  parse failure and is treated the same way. */
 export async function loadRuntimeConfig(): Promise<void> {
   try {
-    const res = await fetch('/config.json', { cache: 'no-store' });
+    const res = await fetch(`${BASE}config.json`, { cache: 'no-store' });
     config = res.ok ? parseRuntimeConfig(await res.json()) : {};
   } catch {
     config = {};

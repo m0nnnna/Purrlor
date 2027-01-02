@@ -1,3 +1,5 @@
+import { BASE } from '../oldVersion';
+
 /**
  * Royal Neon: a contributed theme, "inspired by the Purrlor crowned-cat logo". Black and violet
  * fur, electric purple, hot magenta, lavender and royal gold, with a purple cat looking out from
@@ -71,7 +73,7 @@ export const ROYAL_NEON_CSS = `/* Royal Neon: purple fur, hot magenta and royal 
 .nu-wallpaper {
   background:
     radial-gradient(ellipse at 50% -20%, rgba(169, 0, 255, 0.08), transparent 45%),
-    url("/themes/royal-neon-cat.webp") right bottom / cover no-repeat,
+    url("${BASE}themes/royal-neon-cat.webp") right bottom / cover no-repeat,
     var(--nu-color-bg-app);
 }
 

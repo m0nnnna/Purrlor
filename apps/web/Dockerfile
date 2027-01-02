@@ -23,11 +23,13 @@ COPY apps/web ./
 ARG PURRLOR_VERSION=
 ENV VITE_PURRLOR_VERSION=$PURRLOR_VERSION
 ENV NODE_OPTIONS=--max_old_space_size=4096
-RUN npm run build
+# The same once more for /old/, read-only, beside the rebuilt Purrlor (src/app/oldVersion.ts).
+RUN npm run build && npm run build:old
 
 
 FROM nginx:1.30-alpine
 COPY --from=builder /src/dist /usr/share/nginx/html
+COPY --from=builder /src/dist-old /usr/share/nginx/html/old
 COPY apps/web/deploy/nginx.conf /etc/nginx/conf.d/default.conf
 COPY apps/web/deploy/security-headers.conf /etc/nginx/purrlor/security-headers.conf
 COPY --chmod=755 apps/web/deploy/40-purrlor-config.sh /docker-entrypoint.d/40-purrlor-config.sh

@@ -72,3 +72,25 @@ GitHub release with those notes. Every push to `master` meanwhile builds `:edge`
 
 Versions only go up. Only plain `vX.Y.Z` tags are releases: a `v2.0.0-rc1` tag is never offered to a
 stable server.
+
+## The rebuild
+
+A server of the rebuild (`crates/`, [server.md](server.md)) follows the same tags and the same branch with the same words:
+`purrlor channel`, `purrlor update --stable`, `--edge` and `--check`. What is different:
+
+- There is one image, `ghcr.io/m0nnnna/purrlor-server`, and a server asks for the one of exactly the commit it moves to
+  (`:sha-<the whole commit>`). If it isn't there yet, nothing changes, and `--check` says that an update is on its way.
+  An image takes about half an hour to be made. Nothing is ever built on the server unless one says `--build`, or a new server is
+  set up before its image is there.
+- Releases that don't have `crates/deploy/purrlor` in them are of the Matrix Purrlor, and are passed over. The first one with
+  it is the first that a server of the rebuild can follow: until then, `--stable` says that there is none.
+- A release tag has to be what `VERSION` says, or servers pass over it. One that was taken back (the tag deleted on GitHub) is forgotten by servers
+  that haven't moved to it. Those that have stay on it until a higher one: to mend a bad release, make the next.
+- **Never write the history of `master` anew, and merge a pull request that has the rebuild in it with a merge commit**, not by squashing or rebasing. A server
+  moves only to a version that has every commit it is on. One that followed the branch of such a pull request couldn't move on from it otherwise.
+  `purrlor update` then says what to do, if the database allows it.
+- A later push doesn't stop the image of an earlier one from being made, so there is one for every push to `master`.
+- A server that follows neither is on the branch it was cloned with, and builds it or takes the image from a folder.
+- **The first time the image is published**, GitHub keeps the package private. Make it public in its settings (your
+  packages on GitHub, `purrlor-server`, Package settings, Change visibility), or no server can download it. The workflow warns
+  as long as it is private.

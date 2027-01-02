@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { logIn, openApp, role, openOwnProfile } from './app';
+import { logIn, openApp, openOwnProfile, role, routePublicApi } from './app';
 import { createUser } from './matrix';
 
 /**
@@ -46,15 +46,6 @@ async function openBuilder(page: Page): Promise<void> {
 }
 
 const TOKEN_SERVER = process.env.E2E_TOKEN_SERVER ?? 'http://127.0.0.1:6168';
-
-/** The app's public API is served by the token server; in a deployment nginx routes it there. */
-async function routePublicApi(page: Page): Promise<void> {
-  await page.route('**/api/public/**', async (route) => {
-    const url = new URL(route.request().url());
-    const response = await route.fetch({ url: `${TOKEN_SERVER}${url.pathname}${url.search}` });
-    await route.fulfill({ response });
-  });
-}
 
 const playing = (page: Page) => page.locator('[data-nu-role="music-audio"]').evaluate((el: HTMLAudioElement) => (el.paused ? -1 : el.currentTime));
 

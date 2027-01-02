@@ -1,0 +1,80 @@
+<!doctype html>
+<!--
+  SAMPLE Terms of Service, which come with Purrlor. A starting point, not legal advice.
+
+  Your own are in custom/terms.html, next to the server's settings (crates/deploy). setup.sh puts a copy of this there.
+  Edit that one and not this: updates leave it alone and `purrlor backup` saves it (docs/server.md, "Your Terms of Service").
+
+  Fill in everything in [BRACKETS], change what isn't so on your server (the age, the rules, what your proxy logs), and
+  take away the note right below <main>. As long as it is there, Purrlor says that these are still the sample.
+
+  The app shows what is inside <main>, without scripts, styles, pictures and forms. The whole page is at
+  https://YOUR_ADDRESS/terms.html.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Terms of Service</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; padding: 24px 16px; font: 16px/1.55 system-ui, sans-serif; background: #100c1e; color: #d9d3e3; }
+  main { max-width: 720px; margin: 0 auto; }
+  h1, h2, h3, strong { color: #fff; }
+  a { color: #c9a2ff; }
+  @media (prefers-color-scheme: light) { body { background: #fff; color: #333; } h1, h2, h3, strong { color: #000; } a { color: #6b2fc0; } }
+</style>
+</head>
+<body>
+<main>
+<p><strong>This server is still using the sample terms that come with Purrlor. Whoever runs it hasn't written their own yet.</strong></p>
+
+<p>In effect since [DATE]</p>
+<p>By making an account on [SERVER NAME] or using it you agree to these terms. If you don't agree, don't make an account.</p>
+
+<h2>1. Who can use it</h2>
+<p>You have to be at least [MINIMUM AGE] years old to make an account or use [SERVER NAME]. By accepting these terms you confirm that you are. Accounts we find to be of anyone younger are closed.</p>
+
+<h2>2. Your data</h2>
+<h3>End-to-end encrypted</h3>
+<ul>
+<li>What you write in direct messages, alone or in a group, and the files in them. They are encrypted on your device, and the server can't read them.</li>
+<li>It does see who is in a conversation, what a group is called, who writes when, how large messages and files are, and reactions and pins.</li>
+<li>Your recovery key opens them on a new device. We never have it. If you lose it and every device you are signed in on, nobody can bring your old messages back.</li>
+</ul>
+<h3>Not end-to-end encrypted</h3>
+<ul>
+<li>Everything in Spaces and their channels, private ones too.</li>
+<li>Posts, comments, videos, stories, live streams and their chats, whoever they are for.</li>
+<li>Your profile and page, your settings, whom you follow and block, and which Spaces you are in.</li>
+<li>Your account: your name, when you signed in, and what your devices are called.</li>
+<li>Calls. They are encrypted on the way to our server and from there to the others, but not beyond it. We don't record them.</li>
+</ul>
+<p>Whoever runs the server can read what isn't end-to-end encrypted. We only look at it to keep the server running, to handle reports, or when the law requires it.</p>
+<h3>How it is kept</h3>
+<ul>
+<li>What you write and upload stays on our server until you or a moderator deletes it. Someone who saw it before may have kept a copy.</li>
+<li>Stories go after a day. Recordings of live streams go after [HOW LONG REPLAYS STAY].</li>
+<li>[SERVER NAME] is connected to other Purrlor servers. Posts for everyone, and what you write in Spaces and direct messages with people on other servers, are copied to those servers. We ask them to delete what you delete, but can't make them.</li>
+<li>Notifications go through the push service of your browser or phone (of Google, Mozilla or Apple, for example), encrypted so that only your device can read them.</li>
+<li>When you report something, what it said goes to the moderators, also from a direct message.</li>
+<li>[WHAT ELSE IS KEPT: for example your IP address in the logs of the web server, and for how long.]</li>
+<li>We may give data that we can read to the authorities when the law requires it.</li>
+</ul>
+<h3>Leaving</h3>
+<p>You can download what you wrote and uploaded, and delete your account, in the settings. You can't sign in any more then, your profile is emptied, and your posts are deleted too if you choose that. Messages and comments you wrote stay with the people who can read them, so delete those you don't want to leave behind before that. If you can't sign in, write to <a href="mailto:[CONTACT EMAIL]">[CONTACT EMAIL]</a>.</p>
+
+<h2>3. Rules</h2>
+<ul>
+<li><strong>Nothing that is illegal in [COUNTRY OR STATE].</strong> That includes any sexual content involving minors, intimate pictures of someone without their consent, threats of violence, fraud, selling illegal goods or services, and copyright infringement.</li>
+<li><strong>[YOUR OWN RULES: what is allowed here, what has to be marked NSFW, and so on.]</strong></li>
+</ul>
+
+<h2>4. Copyright and takedowns</h2>
+<p>Only upload music, art and other files that you made or may share. Public posts, and pages whose owner has switched that on, can be seen by anyone on the web. If something here infringes your copyright, write to <a href="mailto:[CONTACT EMAIL]">[CONTACT EMAIL]</a>: what it is, where it is (a link), and that you are the owner or act for them. We remove what infringes, and may close accounts that do it again and again.</p>
+
+<h2>5. Enforcement and changes</h2>
+<p>Moderators and admins may remove content and close accounts that break these terms. We may change these terms. If you go on using [SERVER NAME] after that, you accept the new ones.</p>
+</main>
+</body>
+</html>

@@ -1,5 +1,5 @@
 import { expect, test, type Browser, type Page } from '@playwright/test';
-import { logIn, openApp, openOwnProfile, role } from './app';
+import { logIn, openApp, openOwnProfile, role, routePublicApi } from './app';
 import { api, createUser, eventually, sendText, type TestUser } from './matrix';
 
 /**
@@ -24,26 +24,6 @@ test.use({
     ],
   },
 });
-
-/**
- * The app's public API is served by the token server; in a deployment nginx routes it there. A
- * stream makes many requests, and Playwright's forwarding now and then reuses a connection the
- * token server has just closed as idle ("socket hang up"), which nginx never does: tried again.
- */
-async function routePublicApi(page: Page): Promise<void> {
-  await page.route('**/api/public/**', async (route) => {
-    const url = new URL(route.request().url());
-    for (let attempt = 1; ; attempt++) {
-      try {
-        const response = await route.fetch({ url: `${TOKEN_SERVER}${url.pathname}${url.search}` });
-        await route.fulfill({ response });
-        return;
-      } catch (err) {
-        if (attempt >= 3 || !/socket hang up|ECONNRESET/.test(String(err))) throw err;
-      }
-    }
-  });
-}
 
 async function newPage(browser: Browser): Promise<Page> {
   const context = await browser.newContext({ permissions: ['microphone', 'camera'] });

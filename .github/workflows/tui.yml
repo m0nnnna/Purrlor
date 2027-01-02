@@ -5,7 +5,8 @@ name: TUI
 on:
   push:
     branches: [master]
-    tags: ['tui-v*']
+    # tui-v2* is the app that replaces this one (rust-tui.yml).
+    tags: ['tui-v*', '!tui-v2*']
     paths: ['apps/tui/**', '.github/workflows/tui.yml']
   pull_request:
     paths: ['apps/tui/**', '.github/workflows/tui.yml']

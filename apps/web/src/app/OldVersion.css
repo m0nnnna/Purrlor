@@ -1,0 +1,80 @@
+/* The strip has a row of its own above the app (body padding below), so it covers nothing. */
+.nu-old-bar {
+  position: fixed;
+  inset: 0 0 auto 0;
+  z-index: 300;
+  display: flex;
+  align-items: center;
+  gap: var(--nu-space-2);
+  height: var(--nu-old-bar-height);
+  padding: 0 var(--nu-space-3);
+  padding-top: env(safe-area-inset-top);
+  box-sizing: content-box;
+  background: var(--nu-color-bg-elevated);
+  border-bottom: 1px solid var(--nu-color-border);
+  color: var(--nu-color-text-secondary);
+  font-size: var(--nu-font-size-xs);
+}
+
+.nu-old-bar__text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nu-old-bar__move,
+.nu-old-bar__swap {
+  flex: none;
+  appearance: none;
+  padding: 4px var(--nu-space-3);
+  border: 1px solid var(--nu-color-border);
+  border-radius: var(--nu-radius-full);
+  background: none;
+  color: var(--nu-color-text-primary);
+  font: inherit;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.nu-old-bar__swap {
+  border-color: var(--nu-color-accent-2);
+}
+
+:root {
+  --nu-old-bar-height: 36px;
+}
+
+.nu-moved {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nu-space-2) var(--nu-space-3);
+  padding: var(--nu-space-3);
+}
+
+.nu-moved p {
+  flex: 1 1 220px;
+  margin: 0;
+  color: var(--nu-color-text-primary);
+}
+
+.nu-moved .nu-button {
+  text-decoration: none;
+}
+
+@media (max-width: 600px) {
+  .nu-old-bar__text span {
+    display: none;
+  }
+}
+
+/* Everything in the shell is placed from its top edge, so all of it moves down. */
+html[data-nu-old] .nu-shell {
+  --nu-old-bar-space: calc(env(safe-area-inset-top) + var(--nu-old-bar-height));
+  margin-top: var(--nu-old-bar-space);
+  height: calc(var(--nu-viewport-height, 100dvh) - var(--nu-old-bar-space));
+}

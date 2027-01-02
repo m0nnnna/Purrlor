@@ -157,6 +157,8 @@ check "backup writes a file in ./backups" test -f "$B"
 [ "$POSIX_FS" = no ] || check "the file is private" test "$(stat -c %a "$B")" = 600
 check "backup stops the homeserver, token server and push gateway together" logged "compose stop matrix token-server push-gateway"
 check "backup starts them again" logged "compose start matrix token-server push-gateway"
+check "it packs only once they run again" test "$(grep -n "^compose start matrix" "$DOCKER_LOG" | cut -d: -f1)" -lt "$(grep -n "^run .* tar$" "$DOCKER_LOG" | cut -d: -f1)"
+check "no copy is left in the homeserver's volume" test ! -e "$VOLS/matrix-db/.purrlor-snapshot"
 check "no maintenance marker is left behind" test ! -e "$WORK/state/maintenance"
 check "it has the settings" in_archive "$B" "./env"
 check "it says what it is" in_archive "$B" "./MANIFEST"

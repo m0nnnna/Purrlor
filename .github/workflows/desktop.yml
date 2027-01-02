@@ -6,7 +6,8 @@ name: Desktop
 on:
   push:
     branches: [master]
-    tags: ['desktop-v*']
+    # desktop-v3 and later are the Rust app's (rust-desktop.yml).
+    tags: ['desktop-v*', '!desktop-v[3-9]*', '!desktop-v[1-9][0-9]*']
     paths: ['apps/desktop/**', '.github/workflows/desktop.yml']
   pull_request:
     paths: ['apps/desktop/**', '.github/workflows/desktop.yml']

@@ -28,7 +28,7 @@ the same server.
 | `post-links.spec.ts` | A Global post's "Copy link", opened signed in (the post's page) and signed out (the public post and its preview), after it's been buried past the public web's window |
 | `encryption.spec.ts` | An encrypted room between two browsers: each reads the other, the server sees only ciphertext |
 | `security.spec.ts` | The security headers are sent, signing in, a channel and the feed run with no Content-Security-Policy violation, an injected inline script is refused, a theme's rules that read attribute values are left out while the rest applies, and the Halloween and Royal Neon presets apply in full, Royal Neon's cat art loading from the build |
-| `your-data.spec.ts` | Download my data: your messages (an encrypted one as text), posts and uploaded file in the ZIP, nobody else's messages; Delete my account: a wrong password changes nothing, then posts and the public page go and the account can't sign in |
+| `your-data.spec.ts` | Download my data: your messages (an encrypted one as text), posts and uploaded file in the ZIP, nobody else's messages; Move my messages: both sides of a DM and an encrypted room, with a file, in the new Purrlor's format; Delete my account: a wrong password changes nothing, then posts and the public page go and the account can't sign in |
 | `channel-drag.spec.ts` | Dragging channels within and between categories and to the top, and a category above another, with the mouse, all saved to the Space; a click still opens a channel; a member can't drag; on a touch screen a long press drags and a swipe doesn't; Spaces dragged into your own order in the rail, saved as account data and kept after a reload |
 | `image-tags.spec.ts` | Tagging someone in a Global post's picture: placed by tapping it and picking them, saved on the picture as whole-number coordinates with the post mentioning them, their invite worded "Tagged you in a photo", and their name shown on the posted picture, opening their profile |
 | `home.spec.ts` | The app opens on the Home dashboard; the rail's Chat shows Direct messages and Spaces, a Space opens inside Chat with a way back, Feed and Home each take the highlight in turn, and Chat comes back to the Space left there |
@@ -51,7 +51,7 @@ From `apps/web`, with Docker running:
 ```sh
 npx playwright install chromium   # once
 npm run e2e:homeserver            # a fresh server at 127.0.0.1:6167, token server at :6168, LiveKit at :7880
-npm run build
+npm run build && npm run build:old
 npm run e2e
 docker compose -f e2e/docker-compose.yml down
 ```

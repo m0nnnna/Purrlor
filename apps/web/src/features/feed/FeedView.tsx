@@ -32,6 +32,8 @@ import { PostComposer, type ComposerTarget } from './PostComposer';
 import { repostTargetsFor, useComposerTargets } from './useComposerTargets';
 import { useInfiniteScroll } from './useInfiniteScroll';
 import { useKeptScroll } from './useKeptScroll';
+import { OLD_VERSION } from '../../app/oldVersion';
+import { MovedNotice } from '../../app/OldVersion';
 import './FeedView.css';
 import { fallbackName } from '../../matrix/displayName';
 
@@ -265,7 +267,7 @@ export function FeedView({ space, hidden = false, onBack }: { space: Room; hidde
       </div>
 
       <div className="nu-feed" data-nu-role="feed" ref={scroll.ref} onScroll={scroll.onScroll}>
-        <PostComposer
+        {OLD_VERSION ? <MovedNotice /> : <PostComposer
           targets={composerTargets}
           ready={publicnessKnown}
           emotes={emotes}
@@ -275,7 +277,7 @@ export function FeedView({ space, hidden = false, onBack }: { space: Room; hidde
             setPrivateRevision((n) => n + 1);
             setTab('mine');
           }}
-        />
+        />}
 
         {error && (
           <p className="nu-field__error" data-nu-role="feed-error">

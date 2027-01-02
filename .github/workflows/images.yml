@@ -1,6 +1,6 @@
 name: Images
 
-# Builds Purrlor's three images and publishes them to GitHub's container registry, so a server
+# Builds Purrlor's images and publishes them to GitHub's container registry, so a server
 # installs by downloading them (deploy/setup.sh, `purrlor update`) instead of building — building
 # the web client needs ~4 GB of memory, which a small VPS doesn't have. amd64 and arm64 both: the
 # build stages run natively (--platform=$BUILDPLATFORM in each Dockerfile), and only each image's
@@ -10,6 +10,9 @@ name: Images
 # `sha-<commit>`. A release tag vX.Y.Z (matching VERSION) is `vX.Y.Z`, `stable` and `latest`, and
 # once its images are up it's published as a GitHub release, notes from docs/releases/vX.Y.Z.md.
 # `purrlor update` sets PURRLOR_IMAGE_TAG in .env to match the checkout.
+#
+# The rebuild's server (crates/) is one image more, `purrlor-server`. Its servers ask for the image of exactly the
+# commit that they are on, `sha-<the whole commit>`, whichever channel they follow.
 
 on:
   push:
@@ -21,16 +24,15 @@ permissions:
   contents: read
   packages: write
 
-# Per ref: a release tagged on the commit master just got must not cancel master's build, or the
-# other way round.
-concurrency:
-  group: images-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   image:
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
+    # Per ref: a release tagged on the commit master just got must not cancel master's build, or the
+    # other way round. Only these jobs: see `server`.
+    concurrency:
+      group: images-${{ github.ref }}-${{ matrix.name }}
+      cancel-in-progress: true
     strategy:
       fail-fast: false
       matrix:
@@ -86,12 +88,84 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}
 
-  # The GitHub release, once all three images are up, so the release page never offers a version
+  # The rebuild's server. Compiling it under emulation would take hours, so each kind of machine builds its own.
+  # A later push doesn't cancel it: servers ask for the image of one commit, and it takes longer than people pause
+  # between two pushes.
+  server:
+    name: purrlor-server (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: amd64, runner: ubuntu-24.04 }
+          - { platform: arm64, runner: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the tag matches VERSION
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          [ "v$(cat VERSION)" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME doesn't match VERSION $(cat VERSION)"; exit 1; }
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # A tag can be an object of its own, so the commit is what is checked out. An image's name has no capitals, and
+      # the name of whoever owns a fork may.
+      - id: commit
+        run: |
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/purrlor-server" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
+        with:
+          context: crates
+          file: crates/deploy/Dockerfile
+          platforms: linux/${{ matrix.platform }}
+          provenance: false
+          push: true
+          tags: ${{ steps.commit.outputs.image }}:sha-${{ steps.commit.outputs.sha }}-${{ matrix.platform }}
+          # What `purrlor update` checks, and tells by what runs already.
+          labels: |
+            purrlor.commit=${{ steps.commit.outputs.sha }}
+            org.opencontainers.image.title=purrlor-server
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+
+  # One name for both, only once both are there: until then servers stay on what they have.
+  server-ready:
+    name: purrlor-server
+    needs: server
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Name it
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/purrlor-server"
+          this="$IMAGE:sha-$(git rev-parse HEAD)"
+          names=(-t "$this")
+          case "$GITHUB_REF" in
+            # Not if a newer one was quicker.
+            refs/heads/master) [ "$(git ls-remote origin refs/heads/master | cut -f1)" != "$(git rev-parse HEAD)" ] || names+=(-t "$IMAGE:edge") ;;
+            refs/tags/v*) names+=(-t "$IMAGE:$GITHUB_REF_NAME" -t "$IMAGE:stable") ;;
+          esac
+          docker buildx imagetools create "${names[@]}" "$this-amd64" "$this-arm64"
+          # GitHub keeps a new package private until its owner says otherwise, and servers don't sign in.
+          docker logout ghcr.io
+          docker manifest inspect "$this" >/dev/null || echo "::warning::Servers can't download $IMAGE: make the package public in its settings on GitHub."
+
+  # The GitHub release, once all the images are up, so the release page never offers a version
   # whose images can't be downloaded yet. (`purrlor update` goes by the tag, and builds locally if
   # it gets there first.)
   release:
     name: release
-    needs: image
+    needs: [image, server-ready]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:

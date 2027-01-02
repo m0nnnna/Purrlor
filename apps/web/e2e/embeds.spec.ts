@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { clickMessageAction, logIn, message, openChannel, role } from './app';
+import { clickMessageAction, logIn, message, openChannel, role, routePublicApi } from './app';
 import { api, createSpaceWithChannel, createUser, eventually, latestEvents, uniqueName } from './matrix';
 
 /**
@@ -12,16 +12,6 @@ import { api, createSpaceWithChannel, createUser, eventually, latestEvents, uniq
 const TOKEN_SERVER = process.env.E2E_TOKEN_SERVER ?? 'http://127.0.0.1:6168';
 const LINK = 'http://token-server:3001/api/public/card/nobody-here';
 const enc = encodeURIComponent;
-
-/** The app's public API is the token server's; in a deployment nginx routes it there. */
-async function routePublicApi(page: Page, seen: string[] = []): Promise<void> {
-  await page.route('**/api/public/**', async (route) => {
-    const url = new URL(route.request().url());
-    seen.push(url.pathname);
-    const response = await route.fetch({ url: `${TOKEN_SERVER}${url.pathname}${url.search}` });
-    await route.fulfill({ response });
-  });
-}
 
 async function typeAndWaitForPreview(page: Page, text: string) {
   const input = role(page, 'composer-input');

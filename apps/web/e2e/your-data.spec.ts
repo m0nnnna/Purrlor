@@ -72,6 +72,7 @@ test('Download my data: what you sent, decrypted, with your files, and nobody el
   await send(page, 'only alice can read this');
 
   await openYourData(page);
+  await expect(role(page, 'your-data-move')).toHaveCount(0);
   const download = page.waitForEvent('download');
   await role(page, 'your-data-export-start').click();
   const file = await download;
@@ -92,6 +93,74 @@ test('Download my data: what you sent, decrypted, with your files, and nobody el
   const image = names.find((name) => name.startsWith('media/'));
   expect(image).toBe('media/swatch.png');
   expect(zip.get(image!)!.equals(PNG)).toBe(true);
+});
+
+test('Move my messages: both sides of DMs and encrypted rooms, with their files, in one file', async ({ page }) => {
+  test.setTimeout(180_000);
+  const [alice, bob] = await Promise.all([createUser('alice'), createUser('bob')]);
+  const { channelId, spaceId } = await createSpaceWithChannel(alice, [bob]);
+  await sendText(bob, channelId, 'the server brings this over');
+  // Begun by someone else, so that nothing notes for alice that it is a DM, and encrypted only later.
+  const carol = await createUser('carol');
+  const theirs = await api<{ room_id: string }>(carol, 'POST', '/createRoom', { preset: 'trusted_private_chat', is_direct: true, invite: [alice.userId] });
+  await api(alice, 'POST', `/join/${encodeURIComponent(theirs.room_id)}`, {});
+  await sendText(carol, theirs.room_id, 'carol began this');
+  await sendText(alice, theirs.room_id, 'and alice answers');
+  await api(carol, 'PUT', `/rooms/${encodeURIComponent(theirs.room_id)}/state/m.room.encryption/`, { algorithm: 'm.megolm.v1.aes-sha2' });
+  // A channel that was taken out of its Space.
+  const out = await api<{ room_id: string }>(alice, 'POST', '/createRoom', { name: uniqueName('attic'), preset: 'public_chat', initial_state: [{ type: 'm.space.parent', state_key: spaceId, content: { via: ['localhost'] } }] });
+  const link = `/rooms/${encodeURIComponent(spaceId)}/state/m.space.child/${encodeURIComponent(out.room_id)}`;
+  await api(alice, 'PUT', link, { via: ['localhost'] });
+  await sendText(alice, out.room_id, 'up in the attic');
+  await api(alice, 'PUT', link, {});
+  const dm = await api<{ room_id: string }>(alice, 'POST', '/createRoom', { preset: 'trusted_private_chat', is_direct: true, invite: [bob.userId] });
+  await api(bob, 'POST', `/join/${encodeURIComponent(dm.room_id)}`, {});
+  await api(alice, 'PUT', `/user/${encodeURIComponent(alice.userId)}/account_data/m.direct`, { [bob.userId]: [dm.room_id] });
+  const psst = await sendText(bob, dm.room_id, 'psst from bob');
+  await api(alice, 'PUT', `/rooms/${encodeURIComponent(dm.room_id)}/send/m.reaction/${uniqueName('txn')}`, { 'm.relates_to': { rel_type: 'm.annotation', event_id: psst, key: '🌰' } });
+  const secretRoom = uniqueName('secret');
+  await api(alice, 'POST', '/createRoom', {
+    name: secretRoom,
+    preset: 'private_chat',
+    initial_state: [{ type: 'm.room.encryption', state_key: '', content: { algorithm: 'm.megolm.v1.aes-sha2' } }],
+  });
+
+  await logIn(page, alice, { moving: 'on' });
+  await role(page, 'server-rail-chat').click();
+  await role(page, 'channel-list-item').filter({ hasText: secretRoom }).getByText(secretRoom, { exact: true }).click();
+  await send(page, 'only alice can read this');
+  await role(page, 'composer-file-input').setInputFiles({ name: 'swatch.png', mimeType: 'image/png', buffer: PNG });
+  await role(page, 'composer-input').press('Enter');
+  await expect(role(page, 'message-image').or(page.locator('img[alt="swatch.png"]')).first()).toBeVisible();
+
+  await openYourData(page);
+  const download = page.waitForEvent('download');
+  await role(page, 'your-data-move-start').click();
+  const file = await download;
+  expect(file.suggestedFilename()).toMatch(new RegExp(`^purrlor-messages-${alice.localpart}-\\d{4}-\\d{2}-\\d{2}\\.purrlor$`));
+  await expect(role(page, 'your-data-move-done')).toContainText('6 messages from 4 conversations, 1 file');
+  const bytes = await readFile((await file.path())!);
+  if (process.env.E2E_KEEP_MOVED) await file.saveAs(process.env.E2E_KEEP_MOVED);
+  const magic = 'purrlor messages 1\n';
+  expect(bytes.subarray(0, magic.length).toString()).toBe(magic);
+  const start = magic.length + 4 + bytes.readUInt32BE(magic.length);
+  const index = JSON.parse(bytes.subarray(magic.length + 4, start).toString('utf8')) as {
+    talks: { room: string; name: string; dm: boolean; people: string[]; messages: { by: string; me?: boolean; text: string; reacted?: [string, string[]][]; files?: { name: string; from: number; size: number }[] }[] }[];
+  };
+  const said = (roomId: string) => index.talks.find((one) => one.room === roomId)?.messages.map((message) => [message.by, message.text, message.me ?? false]);
+  expect(said(dm.room_id)).toEqual([[bob.localpart, 'psst from bob', false]]);
+  expect(index.talks.find((one) => one.room === dm.room_id)?.messages[0].reacted).toEqual([['🌰', [alice.localpart]]]);
+  expect(said(theirs.room_id)).toEqual([[carol.localpart, 'carol began this', false], [alice.localpart, 'and alice answers', true]]);
+  expect(index.talks.find((one) => one.room === theirs.room_id)).toMatchObject({ dm: true, people: [carol.localpart] });
+  expect(said(out.room_id)?.map(([, text]) => text)).toEqual(['up in the attic']);
+  const secret = index.talks.find((one) => one.name === secretRoom)!;
+  // What the new app knows a conversation by when it is moved again.
+  expect(index.talks.every((one) => one.room.startsWith('!'))).toBe(true);
+  expect(secret.messages[0]).toMatchObject({ text: 'only alice can read this', me: true });
+  const [picture] = secret.messages[1].files!;
+  expect(picture.name).toBe('swatch.png');
+  expect(bytes.subarray(start + picture.from, start + picture.from + picture.size).equals(PNG)).toBe(true);
+  expect(bytes.toString('latin1')).not.toContain('the server brings this over');
 });
 
 test('Delete my account: the password is checked first, posts and page go, and the account is closed', async ({ page, request }) => {

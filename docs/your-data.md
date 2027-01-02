@@ -1,4 +1,4 @@
-# Your data: downloading it, and deleting your account
+# Your data: downloading it, moving it, and deleting your account
 
 Account Settings → Your data. Both run in the person's own browser, as them; nothing here needs the
 server's admin. The code is `apps/web/src/matrix/dataExport.ts`, `deleteAccount.ts` and
@@ -29,6 +29,13 @@ history with the recovery key. A message the session has no key for is marked `u
 
 Reading a room asks `/messages` filtered to the person's own events (`senders`), so a big room
 with few messages from them is quick. Files are stored, not compressed (`zip.ts`, no dependency).
+
+## Move my messages
+
+For moving to the rebuilt Purrlor: what its importer doesn't bring, in one file with both sides of each conversation
+(`moveMessages.ts`). That is every room in no Space, and what is encrypted in the others. Edits are applied, deleted messages left out, and polls and
+stickers become text and pictures. In a channel that was encrypted later on, only the encrypted messages go in: the
+importer brings the others. `docs/importing.md` has the file's format.
 
 ## Delete my account
 

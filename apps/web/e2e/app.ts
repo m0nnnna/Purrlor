@@ -9,17 +9,42 @@ import { HOMESERVER, type TestUser } from './matrix';
 export const role = (page: Page | Locator, name: string) => page.locator(`[data-nu-role="${name}"]`);
 
 /** Opens the app locked to the test homeserver, as a deployment's `/config.json` would, at `path`. */
-export async function openApp(page: Page, path = '/'): Promise<void> {
+export async function openApp(page: Page, path = '/', config: Record<string, string> = {}): Promise<void> {
   // Anything the Content-Security-Policy blocks (deploy/security-headers.conf) shows in the output.
   page.on('console', (msg) => {
     if (msg.type() === 'error' && /Content Security Policy/i.test(msg.text())) console.log(`[csp] ${msg.text()}`);
   });
-  await page.route('**/config.json', (route) => route.fulfill({ json: { homeserver: HOMESERVER } }));
+  await page.route('**/config.json', (route) => route.fulfill({ json: { homeserver: HOMESERVER, ...config } }));
   await page.goto(path);
 }
 
-export async function logIn(page: Page, user: TestUser): Promise<void> {
-  await openApp(page);
+const TOKEN_SERVER = process.env.E2E_TOKEN_SERVER ?? 'http://127.0.0.1:6168';
+
+/**
+ * The app's public API is the token server's; in a deployment nginx routes it there. `seen` gets the path of
+ * every request. Two things that only happen here don't count: Playwright reusing a connection the token server
+ * has just closed as idle ("socket hang up", tried again), and a test closing its page while the app, which asks
+ * now and then who is online, still waits for an answer. That error would belong to no test and fail the run.
+ */
+export async function routePublicApi(page: Page, seen: string[] = []): Promise<void> {
+  await page.route('**/api/public/**', async (route) => {
+    const url = new URL(route.request().url());
+    seen.push(url.pathname);
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const response = await route.fetch({ url: `${TOKEN_SERVER}${url.pathname}${url.search}` });
+        await route.fulfill({ response });
+        return;
+      } catch (err) {
+        if (page.isClosed() || /Failed to find browser context|has been closed|disposed/.test(String(err))) return;
+        if (attempt >= 3 || !/socket hang up|ECONNRESET/.test(String(err))) throw err;
+      }
+    }
+  });
+}
+
+export async function logIn(page: Page, user: TestUser, config?: Record<string, string>): Promise<void> {
+  await openApp(page, '/', config);
   await expect(role(page, 'login-locked-homeserver')).toBeVisible();
   await page.getByLabel('Username').fill(user.localpart);
   await page.getByLabel('Password').fill(user.password);
@@ -50,7 +75,8 @@ export async function openChannel(page: Page, spaceName: string, channelName: st
   await openSpace(page, spaceName);
   // The name, not the row's middle: hovering a row shows its actions over its right half.
   await role(page, 'channel-list-item').filter({ hasText: channelName }).getByText(channelName, { exact: true }).click();
-  await expect(role(page, 'composer-input')).toBeVisible();
+  // The read-only version has a notice in its place (old-version.spec.ts).
+  await expect(role(page, 'composer-input').or(role(page, 'old-version-notice')).last()).toBeVisible();
 }
 
 export function message(page: Page, text: string): Locator {

@@ -53,7 +53,7 @@ jobs:
       # watch.spec.ts makes its test clip with ffmpeg.
       - run: sudo apt-get install -y --no-install-recommends ffmpeg
       - run: npm run e2e:homeserver
-      - run: npm run build
+      - run: npm run build && npm run build:old
       - run: npm run e2e
       - name: Homeserver log
         if: failure()
@@ -66,6 +66,77 @@ jobs:
             apps/web/playwright-report
             apps/web/test-results
           retention-days: 7
+
+  # The rebuild (crates/): its server, its core, its web app, and the tests of them together. The desktop app
+  # isn't built: it needs system libraries that nothing else does.
+  rust:
+    name: rust
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: crates
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/web-tools
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/target
+          key: rust-${{ runner.os }}-${{ hashFiles('crates/Cargo.lock') }}
+      - run: rustup update stable && rustup default stable && rustup component add clippy && rustup target add wasm32-unknown-unknown
+      - run: docker compose -f dev/compose.yml up -d --wait
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked --no-fail-fast
+      - run: cargo clippy --locked -p purrlor-app --features web --target wasm32-unknown-unknown -- -D warnings
+      - name: What the web app is put together with
+        run: |
+          sh dev/web-tools.sh Cargo.lock --root ~/web-tools
+          echo "$HOME/web-tools/bin" >> "$GITHUB_PATH"
+      - run: node dev/web.mjs
+      # With what the tests need to reach their own pages for link previews, and then the server as it is.
+      - run: cargo build --locked -p purrlor-server --features test-sites --example test-server && cargo build --locked -p purrlor-server
+      - run: npm ci && npx playwright install --with-deps chromium
+        working-directory: apps/web
+      # The stories and streams make their own videos with it.
+      - id: ready
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      # Each of these runs even if one before it failed, so that one run shows all that is wrong.
+      - run: node dev/passkeys.mjs
+      - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: node dev/screens.mjs
+      - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: node dev/calls.mjs
+      - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: node dev/streams.mjs
+      - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: node dev/live.mjs
+      - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: node dev/peers.mjs
+      - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: node dev/relays.mjs
+      - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: node dev/outages.mjs
+      - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: node dev/import.mjs
+      - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        id: switch
+        run: (cd ../apps/web && npm run build && npm run build:old) && node dev/switch.mjs
+      # On Alpine the scripts run with another sh, sed, awk and df.
+      - if: ${{ !cancelled() && steps.switch.outcome == 'success' }}
+        run: ALPINE=1 node dev/switch.mjs
+      - if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: bash dev/deploy.test.sh
+      # Its find, sed and the like are others than Debian's.
+      - name: The same on Alpine
+        if: ${{ !cancelled() }}
+        run: docker run --rm -v "$GITHUB_WORKSPACE:/repo:ro" -w /repo/crates alpine:3.23 sh -c 'apk add -q --no-cache bash git curl openssl && adduser -D me && exec su me -s /bin/bash -c "bash dev/deploy.test.sh"'
 
   token-server:
     name: token-server

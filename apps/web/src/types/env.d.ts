@@ -2,6 +2,8 @@
 interface ImportMetaEnv {
   /** The commit this build is from (apps/web/Dockerfile), for error reports. */
   readonly VITE_PURRLOR_VERSION?: string;
+  /** Where this build is served: `/`, or `/old/` (src/app/oldVersion.ts). */
+  readonly BASE_URL?: string;
 }
 
 interface ImportMeta {

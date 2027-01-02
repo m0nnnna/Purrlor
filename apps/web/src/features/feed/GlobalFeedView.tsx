@@ -22,6 +22,8 @@ import { useComposerTargets } from './useComposerTargets';
 import { useInfiniteScroll } from './useInfiniteScroll';
 import { useKeptScroll } from './useKeptScroll';
 import { useOpenSocial } from './useOpenSocial';
+import { OLD_VERSION } from '../../app/oldVersion';
+import { MovedNotice } from '../../app/OldVersion';
 import './FeedView.css';
 import './GlobalFeedView.css';
 import { nameOrFallback } from '../../matrix/displayName';
@@ -275,6 +277,8 @@ export function GlobalFeedView({ hidden = false }: { hidden?: boolean }) {
                 in {tab === 'following' ? 'Following' : 'Everyone'}
                 {!feed.loading && ` · ${shown.length} found`}
               </p>
+            ) : OLD_VERSION ? (
+              <MovedNotice />
             ) : (
               <PostComposer targets={targets} ready={feed.directoryLoaded} placeholder="What’s happening?" onPublished={feed.addSource} />
             )}

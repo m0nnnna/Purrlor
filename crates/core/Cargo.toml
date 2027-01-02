@@ -1,0 +1,58 @@
+[package]
+name = "purrlor-core"
+description = "What every Purrlor app shares: its store, catching up, and the queue of unsent messages"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+purrlor-protocol.workspace = true
+futures-util.workspace = true
+rand = "0.10"
+
+# Encrypted DMs.
+argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
+bip39 = "3"
+chacha20poly1305 = "0.11"
+ed25519-dalek = "3"
+hkdf = "0.13"
+openmls = "0.10"
+openmls_basic_credential = "0.7"
+openmls_rust_crypto = "0.7"
+openmls_traits = "0.7"
+openmls_memory_storage = "0.7"
+sha2 = "0.11"
+
+rusqlite = { version = "0.43", features = ["bundled", "serialize", "uuid"] }
+tokio = { version = "1", default-features = false, features = ["macros", "sync"] }
+tracing.workspace = true
+uuid.workspace = true
+
+# The connection. Browsers bring their own.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+tokio.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+# Only so that it finds the browser's clock and random numbers. rusqlite brings it.
+sqlite-wasm-rs = { version = "0.6.3", default-features = false, features = ["wasm-bindgen"] }
+getrandom = { version = "0.4", features = ["wasm_js"] }
+gloo-net = { version = "0.8", default-features = false, features = ["websocket"] }
+gloo-timers = { version = "0.4", features = ["futures"] }
+js-sys = "0.3"
+openmls = { version = "0.10", features = ["js"] }
+uuid = { workspace = true, features = ["js"] }
+wasm-bindgen-futures = "0.4"
+
+[dev-dependencies]
+purrlor-server = { path = "../server" }
+sqlx = { version = "0.9", default-features = false, features = ["macros", "migrate", "postgres", "runtime-tokio", "uuid"] }
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+serde_json.workspace = true
+rusqlite = { version = "0.43", features = ["bundled"] }
+tempfile = "3"
+
+[lints]
+workspace = true

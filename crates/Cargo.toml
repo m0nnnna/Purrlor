@@ -1,0 +1,66 @@
+[workspace]
+resolver = "3"
+members = ["protocol", "server", "core", "app", "tui"]
+# Not the app: on Linux it needs system libraries for screens that nothing else here does.
+default-members = ["protocol", "server", "core", "tui"]
+
+[workspace.package]
+edition = "2024"
+version = "0.0.0"
+publish = false
+
+[workspace.dependencies]
+purrlor-core = { path = "core" }
+purrlor-protocol = { path = "protocol" }
+ciborium = "0.2.2"
+futures-util = { version = "0.3", features = ["sink"] }
+serde = { version = "1", features = ["derive"] }
+serde_bytes = "0.11"
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+tracing = "0.1"
+uuid = { version = "1.30", features = ["v7"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+
+# Hashing a password is slow on purpose, and many times slower unoptimised.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+
+# The same for looking into pictures, and for naming files by what they hold.
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.blake3]
+opt-level = 3
+
+# The web build: small first, since it is downloaded.
+[profile.web]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+# dev/web.mjs cuts the program in two by the names in it, and takes them out afterwards.
+strip = false
+
+# The same while working on it: built sooner, and larger.
+[profile.web-quick]
+inherits = "web"
+opt-level = 1
+lto = false
+codegen-units = 16
+incremental = true
