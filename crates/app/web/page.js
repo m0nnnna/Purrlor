@@ -146,6 +146,11 @@ window.purrlor = (() => {
     // push everything down.
     let head = null;
     let headAt = 0;
+    // The last row and where it was, while the newest is in view: it goes down when they scroll up, and not when
+    // something above comes or goes.
+    let foot = null;
+    let footAt = 0;
+    const low = (row) => row.getBoundingClientRect().top - list.getBoundingClientRect().top;
     const place = (row) => row.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop;
     if (!anchors) list.style.overflowAnchor = 'none';
     const last = () => list.dataset.last === 'true';
@@ -175,6 +180,10 @@ window.purrlor = (() => {
       if (!anchor?.isConnected) return;
       const moved = anchor.getBoundingClientRect().top - list.getBoundingClientRect().top - offset - theirs;
       if (Math.abs(moved) > least) list.scrollTop += moved;
+    };
+    const stand = () => {
+      foot = pinned ? (list.querySelector('.rows').lastElementChild ?? null) : null;
+      if (foot) footAt = low(foot);
     };
     const look = () => {
       frame = 0;
@@ -206,11 +215,15 @@ window.purrlor = (() => {
         return soon();
       }
       // They may have scrolled since we last heard: that is theirs, and only the rest is ours to undo.
-      const theirs = anchors ? 0 : before - list.scrollTop;
+      let theirs = before - list.scrollTop;
+      // A browser that holds the page still moves it too.
+      if (anchors) theirs = theirs > 2 && foot?.isConnected ? Math.min(theirs, low(foot) - footAt) : 0;
       // The row under the mouse changes with the first turn of the wheel, before we hear of the scrolling.
       if (pinned && (theirs > 2 || performance.now() - wheeled < 100) && end() - list.scrollTop > 2) pin(false);
-      if (pinned) list.scrollTop = end();
-      else if (!anchors) restore(theirs, 0.5);
+      // Not for a pixel: that would stop a list that has just begun to glide.
+      if (pinned) {
+        if (Math.abs(end() - list.scrollTop) > 1) list.scrollTop = end();
+      } else if (!anchors) restore(theirs, 0.5);
       else if (head?.isConnected && list.scrollTop <= 0) {
         const moved = place(head) - headAt;
         if (moved > 0.5) list.scrollTop = moved;
@@ -218,8 +231,27 @@ window.purrlor = (() => {
       head = rows()[0] ?? null;
       headAt = head ? place(head) : 0;
       before = list.scrollTop;
+      stand();
       remember();
       soon();
+    };
+    // Where they are, once they have stopped: for when they come back to this channel.
+    let stopped = 0;
+    const leaving = () => {
+      clearTimeout(stopped);
+      if (pinned || !id.startsWith('list-')) return;
+      stopped = setTimeout(() => {
+        const top = list.getBoundingClientRect().top;
+        const all = rows();
+        let [from, to] = [0, all.length - 1];
+        while (from < to) {
+          const middle = (from + to) >> 1;
+          if (all[middle].getBoundingClientRect().bottom > top) to = middle;
+          else from = middle + 1;
+        }
+        const row = all[from]?.querySelector(':scope > .row');
+        if (row && !pinned) tell({ left: row.id.slice(2), off: Math.round(low(row)) });
+      }, 200);
     };
     const scrolled = () => {
       const now = list.scrollTop;
@@ -227,8 +259,10 @@ window.purrlor = (() => {
       // Something above may have changed its size just before, which would count as the row's place from now on.
       if (!anchors && !pinned) restore(before - now, ROUNDED);
       before = list.scrollTop;
+      stand();
       remember();
       soon();
+      leaving();
     };
     const wheel = (event) => {
       if (event.deltaY < 0) wheeled = performance.now();
@@ -281,10 +315,18 @@ window.purrlor = (() => {
         remember();
       },
     });
+    // Where they left it, if they were further up.
+    const left = list.dataset.left && by(list.dataset.left);
+    if (left) {
+      pinned = false;
+      list.scrollTop = place(left) - Number(list.dataset.off);
+      pinned = last() && end() - list.scrollTop < 2;
+    }
     settle();
-    tell({ pinned: (told = true) });
+    tell({ pinned: (told = pinned) });
     return () => {
       cancelAnimationFrame(frame);
+      clearTimeout(stopped);
       changes.disconnect();
       sizes.disconnect();
       list.removeEventListener('scroll', scrolled);
@@ -1120,6 +1162,22 @@ window.purrlor = (() => {
     link.click();
     link.remove();
   }
+  /** Opens an encrypted file for a ZIP file of them. Nothing in that is made smaller: pictures and videos are already. */
+  async function pack(parts, name, url, key) {
+    try {
+      const all = await secrets();
+      parts.push(await all.part(name, await all.open(url, [...key], 'application/octet-stream')));
+      return true;
+    } catch (error) {
+      console.info('not packed:', error.message);
+      return false;
+    }
+  }
+  const packed = (parts, name, text) => void secrets().then(async (all) => {
+    const src = URL.createObjectURL(all.zip([await all.part('messages.json', new Blob([text])), ...parts]));
+    download(src, name);
+    setTimeout(() => URL.revokeObjectURL(src), 60_000);
+  });
   function saveText(name, text) {
     const src = URL.createObjectURL(new Blob([text], { type: name.endsWith('.json') ? 'application/json' : 'text/plain;charset=utf-8' }));
     download(src, name);
@@ -2452,5 +2510,5 @@ window.purrlor = (() => {
     stops.delete(number);
   }
 
-  return { listen, stop, install, badge, sharePut, sharedFile, unshare, onKeys, tune, reports, recorded, speak, speakFrom, carry, unpick, cropped, bringPiece, bringFile, bringMoved, dropMoved, oldSession, oldTaken, isOld, upload, still, source, sound, ring, pauseStory, insert, bottom, reach, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, wear, undress, copy, hold, call, lookAround, early, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, together, whole, download, saveText, tellTabs, persist, terms };
+  return { listen, stop, install, badge, sharePut, sharedFile, unshare, onKeys, tune, reports, recorded, speak, speakFrom, carry, unpick, cropped, bringPiece, bringFile, bringMoved, dropMoved, oldSession, oldTaken, isOld, upload, still, source, sound, ring, pauseStory, insert, bottom, reach, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, wear, undress, copy, hold, call, lookAround, early, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, together, whole, download, pack, packed, saveText, tellTabs, persist, terms };
 })();

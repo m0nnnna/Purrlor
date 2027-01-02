@@ -141,6 +141,8 @@ async fn pins(db: PgPool) {
     mochi.ok(pin(first, true)).await;
     mochi.ok(pin(second, true)).await;
     assert_eq!(list(&mut luna, Query::Pins { space, channel }).await, [second, first]);
+    let opened = luna.live.ask(|id| FromApp::Open { id, space, channel, have: 0 }).await;
+    assert!(matches!(opened, FromServer::Opened { pins: Some(2), .. }), "{opened:?}");
     mochi.ok(pin(first, false)).await;
     mochi.ok(Action::MessageDelete { space, channel, message: second }).await;
     assert_eq!(list(&mut luna, Query::Pins { space, channel }).await, []);

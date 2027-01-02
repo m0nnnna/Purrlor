@@ -68,6 +68,10 @@ mod here {
         async fn save(size: u32, numbers: Vec<u32>, pieces: js_sys::Array, count: u32) -> Result<JsValue, JsValue>;
         #[wasm_bindgen(js_namespace = purrlor)]
         async fn forget();
+        #[wasm_bindgen(js_namespace = purrlor)]
+        async fn pack(parts: &js_sys::Array, name: &str, url: &str, key: &[u8]) -> JsValue;
+        #[wasm_bindgen(js_namespace = purrlor)]
+        fn packed(parts: &js_sys::Array, name: &str, text: &str);
         #[wasm_bindgen(thread_local_v2, js_namespace = navigator, js_name = language)]
         static LANGUAGE: JsValue;
     }
@@ -359,6 +363,30 @@ mod here {
         None
     }
 
+    /// A ZIP file of encrypted files, opened, with a text beside them. The page makes it: it can keep more than we can.
+    pub struct Pack {
+        name: String,
+        text: String,
+        parts: js_sys::Array,
+    }
+
+    impl Pack {
+        pub fn new(name: &str, text: &str) -> Option<Self> {
+            Some(Self { name: name.into(), text: text.into(), parts: js_sys::Array::new() })
+        }
+
+        /// False if it couldn't be had.
+        pub async fn add(&mut self, name: &str, url: &str, key: &[u8]) -> bool {
+            pack(&self.parts, name, url, key).await == true
+        }
+
+        /// The browser says itself where it is.
+        pub fn save(self) -> Option<Option<String>> {
+            packed(&self.parts, &self.name, &self.text);
+            Some(None)
+        }
+    }
+
     /// Leaves nothing of the person on this device. Only the server can take the cookie away, so not without it.
     pub async fn sign_out(_: Option<Rc<Client>>) -> bool {
         if matches!(request("POST", "auth/logout", None).await, Err(failure) if failure.code == Code::HomeOffline) {
@@ -437,17 +465,94 @@ mod here {
 
     /// Opens a file of a DM and puts it with this person's downloads. The answer is where.
     pub async fn save_secret(url: &str, key: &[u8], name: &str) -> Option<PathBuf> {
-        use aes_gcm::{Aes256Gcm, KeyInit, aead::Aead};
-        let bytes = http().get(url).send().await.ok()?.error_for_status().ok()?.bytes().await.ok()?;
-        let (&1, rest) = bytes.split_first()? else { return None };
-        let (nonce, body) = rest.split_at_checked(12)?;
-        let nonce: &[u8; 12] = nonce.try_into().ok()?;
-        let whole = Aes256Gcm::new_from_slice(key).ok()?.decrypt(nonce.into(), body).ok()?;
+        let whole = open_secret(url, key).await?;
         // Android has its own way into Downloads, which the app takes.
         #[cfg(target_os = "android")]
         return crate::android::save(name, &whole);
         #[cfg(not(target_os = "android"))]
         return into_downloads(name, &whole);
+    }
+
+    async fn open_secret(url: &str, key: &[u8]) -> Option<Vec<u8>> {
+        use aes_gcm::{Aes256Gcm, KeyInit, aead::Aead};
+        let bytes = http().get(url).send().await.ok()?.error_for_status().ok()?.bytes().await.ok()?;
+        let (&1, rest) = bytes.split_first()? else { return None };
+        let (nonce, body) = rest.split_at_checked(12)?;
+        let nonce: &[u8; 12] = nonce.try_into().ok()?;
+        Aes256Gcm::new_from_slice(key).ok()?.decrypt(nonce.into(), body).ok()
+    }
+
+    /// A ZIP file of encrypted files, opened, with a text beside them.
+    pub struct Pack {
+        name: String,
+        /// The ZIP file so far. Nothing in it is made smaller: pictures and videos are already.
+        body: Vec<u8>,
+        /// What goes at its end: where in it each one is.
+        list: Vec<u8>,
+        count: u16,
+    }
+
+    impl Pack {
+        pub fn new(name: &str, text: &str) -> Option<Self> {
+            let mut pack = Self { name: name.into(), body: Vec::new(), list: Vec::new(), count: 0 };
+            pack.put("messages.json", text.as_bytes()).then_some(pack)
+        }
+
+        /// False if it couldn't be had, or there is no room for more.
+        pub async fn add(&mut self, name: &str, url: &str, key: &[u8]) -> bool {
+            match open_secret(url, key).await {
+                Some(whole) => self.put(name, &whole),
+                None => false,
+            }
+        }
+
+        pub(super) fn put(&mut self, name: &str, whole: &[u8]) -> bool {
+            // A plain ZIP file counts no further.
+            let (Ok(at), Ok(size), Ok(long), Some(count)) = (u32::try_from(self.body.len()), u32::try_from(whole.len()), u16::try_from(name.len()), self.count.checked_add(1)) else { return false };
+            if at.checked_add(size).is_none_or(|end| end > u32::MAX - 100_000_000) {
+                return false;
+            }
+            // Made for 2.0, named in UTF-8, as it is, and from 1980: when it was sent is in the text.
+            let about = [&[20, 0, 0, 8, 0, 0, 0, 0, 33, 0][..], &crc(whole).to_le_bytes(), &size.to_le_bytes(), &size.to_le_bytes(), &long.to_le_bytes(), &[0, 0]].concat();
+            self.body.extend([b"PK\x03\x04", &about[..], name.as_bytes(), whole].concat());
+            self.list.extend([b"PK\x01\x02\x14\0", &about[..], &[0; 10], &at.to_le_bytes(), name.as_bytes()].concat());
+            self.count = count;
+            true
+        }
+
+        pub(super) fn whole(self) -> Vec<u8> {
+            let (at, size, count) = (self.body.len() as u32, self.list.len() as u32, self.count.to_le_bytes());
+            [&self.body[..], &self.list, b"PK\x05\x06\0\0\0\0", &count, &count, &size.to_le_bytes(), &at.to_le_bytes(), &[0, 0]].concat()
+        }
+
+        /// Puts it with this person's downloads, and says where.
+        pub fn save(self) -> Option<Option<String>> {
+            let name = self.name.clone();
+            #[cfg(target_os = "android")]
+            let path = crate::android::save(&name, &self.whole());
+            #[cfg(not(target_os = "android"))]
+            let path = into_downloads(&name, &self.whole());
+            path.map(|path| Some(path.display().to_string()))
+        }
+    }
+
+    /// The sum a ZIP file has of each thing in it.
+    fn crc(bytes: &[u8]) -> u32 {
+        const TABLE: [u32; 256] = {
+            let mut table = [0; 256];
+            let mut at = 0;
+            while at < 256 {
+                let (mut one, mut bit) = (at as u32, 0);
+                while bit < 8 {
+                    one = if one & 1 == 1 { (one >> 1) ^ 0xedb8_8320 } else { one >> 1 };
+                    bit += 1;
+                }
+                table[at] = one;
+                at += 1;
+            }
+            table
+        };
+        !bytes.iter().fold(!0, |sum, byte| (sum >> 8) ^ TABLE[usize::from((sum as u8) ^ byte)])
     }
 
     /// With this person's downloads, under this name or one like it. The answer is where.
@@ -708,7 +813,19 @@ mod here {
 mod tests {
     use std::{fs, io::{Error, Write}};
 
-    use super::here::{address, put};
+    use super::here::{Pack, address, put};
+
+    #[test]
+    fn files_go_into_a_zip_file() {
+        let mut pack = Pack::new("all.zip", "123456789").expect("a new one");
+        assert!(pack.put("files/1 é", b"meow"));
+        let whole = pack.whole();
+        assert_eq!((&whole[..4], &whole[14..18]), (&b"PK\x03\x04"[..], &0xcbf4_3926_u32.to_le_bytes()[..]), "the sum everyone checks with");
+        let end = &whole[whole.len() - 22..];
+        let at = u32::from_le_bytes(end[16..20].try_into().expect("four")) as usize;
+        assert_eq!((&end[..4], end[10], &whole[at..at + 4]), (&b"PK\x05\x06"[..], 2, &b"PK\x01\x02"[..]));
+        assert!(whole.windows(14).any(|part| part == "files/1 émeow".as_bytes()));
+    }
 
     #[test]
     fn a_file_takes_no_other_ones_place_and_is_whole_or_not_there() {

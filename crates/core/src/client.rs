@@ -448,6 +448,11 @@ impl Client {
         asked
     }
 
+    /// How many messages are pinned in an open channel, as far as the server says.
+    pub fn pins(&self, channel: Id) -> i64 {
+        self.shared.engine().pins.get(&channel).copied().unwrap_or(0).max(0)
+    }
+
     /// The window from the middle of a channel, if there is one: its messages with what is unsent for them,
     /// then whether nothing comes before them, and nothing after.
     pub fn past(&self, channel: Id) -> rusqlite::Result<Option<(Vec<Shown>, bool, bool)>> {

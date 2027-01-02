@@ -107,7 +107,7 @@ scrolls. After that, the channel's events come in batches until `close`. An app 
 open at once. From its own store it can draw a channel before the answer arrives.
 
 The answer (`opened`) holds messages as they are now, not events, and says with `at` up to which number
-it is true. Long ones are cut to fit a frame. Only the answer to the **last** `open` of a channel makes it
+it is true. `pins` is how many are pinned in it, except in channels of other servers. Long ones are cut to fit a frame. Only the answer to the **last** `open` of a channel makes it
 live: one closed and opened again in between has a stretch the server didn't send.
 
 `history` takes a channel and `before`, `after` or `around` a number (`after` and `around` go before
@@ -698,7 +698,8 @@ two groups is written to the Space's audit log. Details:
   Without an invite only a public Space can be joined. `get spaces { text? }` finds those that one isn't in, with
   the most people first: 30 `spaces`, each with its number of members, and whether there are `more`.
   With `elsewhere` it asks the servers this one knows for theirs instead, which takes longer. They come with their `server`, which
-  `space.join` needs.
+  `space.join` needs, and the answer has `servers`, all that were up. Of each there are a few; with `server`, a whole page of that one.
+  `skip` leaves out as many, for the next page of this server or of `server`. An older server gives the first page again.
 - **The order of one's Spaces** is the person's own: `spaces.order { spaces }`, and the event `spaces.ordered` of the account's log, whose
   snapshot has it as `order`. Those that aren't in it come after the others, by name.
 - The owner can't leave, and can hand the Space to another member or delete it.
@@ -1326,7 +1327,7 @@ an account may see it, as with a profile's: lists of Spaces to join and invites 
 
 ## Emotes
 
-A Space has up to 200 custom emotes, each with an ID, a name (2 to 32 of `a-z`, `0-9` and `_`, unique in the
+A Space has up to 200 custom emotes, each with an ID, a name (1 to 100 letters, digits, `_`, `+` and `-`; capitals make another name; unique in the
 Space) and a picture of at most 512 KB. With `emote.manage`: `emote.add { space, emote, name, media, used? }`,
 `emote.rename { space, emote, name, used? }` and `emote.delete { space, emote }`. They are Space state like roles
 (`emote.changed`, `emote.deleted`, and in snapshots), and each change is in the audit log.

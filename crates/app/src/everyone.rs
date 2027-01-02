@@ -30,6 +30,12 @@ pub struct Everyone {
 }
 
 impl Everyone {
+    /// Which server an emote for everyone comes from.
+    pub fn server(&self, emote: Id) -> Option<&str> {
+        let at = self.emotes.iter().position(|one| one.id == emote)?;
+        self.by.get(at)?.split_once(':').map(|(_, server)| server)
+    }
+
     /// The server hasn't said yet.
     pub fn unknown(&self) -> bool {
         self.mark.is_empty()

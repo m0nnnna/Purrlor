@@ -6,7 +6,7 @@ use purrlor_core::{Status, protocol::{Action, Answer, Code, Feed, Id, InCall, Le
 
 use crate::{
     call::CallBar, card::Card, dms, emotes::Emotes, feed::topped, files, live::{self, Refresh, StreamCard, use_lives}, old::OldThere, people::use_blocked, social::{Emblem, Show, To, Which, use_social},
-    state::{App, At, Open, use_app}, stories::Stories, ui::{Avatar, Icon}, words, write::emotes_of,
+    state::{App, At, Open, use_app}, stories::Stories, ui::{Avatar, Icon, Pick}, words, write::emotes_of,
 };
 
 /// Posts of those one follows, waiting conversations and faces in a call that are shown at once.
@@ -226,51 +226,95 @@ fn CallCard(call: Going) -> Element {
     }
 }
 
+/// What was found to join, how much of it came in pages, and whether there is more of that.
+#[derive(Clone, Default, PartialEq)]
+struct Offered {
+    spaces: Vec<(Space, i64)>,
+    paged: u32,
+    more: bool,
+    /// Other servers have more than they were asked for.
+    further: bool,
+}
+
+const EVERYWHERE: &str = "*";
+
+/// Adds those that aren't in it yet, and says how many.
+fn add(all: &mut Offered, more: Vec<(Space, i64)>) -> usize {
+    let before = all.spaces.len();
+    for one in more {
+        if all.spaces.iter().all(|(space, _)| space.id != one.0.id) {
+            all.spaces.push(one);
+        }
+    }
+    all.spaces.len() - before
+}
+
 /// Spaces that anyone may join, and this person hasn't.
 #[component]
 pub fn Explore(online: Memo<bool>) -> Element {
     let app = use_app();
     let mut words = use_signal(String::new);
-    let mut found = use_signal(|| None::<Result<(Vec<(Space, i64)>, bool), Code>>);
+    // On which server: all of them, this one, which has no name here, or one of the others.
+    let mut on = use_signal(|| EVERYWHERE.to_owned());
+    let mut servers = use_signal(Vec::<String>::new);
+    let mut found = use_signal(|| None::<Result<Offered, Code>>);
     let mut busy = use_signal(|| None::<Id>);
+    let mut paging = use_signal(|| false);
     // Joining or leaving one changes what there is.
     let mine = use_memo(move || app.look(|store| store.spaces()).into_iter().map(|space| space.id).collect::<Vec<_>>());
+    // A page of this server or the one that is chosen.
+    let ask = move |text: String, on: String, skip: u32| async move {
+        let client = app.now().ok_or(Code::HomeOffline)?;
+        let server = Some(on).filter(|on| on != EVERYWHERE && !on.is_empty());
+        match client.get(Query::Spaces { text, elsewhere: server.is_some(), server, skip }).await? {
+            Answer::Spaces { spaces, more, .. } => Ok((spaces, more)),
+            _ => Err(Code::Unknown),
+        }
+    };
     use_effect(move || {
-        let text = words();
+        let (text, place) = (words(), on());
         let _ = mine.read();
         if !online() {
             return;
         }
         spawn(async move {
-            let Some(client) = app.now() else { return };
-            let here = client.get(Query::Spaces { text: text.clone(), elsewhere: false }).await;
-            if *words.peek() != text {
+            // Others may have been asked for meanwhile.
+            let still = |text: &str, place: &str| *words.peek() == text && *on.peek() == place;
+            let here = ask(text.clone(), place.clone(), 0).await;
+            if !still(&text, &place) {
                 return;
             }
-            found.set(Some(match &here {
-                Ok(Answer::Spaces { spaces, more }) => Ok((spaces.clone(), *more)),
-                Ok(_) => Err(Code::Unknown),
-                Err(code) => Err(*code),
-            }));
+            let fine = here.is_ok();
+            found.set(Some(here.map(|(spaces, more)| Offered { paged: spaces.len() as u32, spaces, more, further: false })));
             // Other servers take longer to answer, and what they have goes after it.
-            let answer = match (here, client.get(Query::Spaces { text: text.clone(), elsewhere: true }).await) {
-                (Ok(Answer::Spaces { mut spaces, more }), Ok(Answer::Spaces { spaces: others, more: further })) => {
-                    let known: Vec<Id> = spaces.iter().map(|(space, _)| space.id).collect();
-                    spaces.extend(others.into_iter().filter(|(space, _)| !known.contains(&space.id)));
-                    Ok(Answer::Spaces { spaces, more: more || further })
+            let Some(client) = app.now().filter(|_| fine && place == EVERYWHERE) else { return };
+            if let Ok(Answer::Spaces { spaces: others, more: further, servers: asked }) = client.get(Query::Spaces { text: text.clone(), elsewhere: true, server: None, skip: 0 }).await {
+                servers.set(asked);
+                if still(&text, &place) && let Some(Ok(all)) = &mut *found.write() {
+                    add(all, others);
+                    all.further = further;
                 }
-                _ => return,
-            };
-            // Other words may have been asked for meanwhile.
-            if *words.peek() == text {
-                found.set(Some(match answer {
-                    Ok(Answer::Spaces { spaces, more }) => Ok((spaces, more)),
-                    Ok(_) => Err(Code::Unknown),
-                    Err(code) => Err(code),
-                }));
             }
         });
     });
+    let next = move |_| async move {
+        let (text, place) = (words.peek().clone(), on.peek().clone());
+        let Some(skip) = found.peek().as_ref().and_then(|found| found.as_ref().ok()).map(|all| all.paged) else { return };
+        paging.set(true);
+        let page = ask(text.clone(), place.clone(), skip).await;
+        paging.set(false);
+        if *words.peek() != text || *on.peek() != place {
+            return;
+        }
+        match page {
+            Ok((spaces, more)) => if let Some(Ok(all)) = &mut *found.write() {
+                all.paged += spaces.len() as u32;
+                // A server too old for pages gives the first one again.
+                all.more = add(all, spaces) > 0 && more;
+            },
+            Err(code) => app.say_bad(words::why(code)),
+        }
+    };
     let join = move |space: Space| {
         spawn(async move {
             busy.set(Some(space.id));
@@ -289,10 +333,14 @@ pub fn Explore(online: Memo<bool>) -> Element {
             }
             match answer {
                 Err(code) => rsx! { p { class: "quiet", "{words::why(code)}" } },
-                Ok((spaces, more)) => {
+                Ok(Offered { spaces, more, further, .. }) => {
                     let spaces: Vec<_> = spaces.into_iter().filter(|(space, _)| !mine.read().contains(&space.id)).collect();
+                    let servers = servers.read().clone();
                     rsx! {
-                        if more || searched {
+                        if !servers.is_empty() {
+                            Pick { label: "On", at: on(), options: [(EVERYWHERE, "Every server"), ("", "This server")].map(|(at, name)| (at.to_owned(), name.to_owned())).into_iter().chain(servers.into_iter().map(|server| (server.clone(), server))).collect::<Vec<_>>(), onpick: move |to| on.set(to) }
+                        }
+                        if more || further || searched || spaces.len() > 10 {
                             input { r#type: "search", placeholder: "Find a Space", "aria-label": "Find a Space", maxlength: "100", oninput: move |event| words.set(event.value().trim().to_owned()) }
                         }
                         ul { class: "home-tiles",
@@ -309,6 +357,9 @@ pub fn Explore(online: Memo<bool>) -> Element {
                                     button { class: "wide", r#type: "button", "aria-label": "Join {space.name}", disabled: busy().is_some(), onclick: { let space = space.clone(); move |_| join(space.clone()) }, if busy() == Some(space.id) { "Joining…" } else { "Join" } }
                                 }
                             }
+                        }
+                        if more {
+                            button { class: "wide", r#type: "button", disabled: paging(), onclick: next, if paging() { "Loading…" } else { "Load more" } }
                         }
                         if spaces.is_empty() {
                             p { class: "quiet", if searched { "No Space has those words." } else { "None that you aren't in already. Whoever runs a Space can put it here with “Anyone may join” in its settings." } }

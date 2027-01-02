@@ -822,8 +822,8 @@ fn Tile(shot: Shot, big: bool, shares: bool, onpick: EventHandler<()>) -> Elemen
                     span { title: "Their connection is bad", "aria-label": "Their connection is bad", Icon { name: "warn" } }
                 }
             }
-            // A phone has no other windows, and the desktop app's web view opens none.
-            if screen && !me && shares && crate::host::WEB {
+            // A phone has no other windows, and the web view of the Windows app opens none.
+            if screen && !me && shares && (crate::host::WEB || cfg!(all(target_os = "linux", feature = "desktop"))) {
                 button { class: "plain apart-window", title: "In a window of its own", "aria-label": "In a window of its own", onclick: move |_| send("apart", json!(person.id)), Icon { name: "forward" } }
             }
             if !screen && !me {

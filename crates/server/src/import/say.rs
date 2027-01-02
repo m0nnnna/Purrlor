@@ -2,7 +2,7 @@
 //! written anything.
 use std::collections::HashMap;
 
-use purrlor_protocol::is_emote_name;
+use purrlor_protocol::{MAX_EMOTE_NAME, is_emote_name};
 use serde_json::Value;
 
 use super::old::text;
@@ -63,8 +63,8 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
 
 /// A name an emote can have here.
 pub fn emote_name(name: &str) -> String {
-    let mut fine: String = name.trim_matches(':').to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).take(32).collect();
-    while fine.len() < 2 {
+    let mut fine: String = name.trim_matches(':').chars().map(|c| if c.is_ascii_alphanumeric() || "_+-".contains(c) { c } else { '_' }).take(MAX_EMOTE_NAME).collect();
+    if fine.is_empty() {
         fine.push('_');
     }
     debug_assert!(is_emote_name(&fine));
@@ -223,7 +223,7 @@ mod tests {
         for (old, new) in [("mochi", "mochi"), ("Mochi=Cat/1", "mochi_cat_1"), ("_x", "x0"), ("a.b-c", "a.b-c"), ("+", "00")] {
             assert_eq!(name(old), new);
         }
-        assert_eq!(emote_name(":Wave-Hi:"), "wave_hi");
-        assert_eq!(emote_name("é"), "__");
+        assert_eq!(emote_name(":Wave-Hi+1:"), "Wave-Hi+1");
+        assert_eq!(emote_name("é"), "_");
     }
 }

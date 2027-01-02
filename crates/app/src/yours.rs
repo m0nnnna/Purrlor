@@ -5,7 +5,7 @@ use dioxus::prelude::*;
 use purrlor_core::protocol::{File, Id};
 use serde_json::{Value, json};
 
-use crate::{dms, host, page, state::{App, At, use_app}, ui::Switch};
+use crate::{dms, files::Addresses, host, page, state::{App, At, use_app}, ui::Switch};
 
 /// How long a DM's older messages may take to come before it is given up.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -27,13 +27,25 @@ pub fn YourData() -> Element {
             app.say("Your data is being downloaded.");
         }
     };
+    let addresses = use_context::<Addresses>();
     let direct = move |_| async move {
         reading.set(Some(String::new()));
-        let found = messages(app, reading).await;
-        reading.set(None);
+        let found = messages(app, reading, files()).await;
         match found {
-            Ok((said, closed)) => {
-                if let Some(at) = host::save_text("purrlor-direct-messages.json", &serde_json::to_string_pretty(&said).unwrap_or_default()) {
+            Ok((said, closed, files)) => {
+                let said = serde_json::to_string_pretty(&said).unwrap_or_default();
+                let at = if files.is_empty() { host::save_text("purrlor-direct-messages.json", &said) } else {
+                    reading.set(Some("the files".into()));
+                    let missing = pack(app, addresses, said, files).await;
+                    match missing {
+                        Some(0) => {}
+                        Some(1) => app.say_bad("One file couldn't be fetched, so it isn't in there."),
+                        Some(missing) => app.say_bad(format!("{missing} files couldn't be fetched, so they aren't in there.")),
+                        None => app.say_bad("That couldn't be saved."),
+                    }
+                    None
+                };
+                if let Some(at) = at {
                     app.say(format!("Saved as {at}"));
                 }
                 if closed > 0 {
@@ -42,6 +54,7 @@ pub fn YourData() -> Element {
             }
             Err(()) => app.say_bad("Not all of your messages could be fetched. Try again in a moment."),
         }
+        reading.set(None);
     };
     rsx! {
         h3 { "Download your data" }
@@ -49,7 +62,7 @@ pub fn YourData() -> Element {
         Switch { label: "With the files you sent", hint: "Pictures and videos can make it large.", on: files(), onchange: move |on| files.set(on) }
         button { class: "wide", r#type: "button", disabled: making(), onclick: all, "Download my data" }
         if has_dms() {
-            p { class: "quiet", "Direct messages are encrypted, and only your devices can read them. This device puts together what you wrote in them, without files." }
+            p { class: "quiet", "Direct messages are encrypted, and only your devices can read them. This device puts together what you wrote in them, and the files you sent if you want those." }
             button { class: "wide", r#type: "button", disabled: reading.read().is_some(), onclick: direct,
                 if let Some(who) = reading() { if who.is_empty() { "Reading…" } else { "Reading {who}…" } } else { "Download my direct messages" }
             }
@@ -67,12 +80,34 @@ pub fn YourData() -> Element {
     }
 }
 
-/// Everything this person wrote in their DMs, oldest first, and how many messages there this device can't open.
-async fn messages(app: App, mut reading: Signal<Option<String>>) -> Result<(Value, usize), ()> {
+/// Puts the files with what was said into one ZIP file. The answer is how many couldn't be had, or None if nothing was saved.
+async fn pack(app: App, addresses: Addresses, said: String, files: Vec<(String, File)>) -> Option<usize> {
+    let mut pack = host::Pack::new("purrlor-direct-messages.zip", &said)?;
+    let mut missing = 0;
+    for (name, file) in files {
+        let key = file.key.as_ref().map(|key| key.to_vec()).unwrap_or_default();
+        let added = match addresses.again(app, &file.media).await {
+            Some((url, _)) => pack.add(&name, &url, &key).await,
+            None => false,
+        };
+        missing += usize::from(!added);
+    }
+    if let Some(at) = pack.save()? {
+        app.say(format!("Saved as {at}"));
+    }
+    Some(missing)
+}
+
+/// What someone wrote in their DMs, how many messages there this device can't open, and the files with their names in
+/// a ZIP file.
+type Taken = (Value, usize, Vec<(String, File)>);
+
+/// Everything this person wrote in their DMs, oldest first, and with `take` the files they sent there.
+async fn messages(app: App, mut reading: Signal<Option<String>>, take: bool) -> Result<Taken, ()> {
     let client = app.now().ok_or(())?;
     let me = client.account().ok().flatten().ok_or(())?;
     let dms = client.store(|store| store.dms()).map_err(drop)?;
-    let (mut talks, mut read) = (Vec::new(), BTreeSet::new());
+    let (mut talks, mut read, mut taken) = (Vec::new(), BTreeSet::new(), Vec::new());
     for (space, badge) in dms {
         let (name, channel) = (dms::title(&space, me.id), badge.channel.id);
         reading.set(Some(name.clone()));
@@ -97,14 +132,26 @@ async fn messages(app: App, mut reading: Signal<Option<String>>) -> Result<(Valu
             return Err(());
         }
         read.insert(channel);
-        let files = |files: &[File]| -> Vec<Value> { files.iter().map(|file| json!({ "name": file.name, "type": file.kind, "size": file.size })).collect() };
+        let mut files = |files: &[File]| -> Vec<Value> {
+            files.iter().map(|file| {
+                let mut about = json!({ "name": file.name, "type": file.kind, "size": file.size });
+                if take {
+                    // Two can have the same name, and someone else's says nothing about where it goes.
+                    let name: String = file.name.chars().map(|letter| if letter.is_control() || "/\\:*?\"<>|".contains(letter) { '_' } else { letter }).collect();
+                    let name = format!("files/{} {name}", taken.len() + 1);
+                    about["file"] = json!(name);
+                    taken.push((name, file.clone()));
+                }
+                about
+            }).collect()
+        };
         let mine: Vec<Value> = said.iter().map(|shown| &shown.message).filter(|message| message.by == me.name && !message.deleted && message.n > 0)
             .map(|message| json!({ "id": message.id, "at": message.at, "text": message.text, "edited": message.edited, "reply_to": message.reply, "files": files(&message.files) })).collect();
         let with: Vec<&str> = space.dm.iter().flat_map(|dm| &dm.people).map(|person| person.name.as_str()).collect();
         talks.push(json!({ "name": name, "with": with, "messages": mine }));
     }
     let closed = client.store(|store| store.closed()).map_err(drop)?.into_iter().filter(|(_, channel, _): &(Id, Id, _)| read.contains(channel)).count();
-    Ok((json!({ "account": me.name, "conversations": talks }), closed))
+    Ok((json!({ "account": me.name, "conversations": talks }), closed, taken))
 }
 
 /// The end of an account, behind a second look at what that means.

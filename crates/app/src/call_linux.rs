@@ -1,6 +1,7 @@
 //! Calls in the Linux app, with LiveKit's Rust kit: the web view there has none of its own. It understands the same
 //! words as `web/call.js` and answers with the same news, so `call.rs` doesn't know which of them it talks to.
 //! Pictures go to the page as they come (`pictures.rs`), and sound never touches it (`sound.rs`).
+mod apart;
 mod devices;
 mod pictures;
 mod sound;
@@ -49,6 +50,11 @@ fn tell(news: Value) {
 }
 
 pub fn send(what: &str, about: Value) {
+    if what == "apart" {
+        let who = about.as_str().unwrap_or_default().to_owned();
+        let shot = (who.clone(), true);
+        return apart::toggle(&who, move |size| drop(WORDS.send(Word::Tile(apart::ID.into(), size.map(|size| (shot.clone(), size))))));
+    }
     let _ = WORDS.send(Word::Do(what.to_owned(), about));
 }
 
@@ -377,7 +383,10 @@ impl Carrier {
     /// Gives each place in the page the picture it is there for, and has LiveKit send only those, only that large.
     fn hang(&mut self) {
         let room = self.now.as_ref().and_then(|now| Some((now, &now.room.as_ref()?.0)));
-        let Some((now, room)) = room else { return self.tiles.values_mut().for_each(Tile::empty) };
+        let Some((now, room)) = room else {
+            self.tiles.values_mut().for_each(Tile::empty);
+            return self.closed();
+        };
         let me = room.local_participant().identity().to_string();
         let others = room.remote_participants();
         let theirs = |source| match source { TrackSource::Camera => Some(false), TrackSource::Screenshare => Some(true), _ => None };
@@ -409,6 +418,14 @@ impl Carrier {
                     _ => shown.set_enabled(false),
                 }
             }
+        }
+        self.closed();
+    }
+
+    /// The window of a shared screen goes with the screen.
+    fn closed(&self) {
+        if self.tiles.get(apart::ID).is_some_and(|tile| !tile.is_on()) {
+            apart::close();
         }
     }
 

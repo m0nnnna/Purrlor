@@ -296,7 +296,7 @@ fn every_frame_reads_back() {
     let state = Snapshot::Space { space: a_space(), roles: vec![a_role()], me: a_member(), channels: vec![a_channel()], counts, emotes: vec![Emote { id: id(8), name: "blep".into(), media: a_file().media, used: Used::Sticker }], calls: vec![in_call()], posts: PostsAt { last: 5, seen: 4, news: 7 }, events: vec![an_event()] };
     same(FromServer::Snapshot { log: LogId::Space(space), at: Position { epoch: 1, n: 6 }, state });
     same(FromServer::Gone { log: LogId::Space(space) });
-    same(FromServer::Opened { id: 1, channel, at: 6, joined: true, messages: vec![message()] });
+    same(FromServer::Opened { id: 1, channel, at: 6, joined: true, messages: vec![message()], pins: Some(3) });
     same(FromServer::History { id: 1, channel, start: true, end: false, messages: vec![message()] });
     same(FromServer::Done { id: 3, log: LogId::Space(space), n: 7 });
     same(FromServer::Error { id: Some(3), failure: Failure { code: Code::SlowDown, wait: Some(5), reference: None, word: Some("hiss".into()) } });

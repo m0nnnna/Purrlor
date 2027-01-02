@@ -41,14 +41,14 @@ fn page<T>(mut rows: Vec<T>, most: usize) -> (Vec<T>, bool) {
 
 /// Spaces anyone may join that `viewer` isn't in, those with the most people first. Without a viewer only those that
 /// live here.
-pub async fn open_spaces(app: &App, db: &mut PgConnection, text: &str, viewer: Option<Id>) -> Result<(Vec<(Space, i64)>, bool)> {
+pub async fn open_spaces(app: &App, db: &mut PgConnection, text: &str, skip: u32, viewer: Option<Id>) -> Result<(Vec<(Space, i64)>, bool)> {
     let text: String = text.trim().to_lowercase().chars().take(MAX_LOOK).collect();
     let rows: Vec<(Uuid, i64)> = sqlx::query_as(
         "select s.id, (select count(*) from members m where m.space = s.id) as people from spaces s
          where s.public and s.dm is null and ($1::uuid is not null or s.home is null) and ($2 = '' or position($2 in lower(s.name)) > 0 or position($2 in lower(s.description)) > 0)
             and not exists (select from members m where m.space = s.id and m.account = $1) and not exists (select from bans b where b.space = s.id and b.account = $1)
-         order by people desc, s.id desc limit $3",
-    ).bind(viewer.map(|id| id.0)).bind(text).bind(FOUND as i64 + 1).fetch_all(&mut *db).await?;
+         order by people desc, s.id desc limit $3 offset $4",
+    ).bind(viewer.map(|id| id.0)).bind(text).bind(FOUND as i64 + 1).bind(i64::from(skip)).fetch_all(&mut *db).await?;
     let (rows, more) = page(rows, FOUND);
     let mut spaces = Vec::new();
     for (id, people) in rows {
@@ -80,9 +80,9 @@ async fn find(app: &App, who: &Who, query: Query) -> Result<Answer> {
     if let Query::LinksLook { links, space } = query {
         return Ok(Answer::LinksLook { embeds: crate::embed::look(app, who.account, links, space).await? });
     }
-    if let Query::Spaces { text, elsewhere: true } = &query {
+    if let Query::Spaces { text, elsewhere: true, server, skip } = &query {
         app.buckets.take(format!("find {}", who.account), app.config.limits.finds)?;
-        return peers::spaces_elsewhere(app, text).await;
+        return peers::spaces_elsewhere(app, text, server.as_deref(), *skip).await;
     }
     let mut db = read::still(&app.db).await?;
     match query {
@@ -116,10 +116,10 @@ async fn find(app: &App, who: &Who, query: Query) -> Result<Answer> {
             let news: Option<(String, i64, String)> = sqlx::query_as("select text, at, by from space_news where space = $1").bind(space.0).fetch_optional(&mut *db).await?;
             Ok(Answer::News { news: news.map(|(text, at, by)| SpaceNews { text, at, by }) })
         }
-        Query::Spaces { text, .. } => {
+        Query::Spaces { text, skip, .. } => {
             app.buckets.take(format!("search {}", who.account), app.config.limits.searches)?;
-            let (spaces, more) = open_spaces(app, &mut db, &text, Some(who.account)).await?;
-            Ok(Answer::Spaces { spaces, more })
+            let (spaces, more) = open_spaces(app, &mut db, &text, skip, Some(who.account)).await?;
+            Ok(Answer::Spaces { spaces, more, servers: vec![] })
         }
         Query::Bans { space } => {
             Here::find(app, &mut db, who, space, now()).await?.need(Permission::MemberBan, None)?;

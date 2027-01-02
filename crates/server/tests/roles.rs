@@ -436,13 +436,15 @@ async fn spaces_to_join_are_found(db: PgPool) {
     }
     let [_, cats, dogs] = made[..] else { panic!() };
     async fn find(cat: &mut Cat, text: &str) -> Vec<(Id, i64)> {
-        match cat.live.get(Query::Spaces { text: text.into(), elsewhere: false }).await {
-            Ok(Answer::Spaces { spaces, more: false }) => spaces.into_iter().map(|(space, people)| (space.id, people)).collect(),
+        match cat.live.get(Query::Spaces { text: text.into(), elsewhere: false, server: None, skip: 0 }).await {
+            Ok(Answer::Spaces { spaces, more: false, .. }) => spaces.into_iter().map(|(space, people)| (space.id, people)).collect(),
             other => panic!("{other:?}"),
         }
     }
     assert!(find(&mut mochi, "").await.is_empty(), "not those one is in");
     assert_eq!(find(&mut luna, "").await, [(dogs, 1), (cats, 1)], "and never one that is closed");
+    let after = luna.live.get(Query::Spaces { text: String::new(), elsewhere: false, server: None, skip: 1 }).await;
+    assert!(matches!(&after, Ok(Answer::Spaces { spaces, more: false, .. }) if spaces.len() == 1 && spaces[0].0.id == cats), "{after:?}");
     for (text, found) in [("CAFÉ", vec![(cats, 1)]), (" naps ", vec![(cats, 1)]), ("50%", vec![(dogs, 1)]), ("_", vec![]), ("closed", vec![])] {
         assert_eq!(find(&mut luna, text).await, found, "{text}");
     }

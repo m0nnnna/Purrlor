@@ -81,7 +81,7 @@ impl Side {
                         self.keys.borrow_mut().devices.insert(self.session, device);
                         done(id)
                     }
-                    FromApp::Open { id, channel, .. } => FromServer::Opened { id, channel, at: 100, joined: false, messages: vec![Self::newest()] },
+                    FromApp::Open { id, channel, .. } => FromServer::Opened { id, channel, at: 100, joined: false, messages: vec![Self::newest()], pins: None },
                     FromApp::Get { id, query: Query::LinksLook { links, .. } } => {
                         self.looks.push((id, links));
                         continue;

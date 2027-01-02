@@ -191,9 +191,12 @@ impl Used {
     }
 }
 
-/// Whether an emote can be called this.
+/// How long an emote's name may be: as long as in the old app, so that each keeps its own.
+pub const MAX_EMOTE_NAME: usize = 100;
+
+/// Whether an emote can be called this. Capitals make another name.
 pub fn is_emote_name(name: &str) -> bool {
-    (2..=32).contains(&name.len()) && name.bytes().all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_'))
+    (1..=MAX_EMOTE_NAME).contains(&name.len()) && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_+-".contains(&byte))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

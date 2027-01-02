@@ -9,7 +9,7 @@ use gstreamer_app::{AppSink, AppSrc};
 use livekit::{prelude::*, webrtc::{video_frame::{I420Buffer, VideoBuffer, native::VideoFrameBufferExt}, video_stream::native::NativeVideoStream}};
 use tokio::{sync::{Notify, watch}, task::AbortHandle};
 
-use super::Shot;
+use super::{Shot, apart};
 
 pub type Frame = Arc<I420Buffer>;
 pub type Frames = watch::Receiver<Option<Frame>>;
@@ -98,6 +98,10 @@ impl Tile {
         board().fresh.remove(&self.id);
     }
 
+    pub fn is_on(&self) -> bool {
+        self.shows.is_some()
+    }
+
     pub fn show(&mut self, track: &RemoteVideoTrack) {
         if self.is_new(&track.sid()) {
             let frames = NativeVideoStream::new(track.rtc_track()).map(|frame| Arc::new(frame.buffer.to_i420()));
@@ -135,7 +139,11 @@ impl Tile {
                     (jpeg, picture)
                 }).await else { break };
                 jpeg = back;
-                if let Some(picture) = picture {
+                if id == apart::ID {
+                    if let Some(picture) = picture {
+                        apart::show(picture).await;
+                    }
+                } else if let Some(picture) = picture {
                     let mut board = board();
                     board.fresh.insert(id.clone(), picture);
                     board.give();

@@ -262,7 +262,7 @@ async fn a_spaces_picture(db: PgPool) {
     den.server.app.tidy().await.unwrap();
     let outsider = den.server.sign_up("luna").await;
     let (mut luna, _) = den.server.hello(&outsider, &[], 0).await;
-    let Answer::Spaces { spaces, .. } = luna.get(Query::Spaces { text: String::new(), elsewhere: false }).await.unwrap() else { panic!() };
+    let Answer::Spaces { spaces, .. } = luna.get(Query::Spaces { text: String::new(), elsewhere: false, server: None, skip: 0 }).await.unwrap() else { panic!() };
     assert_eq!(spaces[0].0.icon.as_ref(), Some(&first.media));
     assert!(luna.address(&first.media).await.is_some());
 

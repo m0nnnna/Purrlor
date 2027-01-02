@@ -79,7 +79,7 @@ impl Test {
     fn answer_open(&mut self, at: i64, joined: bool, messages: Vec<Message>) -> i64 {
         let out = self.engine.outgoing();
         let Some(FromApp::Open { id, have, .. }) = out.iter().find(|frame| matches!(frame, FromApp::Open { .. })) else { panic!("{out:?}") };
-        self.take(FromServer::Opened { id: *id, channel: self.channel, at, joined, messages });
+        self.take(FromServer::Opened { id: *id, channel: self.channel, at, joined, messages, pins: Some(2) });
         *have
     }
 
@@ -380,13 +380,30 @@ fn closing_and_opening_quickly_leaves_no_hole() {
     test.engine.open(space, channel).unwrap();
     let opens: Vec<u64> = test.engine.outgoing().iter().filter_map(|frame| if let FromApp::Open { id, .. } = frame { Some(*id) } else { None }).collect();
     // The answer to the first. The server has stopped sending the channel since, so 11 comes without its message.
-    test.take(FromServer::Opened { id: opens[0], channel, at: 10, joined: true, messages: vec![] });
+    test.take(FromServer::Opened { id: opens[0], channel, at: 10, joined: true, messages: vec![], pins: None });
     test.batch(11, 11, vec![]);
     // Cut before the answer to the second. Next time, 11 has to be asked for.
     test.greet();
     test.batch(12, 11, vec![]);
     assert_eq!(test.answer_open(11, true, vec![message(11, "in between")]), 10);
     assert_eq!(test.shown(), ["in between"]);
+}
+
+#[test]
+fn pins_are_counted() {
+    let mut test = Test::new();
+    let pinned = message(10, "on the wall");
+    let id = pinned.id;
+    test.open(10, true, vec![pinned]);
+    let count = |test: &Test| test.engine.pins.get(&test.channel).copied();
+    assert_eq!(count(&test), Some(2));
+    let channel = test.channel;
+    test.batch(11, 11, vec![event(11, Some(channel), Change::MessagePinned { id, pinned: true })]);
+    // Said again, it is the same one.
+    test.batch(11, 11, vec![event(11, Some(channel), Change::MessagePinned { id, pinned: true })]);
+    assert_eq!(count(&test), Some(3));
+    test.batch(12, 12, vec![event(12, Some(channel), Change::MessageDeleted { id, thread: None })]);
+    assert_eq!(count(&test), Some(2), "a pinned one that is deleted isn't any more");
 }
 
 #[test]

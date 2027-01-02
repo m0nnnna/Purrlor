@@ -29,6 +29,7 @@ pub fn Members(space: Id) -> Element {
     let crowd = use_crowd();
     let place = use_memo(move || app.place(space));
     let search = use_signal(String::new);
+    let mut folded = use_signal(std::collections::BTreeSet::<Id>::new);
     let (mut search_now, mut open) = (search, app.members);
     let Some(there) = place() else { return rsx! {} };
     let wanted = search.read().trim().to_lowercase();
@@ -44,6 +45,12 @@ pub fn Members(space: Id) -> Element {
         all.push((Id(Default::default()), "Offline".into(), out));
     }
     let owner = there.space.owner;
+    let mut fold = move |group: Id| {
+        let mut now = folded.write();
+        if !now.remove(&group) {
+            now.insert(group);
+        }
+    };
     rsx! {
         aside { class: "members", "aria-label": "Members",
             if !(app.narrow)() {
@@ -57,8 +64,8 @@ pub fn Members(space: Id) -> Element {
             div { class: "list",
                 for (id, name, members) in all {
                     section { key: "{id}", "data-out": if name == "Offline" { "true" },
-                        h3 { "{name}" span { if name == "Offline" { "{missing}" } else { "{members.len()}" } } }
-                        for member in members {
+                        h3 { button { r#type: "button", "aria-expanded": if folded.read().contains(&id) { "false" } else { "true" }, onclick: move |_| fold(id), Icon { name: "down" } "{name}" span { if name == "Offline" { "{missing}" } else { "{members.len()}" } } } }
+                        for member in members.into_iter().filter(|_| !folded.read().contains(&id)) {
                             button { key: "{member.account}", class: "member", title: "{member.name}", "data-timeout": if member.timeout > now() { "true" }, onclick: move |_| app.show(Open::Member(space, member.account)),
                                 There { name: member.name.clone(), small: true }
                                 span { class: "name", style: color(&there, &member).map_or_else(|| faces.color(app, &member.name), |color| format!("--name:{color}")), {people::called(&crowd.read(), &member.name)} {crate::everyone::badges(app, &member.name)} Words { name: member.name.clone() } }

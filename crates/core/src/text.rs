@@ -9,7 +9,9 @@ fn outside_code(text: &str, mut change: impl FnMut(&str) -> String) -> String {
     let mut out = String::with_capacity(text.len());
     let mut block = false;
     for line in text.split_inclusive('\n') {
-        if line.starts_with("```") {
+        if !block && fenced(line).is_some() {
+            out.push_str(line);
+        } else if line.starts_with("```") {
             block = !block;
             out.push_str(line);
         } else if block {
@@ -91,6 +93,7 @@ mod tests {
         let emotes = [Emote { id: Id::new(), name: "blep".into(), media: format!("purr.example/{hash}"), used: Default::default() }];
         let long = format!("<:blep:{hash}>");
         assert_eq!(with_emotes(":blep: a::blep: `:blep:` :nope: 10:30", &emotes), format!("{long} a:{long} `:blep:` :nope: 10:30"));
+        assert_eq!(with_emotes("```:blep:```\n:blep:", &emotes), format!("```:blep:```\n{long}"));
         assert_eq!(with_emotes("```\n:blep:\n```\nit's ` :blep:", &emotes), format!("```\n:blep:\n```\nit's ` {long}"));
         assert_eq!(with_emotes(&long, &emotes), long);
         assert_eq!(without_emotes(&format!("hi {long}"), &emotes), "hi :blep:");

@@ -1492,13 +1492,21 @@ async fn spaces_news_and_marks_elsewhere(db: PgPool) {
     mochi.ok(Action::SpaceChange { space, name: Some("Harbour cats".into()), description: None, public: Some(true), icon: None }).await;
     let (closed, _) = mochi.live.space().await;
     mochi.ok(Action::SpaceChange { space: closed, name: Some("Harbour secrets".into()), description: None, public: Some(false), icon: None }).await;
-    let found = async |cat: &mut Cat, text: &str, elsewhere| match cat.live.get(Query::Spaces { text: text.into(), elsewhere }).await {
+    let found = async |cat: &mut Cat, text: &str, elsewhere| match cat.live.get(Query::Spaces { text: text.into(), elsewhere, server: None, skip: 0 }).await {
         Ok(Answer::Spaces { spaces, .. }) => spaces.into_iter().map(|(space, people)| (space.id, space.server, people)).collect::<Vec<_>>(),
         other => panic!("{other:?}"),
     };
     assert!(found(&mut luna, "harbour", false).await.is_empty());
     assert_eq!(found(&mut luna, "HARBOUR", true).await, [(space, Some(PURR.to_owned()), 1)]);
     assert!(found(&mut luna, "nothing like it", true).await.is_empty());
+    // A page of one server's, and the next.
+    let page = async |cat: &mut Cat, server: &str, skip| match cat.live.get(Query::Spaces { text: "harbour".into(), elsewhere: true, server: Some(server.into()), skip }).await {
+        Ok(Answer::Spaces { spaces, more, servers }) => (spaces.len(), more, servers),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(page(&mut luna, PURR, 0).await, (1, false, vec![PURR.to_owned()]));
+    assert_eq!(page(&mut luna, PURR, 1).await, (0, false, vec![PURR.to_owned()]));
+    assert_eq!(page(&mut luna, "nowhere.example", 0).await, (0, false, vec![PURR.to_owned()]));
     luna.join(space, PURR).await;
     // What is said about it there shows here.
     mochi.ok(Action::ChannelChange { space, channel, name: None, topic: None, slowmode: None, nsfw: Some(true), no_players: Some(true), icon: None }).await;

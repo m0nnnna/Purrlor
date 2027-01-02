@@ -5,7 +5,7 @@ use dioxus::prelude::*;
 use purrlor_core::{protocol::{Action, Answer, Id, Message, Permission, Query, Reaction, hash_of}, text};
 
 use crate::{
-    chat::Rights, emotes::{Drawn, Emotes}, files, hooks, nsfw::{Covers, use_covers}, people::{self, use_blocked}, shell::when, state::{App, At, Found, may, use_app, use_crowd}, ui::{Dialog, Icon}, words,
+    around::There, chat::Rights, emotes::{Drawn, Emotes}, files, hooks, nsfw::{Covers, use_covers}, people::{self, use_blocked}, shell::when, social::{To, handle, home}, state::{App, At, Found, may, use_app, use_crowd}, ui::{Dialog, Icon}, words,
 };
 
 /// The first three are in a message's tools, and all of them where one is added.
@@ -81,10 +81,17 @@ pub fn Reactions(space: Id, channel: Id, message: Id, reactions: Vec<Reaction>, 
             Dialog { title: "Reactions", onclose: move |()| who.set(false),
                 div { class: "body",
                     ul { class: "things",
-                        for (what, mine, _, others) in all {
+                        for Reaction { what, by } in reactions {
                             li { key: "{what}",
                                 span { class: "what", What { what: what.clone() } }
-                                div { {mine.then_some("You".to_owned()).into_iter().chain(others).collect::<Vec<_>>().join(", ")} }
+                                div { class: "who-did",
+                                    for name in by.into_iter().filter(|name| !blocked.read().contains(name)) {
+                                        To { key: "{name}", at: At::Person(handle(&name, &home(app))), class: "person", onclick: move |()| who.set(false),
+                                            There { name: name.clone(), small: true }
+                                            if name == me { "You" } else { {people::called(&crowd.read(), &name)} }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

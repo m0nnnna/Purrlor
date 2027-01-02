@@ -216,7 +216,7 @@ pub enum PeerAsk {
     /// The asked server's own people by a part of what they are called. Who looks for them isn't said.
     Find { text: String },
     /// The asked server's public Spaces, as an app gets them. Who looks for them isn't said.
-    Spaces { #[serde(default)] text: String },
+    Spaces { #[serde(default)] text: String, #[serde(default)] skip: u32 },
     /// How to show some of the asked server's own people, at most 100. Answered like `find`.
     Faces { names: Vec<String> },
     /// The asked server's own emotes and badges for everyone. Answered like an app, without what is about one person.

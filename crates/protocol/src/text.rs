@@ -104,10 +104,20 @@ pub fn plain(text: &str) -> String {
     line
 }
 
+/// The code of a block that begins and ends on this line.
+pub fn fenced(line: &str) -> Option<&str> {
+    let code = line.trim_end().strip_prefix("```")?.strip_suffix("```")?.trim();
+    (!code.is_empty() && !code.contains('`')).then_some(code)
+}
+
 pub fn parse(text: &str) -> Vec<Block> {
     let mut blocks = Vec::new();
     let mut lines = text.lines().peekable();
     while let Some(line) = lines.next() {
+        if let Some(text) = fenced(line) {
+            blocks.push(Block::Code { language: String::new(), text: text.into() });
+            continue;
+        }
         if let Some(language) = line.strip_prefix("```") {
             // One that is never closed is text, so that a stray one doesn't swallow the rest.
             let rest: Vec<&str> = lines.clone().collect();
@@ -196,7 +206,7 @@ fn spans(text: &str, depth: usize) -> Vec<Span> {
 /// `<:name:hash>` at the start of this.
 fn emote(text: &str) -> Option<(Span, usize)> {
     let inside = text.strip_prefix("<:")?;
-    let colon = inside.bytes().take(33).position(|byte| byte == b':')?;
+    let colon = inside.bytes().take(crate::MAX_EMOTE_NAME + 1).position(|byte| byte == b':')?;
     let (name, hash) = (&inside[..colon], inside.get(colon + 1..colon + 65)?);
     let good = crate::is_emote_name(name) && crate::is_hash(hash) && inside[colon + 65..].starts_with('>');
     good.then(|| (Span::Emote { name: name.into(), hash: hash.into() }, colon + 68))
@@ -582,7 +592,11 @@ mod tests {
         let hash = "0f".repeat(32);
         let emote = |name: &str| Span::Emote { name: name.into(), hash: hash.clone() };
         assert_eq!(one(&format!("a <:blep:{hash}> b")), [t("a "), emote("blep"), t(" b")]);
-        for text in [format!("<:Blep:{hash}>"), format!("<:b:{hash}>"), "<:blep:123>".into(), format!("<:blep:{hash}"), format!("`<:blep:{hash}>`"), "<:blep:é>".into(), format!("<:blep:{}é>", "0".repeat(63))] {
+        // As they were called in the old app.
+        for name in ["Blep", "b", "+1", "no-way_2", &"x".repeat(crate::MAX_EMOTE_NAME)] {
+            assert_eq!(one(&format!("<:{name}:{hash}>")), [emote(name)]);
+        }
+        for text in [format!("<:bl ep:{hash}>"), format!("<::{hash}>"), format!("<:{}:{hash}>", "x".repeat(crate::MAX_EMOTE_NAME + 1)), "<:blep:123>".into(), format!("<:blep:{hash}"), format!("`<:blep:{hash}>`"), "<:blep:é>".into(), format!("<:blep:{}é>", "0".repeat(63))] {
             assert!(!format!("{:?}", super::parse(&text)).contains("Emote"), "{text}");
         }
         assert!(super::only_emotes(&super::parse(&format!("<:aa:{hash}> <:bb:{hash}>\n<:aa:{hash}>"))));
@@ -594,6 +608,8 @@ mod tests {
     fn blocks() {
         let code = |language: &str, text: &str| Block::Code { language: language.into(), text: text.into() };
         assert_eq!(parse("```rust\nlet *a*;\n\n```\nafter"), [code("rust", "let *a*;\n"), Block::Text(vec![t("after")])]);
+        assert_eq!(parse("```let *a*;```\nafter"), [code("", "let *a*;"), Block::Text(vec![t("after")])]);
+        assert_eq!(parse("``````"), [Block::Text(vec![t("``````")])]);
         assert_eq!(parse("```\nnever closed"), [Block::Text(vec![t("```"), Break, t("never closed")])]);
         assert_eq!(parse("> a\n> b\nc"), [Block::Quote(vec![t("a"), Break, t("b")]), Block::Text(vec![t("c")])]);
         assert_eq!(parse("- a\n- **b**"), [Block::List(vec![vec![t("a")], vec![Bold(vec![t("b")])]])]);

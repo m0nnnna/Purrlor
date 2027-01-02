@@ -1,9 +1,9 @@
 //! A Space's own emotes: drawing them, choosing one, and looking after them.
 use dioxus::prelude::*;
-use purrlor_core::protocol::{Action, Emote, Id, MAX_EMOTE_SIZE, MAX_EMOTES, Used, hash_of};
+use purrlor_core::protocol::{Action, Emote, Id, MAX_EMOTE_NAME, MAX_EMOTE_SIZE, MAX_EMOTES, Used, hash_of, is_emote_name};
 use serde_json::json;
 
-use crate::{files::use_src, page::{self, use_page}, state::{App, use_app}, ui::{Field, Icon, Pick, Tabs}, upload::use_uploads};
+use crate::{files::use_src, page::{self, use_page}, social::home, state::{App, use_app}, ui::{Field, Icon, Pick, Tabs}, upload::use_uploads};
 
 /// The emotes of the Space on the screen.
 #[derive(Clone, Copy)]
@@ -59,6 +59,28 @@ fn used(app: App, what: &str) {
     app.set_note("emoji", &all.join(" "));
 }
 
+/// Where emotes come from, each with its own: the Spaces first, then this server, then the others.
+fn by_source(app: App, all: Vec<Emote>) -> Vec<(String, Vec<Emote>)> {
+    let spaces = app.look(|store| store.spaces()?.into_iter().map(|space| Ok((space.name, store.emotes(space.id)?))).collect::<Result<Vec<_>, purrlor_core::Broken>>());
+    let (everyone, home) = (app.everyone.read(), home(app));
+    let mut groups: Vec<(String, Vec<Emote>)> = spaces.iter().map(|(name, _)| (name.clone(), vec![])).collect();
+    groups.push(("For everyone".into(), vec![]));
+    let ours = groups.len() - 1;
+    for emote in all {
+        let at = spaces.iter().position(|(_, theirs)| theirs.iter().any(|one| one.id == emote.id)).unwrap_or_else(|| {
+            let server = everyone.server(emote.id).filter(|server| *server != home).map(|server| format!("From {server}"));
+            let Some(name) = server else { return ours };
+            groups.iter().skip(ours).position(|(there, _)| *there == name).map_or_else(|| {
+                groups.push((name, vec![]));
+                groups.len() - 1
+            }, |at| at + ours)
+        });
+        groups[at].1.push(emote);
+    }
+    groups.retain(|(_, emotes)| !emotes.is_empty());
+    groups
+}
+
 /// Every emoji, and the emotes and stickers of this Space. What is chosen is an emoji or `:name:`.
 #[component]
 pub fn Choices(id: String, onpick: EventHandler<String>, #[props(default)] onsticker: Option<EventHandler<Emote>>) -> Element {
@@ -70,6 +92,8 @@ pub fn Choices(id: String, onpick: EventHandler<String>, #[props(default)] onsti
     tabs.extend((!small.is_empty()).then_some("Emotes"));
     tabs.extend((onsticker.is_some() && !large.is_empty()).then_some("Stickers"));
     let now = if tabs.contains(&at()) { at() } else { "Emoji" };
+    let mut words = use_signal(String::new);
+    let wanted = words().trim().trim_matches(':').to_lowercase();
     use_effect(move || app.set_note("emoji tab", at()));
     // Those of another Space aren't to be had here.
     let lately: Vec<(String, Option<Emote>)> = use_hook(|| recent(app)).into_iter().filter_map(|what| match what.strip_prefix(':').and_then(|rest| rest.strip_suffix(':')) {
@@ -84,7 +108,7 @@ pub fn Choices(id: String, onpick: EventHandler<String>, #[props(default)] onsti
         if tabs.len() > 1 {
             Tabs { names: tabs, at }
         }
-        if !lately.is_empty() && now != "Stickers" {
+        if !lately.is_empty() && now != "Stickers" && (now != "Emotes" || wanted.is_empty()) {
             div { class: "choices lately", role: "group", "aria-label": "Used lately",
                 for (what, emote) in lately {
                     button { key: "{what}", r#type: "button", title: "{what}", "aria-label": "{what}", onclick: { let what = what.clone(); move |_| pick.call(what.clone()) },
@@ -95,26 +119,38 @@ pub fn Choices(id: String, onpick: EventHandler<String>, #[props(default)] onsti
         }
         match now {
             "Emotes" => rsx! {
-                div { class: "choices", role: "group", "aria-label": "Emotes",
-                    for emote in small {
-                        button { key: "{emote.id}", r#type: "button", title: ":{emote.name}:", "aria-label": "{emote.name}",
-                            onclick: { let name = emote.name.clone(); move |_| pick.call(format!(":{name}:")) },
-                            Image { emote: emote.clone() }
-                        }
-                    }
-                }
+                input { r#type: "search", placeholder: "Search emotes", "aria-label": "Search emotes", value: "{words}", oninput: move |event| words.set(event.value()) }
+                Sourced { all: small.into_iter().filter(|emote| emote.name.to_lowercase().contains(&wanted)).collect::<Vec<_>>(), none: "No emotes match that.", label: "Emotes", onpick: move |emote: Emote| pick.call(format!(":{}:", emote.name)) }
             },
             "Stickers" => rsx! {
-                div { class: "choices stickers", role: "group", "aria-label": "Stickers",
-                    for emote in large {
-                        button { key: "{emote.id}", r#type: "button", title: "{emote.name}", "aria-label": "Send {emote.name}",
-                            onclick: { let emote = emote.clone(); move |_| if let Some(onsticker) = onsticker { onsticker.call(emote.clone()) } },
-                            Image { emote: emote.clone() }
-                        }
-                    }
-                }
+                Sourced { all: large, none: "", label: "Stickers", class: "stickers", onpick: move |emote| if let Some(onsticker) = onsticker { onsticker.call(emote) } }
             },
             _ => rsx! { AllEmoji { id, onpick: pick } },
+        }
+    }
+}
+
+/// Emotes or stickers to choose from, under where they come from if that is more than one place.
+#[component]
+fn Sourced(all: Vec<Emote>, none: &'static str, label: &'static str, #[props(default)] class: &'static str, onpick: EventHandler<Emote>) -> Element {
+    let groups = by_source(use_app(), all);
+    let named = groups.len() > 1;
+    rsx! {
+        div { class: "choices sourced {class}", role: "group", "aria-label": label,
+            if groups.is_empty() {
+                p { class: "quiet", "{none}" }
+            }
+            for (name, emotes) in groups {
+                if named {
+                    h4 { key: "{name}", "{name}" }
+                }
+                for emote in emotes {
+                    button { key: "{emote.id}", r#type: "button", title: ":{emote.name}:", "aria-label": if class.is_empty() { "{emote.name}" } else { "Send {emote.name}" },
+                        onclick: { let emote = emote.clone(); move |_| onpick.call(emote.clone()) },
+                        Image { emote: emote.clone() }
+                    }
+                }
+            }
         }
     }
 }
@@ -188,7 +224,7 @@ pub fn Suggestions(field: String, begun: String) -> Element {
 /// A name from a file's, as an emote may be called.
 fn name_of(file: &str) -> String {
     let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
-    stem.to_lowercase().chars().map(|letter| if letter.is_ascii_alphanumeric() { letter } else { '_' }).take(32).collect()
+    stem.chars().map(|letter| if letter.is_ascii_alphanumeric() || "+-".contains(letter) { letter } else { '_' }).take(MAX_EMOTE_NAME).collect()
 }
 
 /// The tab in a Space's settings.
@@ -252,9 +288,9 @@ pub fn Add(id: String, make: Callback<(Id, String, String, Used), Action>, #[pro
                 }
             }
             if ready.is_some() {
-                Field { label: "Name", value: name, most: 32, hint: "Small letters, digits and _." }
+                Field { label: "Name", value: name, most: MAX_EMOTE_NAME as i64, hint: "Letters, digits, _, + and -." }
                 UsedAs { used: use_as(), onpick: move |used| use_as.set(used) }
-                button { class: "main", disabled: name().trim().len() < 2, if use_as() == Used::Sticker { "Add the sticker" } else { "Add the emote" } }
+                button { class: "main", disabled: !is_emote_name(name().trim()), if use_as() == Used::Sticker { "Add the sticker" } else { "Add the emote" } }
             }
         }
     }
@@ -285,7 +321,7 @@ fn One(space: Id, emote: Emote) -> Element {
             Image { key: "{emote.media}", emote: emote.clone() }
             if renaming() {
                 form { class: "row rename", onsubmit: save,
-                    Field { label: "New name", value: name, most: 32, focus: true }
+                    Field { label: "New name", value: name, most: MAX_EMOTE_NAME as i64, focus: true }
                     UsedAs { used: use_as(), onpick: move |used| use_as.set(used) }
                     button { class: "link", "Save" }
                 }

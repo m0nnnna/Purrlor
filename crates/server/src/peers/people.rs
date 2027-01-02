@@ -354,25 +354,29 @@ pub async fn find_elsewhere(app: &App, who: &Who, text: &str) -> Result<Vec<Pers
 }
 
 /// Our own public Spaces, for a server where someone looks for one.
-pub async fn spaces_for(app: &App, peer: &Peer, text: &str) -> Result<Answer> {
+pub async fn spaces_for(app: &App, peer: &Peer, text: &str, skip: u32) -> Result<Answer> {
     app.buckets.take(format!("look {}", peer.id), LOOKS)?;
-    let (spaces, more) = crate::queries::open_spaces(app, &mut *app.db.acquire().await?, text, None).await?;
-    Ok(Answer::Spaces { spaces, more })
+    let (spaces, more) = crate::queries::open_spaces(app, &mut *app.db.acquire().await?, text, skip, None).await?;
+    Ok(Answer::Spaces { spaces, more, servers: vec![] })
 }
 
-/// Spaces that the servers this one knows let anyone join, asked for like people. Those with the most people first.
-pub async fn spaces_elsewhere(app: &App, text: &str) -> Result<Answer> {
+/// Spaces that the servers this one knows let anyone join, asked for like people. Those with the most people first. Of
+/// each a few, or a whole page of the one that is meant.
+pub async fn spaces_elsewhere(app: &App, text: &str, only: Option<&str>, skip: u32) -> Result<Answer> {
     let text: String = text.trim().chars().take(100).collect();
-    let ask = async |peer: std::sync::Arc<Peer>| match send::ask(app, &peer, &PeerAsk::Spaces { text: text.clone() }, QUICK).await.ok()? {
-        FromServer::Got { answer: Answer::Spaces { spaces, .. }, .. } => Some((peer, spaces)),
+    let ask = async |peer: std::sync::Arc<Peer>| match send::ask(app, &peer, &PeerAsk::Spaces { text: text.clone(), skip: if only.is_some() { skip } else { 0 } }, QUICK).await.ok()? {
+        FromServer::Got { answer: Answer::Spaces { spaces, more, .. }, .. } => Some((peer, spaces, more)),
         _ => None,
     };
-    let peers = app.peers.list().into_iter().filter(|peer| peer.is_up());
-    let found: Vec<_> = futures_util::future::join_all(peers.map(ask)).await.into_iter().flatten().collect();
-    let mut all = Vec::new();
+    let peers: Vec<_> = app.peers.list().into_iter().filter(|peer| peer.is_up()).collect();
+    let mut servers: Vec<String> = peers.iter().map(|peer| peer.domain.clone()).collect();
+    servers.sort_unstable();
+    let found: Vec<_> = futures_util::future::join_all(peers.into_iter().filter(|peer| only.is_none_or(|only| peer.domain == only)).map(ask)).await.into_iter().flatten().collect();
+    let (mut all, mut more, each) = (Vec::new(), false, if only.is_some() { MOST } else { EACH });
     let mut tx = app.db.begin().await?;
-    for (peer, spaces) in found {
-        let fine = spaces.into_iter().take(EACH).filter(|(space, _)| space.public && space.dm.is_none() && space.server.is_none() && !space.name.trim().is_empty());
+    for (peer, spaces, further) in found {
+        more |= further || spaces.len() > each;
+        let fine = spaces.into_iter().take(each).filter(|(space, _)| space.public && space.dm.is_none() && space.server.is_none() && !space.name.trim().is_empty());
         for (space, people) in fine {
             // One that says it is one of ours, or another server's, isn't what it says.
             let other: Option<bool> = sqlx::query_scalar("select home is distinct from $2 from spaces where id = $1").bind(space.id.0).bind(&peer.domain).fetch_optional(&mut *tx).await?;
@@ -386,9 +390,9 @@ pub async fn spaces_elsewhere(app: &App, text: &str) -> Result<Answer> {
     }
     tx.commit().await?;
     all.sort_by_key(|(_, people)| std::cmp::Reverse(*people));
-    let more = all.len() > MOST;
+    more |= all.len() > MOST;
     all.truncate(MOST);
-    Ok(Answer::Spaces { spaces: all, more })
+    Ok(Answer::Spaces { spaces: all, more, servers })
 }
 
 #[cfg(test)]
