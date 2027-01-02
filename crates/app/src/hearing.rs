@@ -214,9 +214,13 @@ pub fn Ticker() -> Element {
         app.changed();
         app.now().map_or(0, |client| client.unseen())
     });
+    let told = use_memo(move || {
+        app.changed();
+        app.now().map_or(0, |client| client.unseen_told())
+    });
     let mut asked = use_hook(|| CopyValue::new(0_u32));
     use_effect(move || {
-        unseen.read();
+        told.read();
         if (app.status)() != Status::Online {
             return;
         }

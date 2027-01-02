@@ -43,6 +43,6 @@ terms_bring() {
     echo "  $DIR/terms.html, the sample, says what."
     return 0
   fi
-  terms_ready
+  terms_ready || return 1
   terms_say
 }

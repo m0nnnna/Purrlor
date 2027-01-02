@@ -5,9 +5,9 @@ use dioxus::prelude::*;
 use purrlor_core::protocol::Id;
 
 use crate::{
-    around, builder::EditProfile, calendar::{EventWindow, Events, RemindWindow}, card::{AudienceWindow, QuoteWindow, RepostWindow}, circle::Circle, dms::{DmPeople, KeysWindow, NewDm}, embeds::Ahead, files::Viewer, forward::Forward,
-    golive::{GoLive, ShareStream}, likes::LikedBy, manage::{Manage, Part}, marks::{Pins, Versions}, me::{Me, SetUp}, members::MemberCard, music::NowPlaying, news::News, notify::ChannelNotify, old::{OldList, OldTalkView}, profile::Following, reports::{ReportWindow, Reports},
-    saved::SavedMessages, search::Search, shell::{Asked, Invited, NewChannel, NewSpace}, sign_in::Connect, space::{ChannelSettings, SpaceSettings}, state::Open, stories::NewStory, terms::Terms, video::{Edit as EditVideo, Upload}, welcome::Welcome,
+    activity::ActivityList, around, builder::EditProfile, calendar::{EventWindow, Events, RemindWindow}, card::{AudienceWindow, QuoteWindow, RepostWindow}, circle::Circle, dms::{DmPeople, KeysWindow, NewDm}, embeds::Ahead, files::Viewer, forward::Forward,
+    golive::{GoLive, ShareStream}, likes::LikedBy, manage::{Manage, Part}, marks::{Pins, Versions}, me::{Me, SetUp}, members::MemberCard, music::NowPlaying, news::News, notify::ChannelNotify, old::{OldList, OldTalkView}, profile::{Following, Profile}, reports::{ReportWindow, Reports},
+    saved::SavedMessages, search::Search, shell::{Asked, Invited, NewChannel, NewSpace}, sign_in::Connect, space::{ChannelSettings, SpaceSettings}, state::Open, stories::{NewStory, Showing}, stream::StreamScreen, terms::Terms, video::{Edit as EditVideo, Upload}, welcome::Welcome,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -21,6 +21,12 @@ pub enum What {
     OldTalk(u32),
     Invited(Id, Option<String>),
     Connect,
+    /// Someone's profile, a live stream, and what happened.
+    Person(String),
+    Live(Id),
+    Activity,
+    /// The stories over everything else.
+    Story,
     /// What the links in the box will show: `embeds::Ahead`.
     Ahead(Option<Id>, Signal<String>, Signal<Vec<String>>),
     /// The same in a post.
@@ -53,7 +59,7 @@ pub fn Later(what: What) -> Element {
                 rsx! { crate::ui::Dialog { title: "Not here", onclose: move |()| open.set(None), {words} } }
             }
             // It takes a moment, and only once.
-            What::Window(_) | What::Ahead(..) | What::InPost(..) => rsx! {},
+            What::Window(_) | What::Ahead(..) | What::InPost(..) | What::Story => rsx! {},
             _ if missing => rsx! { crate::sign_in::Gate { title: "Not here", {words} } },
             _ => rsx! { crate::ui::Spinner {} },
         }
@@ -85,6 +91,10 @@ fn show(what: What) -> Element {
         What::OldTalk(at) => rsx! { OldTalkView { at } },
         What::Invited(invite, server) => rsx! { Invited { invite, server } },
         What::Connect => rsx! { Connect {} },
+        What::Person(name) => rsx! { Profile { name } },
+        What::Live(id) => rsx! { StreamScreen { id } },
+        What::Activity => rsx! { ActivityList {} },
+        What::Story => rsx! { Showing {} },
         What::Ahead(space, text, bare) => rsx! { Ahead { space, text, bare } },
         What::InPost(text, bare) => rsx! { Ahead { post: true, text, bare } },
         What::SetUp(ondone) => rsx! { SetUp { ondone } },

@@ -491,9 +491,11 @@ fn members_come_in_pages_and_stay_right() {
     test.batch(11, 11, vec![event(11, None, Change::MemberLeft { account: luna.account })]);
     let (id, after) = asked_members(test.engine.outgoing()).unwrap();
     assert_eq!(after, Some(tofu.account));
+    assert!(!test.engine.members_whole(space), "there are more");
     test.batch(12, 12, vec![event(12, None, Change::MemberJoined(miso.clone()))]);
     test.take(FromServer::Got { id, answer: Answer::Members { members: vec![miso], more: false, called: vec![] } });
     assert_eq!(names(&mut test), ["tofu", "miso"]);
+    assert!(test.engine.members_whole(space));
     assert_eq!(asked_members(test.engine.outgoing()), None);
 
     // Reconnecting: with nothing missed the list still counts, and after a snapshot it is fetched again.
@@ -902,6 +904,10 @@ fn a_feed_is_watched_again_on_each_connection() {
     // About one that was on the screen before.
     test.take(FromServer::Now { feed: Some((Feed::Everyone, 9)), activity: None, faces: vec![] });
     assert_eq!((test.engine.new_posts(), test.engine.unseen()), (3, 2));
+    // One seen as another comes leaves the number as it was, and there is something new all the same.
+    let told = test.engine.unseen_told();
+    test.take(FromServer::Now { feed: None, activity: Some(2), faces: vec![] });
+    assert_eq!((test.engine.unseen(), test.engine.unseen_told()), (2, told + 1));
     test.greet();
     assert!(test.engine.outgoing().contains(&said));
     assert_eq!(test.engine.unseen(), 0, "the server says so if there is any");

@@ -190,6 +190,7 @@ pub struct Engine {
     room: Option<Room>,
     /// How much of what others did with this person's posts they haven't seen.
     unseen: i64,
+    unseen_told: u64,
     keys: Keys,
     /// What the server last said of this account's keys on this connection.
     mine: Option<MyKeys>,
@@ -274,6 +275,7 @@ impl Engine {
             watching: None,
             room: None,
             unseen: 0,
+            unseen_told: 0,
         }
     }
 
@@ -399,6 +401,11 @@ impl Engine {
     /// How much others did with this person's posts and comments that they haven't seen, up to 100.
     pub fn unseen(&self) -> i64 {
         self.unseen
+    }
+
+    /// How often the server has said so. One seen as another comes, or the 101st, leaves the number as it was.
+    pub fn unseen_told(&self) -> u64 {
+        self.unseen_told
     }
 
     /// Whether the server has calls.
@@ -681,6 +688,11 @@ impl Engine {
             self.ask_people(space, None);
         }
         Vec::new()
+    }
+
+    /// Whether those are all of them, and not only the first that came.
+    pub fn members_whole(&self, space: Id) -> bool {
+        self.people.get(&space).is_some_and(|people| people.whole)
     }
 
     pub fn members_changed(&self, space: Id) -> u64 {
@@ -1029,7 +1041,10 @@ impl Engine {
                 {
                     watching.2 = count;
                 }
-                self.unseen = activity.unwrap_or(self.unseen);
+                if let Some(activity) = activity {
+                    self.unseen = activity;
+                    self.unseen_told += 1;
+                }
             }
             FromServer::Stream { stream, at, hole, lines, now, title, gone, files } => {
                 if let Some(room) = self.room.as_mut().filter(|room| room.stream == stream) {

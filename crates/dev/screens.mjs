@@ -1195,12 +1195,20 @@ const parts = {
     // To a post and back, to the same place with the same posts.
     await page.locator('.feed').evaluate((feed) => (feed.scrollTop = 4000));
     await wait(600);
+    // What isn't drawn yet has no height of its own.
+    await eventually(() => page.locator('.feed').evaluate((feed) => {
+      const [from, to] = [feed.getBoundingClientRect().top - 600, feed.getBoundingClientRect().bottom + 600];
+      return [...feed.querySelectorAll('.slot')].every((slot) => slot.childElementCount || slot.getBoundingClientRect().bottom < from || slot.getBoundingClientRect().top > to);
+    }), 'the posts there are drawn');
+    await wait(200);
     const place = () => page.locator('.feed').evaluate((feed) => {
       const at = [...feed.querySelectorAll('.slot')].find((slot) => slot.getBoundingClientRect().bottom > feed.getBoundingClientRect().top + 100);
       return [at.dataset.post, Math.round(at.getBoundingClientRect().top)];
     });
     const before = await place();
     const slots = await page.locator('.slot').count();
+    const all = () => page.evaluate(() => ({ list: document.querySelector('.feed').getBoundingClientRect().top, scrolled: document.querySelector('.feed').scrollTop, slots: [...document.querySelectorAll('.slot')].map((slot) => `${slot.dataset.post.slice(-4)} ${slot.offsetHeight}${slot.childElementCount ? '' : ' empty'}`) }));
+    const was = await all();
     for (const back of ['button', 'browser']) {
       // Playwright's own click scrolls when it has to try twice, and then this isn't the place to come back to.
       await page.locator(`.slot[data-post="${before[0]}"] .when`).dispatchEvent('click');
@@ -1214,8 +1222,10 @@ const parts = {
       await eventually(async () => {
         after = await place();
         return after[0] === before[0] && Math.abs(after[1] - before[1]) <= 2;
-      }, `the same post at the same height, by the ${back}`).catch((error) => {
-        throw new Error(`${error.message}: ${after} for ${before}`);
+      }, `the same post at the same height, by the ${back}`).catch(async (error) => {
+        const look = await all();
+        const at = look.slots.findIndex((slot) => slot.startsWith(before[0].slice(-4)));
+        throw new Error(`${error.message}: ${after} for ${before}; the list at ${look.list} for ${was.list}, scrolled ${look.scrolled} for ${was.scrolled}, ${look.slots.slice(Math.max(at - 4, 0), at + 3)} for ${was.slots.slice(Math.max(at - 4, 0), at + 3)}`);
       });
       assert.equal(await page.locator('.slot').count(), slots);
     }
@@ -2362,7 +2372,9 @@ const parts = {
     await shot(pepper, 'artists-tagged');
     await mochi.locator('.rail').getByRole('button', { name: /^Notifications/ }).click();
     // The same may be said for a moment in a corner of the window, too.
-    await mochi.getByRole('link', { name: /tagged you in a picture The two of us/ }).click();
+    await mochi.getByRole('link', { name: /tagged you in a picture The two of us/ }).click().catch(async (error) => {
+      throw new Error(`${error.message}\n${mochi.url()}\n${(await mochi.locator('main').innerText()).slice(0, 900)}`);
+    });
     await post(mochi, 'The two of us').getByRole('button', { name: 'Like', exact: true }).click();
     await post(mochi, 'The two of us').getByRole('button', { name: 'Like, 1' }).waitFor();
 
@@ -5241,6 +5253,7 @@ const parts = {
       await umbel.mouse.move(5, 5);
       await message(umbel, 'Leaf 30').hover();
       await scroll();
+      await eventually(async () => (await off()) > 60, `it goes up by ${name}`);
       // Another row under the mouse has its buttons, and some of those above are new.
       await wait(700);
       assert((await off()) > 60, `by ${name} it stays up, and not ${await off()}`);
@@ -6667,7 +6680,7 @@ const parts = {
     await write(osier, 'How it is done', 'Everyone');
     const video = post(osier, 'How it is done').locator('.files video');
     await video.waitFor();
-    assert.match(await post(osier, 'How it is done').getByRole('link', { name: /^Download weaving/ }).getAttribute('href'), /name=weaving/);
+    assert.match(await post(osier, 'How it is done').getByRole('link', { name: /^Save weaving/ }).getAttribute('href'), /name=weaving/);
     await osier.setViewportSize({ width: 1000, height: 420 });
     await video.scrollIntoViewIfNeeded();
     await video.evaluate((video) => ((video.muted = true), video.play()));

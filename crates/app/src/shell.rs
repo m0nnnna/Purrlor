@@ -342,6 +342,7 @@ fn Channels(space: Id, open: Option<Id>, #[props(default)] posts: bool) -> Eleme
     rsx! {
         nav { class: "channels", "aria-label": "Channels",
             header {
+                span { class: "sky", "aria-hidden": "true" }
                 button { class: "title", onclick: move |_| app.show(Open::Space(space)), title: "About this Space",
                     h2 { "{place.space.name}" }
                     if let Some(server) = &place.space.server { small { "{server}" } } Icon { name: "down" } }

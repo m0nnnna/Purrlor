@@ -323,6 +323,11 @@ impl Client {
         self.shared.send.notify_one();
     }
 
+    /// See [`Engine::members_whole`].
+    pub fn members_whole(&self, space: Id) -> bool {
+        self.shared.engine().members_whole(space)
+    }
+
     /// Goes up when what [`Client::members`] gives for a Space may have changed.
     pub fn members_changed(&self, space: Id) -> u64 {
         self.shared.engine().members_changed(space)
@@ -359,6 +364,11 @@ impl Client {
     /// See [`Engine::unseen`].
     pub fn unseen(&self) -> i64 {
         self.shared.engine().unseen()
+    }
+
+    /// See [`Engine::unseen_told`].
+    pub fn unseen_told(&self) -> u64 {
+        self.shared.engine().unseen_told()
     }
 
     /// Whether the server has calls.

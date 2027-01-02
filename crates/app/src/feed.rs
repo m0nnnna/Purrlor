@@ -7,8 +7,8 @@ use purrlor_core::{Pending, Status, protocol::{Action, Answer, Audience, Code, F
 use serde_json::json;
 
 use crate::{
-    activity::ActivityList, call::CallBar, card::{Card, Pictured, Unsent}, files, live::{self, LiveTab, Refresh, TabName}, page::{self, use_page}, profile::Profile, social::{self, FollowSpace, Kept, Show, Spot, To, Which, use_social},
-    state::{App, At, MAX_WORDS, Open, Watching, use_app}, stories::Stories, stream::{NotHere, StreamScreen}, thread::PostPage, ui::Icon, video::Tile, words, write::{Compose, emotes_of},
+    call::CallBar, card::{Card, Pictured, Unsent}, files, later::{Later, What}, live::{self, LiveTab, Refresh, TabName}, page::{self, use_page}, social::{self, FollowSpace, Kept, Show, Spot, To, Which, use_social},
+    state::{App, At, MAX_WORDS, Open, Watching, use_app}, stories::Stories, stream::NotHere, thread::PostPage, ui::Icon, video::Tile, words, write::{Compose, emotes_of},
 };
 
 /// Posts drawn before the page says which are near.
@@ -191,10 +191,10 @@ pub fn SocialScreen(at: At) -> Element {
                         }
                     },
                     At::Watch(Watching::Live) if streams() => rsx! { LiveTab { key: "{key}" } },
-                    At::Live(stream) if streams() => rsx! { StreamScreen { key: "{key}", id: stream } },
+                    At::Live(stream) if streams() => rsx! { Later { key: "{key}", what: What::Live(stream) } },
                     At::Watch(Watching::Live) | At::Live(_) => rsx! { NotHere { key: "{key}" } },
-                    At::Person(name) => rsx! { Profile { key: "{key}", name } },
-                    _ => rsx! { ActivityList {} },
+                    At::Person(name) => rsx! { Later { key: "{key}", what: What::Person(name) } },
+                    _ => rsx! { Later { key: "{key}", what: What::Activity } },
                 }
             }
         }

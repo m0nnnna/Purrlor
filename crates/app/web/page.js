@@ -115,6 +115,20 @@ window.purrlor = (() => {
     changes?.forEach((batch, grid) => voiceNotice(grid, batch));
   }).observe(document, { subtree: true, childList: true });
 
+  // What only decorates holds still while something scrolls: nobody looks at it then, and on a slow phone each of them
+  // costs the scrolling some frames.
+  let resting = 0;
+  document.addEventListener('scroll', () => {
+    const shell = document.querySelector('.shell');
+    if (!shell) return;
+    if (!resting) shell.setAttribute('data-scrolling', '');
+    clearTimeout(resting);
+    resting = setTimeout(() => {
+      resting = 0;
+      document.querySelector('.shell')?.removeAttribute('data-scrolling');
+    }, 250);
+  }, { capture: true, passive: true });
+
   // --- The message list ------------------------------------------------------------------------------------
   /** Brings something a link is to onto the screen, once it is there. It may also be in a part that isn't shown. */
   function reach(spot, left = 40) {
@@ -219,10 +233,11 @@ window.purrlor = (() => {
       // A browser that holds the page still moves it too.
       if (anchors) theirs = theirs > 2 && foot?.isConnected ? Math.min(theirs, low(foot) - footAt) : 0;
       // The row under the mouse changes with the first turn of the wheel, before we hear of the scrolling.
-      if (pinned && (theirs > 2 || performance.now() - wheeled < 100) && end() - list.scrollTop > 2) pin(false);
-      // Not for a pixel: that would stop a list that has just begun to glide.
+      const going = performance.now() - wheeled < 300;
+      if (pinned && (theirs > 2 || going) && end() - list.scrollTop > 2) pin(false);
+      // Not for a pixel, nor while they set off: that would stop a list that has just begun to glide.
       if (pinned) {
-        if (Math.abs(end() - list.scrollTop) > 1) list.scrollTop = end();
+        if (!going && Math.abs(end() - list.scrollTop) > 1) list.scrollTop = end();
       } else if (!anchors) restore(theirs, 0.5);
       else if (head?.isConnected && list.scrollTop <= 0) {
         const moved = place(head) - headAt;
@@ -267,6 +282,9 @@ window.purrlor = (() => {
     const wheel = (event) => {
       if (event.deltaY < 0) wheeled = performance.now();
     };
+    const key = (event) => {
+      if (/^(PageUp|ArrowUp|Home)$/.test(event.key) || (event.key === ' ' && event.shiftKey)) wheeled = performance.now();
+    };
     // Only animate appends at the live edge. Older pages and jumps replace or prepend rows.
     const stack = list.querySelector('.rows');
     let tail = stack.lastElementChild;
@@ -301,6 +319,7 @@ window.purrlor = (() => {
     sizes.observe(list.querySelector('.rows'));
     list.addEventListener('scroll', scrolled, { passive: true });
     list.addEventListener('wheel', wheel, { passive: true });
+    list.addEventListener('keydown', key);
     // Before Rust hears of it.
     list.addEventListener('click', unfold, true);
     lists.set(id, {
@@ -331,6 +350,7 @@ window.purrlor = (() => {
       sizes.disconnect();
       list.removeEventListener('scroll', scrolled);
       list.removeEventListener('wheel', wheel);
+      list.removeEventListener('keydown', key);
       list.removeEventListener('click', unfold, true);
       lists.delete(id);
     };

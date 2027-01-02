@@ -337,7 +337,7 @@ input:not([type="checkbox"],[type="color"]), textarea, select, .box {
 }
 /* Reply board */
 .shell > .channels > header:has(> .title) { background: #369; min-height: 36px; }
-.channels > header:has(> .title)::before, .channels > header:has(> .title)::after { display: none; }
+.channels > header:has(> .title)::before, .channels > header:has(> .title)::after, .channels > header > .sky { display: none; }
 .channels > header > .title { text-shadow: none; }
 .channels .list { padding: 3px 5px; }
 .category, .members h3 { background: #ffcc99; color: #803600; padding-left: 4px; font: bold 12px Arial, sans-serif; text-transform: none; letter-spacing: normal; }

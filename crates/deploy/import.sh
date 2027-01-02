@@ -24,6 +24,8 @@ cd "$(dirname "$0")"
 DIR=$PWD
 . "$DIR/terms.sh"
 [ -f .env ] || die "There is no .env here yet: see compose.yml"
+# Docker would make it, and then it belongs to root.
+[ -d "$CUSTOM_DIR" ] || { mkdir -p "$CUSTOM_DIR" && chmod 755 "$CUSTOM_DIR"; }
 compose() { docker compose --profile old "$@"; }
 set_env() { # NAME VALUE, in .env
   if grep -q "^$1=" .env; then sed -i "s|^$1=.*|$1=$2|" .env; else printf '%s=%s\n' "$1" "$2" >> .env; fi
@@ -213,5 +215,6 @@ for one in $(sed -n 's/^\([A-Z][A-Z0-9_]*\)=..*/\1/p' "$work/env" | sort -u); do
   esac
 done
 say "Terms of Service"
-terms_bring "$work/terms.html"
+# Everything else is here by now, so this alone doesn't make it fail.
+terms_bring "$work/terms.html" || echo "  They can't be put in $CUSTOM_DIR: it isn't this user's. docs/server.md, \"Your Terms of Service\", says where yours go."
 say "Done. Start Purrlor again with: docker compose up -d (purrlor import does it by itself)"

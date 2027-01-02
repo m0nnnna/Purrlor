@@ -130,13 +130,13 @@ pub fn ActivityList() -> Element {
             loading.set(false);
         });
     });
-    let unseen = use_memo(move || {
+    let told = use_memo(move || {
         app.changed();
-        app.now().map_or(0, |client| client.unseen())
+        app.now().map_or(0, |client| client.unseen_told())
     });
     // Each time it is opened, the connection comes back, or something new is there.
     use_effect(move || {
-        unseen.read();
+        told.read();
         if (app.status)() == Status::Online {
             load.call(None);
         }

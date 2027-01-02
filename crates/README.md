@@ -36,7 +36,7 @@ node dev/mixed.mjs
 `cargo test` includes `core/tests/network.rs`, which cuts the network 1,000 times and takes about 40 seconds,
 and `core/tests/roles.rs`, which changes roles and channels at random and takes about 20. Who may do what is
 decided by `protocol/src/can.rs` alone, and `server/tests/roles.rs` tries to get around it.
-`dev/passkeys.mjs`, `screens`, `calls`, `streams`, `live`, `peers`, `import` and `switch` need `npm ci` in `apps/web`, for Playwright. `dev/screens.mjs` plays sixty-one stories with the real
+`dev/passkeys.mjs`, `screens`, `calls`, `streams`, `live`, `peers`, `import` and `switch` need `npm ci` in `apps/web`, for Playwright. `dev/screens.mjs` plays over seventy stories with the real
 screens (one of them needs Playwright's whole Chromium, since the headless shell shows no notifications); give it one's name to run only that, and `SHOTS=folder` for pictures. `dev/speed.mjs` measures the app
 against the plan's targets: run it on the full build, with nothing else going on.
 
@@ -51,7 +51,9 @@ times, such as a message or a post, may use it: `App::account` and `App::place` 
 answer from the server changes nothing, so it wakes nobody but who asked. And the large enums of the protocol are read by
 `protocol/src/tagged.rs`, since what serde makes for them was a tenth of the download. In `app.css`, no `:has()` near the
 root that says something about what is deep inside it (`.shell:has(> .members) .rail …`): the browser then looks at all of it
-again whenever a row is drawn, which cost up to 15 % of the frames when scrolling fast. An attribute does the same.
+again whenever a row is drawn, which cost up to 15 % of the frames when scrolling fast. An attribute does the same. And no `* + *`: with it the
+whole list of messages is looked at again for each one that comes into it, which cost three times the time for styles. `:where(:not(:first-child))`
+says the same. Nor does anything that moves all the time move a background: `transform` and `opacity` cost the page nothing.
 
 `dev/calls.mjs` makes real calls between browsers with made-up cameras and microphones, through the LiveKit of
 `dev/compose.yml`, which tells whatever server listens on port 57883: one run at a time.

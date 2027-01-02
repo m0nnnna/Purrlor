@@ -7,7 +7,7 @@ use purrlor_core::{Pending, Status, now, protocol::{Action, Answer, Code, Id, MA
 use serde_json::json;
 
 use crate::{
-    files, page::{self, use_page}, social::{Face, called, handle, use_social},
+    files, later::{Later, What}, page::{self, use_page}, social::{Face, called, handle, use_social},
     state::{Open, use_app}, ui::{Dialog, Icon}, upload::{Chosen, use_uploads_checked}, words,
 };
 
@@ -255,13 +255,13 @@ pub fn StoryViewer() -> Element {
     let open = use_memo(move || social.viewing.read().is_some());
     rsx! {
         if open() {
-            Showing {}
+            Later { what: What::Story }
         }
     }
 }
 
 #[component]
-fn Showing() -> Element {
+pub fn Showing() -> Element {
     let app = use_app();
     let social = use_social();
     let mut viewing = social.viewing;

@@ -654,6 +654,10 @@ check "newer ones too, with the next import" 'grep -q "old terms v2" "$TERMS"'
 echo "<main>new terms</main>" > "$TERMS"; echo "<main>old terms v3</main>" > "$WORK/old.html"
 bring "$WORK/old.html"; code=$?
 check "but never over what was written here" '[ $code -eq 0 ] && grep -q "new terms" "$TERMS" && grep -q "stay behind" <<<"$out"'
+touch "$WORK/taken"
+(export PURRLOR_CUSTOM_DIR="$WORK/taken"; bring "$WORK/old.html"; code=$?; [ $code -ne 0 ]); said=$?
+check "where they can't be put, it says so, and the import is done all the same" '[ $said -eq 0 ] && grep -A1 "^terms_bring" "$HERE/../deploy/import.sh" | grep -q "||"'
+check "the folder is made before Docker makes it, which would be root's" '[ "$(grep -n "mkdir -p \"\$CUSTOM_DIR\"" "$HERE/../deploy/import.sh" | cut -d: -f1)" -lt "$(grep -n "^compose create" "$HERE/../deploy/import.sh" | head -1 | cut -d: -f1)" ]'
 check "import.sh does this" 'grep -q "^terms_bring \"\$work/terms.html\"" "$HERE/../deploy/import.sh"'
 
 # --- and its settings ----------------------------------------------------------------------------

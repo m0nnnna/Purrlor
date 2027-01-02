@@ -1,8 +1,10 @@
 //! What begins with `/` in the box of a channel: something to do, or a way to write it.
+use std::time::Duration;
+
 use dioxus::prelude::*;
 use purrlor_core::protocol::{Action, Answer, Code, Id, MAX_BUG, MAX_DISPLAY, Permission, Query};
 
-use crate::{dms, everyone, state::{App, Ask, Open, may}, words};
+use crate::{dms, everyone, state::{App, Ask, Crowd, Open, may}, words};
 
 pub struct Command {
     pub name: &'static str,
@@ -175,7 +177,7 @@ pub fn run(at: Place, name: &'static str, rest: String) {
                 }
             }
             _ => {
-                let found = app.crowd(space).0.values().find(|member| member.name[1..] == *who || words::short(&member.name) == who).map(|member| member.account);
+                let found = everyone_in(app, space).await.0.values().find(|member| member.name[1..] == *who || words::short(&member.name) == who).map(|member| member.account);
                 let Some(account) = found else { return app.say_bad(format!("Nobody here is called {who}.")) };
                 let (action, done) = match name {
                     "kick" => (Action::MemberKick { space, account, reason: reason.into() }, "removed"),
@@ -189,12 +191,24 @@ pub fn run(at: Place, name: &'static str, rest: String) {
     });
 }
 
+/// Everyone in a Space. Right after it is opened they are still on their way, and nobody is to hear that there is no such person.
+async fn everyone_in(app: App, space: Id) -> Crowd {
+    for _ in 0..50 {
+        let crowd = app.crowd(space);
+        if app.now().is_none_or(|client| client.members_whole(space)) {
+            return crowd;
+        }
+        purrlor_core::sleep(Duration::from_millis(100)).await;
+    }
+    app.crowd(space)
+}
+
 /// Someone is told that they are invited, and can accept or decline.
 async fn invite(at: Place, who: &str) {
     let Place { app, space, .. } = at;
     let Some(place) = app.place(space) else { return };
     let Some(person) = dms::look_up(app, who).await else { return };
-    if app.crowd(space).0.values().any(|member| member.account == person.id) {
+    if everyone_in(app, space).await.0.values().any(|member| member.account == person.id) {
         return app.say(format!("{who} is in {} already.", place.space.name));
     }
     if app.settle(Action::MemberInvite { space, invite: Id::new(), name: person.name }).await {
