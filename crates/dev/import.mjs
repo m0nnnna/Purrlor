@@ -375,11 +375,11 @@ try {
   await page.getByRole('button', { name: 'I\'m 18 or older, continue' }).click();
   await page.locator('.line', { hasText: 'Nap?' }).getByText('2 people voted').waitFor();
   await page.mouse.move(680, 400);
-  for (let tries = 0; tries < 40 && !(await page.locator('.line .text', { hasText: 'Hello @luna' }).isVisible()); tries++) {
+  for (let tries = 0; tries < 40 && !(await page.locator('.line .text', { hasText: 'Hello @Moon' }).isVisible()); tries++) {
     await page.mouse.wheel(0, -400);
     await page.waitForTimeout(50);
   }
-  await page.locator('.line .text', { hasText: 'Hello @luna' }).waitFor();
+  await page.locator('.line .text', { hasText: 'Hello @Moon' }).waitFor();
   const shot = (what) => process.env.SHOTS && page.screenshot({ path: join(process.env.SHOTS, `import-${what}.png`) });
   await page.waitForTimeout(500);
   await shot('chat');

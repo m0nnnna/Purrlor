@@ -659,12 +659,15 @@ check "import.sh does this" 'grep -q "^terms_bring \"\$work/terms.html\"" "$HERE
 # --- and its settings ----------------------------------------------------------------------------
 
 mkdir -p "$WORK/came"
-printf '%s\n' MATRIX_MAX_UPLOAD_BYTES=104857600 'WATCH_MAX_VIDEOS="50"' PURRLOR_INSTANCE_NAME= PURRLOR_METRICS_TOKEN=hush MATRIX_BOT_PASSWORD=hush2 MATRIX_ALLOW_REGISTRATION=true > "$WORK/came/env"
+printf '%s\n' MATRIX_MAX_UPLOAD_BYTES=104857600 'WATCH_MAX_VIDEOS="50"' STREAM_MAX_HOURS=1.5 STREAM_MAX_LIVE=5000 STREAM_REPLAY_HOURS=often MATRIX_URL_PREVIEWS=[] OUTBOUND_PROXY=http://me:hush3@proxy.example:3128 DOH_SERVER=x PURRLOR_INSTANCE_NAME= PURRLOR_METRICS_TOKEN=hush MATRIX_BOT_PASSWORD=hush2 MATRIX_ALLOW_REGISTRATION=true > "$WORK/came/env"
 echo PURRLOR_DOMAIN=x.example > "$WORK/came/.env"
 sed -n -e '/^set_env() {/,/^env_here() {/p' -e '/^env_there() {/p' -e '/^say "Settings"/,/^say "Terms/p' "$HERE/../deploy/import.sh" | grep -v '^say ' > "$WORK/came/settings.sh"
 out="$(cd "$WORK/came" && work=$WORK/came sh -eu settings.sh 2>&1)"; code=$?
 check "what was set there is taken" '[ $code -eq 0 ] && grep -qx PURRLOR_UPLOAD_LIMIT=100 "$WORK/came/.env"'
-check "or at least named, and no secret is said" 'grep -q "WATCH_MAX_VIDEOS is set there. Nothing" <<<"$out" && grep -q "METRICS_TOKEN is set" <<<"$out" && grep -q "ALLOW_REGISTRATION is set there. What" <<<"$out" && ! grep -q "hush\|INSTANCE_NAME\|BOT" <<<"$out"'
+came() { grep -qxF "$1" "$WORK/came/.env"; }
+check "numbers that the server wouldn't start with are made to fit, or left" 'came PURRLOR_VIDEOS_MOST=50 && came PURRLOR_STREAM_HOURS=2 && came PURRLOR_STREAMS_MOST=100 && ! grep -q REPLAY_HOURS "$WORK/came/.env"'
+check "no previews stay none, and the proxy stays" 'came PURRLOR_LINK_PREVIEWS=off && came PURRLOR_PROXY=http://me:hush3@proxy.example:3128 && ! grep -q "_PROXY is set there\|PREVIEWS is set there" <<<"$out"'
+check "or at least named, and no secret is said" 'grep -q "DOH_SERVER is set there. Nothing" <<<"$out" && grep -q "METRICS_TOKEN is set" <<<"$out" && grep -q "ALLOW_REGISTRATION is set there. What" <<<"$out" && ! grep -q "hush\|INSTANCE_NAME\|BOT" <<<"$out"'
 
 # --- people --------------------------------------------------------------------------------------
 
