@@ -127,6 +127,7 @@ try {
     'They move.|public|f|f|f|0|1|0|Many colours|41', 'They move.|signed_in|f|f|f|0|0|0|A secret|0',
     'My very first post|public|f|f|f|2|2|2||0', 'Be careful|public|f|f|f|0|0|0||0',
     '|public|t|t|t|0|0|0||0', 'Look at this|public|t|t|f|0|0|0||0', 'Only for the café|space|f|f|f|0|0|0||0', 'Come by the café|space|f|f|f|0|0|0||0',
+    '|public|t|f|t|0|0|0||0',
   ].join('\n').split('\n'), 'posts and videos');
   same(`select s.name, p.text from posts p join spaces s on s.id = p.space and s.open_posts where p.open`, ['Cat Café|Come by the café'], 'what people outside a Space saw, and nothing from before that');
   same(`select warning || ': ' || text from posts where nsfw union all select text from messages where position('spoiler'::bytea in files) > 0`, ['spiders: Be careful', 'Look, a sunset'], 'what was covered there is covered here');
@@ -356,11 +357,11 @@ try {
   await page.getByRole('button', { name: 'I\'m 18 or older, continue' }).click();
   await page.locator('.line', { hasText: 'Nap?' }).getByText('2 people voted').waitFor();
   await page.mouse.move(680, 400);
-  for (let tries = 0; tries < 40 && !(await page.locator('.line .text', { hasText: 'Hello @luna' }).isVisible()); tries++) {
+  for (let tries = 0; tries < 40 && !(await page.locator('.line .text', { hasText: 'Hello @Moon' }).isVisible()); tries++) {
     await page.mouse.wheel(0, -400);
     await page.waitForTimeout(50);
   }
-  await page.locator('.line .text', { hasText: 'Hello @luna' }).waitFor();
+  await page.locator('.line .text', { hasText: 'Hello @Moon' }).waitFor();
   const shot = (what) => process.env.SHOTS && page.screenshot({ path: join(process.env.SHOTS, `import-${what}.png`) });
   await page.waitForTimeout(500);
   await shot('chat');

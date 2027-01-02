@@ -6423,8 +6423,23 @@ const parts = {
       await write(osier, text, 'Everyone');
       await post(osier, text).waitFor();
     }
+    // A video in a post goes on from the beginning, stops when it is scrolled away, and can be saved.
+    await choose(osier, 'Add pictures or videos', await clip('weaving', 3));
+    await osier.locator('.chosen li small').waitFor();
+    await write(osier, 'How it is done', 'Everyone');
+    const video = post(osier, 'How it is done').locator('.files video');
+    await video.waitFor();
+    assert.match(await post(osier, 'How it is done').getByRole('link', { name: /^Download weaving/ }).getAttribute('href'), /name=weaving/);
+    await osier.setViewportSize({ width: 1000, height: 420 });
+    await video.scrollIntoViewIfNeeded();
+    await video.evaluate((video) => ((video.muted = true), video.play()));
+    await eventually(() => video.evaluate((video) => video.loop && !video.paused), 'it plays');
+    await shot(osier, 'beside-video');
+    await osier.locator('.feed').evaluate((feed) => (feed.scrollTop = 0));
+    await eventually(() => video.evaluate((video) => video.paused), 'and stops out of sight');
+    await osier.setViewportSize({ width: 1280, height: 800 });
     await osier.getByRole('button', { name: 'Pictures' }).or(osier.getByRole('tab', { name: 'Pictures' })).or(osier.getByRole('link', { name: 'Pictures' })).first().click();
-    await eventually(async () => await osier.locator('.pictured img').count() === 2, 'two tiles');
+    await eventually(async () => await osier.locator('.pictured img').count() === 2 && await osier.locator('.pictured video').count() === 1, 'two pictures and a video');
     const [wide, high] = await osier.locator('.pictured').first().evaluate((tile) => [tile.offsetWidth, tile.offsetHeight]);
     assert(Math.abs(wide - high) < 2 && wide > 100, `a square: ${wide} by ${high}`);
     await shot(osier, 'beside-pictures');
