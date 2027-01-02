@@ -346,7 +346,7 @@ async fn emotes(db: PgPool) {
     let (space, emote) = (den.space, Id::new());
     let add = |emote, name: &str, media: &str| Action::EmoteAdd { space, emote, name: name.into(), media: media.into(), used: Used::Emote };
     assert_eq!(den.tofu.1.act(add(emote, "blep", &file.media)).await, Err(Code::Forbidden));
-    for bad in ["B", "Blep", "a b", "é_é", "<x>"] {
+    for bad in ["", "a:b", "a b", "é_é", "<x>"] {
         assert_eq!(den.mochi.1.act(add(Id::new(), bad, &file.media)).await, Err(Code::BadRequest), "{bad}");
     }
     let text = upload(&den.server, &den.mochi.0, b"not a picture").await;

@@ -581,7 +581,7 @@ try {
   await server.up();
   await eventually(async () => {
     if (await button(ada, 'Join the call').isVisible()) await button(ada, 'Join the call').click();
-    return ada.locator('.note', { hasText: 'Reload this page to join the call.' }).isVisible();
+    return ada.locator('.note', { hasText: 'Reload this page to join the call.' }).first().isVisible();
   }, 'it says what to do', 30);
   await ada.reload();
   await enter(ada, 'Lounge');

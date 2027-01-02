@@ -188,7 +188,7 @@ mod tests {
         let link = |who: &str, said: &str| format!("<a href=\"https://matrix.to/#/{who}\">{said}</a>");
         let html = format!("{} and {}: <img data-mx-emoticon src=\"mxc://purr.example/wave\" alt=\":Wave-Hi:\" title=\":Wave-Hi:\" height=\"32\" /> &amp; more", link("@mochi:purr.example", "@Mochi &lt;3"), link("@mochi:other.example", "@Mochi &lt;3"));
         let content = json!({ "body": "@Mochi <3 and @Mochi <3: :Wave-Hi: & more :nope: @room", "formatted_body": html, "m.mentions": { "room": true } });
-        assert_eq!(say(content), "@mochi and @mochi:other.example: <:wave_hi:ab12> & more :nope: @everyone");
+        assert_eq!(say(content), "@mochi and @mochi:other.example: <:Wave-Hi:ab12> & more :nope: @everyone");
         // One that didn't come along stays as it was written.
         assert_eq!(say(json!({ "body": ":hm:", "formatted_body": "<img data-mx-emoticon src='mxc://purr.example/hm' alt=':hm:'>" })), ":hm:");
         assert_eq!(say(json!({ "body": "mail@Mo", "formatted_body": link("@mo:purr.example", "@Mo") })), "mail@Mo");

@@ -88,7 +88,7 @@ try {
   assert(rules.includes('secret|Member|{}|{channel.see}') && rules.includes('secret|In #secret|{channel.see}|{}') && rules.includes('staff|Moderator|{channel.see}|{}') && rules.includes('announcements|Member|{}|{message.send}') && rules.includes('announcements|Moderator|{message.send}|{}'), rules.join('\n'));
   same(`select a.name, b.by, b.reason from bans b join accounts a on a.id = b.account`, [''], 'bans of people of other servers stay behind: they have other names now');
   const emote = server.sql('select media from emotes');
-  same(`select name, used from emotes`, ['wave_hi|emote'], 'what emotes are for');
+  same(`select name, used from emotes`, ['Wave-Hi|emote'], 'what emotes are for');
   same(`select name, by, used, hidden from server_emotes order by name`, ['moon|@mochi:cats.test|sticker|f', 'moon_2|@luna:cats.test|emote|f', 'rude|@luna:cats.test|both|t'], 'emotes for everyone: who had a name first keeps it');
   same(`select name from accounts where not may_share`, ['felix_cat'], 'who may not share any');
   same(`select a.name, b.text, b.color, g.place from badge_given g join badges b on b.id = g.badge join accounts a on a.id = g.account order by place`, ['mochi|OG|#00aa00|1', 'mochi|STAR|#ffaa00|2'], 'badges, and none that someone made up');
@@ -97,7 +97,7 @@ try {
   same(`select v.text, v.at < m.edited_at from message_versions v join messages m on m.id = v.message`, ['Thank you!|t'], 'what was said before it was edited');
   const texts = server.sql(`select m.by || ': ' || case when m.deleted then '(deleted)' else replace(left(m.text, 60), E'\\n', ' / ') end || case when m.edited then ' (edited)' else '' end || case when m.reply is null then '' else ' (reply)' end || case when m.thread is null then '' else ' (thread)' end || case when m.files is null then '' else ' (file)' end || case when m.pinned then ' (pinned)' else '' end from messages m join channels c on c.id = m.channel where c.name = 'general' order by m.n`).split('\n');
   assert.deepEqual(texts, [
-    `@mochi:cats.test: Hello @luna <:wave_hi:${emote}> **welcome**`.slice(0, '@mochi:cats.test: '.length + 60) + ' (pinned)',
+    `@mochi:cats.test: Hello @luna <:Wave-Hi:${emote}> **welcome**`.slice(0, '@mochi:cats.test: '.length + 60) + ' (pinned)',
     '@luna:cats.test: Thank you so much! (edited) (reply)',
     '@felix_cat:cats.test: First in the thread (thread)',
     '@luna:cats.test: Second in the thread (reply) (thread)',
