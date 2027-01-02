@@ -232,7 +232,7 @@ try {
   const stays = () => {
     same(`select a.name, b.name from blocks k join accounts a on a.id = k.account join accounts b on b.id = k.blocked order by 1`, ['luna|nova', 'mochi|luna'], 'but who was blocked here is blocked');
     same(`select a.name, p.name from follows f join accounts a on a.id = f.account join accounts p on p.id = f.person`, ['ghost|mochi'], 'and follows nobody who did that');
-    same(`select name from accounts where public_page`, ['luna'], 'and a page that was switched off here is off');
+    same(`select name from accounts where public_page and not page_shut`, ['luna'], 'and a page that was switched off here is off');
   };
   stays();
   assert.match(third.said, /-1  ended by a block made here/);
@@ -242,7 +242,7 @@ try {
   server.sql(`delete from blocks where not brought; update accounts set public_page = true where name = 'mochi'`);
   const fifth = bring('again');
   assert.equal(fifth.said.slice(fifth.said.indexOf('accounts ')), first.said.slice(first.said.indexOf('accounts ')), 'without those it is all as the first time');
-  same(`select name from accounts where public_page order by 1`, ['luna', 'mochi'], 'and a page that was switched on again is on');
+  same(`select name from accounts where public_page and not page_shut order by 1`, ['luna', 'mochi'], 'and a page that was switched on again is on');
   server.set({ PURRLOR_OLD_APP: 'on' });
   told('people did something, and that stops it, or stays where it has to');
 
