@@ -683,6 +683,19 @@ async fn emotes_are_on_pages_too(db: PgPool) {
     for wrong in [link(&song), line(Stroke::Emotes, None), line(Stroke::Dots, Some(paw.clone()))] {
         assert_eq!(mochi.no(page_of(vec![wrong])).await, Code::BadRequest);
     }
+    // Those in its texts come along if they are one's own to use, and stay after they are gone from there.
+    let written = |file: &File| page_of(vec![PageBlock::Text { title: String::new(), side: Side::Left, text: format!("I nap <:nap:{}>", hash_of(&file.media)) }]);
+    let (nap, theirs) = (upload(&server, &mochi.token, &png(32, 32, 7)).await, upload(&server, &luna.token, &png(32, 32, 8)).await);
+    mochi.ok(written(&nap)).await;
+    assert!(luna.live.address(&nap.media).await.is_none());
+    let emote = Id::new();
+    mochi.ok(Action::EmoteShare { emote, name: "nap".into(), media: nap.media.clone(), used: Default::default() }).await;
+    mochi.ok(written(&nap)).await;
+    mochi.ok(Action::EmoteUnshare { emote }).await;
+    mochi.ok(written(&nap)).await;
+    assert!(luna.live.address(&nap.media).await.is_some());
+    mochi.ok(written(&theirs)).await;
+    assert!(mochi.live.address(&theirs.media).await.is_none());
 }
 
 #[sqlx::test]

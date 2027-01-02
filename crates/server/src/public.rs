@@ -248,6 +248,11 @@ async fn shown(app: &App, db: &mut PgConnection, name: &str) -> Result<PublicPro
     files.files(&banner, &query);
     pinned.iter().for_each(|post| files.post(post));
     files.files(page.files().chain(style.as_deref().and_then(PageStyle::picture)), &query);
+    let written = pages::emotes_of(&page);
+    if !written.is_empty() {
+        let shown: Vec<String> = sqlx::query_scalar("select hash from profile_media where account = $1 and hash = any($2) and not members").bind(person.account.0).bind(written).fetch_all(&mut *db).await?;
+        files.add(&shown.iter().map(|hash| app.media_name(hash)).collect::<Vec<_>>(), &query);
+    }
     for block in &page.0 {
         if let PageBlock::Friends { people, .. } = block {
             for friend in people {
