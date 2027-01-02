@@ -38,7 +38,7 @@ impl Test {
         test.take(FromServer::Snapshot {
             log: LogId::Account(test.account),
             at: Position { epoch: 1, n: 1 },
-            state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![test.space], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![], order: vec![], previews: Previews::default() },
+            state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![test.space], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![], order: vec![], previews: Previews::default(), away: BTreeMap::new() },
         });
         test.snapshot(1, 10);
         test
@@ -79,7 +79,7 @@ impl Test {
     fn answer_open(&mut self, at: i64, joined: bool, messages: Vec<Message>) -> i64 {
         let out = self.engine.outgoing();
         let Some(FromApp::Open { id, have, .. }) = out.iter().find(|frame| matches!(frame, FromApp::Open { .. })) else { panic!("{out:?}") };
-        self.take(FromServer::Opened { id: *id, channel: self.channel, at, joined, messages });
+        self.take(FromServer::Opened { id: *id, channel: self.channel, at, joined, messages, pins: Some(2) });
         *have
     }
 
@@ -325,7 +325,7 @@ fn someone_else_signing_in_finds_nothing() {
     let account = Account { id: Id::new(), name: "@luna:purr.example".into() };
     assert!(test.engine.store.place(test.space).unwrap().is_some());
     let previews = Previews { show: LinksAs::Links, dms: true };
-    test.take(FromServer::Snapshot { log: LogId::Account(account.id), at: Position { epoch: 1, n: 1 }, state: Snapshot::Account { account, spaces: vec![], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![], order: vec![], previews } });
+    test.take(FromServer::Snapshot { log: LogId::Account(account.id), at: Position { epoch: 1, n: 1 }, state: Snapshot::Account { account, spaces: vec![], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![], order: vec![], previews, away: BTreeMap::new() } });
     assert_eq!(test.engine.store.previews().unwrap(), previews, "but what they chose themselves");
     assert!(test.engine.store.spaces().unwrap().is_empty() && test.shown().is_empty());
     assert!(test.engine.store.place(test.space).unwrap().is_none());
@@ -380,13 +380,30 @@ fn closing_and_opening_quickly_leaves_no_hole() {
     test.engine.open(space, channel).unwrap();
     let opens: Vec<u64> = test.engine.outgoing().iter().filter_map(|frame| if let FromApp::Open { id, .. } = frame { Some(*id) } else { None }).collect();
     // The answer to the first. The server has stopped sending the channel since, so 11 comes without its message.
-    test.take(FromServer::Opened { id: opens[0], channel, at: 10, joined: true, messages: vec![] });
+    test.take(FromServer::Opened { id: opens[0], channel, at: 10, joined: true, messages: vec![], pins: None });
     test.batch(11, 11, vec![]);
     // Cut before the answer to the second. Next time, 11 has to be asked for.
     test.greet();
     test.batch(12, 11, vec![]);
     assert_eq!(test.answer_open(11, true, vec![message(11, "in between")]), 10);
     assert_eq!(test.shown(), ["in between"]);
+}
+
+#[test]
+fn pins_are_counted() {
+    let mut test = Test::new();
+    let pinned = message(10, "on the wall");
+    let id = pinned.id;
+    test.open(10, true, vec![pinned]);
+    let count = |test: &Test| test.engine.pins.get(&test.channel).copied();
+    assert_eq!(count(&test), Some(2));
+    let channel = test.channel;
+    test.batch(11, 11, vec![event(11, Some(channel), Change::MessagePinned { id, pinned: true })]);
+    // Said again, it is the same one.
+    test.batch(11, 11, vec![event(11, Some(channel), Change::MessagePinned { id, pinned: true })]);
+    assert_eq!(count(&test), Some(3));
+    test.batch(12, 12, vec![event(12, Some(channel), Change::MessageDeleted { id, thread: None })]);
+    assert_eq!(count(&test), Some(2), "a pinned one that is deleted isn't any more");
 }
 
 #[test]
@@ -550,14 +567,14 @@ fn a_space_on_its_way_is_known() {
     let account = |n, spaces| FromServer::Snapshot {
         log: LogId::Account(test.account),
         at: Position { epoch: 1, n },
-        state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces, levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![], order: vec![], previews: Previews::default() },
+        state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces, levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![], order: vec![], previews: Previews::default(), away: BTreeMap::new() },
     };
     let (two, one) = (account(2, vec![space, other]), account(3, vec![space]));
     test.take(two);
     assert_eq!(known(&test), (false, true));
     test.take(one);
     assert_eq!(known(&test), (false, false));
-    let both = FromServer::Snapshot { log: LogId::Account(test.account), at: Position { epoch: 1, n: 4 }, state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![other], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![], order: vec![], previews: Previews::default() } };
+    let both = FromServer::Snapshot { log: LogId::Account(test.account), at: Position { epoch: 1, n: 4 }, state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![other], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![], order: vec![], previews: Previews::default(), away: BTreeMap::new() } };
     test.take(both);
     assert_eq!(known(&test), (false, true));
     test.take(FromServer::Gone { log: LogId::Space(other) });
@@ -779,7 +796,7 @@ fn levels_and_mentions_are_kept() {
     assert_eq!(test.engine.store.unread().unwrap().get(&space), Some(&(1, 1)));
 
     // A level shows at once, before the server has it. A channel goes by its Space until it has its own.
-    assert_eq!((badge(&test).level, badge(&test).chosen), (Level::Mentions, None));
+    assert_eq!((badge(&test).level, badge(&test).chosen), (Level::All, None));
     test.engine.act(Action::NotifyLevel { space, channel: None, level: Some(Level::Nothing) }, 1).unwrap();
     assert_eq!((badge(&test).level, badge(&test).chosen), (Level::Nothing, None));
     assert!(test.engine.store.unread().unwrap().is_empty(), "nothing is heard of");
@@ -796,7 +813,7 @@ fn levels_and_mentions_are_kept() {
     test.take(FromServer::Batch { log, epoch: 1, from: 2, to: 2, events, counts: BTreeMap::new() });
     assert_eq!(badge(&test).chosen, None);
     // A snapshot says them all.
-    let state = Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![space], levels: vec![LevelSet { space, channel: Some(channel), level: Level::Mentions }], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![], order: vec![], previews: Previews::default() };
+    let state = Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![space], levels: vec![LevelSet { space, channel: Some(channel), level: Level::Mentions }], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![], order: vec![], previews: Previews::default(), away: BTreeMap::new() };
     test.take(FromServer::Snapshot { log, at: Position { epoch: 1, n: 3 }, state });
     assert_eq!((badge(&test).level, test.engine.store.level(space).unwrap()), (Level::Mentions, None));
 }
@@ -1061,7 +1078,7 @@ fn what_someone_covers_for_themselves_is_known() {
     let event = event(2, None, Change::NsfwMine { id: post, nsfw: false });
     test.take(FromServer::Batch { log: mine, epoch: 1, from: 2, to: 2, events: vec![event], counts: BTreeMap::new() });
     assert!(test.engine.store.nsfw_mine().unwrap().is_empty());
-    test.take(FromServer::Snapshot { log: mine, at: Position { epoch: 1, n: 9 }, state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![test.space], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![post], saved: vec![], reminders: vec![], order: vec![], previews: Previews::default() } });
+    test.take(FromServer::Snapshot { log: mine, at: Position { epoch: 1, n: 9 }, state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![test.space], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![post], saved: vec![], reminders: vec![], order: vec![], previews: Previews::default(), away: BTreeMap::new() } });
     assert_eq!(test.engine.store.nsfw_mine().unwrap(), [post]);
 }
 
@@ -1101,7 +1118,7 @@ fn who_is_blocked_is_known() {
     test.engine.act(Action::PersonBlock { account: luna.id, blocked: false }, 1).unwrap();
     assert!(test.engine.store.blocked().unwrap().is_empty(), "at once");
     test.take(told(3, true));
-    test.take(FromServer::Snapshot { log: mine, at: Position { epoch: 1, n: 9 }, state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![test.space], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![], order: vec![], previews: Previews::default() } });
+    test.take(FromServer::Snapshot { log: mine, at: Position { epoch: 1, n: 9 }, state: Snapshot::Account { account: Account { id: test.account, name: ME.into() }, spaces: vec![test.space], levels: vec![], security: vec![], blocked: vec![], nsfw: vec![], saved: vec![], reminders: vec![], order: vec![], previews: Previews::default(), away: BTreeMap::new() } });
     assert!(test.engine.store.blocked().unwrap().is_empty());
 }
 

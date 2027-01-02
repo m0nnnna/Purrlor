@@ -178,6 +178,11 @@ pub fn day_name(day: i64, today: i64) -> String {
     }
 }
 
+/// `Saturday 10 October 2026 at 14:05`
+pub fn whole(at: i64) -> String {
+    format!("{} at {}", day_name(day(at), i64::MIN / 2), clock(at))
+}
+
 /// `Today at 14:05`
 pub fn moment(at: i64, now: i64) -> String {
     format!("{} at {}", day_name(day(at), day(now)), clock(at))

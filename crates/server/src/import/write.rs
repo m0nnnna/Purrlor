@@ -16,7 +16,7 @@ use serde_json::Value;
 use sqlx::{PgConnection, types::Uuid};
 
 use super::{Files, Kept, Tally, again, id, old::{self, Event, RULES, Room, World, text}, say::{self, Words}, uuid};
-use crate::{App, calendar, drafts, error::{Error, Result}, media, pages};
+use crate::{App, calendar, drafts, error::{Error, Result}, media, pages, posts};
 
 pub const EMOTES: &str = "im.ponies.room_emotes";
 pub const LIBRARY: &str = "xyz.nekous.emote_library";
@@ -299,6 +299,7 @@ impl<'a> Writer<'a> {
         // Before those go: a report of no Space is one for the admins.
         sqlx::query("delete from reports using old_spaces where old_spaces.space = reports.space").execute(&mut *self.db).await?;
         sqlx::query("delete from reports where brought").execute(&mut *self.db).await?;
+        sqlx::query("delete from activity using old_spaces where old_spaces.space = activity.invited and activity.home is null").execute(&mut *self.db).await?;
         sqlx::query("delete from spaces using old_spaces where old_spaces.space = spaces.id").execute(&mut *self.db).await?;
         let people: Vec<Uuid> = self.people.values().map(|(id, _)| id.0).collect();
         for table in ["posts", "follows", "commission_waits", "commission_agreed", "profile_media", "profiles", "guestbook", "old_data", "statuses", "saved", "reminders", "hearing", "feed_pictures", "post_mutes", "server_emotes", "badge_given", "page_drafts", "draft_media", "old_links"] {
@@ -337,7 +338,7 @@ impl<'a> Writer<'a> {
         self.notes.add("blocked words", "more than a Space can have", words.len().saturating_sub(MAX_WORDS));
         words.truncate(MAX_WORDS);
         sqlx::query("insert into spaces (id, name, owner, description, public, words, icon, open_posts) values ($1, $2, $3, $4, $5, $6, $7, $8)")
-            .bind(space.0).bind(named).bind(owner).bind(self.cut(text(room.set("m.room.topic"), &["topic"]), 1000, "topics")).bind(room.public).bind(words).bind(self.picture(&room.set("m.room.avatar")["url"]).as_ref().map(File::hash)).bind(open_since(room).is_some_and(|_| room.public)).execute(&mut *self.db).await?;
+            .bind(space.0).bind(&named).bind(owner).bind(self.cut(text(room.set("m.room.topic"), &["topic"]), 1000, "topics")).bind(room.public).bind(words).bind(self.picture(&room.set("m.room.avatar")["url"]).as_ref().map(File::hash)).bind(open_since(room).is_some_and(|_| room.public)).execute(&mut *self.db).await?;
         self.log(LogId::Space(space), 0).await?;
 
         let roles = self.roles(space, room).await?;
@@ -365,7 +366,18 @@ impl<'a> Writer<'a> {
         }
         for event in room.all("m.room.member").into_iter().filter(|event| event.content["membership"] == "invite") {
             let who = event.key.as_deref().unwrap_or_default();
-            self.note("open invitations", if self.local(who).is_some() { "nobody is invited by name here: send them a link" } else { self.missing(who) });
+            self.tally.found("open invitations", 1);
+            let Some(person) = self.local(who) else {
+                self.tally.left("open invitations", self.missing(who));
+                continue;
+            };
+            let (by, invite) = (self.local(&event.by).unwrap_or(owner), uuid(&event.id));
+            sqlx::query("insert into invites (id, space, account, person, uses) values ($1, $2, $3, $4, 1)").bind(invite).bind(space.0).bind(by).bind(person).execute(&mut *self.db).await?;
+            if posts::invited(self.db, Id(person), Id(by), Id(invite), space, &named, None, event.at).await?.is_none() {
+                self.tally.left("open invitations", "from someone they block");
+            } else {
+                self.tally.0.entry("open invitations").or_default().here += 1;
+            }
         }
         for event in room.all("m.room.member").into_iter().filter(|event| event.content["membership"] == "ban") {
             self.tally.found("bans", 1);

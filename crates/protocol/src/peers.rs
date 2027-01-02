@@ -225,7 +225,7 @@ pub enum PeerAsk {
     /// The asked server's own people by a part of what they are called. Who looks for them isn't said.
     Find { text: String },
     /// The asked server's public Spaces, as an app gets them. Who looks for them isn't said.
-    Spaces { #[serde(default)] text: String },
+    Spaces { #[serde(default)] text: String, #[serde(default)] skip: u32 },
     /// How to show some of the asked server's own people, at most 100. Answered like `find`.
     Faces { names: Vec<String> },
     /// The asked server's own emotes and badges for everyone. Answered like an app, without what is about one person.
@@ -261,6 +261,10 @@ pub enum Told {
     },
     /// Someone this account waits for takes commissions again.
     Open { account: Id, by: Person, at: i64 },
+    /// This account was invited to a Space of the server that tells.
+    Invited { account: Id, invite: Id, space: Id, name: String, by: Account, at: i64 },
+    /// Such an invite is off: declined, or withdrawn.
+    Uninvited { account: Id, invite: Id },
     /// A moderator wants this person in another voice channel.
     Move { account: Id, space: Id, channel: Id },
     /// How its own people are that are in Spaces here.

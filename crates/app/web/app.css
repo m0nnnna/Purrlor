@@ -212,6 +212,11 @@ body[data-tour] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
 .channels .title { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 40px; }
 .channels .title h2 { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .channels .list { flex: 1; overflow-y: auto; padding: 8px; }
+.channels .about { padding: 2px 8px 8px; color: var(--faint); }
+.channels .about:empty { display: none; }
+.channels .about p { display: -webkit-box; margin: 0 0 4px; overflow: hidden; overflow-wrap: anywhere; font-size: 13px; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+.channels .about small { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.channels .about .icon { width: 13px; height: 13px; }
 .category, .channel { display: flex; align-items: center; position: relative; }
 .channel { flex-wrap: wrap; }
 .category { margin-top: 12px; color: var(--faint); font-size: 13px; font-weight: 600; }
@@ -338,7 +343,11 @@ time { font: 12px/1.4 var(--mono); color: var(--faint); }
 .members > input { width: auto; margin: 10px 10px 0; min-height: 36px; }
 .members .list { flex: 1; overflow-y: auto; padding: 10px; }
 .members section { margin-bottom: 14px; }
-.members h3 { display: flex; justify-content: space-between; padding: 0 6px 4px; color: var(--faint); }
+.members h3 { padding: 0 6px 4px; color: var(--faint); }
+.members h3 button { display: flex; align-items: center; gap: 4px; width: 100%; font: inherit; color: inherit; letter-spacing: inherit; text-transform: inherit; text-align: start; }
+.members h3 span { margin-inline-start: auto; }
+.members h3 .icon { width: 12px; height: 12px; }
+.members h3 [aria-expanded="false"] .icon { transform: rotate(-90deg); }
 .member { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 40px; padding: 0 6px; }
 .member:hover { background: var(--raised); }
 .member .name { flex: 1; font-weight: 400; }
@@ -441,6 +450,12 @@ time { font: 12px/1.4 var(--mono); color: var(--faint); }
 .sound { display: grid; gap: 4px; width: min(360px, 100%); }
 .sound span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--soft); }
 audio { width: min(360px, 100%); height: 40px; }
+.kept { position: relative; max-width: 100%; }
+.keep { position: absolute; inset: 6px 6px auto auto; display: grid; place-items: center; width: 36px; height: 36px; background: rgb(0 0 0 / 0.68); color: #fff; }
+.sound .keep { position: static; width: 32px; height: 32px; background: none; color: var(--soft); }
+.sound.kept { grid-template-columns: minmax(0, 1fr) 32px; align-items: center; }
+.sound.kept audio { grid-row: 2; grid-column: 1 / -1; }
+.later + .keep { inset: auto 8px 8px auto; background: none; color: var(--soft); }
 .download { display: flex; align-items: center; gap: 10px; width: min(360px, 100%); min-height: 52px; padding: 6px 12px; background: var(--panel); border: 1px solid var(--line); text-decoration: none; }
 .download span { flex: 1; min-width: 0; }
 .download b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
@@ -537,11 +552,22 @@ audio { width: min(360px, 100%); height: 40px; }
 .tile > .loud { position: absolute; inset: auto 0 0 auto; display: flex; align-items: center; gap: 6px; padding: 2px 8px; background: rgb(0 0 0 / 0.68); color: #fff; }
 .tile > .loud input { width: 90px; accent-color: #fff; }
 .tiles[data-large] > .tile:not([data-big]) > .loud { display: none; }
+/* How loud someone is stands beside them: for who has a mouse, once it is there. */
+.tile > .loud.person { inset: 6px auto auto 6px; max-width: calc(100% - 12px); }
+.tile:has(> .person) > footer { max-width: 100%; }
+.tile > .person input { min-width: 0; flex: 0 1 90px; }
+@media (hover: hover) {
+  .tile > .person { opacity: 0; }
+  .tile:is(:hover, :focus-within) > .person { opacity: 1; }
+  .tiles[data-large] > .tile:not([data-big]) > .loud.person { display: flex; }
+}
 .tile > .whole { position: absolute; inset: 6px 6px auto auto; background: rgb(0 0 0 / 0.6); color: #fff; }
 .controls { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; padding: 0 10px 10px; }
 .controls .plain { width: 44px; height: 42px; background: var(--raised); color: var(--soft); }
 .controls .plain[data-off] { color: var(--danger); }
 .controls .plain[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+.controls .menu-at { align-self: stretch; margin-inline-start: -6px; }
+.controls .menu { inset-block: auto 100%; inset-inline: auto 0; }
 .controls .leave { display: flex; align-items: center; gap: 8px; min-height: 42px; padding: 0 16px; background: var(--danger); color: var(--bg); font-weight: 600; }
 input[type="range"] { min-height: 0; padding: 0; background: none; border: 0; accent-color: var(--accent); }
 
@@ -908,6 +934,7 @@ figure.block > :is(a, button) .picture { margin: 0 auto; }
 
 .activity .happened { display: flex; align-items: flex-start; gap: 10px; padding: 12px 6px; border-bottom: 1px solid var(--line); color: inherit; text-decoration: none; }
 .activity .happened:hover { background: var(--raised); }
+.activity .answer { padding: 0 6px 12px 52px; }
 .activity li[data-new] { background: var(--own); }
 .activity .happened > span:not(.avatar, .dot) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .activity small { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
@@ -1191,6 +1218,11 @@ video.preview { display: block; width: 100%; max-height: 32vh; aspect-ratio: 16 
 .choices button { display: grid; place-items: center; width: 46px; height: 46px; font-size: 22px; }
 .choices button:hover { background: var(--high); }
 .choices .emote { width: 30px; height: 30px; }
+.plain.counted { grid-auto-flow: column; gap: 3px; width: auto; min-width: 34px; padding: 0 6px; }
+.how-many { font-size: 11px; color: var(--accent); }
+.who-did { display: flex; flex-wrap: wrap; gap: 6px; }
+.who-did .person { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px 2px 2px; border-radius: 99px; color: inherit; text-decoration: none; }
+.who-did .person:hover { background: var(--raised); }
 .things .what { display: grid; place-items: center; width: 34px; font-size: 20px; }
 .replies { display: inline-flex; flex-wrap: wrap; align-items: center; justify-self: start; gap: 8px; min-height: 32px; margin-top: 4px; padding: 0 10px; color: var(--faint); font-size: 13px; border: 1px solid var(--line); }
 .replies:hover { background: var(--raised); }
@@ -1710,7 +1742,7 @@ button.nsfw:is(:hover, [aria-pressed="true"]) { border-color: var(--danger); bac
 .day-box[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--accent); }
 .day-box span { overflow: hidden; padding: 0 4px; background: var(--high); font-size: 11px; line-height: 17px; text-overflow: ellipsis; white-space: nowrap; }
 .day-box small { font-size: 11px; }
-.choices { display: grid; gap: 8px; }
+.choices.audience { display: grid; gap: 8px; }
 .due { position: fixed; inset: auto 16px calc(16px + env(safe-area-inset-bottom)) auto; z-index: 20; display: grid; gap: 8px; width: min(340px, calc(100vw - 32px)); }
 .due .card { display: grid; gap: 6px; padding: 12px 14px; background: var(--high); border: 1px solid var(--accent); overflow-wrap: anywhere; }
 
@@ -1738,9 +1770,14 @@ button.nsfw:is(:hover, [aria-pressed="true"]) { border-color: var(--danger); bac
 /* Emoji and stickers, what someone does, code, and what was said before. */
 .picker { flex-direction: column; flex-wrap: nowrap; width: min(360px, calc(100% - 32px)); max-height: min(380px, 60vh); overflow: hidden; }
 .picker > .choices:not(.lately) { overflow-y: auto; }
-.picker .tabs { flex: none; padding: 0; }
+.picker .tabs { display: flex; flex: none; width: auto; padding: 0; background: none; border: 0; border-bottom: 1px solid var(--line); }
+.picker .tabs button { width: auto; padding: 8px 14px; }
+.picker .tabs button[aria-selected="true"] { box-shadow: inset 0 -2px var(--accent); }
 .picker .choices button { width: 38px; height: 38px; }
 .lately { flex: none; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+.choices.sourced h4 { width: 100%; grid-column: 1 / -1; margin: 6px 0 0; color: var(--faint); font-size: 12px; overflow-wrap: anywhere; }
+.choices.sourced p { margin: 6px; }
+.picker > input[type="search"] { flex: none; width: 100%; }
 .emoji-box { display: flex; flex-direction: column; gap: 6px; min-height: 120px; max-height: 300px; overflow: hidden; }
 .emoji-box:empty::before { content: "Loading…"; color: var(--soft); }
 .emoji-box input { flex: none; width: 100%; }

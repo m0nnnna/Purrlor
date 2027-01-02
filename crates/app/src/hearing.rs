@@ -75,10 +75,10 @@ impl Sounds {
         }
     }
 
-    /// Something came. Only messages are heard, and only one of several that come at once.
+    /// Something came. Only messages are heard, each of them, and only one of several that come at once.
     pub fn came(app: App, notices: &[Notice]) {
         let sounds = Self::of(app);
-        if sounds.received && !(sounds.away && *app.looking.peek()) && notices.iter().any(|notice| !notice.quiet && notice.url.starts_with("/s/")) {
+        if sounds.received && !(sounds.away && *app.looking.peek()) && notices.iter().any(|notice| notice.url.starts_with("/s/") && (notice.message.is_some() || !notice.quiet)) {
             sounds.play(true);
         }
     }

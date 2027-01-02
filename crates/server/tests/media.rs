@@ -262,7 +262,7 @@ async fn a_spaces_picture(db: PgPool) {
     den.server.app.tidy().await.unwrap();
     let outsider = den.server.sign_up("luna").await;
     let (mut luna, _) = den.server.hello(&outsider, &[], 0).await;
-    let Answer::Spaces { spaces, .. } = luna.get(Query::Spaces { text: String::new(), elsewhere: false }).await.unwrap() else { panic!() };
+    let Answer::Spaces { spaces, .. } = luna.get(Query::Spaces { text: String::new(), elsewhere: false, server: None, skip: 0 }).await.unwrap() else { panic!() };
     assert_eq!(spaces[0].0.icon.as_ref(), Some(&first.media));
     assert!(luna.address(&first.media).await.is_some());
 
@@ -346,7 +346,7 @@ async fn emotes(db: PgPool) {
     let (space, emote) = (den.space, Id::new());
     let add = |emote, name: &str, media: &str| Action::EmoteAdd { space, emote, name: name.into(), media: media.into(), used: Used::Emote };
     assert_eq!(den.tofu.1.act(add(emote, "blep", &file.media)).await, Err(Code::Forbidden));
-    for bad in ["B", "Blep", "a b", "é_é", "<x>"] {
+    for bad in ["", "a:b", "a b", "é_é", "<x>"] {
         assert_eq!(den.mochi.1.act(add(Id::new(), bad, &file.media)).await, Err(Code::BadRequest), "{bad}");
     }
     let text = upload(&den.server, &den.mochi.0, b"not a picture").await;

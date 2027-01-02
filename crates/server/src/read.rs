@@ -58,11 +58,12 @@ pub async fn account(app: &App, db: &mut PgConnection, who: &Who, spaces: &[Id])
     let reminders = crate::calendar::reminders(db, who.account).await?;
     let order: Option<Vec<Uuid>> = sqlx::query_scalar("select spaces from space_order where account = $1").bind(who.account.0).fetch_optional(&mut *db).await?;
     let previews = crate::embed::chosen(db, who.account).await?;
+    let away: Vec<(Uuid, i64)> = sqlx::query_as("select space, n from dm_away where account = $1").bind(who.account.0).fetch_all(&mut *db).await?;
     let saved = saved.into_iter().map(Id).collect();
     let nsfw = nsfw.into_iter().map(Id).collect();
     let blocked = blocked.into_iter().map(|(id, name)| Account { id: Id(id), name: app.full_name(&name) }).collect();
     let security = notes.into_iter().map(|(n, at, what, session)| SecurityNote { n, at, what, session: session.map(Id) }).collect();
-    Ok(Snapshot::Account { account: Account { id: who.account, name: who.name.clone() }, spaces: spaces.to_vec(), levels, security, blocked, nsfw, saved, reminders, order: order.into_iter().flatten().map(Id).collect(), previews })
+    Ok(Snapshot::Account { account: Account { id: who.account, name: who.name.clone() }, spaces: spaces.to_vec(), levels, security, blocked, nsfw, saved, reminders, order: order.into_iter().flatten().map(Id).collect(), previews, away: away.into_iter().map(|(space, n)| (Id(space), n)).collect() })
 }
 
 /// A Space's roles and channels.

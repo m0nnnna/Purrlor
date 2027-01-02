@@ -117,6 +117,10 @@ pub async fn items(app: &App, peer: &Peer, part: &[(String, Id)]) -> Result<Vec<
     outside(app, &mut db, peer, &mut there).await?;
     // It would leave what it has as it was, which may be for more people.
     there.retain(|post| post.audience != Audience::SignedIn || peer.knows(SIGNED_IN));
+    // Reposted before it was made so.
+    if !peer.knows(SIGNED_IN) {
+        there.iter_mut().for_each(|post| post.original = post.original.take().filter(|original| original.audience != Audience::SignedIn));
+    }
     // Only an ID, which says nothing to a server that never had it.
     let gone = asked.into_iter().filter(|id| !there.iter().any(|post| post.id.0 == *id)).map(|id| News::PostGone { id: Id(id) }).collect::<Vec<_>>();
     news.extend(there.into_iter().rev().map(|post| News::Post(Box::new(post))));

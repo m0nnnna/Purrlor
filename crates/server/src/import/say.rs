@@ -2,7 +2,7 @@
 //! written anything.
 use std::collections::HashMap;
 
-use purrlor_protocol::{is_emote_name, text::{self as new, Block, Span}};
+use purrlor_protocol::{is_emote_name, text::{self as new, Block, Span}, MAX_EMOTE_NAME};
 use serde_json::Value;
 
 use super::old::text;
@@ -65,8 +65,8 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
 
 /// A name an emote can have here.
 pub fn emote_name(name: &str) -> String {
-    let mut fine: String = name.trim_matches(':').to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).take(32).collect();
-    while fine.len() < 2 {
+    let mut fine: String = name.trim_matches(':').chars().map(|c| if c.is_ascii_alphanumeric() || "_+-".contains(c) { c } else { '_' }).take(MAX_EMOTE_NAME).collect();
+    if fine.is_empty() {
         fine.push('_');
     }
     debug_assert!(is_emote_name(&fine));
@@ -430,7 +430,7 @@ mod tests {
         let link = |who: &str, said: &str| format!("<a href=\"https://matrix.to/#/{who}\">{said}</a>");
         let html = format!("{} and {}: <img data-mx-emoticon src=\"mxc://purr.example/wave\" alt=\":Wave-Hi:\" title=\":Wave-Hi:\" height=\"32\" /> &amp; more", link("@mochi:purr.example", "@Mochi &lt;3"), link("@mochi:other.example", "@Mochi &lt;3"));
         let content = json!({ "body": "@Mochi <3 and @Mochi <3: :Wave-Hi: & more :nope: @room", "formatted_body": html, "m.mentions": { "room": true } });
-        assert_eq!(say(content), "@mochi and @mochi:other.example: <:wave_hi:ab12> & more :nope: @everyone");
+        assert_eq!(say(content), "@mochi and @mochi:other.example: <:Wave-Hi:ab12> & more :nope: @everyone");
         // One that didn't come along stays as it was written.
         assert_eq!(say(json!({ "body": ":hm:", "formatted_body": "<img data-mx-emoticon src='mxc://purr.example/hm' alt=':hm:'>" })), ":hm:");
         assert_eq!(say(json!({ "body": "mail@Mo", "formatted_body": link("@mo:purr.example", "@Mo") })), "mail@Mo");
@@ -498,7 +498,7 @@ mod tests {
         for (old, new) in [("mochi", "mochi"), ("Mochi=Cat/1", "mochi_cat_1"), ("_x", "x0"), ("a.b-c", "a.b-c"), ("+", "00")] {
             assert_eq!(name(old), new);
         }
-        assert_eq!(emote_name(":Wave-Hi:"), "wave_hi");
-        assert_eq!(emote_name("é"), "__");
+        assert_eq!(emote_name(":Wave-Hi+1:"), "Wave-Hi+1");
+        assert_eq!(emote_name("é"), "_");
     }
 }

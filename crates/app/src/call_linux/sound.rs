@@ -73,6 +73,8 @@ struct Mix {
     /// How much quieter everyone is than they could be, from 0 to 1.
     less: f32,
     deaf: bool,
+    /// A short sound of our own, which is heard either way.
+    cue: VecDeque<i16>,
     /// Which device, and that it is another one now.
     device: String,
     moved: bool,
@@ -91,8 +93,56 @@ impl Mix {
                 }
             }
         }
-        if self.deaf { vec![0; STEP * 2] } else { all.iter().map(|sum| *sum as i16).collect() }
+        if self.deaf {
+            all = [0.0; STEP * 2];
+        }
+        let cue = self.cue.len().min(all.len());
+        all.iter_mut().zip(self.cue.drain(..cue)).for_each(|(sum, one)| *sum += f32::from(one));
+        all.iter().map(|sum| *sum as i16).collect()
     }
+}
+
+/// What is heard when someone comes or goes, as in `web/call.js`. Each note: from one pitch to another, when it starts,
+/// how long, and how loud.
+fn cue_of(what: &str) -> Vec<i16> {
+    let notes: &[[f64; 5]] = match what {
+        "join" => &[[440.0, 660.0, 0.0, 0.15, 0.25]],
+        "leave" => &[[520.0, 340.0, 0.0, 0.18, 0.22]],
+        "on" => &[[523.0, 523.0, 0.0, 0.12, 0.3], [659.0, 659.0, 0.1, 0.15, 0.3]],
+        "off" => &[[523.0, 330.0, 0.0, 0.2, 0.26]],
+        "test" => &[[523.0, 523.0, 0.0, 0.3, 0.25], [784.0, 784.0, 0.18, 0.3, 0.25]],
+        _ => &[],
+    };
+    let rate = f64::from(RATE);
+    let long = notes.iter().map(|[_, _, at, long, _]| at + long).fold(0.0, f64::max);
+    let mut all = vec![0.0; (long * rate) as usize];
+    for [from, to, at, long, loud] in notes {
+        let mut turned = 0.0;
+        for (step, one) in all.iter_mut().skip((at * rate) as usize).take((long * rate) as usize).enumerate() {
+            let now = step as f64 / rate;
+            turned += from * (to / from).powf(now / long) / rate;
+            // It fades in for a moment, or it would begin with a click.
+            *one += (turned * std::f64::consts::TAU).sin() * loud * (0.001 / loud).powf(now / long) * (now / 0.008).min(1.0);
+        }
+    }
+    all.iter().flat_map(|one| [(one * f64::from(i16::MAX)) as i16; 2]).collect()
+}
+
+/// Plays one: along with the call, so that the microphone doesn't send it, or else by itself.
+pub fn cue(what: &str, device: &str, call: Option<&Speakers>) {
+    let sound = cue_of(what);
+    if let Some(call) = call {
+        return lock(&call.mix).cue.extend(sound);
+    }
+    let device = device.to_owned();
+    thread::spawn(move || {
+        let Some((line, to)) = speakers(&device).or_else(|| speakers("")) else { return };
+        let bytes: Vec<u8> = sound.iter().flat_map(|sample| sample.to_le_bytes()).collect();
+        if to.push_buffer(gst::Buffer::from_mut_slice(bytes)).is_ok() {
+            thread::sleep(Duration::from_secs(1));
+        }
+        drop(line);
+    });
 }
 
 /// Everyone else in the call, as they are heard here.
@@ -420,6 +470,20 @@ mod tests {
         assert_eq!(mix.next(), vec![0; STEP * 2]);
         // What was said meanwhile is gone, and doesn't come late.
         assert!(mix.voices.values().all(|voice| voice.waiting.len() == STEP * 2));
+    }
+
+    #[test]
+    fn who_comes_and_goes_is_heard_even_deafened() {
+        for what in ["join", "leave", "on", "off", "test"] {
+            let sound = cue_of(what);
+            let loudest = sound.iter().map(|one| one.unsigned_abs()).max().unwrap_or(0);
+            assert!((2000..11_000).contains(&loudest), "{what}: {loudest}");
+            assert!(sound[0] == 0 && sound[sound.len() - 1].abs() < 100, "{what} begins and ends without a click");
+        }
+        assert!(cue_of("else").is_empty());
+        let mut mix = Mix { deaf: true, cue: vec![5; STEP * 3].into(), ..Mix::default() };
+        assert_eq!(mix.next(), vec![5; STEP * 2]);
+        assert_eq!(mix.next(), [vec![5; STEP], vec![0; STEP]].concat());
     }
 
     #[test]

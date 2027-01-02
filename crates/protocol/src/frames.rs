@@ -159,6 +159,9 @@ pub enum Action as ReadAction {
     /// The order in which someone wants their Spaces.
     #[serde(rename = "spaces.order")]
     SpacesOrder { spaces: Vec<Id> },
+    /// Takes a DM off one's own list, until something newer than `n`, its newest message, is written in it.
+    #[serde(rename = "dm.away")]
+    DmAway { space: Id, n: i64 },
     /// What someone wants of links, on all their devices.
     #[serde(rename = "previews.set")]
     PreviewsSet(Previews),
@@ -300,6 +303,12 @@ pub enum Action as ReadAction {
     },
     #[serde(rename = "invite.delete")]
     InviteDelete { space: Id, invite: Id },
+    /// Invites someone by their full name, here or on another server: they are told, and it is for them alone.
+    #[serde(rename = "member.invite")]
+    MemberInvite { space: Id, invite: Id, name: String },
+    /// Someone who was invited has joined, or doesn't want to.
+    #[serde(rename = "invite.drop")]
+    InviteDrop { invite: Id },
     #[serde(rename = "message.send")]
     MessageSend {
         space: Id,
@@ -714,7 +723,7 @@ impl Action {
             | Self::ChannelCreate { space, .. } | Self::ChannelChange { space, .. } | Self::ChannelMove { space, .. } | Self::ChannelRole { space, .. } | Self::ChannelDelete { space, .. }
             | Self::RoleCreate { space, .. } | Self::RoleChange { space, .. } | Self::RoleOrder { space, .. } | Self::RoleDelete { space, .. }
             | Self::MemberRole { space, .. } | Self::MemberTimeout { space, .. } | Self::MemberKick { space, .. } | Self::MemberBan { space, .. } | Self::MemberUnban { space, .. }
-            | Self::InviteCreate { space, .. } | Self::InviteDelete { space, .. } | Self::VoiceMute { space, .. } | Self::VoiceMove { space, .. } | Self::VoiceState { space, .. }
+            | Self::MemberInvite { space, .. } | Self::InviteCreate { space, .. } | Self::InviteDelete { space, .. } | Self::VoiceMute { space, .. } | Self::VoiceMove { space, .. } | Self::VoiceState { space, .. }
             | Self::SpaceWords { space, .. } | Self::NewsWrite { space, .. } | Self::MemberNick { space, .. } | Self::MessageReact { space, .. } | Self::MessagePin { space, .. } | Self::PollVote { space, .. } | Self::PollEnd { space, .. } | Self::ReportClose { space: Some(space), .. }
             | Self::MessageSend { space, .. } | Self::MessageEdit { space, .. } | Self::MessageDelete { space, .. } | Self::MessageUnembed { space, .. }
             | Self::EmoteAdd { space, .. } | Self::EmoteRename { space, .. } | Self::EmoteDelete { space, .. } | Self::DmAdd { space, .. }
@@ -745,6 +754,10 @@ impl Action {
             _ => Vec::new(),
         }
     }
+}
+
+fn none_yet(skip: &u32) -> bool {
+    *skip == 0
 }
 
 /// Something to look at. Lists come in pages: ask again after the last one.
@@ -966,9 +979,19 @@ pub enum Query {
     #[serde(rename = "picked")]
     Picked { account: Id, posts: Vec<Id> },
     /// Spaces that anyone may join and this person isn't in, those with the most people first. With words, those
-    /// that have them in their name or description.
+    /// that have them in their name or description. `elsewhere` asks the other servers, or only `server`. `skip` is how
+    /// many of this one, or of `server`, the app has already.
     #[serde(rename = "spaces")]
-    Spaces { #[serde(default)] text: String, #[serde(default)] elsewhere: bool },
+    Spaces {
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        elsewhere: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server: Option<String>,
+        #[serde(default, skip_serializing_if = "none_yet")]
+        skip: u32,
+    },
     /// What a Space's news says.
     #[serde(rename = "news")]
     News { space: Id },
@@ -1030,9 +1053,15 @@ pub enum Answer as ReadAnswer {
     Invites { invites: Vec<Invite> },
     #[serde(rename = "invite")]
     Invite { space: Space, members: i64 },
-    /// Each with how many people are in it. `more` says that there are others, which words would find.
+    /// Each with how many people are in it. `more` says that there are others. `servers` are those that can be asked, if
+    /// others were.
     #[serde(rename = "spaces")]
-    Spaces { spaces: Vec<(Space, i64)>, more: bool },
+    Spaces {
+        spaces: Vec<(Space, i64)>,
+        more: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        servers: Vec<String>,
+    },
     #[serde(rename = "news")]
     News { news: Option<SpaceNews> },
     #[serde(rename = "versions")]
@@ -1224,7 +1253,16 @@ pub enum FromServer as ReadFromServer {
     Gone { log: LogId },
     /// Answers `open`: the messages that changed since `have`, or, if that is too many, the newest ones
     /// with `joined` false, meaning there is a hole before them. True up to number `at`.
-    Opened { id: u64, channel: Id, at: i64, joined: bool, messages: Vec<Message> },
+    Opened {
+        id: u64,
+        channel: Id,
+        at: i64,
+        joined: bool,
+        messages: Vec<Message>,
+        /// How many are pinned in it. Not said of a channel that lives on another server.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pins: Option<i64>,
+    },
     /// Answers `history`, oldest first. `start` says nothing comes before these, `end` nothing after.
     History {
         id: u64,

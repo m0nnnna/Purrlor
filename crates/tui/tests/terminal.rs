@@ -254,6 +254,7 @@ async fn a_talk_from_signing_in_to_signing_out(db: PgPool) {
     // He likes to be called something else, and that goes for what he wrote before and for mentioning him.
     mochi.settle(Action::ProfileChange { display: Some("Mochi the Cat".into()), bio: None, color: None, avatar: None, banner: None, page: None, style: None, plain: false }).await.unwrap();
     luna.until("<Mochi the Cat> Hello there").await;
+    luna.quiet().await;
     luna.say("@mochi the cat: you awake?");
     until("the mention", || mochi.messages(general, None, 9).unwrap().last().is_some_and(|shown| shown.message.text == "@mochi: you awake?" && shown.message.mentions.people == ["@mochi:purr.example"])).await;
 

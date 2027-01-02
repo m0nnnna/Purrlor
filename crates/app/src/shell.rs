@@ -6,7 +6,7 @@ use serde_json::json;
 use crate::{
     around, call::{CallBar, ChooseSource, Inside, use_voice}, calendar::DueCards, chat::Chat, dms::{Dms, NoDm}, feed::SocialScreen, files, golive::{self, AirBar, EndAsk}, home::Home, host, later::{Later, What, use_later}, live,
     manage::Part, members::Members, notify::{SecurityAlert, use_notify}, nsfw, old::{self, Bringing, OLD_APP, use_beside}, page::{self, use_page}, people, saved, social,
-    state::{App, Ask, At, Open, Watching, invite_in, may, provide_crowd, use_app}, stories::StoryViewer, ui::{Avatar, Dialog, Field, Icon, Pick, Spinner, Switch}, words,
+    state::{App, Ask, At, Open, Watching, invite_in, may, provide_crowd, use_app, use_crowd}, stories::StoryViewer, ui::{Avatar, Dialog, Field, Icon, Pick, Spinner, Switch}, words,
 };
 
 #[component]
@@ -311,6 +311,8 @@ fn Channels(space: Id, open: Option<Id>, #[props(default)] posts: bool) -> Eleme
     let new_posts = use_memo(move || app.look(|store| store.posts_at(space)));
     let place = use_memo(move || app.place(space));
     let channels = use_memo(move || app.channels(space));
+    let crowd = use_crowd();
+    let people = use_memo(move || crowd.read().0.len());
     let mut folded = use_signal(|| app.note(&format!("folded {space}")).unwrap_or_default().split(' ').filter_map(|id| id.parse::<Id>().ok()).collect::<Vec<_>>());
     let mut fold = move |category: Id| {
         let mut now = folded.write();
@@ -328,6 +330,7 @@ fn Channels(space: Id, open: Option<Id>, #[props(default)] posts: bool) -> Eleme
     let events = (app.at)() == At::Events(space);
     let news = (app.at)() == At::News(space);
     let fresh = place.space.news > new_posts().news;
+    let people = people();
     let shown = channels().into_iter().filter(|Badge { channel, counts, level, .. }| {
         // A folded category still shows what is unread in it.
         let in_folded = channel.parent.is_some_and(|parent| folded.read().contains(&parent));
@@ -341,6 +344,14 @@ fn Channels(space: Id, open: Option<Id>, #[props(default)] posts: bool) -> Eleme
                     if let Some(server) = &place.space.server { small { "{server}" } } Icon { name: "down" } }
             }
             div { class: "list",
+                div { class: "about",
+                    if !place.space.description.is_empty() {
+                        p { title: "{place.space.description}", "{place.space.description}" }
+                    }
+                    if people > 0 {
+                        small { Icon { name: "people" } if people == 1 { "1 member" } else { "{people} members" } }
+                    }
+                }
                 button { class: "find", r#type: "button", onclick: move |_| app.show(Open::Search(space, None)), Icon { name: "search" } "Search this Space" }
                 div { class: "channel", "data-on": if posts { "true" }, "data-unread": if new_posts().last > new_posts().seen { "true" },
                     button { "aria-current": if posts { "page" }, "aria-label": if new_posts().last > new_posts().seen { "Posts, new ones" } else { "Posts" }, onclick: move |_| app.go(At::Feed(Feed::Space(space))),
@@ -441,11 +452,16 @@ pub fn ChannelPicture(icon: String) -> Element {
 #[component]
 pub fn NewSpace() -> Element {
     let app = use_app();
-    let (name, link) = (use_signal(String::new), use_signal(String::new));
+    let (name, topic, link) = (use_signal(String::new), use_signal(String::new), use_signal(String::new));
+    let mut public = use_signal(|| false);
     let make = move |event: FormEvent| async move {
         event.prevent_default();
         let (space, channel) = (Id::new(), Id::new());
         if app.settle(Action::SpaceCreate { space, name: name().trim().into() }).await {
+            let topic = topic.peek().trim().to_owned();
+            if public() || !topic.is_empty() {
+                app.settle(Action::SpaceChange { space, name: None, description: Some(topic), public: Some(public()), icon: None }).await;
+            }
             // Somewhere to talk from the start.
             app.settle(Action::ChannelCreate { space, channel, name: "general".into(), kind: Kind::Text, parent: None, rules: vec![] }).await;
             app.go_when_there(space, Some(channel)).await;
@@ -468,6 +484,8 @@ pub fn NewSpace() -> Element {
             div { class: "body",
                 form { onsubmit: make,
                     Field { label: "Name of a new Space", value: name, most: 100, focus: true }
+                    Field { label: "What it is about", value: topic, most: 1000 }
+                    Switch { label: "Anyone may join", hint: "It is among the Spaces to explore, and its posts can be public.", on: public(), onchange: move |on| public.set(on) }
                     button { class: "main", disabled: name().trim().is_empty(), "Make it" }
                 }
                 hr {}

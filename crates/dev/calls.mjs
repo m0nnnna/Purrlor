@@ -113,6 +113,15 @@ async function device(name, options = {}) {
   // What the page plays isn't in the page, so it is remembered here.
   await context.addInitScript(() => {
     window.sounds = [];
+    // The first pitch of each short sound that was made here.
+    window.cues = [];
+    const oscillator = AudioContext.prototype.createOscillator;
+    AudioContext.prototype.createOscillator = function () {
+      const made = oscillator.call(this);
+      const set = made.frequency.setValueAtTime.bind(made.frequency);
+      made.frequency.setValueAtTime = (pitch, at) => { window.cues.push(pitch); return set(pitch, at); };
+      return made;
+    };
     const make = document.createElement.bind(document);
     document.createElement = (what, ...more) => {
       const element = make(what, ...more);
@@ -210,6 +219,11 @@ try {
   await button(cy, 'Home').click();
   await shot(cy, 'home-call');
   await cy.goBack();
+  // One sound for being in, and one for who comes. Nobody hears one for those who were there before.
+  const cues = (page, those) => eventually(async () => String(await page.evaluate(() => window.cues)) === String(those), `the sounds ${those}`);
+  await cues(ada, [523, 659, 440]);
+  await cues(bo, [523, 659]);
+  await cues(cy, []);
   step('two people hear each other, and a third sees who is there, also on the home page');
 
   // Also for who isn't in it.
@@ -232,6 +246,10 @@ try {
   await looks(cy, 'ada', 'Deafened').waitFor({ state: 'detached' });
   await eventually(() => ada.evaluate(() => window.sounds.some((sound) => !sound.muted && !sound.paused)), 'they are heard again');
   await speaks(bo, 'ada');
+  await tile(ada, 'bo').hover();
+  await tile(ada, 'bo').getByLabel('How loud bo is for you').fill('70');
+  await eventually(() => ada.evaluate(() => window.sounds.some((sound) => Math.abs(sound.volume - 0.7) < 0.01)), 'they are quieter from the call itself');
+  await shot(ada, 'call-loud');
   await member(ada, 'bo');
   await ada.getByLabel('How loud they are for you').fill('30');
   await eventually(() => ada.evaluate(() => window.sounds.some((sound) => Math.abs(sound.volume - 0.3) < 0.01)), 'they are quieter');
@@ -244,6 +262,10 @@ try {
   await control(bo, 'Turn the camera on').click();
   await moving(ada, 'bo');
   await shot(ada, 'call-cameras');
+  await button(bo, 'How to share').click();
+  await bo.getByRole('switch', { name: "Share the computer's sound too" }).click();
+  await button(bo, 'How to share').click();
+  await bo.getByRole('switch', { name: "Share the computer's sound too", checked: true }).click();
   await control(bo, 'Share a screen').click();
   const size = await moving(ada, "bo's screen");
   await ada.locator('.tile[data-big][data-screen]').waitFor();
@@ -331,7 +353,11 @@ try {
   await button(bo, 'Hear the call again').first().click();
   await bo.locator('.composer textarea').fill('');
   await open(bo, 'Lounge');
+  await bo.evaluate(() => (window.cues = []));
+  await cy.evaluate(() => (window.cues = []));
   await button(cy, 'Leave the call').first().click();
+  await cues(bo, [520]);
+  await cues(cy, [523]);
   await music(cy).waitFor({ state: 'detached' });
   await music(bo).getByRole('button', { name: 'Stop listening together' }).click();
   await music(ada).waitFor({ state: 'detached' });
@@ -400,6 +426,9 @@ try {
   await eventually(() => bo.evaluate(() => window.sounds.some((sound) => sound.srcObject && !sound.paused && !sound.muted)) , 'they hear themselves');
   await shot(bo, 'call-settings');
   await button(bo, 'Stop the test').click();
+  await bo.evaluate(() => (window.cues = []));
+  await button(bo, 'Play a test sound').click();
+  await cues(bo, [523, 784]);
   await button(bo, 'Deafen / undeafen: change the key').click();
   await bo.keyboard.press('Control+KeyH');
   await bo.locator('dialog kbd', { hasText: 'Ctrl+H' }).waitFor();
@@ -560,7 +589,7 @@ try {
   await server.up();
   await eventually(async () => {
     if (await button(ada, 'Join the call').isVisible()) await button(ada, 'Join the call').click();
-    return ada.locator('.note', { hasText: 'Reload this page to join the call.' }).isVisible();
+    return ada.locator('.note', { hasText: 'Reload this page to join the call.' }).first().isVisible();
   }, 'it says what to do', 30);
   await ada.reload();
   await enter(ada, 'Lounge');

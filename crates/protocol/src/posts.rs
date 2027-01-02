@@ -452,12 +452,14 @@ pub enum Happened {
     Answered,
     /// One of the words they listen for was said in a channel.
     Word,
+    /// Invited to a Space: `about` is the invite, `space` and `server` say where, and the text is its name.
+    Invited,
     #[serde(other)]
     Unknown,
 }
 
 impl Happened {
-    pub const ALL: &[Self] = &[Self::Like, Self::Repost, Self::Comment, Self::Reply, Self::Thread, Self::Mention, Self::Follow, Self::Tagged, Self::Open, Self::Called, Self::Answered, Self::Word];
+    pub const ALL: &[Self] = &[Self::Like, Self::Repost, Self::Comment, Self::Reply, Self::Thread, Self::Mention, Self::Follow, Self::Tagged, Self::Open, Self::Called, Self::Answered, Self::Word, Self::Invited];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -473,6 +475,7 @@ impl Happened {
             Self::Called => "called",
             Self::Answered => "answered",
             Self::Word => "word",
+            Self::Invited => "invited",
             Self::Unknown => "unknown",
         }
     }
@@ -506,6 +509,9 @@ pub struct Activity {
     pub space: Option<Id>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<Id>,
+    /// The server of a Space they are invited to, if it isn't this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
     /// How that begins, or the post itself for a like. Plain text.
     #[serde(default)]
     pub text: String,

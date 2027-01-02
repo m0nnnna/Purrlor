@@ -155,6 +155,7 @@ async fn is_away(app: &App, who: &Who, away: &Away, action: &Action) -> bool {
         Ok(Route::Unknown) => away.waiting.load(Ordering::Relaxed) > 0,
         Ok(Route::There(_) | Route::Lost) => true,
         // Done here, once the keys of those elsewhere that it takes have come.
+        Ok(Route::Here) if peers::stranger(app, action).is_some() => true,
         Ok(Route::Here) => peers::missing_keys(app, who, action).await.is_ok_and(|missing| !missing.is_empty()),
         Err(_) => false,
     }
@@ -828,11 +829,12 @@ impl Live<'_> {
         // With older ones that aren't here there is a hole before these.
         let joined = joined && peers::held(&mut db, channel).await?.is_none_or(|(from, _)| have + 1 >= from);
         let messages = trimmed(messages, self.who.account);
+        let pins: Option<i64> = sqlx::query_scalar("select case when home is null then (select count(*) from messages where channel = $1 and pinned and n > $2 and not deleted) end from spaces where id = $3").bind(channel.0).bind(following.floor).bind(space.0).fetch_one(&mut *db).await?;
         following.open.insert(channel);
         if self.wire.looks() {
             self.wire.opens(Some(channel));
         }
-        Ok(FromServer::Opened { id, channel, at, joined, messages })
+        Ok(FromServer::Opened { id, channel, at, joined, messages, pins })
     }
 
     async fn history(&mut self, id: u64, space: Id, channel: Id, before: i64, after: Option<i64>, around: Option<i64>) -> Result<FromServer> {

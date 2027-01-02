@@ -172,6 +172,8 @@ fn every_frame_reads_back() {
         Action::MemberUnban { space, account: id(4) },
         Action::InviteCreate { space, invite: id(5), uses: Some(1), hours: None },
         Action::InviteDelete { space, invite: id(5) },
+        Action::MemberInvite { space, invite: id(5), name: "@luna:other.example".into() },
+        Action::InviteDrop { invite: id(5) },
         Action::MessageSend { space, channel, message: message_id, text: "hi".into(), reply: None, thread: None, poll: None, files: vec![a_file()], secret: Some(secret()), nsfw: true },
         Action::MessageUnembed { space, channel, message: message_id, url: "https://a.example".into() },
         Action::EmoteAdd { space, emote: id(8), name: "blep".into(), media: a_file().media, used: Used::Both },
@@ -245,6 +247,7 @@ fn every_frame_reads_back() {
         Action::NewsWrite { space, text: "Meow".into(), tell: true },
         Action::NewsSeen { space, at: 7 },
         Action::SpacesOrder { spaces: vec![space] },
+        Action::DmAway { space, n: 7 },
         Action::PreviewsSet(Previews { show: LinksAs::Cards, dms: true }),
         Action::ActivitySeen { n: 5 },
         Action::VoiceMove { space, account: id(4), channel: Some(channel) },
@@ -266,7 +269,7 @@ fn every_frame_reads_back() {
         Answer::People { people: vec![a_person()], files: files() },
         Answer::Tags { tags: vec![Trend { tag: "cats".into(), posts: 3 }] },
         Answer::Follows { people: vec![a_person()], spaces: vec![space], open: vec![InSpace { id: space, name: "Cats".into() }], files: files() },
-        Answer::Activity { activity: vec![Activity { id: id(25), n: 1, at, what: Happened::Reply, by: a_person(), space: None, channel: None, post: id(21), about: Some(id(23)), text: "purr".into(), seen: true }], more: false, files: files() },
+        Answer::Activity { activity: vec![Activity { id: id(25), n: 1, at, what: Happened::Reply, by: a_person(), space: None, channel: None, server: None, post: id(21), about: Some(id(23)), text: "purr".into(), seen: true }], more: false, files: files() },
         Answer::Stories { people: vec![StoriesOf { by: a_person(), stories: vec![a_story()] }], more: true, files: files() },
         Answer::Streams { live: vec![a_stream(true)], ended: vec![a_stream(false)], more: true, files: files() },
         Answer::Stream(Box::new(StreamPage { stream: a_stream(true), watch: Some("/api/v1/streams/watch/t/index.m3u8".into()), full: true, replay: vec![], lines: vec![a_line()], more: true, at: 5, moderator: false, muted: Some(0), worn: vec![("@mochi:purr.example".into(), vec![Badge { id: id(1), text: "STAR".into(), color: "#aa66ff".into() }])], files: files() })),
@@ -274,7 +277,7 @@ fn every_frame_reads_back() {
         Answer::StreamLines { lines: vec![a_line()], more: false, files: files() },
         Answer::StreamSetup(Box::new(StreamSetup { title: "Naps".into(), cover: Some(a_file()), address: "rtmp://purr.example/live".into(), key: "k?key=s".into(), whip: "/api/v1/streams/whip/k".into(), bearer: "s".into(), bitrate: 6000, live: Some(id(40)), resting: Some(5), by_admin: true, problem: Some(StreamProblem::TooFast), files: files() })),
         Answer::StreamMuted { people: vec![Muted { person: a_person(), seconds: Some(5) }, Muted { person: a_person(), seconds: None }], files: files() },
-        Answer::Invites { invites: vec![Invite { id: id(5), by: by.clone(), used: 1, uses: Some(2), until: None }] },
+        Answer::Invites { invites: vec![Invite { id: id(5), by: by.clone(), used: 1, uses: Some(2), until: None, to: Some(by.clone()) }] },
         Answer::Invite { space: a_space(), members: 3 },
         Answer::Bans { bans: vec![Ban { account: id(4), name: by.clone(), by: by.clone(), reason: "hissing".into(), at }] },
         Answer::Keys(MyKeys { keys: Some(keys()), backup: Some(bytes()), device: Some(bytes()), packages: 3, asking: vec![Asking { session: id(5), app: "phone".into(), at: 3, key: bytes() }], given: Some(bytes()), old: true }),
@@ -295,7 +298,7 @@ fn every_frame_reads_back() {
     let state = Snapshot::Space { space: a_space(), roles: vec![a_role()], me: a_member(), channels: vec![a_channel()], counts, emotes: vec![Emote { id: id(8), name: "blep".into(), media: a_file().media, used: Used::Sticker }], calls: vec![in_call()], posts: PostsAt { last: 5, seen: 4, news: 7 }, events: vec![an_event()] };
     same(FromServer::Snapshot { log: LogId::Space(space), at: Position { epoch: 1, n: 6 }, state });
     same(FromServer::Gone { log: LogId::Space(space) });
-    same(FromServer::Opened { id: 1, channel, at: 6, joined: true, messages: vec![message()] });
+    same(FromServer::Opened { id: 1, channel, at: 6, joined: true, messages: vec![message()], pins: Some(3) });
     same(FromServer::History { id: 1, channel, start: true, end: false, messages: vec![message()] });
     same(FromServer::Done { id: 3, log: LogId::Space(space), n: 7 });
     same(FromServer::Error { id: Some(3), failure: Failure { code: Code::SlowDown, wait: Some(5), reference: None, word: Some("hiss".into()) } });
@@ -321,7 +324,7 @@ fn every_frame_reads_back() {
     same(FromApp::Typing { space, channel, on: true });
     same(FromApp::Do { id: 1, action: Action::StatusSet { status: Status { state: Presence::Offline, text: "Napping".into(), typing: "purring".into(), receipts: false } } });
     same(FromServer::Notice(Notice { title: "t".into(), body: "b".into(), url: "/s".into(), tag: "c".into(), message: Some(message_id), quiet: true }));
-    let state = Snapshot::Account { account: Account { id: id(4), name: "@mochi:purr.example".into() }, spaces: vec![space], levels: vec![LevelSet { space, channel: None, level: Level::Nothing }], security: vec![SecurityNote { n: 1, at: 2, what: "password".into(), session: None }], blocked: vec![], nsfw: vec![id(21)], saved: vec![], reminders: vec![a_reminder()], order: vec![space], previews: Previews { show: LinksAs::Links, dms: true } };
+    let state = Snapshot::Account { account: Account { id: id(4), name: "@mochi:purr.example".into() }, spaces: vec![space], levels: vec![LevelSet { space, channel: None, level: Level::Nothing }], security: vec![SecurityNote { n: 1, at: 2, what: "password".into(), session: None }], blocked: vec![], nsfw: vec![id(21)], saved: vec![], reminders: vec![a_reminder()], order: vec![space], previews: Previews { show: LinksAs::Links, dms: true }, away: [(space, 7)].into() };
     same(FromServer::Snapshot { log: LogId::Account(id(4)), at: Position { epoch: 1, n: 1 }, state });
 }
 
@@ -359,6 +362,7 @@ fn every_change_reads_back() {
         Change::PostsSeen { space: id(1), n: 5 },
         Change::NewsSeen { space: id(1), at: 7 },
         Change::SpacesOrdered { spaces: vec![id(1)] },
+        Change::DmAway { space: id(1), n: 7 },
         Change::PreviewsSet(Previews { show: LinksAs::Links, dms: false }),
         Change::Level { space: id(1), channel: Some(id(2)), level: None },
     ] {

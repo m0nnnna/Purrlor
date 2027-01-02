@@ -12,6 +12,9 @@ use crate::{App, auth::sessions::Who, error::{Error, Result}, here, hub::Writes,
 /// How long the copy of something may take to arrive after its server has said that it is done.
 const ARRIVES: Duration = Duration::from_secs(10);
 
+/// Invites a second that a server which came through a relay may tell of, and how many at once.
+const INVITES: (f64, f64) = (0.2, 100.0);
+
 /// Where something lives.
 pub enum Route {
     Here,
@@ -72,7 +75,10 @@ pub async fn route(app: &App, who: &Who, action: &Action) -> Result<Route> {
         return Ok(Route::Here);
     }
     if let Some(space) = action.space() {
-        return of_space(app, space).await;
+        let there = of_space(app, space).await?;
+        // They are out of it already, and only asked again because no answer came.
+        let out = matches!((&there, action), (Route::Unknown, Action::SpaceLeave { .. }));
+        return Ok(if out { Route::Here } else { there });
     }
     if let Some(post) = action.post() {
         if for_here(&mut *app.db.acquire().await?, who, action).await? {
@@ -117,7 +123,7 @@ pub async fn route(app: &App, who: &Who, action: &Action) -> Result<Route> {
             })
         }
         // These are about something here, which may be a copy that is still coming.
-        Action::PostsSeen { space, .. } | Action::NewsSeen { space, .. } | Action::Read { space, .. } | Action::NotifyLevel { space, .. } => Ok(match of_space(app, *space).await? {
+        Action::PostsSeen { space, .. } | Action::NewsSeen { space, .. } | Action::Read { space, .. } | Action::NotifyLevel { space, .. } | Action::DmAway { space, .. } => Ok(match of_space(app, *space).await? {
             Route::Unknown => Route::Unknown,
             _ => Route::Here,
         }),
@@ -158,11 +164,22 @@ pub fn may_ask(query: &Query) -> bool {
 
 /// Before something is done here with the keys of people elsewhere, asks for those that aren't here.
 pub async fn ready(app: &App, who: &Who, action: &Action) -> Result<()> {
+    if let Some(name) = stranger(app, action) {
+        people::meet(app, name).await?;
+    }
     let missing = missing_keys(app, who, action).await?;
     if !missing.is_empty() {
         people::keys_of(app, &missing, false).await?;
     }
     Ok(())
+}
+
+/// Someone of another server who is named in it, and may not be known here yet.
+pub fn stranger<'a>(app: &App, action: &'a Action) -> Option<&'a str> {
+    match action {
+        Action::MemberInvite { name, .. } if app.stored_name(name).contains(':') => Some(name),
+        _ => None,
+    }
 }
 
 /// Whose keys it needs, that are on another server and not here.
@@ -592,6 +609,25 @@ pub async fn heard(app: &App, peer: &Arc<Peer>, told: Told) -> Result<()> {
             for (n, _) in made {
                 app.notifier.tell(Job::Activity { account, post: None, n, what: Happened::Open });
             }
+        }
+        Told::Invited { account, invite, space, name, by, at } => {
+            if !peer.room(app, "invites", INVITES) {
+                return Err(Code::SlowDown.into());
+            }
+            let mut tx = app.db.begin().await?;
+            if !people::note_one(app, &mut tx, &peer.domain, &by).await? {
+                return Err(Code::Conflict.into());
+            }
+            let n = posts::invited(&mut tx, account, by.id, invite, space, &name, Some(&peer.domain), at.min(now())).await?;
+            tx.commit().await?;
+            if let Some(n) = n {
+                app.notifier.tell(Job::Activity { account, post: None, n, what: Happened::Invited });
+            }
+        }
+        Told::Uninvited { account, invite } => {
+            // From the Space's server about one of our people, or the other way round.
+            sqlx::query("delete from activity x using accounts a where x.account = $1 and x.what = 'invited' and x.about = $2 and x.home = $3 and a.id = x.account and a.server is null").bind(account.0).bind(invite.0).bind(&peer.domain).execute(&app.db).await?;
+            sqlx::query("delete from invites i using accounts a where i.id = $2 and i.person = $1 and a.id = i.person and a.server = $3").bind(account.0).bind(invite.0).bind(&peer.domain).execute(&app.db).await?;
         }
         Told::Move { account, space, channel } => {
             let fine: bool = sqlx::query_scalar("select exists (select from spaces s join members m on m.space = s.id join accounts a on a.id = m.account join calls c on c.account = m.account and c.space = s.id where s.id = $1 and s.home = $2 and m.account = $3 and a.server is null)")

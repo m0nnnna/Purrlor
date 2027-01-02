@@ -162,6 +162,8 @@ pub struct Engine {
     learned: BTreeSet<String>,
     unlearned: BTreeSet<String>,
     past: Option<Past>,
+    /// How many messages are pinned in the channels that were opened, where the server said so.
+    pub pins: BTreeMap<Id, i64>,
     thread: Option<Thread>,
     /// Which session this is, once the server has said.
     session: Option<Id>,
@@ -256,6 +258,7 @@ impl Engine {
             got: Vec::new(),
             people: HashMap::new(),
             past: None,
+            pins: BTreeMap::new(),
             thread: None,
             refused: HashMap::new(),
             session: None,
@@ -909,12 +912,16 @@ impl Engine {
             FromServer::Batch { log, epoch, from, to, events, counts } => return self.batch(log, epoch, (from, to), events, counts, now),
             FromServer::Snapshot { log, at, state } => self.snapshot(log, at, state)?,
             FromServer::Gone { log } => self.gone(log)?,
-            FromServer::Opened { id, channel, at, joined, mut messages } => {
+            FromServer::Opened { id, channel, at, joined, mut messages, pins } => {
                 if let Some(Asked::Open(asked)) = self.asked.remove(&id) && asked == channel {
                     if let Some((space, _)) = self.wanted.get(&channel).copied() {
                         self.read_all(space, channel, &mut messages, now)?;
                     }
                     self.opened(id, channel, at, joined, &messages)?;
+                    match pins {
+                        Some(pins) => drop(self.pins.insert(channel, pins)),
+                        None => drop(self.pins.remove(&channel)),
+                    }
                 }
             }
             FromServer::History { id, channel, start, end, mut messages } => match self.asked.remove(&id) {
@@ -1048,6 +1055,16 @@ impl Engine {
             (event, change)
         }).collect();
         let events = if let (Some(at), LogId::Space(space)) = (at, log) { self.read_events(space, at.n, events, now)? } else { events };
+        // Before they are written: what goes may have been pinned.
+        for (event, what) in events.iter().filter(|(event, _)| at.is_some_and(|at| event.n > at.n)) {
+            let Some(channel) = event.channel.filter(|channel| self.pins.contains_key(channel)) else { continue };
+            let more = match what {
+                Some(What::MessagePinned { pinned, .. }) => if *pinned { 1 } else { -1 },
+                Some(What::MessageDeleted { id, .. }) if self.store.message(*id)?.is_some_and(|message| message.marks.pinned) => -1,
+                _ => continue,
+            };
+            *self.pins.entry(channel).or_default() += more;
+        }
         let live = &self.live;
         let fits = write(&mut self.store, &mut self.keys, |change| {
             let Some(at) = change.position(log)? else { return Ok(false) };
@@ -1138,7 +1155,7 @@ impl Engine {
 
     fn snapshot(&mut self, log: LogId, at: Position, state: Snapshot) -> Stored<()> {
         match state {
-            Snapshot::Account { account, spaces, levels, security, blocked, nsfw, saved, reminders, order, previews } => {
+            Snapshot::Account { account, spaces, levels, security, blocked, nsfw, saved, reminders, order, previews, away } => {
                 self.store.write(|change| {
                     // First, since it leaves nothing of someone who was here before.
                     change.set_account(&account)?;
@@ -1151,6 +1168,7 @@ impl Engine {
                     change.set_all_saved(&saved)?;
                     change.set_all_reminders(&reminders)?;
                     change.set_space_order(&order)?;
+                    change.set_all_away(&away)?;
                     change.move_to(log, at)
                 })?;
                 self.listed = true;
@@ -1302,6 +1320,7 @@ fn apply(change: &Change, log: LogId, event: &Event, what: Option<What>) -> Stor
             What::PostsSeen { space, n } => change.set_posts_at(space, PostsAt { seen: n, ..PostsAt::default() }),
             What::NewsSeen { space, at } => change.set_posts_at(space, PostsAt { news: at, ..PostsAt::default() }),
             What::SpacesOrdered { spaces } => change.set_space_order(&spaces),
+            What::DmAway { space, n } => change.set_away(space, n),
             What::PreviewsSet(previews) => change.set_previews(previews),
             What::SpaceJoined { space } => change.set_coming(space, true),
             What::SpaceGone { space } => change.set_coming(space, false),

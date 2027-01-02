@@ -461,6 +461,15 @@ pub async fn opened(db: &mut PgConnection, artist: Id, to: &[Uuid], at: i64) -> 
         .bind(to).bind(artist.0).bind(at).fetch_all(db).await?)
 }
 
+/// Notes for someone of this server that they are invited to a Space, in place of what was noted of it before. Not if
+/// they are in it, or have blocked whoever does it.
+#[allow(clippy::too_many_arguments)]
+pub async fn invited(db: &mut PgConnection, person: Id, by: Id, invite: Id, space: Id, name: &str, home: Option<&str>, at: i64) -> Result<Option<i64>> {
+    sqlx::query("delete from activity where account = $1 and invited = $2").bind(person.0).bind(space.0).execute(&mut *db).await?;
+    Ok(sqlx::query_scalar(concat!("insert into activity (id, account, at, what, by, about, invited, said, home) select gen_random_uuid(), a.id, $3, 'invited', $2, $4, $5, $6, $7 from accounts a where a.id = $1 and a.server is null and ", heeds!("a.id", "$2"), " and not exists (select from members where space = $5 and account = $1) returning n"))
+        .bind(person.0).bind(by.0).bind(at).bind(invite.0).bind(space.0).bind(preview(name)).bind(home).fetch_optional(db).await?)
+}
+
 #[derive(FromRow)]
 struct ProfileRow {
     #[sqlx(flatten)]
@@ -578,6 +587,7 @@ struct Line {
     about: Option<Uuid>,
     space: Option<Uuid>,
     channel: Option<Uuid>,
+    home: Option<String>,
     text: String,
     seen: bool,
 }
@@ -595,7 +605,7 @@ macro_rules! known {
 macro_rules! happened {
     ($more:literal) => {
         concat!(
-            "select x.n, x.id, x.at, x.what, x.by as account, a.name, o.display, o.avatar, coalesce(x.post, x.id) as post, coalesce(x.comment, x.repost, x.message, x.about) as about, x.space, x.channel,
+            "select x.n, x.id, x.at, x.what, x.by as account, a.name, o.display, o.avatar, coalesce(x.post, x.id) as post, coalesce(x.comment, x.repost, x.message, x.about) as about, coalesce(x.space, x.invited) as space, x.channel, x.home,
                 case when x.said is not null then x.said
                     when c.id is null and p.account <> x.account and p.warning <> '' then 'Content warning: ' || p.warning
                     when (c.id is not null and c.account <> x.account and (c.nsfw or c.nsfw_forced)) or (c.id is null and p.account <> x.account and (p.nsfw or p.nsfw_forced)) then 'Marked NSFW'
@@ -609,7 +619,7 @@ macro_rules! happened {
 }
 
 fn line(app: &App, row: Line) -> Activity {
-    Activity { id: Id(row.id), n: row.n, at: row.at, what: Happened::from_name(&row.what), by: row.by.person(app), post: Id(row.post), about: row.about.map(Id), space: row.space.map(Id), channel: row.channel.map(Id), text: preview(&row.text), seen: row.seen }
+    Activity { id: Id(row.id), n: row.n, at: row.at, what: Happened::from_name(&row.what), by: row.by.person(app), post: Id(row.post), about: row.about.map(Id), space: row.space.map(Id), channel: row.channel.map(Id), server: row.home, text: preview(&row.text), seen: row.seen }
 }
 
 pub async fn activity(app: &App, db: &mut PgConnection, who: &Who, before: Option<i64>) -> Result<Answer> {
@@ -623,10 +633,10 @@ pub async fn activity(app: &App, db: &mut PgConnection, who: &Who, before: Optio
 }
 
 /// What someone hasn't seen of what happened on one post from a number on, newest first: either likes and
-/// reposts, or the rest. On no post, who follows them.
+/// reposts, or the rest. On no post, who follows them, or invites them and takes commissions.
 pub async fn unseen_on(app: &App, db: &mut PgConnection, account: Id, post: Option<Id>, from: i64, quiet: bool) -> Result<Vec<Activity>> {
     let Some(post) = post else {
-        let rows: Vec<Line> = sqlx::query_as(happened!("and not x.seen and x.n >= $2 and x.what = $4 order by x.n desc limit $3")).bind(account.0).bind(from).bind(MANY).bind(if quiet { "follow" } else { "open" }).fetch_all(db).await?;
+        let rows: Vec<Line> = sqlx::query_as(happened!("and not x.seen and x.n >= $2 and x.what = any($4) order by x.n desc limit $3")).bind(account.0).bind(from).bind(MANY).bind(if quiet { vec!["follow"] } else { vec!["open", "invited"] }).fetch_all(db).await?;
         return Ok(rows.into_iter().map(|row| line(app, row)).collect());
     };
     let rows: Vec<Line> = sqlx::query_as(happened!("and not x.seen and x.post = $2 and x.n >= $3 and (x.what = any($5)) = $6 order by x.n desc limit $4")).bind(account.0).bind(post.0).bind(from).bind(MANY).bind([Happened::Like.name(), Happened::Repost.name()]).bind(quiet).fetch_all(db).await?;

@@ -458,7 +458,7 @@ pub fn AudienceWindow(post: Rc<Post>) -> Element {
                         if others {
                             p { class: "quiet", "Others have commented, so it can only go to fewer people." }
                         }
-                        div { class: "choices",
+                        div { class: "choices audience",
                             for to in audiences(app).into_iter().filter(|to| (!others || now.may_become(*to)) && (!repost || *to == Audience::OnlyMe || original.as_ref().is_some_and(|original| original.may_go_to(*to)))) {
                                 button { key: "{to}", class: "wide", r#type: "button", "aria-pressed": if to == now { "true" } else { "false" }, onclick: move |_| choose(to), "{audience_name(app, to)}" }
                             }

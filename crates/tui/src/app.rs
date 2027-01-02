@@ -353,7 +353,7 @@ impl App {
         self.blocked = client.blocked().unwrap_or_default().into_iter().map(|person| person.name).collect();
         self.covered = client.store(|store| store.nsfw_mine()).unwrap_or_default().into_iter().collect();
         let unread = client.store(|store| store.unread()).unwrap_or_default();
-        let dms = client.store(|store| store.dms()).unwrap_or_default();
+        let dms = client.store(|store| store.listed_dms()).unwrap_or_default();
         let wanted = |space: Id| unread.get(&space).copied().unwrap_or_default();
         let written: i64 = dms.iter().map(|(space, _)| wanted(space.id).0).sum();
         self.groups = vec![Group { space: None, name: "Direct".into(), unread: written > 0, mentions: written }];
@@ -989,7 +989,11 @@ impl App {
             return self.say("You can only read here.");
         }
         let roles = self.here.place.as_ref().map(|place| place.roles.iter().map(|role| role.name.as_str()).collect::<Vec<_>>()).unwrap_or_default();
-        let text = if self.here.dm.is_some() { text } else { text::with_people(&text, self.here.members.iter().map(|member| (member.name.as_str(), member.nick.as_str())), &self.called, &roles) };
+        // The people as they are now, and not when the screen was last drawn.
+        let text = if self.here.dm.is_some() { text } else {
+            let (members, called) = (client.members(space), client.called(Some(space)));
+            text::with_people(&text, members.iter().map(|member| (member.name.as_str(), member.nick.as_str())), &called, &roles)
+        };
         let text = text::with_emotes(&text, &client.emotes(space).unwrap_or_default());
         let action = match self.editing {
             Some(message) => Action::MessageEdit { space, channel, message, text, secret: None },

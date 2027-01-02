@@ -504,3 +504,22 @@ async fn threads_and_polls_in_a_dm(db: PgPool) {
         assert_eq!((root.secret.is_some(), messages.iter().map(|message| message.id).collect::<Vec<_>>()), (whole, answers));
     }
 }
+
+#[sqlx::test]
+async fn a_dm_is_off_the_list_of_who_took_it_off(db: PgPool) {
+    let mut den = Den::new(db).await;
+    let (dm, _) = den.dm(false).await;
+    den.mochi.ok(Action::DmAway { space: dm, n: 3 }).await;
+    // An older app, or the same again, takes nothing back.
+    den.mochi.ok(Action::DmAway { space: dm, n: 2 }).await;
+    den.mochi.no(Action::DmAway { space: den.space, n: 3 }, Code::BadRequest).await;
+    den.tofu.no(Action::DmAway { space: dm, n: 3 }, Code::NotFound).await;
+    for (cat, off) in [(&den.mochi, vec![(dm, 3)]), (&den.luna, vec![])] {
+        let mut live = den.server.live().await;
+        live.hello(&cat.token, &[]).await;
+        let (_, first) = (live.next().await, live.next().await);
+        let FromServer::Snapshot { state: Snapshot::Account { spaces, away, .. }, .. } = first else { panic!("{first:?}") };
+        assert!(spaces.contains(&dm), "both are still in it");
+        assert_eq!(away.into_iter().collect::<Vec<_>>(), off);
+    }
+}

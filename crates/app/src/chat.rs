@@ -53,6 +53,27 @@ pub struct Talk {
     pub mark: Signal<Option<i64>>,
     /// The first and last number drawn from the middle of the channel, while it is shown from there.
     was: CopyValue<Option<(i64, i64)>>,
+    /// Where they left it when they were last here, if that was further up: the message on top, and how far it was from there.
+    left: Option<(Id, i64)>,
+}
+
+thread_local! {
+    /// Where channels were left, for as long as the app runs.
+    static LEFT: std::cell::RefCell<std::collections::HashMap<Id, (Id, i64)>> = Default::default();
+}
+
+/// A message's number, from where a window around it goes, up to before what, and whether this device holds all from
+/// there on.
+type Window = (i64, i64, Option<i64>, bool);
+
+fn around(store: &purrlor_core::Store, channel: Id, message: Id) -> Result<Option<Window>, purrlor_core::Broken> {
+    let Some(there) = store.message(message)? else { return Ok(None) };
+    let held = store.held(channel)?.unwrap_or_default();
+    let low = store.step(channel, there.n, FIRST, true)?.unwrap_or(there.n);
+    let last = store.step(channel, there.n, 2 * FIRST, false)?.unwrap_or(there.n);
+    let more = store.step(channel, last, 1, false)?.is_some();
+    let whole = held.start || (held.have > 0 && there.n >= held.low);
+    Ok(Some((there.n, low, more.then_some(last + 1), whole)))
 }
 
 impl Talk {
@@ -98,15 +119,7 @@ impl Talk {
         }
         let app = use_app_now();
         let found = app.now().and_then(|client| {
-            client.store(|store| {
-                let Some(there) = store.message(message)? else { return Ok(None) };
-                let held = store.held(self.channel)?.unwrap_or_default();
-                let low = store.step(self.channel, there.n, FIRST, true)?.unwrap_or(there.n);
-                let last = store.step(self.channel, there.n, 2 * FIRST, false)?.unwrap_or(there.n);
-                let more = store.step(self.channel, last, 1, false)?.is_some();
-                let whole = held.start || (held.have > 0 && there.n >= held.low);
-                Ok::<_, purrlor_core::Broken>(Some((there.n, low, more.then_some(last + 1), whole)))
-            }).ok().flatten()
+            client.store(|store| around(store, self.channel, message)).ok().flatten()
         });
         let Some((n, low, before, whole)) = found else { return app.say("That message can't be opened here.") };
         let drawn = app.now().is_some_and(|client| client.past(self.channel).ok().flatten().is_some_and(|(all, _, _)| all.iter().any(|shown| shown.message.id == message)));
@@ -145,6 +158,9 @@ pub fn Chat(space: Id, channel: Id) -> Element {
     let talk = use_hook(|| {
         let first = app.now().and_then(|client| client.store(|store| store.step(channel, i64::MAX, FIRST, true)).ok().flatten());
         let counts = badge.peek().as_ref().map(|badge| badge.counts).unwrap_or_default();
+        // Not when they are on their way to a message.
+        let going = app.goto.peek().is_some_and(|found| found.channel == channel);
+        let back = LEFT.with_borrow(|all| all.get(&channel).copied()).filter(|_| !going).and_then(|left| Some((left, app.now()?.store(|store| around(store, channel, left.0)).ok().flatten().filter(|found| found.3)?)));
         Talk {
             space, channel,
             thread: None,
@@ -153,8 +169,9 @@ pub fn Chat(space: Id, channel: Id) -> Element {
             reply: Signal::new(None),
             editing: Signal::new(None),
             chosen: Signal::new(None),
-            low: Signal::new(first.unwrap_or(NONE_YET)),
-            before: Signal::new(None),
+            low: Signal::new(back.map_or_else(|| first.unwrap_or(NONE_YET), |(_, (_, low, ..))| low)),
+            before: Signal::new(back.and_then(|(_, (_, _, before, _))| before)),
+            left: back.map(|(left, _)| left),
             mark: Signal::new((counts.unread > 0).then_some(counts.read)),
             was: CopyValue::new(None),
         }
@@ -192,6 +209,10 @@ pub fn Chat(space: Id, channel: Id) -> Element {
             client.leave_past();
             let _ = client.close_channel(channel);
         }
+    });
+    let pins = use_memo(move || {
+        app.changed();
+        app.now().map_or(0, |client| client.pins(channel))
     });
     let (Some(there), Some(badge)) = (place(), badge()) else { return rsx! { main { class: "chat" } } };
     let Channel { mut name, topic, kind, slowmode, .. } = badge.channel.clone();
@@ -235,7 +256,7 @@ pub fn Chat(space: Id, channel: Id) -> Element {
                 if threads::there(app, talk.dm) && kind != Kind::Voice {
                     button { class: "plain", title: "Threads", "aria-label": "Threads", onclick: move |_| threads.set(true), Icon { name: "thread" } }
                 }
-                button { class: "plain", title: "Pinned messages", "aria-label": "Pinned messages", onclick: move |_| app.show(Open::Pins(space, channel)), Icon { name: "pin" } }
+                button { class: if pins() > 0 { "plain counted" } else { "plain" }, title: "Pinned messages", "aria-label": "Pinned messages", onclick: move |_| app.show(Open::Pins(space, channel)), Icon { name: "pin" } if pins() > 0 { small { class: "how-many", "{pins}" } } }
                 button { class: "plain", title: "Notifications here", "aria-label": "Notifications here", onclick: move |_| app.show(Open::Notify(space, channel)), Icon { name: bell } }
                 if talk.dm {
                     button { class: "plain", title: "Who is in this", "aria-label": "Who is in this", onclick: move |_| app.show(Open::Dm(space)), Icon { name: "people" } }
@@ -312,7 +333,7 @@ fn Timeline(space: Id, channel: Id, name: String) -> Element {
     let app = use_app();
     let talk = use_context::<Talk>();
     let (mut low, mut before, mut mark, mut chosen) = (talk.low, talk.before, talk.mark, talk.chosen);
-    let mut pinned = use_signal(|| true);
+    let mut pinned = use_signal(|| talk.left.is_none());
     // The page wants older messages that aren't here yet.
     let mut wants = use_signal(|| false);
 
@@ -409,6 +430,13 @@ fn Timeline(space: Id, channel: Id, name: String) -> Element {
         lines
     });
 
+    // What was around the place they had left is gone: there was too much news to fill the gap.
+    use_effect(move || {
+        if before().is_some() && past().is_none() && known().0 && all.read().is_empty() {
+            before.set(None);
+            low.set(NONE_YET);
+        }
+    });
     // The first ones have come.
     use_effect(move || {
         if low() == NONE_YET && let Some(n) = app.look(|store| store.step(channel, i64::MAX, FIRST, true)) {
@@ -460,6 +488,13 @@ fn Timeline(space: Id, channel: Id, name: String) -> Element {
     use_page("keep", talk.list(), move |news| {
         if let Some(now) = news["pinned"].as_bool() {
             pinned.set(now);
+            if now {
+                LEFT.with_borrow_mut(|all| all.remove(&channel));
+            }
+        }
+        // In the middle of a channel, where only the server knows what is around it, it isn't noted.
+        if let Some(message) = news["left"].as_str().and_then(|id| id.parse().ok()) && past.peek().is_none() {
+            LEFT.with_borrow_mut(|all| all.insert(channel, (message, news["off"].as_i64().unwrap_or_default())));
         }
         match news["more"].as_str() {
             Some("older") => older(),
@@ -506,6 +541,7 @@ fn Timeline(space: Id, channel: Id, name: String) -> Element {
     rsx! {
         div { class: "timeline",
             div { id: talk.list(), class: "scroller", tabindex: "0", role: "log", "aria-label": "Messages in {name}", "data-first": "{first}", "data-last": "{ends}",
+                "data-left": if let Some((message, _)) = talk.left { "{talk.row(message)}" }, "data-off": if let Some((_, off)) = talk.left { "{off}" },
                 onmouseleave: move |_| chosen.set(None),
                 div { class: "rows",
                     if first {
@@ -628,10 +664,10 @@ pub fn Row(line: Line) -> Element {
                         button { class: "name", title: "{message.by}", style: "{color}", disabled: account.is_none(), onclick: move |_| if let Some(account) = account { app.show(if talk.dm { Open::Dm(talk.space) } else { Open::Member(talk.space, account) }) }, "{called}" }
                         {everyone::badges(app, &message.by)}
                         if message.hook.is_some() { span { class: "app-tag", "APP" } }
-                        time { {words::clock(message.at)} }
+                        time { title: words::whole(message.at), {words::clock(message.at)} }
                     }
                 } else {
-                    time { class: "side", {words::clock(message.at)} }
+                    time { class: "side", title: words::whole(message.at), {words::clock(message.at)} }
                 }
                 if pinned && !message.deleted {
                     p { class: "pinned", Icon { name: "pin" } "Pinned" }

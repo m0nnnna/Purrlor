@@ -181,6 +181,8 @@ impl Doing<'_> {
             Action::SpaceJoin { space, invite, .. } => self.space_join(space, invite).await,
             Action::SpaceLeave { space } => self.space_leave(space).await,
             Action::InviteCreate { space, invite, uses, hours } => self.invite_create(space, invite, uses, hours).await,
+            Action::MemberInvite { space, invite, name } => self.member_invite(space, invite, &name).await,
+            Action::InviteDrop { invite } => self.invite_drop(invite).await,
             Action::InviteDelete { space, invite } => self.invite_delete(space, invite).await,
             Action::ChannelCreate { space, channel, name, kind, parent, rules } => {
                 self.channel_create(space, Channel { id: channel, name, kind, parent, position: 0, topic: String::new(), slowmode: 0, nsfw: false, no_players: false, icon: None, rules }).await
@@ -204,6 +206,7 @@ impl Doing<'_> {
             Action::NewsWrite { space, text, tell } => self.news_write(space, &text, tell).await,
             Action::NewsSeen { space, at } => self.news_seen(space, at).await,
             Action::SpacesOrder { spaces } => self.spaces_order(spaces).await,
+            Action::DmAway { space, n } => self.dm_away(space, n).await,
             Action::PreviewsSet(previews) => self.previews_set(previews).await,
             Action::MessageReact { space, channel, message, what, on } => self.message_react(space, channel, message, what, on).await,
             Action::MessagePin { space, channel, message, pinned } => self.message_pin(space, channel, message, pinned).await,

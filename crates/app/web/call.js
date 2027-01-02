@@ -347,6 +347,43 @@ window.purrlorCalls = ({ script, tell }) => {
     }
   }
 
+  // --- Who comes and goes ------------------------------------------------------------------------------------
+  /** Each note: from one pitch to another, when it starts, how long, and how loud. */
+  const CUES = {
+    join: [[440, 660, 0, 0.15, 0.25]], leave: [[520, 340, 0, 0.18, 0.22]],
+    on: [[523, 523, 0, 0.12, 0.3], [659, 659, 0.1, 0.15, 0.3]], off: [[523, 330, 0, 0.2, 0.26]],
+    test: [[523, 523, 0, 0.3, 0.25], [784, 784, 0.18, 0.3, 0.25]],
+  };
+  async function cue({ what, output }) {
+    const context = new AudioContext();
+    try {
+      if (output) await context.setSinkId?.(output).catch(() => {});
+      // A browser plays nothing until someone has touched the page. Later it would be wrong.
+      context.resume().catch(() => {});
+      for (let times = 0; context.state !== 'running'; times++) {
+        if (times === 10) return;
+        await new Promise((done) => setTimeout(done, 30));
+      }
+      for (const [from, to, at, long, loud] of CUES[what] ?? []) {
+        const start = context.currentTime + at;
+        const source = context.createOscillator();
+        const gain = context.createGain();
+        source.frequency.setValueAtTime(from, start);
+        source.frequency.exponentialRampToValueAtTime(to, start + long);
+        // It fades in for a moment, or it would begin with a click.
+        gain.gain.setValueAtTime(0.0001, start);
+        gain.gain.exponentialRampToValueAtTime(loud, start + 0.008);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + long);
+        source.connect(gain).connect(context.destination);
+        source.start(start);
+        source.stop(start + long);
+      }
+      await new Promise((done) => setTimeout(done, 1000));
+    } finally {
+      context.close();
+    }
+  }
+
   // --- Devices ---------------------------------------------------------------------------------------------
   /** What there is to choose from, now and when something is plugged in. Without leave the names are empty. */
   function devices(_, tell) {
@@ -433,7 +470,7 @@ window.purrlorCalls = ({ script, tell }) => {
   }
 
   return {
-    test, say, apart: inWindow,
+    test, say, cue, apart: inWindow,
     tile, devices, names, join, leave, microphone, camera, screen, choose,
     deafen(on) {
       deaf = on;

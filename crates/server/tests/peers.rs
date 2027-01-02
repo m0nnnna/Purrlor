@@ -1012,6 +1012,9 @@ async fn done_again_after_a_lost_answer_is_done_once(db: PgPool) {
     twice(&mut luna, Action::MessageDelete { space, channel, message }).await;
     twice(&mut luna, Action::PostDelete { post }).await;
     twice(&mut luna, Action::SpaceLeave { space }).await;
+    // Also once nothing of the Space is left here.
+    soon("the copy is gone", || async { (count(&two.meow, "spaces").await == 0).then_some(()) }).await;
+    luna.ok(Action::SpaceLeave { space }).await;
     for (what, times) in [("members", 1), ("events where kind = 'member.left'", 1), ("messages where deleted", 1), ("posts", 0)] {
         assert_eq!(count(&two.purr, what).await, times, "{what}");
     }
@@ -1548,13 +1551,21 @@ async fn spaces_news_and_marks_elsewhere(db: PgPool) {
     mochi.ok(Action::SpaceChange { space, name: Some("Harbour cats".into()), description: None, public: Some(true), icon: None }).await;
     let (closed, _) = mochi.live.space().await;
     mochi.ok(Action::SpaceChange { space: closed, name: Some("Harbour secrets".into()), description: None, public: Some(false), icon: None }).await;
-    let found = async |cat: &mut Cat, text: &str, elsewhere| match cat.live.get(Query::Spaces { text: text.into(), elsewhere }).await {
+    let found = async |cat: &mut Cat, text: &str, elsewhere| match cat.live.get(Query::Spaces { text: text.into(), elsewhere, server: None, skip: 0 }).await {
         Ok(Answer::Spaces { spaces, .. }) => spaces.into_iter().map(|(space, people)| (space.id, space.server, people)).collect::<Vec<_>>(),
         other => panic!("{other:?}"),
     };
     assert!(found(&mut luna, "harbour", false).await.is_empty());
     assert_eq!(found(&mut luna, "HARBOUR", true).await, [(space, Some(PURR.to_owned()), 1)]);
     assert!(found(&mut luna, "nothing like it", true).await.is_empty());
+    // A page of one server's, and the next.
+    let page = async |cat: &mut Cat, server: &str, skip| match cat.live.get(Query::Spaces { text: "harbour".into(), elsewhere: true, server: Some(server.into()), skip }).await {
+        Ok(Answer::Spaces { spaces, more, servers }) => (spaces.len(), more, servers),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(page(&mut luna, PURR, 0).await, (1, false, vec![PURR.to_owned()]));
+    assert_eq!(page(&mut luna, PURR, 1).await, (0, false, vec![PURR.to_owned()]));
+    assert_eq!(page(&mut luna, "nowhere.example", 0).await, (0, false, vec![PURR.to_owned()]));
     luna.join(space, PURR).await;
     // What is said about it there shows here.
     mochi.ok(Action::ChannelChange { space, channel, name: None, topic: None, slowmode: None, nsfw: Some(true), no_players: Some(true), icon: None }).await;
@@ -1645,4 +1656,42 @@ async fn each_server_tells_its_own_people(db: PgPool) {
     assert!(!mochi.page(Feed::Person(luna.id), None).await[0].muted);
     mochi.ok(Action::PostMute { post, muted: true }).await;
     assert!(mochi.one(post).await.unwrap().0.muted);
+}
+
+#[sqlx::test]
+async fn someone_elsewhere_is_invited_by_name(db: PgPool) {
+    let two = Two::new(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let mut nori = Cat::new(&two.meow, "nori").await;
+    let (space, _) = mochi.live.space().await;
+    mochi.ok(Action::SpaceChange { space, name: None, description: None, public: Some(false), icon: None }).await;
+    let ask = |name: &str| (Id::new(), name.to_owned());
+    let (invite, name) = ask("@luna:meow.example");
+    mochi.no(Action::MemberInvite { space, invite, name: "@nobody:meow.example".into() }, Code::NotFound).await;
+    // Nobody of purr has heard of her before.
+    mochi.ok(Action::MemberInvite { space, invite, name }).await;
+    let told = first(&mut luna).await;
+    assert_eq!((told.what, told.by.name.as_str(), told.about, told.space, told.server.as_deref(), told.text.as_str()), (Happened::Invited, "@mochi:purr.example", Some(invite), Some(space), Some(PURR), "Cats"));
+    assert!(luna.sees(&two.meow, space).await.is_none(), "told, and not put into it");
+    let join = || Action::SpaceJoin { space, invite: Some(invite), server: Some(PURR.into()) };
+    nori.no(join(), Code::NotFound).await;
+    luna.ok(join()).await;
+    luna.ok(Action::InviteDrop { invite }).await;
+    assert!(luna.activity().await.is_empty());
+
+    // From a member there, to somebody of their own server, who doesn't want to.
+    let (invite, name) = ask("@nori:meow.example");
+    luna.ok(Action::MemberInvite { space, invite, name }).await;
+    let told = first(&mut nori).await;
+    assert_eq!((told.by.name.as_str(), told.server.as_deref()), ("@luna:meow.example", Some(PURR)));
+    nori.ok(Action::InviteDrop { invite }).await;
+    let left = async || sqlx::query_scalar::<_, i64>("select count(*) from invites where person is not null and used = 0").fetch_one(&two.purr.db).await.unwrap();
+    soon("purr knows", || async { (left().await == 0).then_some(()) }).await;
+    // Again, and withdrawn.
+    let (invite, name) = ask("@nori:meow.example");
+    mochi.ok(Action::MemberInvite { space, invite, name }).await;
+    first(&mut nori).await;
+    mochi.ok(Action::InviteDelete { space, invite }).await;
+    soon("it is off", || async { (sqlx::query_scalar::<_, i64>("select count(*) from activity where what = 'invited'").fetch_one(&two.meow.db).await.unwrap() == 0).then_some(()) }).await;
 }

@@ -424,7 +424,7 @@ async fn answered(app: &App, peer: &Arc<Peer>, ask: PeerAsk) -> Result<FromServe
         PeerAsk::Before { space, channel, before } => before_that(app, peer, space, channel, before).await,
         PeerAsk::Keys { accounts, claim } => Ok(FromServer::Got { id: 0, answer: people::own_keys(app, peer, &accounts, claim).await? }),
         PeerAsk::Find { text } => Ok(FromServer::Got { id: 0, answer: people::find_for(app, peer, &text).await? }),
-        PeerAsk::Spaces { text } => Ok(FromServer::Got { id: 0, answer: people::spaces_for(app, peer, &text).await? }),
+        PeerAsk::Spaces { text, skip } => Ok(FromServer::Got { id: 0, answer: people::spaces_for(app, peer, &text, skip).await? }),
         PeerAsk::Faces { names } => Ok(FromServer::Got { id: 0, answer: people::faces_for(app, peer, &names).await? }),
         PeerAsk::Directory { known } => Ok(FromServer::Got { id: 0, answer: crate::directory::answer_for(app, &known).await? }),
         PeerAsk::Tell { told } => {

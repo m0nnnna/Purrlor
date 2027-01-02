@@ -537,7 +537,7 @@ fn about(change: &Change, space: Id, channels: &BTreeMap<Id, i64>, roles: &BTree
         Change::RoleChanged(role) => roles.contains(&role.id),
         Change::RoleDeleted { role } => !roles.contains(role),
         Change::ChannelChanged(channel) => channels.contains_key(&channel.id),
-        Change::SpaceJoined { .. } | Change::SpaceGone { .. } | Change::Read { .. } | Change::PostsSeen { .. } | Change::NewsSeen { .. } | Change::SpacesOrdered { .. } | Change::PreviewsSet(_) | Change::Security { .. } | Change::SecuritySeen { .. } | Change::KeysChanged {} | Change::Level { .. } | Change::PersonBlocked { .. } | Change::NsfwMine { .. } | Change::MessageSaved { .. } => false,
+        Change::SpaceJoined { .. } | Change::SpaceGone { .. } | Change::Read { .. } | Change::PostsSeen { .. } | Change::NewsSeen { .. } | Change::SpacesOrdered { .. } | Change::DmAway { .. } | Change::PreviewsSet(_) | Change::Security { .. } | Change::SecuritySeen { .. } | Change::KeysChanged {} | Change::Level { .. } | Change::PersonBlocked { .. } | Change::NsfwMine { .. } | Change::MessageSaved { .. } => false,
         _ => true,
     }
 }

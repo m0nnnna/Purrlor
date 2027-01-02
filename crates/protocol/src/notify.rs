@@ -35,14 +35,15 @@ impl Mentions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Level {
-    All,
+    /// What goes for who has chosen nothing.
     #[default]
+    All,
     Mentions,
     Nothing,
 }
 
 impl Level {
-    /// What a channel goes by: its own, or its Space's, or else mentions only.
+    /// What a channel goes by: its own, or its Space's, or else everything.
     pub fn of(channel: Option<Self>, space: Option<Self>) -> Self {
         channel.or(space).unwrap_or_default()
     }

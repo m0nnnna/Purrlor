@@ -107,7 +107,7 @@ scrolls. After that, the channel's events come in batches until `close`. An app 
 open at once. From its own store it can draw a channel before the answer arrives.
 
 The answer (`opened`) holds messages as they are now, not events, and says with `at` up to which number
-it is true. Long ones are cut to fit a frame. Only the answer to the **last** `open` of a channel makes it
+it is true. `pins` is how many are pinned in it, except in channels of other servers. Long ones are cut to fit a frame. Only the answer to the **last** `open` of a channel makes it
 live: one closed and opened again in between has a stretch the server didn't send.
 
 `history` takes a channel and `before`, `after` or `around` a number (`after` and `around` go before
@@ -496,8 +496,8 @@ account log, so reading on one device clears the others. Nothing is stored per m
 everyone or of a role: a message says whom it is to, and counting looks at that.
 
 **Levels.** Each Space and channel has a level: **all**, **mentions** or **nothing**. A channel follows its
-Space unless it has its own. **A Space nobody has chosen for is at `mentions`.** `notify.level { space,
-channel?, level? }` sets one, and no `level` takes the choice back. The account log carries it
+Space unless it has its own. **Who has chosen nothing hears `all`**, in DMs as in Spaces of any size. `notify.level { space,
+channel?, level? }` sets one, and no `level` takes the choice back: nothing is stored then, and an `all` somebody chose is stored as such. The account log carries it
 (`notify.level`, and `levels` in its snapshot), so every device agrees. At `nothing` an app draws the channel
 quietly and shows no count for it.
 
@@ -515,7 +515,7 @@ notify: members other than the sender who want it by their level and can see the
    (`shown`), and nothing is pushed to its session: never two notices for one message on one device.
 
 A channel rings at most once in 30 seconds. What comes sooner is gathered into the next push ("3 new in …"),
-and a notice says it is `quiet`, to be shown without a sound.
+and a notice says it is `quiet`: it takes the place of the last one without popping up again.
 
 An app says how it is being used, after `welcome` and whenever that changes:
 
@@ -734,10 +734,14 @@ two groups is written to the Space's audit log. Details:
 - A channel under a category doesn't follow its rules: the app copies them when it makes the channel.
 - A timeout is up to 28 days, and leaving and coming back doesn't end it. Coming back does cost the roles.
 - An invite can have a number of uses and an end. Those of someone who is kicked or banned go with them.
+  `member.invite { space, invite, name }` is for one person, here or on another server: only they can use it, and they are told of
+  it (`invited`, below [Posts and feeds](#posts-and-feeds)). `invite.drop { invite }`, from them, says that they came or don't want to.
+  Inviting is limited like starting DMs, and not possible if one of the two has blocked the other.
   Without an invite only a public Space can be joined. `get spaces { text? }` finds those that one isn't in, with
   the most people first: 30 `spaces`, each with its number of members, and whether there are `more`.
   With `elsewhere` it asks the servers this one knows for theirs instead, which takes longer. They come with their `server`, which
-  `space.join` needs.
+  `space.join` needs, and the answer has `servers`, all that were up. Of each there are a few; with `server`, a whole page of that one.
+  `skip` leaves out as many, for the next page of this server or of `server`. An older server gives the first page again.
 - **The order of one's Spaces** is the person's own: `spaces.order { spaces }`, and the event `spaces.ordered` of the account's log, whose
   snapshot has it as `order`. Those that aren't in it come after the others, by name.
 - The owner can't leave, and can hand the Space to another member or delete it.
@@ -839,7 +843,9 @@ is in `crates/protocol/src/secret.rs`; `crates/core/src/secret.rs` and `keys.rs`
 
 **A DM is a Space without a home for others:** it has `dm: { pair, people }`, one text channel, no roles and nobody
 who runs it. So it is numbered, caught up with, counted and read like everything else. One between two people
-exists once, can't be left and nobody can be added. A group can be named, added to and left by anyone in it. To
+exists once, can't be left and nobody can be added. Someone can take it off their own list, `dm.away { space, n }` in their
+account's log and `away` in its state: `n` is its newest message, and an app lists it again once there is a newer one, by
+either. Nobody else hears of that, and nothing is deleted. A group can be named, added to and left by anyone in it. To
 start one, the people must have keys; otherwise the answer is `not_found`. Sharing a Space isn't needed: whoever knows
 someone's name can write to them (`get profile { name }` says who that is, also on another server, and `get find` finds
 people as a name is typed), but for people they blocked. There is no list of everyone, and starting DMs is limited to about one a minute after the first 20.
@@ -1027,6 +1033,9 @@ notes how far, and `{ "t": "now", "activity": 4 }` says how many are unseen, on 
 Notices and pushes go by [the same decision](#unread-counts-and-notifications) as a message's: comments, replies
 and mentions like a message, with the post's page as the address. Likes and reposts make no sound, are gathered for
 twenty times as long, and hold up nothing else. An edit tells nobody. New followers make no sound either.
+
+`invited` is an invite to a Space: `about` is the invite, `space` and `server` say where, and the text is the Space's name. It stays until it
+is answered or withdrawn, also after 90 days.
 
 Messages in channels are there too: one that mentions somebody by name (`called`), answers them (`answered`) or has a word they
 listen for (`word`), with `space`, `channel`, and the message as `about`. One that mentions everyone or a role isn't.
@@ -1377,7 +1386,7 @@ an account may see it, as with a profile's: lists of Spaces to join and invites 
 
 ## Emotes
 
-A Space has up to 200 custom emotes, each with an ID, a name (2 to 32 of `a-z`, `0-9` and `_`, unique in the
+A Space has up to 200 custom emotes, each with an ID, a name (1 to 100 letters, digits, `_`, `+` and `-`; capitals make another name; unique in the
 Space) and a picture of at most 512 KB. With `emote.manage`: `emote.add { space, emote, name, media, used? }`,
 `emote.rename { space, emote, name, used? }` and `emote.delete { space, emote }`. They are Space state like roles
 (`emote.changed`, `emote.deleted`, and in snapshots), and each change is in the audit log.
@@ -1546,6 +1555,8 @@ has this in it, without saying who looks; a server that doesn't know it answers 
 - `happened { id, account, what, by, at, post, about?, text }`: someone commented on, answered, liked, reposted or
   mentioned one of yours. The `id` counts once, however often it is told.
 - `open { account, by, at }`: an artist one of yours waits for takes commissions again.
+- `invited { account, invite, space, name, by, at }`: someone invites one of yours to a Space of the server that tells. `uninvited { account,
+  invite }`: that is off, because it was withdrawn, or declined by the one it was for.
 - `move { account, space, channel }`: a moderator moves someone in a call.
 
 `tell` waits in a queue, one for each server, for up to 7 days. The others don't: they answer `home_offline`.
@@ -1663,7 +1674,7 @@ An admin can change these.
 - **DM files have no server thumbnails**, because the server can't see them.
 - **A file is opened by a signed address, or by what shows it to everyone**, and either is checked on each request.
 - **No disk quota per person** yet, only the rate at which they can upload.
-- **A Space is at `mentions`** until someone chooses otherwise, so joining a busy one is quiet.
+- **A Space is at `all`** until someone chooses otherwise, as in the Purrlor before.
 - **Pushes say who, where and a short preview**, since only the device can read them.
 - **Anyone can follow anyone** who hasn't blocked them. Approving followers is in no task yet.
 - **Comments have no link previews**, and don't appear by themselves while a post is open.

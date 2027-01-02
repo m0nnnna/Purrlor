@@ -82,7 +82,7 @@ pub fn Dms(open: Option<Id>) -> Element {
     // Each with whether it is to be quiet.
     // The one with somebody blocked isn't listed: it can still be got to from where they are unblocked.
     let blocked = use_blocked();
-    let all = use_memo(move || app.look(|store| store.dms()?.into_iter().filter(|(space, _)| !shut(space, &blocked.read())).map(|(space, badge)| Ok((store.level(space.id)? == Some(Level::Nothing), space, badge))).collect::<Result<Vec<_>, _>>()));
+    let all = use_memo(move || app.look(|store| store.listed_dms()?.into_iter().filter(|(space, _)| !shut(space, &blocked.read())).map(|(space, badge)| Ok((store.level(space.id)? == Some(Level::Nothing), space, badge))).collect::<Result<Vec<_>, _>>()));
     let me = app.account().map(|account| account.id).unwrap_or(Id(Default::default()));
     let privacy = use_privacy();
     rsx! {
@@ -422,6 +422,16 @@ pub fn DmPeople(space: Id) -> Element {
         yes: "Leave".into(),
         action: Action::SpaceLeave { space },
     };
+    let put_away = move |_| {
+        let Some(badge) = app.channels(space).into_iter().next() else { return };
+        let last = badge.counts.last;
+        if badge.counts.unread > 0 {
+            app.act(Action::Read { space, channel: badge.channel.id, n: last });
+        }
+        app.act(Action::DmAway { space, n: last });
+        app.close();
+        app.go(At::Dms);
+    };
     rsx! {
         Dialog { title: title(app, &there.space, me), onclose: move |()| app.close(),
             div { class: "body",
@@ -462,6 +472,9 @@ pub fn DmPeople(space: Id) -> Element {
                         button { class: "wide", disabled: name().trim() == there.space.name, "Rename it" }
                     }
                     button { class: "link danger", onclick: move |_| app.show(Open::Ask(leave.clone())), "Leave this group" }
+                } else {
+                    button { class: "link", onclick: put_away, "Take it off the list" }
+                    p { class: "quiet", "Nothing is deleted and nobody is told. It comes back once either of you writes." }
                 }
             }
         }

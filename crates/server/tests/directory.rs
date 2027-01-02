@@ -43,7 +43,7 @@ async fn emotes_for_everyone(db: PgPool) {
     let (wave, other) = (upload(&server, &mochi.token, &png(64, 64, 1)).await, upload(&server, &mochi.token, &png(64, 64, 2)).await);
     let emote = Id::new();
     tofu.no(share(emote, "wave", &wave.media), Code::NotFound).await;
-    mochi.no(share(emote, "Wave", &wave.media), Code::BadRequest).await;
+    mochi.no(share(emote, "wa ve", &wave.media), Code::BadRequest).await;
     mochi.ok(share(emote, "wave", &wave.media)).await;
     mochi.ok(share(emote, "wave", &wave.media)).await;
     mochi.no(share(Id::new(), "wave", &other.media), Code::Conflict).await;

@@ -2578,7 +2578,7 @@ const parts = {
       await button(mochi, 'Close').click();
       return all;
     };
-    assert.deepEqual(await choices(), ['Everyone', 'Followers', 'Only me', 'Verge']);
+    assert.deepEqual(await choices(), ['Everyone', 'People who are signed in', 'Followers', 'Only me', 'Verge']);
     await post(pepper, 'Hello').getByRole('link', { name: 'Comments' }).click();
     await pepper.getByRole('textbox', { name: 'Write a comment' }).fill('Hello yourself');
     await button(pepper, 'Send').click();
@@ -3344,14 +3344,26 @@ const parts = {
     await alder.locator('.replying', { hasText: 'Four pears' }).waitFor();
     await shot(alder, 'swiped');
 
-    // Someone is asked to come, in a DM.
+    // Someone is asked to come, and says yes.
     const sloe = await signUp('sloe');
     await eventually(() => sql("select count(*) > 0 from key_packages k join devices s on s.session = k.session join accounts a on a.id = s.account where a.name = 'sloe'") === 't', 'sloe can get DMs');
+    const bower = new URL(linden.url()).pathname;
     await say(linden, '/invite @sloe');
+    await linden.getByText('can accept it under Notifications').waitFor();
+    await sloe.getByRole('button', { name: /^Notifications, 1 new/ }).click();
+    await sloe.locator('.activity li', { hasText: 'invites you to Bower' }).waitFor();
+    await shot(sloe, 'invited');
+    await button(sloe, 'Accept').click();
+    await sloe.getByPlaceholder('Message #general').waitFor();
+    await button(linden, 'Direct messages').click();
+    await button(linden, 'New message').click();
+    await linden.getByRole('switch', { name: 'sloe' }).click();
+    await button(linden, 'Write to them').click();
     await linden.getByPlaceholder('Message sloe').waitFor();
+    await say(linden, 'Hello sloe');
     await button(sloe, 'Direct messages, 1 unread').click();
     await sloe.locator('.channel.dm button', { hasText: 'linden' }).click();
-    await seen(sloe, 'Come to Bower');
+    await seen(sloe, 'Hello sloe');
     // In a DM the server doesn't know what was said before, but this device does.
     await say(linden, 'A secret pear');
     await seen(sloe, 'A secret pear');
@@ -3364,7 +3376,7 @@ const parts = {
     assert.equal(sql("select count(*) from message_versions where text like '%secret%'"), '0');
     await sloe.keyboard.press('Escape');
 
-    await linden.goBack();
+    await linden.goto(origin + bower);
     await linden.getByPlaceholder('Message #general').waitFor();
     await say(linden, '/kick @alder for now');
     await linden.getByText('alder is removed.').waitFor();
@@ -4493,6 +4505,22 @@ const parts = {
     const direct = JSON.parse(readFileSync(await (await coming).path(), 'utf8'));
     assert.deepEqual(direct.conversations.map((talk) => [talk.name, talk.messages.map((said) => said.text)]), [['teasel', ['I found one']]]);
     await shot(luna, 'your-data');
+    await luna.keyboard.press('Escape');
+    // With a file in one, everything is in a ZIP file, and the file can be read.
+    const chooser = luna.waitForEvent('filechooser');
+    await button(luna, 'Attach files').click();
+    await (await chooser).setFiles({ name: 'clover/four.png', mimeType: 'image/png', buffer: png(20, 20) });
+    await luna.locator('.chosen li small').waitFor();
+    await say(luna, 'Look');
+    await seen(mochi, 'Look');
+    await you(luna, 'Settings');
+    await luna.getByRole('tab', { name: 'Your data' }).click();
+    coming = luna.waitForEvent('download');
+    await button(luna, 'Download my direct messages').click();
+    const taken = await promisify(execFile)('python3', ['-c', 'import sys, zipfile, json; z = zipfile.ZipFile(sys.argv[1]); said = json.loads(z.read("messages.json"))["conversations"][0]["messages"]; print(z.testzip(), *z.namelist(), said[-1]["files"][0]["file"], z.read(z.namelist()[1]).hex(), sep="\\n")', await (await coming).path()]);
+    const [fine, , inside, named, bytes] = taken.stdout.trim().split('\n');
+    assert.deepEqual([fine, inside, named], ['None', named, inside]);
+    assert(inside.startsWith('files/1 ') && bytes.startsWith('89504e47'), taken.stdout);
     // The DM behind the window still goes on.
     await luna.keyboard.press('Escape');
     await say(mochi, 'Tell me');
@@ -5039,6 +5067,198 @@ const parts = {
     assert.equal((await dill.request.get(new URL(address, origin).href)).status(), 404);
   },
 
+  /** Inviting by name in a Space's settings, a DM that is taken off the list, and keeping a file from one. */
+  async asked() {
+    const [una, umber] = [await signUp('una'), await signUp('umber')];
+    await makeSpace(una, 'Urn');
+    const ask = async () => {
+      await una.locator('.channels .title').click();
+      await una.getByRole('tab', { name: 'Invites' }).click();
+      await una.getByPlaceholder("Someone's name").fill('umb');
+      await una.locator('.found-person', { hasText: '@umber' }).click();
+      await una.getByText('Invite: umber').waitFor();
+      await button(una, 'Invite them').click();
+      await una.locator('.things li', { hasText: 'For umber' }).waitFor();
+      await shot(una, 'inviting');
+      await una.keyboard.press('Escape');
+    };
+    await ask();
+    await umber.getByRole('button', { name: /^Notifications, 1 new/ }).click();
+    const asked = umber.locator('.activity li', { hasText: 'invites you to Urn' });
+    await button(asked, 'Decline').click();
+    await asked.waitFor({ state: 'detached' });
+    assert.equal(sql("select count(*) from invites i join accounts a on a.id = i.person where a.name = 'umber'"), '0');
+    await umber.goto(origin);
+    await ask();
+    await umber.getByRole('button', { name: /^Notifications, 1 new/ }).click();
+    await asked.waitFor();
+    await umber.reload();
+    await button(asked, 'Accept').click();
+    await umber.getByPlaceholder('Message #general').waitFor();
+
+    // A DM with a sound in it, which can be kept though only the two can read it.
+    await button(una, 'Direct messages').click();
+    await button(una, 'New message').click();
+    await una.getByRole('switch', { name: 'umber' }).click();
+    await button(una, 'Write to them').click();
+    await una.getByPlaceholder('Message umber').waitFor();
+    const chooser = una.waitForEvent('filechooser');
+    await button(una, 'Attach files').click();
+    const sound = wav();
+    await (await chooser).setFiles([{ name: 'purr.wav', mimeType: 'audio/wav', buffer: sound }]);
+    await una.locator('.chosen li', { hasText: 'purr.wav' }).locator('small').waitFor();
+    await say(una, 'Hear this');
+    await button(umber, 'Direct messages, 1 unread').click();
+    const dm = (page, name) => page.locator('.channel.dm button', { hasText: name });
+    await dm(umber, 'una').click();
+    await seen(umber, 'Hear this');
+    const saved = umber.waitForEvent('download');
+    await button(message(umber, 'Hear this'), 'Save purr.wav').click();
+    assert.equal(readFileSync(await (await saved).path()).equals(sound), true, 'as it was');
+    await shot(umber, 'kept');
+
+    // Off the list, here only, until someone writes.
+    await button(umber, 'Who is in this').click();
+    await button(umber, 'Take it off the list').click();
+    await dm(umber, 'una').waitFor({ state: 'detached' });
+    await umber.reload();
+    await umber.getByText("You haven't written to anyone yet.").waitFor();
+    assert.equal(await dm(una, 'umber').count(), 1);
+    await say(una, 'Still there?');
+    await dm(umber, 'una').click();
+    await seen(umber, 'Hear this');
+    await seen(umber, 'Still there?');
+  },
+
+  /** Smaller things of a channel and a Space: what it is about, who reacted, pins counted, members folded, more to
+   *  explore, and a list that stays where it is scrolled to, however that is done. */
+  async trifles() {
+    const ursa = await signUp('ursa');
+    await button(ursa, 'Make or join a Space').first().click();
+    await field(ursa, 'Name of a new Space').fill('Umbra');
+    await field(ursa, 'What it is about').fill('Shade for everyone');
+    await ursa.getByRole('switch', { name: /^Anyone may join/ }).click();
+    await shot(ursa, 'new-space');
+    await button(ursa, 'Make it').click();
+    await ursa.getByPlaceholder('Message #general').waitFor();
+    const about = ursa.locator('.channels .about');
+    await about.getByText('Shade for everyone').waitFor();
+    await about.getByText('1 member').waitFor();
+
+    // More Spaces than one page, and Umbra is the last of them for having the fewest and being the oldest.
+    sql(`insert into spaces (id, name, owner, public) select gen_random_uuid(), 'Glade ' || i, a.id, true from accounts a, generate_series(1, 40) i where a.name = 'ursa'`);
+    const umbel = await signUp('umbel');
+    const explore = umbel.getByRole('region', { name: 'Spaces to explore' });
+    await explore.locator('li').nth(29).waitFor();
+    const few = await explore.locator('li').count();
+    await button(explore, 'Load more').click();
+    await eventually(async () => (await explore.locator('li').count()) > few + 5, 'more of them');
+    await shot(umbel, 'explore-more');
+    sql("delete from spaces where name like 'Glade %'");
+    await field(umbel, 'Find a Space').fill('shade for');
+    await button(explore, 'Join Umbra').click();
+    await umbel.getByPlaceholder('Message #general').waitFor();
+    await about.getByText('2 members').waitFor();
+
+    const people = ursa.getByRole('complementary', { name: 'Members' });
+    await people.locator('.member', { hasText: 'umbel' }).waitFor();
+    await people.getByRole('button', { name: /^Members/ }).click();
+    await people.locator('.member').first().waitFor({ state: 'detached' });
+    await people.getByRole('button', { name: /^Members/ }).click();
+    await people.locator('.member', { hasText: 'umbel' }).waitFor();
+
+    // Code on one line, the whole date, who reacted and how many are pinned.
+    await say(ursa, '```let shade = 1;```');
+    await umbel.locator('.line pre', { hasText: 'let shade = 1;' }).waitFor();
+    await say(ursa, 'Under the umbrella');
+    const theirs = message(umbel, 'Under the umbrella');
+    assert.match(await theirs.locator('time').first().getAttribute('title'), /^[A-Z][a-z]+day \d+ [A-Z][a-z]+ \d{4} at \d\d:\d\d$/);
+    await theirs.hover();
+    await theirs.getByRole('button', { name: 'React with 👍' }).click();
+    const pin = ursa.getByRole('button', { name: 'Pinned messages' });
+    for (const [text, many] of [['Under the umbrella', '1'], ['let shade', '2']]) {
+      await message(ursa, text).hover();
+      await message(ursa, text).getByRole('button', { name: 'Pin', exact: true }).click();
+      await pin.getByText(many, { exact: true }).waitFor();
+      await umbel.getByRole('button', { name: 'Pinned messages' }).getByText(many, { exact: true }).waitFor();
+    }
+    await shot(ursa, 'trifles');
+    await ursa.reload();
+    await pin.getByText('2', { exact: true }).waitFor();
+    await message(ursa, 'let shade').hover();
+    await message(ursa, 'let shade').getByRole('button', { name: 'Delete', exact: true }).click();
+    await button(ursa, 'Delete it').click();
+    await pin.getByText('1', { exact: true }).waitFor();
+    await message(ursa, 'Under the umbrella').getByRole('button', { name: 'See who reacted' }).click();
+    const who = ursa.getByRole('dialog', { name: 'Reactions' }).getByRole('link', { name: /umbel/ });
+    await shot(ursa, 'who-reacted');
+    await who.click();
+    await ursa.waitForURL(/\/u\/umbel/);
+    await ursa.goBack();
+
+    // Scrolled by anything but the wheel, with the mouse on the last message, it stays there.
+    for (let at = 1; at <= 30; at++) await say(ursa, `Leaf ${at}${'\nand shade'.repeat(3)}`);
+    // The server takes only so many at once, and the rest a little later.
+    await message(umbel, 'Leaf 30').waitFor({ timeout: 40_000 });
+    const list = umbel.locator('.scroller');
+    const off = () => list.evaluate((list) => Math.round(list.scrollHeight - list.clientHeight - list.scrollTop));
+    const finger = await umbel.context().newCDPSession(umbel);
+    const ways = {
+      'Page Up': async () => { await list.focus(); await umbel.keyboard.press('PageUp'); },
+      'the arrow keys': async () => { await list.focus(); for (let times = 0; times < 4; times++) await umbel.keyboard.press('ArrowUp'); },
+      'a script': () => list.evaluate((list) => (list.scrollTop -= 300)),
+      // Dragging the scrollbar sets it again and again, a little further each time.
+      'dragging': () => list.evaluate(async (list) => { for (let step = 0; step < 20; step++) { list.scrollTop -= 15; await new Promise(requestAnimationFrame); } }),
+      'a finger': async () => {
+        const { x, y, width, height } = await list.boundingBox();
+        const at = (dy) => [{ x: x + width / 2, y: y + height / 2 + dy }];
+        await finger.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: at(0) });
+        for (let step = 1; step <= 10; step++) await finger.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: at(step * 20) });
+        await finger.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      },
+    };
+    for (const [name, scroll] of Object.entries(ways)) {
+      await eventually(async () => (await off()) < 2, `at the end before ${name}`);
+      await umbel.mouse.move(5, 5);
+      await message(umbel, 'Leaf 30').hover();
+      await scroll();
+      // Another row under the mouse has its buttons, and some of those above are new.
+      await wait(700);
+      assert((await off()) > 60, `by ${name} it stays up, and not ${await off()}`);
+      await button(umbel, 'To the newest').click();
+    }
+
+    // Back in a channel it is where they left it, and at the end if they were there.
+    await eventually(async () => (await off()) < 2, 'at the end again');
+    await list.evaluate((list) => (list.scrollTop -= 1500));
+    await wait(600);
+    const reading = () => list.evaluate((list) => {
+      const top = list.getBoundingClientRect().top;
+      const row = [...list.querySelectorAll('.row')].find((row) => row.getBoundingClientRect().top >= top);
+      return [row?.id, row && Math.round(row.getBoundingClientRect().top - top)];
+    });
+    const was = await reading();
+    const posts = umbel.getByRole('button', { name: /^Posts/ });
+    await posts.click();
+    await list.waitFor({ state: 'detached' });
+    await umbel.locator('.channel').getByRole('button', { name: /general/ }).click();
+    await eventually(async () => {
+      const is = await reading();
+      return is[0] === was[0] && Math.abs(is[1] - was[1]) <= 3;
+    }, 'where they left it').catch(async (error) => { throw new Error(`${error.message}: ${await reading()} for ${was}`); });
+    await say(ursa, 'Another leaf');
+    await wait(500);
+    assert.equal((await reading())[0], was[0], 'nothing moves for what comes');
+    await button(umbel, 'To the newest').click();
+    await seen(umbel, 'Another leaf');
+    await eventually(async () => (await off()) < 2, 'at the newest');
+    await posts.click();
+    await list.waitFor({ state: 'detached' });
+    await umbel.locator('.channel').getByRole('button', { name: /general/ }).click();
+    await seen(umbel, 'Another leaf');
+    await eventually(async () => (await off()) < 2, 'still at the newest');
+  },
+
   /** A Space's own emotes: added, written, chosen, renamed and deleted. */
   async emotes() {
     const sage = await signUp('sage');
@@ -5055,7 +5275,7 @@ const parts = {
     const chooser = sage.waitForEvent('filechooser');
     await button(sage, 'Choose a picture').click();
     await (await chooser).setFiles({ name: 'Blob Cat.png', mimeType: 'image/png', buffer: png(64, 64) });
-    await sage.waitForFunction(() => document.querySelector('dialog input:not([type])')?.value === 'blob_cat' || document.querySelector('dialog input[type="text"]')?.value === 'blob_cat');
+    await sage.waitForFunction(() => document.querySelector('dialog input:not([type])')?.value === 'Blob_Cat' || document.querySelector('dialog input[type="text"]')?.value === 'Blob_Cat');
     await field(sage, 'Name').fill('blob');
     await button(sage, 'Add the emote').click();
     await sage.locator('.things li', { hasText: ':blob:' }).waitFor();
@@ -5073,6 +5293,12 @@ const parts = {
     await rue.locator('.line .emote img[alt=":blob:"]').waitFor();
     await button(sage, 'Emoji').click();
     await sage.getByRole('tab', { name: 'Emotes' }).click();
+    const looking = sage.getByLabel('Search emotes');
+    await looking.fill('zzz');
+    await sage.getByText('No emotes match that.').waitFor();
+    await looking.fill('');
+    await shot(sage, 'emote-tab');
+    await looking.fill('LO');
     await button(sage, 'blob').click();
     await sage.waitForFunction(() => document.querySelector('.composer textarea').value === ':blob: ');
     await box.press('Enter');
@@ -5086,15 +5312,15 @@ const parts = {
 
     await settings();
     await button(sage, 'Change blob').click();
-    await field(sage, 'New name').fill('round');
+    await field(sage, 'New name').fill('Round+1-x');
     await button(sage, 'Save').click();
-    await rue.locator('.line .emote img[alt=":round:"]').first().waitFor();
-    await button(sage, 'Delete round').click();
+    await rue.locator('.line .emote img[alt=":Round+1-x:"]').first().waitFor();
+    await button(sage, 'Delete Round+1-x').click();
     await sage.getByText('0 of').waitFor();
     await rue.locator('.line .emote').first().waitFor({ state: 'detached' });
     assert.equal((await texts(rue)).filter((text) => text.includes(':blob:')).length, 2, 'its name between colons');
     await sage.getByRole('tab', { name: 'Audit log' }).click();
-    await sage.getByText('deleted the emote round').waitFor();
+    await sage.getByText('deleted the emote Round+1-x').waitFor();
   },
 
   /** A long message is shown in part, until someone wants all of it. Nothing jumps meanwhile. */
@@ -6394,7 +6620,7 @@ const parts = {
     const open = id('The Quay is open');
     const first = sql(`insert into comments (id, post, n, account, at, text) select gen_random_uuid(), '${open}', 1, id, 1, 'Ahoy' from accounts where name = 'quamash' returning id`).split('\n')[0];
     sql(`insert into comments (id, post, n, account, at, text, reply) select gen_random_uuid(), '${open}', 2, id, 2, 'Ahoy to you', '${first}' from accounts where name = 'quillwort'`);
-    const third = await signUp('quercus');
+    const third = await signUp('teasel');
     await join_(third, link);
     await third.goto(`${origin}/p/${open}`);
     await button(third.locator('.comment', { hasText: 'Ahoy to you' }), 'Answer quillwort').click();

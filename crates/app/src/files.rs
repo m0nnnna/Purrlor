@@ -336,6 +336,18 @@ fn Covered(file: File) -> Element {
     }
 }
 
+/// Saves what plays there.
+#[component]
+fn Keep(file: File, src: Option<String>) -> Element {
+    if file.key.is_some() {
+        return rsx! { Save { file, class: "keep", Icon { name: "download" } } };
+    }
+    let name = if file.name.is_empty() { "file".to_owned() } else { file.name };
+    rsx! {
+        a { class: "keep", title: "Save {name}", "aria-label": "Save {name}", href: src.map(|src| format!("{src}&name={}", escaped(&name))), download: "{name}", target: "_blank", rel: "noopener noreferrer", Icon { name: "download" } }
+    }
+}
+
 #[component]
 fn Shown(file: File) -> Element {
     let app = use_app();
@@ -355,9 +367,12 @@ fn Shown(file: File) -> Element {
         return if played {
             rsx! {
                 {open}
-                button { class: "download later", style: "{shape}", r#type: "button", disabled: wanted() && !failed, "aria-label": "Play {name}", onclick: move |_| wanted.set(true),
-                    Icon { name: "play" }
-                    span { b { "{name}" } small { if failed { "This can't be opened." } else if wanted() { "Fetching it…" } else { {bytes(file.size)} } } }
+                div { class: "kept",
+                    button { class: "download later", style: "{shape}", r#type: "button", disabled: wanted() && !failed, "aria-label": "Play {name}", onclick: move |_| wanted.set(true),
+                        Icon { name: "play" }
+                        span { b { "{name}" } small { if failed { "This can't be opened." } else if wanted() { "Fetching it…" } else { {bytes(file.size)} } } }
+                    }
+                    Keep { file, src: None }
                 }
             }
         } else {
@@ -388,11 +403,16 @@ fn Shown(file: File) -> Element {
             let (wide, high) = fitted(&file, 420, 320);
             rsx! {
                 {open}
-                video { class: "video", style: "width:{wide}px;aspect-ratio:{wide}/{high}", src, controls: true, autoplay: secret, preload: "metadata", "playsinline": "true", "aria-label": "{name}" }
+                div { class: "kept",
+                    video { class: "video", style: "width:{wide}px;aspect-ratio:{wide}/{high}", src: src.clone(), controls: true, autoplay: secret, preload: "metadata", "playsinline": "true", "aria-label": "{name}" }
+                    Keep { file, src: src.clone() }
+                }
             }
         }
         Shows::Audio => rsx! {
-            div { class: "sound", span { "{name}" } {open} audio { src, controls: true, autoplay: secret, preload: "none", "aria-label": "{name}" } }
+            div { class: "sound kept", span { "{name}" } {open} audio { src: src.clone(), controls: true, autoplay: secret, preload: "none", "aria-label": "{name}" }
+                Keep { file, src: src.clone() }
+            }
         },
         Shows::Nothing => rsx! {
             a { class: "download", href: src.map(|src| format!("{src}&name={}", escaped(&name))), download: "{name}", target: "_blank", rel: "noopener noreferrer",

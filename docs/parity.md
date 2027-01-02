@@ -81,6 +81,11 @@ app keeps data for it, its import (`docs/importing.md`).
 - Picking someone after an `@` writes the name of their account into the box, which nobody else has. Once sent it shows what they are
   called. Typing what they are called works too.
 - Who is called like someone else is shown as `Luna (@mochi)`, also when only capitals, spaces or hidden letters differ.
+- The list of one's devices shows no IP addresses: the server doesn't keep them, so nobody who gets hold of it learns
+  where people were. It shows the device, when it was last used and when it signed in.
+- A DM between two can't be left, only taken off one's own list: what the other one wrote and reads stays as it is, and
+  it comes back when either writes.
+- An invitation by name is under Notifications, with Accept and Decline, rather than a list of invitations of its own.
 
 ## In neither
 Searching in DMs (the old app's search asks the server, which can't read them), calls in DMs, and approving followers.
@@ -194,8 +199,7 @@ Pushes say what the old ones did, and lead to the message itself. What one addre
 - [x] Reactions, threads and votes in what people bring along themselves
 - [x] Everything that is left out or cut is counted, with why
 
-Different on purpose: nobody is invited to a Space by name here, so those invitations are counted only; and whoever left a channel
-still sees it here, but hears nothing of it.
+Different on purpose: whoever left a channel still sees it here, but hears nothing of it.
 
 ### Names and writing
 
@@ -206,3 +210,26 @@ still sees it here, but hears nothing of it.
 - [x] Suggestions by any part of a name, and by any of a person's names
 - [x] Typing `@Luna Cat` in full mentions them
 - [x] Anyone may mention a role, and `@room` and `@everynyan` mean everyone
+
+### Calls, chats and Spaces
+
+- [x] Every message is heard of unless someone chooses less: for a Space, a channel, or everywhere
+- [x] A sound when someone comes into the call one is in or leaves it, and when one is connected or cut off
+- [x] How loud each person is, beside them in the call, and the computer's own sound chosen when sharing a screen
+- [x] A test sound for the speakers
+- [x] A shared screen in a window of its own in the Linux app too. The web view of the Windows app opens none
+- [x] Saving a video or a sound, also from a DM and in the installed apps
+- [x] Videos and sounds pause once they are scrolled away
+- [x] Taking a DM between two off one's list
+- [x] Inviting someone by name, here or on another server, who accepts or declines
+- [x] Emotes: searching them, each under where it comes from, and names with capitals, `+` and `-`
+- [x] Code on one line between three backticks
+- [x] A channel opens where one left it
+- [x] Who reacted, with their pictures and a way to their profiles
+- [x] The whole date of a message when the mouse is on its time
+- [x] How many messages are pinned
+- [x] What a Space is about and how many are in it, above its channels; both that and who may join asked when making one
+- [x] Exploring Spaces server by server, and more than the first page
+- [x] Folding a group in the list of members
+- [x] The files one sent in DMs, with the messages one takes along
+- [x] The list of messages stays where one scrolls it with the keyboard, the scrollbar or a finger

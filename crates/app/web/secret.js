@@ -167,5 +167,35 @@ window.purrlorSecret = (() => {
     return new Blob([body], { type: kind });
   }
 
-  return { close, open };
+  /** One thing in a ZIP file: what it says of it, and the thing. */
+  async function part(name, blob) {
+    table ??= Uint32Array.from({ length: 256 }, (_, at) => {
+      for (let bit = 0; bit < 8; bit++) at = at & 1 ? (at >>> 1) ^ 0xedb88320 : at >>> 1;
+      return at >>> 0;
+    });
+    let sum = ~0;
+    for (const byte of new Uint8Array(await blob.arrayBuffer())) sum = (sum >>> 8) ^ table[(sum ^ byte) & 255];
+    const called = new TextEncoder().encode(name);
+    const about = new DataView(new ArrayBuffer(26));
+    // Made for 2.0, named in UTF-8, as it is, and from 1980: when it was sent is in the text.
+    for (const [at, value] of [[0, 20], [2, 0x800], [8, 33], [22, called.length]]) about.setUint16(at, value, true);
+    for (const [at, value] of [[10, ~sum >>> 0], [14, blob.size], [18, blob.size]]) about.setUint32(at, value, true);
+    return { about, called, blob };
+  }
+  let table = null;
+  /** A ZIP file of such parts. */
+  function zip(parts) {
+    const [body, list] = [[], []];
+    let [at, size] = [0, 0];
+    const word = (number) => new Uint32Array([number]);
+    for (const { about, called, blob } of parts) {
+      body.push('PK\x03\x04', about, called, blob);
+      list.push('PK\x01\x02\x14\0', about, new Uint8Array(10), word(at), called);
+      at += 30 + called.length + blob.size;
+      size += 46 + called.length;
+    }
+    const count = new Uint16Array([0, 0, parts.length, parts.length]);
+    return new Blob([...body, ...list, 'PK\x05\x06', count, word(size), word(at), new Uint8Array(2)], { type: 'application/zip' });
+  }
+  return { close, open, part, zip };
 })();

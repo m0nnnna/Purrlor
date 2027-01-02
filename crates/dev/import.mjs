@@ -88,7 +88,7 @@ try {
   assert(rules.includes('secret|Member|{}|{channel.see}') && rules.includes('secret|In #secret|{channel.see}|{}') && rules.includes('staff|Moderator|{channel.see}|{}') && rules.includes('announcements|Member|{}|{message.send}') && rules.includes('announcements|Moderator|{message.send}|{}'), rules.join('\n'));
   same(`select a.name, b.by, b.reason from bans b join accounts a on a.id = b.account`, [''], 'bans of people of other servers stay behind: they have other names now');
   const emote = server.sql('select media from emotes');
-  same(`select name, used from emotes`, ['wave_hi|emote'], 'what emotes are for');
+  same(`select name, used from emotes`, ['Wave-Hi|emote'], 'what emotes are for');
   same(`select name, by, used, hidden from server_emotes order by name`, ['moon|@mochi:cats.test|sticker|f', 'moon_2|@luna:cats.test|emote|f', 'rude|@luna:cats.test|emote|t'], 'emotes for everyone: who had a name first keeps it');
   same(`select name from accounts where not may_share`, ['felix_cat'], 'who may not share any');
   same(`select name from accounts where keeps_emotes order by name`, ['luna'], 'who looks after them');
@@ -98,7 +98,7 @@ try {
   same(`select v.text, v.at < m.edited_at from message_versions v join messages m on m.id = v.message`, ['Thank you!|t'], 'what was said before it was edited');
   const texts = server.sql(`select m.by || ': ' || case when m.deleted then '(deleted)' else replace(left(m.text, 60), E'\\n', ' / ') end || case when m.edited then ' (edited)' else '' end || case when m.reply is null then '' else ' (reply)' end || case when m.thread is null then '' else ' (thread)' end || case when m.files is null then '' else ' (file)' end || case when m.pinned then ' (pinned)' else '' end from messages m join channels c on c.id = m.channel where c.name = 'general' order by m.n`).split('\n');
   assert.deepEqual(texts, [
-    `@mochi:cats.test: Hello @luna <:wave_hi:${emote}> **welcome**`.slice(0, '@mochi:cats.test: '.length + 60) + ' (pinned)',
+    `@mochi:cats.test: Hello @luna <:Wave-Hi:${emote}> **welcome**`.slice(0, '@mochi:cats.test: '.length + 60) + ' (pinned)',
     '@luna:cats.test: Thank you so much! (edited) (reply)',
     '@felix_cat:cats.test: First in the thread (thread)',
     '@luna:cats.test: Second in the thread (reply) (thread)',
@@ -118,7 +118,7 @@ try {
     '~webhook:cats.test: Build 42 passed',
     '@luna:cats.test: **GitHub**: Trust me',
     '@mochi:cats.test: Nap?',
-    `@luna:cats.test: ${`Shrug ¯\\\\_(ツ)_/¯ \\__init_\\_ <:wave_hi:${emote}> for the @Moderator`.slice(0, 60)}`,
+    `@luna:cats.test: ${`Shrug ¯\\\\_(ツ)_/¯ \\__init_\\_ <:Wave-Hi:${emote}> for the @Moderator`.slice(0, 60)}`,
   ]);
   same(`select right(text, 18) from messages where text like 'Shrug%'`, ['for the @Moderator'], 'a role is called by its name');
   assert.match(texts[15], /^@mochi:cats\.test: .*story/, 'the rest of the long one');
@@ -163,7 +163,7 @@ try {
     'Found by the list of blocked words: Because of word|mochi|@luna:cats.test|t|#general · Cat Café|catnip!||||Cat Café',
   ], 'reports: open ones are open, and settled ones say who did what');
   same(`select a.name, r.author_name, r.place, r.text, r.reason, r.done_at is null from reports r join accounts a on a.id = r.by where r.brought order by r.at`, [
-    `luna|@mochi:cats.test|#general · Cat Café|Hello @luna <:wave_hi:${emote}> **welcome**|Too \`loud\``, '- Report Reason: mine|t', "felix_cat||a message that isn't here: a DM, or one of another server||In a DM|t",
+    `luna|@mochi:cats.test|#general · Cat Café|Hello @luna <:Wave-Hi:${emote}> **welcome**|Too \`loud\``, '- Report Reason: mine|t', "felix_cat||a message that isn't here: a DM, or one of another server||In a DM|t",
     'luna|@mochi:cats.test|a post · everyone|My very first post|A post|t',
   ], 'reports to the admins of the server');
   // They lead to what was reported: these are the IDs in what each is about.
@@ -179,7 +179,8 @@ try {
   counted('reports to the admins', 4, 3, '-1  there already, for the moderators of the Space or from the same person');
   counted('status texts', 2, 2);
   counted('texts cut short', 1, 0, '-1  status texts');
-  counted('open invitations', 1, 0, '-1  nobody is invited by name here: send them a link');
+  counted('open invitations', 1, 1);
+  same(`select a.name, b.name, x.said, s.name, i.uses from activity x join accounts a on a.id = x.account join accounts b on b.id = x.by join invites i on i.id = x.about and i.person = x.account join spaces s on s.id = i.space where x.what = 'invited'`, ['nova|mochi|Cat Café|Cat Café|1'], 'who was invited still is');
   counted('channels people left', 1, 1);
   counted('parts of pages', 1, 0, '-1  with nothing left in them, or of a kind there isn\'t here');
   counted('badges', 1, 0, '-1  with letters or a colour that one can\'t have here');

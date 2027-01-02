@@ -509,6 +509,16 @@ impl Store {
         Ok(spaces)
     }
 
+    /// The DMs of [`Store::dms`] without those this person took off the list.
+    pub fn listed_dms(&self) -> Result<Vec<(Space, Badge)>> {
+        let mut found = self.dms()?;
+        let away: BTreeMap<String, i64> = self.db.prepare_cached("select substr(name, 6), text from notes where name like 'away %'")?.query_map([], |row| Ok((row.get(0)?, row.get::<_, String>(1)?.parse().unwrap_or(0))))?.collect::<Result<_>>()?;
+        if !away.is_empty() {
+            found.retain(|(space, badge)| away.get(&space.id.to_string()).is_none_or(|n| badge.counts.last > *n));
+        }
+        Ok(found)
+    }
+
     /// Someone's DMs and the one channel of each, those last written in first.
     pub fn dms(&self) -> Result<Vec<(Space, Badge)>> {
         let mut newest = self.db.prepare_cached("select max(at) from messages where channel = ?1")?;
@@ -578,8 +588,7 @@ impl Store {
     /// A Space's channels from top to bottom, each category followed by what is under it.
     pub fn channels(&self, space: Id) -> Result<Vec<Badge>> {
         let mut found = self.db.prepare_cached("select data, unread, read, last, mentions, (select level from levels where target = channels.id) from channels where space = ?1")?;
-        // Everything in a DM is meant for them.
-        let whole = self.level(space)?.or(self.dm(space)?.map(|_| Level::All));
+        let whole = self.level(space)?;
         let all: Vec<Badge> = found.query_map([space.0], |row| {
             let chosen = row.get::<_, Option<String>>(5)?.and_then(|name| Level::from_name(&name));
             let counts = Counts { unread: row.get(1)?, read: row.get(2)?, last: row.get(3)?, mentions: row.get(4)? };
@@ -801,6 +810,7 @@ impl Store {
                 Action::PostsSeen { space, n } => change.set_posts_at(space, PostsAt { seen: n, ..PostsAt::default() })?,
                 Action::NewsSeen { space, at } => change.set_posts_at(space, PostsAt { news: at, ..PostsAt::default() })?,
                 Action::SpacesOrder { ref spaces } => change.set_space_order(spaces)?,
+                Action::DmAway { space, n } => change.set_away(space, n)?,
                 Action::PreviewsSet(previews) => change.set_previews(previews)?,
                 _ => {}
             }
@@ -866,6 +876,7 @@ pub fn about(action: &Action) -> (Id, Option<Id>, Option<Id>) {
         Action::EmoteShare { emote, .. } | Action::EmoteUnshare { emote } => (emote, None, None),
         Action::BugReport { report, .. } | Action::ReportCreate { report, .. } | Action::ReportClose { report, .. } => (report, None, None),
         Action::FollowPerson { account, .. } | Action::PersonBlock { account, .. } | Action::GuestbookSign { account, .. } | Action::CommissionAgree { account, .. } | Action::CommissionWait { account, .. } | Action::GuestbookRemove { account, .. } => (account, None, None),
+        Action::InviteDrop { invite } => (invite, None, None),
         Action::StoryCreate { story, .. } | Action::StoryDelete { story } | Action::StorySeen { story } => (story, None, None),
         Action::StreamEnd { stream } | Action::StreamDelete { stream } | Action::StreamSay { stream, .. } | Action::StreamUnsay { stream, .. } | Action::StreamMute { stream, .. } => (stream, None, None),
         // How someone streams is about their account too.
@@ -878,8 +889,8 @@ pub fn about(action: &Action) -> (Id, Option<Id>, Option<Id>) {
         | Action::WebhookCreate { space, .. } | Action::WebhookChange { space, .. } | Action::WebhookDelete { space, .. }
         | Action::EventCreate { space, .. } | Action::EventChange { space, .. } | Action::EventDelete { space, .. } | Action::EventAnswer { space, .. }
         | Action::SpaceWords { space, .. } | Action::MemberNick { space, .. } | Action::MemberRole { space, .. } | Action::MemberTimeout { space, .. } | Action::MemberKick { space, .. } | Action::MemberBan { space, .. } | Action::MemberUnban { space, .. }
-        | Action::InviteCreate { space, .. } | Action::InviteDelete { space, .. } | Action::EmoteAdd { space, .. } | Action::EmoteRename { space, .. } | Action::EmoteDelete { space, .. }
-        | Action::VoiceMute { space, .. } | Action::VoiceMove { space, .. } | Action::VoiceState { space, .. } | Action::DmStart { space, .. } | Action::DmAdd { space, .. }
+        | Action::MemberInvite { space, .. } | Action::InviteCreate { space, .. } | Action::InviteDelete { space, .. } | Action::EmoteAdd { space, .. } | Action::EmoteRename { space, .. } | Action::EmoteDelete { space, .. }
+        | Action::VoiceMute { space, .. } | Action::VoiceMove { space, .. } | Action::VoiceState { space, .. } | Action::DmStart { space, .. } | Action::DmAdd { space, .. } | Action::DmAway { space, .. }
         | Action::NewsWrite { space, .. } | Action::NewsSeen { space, .. }
         | Action::FollowSpace { space, .. } | Action::PostsSeen { space, .. } => (space, None, None),
     }
@@ -1195,6 +1206,16 @@ impl Change<'_> {
 
     pub fn drop_reminder(&self, message: Id) -> Result<()> {
         self.0.execute("delete from reminders where message = ?1", [message.0]).map(|_| ())
+    }
+
+    /// Takes a DM off the list until something newer than `n` is in it. It is kept as a note.
+    pub fn set_away(&self, space: Id, n: i64) -> Result<()> {
+        self.0.execute("insert into notes (name, text) values ('away ' || ?1, ?2) on conflict do update set text = ?2", params![space.to_string(), n.to_string()]).map(|_| ())
+    }
+
+    pub fn set_all_away(&self, all: &BTreeMap<Id, i64>) -> Result<()> {
+        self.0.execute("delete from notes where name like 'away %'", [])?;
+        all.iter().try_for_each(|(space, n)| self.set_away(*space, *n))
     }
 
     /// See [`Store::previews`].

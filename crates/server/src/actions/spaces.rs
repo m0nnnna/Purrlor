@@ -1,7 +1,7 @@
 //! Spaces and the ways in and out of them.
 use super::*;
-use crate::voice::Job;
-use purrlor_protocol::{Member, Previews, Role, Space};
+use crate::{peers, posts, voice::Job};
+use purrlor_protocol::{Account, Happened, Member, Previews, Role, Space, Told};
 
 const MAX_INVITES: i64 = 500;
 const YEAR: u32 = 24 * 366;
@@ -214,6 +214,7 @@ impl Doing<'_> {
         // Its posts go with it, and don't count any more where they reposted something.
         sqlx::query("select from posts where id in (select original from posts where space = $1) order by id for update").bind(id.0).execute(self.write.db()).await?;
         sqlx::query("update posts o set reposts = o.reposts - p.gone from (select original, count(*) as gone from posts where space = $1 and original is not null group by original) p where o.id = p.original").bind(id.0).execute(self.write.db()).await?;
+        sqlx::query("delete from activity where invited = $1 and home is null").bind(id.0).execute(self.write.db()).await?;
         sqlx::query("delete from spaces where id = $1").bind(id.0).execute(self.write.db()).await?;
         sqlx::query("delete from logs where id = $1").bind(LogId::Space(id).to_string()).execute(self.write.db()).await?;
         Ok((mine, done))
@@ -232,8 +233,8 @@ impl Doing<'_> {
         }
         if let Some(invite) = invite {
             let at = self.write.at;
-            let used = sqlx::query("update invites set used = used + 1 where id = $1 and space = $2 and coalesce(until > $3, true) and coalesce(used < uses, true)")
-                .bind(invite.0).bind(id.0).bind(at).execute(self.write.db()).await?;
+            let used = sqlx::query("update invites set used = used + 1 where id = $1 and space = $2 and coalesce(until > $3, true) and coalesce(used < uses, true) and coalesce(person = $4, true)")
+                .bind(invite.0).bind(id.0).bind(at).bind(me.0).execute(self.write.db()).await?;
             if used.rows_affected() == 0 {
                 return Err(Code::NotFound.into());
             }
@@ -257,9 +258,11 @@ impl Doing<'_> {
     }
 
     pub(super) async fn space_leave(&mut self, id: Id) -> Done {
-        let log = LogId::Space(id);
+        let (log, me) = (LogId::Space(id), self.who.account);
+        if read::space(self.app, self.write.db(), id).await?.is_none() {
+            return self.done().await;
+        }
         let last = self.write.lock(log).await?;
-        let me = self.who.account;
         if read::member(self.app, self.write.db(), id, me).await?.is_none() {
             return Ok((log, last));
         }
@@ -273,6 +276,7 @@ impl Doing<'_> {
             Some(true) => Ok((log, self.tell_people(id).await?)),
             // Nobody is left to read it.
             Some(false) => {
+                sqlx::query("delete from activity where invited = $1 and home is null").bind(id.0).execute(self.write.db()).await?;
                 sqlx::query("delete from spaces where id = $1").bind(id.0).execute(self.write.db()).await?;
                 sqlx::query("delete from logs where id = $1").bind(log.to_string()).execute(self.write.db()).await?;
                 Ok((log, n))
@@ -296,10 +300,7 @@ impl Doing<'_> {
         if uses.is_some_and(|uses| uses == 0 || uses > 10_000) || hours.is_some_and(|hours| hours == 0 || hours > YEAR) {
             return Err(Code::BadRequest.into());
         }
-        let count: i64 = sqlx::query_scalar("select count(*) from invites where space = $1").bind(id.0).fetch_one(self.write.db()).await?;
-        if count >= MAX_INVITES {
-            return Err(Code::TooLarge.into());
-        }
+        self.room_for_invite(id).await?;
         let until = hours.map(|hours| self.write.at + i64::from(hours) * 60 * 60 * 1000);
         let me = self.who.account.0;
         let made = sqlx::query("insert into invites (id, space, account, uses, until) values ($1, $2, $3, $4, $5) on conflict do nothing")
@@ -313,6 +314,57 @@ impl Doing<'_> {
         Ok((LogId::Space(id), last))
     }
 
+    async fn room_for_invite(&mut self, id: Id) -> Result<()> {
+        let count: i64 = sqlx::query_scalar("select count(*) from invites where space = $1").bind(id.0).fetch_one(self.write.db()).await?;
+        if count >= MAX_INVITES { Err(Code::TooLarge.into()) } else { Ok(()) }
+    }
+
+    /// Nobody is put into a Space by that: they are told, and join or don't.
+    pub(super) async fn member_invite(&mut self, id: Id, invite: Id, name: &str) -> Done {
+        let (here, last) = self.enter(id).await?;
+        here.need(Permission::InviteCreate, None)?;
+        let (me, at) = (self.who.account, self.write.at);
+        let found: Option<(Uuid, Option<String>)> = sqlx::query_as("select id, server from accounts where name = $1 and gone is null and (server is null or vouched)").bind(self.app.stored_name(name)).fetch_optional(self.write.db()).await?;
+        let (person, server) = found.ok_or(Code::NotFound)?;
+        let person = Id(person);
+        if read::member(self.app, self.write.db(), id, person).await?.is_some() {
+            return Err(Code::Conflict.into());
+        }
+        self.on_terms(&[person]).await?;
+        let banned: bool = sqlx::query_scalar("select exists (select from bans where space = $1 and account = $2)").bind(id.0).bind(person.0).fetch_one(self.write.db()).await?;
+        if banned {
+            return Err(Code::Forbidden.into());
+        }
+        self.app.buckets.take(format!("invite {me}"), self.app.config.limits.dms)?;
+        // The newest counts, and stands in their list once.
+        sqlx::query("delete from invites where space = $1 and person = $2").bind(id.0).bind(person.0).execute(self.write.db()).await?;
+        self.room_for_invite(id).await?;
+        let made = sqlx::query("insert into invites (id, space, account, person, uses) values ($1, $2, $3, $4, 1) on conflict do nothing").bind(invite.0).bind(id.0).bind(me.0).bind(person.0).execute(self.write.db()).await?;
+        if made.rows_affected() == 0 {
+            return Err(Code::Conflict.into());
+        }
+        let name = here.space.name;
+        match server {
+            None => {
+                let n = posts::invited(self.write.db(), person, me, invite, id, &name, None, at).await?;
+                self.write.jobs.extend(n.map(|n| crate::notify::Job::Activity { account: person, post: None, n, what: Happened::Invited }));
+            }
+            Some(server) => peers::tell(self.app, self.write.db(), &server, &Told::Invited { account: person, invite, space: id, name, by: Account { id: me, name: self.who.name.clone() }, at }).await?,
+        }
+        Ok((LogId::Space(id), last))
+    }
+
+    /// From who was invited: it is out of their list, and can't be used any more.
+    pub(super) async fn invite_drop(&mut self, invite: Id) -> Done {
+        let me = self.who.account;
+        let home: Option<Option<String>> = sqlx::query_scalar("delete from activity where account = $1 and what = 'invited' and about = $2 returning home").bind(me.0).bind(invite.0).fetch_optional(self.write.db()).await?;
+        match home {
+            Some(Some(server)) => peers::tell(self.app, self.write.db(), &server, &Told::Uninvited { account: me, invite }).await?,
+            _ => { sqlx::query("delete from invites where id = $1 and person = $2").bind(invite.0).bind(me.0).execute(self.write.db()).await?; }
+        }
+        self.done().await
+    }
+
     /// Their own, or anyone's if they run the Space.
     pub(super) async fn invite_delete(&mut self, id: Id, invite: Id) -> Done {
         let (here, last) = self.enter(id).await?;
@@ -323,7 +375,14 @@ impl Doing<'_> {
                 let by = self.app.who_is(self.write.db(), Id(by)).await?;
                 self.note(id, "invite.delete", &by, "").await?;
             }
-            sqlx::query("delete from invites where id = $1").bind(invite.0).execute(self.write.db()).await?;
+            let person: Option<Uuid> = sqlx::query_scalar("delete from invites where id = $1 returning person").bind(invite.0).fetch_one(self.write.db()).await?;
+            if let Some(person) = person {
+                let server: Option<String> = sqlx::query_scalar("select server from accounts where id = $1").bind(person).fetch_one(self.write.db()).await?;
+                match server {
+                    Some(server) => peers::tell(self.app, self.write.db(), &server, &Told::Uninvited { account: Id(person), invite }).await?,
+                    None => { sqlx::query("delete from activity where account = $1 and what = 'invited' and about = $2").bind(person).bind(invite.0).execute(self.write.db()).await?; }
+                }
+            }
         }
         Ok((LogId::Space(id), last))
     }
