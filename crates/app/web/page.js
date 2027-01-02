@@ -1320,17 +1320,52 @@ window.purrlor = (() => {
   // A file dropped beside the box must not take the page away.
   for (const what of ['dragover', 'drop']) addEventListener(what, (event) => event.dataTransfer?.types.includes('Files') && event.preventDefault());
 
-  /** Writes into a field where the cursor is, and lets Rust hear it. With `over`, in place of that many characters
-   *  before the cursor. */
-  function insert(id, text, over = 0) {
+  /** Writes into a field where the cursor is, and lets Rust hear it. */
+  function insert(id, text, start = by(id)?.selectionStart) {
     const field = by(id);
     if (!field) return;
     const end = field.selectionEnd ?? field.value.length;
-    const start = over ? Math.max(0, end - over) : (field.selectionStart ?? end);
-    field.setRangeText(text, start, end, 'end');
+    field.setRangeText(text, start ?? end, end, 'end');
     field.dispatchEvent(new Event('input', { bubbles: true }));
     field.focus();
   }
+
+  /** The same in place of what was begun before the cursor, if that is still what is there. */
+  function complete(id, begun, text) {
+    const field = by(id);
+    const end = field?.selectionEnd;
+    if (!field || !field.value.slice(0, end).endsWith(begun)) return;
+    // There may be a space behind it already.
+    insert(id, field.value[end] === ' ' ? text.trimEnd() : text, end - begun.length);
+  }
+
+  /** Where the cursor of a field is whenever it moves, or -1 while something is selected. And the emoji found for it. */
+  const carets = new Map();
+  const caret = (id, tell) => {
+    let was;
+    const look = (event) => {
+      const field = by(id);
+      if (!field || document.activeElement !== field) return;
+      const at = field.selectionStart === field.selectionEnd ? field.selectionStart : -1;
+      // After a letter Rust has guessed, and may be wrong.
+      if (at !== was || event.type === 'input') tell({ at: (was = at) });
+    };
+    const on = ['selectionchange', 'input', 'keyup', 'click'];
+    for (const what of on) document.addEventListener(what, look);
+    carets.set(id, tell);
+    return () => {
+      for (const what of on) document.removeEventListener(what, look);
+      if (carets.get(id) === tell) carets.delete(id);
+    };
+  };
+
+  /** Finds emoji by name for a field, and fetches them first if nobody has yet. */
+  let names;
+  function findEmoji(id, words, most) {
+    names ??= window.purrlorEmoji ? Promise.resolve() : script('emoji.js');
+    names.then(() => carets.get(id)?.({ emoji: window.purrlorEmoji.find(words, most) }), () => (names = null));
+  }
+  const near = (id) => by(id)?.scrollIntoView({ block: 'nearest' });
 
   /** One video or sound at a time. The pictures of a call go on whatever else plays. */
   addEventListener('play', (event) => 'who' in event.target.dataset || document.querySelectorAll('video:not([data-who]), audio').forEach((other) => other !== event.target && other.pause()), true);
@@ -2426,7 +2461,7 @@ window.purrlor = (() => {
     }
   }
 
-  const listeners = { music, installed, shared: takeShared, spot, zoom, emoji, swipe, sort, keep, feed, player, story, backstep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), play: ongoing('play', lives), onair, hotkeys, press, wardrobe, putOn, playing: ongoing('playing', sharing), test: ongoing('test'), unlock, tabs, bring, crop, record, spoken, carrying, handOn };
+  const listeners = { caret, music, installed, shared: takeShared, spot, zoom, emoji, swipe, sort, keep, feed, player, story, backstep, dialog, watch, claim, attach, notices, calls: heard, tile: ongoing('tile'), devices: ongoing('devices'), play: ongoing('play', lives), onair, hotkeys, press, wardrobe, putOn, playing: ongoing('playing', sharing), test: ongoing('test'), unlock, tabs, bring, crop, record, spoken, carrying, handOn };
   const stops = new Map();
   let next = 0;
   /** Starts one of the above that go on telling. `tell` gets JSON text. The number is for `stop`. */
@@ -2445,5 +2480,5 @@ window.purrlor = (() => {
     stops.delete(number);
   }
 
-  return { listen, stop, install, badge, sharePut, sharedFile, unshare, onKeys, tune, reports, recorded, speak, speakFrom, carry, unpick, cropped, bringPiece, bringFile, bringMoved, dropMoved, oldSession, oldTaken, isOld, upload, still, source, sound, ring, pauseStory, insert, bottom, reach, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, wear, undress, copy, hold, call, lookAround, early, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, together, whole, download, saveText, tellTabs, persist, terms };
+  return { listen, stop, install, badge, sharePut, sharedFile, unshare, onKeys, tune, reports, recorded, speak, speakFrom, carry, unpick, cropped, bringPiece, bringFile, bringMoved, dropMoved, oldSession, oldTaken, isOld, upload, still, source, sound, ring, pauseStory, insert, complete, findEmoji, near, bottom, reach, show, focus, enter, top: toTop, grow, fill, put, raise, go, back, title, look, wear, undress, copy, hold, call, lookAround, early, passkey, passkeys, load, save, forget, turnNotices, notify, unnotify, forgetNotices, voice, live, together, whole, download, saveText, tellTabs, persist, terms };
 })();

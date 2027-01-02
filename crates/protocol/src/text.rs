@@ -419,6 +419,9 @@ pub enum Mention {
     Either(String, usize),
 }
 
+/// The ways to write a mention of everyone.
+pub const EVERYONE: [&str; 3] = ["everyone", "everynyan", "room"];
+
 /// The most `@`s of one text that are looked at.
 const ATS: usize = 100;
 
@@ -437,7 +440,7 @@ pub fn mentions_in(text: &str, roles: &[&str]) -> Vec<(std::ops::Range<usize>, M
         let person = name(rest).filter(|length| ends(*length));
         let role = roles.iter().enumerate().filter_map(|(which, role)| Some((same_start(rest, role)?, which))).filter(|(length, _)| ends(*length)).max_by_key(|(length, _)| *length);
         let (length, mention) = match (person, role) {
-            (Some(8), _) if rest[..8].eq_ignore_ascii_case("everyone") => (8, Mention::Everyone),
+            (Some(length), _) if EVERYONE.iter().any(|all| rest[..length].eq_ignore_ascii_case(all)) => (length, Mention::Everyone),
             (person, Some((length, which))) if person.is_none_or(|person| length > person) => (length, Mention::Role(which)),
             // A role never takes over a person's name.
             (Some(person), Some((length, which))) if person == length => (person, Mention::Either(rest[..person].to_ascii_lowercase(), which)),
@@ -471,7 +474,7 @@ fn name(text: &str) -> Option<usize> {
 }
 
 /// If the text starts with this word, whatever the capitals, how many bytes of the text that is.
-fn same_start(text: &str, start: &str) -> Option<usize> {
+pub fn same_start(text: &str, start: &str) -> Option<usize> {
     let mut chars = text.char_indices();
     for wanted in start.chars() {
         let (_, found) = chars.next()?;
@@ -669,6 +672,7 @@ mod tests {
         assert_eq!(found("`@mochi` https://a.example/@mochi me@mochi.example [@mochi](https://a.example) @ @_ @@"), []);
         assert_eq!(found("```\n@everyone\n```"), []);
         assert_eq!(found("@everyones @everyone_"), [Name("everyones".into()), Name("everyone_".into())]);
+        assert_eq!(found("@room, @EveryNyan @roomy @room:purr.example"), [Everyone, Everyone, Name("roomy".into()), Name("room:purr.example".into())]);
         assert_eq!(found("mail me@cat.example"), []);
         // Where the longest name would end there may be half a letter.
         assert_eq!(found("@mochi likes naps and says: hi “cat” and more"), [Name("mochi".into())]);

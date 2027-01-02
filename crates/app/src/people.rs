@@ -4,11 +4,11 @@ use std::collections::BTreeSet;
 use dioxus::prelude::*;
 use purrlor_core::protocol::{Account, Action, Id, MAX_DISPLAY};
 
-use crate::{social, state::{Ask, Crowd, Open, use_app}, ui::{Avatar, Field}, words};
+use crate::{social, state::{Ask, Crowd, Open, use_app}, ui::{Avatar, Field}};
 
-/// What someone is called in the Space on the screen: their nickname there, or their name.
+/// What someone is called in the Space on the screen: their nickname there, or what they like to be called, or their name.
 pub fn called(crowd: &Crowd, name: &str) -> String {
-    crowd.0.get(name).map(|member| member.nick.as_str()).filter(|nick| !nick.is_empty()).map_or_else(|| words::short(name).to_owned(), str::to_owned)
+    crowd.1.name(name).into_owned()
 }
 
 /// Those this person has blocked.
@@ -43,7 +43,7 @@ pub fn BlockButton(account: Id, name: String, #[props(default = "link danger")] 
     let app = use_app();
     let blocked = use_context::<Blocked>().0;
     let is = blocked.read().iter().any(|one| one.id == account);
-    let short = words::short(&name).to_owned();
+    let short = app.called(&name);
     if is {
         return rsx! { button { class: "link", r#type: "button", onclick: move |_| app.act(Action::PersonBlock { account, blocked: false }), "Unblock {short}" } };
     }
@@ -67,8 +67,8 @@ pub fn BlockedList() -> Element {
             for account in blocked() {
                 li { key: "{account.id}",
                     Avatar { name: account.name.clone(), small: true }
-                    div { {words::short(&account.name)} }
-                    button { class: "link", r#type: "button", "aria-label": "Unblock {words::short(&account.name)}", onclick: { let id = account.id; move |_| app.act(Action::PersonBlock { account: id, blocked: false }) }, "Unblock" }
+                    div { title: "{account.name}", {app.called(&account.name)} }
+                    button { class: "link", r#type: "button", "aria-label": "Unblock {app.called(&account.name)}", onclick: { let id = account.id; move |_| app.act(Action::PersonBlock { account: id, blocked: false }) }, "Unblock" }
                 }
             }
         }
@@ -91,7 +91,7 @@ pub fn Nickname(space: Id, account: Id, now: String, mine: bool) -> Element {
     };
     rsx! {
         form { class: "nickname", onsubmit: save,
-            Field { label: if mine { "Your nickname in this Space" } else { "Nickname in this Space" }, value: nick, most: MAX_DISPLAY as i64, hint: "Leave it empty to go by the account's name." }
+            Field { label: if mine { "Your nickname in this Space" } else { "Nickname in this Space" }, value: nick, most: MAX_DISPLAY as i64, hint: "Leave it empty to go by the name on the profile." }
             button { class: "wide", disabled: nick.read().trim() == now, "Save the nickname" }
         }
     }

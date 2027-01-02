@@ -185,11 +185,11 @@ async fn of_message(app: &App, db: &mut PgConnection, account: Id, Reminder { me
         return Ok(None);
     }
     let row: Option<Said> = sqlx::query_as("select by, text, files, marks from messages where id = $1 and channel = $2 and not deleted")
-        .bind(message.0).bind(channel.id.0).fetch_optional(db).await?;
+        .bind(message.0).bind(channel.id.0).fetch_optional(&mut *db).await?;
     // Of a copy not everything is here.
     let body = match row {
         _ if there.dm.is_some() => "A message in your DMs".into(),
-        Some(said) => format!("{}: {}", app.stored_name(&said.by), notify::preview(&said)),
+        Some(said) => format!("{}: {}", app.notifier.called(app, db, space).await?.name(&app.full_name(&app.stored_name(&said.by))), notify::preview(&said)),
         None if there.server.is_some() => format!("A message in #{} · {}", channel.name, there.name),
         None => return Ok(None),
     };

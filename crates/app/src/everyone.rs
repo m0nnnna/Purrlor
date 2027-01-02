@@ -6,7 +6,7 @@ use dioxus::prelude::*;
 use purrlor_core::{Status, protocol::{Action, Answer, Badge, Directory, Emote, Id, MAX_GIVEN, MAX_SHARED, Query, Used}};
 use serde_json::json;
 
-use crate::{emotes::{Add, Image}, state::{App, use_app}, ui::Icon, words};
+use crate::{emotes::{Add, Image}, state::{App, use_app}, ui::Icon};
 
 /// How often it is asked for again. The server says in a few letters that nothing is new.
 const AGAIN: Duration = Duration::from_secs(600);
@@ -226,7 +226,7 @@ pub fn SharedEmotes() -> Element {
                 for (emote, by) in others {
                     li { key: "{emote.id}",
                         Image { key: "{emote.media}", emote: emote.clone() }
-                        div { ":{emote.name}:" small { "{words::short(&by)}" } }
+                        div { ":{emote.name}:" small { "{app.called(&by)}" } }
                     }
                 }
             }

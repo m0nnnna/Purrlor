@@ -58,6 +58,8 @@ const SHOWN: usize = 50;
 const FRESH: usize = 100;
 /// Of how many people a connection hears when they change how they look.
 const FACES: usize = 5000;
+/// And of how many Spaces everyone.
+const CROWDS: usize = 500;
 
 /// A feed on someone's screen.
 struct Watching {
@@ -121,6 +123,8 @@ struct Told {
     chatting: Option<Chatting>,
     /// Whose pictures it shows, by name as it is stored, and those that changed since.
     faces: BTreeSet<String>,
+    /// The Spaces whose members it has asked for, and with them what they are called.
+    crowds: BTreeSet<Id>,
     faced: BTreeSet<String>,
 }
 
@@ -270,6 +274,14 @@ impl Wire {
         }
     }
 
+    /// It knows what everyone in this Space is called, and is told when that changes.
+    pub fn look_at_all(&self, space: Id) {
+        let mut told = lock(&self.told);
+        if told.crowds.len() < CROWDS {
+            told.crowds.insert(space);
+        }
+    }
+
     /// Those that changed how they look.
     pub fn faced(&self) -> BTreeSet<String> {
         std::mem::take(&mut lock(&self.told).faced)
@@ -352,7 +364,7 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Hub {
     pub fn connect(&self, account: Id, session: Id) -> Arc<Wire> {
         let number = self.next.fetch_add(1, Ordering::Relaxed);
-        let wire = Arc::new(Wire { number, account, session, news: Notify::new(), stop: OnceLock::new(), told: Mutex::new(Told { around: None, open: None, attention: Attention::default(), heard: Instant::now(), ask: false, outbox: VecDeque::new(), shown: VecDeque::new(), go: None, watching: None, unseen: false, stale: BTreeSet::new(), chatting: None, faces: BTreeSet::new(), faced: BTreeSet::new() }) });
+        let wire = Arc::new(Wire { number, account, session, news: Notify::new(), stop: OnceLock::new(), told: Mutex::new(Told { around: None, open: None, attention: Attention::default(), heard: Instant::now(), ask: false, outbox: VecDeque::new(), shown: VecDeque::new(), go: None, watching: None, unseen: false, stale: BTreeSet::new(), chatting: None, faces: BTreeSet::new(), crowds: BTreeSet::new(), faced: BTreeSet::new() }) });
         lock(&self.wires).insert(number, wire.clone());
         wire
     }
@@ -463,11 +475,11 @@ impl Hub {
         }
     }
 
-    /// Someone, by their stored name, has another name or picture.
-    pub fn faced(&self, name: &str) {
+    /// Someone in these Spaces, by their stored name, has another name or picture.
+    pub fn faced(&self, name: &str, spaces: &[Id]) {
         for wire in lock(&self.wires).values() {
             let mut told = lock(&wire.told);
-            if told.faces.contains(name) {
+            if told.faces.contains(name) || spaces.iter().any(|space| told.crowds.contains(space)) {
                 told.faced.insert(name.to_owned());
                 wire.news.notify_one();
             }

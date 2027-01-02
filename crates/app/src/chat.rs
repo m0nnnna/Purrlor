@@ -6,9 +6,9 @@ use purrlor_core::{Place, Shown, now, protocol::{Action, Channel, Code, Id, Kind
 use serde_json::json;
 
 use crate::{
-    around::{Seen, Standing, Writers, seen, use_around}, call::{CallBar, Stage, use_calls}, code::{self, Hue}, commands::{self, Meant}, dms, embeds::{Embeds, Still}, emotes::{self, Drawn, Emotes, Picker, Suggestions}, everyone, files::{self, Files}, hooks, later::{Later, What},
-    calendar::Told, marks::{self, Picking, Reactions}, mentions::{self, Marks, Offers}, nsfw::{self, Covers, Plate, Tag, Toggle, use_covers}, page::{self, use_page}, people::use_blocked, polls::{NewPoll, PollCard}, saved::{Kept, use_kept}, shell::sign, social::{To, visiting},
-    state::{Ask, At, Found, Open, color, may, use_app, use_crowd}, threads::{self, ThreadList, ThreadPanel}, ui::{Dialog, Icon}, upload::{Chosen, use_uploads}, voice::Recorder, words,
+    around::{Seen, Standing, Writers, seen, use_around}, call::{CallBar, Stage, use_calls}, code::{self, Hue}, commands::{self, Meant}, dms, embeds::{Embeds, Still}, emotes::{Drawn, Emotes, Picker}, everyone, files::{self, Files}, hooks, later::{Later, What},
+    calendar::Told, marks::{self, Picking, Reactions}, mentions::{self, Marks}, nsfw::{self, Covers, Plate, Tag, Toggle, use_covers}, page::{self, use_page}, people::{self, use_blocked}, polls::{NewPoll, PollCard}, saved::{Kept, use_kept}, shell::sign, social::{To, visiting},
+    state::{Ask, At, Found, Open, color, may, use_app, use_crowd}, suggest::{Suggestions, use_suggest}, threads::{self, ThreadList, ThreadPanel}, ui::{Dialog, Icon}, upload::{Chosen, use_uploads}, voice::Recorder, words,
 };
 
 /// Drawn before a channel shows. The rest comes once it is on the screen.
@@ -197,7 +197,7 @@ pub fn Chat(space: Id, channel: Id) -> Element {
     let Channel { mut name, topic, kind, slowmode, .. } = badge.channel.clone();
     let dm = there.space.dm.clone();
     if dm.is_some() {
-        name = dms::title(&there.space, there.me.account);
+        name = dms::title(app, &there.space, there.me.account);
     }
     let other = dm.as_ref().filter(|dm| dm.pair).and_then(|dm| dm.people.iter().find(|person| person.id != there.me.account)).map(|person| person.name.clone());
     let bell: &'static str = if badge.level == Level::Nothing { "bell-off" } else { "bell" };
@@ -253,7 +253,7 @@ pub fn Chat(space: Id, channel: Id) -> Element {
                 Timeline { space, channel, name: name.clone() }
                 Writers { channel }
                 if let Some(person) = shut {
-                    p { class: "composer closed", "You blocked {words::short(&person.name)}. " button { class: "link", onclick: move |_| app.act(Action::PersonBlock { account: person.id, blocked: false }), "Unblock" } }
+                    p { class: "composer closed", "You blocked {app.called(&person.name)}. " button { class: "link", onclick: move |_| app.act(Action::PersonBlock { account: person.id, blocked: false }), "Unblock" } }
                 } else {
                     Composer { space, channel, name: name.clone(), slowmode, allowed: may(&there, Permission::MessageSend, Some(&badge.channel)), attach: may(&there, Permission::MessageFiles, Some(&badge.channel)), timeout: there.me.timeout }
                 }
@@ -554,8 +554,13 @@ pub fn Row(line: Line) -> Element {
     let mut adding = use_signal(|| false);
     let sheet = use_signal(|| false);
     let mut chosen = talk.chosen;
-    let account = crowd.read().0.get(&message.by).map(|member| member.account);
-    let called = hooks::author(&crowd.read(), &message);
+    // Once for everything that changes about anyone here, so that only the rows of those it is about are drawn again.
+    let who = use_memo({
+        let by = message.by.clone();
+        move || { let crowd = crowd.read(); (crowd.0.get(&by).map(|member| member.account), people::called(&crowd, &by)) }
+    });
+    let (account, called) = who();
+    let called = message.hook.as_ref().map_or(called, |hook| hook.name.clone());
     let me = app.account().map(|account| account.name).unwrap_or_default();
     let mine = me == message.by;
     let row = talk.row(id);
@@ -580,6 +585,7 @@ pub fn Row(line: Line) -> Element {
     let marks = (!message.mentions.is_empty()).then(|| app.place(talk.space)).flatten().map(|place| Rc::new(Marks {
         mentions: message.mentions.clone(),
         roles: place.roles.iter().map(|role| (role.name.clone(), role.id)).collect(),
+        called: message.mentions.people.iter().map(|name| (name.clone(), people::called(&crowd.read(), name))).collect(),
         me: me.clone(),
         mine: place.me.roles,
     }));
@@ -674,7 +680,7 @@ pub fn Row(line: Line) -> Element {
                     }
                 }
                 if doubt {
-                    p { class: "failed", Icon { name: "warn" } "The key this was signed with isn't known to be {words::short(&message.by)}'s. It may be from someone else."
+                    p { class: "failed", Icon { name: "warn" } "The key this was signed with isn't known to be {called}'s. It may be from someone else."
                         button { class: "link", onclick: move |_| app.show(Open::Dm(talk.space)), "Check it's them" }
                     }
                 }
@@ -734,10 +740,10 @@ pub fn Quoted(message: Id) -> Element {
             if hidden {
                 span { "A message from someone you blocked" }
             } else if let Some(message) = found().filter(is_closed) {
-                b { {hooks::author(&crowd.read(), &message)} }
+                b { {hooks::author(&crowd.read().1, &message)} }
                 span { "A message this device can't open" }
             } else if let Some(message) = found() {
-                b { {hooks::author(&crowd.read(), &message)} }
+                b { {hooks::author(&crowd.read().1, &message)} }
                 span {
                     if message.deleted {
                         "Deleted"
@@ -908,7 +914,7 @@ impl Doing {
             // The server can't read a DM, so what it said goes with the report.
             Deed::Report => app.show(Open::Report(
                 Reported::Message { space, channel, message: id },
-                format!("a message from {}", hooks::author(&crowd.peek(), message)),
+                format!("a message from {}", hooks::author(&crowd.peek().1, message)),
                 talk.dm.then(|| [message.text.clone(), files::list(&message.files)].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n")),
             )),
         }
@@ -1094,7 +1100,7 @@ fn Spans(spans: Vec<Span>, marks: Option<Rc<Marks>>) -> Element {
                     Some(marks) => rsx! {
                         for (piece, chip) in mentions::marked(&text, marks) {
                             match chip {
-                                Some(mine) => rsx! { span { class: if mine { "mention me" } else { "mention" }, "{piece}" } },
+                                Some(chip) => rsx! { span { class: if chip.mine { "mention me" } else { "mention" }, title: chip.of, "{piece}" } },
                                 None => rsx! { Plain { text: piece } },
                             }
                         }
@@ -1135,6 +1141,7 @@ fn Editor(message: Message) -> Element {
     let talk = use_context::<Talk>();
     let mut editing = talk.editing;
     let emotes = use_context::<Emotes>().0;
+    let crowd = use_crowd();
     let mut back = talk.back;
     let first = use_hook(|| {
         let had = back.peek().clone().filter(|(of, _)| *of == Some(message.id));
@@ -1147,7 +1154,9 @@ fn Editor(message: Message) -> Element {
     let field = format!("edit-{id}");
     let mut text = use_signal(|| first.clone());
     let save = use_callback(move |()| {
-        let new = text::with_emotes(text.peek().trim(), &emotes.peek());
+        let new = text.peek().trim().to_owned();
+        let new = if talk.dm { new } else { mentions::typed(app, talk.space, &crowd.peek(), &new) };
+        let new = text::with_emotes(&new, &emotes.peek());
         if (!new.is_empty() || has_files) && new != old {
             app.act(Action::MessageEdit { space: talk.space, channel: talk.channel, message: id, text: new, secret: None });
         }
@@ -1278,6 +1287,7 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
             page::call("focus", &[json!(field)]);
         }
     });
+    let crowd = use_crowd();
     let send = use_callback({
         move |()| {
             // What is written with files is never a command.
@@ -1292,6 +1302,7 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
                     return;
                 }
             };
+            let said = if talk.dm { said } else { mentions::typed(app, space, &crowd.peek(), &said) };
             let now = text::without_embeds(&text::with_emotes(&said, &emotes.peek()), &bare.peek());
             if files.peek().iter().any(|one| one.file.is_none()) {
                 return app.say("Wait for the files, or remove them.");
@@ -1315,19 +1326,14 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
     let left = MAX_TEXT as i64 - text.read().chars().count() as i64;
     let waiting = files.read().iter().any(|one| one.file.is_none());
     let nothing = text.read().trim().is_empty() && files.read().is_empty();
-    let begun = text::emote_begun(&text.read()).map(str::to_owned);
-    let orders = commands::matching(at, &text.read());
-    let crowd = use_crowd();
-    let offers = move |text: &str| {
-        let begun = text::mention_begun(text).filter(|_| !talk.dm)?.to_owned();
-        let place = app.place(space)?;
-        let channel = app.channels(space).into_iter().find(|badge| badge.channel.id == channel)?.channel;
-        let me = app.account()?.name;
-        let found = mentions::offers(&begun, &place, &channel, &crowd.peek(), &me);
-        (!found.is_empty()).then_some((begun, found))
-    };
-    // Again when the members arrive.
-    let offered = { let _ = crowd.read(); offers(&text.read()) };
+    let suggest = use_suggest(&field, text, move |begun| {
+        if talk.dm {
+            return vec![];
+        }
+        let channel = app.channels(space).into_iter().find(|badge| badge.channel.id == channel).map(|badge| badge.channel);
+        let (Some(place), Some(channel), Some(me)) = (app.place(space), channel, app.account()) else { return vec![] };
+        mentions::offers(begun, &place, &channel, &crowd.read(), &me.name)
+    }, move |begun| commands::matching(at, begun));
     let place = if talk.thread.is_some() { "Reply in the thread".into() } else if talk.dm { format!("Message {name}") } else { format!("Message #{name}") };
     let coverable = !talk.dm && (nsfw() || !files.read().is_empty());
     rsx! {
@@ -1335,15 +1341,7 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
             if let Some(message) = reply() {
                 div { class: "replying", Quoted { message } button { class: "plain", r#type: "button", "aria-label": "Don't reply", onclick: move |_| reply.set(None), Icon { name: "close" } } }
             }
-            if let Some(begun) = begun.clone() {
-                Suggestions { field: field.clone(), begun }
-            }
-            if !orders.is_empty() {
-                commands::Offers { field: field.clone(), begun: text.read().chars().count(), found: commands::places(&orders) }
-            }
-            if let Some((begun, found)) = offered {
-                Offers { field: field.clone(), begun, found }
-            }
+            Suggestions { of: suggest }
             Chosen { files, covers: true }
             if text.read().contains("://") {
                 Later { what: What::Ahead((!talk.dm).then_some(space), text, bare) }
@@ -1359,37 +1357,21 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
                 if attach {
                     button { class: "tool", r#type: "button", title: "Attach files", "aria-label": "Attach files", "data-pick": "{form}", Icon { name: "attach" } }
                 }
-                textarea { id: "{field}", rows: 1, placeholder: "{place}", "aria-label": "{place}", autocomplete: "off", initial_value: "{first}",
+                textarea { id: "{field}", rows: 1, placeholder: "{place}", "aria-label": "{place}", autocomplete: "off", initial_value: "{first}", "aria-activedescendant": suggest.active(),
                     oninput: {
                         let (field, draft) = (field.clone(), draft.clone());
                         move |event: FormEvent| {
                             app.set_note(&draft, &event.value());
                             writes(!event.value().trim().is_empty());
-                            text.set(event.value());
+                            suggest.input(event.value());
                             page::call("grow", &[json!(field)]);
                         }
                     },
-                    onkeydown: {
-                    let field = field.clone();
-                    move |event: KeyboardEvent| {
-                        let written = text.peek().clone();
-                        // Enter sends one that is written out.
-                        let order = commands::matching(at, &written).into_iter().next().filter(|order| event.key() == Key::Tab || written[1..] != *order.name);
-                        if let Some(order) = order.filter(|_| event.key() == Key::Tab || done(&event, (app.narrow)())) {
-                            event.prevent_default();
-                            return commands::complete(&field, written.chars().count(), order.name);
+                    onkeydown: move |event: KeyboardEvent| {
+                        if suggest.key(&event, (app.narrow)()) {
+                            return;
                         }
-                        let begun = text::emote_begun(&written).map(str::to_owned);
-                        let first = begun.as_deref().and_then(|begun| emotes::matching(&emotes.peek(), begun).into_iter().next());
-                        // Enter sends what is written after a bare @, or once a name is written out.
-                        let person = offers(&text.peek()).filter(|(begun, found)| event.key() == Key::Tab || (!begun.is_empty() && !found.iter().any(|one| one.write.eq_ignore_ascii_case(begun))));
-                        if let (true, Some(begun), Some(first)) = (event.key() == Key::Tab || done(&event, (app.narrow)()), &begun, first) {
-                            event.prevent_default();
-                            emotes::complete(&field, begun, &first.name);
-                        } else if let (true, Some((begun, found))) = (event.key() == Key::Tab || done(&event, (app.narrow)()), person) {
-                            event.prevent_default();
-                            mentions::complete(&field, &begun, &found[0]);
-                        } else if done(&event, (app.narrow)()) {
+                        if done(&event, (app.narrow)()) {
                             event.prevent_default();
                             send.call(());
                         } else if event.key() == Key::Escape {
@@ -1407,7 +1389,7 @@ fn Writing(space: Id, channel: Id, name: String, slowmode: u32, attach: bool) ->
                                 editing.set(Some(last.message.id));
                             }
                         }
-                    }},
+                    },
                 }
                 if coverable && !(app.narrow)() {
                     Toggle { on: nsfw }

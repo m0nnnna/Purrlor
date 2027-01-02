@@ -13,6 +13,7 @@ mod store;
 pub mod text;
 
 pub use around::Writer;
+pub use purrlor_protocol::names::{Called, Displays};
 pub use client::{Client, Options, Status, ThreadShown};
 pub use engine::{Engine, Privacy, Recovery, Verdict};
 pub use hooks::new_secret;

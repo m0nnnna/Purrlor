@@ -73,6 +73,7 @@ mod state;
 mod stories;
 mod stream;
 mod stream_chat;
+mod suggest;
 mod system;
 mod terms;
 mod themed;

@@ -1,13 +1,13 @@
 //! A channel's webhooks: addresses at which something that isn't a person writes into it.
 use dioxus::prelude::*;
-use purrlor_core::{new_secret, protocol::{Action, Answer, Channel, Hook, Id, MAX_HOOK_NAME, MAX_WEBHOOKS, Message, Query, Space, Webhook}};
+use purrlor_core::{Called, new_secret, protocol::{Action, Answer, Channel, Hook, Id, MAX_HOOK_NAME, MAX_WEBHOOKS, Message, Query, Space, Webhook}};
 use serde_json::json;
 
-use crate::{host, page, people, social::Portrait, state::{Ask, Crowd, Open, use_app}, ui::{Avatar, Field, Icon}, upload::use_uploads, words};
+use crate::{host, page, social::Portrait, state::{Ask, Open, use_app}, ui::{Avatar, Field, Icon}, upload::use_uploads, words};
 
 /// Who a message is from: a person, as they are called here, or what a webhook called itself.
-pub fn author(crowd: &Crowd, message: &Message) -> String {
-    message.hook.as_ref().map_or_else(|| people::called(crowd, &message.by), |hook| hook.name.clone())
+pub fn author(called: &Called, message: &Message) -> String {
+    message.hook.as_ref().map_or_else(|| called.name(&message.by).into_owned(), |hook| hook.name.clone())
 }
 
 /// The picture of who a message is from.
@@ -137,7 +137,7 @@ fn One(space: Id, channel: Id, hook: Webhook, onchange: EventHandler<()>) -> Ele
                 Some(media) => rsx! { Portrait { key: "{media}", media, name: hook.name.clone(), small: false } },
                 None => rsx! { Badge { name: hook.name.clone() } },
             }
-            span { class: "grow", b { "{hook.name}" } if !hook.by.is_empty() { small { "made by {words::short(&hook.by)}" } } if let Some(why) = failed { small { class: "wrong", "{why}" } } }
+            span { class: "grow", b { "{hook.name}" } if !hook.by.is_empty() { small { "made by {app.called(&hook.by)}" } } if let Some(why) = failed { small { class: "wrong", "{why}" } } }
             button { class: "link", r#type: "button", "data-pick": "{element}", "data-one": "true", "data-accept": "image/png,image/gif,image/jpeg,image/webp", "aria-label": "Choose a picture for {hook.name}", if hook.icon.is_some() { "Change picture" } else { "Add picture" } }
             if hook.icon.is_some() {
                 button { class: "link", r#type: "button", "aria-label": "Take the picture of {hook.name} away", onclick: move |_| icon(String::new()), "No picture" }

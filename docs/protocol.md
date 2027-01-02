@@ -462,9 +462,13 @@ inside code or a link, and not in the middle of a word, such as an email address
 |---|---|
 | `@name`, or `@name:server` | that member |
 | `@Role name` | everyone with that role; capitals don't matter |
-| `@everyone`, or the name of the Member role | everyone who can see the channel |
+| `@everyone`, `@everynyan`, `@room`, or the name of the Member role | everyone who can see the channel |
 
-- Roles and everyone need `mention.everyone` in that channel. Without it, the words stay words.
+- Anyone who can write in a channel can mention a role. Everyone needs `mention.everyone` in that channel, and without it the words
+  stay words.
+- `@What someone is called` is written out by the app: it sends `@name` in its place, for a member by that name in the Space or on their
+  profile (the longest that fits), unless an account or a role is called that, or two people are. So a message always says which account is meant, older servers
+  understand it, and an app shows the mention with what they are called now.
 - Only someone who can see the channel can be mentioned. Others aren't told, counted or listed.
 - Where a role is called what a person is, the person is meant.
 - A message mentions at most 25 people and 10 roles. No more than 100 `@` signs in a stretch of text are looked at.
@@ -526,7 +530,9 @@ An app says how it is being used, after `welcome` and whenever that changes:
 is at the computer, whichever window is in front, which says nothing about notices; `notices` that it can
 show one; `channel` what is on its screen. A notice's text is plain text. `url` is a path on the app's own
 screens, `tag` is the same for all of a channel's (a newer one takes its place), and a notice without
-`message` isn't about a message.
+`message` isn't about a message. It calls people what an app would: in a Space told apart from everyone there, and in a DM or about a
+post with the account behind it, `Luna Cat (@luna)`, since anyone may write one. What people are called in a Space is kept for a minute for
+this, and so it may be old by that for a change on another server.
 
 ### The calendar
 
@@ -644,11 +650,43 @@ and the snapshot holds the last 20 the person hasn't dismissed. Apps show them u
 says they were seen; the app whose `session` made the change shows nothing. The other devices are also
 notified, including the ones that the change signs out.
 
-### Names in a Space
+### What people are called
 
-`member.nick { space, account, nick }` gives a member another name in one Space, up to 50 characters, or with an empty
-one takes it away. One's own needs nothing, someone else's `member.timeout` and a lower role. It is in the `member`
-events. A mention still uses the account's name.
+Wherever someone is named in chats, an app shows the first of these that there is:
+
+1. their **name in that Space**: `member.nick { space, account, nick }` gives a member one, up to 50 characters, or with an empty
+   one takes it away. One's own needs nothing, someone else's `member.timeout` and a lower role. It is in the `member` events;
+2. what they **like to be called** everywhere, the `display` of their profile;
+3. their account's name, without the server if it is one's own.
+
+**No log says what someone likes to be called.** It belongs to the person and not to each Space they are in, so a change is one
+row on their server and not an event for every member of every Space. It reaches apps like this:
+
+- `members` (the answer to `get members`) has `called` beside its members: `[["<account>", "Luna Cat"], …]`, those of the page who like
+  to be called something. An app has them all from one request, also of thousands, and can look for people by it.
+- `get faces { names }` has it for anyone by name, in `display`, with their picture.
+- Who asked for a Space's members hears in `now { faces }` which of its people are called something else now, as do those who
+  asked for these people with `get faces`. The app then asks `get faces` for them. A server remembers the Space for a
+  connection, not its thousands of names.
+- **Other servers** are told with the `person` news, of everyone who is in a Space with someone of theirs, and ask for
+  the rest when an app shows them.
+- **Apps keep** what those are called whom they have shown, and the names in each Space, so that it is the same
+  at the next start, before the server has answered, and without a connection.
+
+An older server has no `called`: then only those whom an app shows and asks for by `get faces` go by it. An older app goes on showing
+account names.
+
+**Nobody passes for someone else unnoticed.** Anyone can call themselves anything, so what someone calls themselves is only ever shown, and
+everything that is done goes by the account: blocking, moderation, roles, who wrote a message, and whom a mention is for.
+
+- Who is called what someone else in the Space is called too, or what another's account is called, is shown with their account's name behind it: `Mochi (@luna)`.
+  Capitals, accents put together from parts, spaces and letters that can't be seen make no difference, and a name with an `@` in it always gets it. The app
+  works that out from the members it has, in `purrlor_protocol::names`, which the server uses for its notices.
+- Letters that turn the direction of a line or can't be seen are left out.
+- The account's name is there when pointing at a name, on the member's card and the profile, and in the suggestions after an `@`.
+
+**Cost.** An app works out what a Space's people are called once, when its members or someone's name change, and not for each message. A message looks
+its writer up by name, and is drawn again only if that one is called something else now.
 
 ### Blocking a person
 
@@ -1015,8 +1053,8 @@ their name or of what they like to be called, the best first, to be asked with e
 with `elsewhere` those that the servers it knows find among their own (10 of each, 50 in all, within 2.5 seconds, from two letters on).
 `luna:other.ex` looks only on servers that begin so. Nobody finds someone they blocked, nor on their own server
 someone who blocked them. Look up with `get profile` whoever
-is picked from another server: only then are they known here. Notices use the account's name, because
-anyone can call themselves anything.
+is picked from another server: only then are they known here. A notice about a post names people both ways, `Luna Cat (@luna)`:
+there is no Space whose people they could be told apart from.
 
 ### Pages
 

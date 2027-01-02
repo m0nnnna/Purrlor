@@ -195,6 +195,12 @@ pub async fn members(app: &App, db: &mut PgConnection, space: Id, only: Option<I
     }).collect())
 }
 
+/// What those of these accounts like to be called who have said so.
+pub async fn called(db: &mut PgConnection, accounts: Vec<Uuid>) -> Result<Vec<(Id, String)>> {
+    let rows: Vec<(Uuid, String)> = sqlx::query_as("select p.account, p.display from profiles p join accounts a on a.id = p.account where p.account = any($1) and p.display <> '' and a.vouched").bind(accounts).fetch_all(db).await?;
+    Ok(rows.into_iter().map(|(account, display)| (Id(account), display)).collect())
+}
+
 /// Someone in a Space who wants to do something.
 pub struct Here {
     pub space: Space,

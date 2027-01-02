@@ -259,7 +259,7 @@ fn every_frame_reads_back() {
     }
     let (by, at) = ("@mochi:purr.example".to_owned(), 7);
     for answer in [
-        Answer::Members { members: vec![a_member()], more: true },
+        Answer::Members { members: vec![a_member()], more: true, called: vec![(id(4), "Mochi the cat".into())] },
         Answer::Feed { posts: vec![a_post()], more: true, at: 9, files: files() },
         Answer::Post { post: Box::new(a_post()), comments: vec![a_comment()], more: false, files: files() },
         Answer::Comments { comments: vec![a_comment()], more: true, files: files() },

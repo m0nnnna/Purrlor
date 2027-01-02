@@ -304,7 +304,7 @@ mod tests {
 
     #[test]
     fn an_answer_reads_in_any_order() {
-        let answer = Answer::Members { members: vec![], more: true };
+        let answer = Answer::Members { members: vec![], more: true, called: vec![] };
         let data = map(&[("members", Value::Array(vec![])), ("more", true.into())]);
         for order in orders(&[("t", "got".into()), ("id", Value::from(3)), ("got", "members".into()), ("data", data), ("later", Value::from(7))]) {
             assert_eq!(decode::<FromServer>(&encode(&map(&order))), Ok(FromServer::Got { id: 3, answer: answer.clone() }), "{order:?}");

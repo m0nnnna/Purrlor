@@ -1,13 +1,13 @@
 //! The boxes that posts and comments are written and changed in.
-use std::rc::Rc;
+use std::{collections::BTreeMap, rc::Rc};
 
 use dioxus::prelude::*;
 use purrlor_core::{protocol::{Action, Audience, File, Id, MAX_POST_FILES, MAX_TEXT, MAX_TITLE, Permission, Post, Remark, Shows, Tagged}, text};
 use serde_json::{Value, json};
 
 use crate::{
-    chat::done, emotes::{self, Emotes, Picker, Suggestions}, later::{Later, What}, mentions::{self, Offer, Offers}, nsfw::{self, Toggle, Warn}, page, social::{allowed, audience_name, audiences, handle, home, timed_out, use_social},
-    state::{App, use_app}, tags::Tagger, ui::{Field, Icon, Pick}, upload::{Chosen, Sending, limit, use_uploads_checked},
+    chat::done, emotes::{Emotes, Picker}, later::{Later, What}, mentions, nsfw::{self, Toggle, Warn}, page, social::{allowed, audience_name, audiences, timed_out, use_social},
+    state::{App, use_app}, suggest::{OFFERED, Suggestions, use_suggest}, tags::Tagger, ui::{Field, Icon, Pick}, upload::{Chosen, Sending, limit, use_uploads_checked},
     video::{ThumbChoice, is_playable, part, use_thumbnail},
 };
 
@@ -37,15 +37,6 @@ pub fn emotes_of(app: App, space: Option<Id>) -> Vec<purrlor_core::protocol::Emo
     let names: std::collections::HashSet<String> = all.iter().map(|emote: &purrlor_core::protocol::Emote| emote.name.clone()).collect();
     all.extend(app.everyone.read().emotes.iter().filter(|emote| !names.contains(&emote.name)).cloned());
     all
-}
-
-/// Who of these names fits what has been begun.
-fn fitting(begun: &str, names: Vec<String>, me: &str, home: &str) -> Vec<Offer> {
-    let wanted = begun.to_lowercase();
-    let mut all: Vec<String> = names.into_iter().filter(|name| name != me).map(|name| handle(&name, home)).filter(|name| name.starts_with(&wanted)).collect();
-    all.sort_unstable();
-    all.dedup();
-    all.into_iter().take(8).map(|write| Offer { write, about: String::new() }).collect()
 }
 
 /// Text, files and the buttons under them. `space` is whose members and emotes are offered. `onsend` says whether
@@ -113,13 +104,36 @@ pub fn Writer(
         let field = field.clone();
         move || if focus { page::opened(&field) } else { page::call("grow", &[json!(field)]) }
     });
+    // Whom one may mean: the Space's people, or else those they follow and those of the last Space. Each by full name, with
+    // what the Space calls them, and with all of it what they are called.
+    let around = move || {
+        let last = space.or_else(|| app.note("last").and_then(|last| last.parse().ok()));
+        let crowd = last.map(|space| app.crowd(space)).unwrap_or_default();
+        let called = if space.is_some() { crowd.1.clone() } else { app.names() };
+        // Outside of a Space nobody is called what one of them calls them.
+        let mut names: BTreeMap<String, String> = crowd.0.values().map(|member| (member.name.clone(), if space.is_some() { member.nick.clone() } else { String::new() })).collect();
+        if space.is_none() {
+            names.extend(social.follows.read().iter().flat_map(|follows| &follows.people).map(|person| (person.name.clone(), String::new())));
+        }
+        (names, called)
+    };
+    let find = move |begun: &str, me: &str| {
+        app.changed();
+        let (names, called) = around();
+        mentions::people(begun, names.iter().filter(|(name, _)| *name != me).map(|(name, nick)| (name.as_str(), nick.as_str())), &called, OFFERED)
+    };
     let send = use_callback({
         let field = field.clone();
         move |()| {
             if files.peek().iter().any(|one| one.file.is_none()) {
                 return app.say("Wait for the files, or remove them.");
             }
-            let now = text::without_embeds(&text::with_emotes(text.peek().trim(), &emotes.peek()), &bare.peek());
+            let mut now = text.peek().trim().to_owned();
+            if now.contains('@') {
+                let (names, called) = around();
+                now = text::with_people(&now, names.iter().map(|(name, nick)| (name.as_str(), nick.as_str())), &called, &[]);
+            }
+            let now = text::without_embeds(&text::with_emotes(&now, &emotes.peek()), &bare.peek());
             let sent: Vec<File> = files.peek().iter().filter_map(|one| one.file.clone()).collect();
             if (now.is_empty() && sent.is_empty() && !empty) || now.chars().count() > most || !onsend.call((now, sent)) {
                 return;
@@ -133,78 +147,45 @@ pub fn Writer(
         }
     });
 
-    // Who to offer after an `@`: the Space's people, or else those they follow and those of the last Space.
     // Whom they follow is only asked for once someone writes an `@` where that helps.
     let addresses = use_context::<crate::files::Addresses>();
     use_effect(move || {
-        if space.is_none() && text::mention_begun(&text.read()).is_some() {
+        if space.is_none() && text.read().contains('@') {
             social.load_follows(app, addresses);
         }
     });
-    let around = move || {
-        app.changed();
-        let last = space.or_else(|| app.note("last").and_then(|last| last.parse().ok()));
-        let mut names: Vec<String> = last.map(|space| app.crowd(space).0.keys().cloned().collect()).unwrap_or_default();
-        if space.is_none() {
-            names.extend(social.follows.read().iter().flat_map(|follows| &follows.people).map(|person| person.name.clone()));
-        }
-        names
-    };
     let mut tagging = use_signal(|| None::<u64>);
-    let offers = move |text: &str| {
-        let begun = text::mention_begun(text)?.to_owned();
-        let me = app.account()?.name;
-        let found = fitting(&begun, around(), &me, &home(app));
-        (!found.is_empty()).then_some((begun, found))
-    };
+    let suggest = use_suggest(&field, text, move |begun| find(begun, &app.account().map(|me| me.name).unwrap_or_default()), |_| vec![]);
 
     let left = most as i64 - text.read().chars().count() as i64;
     let waiting = files.read().iter().any(|one| one.file.is_none());
     let nothing = text.read().trim().is_empty() && files.read().is_empty() && !empty;
-    let begun = text::emote_begun(&text.read()).map(str::to_owned);
-    let offered = offers(&text.read());
     rsx! {
         form { id: "{id}", class: "writer", onsubmit: move |event| { event.prevent_default(); send.call(()); },
             div { class: "box",
-                textarea { id: "{field}", rows: 1, placeholder: "{label}", "aria-label": "{label}", "aria-keyshortcuts": if field.starts_with("post-") { "N" }, autocomplete: "off", initial_value: "{first}",
+                textarea { id: "{field}", rows: 1, placeholder: "{label}", "aria-label": "{label}", "aria-keyshortcuts": if field.starts_with("post-") { "N" }, autocomplete: "off", initial_value: "{first}", "aria-activedescendant": suggest.active(),
                     oninput: {
                         let field = field.clone();
                         move |event: FormEvent| {
-                            text.set(event.value());
+                            suggest.input(event.value());
                             keep.call(());
                             page::call("grow", &[json!(field)]);
                         }
                     },
-                    onkeydown: {
-                        let field = field.clone();
-                        move |event: KeyboardEvent| {
-                            let begun = text::emote_begun(&text.peek()).map(str::to_owned);
-                            let first = begun.as_deref().and_then(|begun| emotes::matching(&emotes.peek(), begun).into_iter().next());
-                            let person = offers(&text.peek()).filter(|(begun, found)| event.key() == Key::Tab || (!begun.is_empty() && !found.iter().any(|one| one.write.eq_ignore_ascii_case(begun))));
-                            let pick = event.key() == Key::Tab || done(&event, (app.narrow)());
-                            // In a post Enter is a new line, and Ctrl+Enter sends it.
-                            let go = done(&event, (app.narrow)()) && (enter || event.modifiers().ctrl() || event.modifiers().meta());
-                            if let (true, Some(begun), Some(first)) = (pick, &begun, first) {
-                                event.prevent_default();
-                                emotes::complete(&field, begun, &first.name);
-                            } else if let (true, Some((begun, found))) = (pick, person) {
-                                event.prevent_default();
-                                mentions::complete(&field, &begun, &found[0]);
-                            } else if go {
-                                event.prevent_default();
-                                send.call(());
-                            }
+                    onkeydown: move |event: KeyboardEvent| {
+                        if suggest.key(&event, (app.narrow)()) {
+                            return;
+                        }
+                        // In a post Enter is a new line, and Ctrl+Enter sends it.
+                        if done(&event, (app.narrow)()) && (enter || event.modifiers().ctrl() || event.modifiers().meta()) {
+                            event.prevent_default();
+                            send.call(());
                         }
                     },
                 }
                 Picker { field: field.clone() }
             }
-            if let Some(begun) = begun {
-                Suggestions { field: field.clone(), begun }
-            }
-            if let Some((begun, found)) = offered {
-                Offers { field: field.clone(), begun, found }
-            }
+            Suggestions { of: suggest }
             if links && text.read().contains("://") {
                 Later { what: What::InPost(text, bare) }
             }
@@ -221,7 +202,7 @@ pub fn Writer(
             }
         }
         if let Some((key, file)) = tagging().and_then(|key| Some((key, files.read().iter().find(|one| one.key == key)?.file.clone()?))) {
-            Tagger { key: "{key}", file, offers: move |begun: String| fitting(&begun, around(), "", &home(app)), onclose: move |()| tagging.set(None),
+            Tagger { key: "{key}", file, offers: move |begun: String| find(&begun, ""), onclose: move |()| tagging.set(None),
                 onchange: move |people: Vec<Tagged>| if let Some(file) = files.write().iter_mut().find(|one| one.key == key).and_then(|one| one.file.as_mut()) {
                     file.people = people;
                 },
@@ -444,17 +425,5 @@ pub fn Edit(id: String, text: String, most: usize, empty: bool, mark: Option<Sig
                 button { class: "link", r#type: "button", onclick: move |_| save.call(()), "Save" }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn people_are_offered_once_and_not_oneself() {
-        let names = ["@mochi:x", "@miso:x", "@miso:x", "@mimi:y", "@luna:x"].map(String::from);
-        let offered: Vec<String> = fitting("Mi", names.to_vec(), "@mochi:x", "x").into_iter().map(|offer| offer.write).collect();
-        assert_eq!(offered, ["mimi:y", "miso"]);
     }
 }

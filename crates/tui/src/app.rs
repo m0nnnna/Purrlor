@@ -7,7 +7,7 @@ use std::{
 };
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use purrlor_core::{Badge, Client, Place, Shown, Status, now, protocol::{Account, Action, Answer, Code, Dm, File, Id, Kind, Level, Member, Message, Permission, Query}, text};
+use purrlor_core::{Badge, Called, Client, Place, Shown, Status, now, protocol::{Account, Action, Answer, Code, Dm, File, Id, Kind, Level, Member, Message, Permission, Query}, text};
 use ratatui::layout::{Position, Rect};
 use tokio::sync::{mpsc, watch};
 
@@ -161,6 +161,11 @@ pub struct App {
     /// The channel on the screen, and the Space it is in.
     pub open: Option<(Id, Id)>,
     pub here: Here,
+    /// What people are called in the Space on the screen, and where there is none.
+    called: Called,
+    everywhere: Called,
+    /// What those were made of: the Space, and how often its people and anyone's name had changed.
+    made_of: Option<(Option<Id>, u64, u64)>,
     pub blocked: BTreeSet<String>,
     pub covered: BTreeSet<Id>,
     most: usize,
@@ -209,7 +214,7 @@ impl App {
         let (tell, told) = mpsc::unbounded_channel();
         let mut app = Self {
             session: folder.session(), folder, downloads: flags.downloads, compact: flags.compact, bell: flags.bell, client: None, ears: None, tell, told,
-            sign_in: SignIn::new(&flags.server), asks: None, me: None, groups: Vec::new(), group: None, rows: Vec::new(), open: None, here: Here::default(), blocked: BTreeSet::new(), covered: BTreeSet::new(),
+            sign_in: SignIn::new(&flags.server), asks: None, me: None, groups: Vec::new(), group: None, rows: Vec::new(), open: None, here: Here::default(), called: Called::default(), everywhere: Called::default(), made_of: None, blocked: BTreeSet::new(), covered: BTreeSet::new(),
             most: PAGE, line: None, scroll: 0, last: None, most_scroll: 0, page: 10,
             typed: Typing::default(), drafts: HashMap::new(), picked: None, replying: None, editing: None, sure: None, opened: None, said: None, going: None, landed: false,
             touched: Instant::now(), focused: true, spots: Vec::new(), todo: Vec::new(), over: false,
@@ -344,7 +349,7 @@ impl App {
         }
         self.me = client.account().ok().flatten();
         let me = self.me.as_ref().map_or(Id(Default::default()), |me| me.id);
-        let home = self.home().to_owned();
+        self.name_people(&client);
         self.blocked = client.blocked().unwrap_or_default().into_iter().map(|person| person.name).collect();
         self.covered = client.store(|store| store.nsfw_mine()).unwrap_or_default().into_iter().collect();
         let unread = client.store(|store| store.unread()).unwrap_or_default();
@@ -363,17 +368,18 @@ impl App {
             mentions: if badge.level == Level::Nothing { 0 } else if dm { badge.counts.unread } else { badge.counts.mentions }, faces: Vec::new(),
         };
         self.rows = match self.group {
-            None => dms.into_iter().map(|(space, badge)| { let name = words::title(&space, me, &home); row(space.id, badge, name, true) }).collect(),
+            None => dms.into_iter().map(|(space, badge)| { let name = words::title(&space, me, &self.everywhere); row(space.id, badge, name, true) }).collect(),
             Some(space) => {
                 let calls = client.store(|store| store.calls(space)).unwrap_or_default();
+                let called = if calls.is_empty() { Called::default() } else { client.called(Some(space)) };
                 client.channels(space).unwrap_or_default().into_iter().map(|badge| {
                     let name = words::clean(&badge.channel.name);
-                    let faces = calls.iter().filter(|person| person.channel == badge.channel.id).map(|person| words::short(&person.name, &home)).collect();
+                    let faces = calls.iter().filter(|person| person.channel == badge.channel.id).map(|person| words::clean(&called.name(&person.name))).collect();
                     Row { faces, ..row(space, badge, name, false) }
                 }).collect()
             }
         };
-        self.look(&client, me, &home);
+        self.look(&client, me);
         self.arrive(&client, me);
         for notice in client.notices() {
             if let Some(message) = notice.message {
@@ -386,8 +392,23 @@ impl App {
         }
     }
 
+    /// Works out what people are called, if something about that is new.
+    fn name_people(&mut self, client: &Client) {
+        let changed = client.faces();
+        client.learn(changed.iter().map(String::as_str), true);
+        let people = client.store(|store| store.dm_people()).unwrap_or_default();
+        client.learn(people.iter().map(|person| person.name.as_str()), false);
+        let space = self.open.map(|(space, _)| space);
+        let made_of = Some((space, space.map_or(people.len() as u64, |space| client.members_changed(space)), client.named()));
+        if self.made_of != made_of {
+            self.made_of = made_of;
+            self.everywhere = client.called(None);
+            self.called = space.map_or_else(|| self.everywhere.clone(), |space| client.called(Some(space)));
+        }
+    }
+
     /// The channel on the screen.
-    fn look(&mut self, client: &Client, me: Id, home: &str) {
+    fn look(&mut self, client: &Client, me: Id) {
         let Some((space, channel)) = self.open else {
             self.here = Here::default();
             return;
@@ -401,7 +422,7 @@ impl App {
         let held = client.store(|store| store.held(channel)).ok().flatten().unwrap_or_default();
         let dm = place.space.dm.clone();
         self.here = Here {
-            name: if dm.is_some() { words::title(&place.space, me, home) } else { words::clean(&badge.channel.name) },
+            name: if dm.is_some() { words::title(&place.space, me, &self.everywhere) } else { words::clean(&badge.channel.name) },
             topic: words::clean(&badge.channel.topic),
             nsfw: badge.channel.nsfw && client.store(|store| store.note(&door(channel))).ok().flatten().is_none(),
             may_send: place.can(Permission::MessageSend, Some(&badge.channel), now()),
@@ -411,6 +432,8 @@ impl App {
             dm,
             place: Some(place),
         };
+        // Whoever wrote here may have left, and then nothing else says what they are called.
+        client.learn(self.here.messages.iter().map(|shown| shown.message.by.as_str()), false);
         let held = |id: &Id| self.here.messages.iter().any(|shown| shown.message.id == *id);
         self.picked = self.picked.filter(held);
         // Read is what someone had in front of them.
@@ -558,7 +581,7 @@ impl App {
         let Some(client) = &self.client else { return Vec::new() };
         let me = self.me.as_ref().map_or(Id(Default::default()), |me| me.id);
         let mut all: Vec<(Option<Id>, Id, Id, String, String)> = client.store(|store| store.dms()).unwrap_or_default().into_iter().map(|(space, badge)| {
-            let name = words::title(&space, me, self.home());
+            let name = words::title(&space, me, &self.everywhere);
             (None, space.id, badge.channel.id, name.clone(), format!("@{name}"))
         }).collect();
         for space in client.spaces().unwrap_or_default() {
@@ -965,6 +988,8 @@ impl App {
         if !self.here.may_send {
             return self.say("You can only read here.");
         }
+        let roles = self.here.place.as_ref().map(|place| place.roles.iter().map(|role| role.name.as_str()).collect::<Vec<_>>()).unwrap_or_default();
+        let text = if self.here.dm.is_some() { text } else { text::with_people(&text, self.here.members.iter().map(|member| (member.name.as_str(), member.nick.as_str())), &self.called, &roles) };
         let text = text::with_emotes(&text, &client.emotes(space).unwrap_or_default());
         let action = match self.editing {
             Some(message) => Action::MessageEdit { space, channel, message, text, secret: None },
@@ -1115,8 +1140,7 @@ impl App {
 
     /// What someone is called in the Space on the screen.
     pub fn called(&self, name: &str) -> String {
-        let nick = self.here.members.iter().find(|member| member.name == name).map(|member| member.nick.as_str()).filter(|nick| !nick.is_empty());
-        nick.map_or_else(|| words::short(name, self.home()), words::clean)
+        words::clean(&self.called.name(name))
     }
 
     /// Who is typing here.

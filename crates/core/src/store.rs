@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 type Result<T> = rusqlite::Result<T>;
 
-const VERSION: i32 = 10;
+const VERSION: i32 = 11;
 /// What a copy from version 1 lacks. It has no message with files: there were none to be had.
 const TO_2: &str = "
 alter table messages add files blob;
@@ -125,6 +125,14 @@ create table space_order (space blob primary key, place integer not null) withou
 -- What messages of DMs said before they were edited. The server can't know.
 create table versions (message blob not null, number integer not null, channel blob not null, at integer not null, text text not null, primary key (message, number)) without rowid;
 ";
+
+/// What a copy from version 10 lacks: what people are called.
+const TO_11: &str = "
+-- By full name, in a Space, or with none what they like to be called everywhere. Those that screens have shown.
+create table names (space blob not null, name text not null, called text not null, primary key (space, name)) without rowid;
+";
+/// Past this many, what people like to be called is asked for again from nothing.
+const NAMES: usize = 5000;
 
 /// Something waiting to be sent.
 #[derive(Debug, Clone, PartialEq)]
@@ -279,6 +287,56 @@ impl Store {
         Ok(())
     }
 
+    /// What people are called in a Space by full name, or without one what they like to be called everywhere: those
+    /// that were kept.
+    pub fn names(&self, space: Option<Id>) -> Result<HashMap<String, String>> {
+        self.db.prepare_cached("select name, called from names where space = ?1")?.query_map([place(space)], |row| Ok((row.get(0)?, row.get(1)?)))?.collect()
+    }
+
+    /// Keeps what these people are called, and that the others with a name there have none any more.
+    pub fn set_names(&mut self, space: Option<Id>, names: &HashMap<&str, &str>) -> Result<()> {
+        let was = self.names(space)?;
+        let mut new: Vec<(&str, &str)> = names.iter().map(|(name, called)| (*name, *called)).filter(|(name, called)| was.get(*name).map(String::as_str) != Some(*called)).collect();
+        new.extend(was.keys().filter(|name| !names.contains_key(name.as_str())).map(|name| (name.as_str(), "")));
+        self.name_people(space, &new)
+    }
+
+    /// Keeps what these people are called, or with nothing that they aren't called anything there.
+    pub fn name_people(&mut self, space: Option<Id>, names: &[(&str, &str)]) -> Result<()> {
+        let place = place(space);
+        let mut is = self.db.prepare_cached("select called from names where space = ?1 and name = ?2")?;
+        let mut new = Vec::new();
+        for (name, called) in names {
+            let was: Option<String> = is.query_row(params![place, name], |row| row.get(0)).optional()?;
+            if was.as_deref().unwrap_or_default() != *called {
+                new.push((name, called));
+            }
+        }
+        drop(is);
+        if new.is_empty() {
+            return Ok(());
+        }
+        self.write(|change| {
+            for (name, called) in new {
+                if called.is_empty() {
+                    change.0.prepare_cached("delete from names where space = ?1 and name = ?2")?.execute(params![place, name])?;
+                } else {
+                    change.0.prepare_cached("insert into names (space, name, called) values (?1, ?2, ?3) on conflict do update set called = ?3")?.execute(params![place, name, called])?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// What people like to be called, for a start. Too many, and they are asked for anew.
+    pub(crate) fn displays(&mut self) -> Result<HashMap<String, String>> {
+        let all = self.names(None)?;
+        if all.len() > NAMES {
+            self.db.execute("delete from names where space = ?1", [Uuid::nil()])?;
+        }
+        Ok(all)
+    }
+
     /// What this device holds of keys.
     pub fn kept(&self) -> Result<HashMap<Vec<u8>, Vec<u8>>> {
         self.db.prepare("select name, data from kept")?.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect()
@@ -391,6 +449,9 @@ impl Store {
             if version < 10 {
                 tx.execute_batch(TO_10)?;
             }
+            if version < 11 {
+                tx.execute_batch(TO_11)?;
+            }
             tx.pragma_update(None, "user_version", VERSION)?;
             tx.commit()?;
         }
@@ -432,6 +493,11 @@ impl Store {
     pub fn posts_at(&self, space: Id) -> Result<PostsAt> {
         let found = self.db.prepare_cached("select last, seen, news from posts_at where space = ?1")?.query_row([space.0], |row| Ok(PostsAt { last: row.get(0)?, seen: row.get(1)?, news: row.get(2)? })).optional()?;
         Ok(found.unwrap_or_default())
+    }
+
+    /// Everyone this person has a DM with.
+    pub fn dm_people(&self) -> Result<Vec<Account>> {
+        Ok(self.all_spaces()?.into_iter().filter_map(|space| space.dm).flat_map(|dm| dm.people).collect())
     }
 
     fn all_spaces(&self) -> Result<Vec<Space>> {
@@ -819,6 +885,11 @@ pub fn about(action: &Action) -> (Id, Option<Id>, Option<Id>) {
     }
 }
 
+/// Where a name is for: a Space, or everywhere.
+fn place(space: Option<Id>) -> Uuid {
+    space.map_or(Uuid::nil(), |space| space.0)
+}
+
 fn event(row: &Row) -> Result<CalendarEvent> {
     let mine: Option<Vec<u8>> = row.get(1)?;
     Ok(CalendarEvent { mine: mine.and_then(|mine| decode(&mine).ok()), ..read(row, 0)? })
@@ -906,7 +977,7 @@ impl Change<'_> {
 
     fn erase(&self) -> Result<()> {
         self.1.set(true);
-        for table in ["logs", "spaces", "roles", "channels", "messages", "emotes", "unknown_events", "outbox", "notes", "levels", "security", "calls", "kept", "pins", "posts_at", "blocked", "nsfw_mine", "saved", "calendar", "reminders", "space_order", "versions"] {
+        for table in ["logs", "spaces", "roles", "channels", "messages", "emotes", "unknown_events", "outbox", "notes", "levels", "security", "calls", "kept", "pins", "posts_at", "blocked", "nsfw_mine", "saved", "calendar", "reminders", "space_order", "versions", "names"] {
             self.0.execute(&format!("delete from {table}"), [])?;
         }
         Ok(())
@@ -1061,6 +1132,7 @@ impl Change<'_> {
         self.0.execute("delete from calls where space = ?1", [space.0])?;
         self.0.execute("delete from posts_at where space = ?1", [space.0])?;
         self.0.execute("delete from calendar where space = ?1", [space.0])?;
+        self.0.execute("delete from names where space = ?1", [space.0])?;
         self.0.execute("delete from spaces where id = ?1", [space.0]).map(|_| ())
     }
 

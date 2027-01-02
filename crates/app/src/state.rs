@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, rc::Rc};
 
 use dioxus::prelude::*;
 use futures_channel::oneshot;
-use purrlor_core::{Badge, Client, Place, Status, Store, now, protocol::{Account, Action, Channel, Code, Failure, File, Feed, Id, Kind, Member, Message, PageStyle, Permission, Person, Post, Remark, Reported}};
+use purrlor_core::{Badge, Called, Client, Place, Status, Store, now, protocol::{Account, Action, Channel, Code, Failure, File, Feed, Id, Kind, Member, Message, PageStyle, Permission, Person, Post, Remark, Reported}};
 use serde_json::{Value, json};
 
 use crate::{host, manage::Part, page, words};
@@ -294,6 +294,8 @@ pub struct App {
     /// Goes up when the account, a Space or this person's place in one may have changed. Every message and post drawn
     /// asks for those, and would be drawn again each time anything at all happens.
     places: Signal<u64>,
+    /// What people are called outside of Spaces.
+    names: Signal<Rc<Called>>,
     pub status: Signal<Status>,
     pub at: Signal<At>,
     pub open: Signal<Option<Open>>,
@@ -335,13 +337,13 @@ pub struct Fresh {
     pub authenticator: Option<(String, String, String)>,
 }
 
-/// A Space's members by name.
+/// A Space's members by name, and what they are called there.
 #[derive(Clone, Default)]
-pub struct Crowd(pub Rc<BTreeMap<String, Member>>);
+pub struct Crowd(pub Rc<BTreeMap<String, Member>>, pub Rc<Called>);
 
 impl PartialEq for Crowd {
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        Rc::ptr_eq(&self.0, &other.0) && Rc::ptr_eq(&self.1, &other.1)
     }
 }
 
@@ -355,9 +357,9 @@ pub fn provide_crowd() {
     let space = use_memo(move || if let At::Space(space, _) = (app.at)() { Some(space) } else { None });
     let changed = use_memo(move || {
         app.tick.read();
-        space().and_then(|space| app.client.read().as_ref().map(|handle| (space, handle.0.members_changed(space))))
+        space().and_then(|space| app.client.read().as_ref().map(|handle| (space, handle.0.members_changed(space), handle.0.named())))
     });
-    let crowd = use_memo(move || changed().map(|(space, _)| app.crowd(space)).unwrap_or_default());
+    let crowd = use_memo(move || changed().map_or_else(|| Crowd(Rc::default(), app.names.read().clone()), |(space, ..)| app.crowd(space)));
     use_context_provider(|| crowd);
 }
 
@@ -386,6 +388,7 @@ impl App {
             client: use_signal(|| None),
             tick: use_signal(|| 0),
             places: use_signal(|| 0),
+            names: use_signal(Default::default),
             status: use_signal(|| Status::Connecting),
             at: use_signal(|| At::read(&host::path())),
             open: use_signal(|| None),
@@ -426,7 +429,7 @@ impl App {
         }
         spawn(host::keep_saved(client.clone()));
         let (mut changed, mut status) = (client.changed(), client.status());
-        let (mut last, mut close, mut places) = (0, 0, None);
+        let (mut last, mut close, mut places, mut named) = (0, 0, None, None);
         loop {
             // One thing after the other is drawn at once. A burst, such as every Space on a new device, isn't drawn
             // piece by piece: each time looks everything up again.
@@ -441,8 +444,18 @@ impl App {
                 self.status.set(now);
             }
             changed.borrow_and_update();
-            *self.tick.write() += 1;
             let there = client.store(|store| store.places_changed());
+            let called = Some((client.named(), there));
+            if named != called {
+                named = called;
+                self.names.set(Rc::new(client.called(None)));
+            }
+            if now == Status::Online {
+                // Their names are on the list of DMs, and nobody else asks for them.
+                let people = client.store(|store| store.dm_people()).unwrap_or_default();
+                client.learn(people.iter().map(|person| person.name.as_str()), false);
+            }
+            *self.tick.write() += 1;
             if places.replace(there) != Some(there) {
                 *self.places.write() += 1;
             }
@@ -505,8 +518,24 @@ impl App {
 
     /// Everyone in a Space, by name. Give it to screens through a memo.
     pub fn crowd(&self, space: Id) -> Crowd {
-        let members = self.now().map(|client| client.members(space)).unwrap_or_default();
-        Crowd(Rc::new(members.into_iter().map(|member| (member.name.clone(), member)).collect()))
+        let Some(client) = self.now() else { return Crowd::default() };
+        let members = client.members(space);
+        Crowd(Rc::new(members.into_iter().map(|member| (member.name.clone(), member)).collect()), Rc::new(client.called(Some(space))))
+    }
+
+    /// What someone is called where there is no Space to ask. In one it is [`crate::people::called`].
+    pub fn called(&self, name: &str) -> String {
+        self.names.read().name(name).into_owned()
+    }
+
+    pub fn names(&self) -> Rc<Called> {
+        self.names.read().clone()
+    }
+
+    /// What everyone in a Space is called, where it may be another than the one on the screen.
+    pub fn called_in(&self, space: Id) -> Called {
+        self.tick.read();
+        self.now().map(|client| client.called(Some(space))).unwrap_or_default()
     }
 
     /// Does something that shows by itself, or shows that it is waiting.

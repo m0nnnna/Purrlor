@@ -39,7 +39,8 @@ there, including what it says that they reacted to or voted for.
   someone there starts plays for everyone, so YouTube sees the addresses of those in the call. A file from any other site is fetched
   only by who agreed to that site. For those, the page's policy allows sound and video from any `https` address.
 - **Names aren't secret:** whoever is signed in can find people by a part of their name, here and on the servers this one knows,
-  and so can those servers. Only names, what people like to be called and nothing else are told, at a limited rate.
+  and so can those servers. People are shown by what they like to be called, and who could pass for someone else by it is shown with
+  the account's name behind it (`crates/protocol/src/names.rs`); everything that is done goes by the account. Only names, what people like to be called and nothing else are told, at a limited rate.
 - **Between servers:** each request is signed with method, address, contents, time and a number that works once. An admin compares
   fingerprints before approving one; one that a relay names is asked for its key over the https of its own name, and keeps it from then on.
   Those are only reached at public addresses, and get less room for posts and people. `crates/server/tests/hostile.rs` is a server that lies,

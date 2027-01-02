@@ -459,7 +459,7 @@ audio { width: min(360px, 100%); height: 40px; }
 .picker .emote { width: 30px; height: 30px; }
 .suggestions { inset-inline: 16px auto; min-width: 220px; }
 .suggestions button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 0 12px; }
-.suggestions button:hover, .suggestions button:first-child { background: var(--high); }
+.suggestions button:hover, .suggestions [aria-selected="true"] { background: var(--high); }
 .suggestions small { margin-inline-start: auto; }
 .things .rename { flex: 1; align-items: flex-end; }
 .embed { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 8px; width: min(432px, 100%); margin-top: 6px; padding: 10px 40px 12px 12px; background: var(--panel); border: 1px solid var(--line); border-inline-start: 3px solid var(--line); }

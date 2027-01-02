@@ -13,7 +13,7 @@ use crate::{
 /// What a text mentions, to draw its words by. There are no roles outside a channel.
 pub fn marks(app: App, mentions: &[String]) -> Option<Rc<Marks>> {
     let me = app.account()?.name;
-    (!mentions.is_empty()).then(|| Rc::new(Marks { mentions: Mentions { people: mentions.to_vec(), ..Mentions::default() }, roles: vec![], me, mine: vec![] }))
+    (!mentions.is_empty()).then(|| Rc::new(Marks { mentions: Mentions { people: mentions.to_vec(), ..Mentions::default() }, roles: vec![], called: mentions.iter().map(|name| (name.clone(), app.called(name))).collect(), me, mine: vec![] }))
 }
 
 /// A button that opens a short list of others. It closes when one is chosen, on Escape, and on a press beside it.
