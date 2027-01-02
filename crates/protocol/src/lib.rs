@@ -21,6 +21,7 @@ mod posts;
 mod reports;
 mod secret;
 mod streams;
+pub mod names;
 pub mod text;
 
 pub use calendar::{Attending, CalendarEvent, Coming, EVENT_SOON, MAX_EVENT_PLACE, MAX_EVENT_TEXT, MAX_EVENT_TITLE, MAX_EVENTS, MAX_REMINDERS, PAST_EVENTS, Party, Plan, Reminder};

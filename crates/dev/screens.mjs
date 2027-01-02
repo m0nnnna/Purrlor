@@ -3063,6 +3063,172 @@ const parts = {
     await mira.locator('.members section[data-out] .member').filter({ hasText: 'nori' }).waitFor({ timeout: 15_000 });
   },
 
+  // What people like to be called, everywhere and at once, and that nobody passes for someone else by it.
+  async called() {
+    const kale = await signUp('kale');
+    await makeSpace(kale, 'Kitchen');
+    const link = await invite(kale);
+    const kerria = await signUp('kerria');
+    await join_(kerria, link);
+    await kerria.getByPlaceholder('Message #general').waitFor();
+    await say(kerria, 'The soup is on');
+    await seen(kale, 'The soup is on');
+    const like = async (page, name, display) => {
+      const before = page.url();
+      await page.goto(`${origin}/u/${name}`);
+      await button(page, 'Edit profile').click();
+      await field(page, 'Name').fill(display);
+      await button(page, 'Save').click();
+      await page.locator('.dialog').waitFor({ state: 'detached' });
+      await page.goto(before);
+      await page.getByPlaceholder(/Message/).waitFor();
+    };
+    const last = () => sql(`select last from logs where id like '%${kale.url().split('/')[4]}'`);
+    const before = last();
+    await like(kerria, 'kerria', 'Kerria Gold');
+
+    // Above what was written already, in the list, while typing, and when mentioned. Her account shows when pointing at it.
+    const name = message(kale, 'The soup is on').locator('.name');
+    await name.filter({ hasText: 'Kerria Gold' }).waitFor();
+    assert.equal(await name.getAttribute('title'), '@kerria:localhost');
+    const members = kale.getByRole('complementary', { name: 'Members' });
+    await members.getByRole('button', { name: /Kerria Gold/ }).waitFor();
+    assert.equal(last(), before, 'nothing of it is in the log of the Space');
+    await members.getByRole('searchbox').fill('gold');
+    assert.equal(await members.locator('.member').count(), 1);
+    await members.getByRole('searchbox').fill('');
+    await kerria.locator('.composer textarea').pressSequentially('hm');
+    await kale.getByText('Kerria Gold is typing…').waitFor();
+    await kerria.locator('.composer textarea').fill('');
+    await say(kale, 'Is it hot, @kerria gold?');
+    const chip = message(kale, 'Is it hot').locator('.mention');
+    await chip.filter({ hasText: '@Kerria Gold' }).waitFor();
+    assert.equal(await chip.getAttribute('title'), '@kerria:localhost');
+    await message(kerria, 'Is it hot').locator('.mention.me').waitFor();
+    assert.equal(sql("select text from messages where text like 'Is it hot%'"), 'Is it hot, @kerria?');
+    await message(kerria, 'Is it hot').hover();
+    await message(kerria, 'Is it hot').getByRole('button', { name: 'React with 👍' }).click();
+    await message(kale, 'Is it hot').getByRole('button', { name: /Kerria Gold reacted with 👍/ }).waitFor();
+    await shot(kale, 'called');
+
+    // In DMs and their titles.
+    await members.getByRole('button', { name: /Kerria Gold/ }).click();
+    const card = kale.getByRole('dialog', { name: 'Kerria Gold' });
+    await card.getByText('@kerria:localhost').waitFor();
+    await button(kale, 'Write to Kerria Gold').click();
+    await kale.getByPlaceholder('Message Kerria Gold').waitFor();
+    await say(kale, 'Keep me a bowl');
+    await button(kerria, 'Direct messages, 1 unread').click();
+    await kerria.locator('.channel.dm button', { hasText: 'kale' }).click();
+    await seen(kerria, 'Keep me a bowl');
+
+    // Someone who takes her name is told apart, and so is she.
+    const kudzu = await signUp('kudzu');
+    await join_(kudzu, link);
+    await kudzu.getByPlaceholder('Message #general').waitFor();
+    await like(kudzu, 'kudzu', 'KERRIA gold');
+    await say(kudzu, 'It is me');
+    await kale.goBack();
+    await message(kale, 'It is me').getByRole('button', { name: 'KERRIA gold (@kudzu)' }).waitFor();
+    await message(kale, 'The soup is on').getByRole('button', { name: 'Kerria Gold (@kerria)' }).waitFor();
+    await shot(kale, 'called-alike');
+    // The name in this Space goes first.
+    await members.getByRole('button', { name: /@kudzu/ }).click();
+    await field(kale, 'Nickname in this Space').fill('Weed');
+    await button(kale, 'Save the nickname').click();
+    await kale.getByRole('dialog', { name: 'Weed' }).waitFor();
+    await kale.keyboard.press('Escape');
+    await message(kale, 'It is me').getByRole('button', { name: 'Weed', exact: true }).waitFor();
+    await message(kale, 'The soup is on').getByRole('button', { name: 'Kerria Gold', exact: true }).waitFor();
+
+    // It is there without a connection, also of those the server wasn't asked about since.
+    await wait(1500);
+    await kale.context().routeWebSocket(/live/, (socket) => socket.close());
+    await kale.reload();
+    await message(kale, 'The soup is on').getByRole('button', { name: 'Kerria Gold', exact: true }).waitFor();
+    await message(kale, 'It is me').getByRole('button', { name: 'Weed', exact: true }).waitFor();
+    await kale.locator('.offline').waitFor();
+  },
+
+  // What is offered while writing: at the cursor, by the arrow keys, and ordinary emoji by their names.
+  async suggestions() {
+    const kohlrabi = await signUp('kohlrabi');
+    await makeSpace(kohlrabi, 'Plot');
+    const link = await invite(kohlrabi);
+    for (const name of ['knapweed', 'knotgrass']) await join_(await signUp(name), link);
+    const box = kohlrabi.locator('.composer textarea');
+    const people = kohlrabi.getByRole('listbox', { name: 'Mentions' });
+    const chosen = () => kohlrabi.locator('.suggestions [aria-selected="true"]').textContent();
+    await kohlrabi.locator('.member', { hasText: 'knotgrass' }).waitFor();
+
+    // In the middle of what is written, and nothing but the letters that were begun goes.
+    await box.fill('Ask  about the kettle');
+    await box.press('Home');
+    for (let step = 0; step < 4; step++) await box.press('ArrowRight');
+    await box.pressSequentially('@kn');
+    await people.getByRole('option', { name: '@knapweed' }).waitFor();
+    await box.press('ArrowDown');
+    assert.equal(await chosen(), '@knotgrass');
+    await box.press('ArrowDown');
+    await box.press('ArrowUp');
+    await box.press('Enter');
+    assert.equal(await box.inputValue(), 'Ask @knotgrass about the kettle');
+    // By any part of a name, and none for what the cursor isn't in.
+    await box.fill('@weed');
+    await people.getByRole('option', { name: '@knapweed' }).waitFor();
+    await box.press('Home');
+    await people.waitFor({ state: 'detached' });
+    await box.press('End');
+    await people.waitFor();
+    await box.press('Tab');
+    assert.equal(await box.inputValue(), '@knapweed ');
+    for (const all of ['everyone', 'everynyan', 'room']) {
+      await box.fill(`@${all.slice(0, 5)}`);
+      await people.getByRole('option', { name: `@${all}` }).waitFor();
+    }
+
+    // Escape closes what is offered, and only then the reply.
+    await box.fill('');
+    await say(kohlrabi, 'Who waters them?');
+    await message(kohlrabi, 'Who waters them?').hover();
+    await button(kohlrabi, 'Reply').click();
+    await box.pressSequentially('@k');
+    await people.waitFor();
+    await box.press('Escape');
+    await people.waitFor({ state: 'detached' });
+    await kohlrabi.locator('.composer .replying').waitFor();
+    await box.pressSequentially('n');
+    await people.waitFor();
+    await box.press('Escape');
+    await box.press('Escape');
+    await kohlrabi.locator('.composer .replying').waitFor({ state: 'detached' });
+
+    // Emoji: their names come when they are first wanted.
+    const fetched = () => kohlrabi.evaluate(() => performance.getEntriesByType('resource').some((one) => one.name.includes('emoji.js')));
+    assert.equal(await fetched(), false);
+    await box.fill('Good :smiling_f');
+    const emoji = kohlrabi.getByRole('listbox', { name: 'Emotes' });
+    await emoji.getByRole('option', { name: /smiling face with halo/ }).waitFor();
+    await shot(kohlrabi, 'emoji-offers');
+    await box.fill('Good :smiling_face_with_ha');
+    await eventually(async () => await emoji.getByRole('option').count() === 1, 'only that one');
+    await box.press('Enter');
+    assert.equal(await box.inputValue(), 'Good 😇 ');
+    // A time and a face aren't the names of any.
+    await box.fill('At 12:30 :)');
+    assert.equal(await emoji.count(), 0);
+
+    // The same under a post.
+    await kohlrabi.goto(`${origin}/s/${kohlrabi.url().split('/')[4]}/posts`);
+    const post = kohlrabi.locator('.column > .writer textarea');
+    await post.fill('With ');
+    await post.pressSequentially('@kn');
+    await people.waitFor();
+    await post.press('ArrowDown');
+    await post.press('Enter');
+    assert.equal(await post.inputValue(), 'With @knotgrass ');
+  },
+
   // Commands, what someone does, what was said before, code, every emoji, stickers, and swiping to reply.
   async wording() {
     const linden = await signUp('linden');

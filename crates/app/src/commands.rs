@@ -45,10 +45,11 @@ pub struct Place {
     pub dm: bool,
 }
 
-/// Those this person can use here whose name begins with what is written after the `/`, which is all there is yet.
-pub fn matching(at: Place, text: &str) -> Vec<&'static Command> {
+/// Those this person can use here whose name begins with what is written after the `/`, which is all there is yet: where
+/// each is in the list.
+pub fn matching(at: Place, text: &str) -> Vec<usize> {
     let Some(begun) = text.strip_prefix('/').filter(|begun| begun.bytes().all(|byte| byte.is_ascii_lowercase())) else { return vec![] };
-    ALL.iter().filter(|command| command.name.starts_with(begun) && usable(at, command)).collect()
+    (0..ALL.len()).filter(|one| ALL[*one].name.starts_with(begun) && usable(at, &ALL[*one])).collect()
 }
 
 fn usable(at: Place, command: &Command) -> bool {
@@ -209,27 +210,15 @@ async fn invite(at: Place, who: &str) {
     }
 }
 
-/// The commands to choose from while one is begun.
-#[component]
-pub fn Offers(field: String, begun: usize, found: Vec<usize>) -> Element {
-    rsx! {
-        div { class: "suggestions commands", role: "listbox", "aria-label": "Commands",
-            for command in found.into_iter().filter_map(|at| ALL.get(at)) {
-                button { key: "{command.name}", r#type: "button", role: "option", onclick: { let field = field.clone(); move |_| complete(&field, begun, command.name) },
-                    b { "/{command.name}" } if !command.takes.is_empty() { i { "{command.takes}" } } small { "{command.about}" }
-                }
-            }
-        }
-    }
+/// What the one at this place in the list is called.
+pub fn name(at: usize) -> &'static str {
+    ALL.get(at).map_or("", |command| command.name)
 }
 
-/// Where each of them is in the list, for [`Offers`].
-pub fn places(found: &[&'static Command]) -> Vec<usize> {
-    found.iter().filter_map(|one| ALL.iter().position(|command| command.name == one.name)).collect()
-}
-
-pub fn complete(field: &str, begun: usize, name: &str) {
-    crate::page::call("insert", &[serde_json::json!(field), serde_json::json!(format!("/{name} ")), serde_json::json!(begun)]);
+/// The same as it is offered.
+pub fn offer(at: usize) -> Element {
+    let Some(command) = ALL.get(at) else { return rsx! {} };
+    rsx! { b { "/{command.name}" } if !command.takes.is_empty() { i { "{command.takes}" } } small { "{command.about}" } }
 }
 
 #[cfg(test)]

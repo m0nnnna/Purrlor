@@ -8,11 +8,11 @@ use serde_json::json;
 use crate::{call::CallBar, host, page, people::use_blocked, social::{self, To}, state::{App, Ask, At, Open, use_app}, ui::{Avatar, Dialog, Field, Icon, Pick, Switch}, words};
 
 /// What a DM is called: what its people named it, or else who they are.
-pub fn title(space: &Space, me: Id) -> String {
+pub fn title(app: App, space: &Space, me: Id) -> String {
     if !space.name.is_empty() {
         return space.name.clone();
     }
-    let mut others: Vec<&str> = space.dm.iter().flat_map(|dm| &dm.people).filter(|person| person.id != me).map(|person| words::short(&person.name)).collect();
+    let mut others: Vec<String> = space.dm.iter().flat_map(|dm| &dm.people).filter(|person| person.id != me).map(|person| app.called(&person.name)).collect();
     others.sort_unstable();
     if others.is_empty() { "Only you".into() } else { others.join(", ") }
 }
@@ -97,7 +97,7 @@ pub fn Dms(open: Option<Id>) -> Element {
                     div { key: "{space.id}", class: "channel dm", "data-on": if open == Some(space.id) { "true" }, "data-unread": if badge.counts.unread > 0 && !quiet { "true" }, "data-quiet": if quiet { "true" },
                         button { "aria-current": if open == Some(space.id) { "page" }, onclick: move |_| app.go(At::Space(space.id, Some(badge.channel.id))),
                             Face { space: space.clone(), me }
-                            span { {title(&space, me)} }
+                            span { {title(app, &space, me)} }
                             if quiet {
                                 small { class: "muted", title: "Nothing from here is notified", "aria-label": "Quiet", Icon { name: "bell-off" } }
                             } else if badge.counts.unread > 0 {
@@ -316,7 +316,7 @@ pub fn People(chosen: Signal<Vec<Account>>, except: Vec<Id>, #[props(default = "
     // also finds someone on a server too old to be searched.
     let first = results.iter().find(|person| social::handle(&person.name, &home) == wanted || person.name[1..] == wanted).or(if results.len() == 1 { results.first() } else { None })
         .map(|person| (person.name.clone(), Some(person.account))).or_else(|| (results.is_empty() && !wanted.is_empty()).then(|| (wanted.clone(), None)));
-    let picked = chosen.read().iter().map(|person| words::short(&person.name).to_owned()).collect::<Vec<_>>().join(", ");
+    let picked = chosen.read().iter().map(|person| app.called(&person.name)).collect::<Vec<_>>().join(", ");
     let state = found.read().clone();
     rsx! {
         form { class: "find-person", onsubmit: move |event| { event.prevent_default(); if let Some(first) = first.clone() { pick(first); } },
@@ -327,7 +327,7 @@ pub fn People(chosen: Signal<Vec<Account>>, except: Vec<Id>, #[props(default = "
         }
         div { class: "people",
             for person in others.into_iter().chain(listed.iter().cloned()) {
-                Switch { key: "{person.id}", label: words::short(&person.name).to_owned(), on: chosen.read().iter().any(|there| there.id == person.id), onchange: move |on| {
+                Switch { key: "{person.id}", label: app.called(&person.name), on: chosen.read().iter().any(|there| there.id == person.id), onchange: move |on| {
                     let mut chosen = chosen.write();
                     chosen.retain(|there| there.id != person.id);
                     if on {
@@ -423,14 +423,14 @@ pub fn DmPeople(space: Id) -> Element {
         action: Action::SpaceLeave { space },
     };
     rsx! {
-        Dialog { title: title(&there.space, me), onclose: move |()| app.close(),
+        Dialog { title: title(app, &there.space, me), onclose: move |()| app.close(),
             div { class: "body",
                 p { class: "quiet", "Only these people can read what is written here. The server sees reactions, and which number someone picks in a poll." }
                 ul { class: "things",
                     for person in dm.people.clone() {
                         li { key: "{person.id}",
                             Avatar { name: person.name.clone(), small: true }
-                            To { at: At::Person(social::handle(&person.name, &social::home(app))), class: "who-wrote", b { {words::short(&person.name)} } small { "{person.name}" } }
+                            To { at: At::Person(social::handle(&person.name, &social::home(app))), class: "who-wrote", b { {app.called(&person.name)} } small { "{person.name}" } }
                             if person.id == me {
                                 small { "You" }
                             } else {
@@ -441,7 +441,7 @@ pub fn DmPeople(space: Id) -> Element {
                             li { key: "{person.id}-check", class: "check",
                                 if let Some(digits) = digits() {
                                     code { class: "digits", "{digits}" }
-                                    p { class: "quiet", "Read these numbers to each other, in person or on a call. {words::short(&person.name)} finds theirs in the same place. If they are the same, nobody is between you." }
+                                    p { class: "quiet", "Read these numbers to each other, in person or on a call. {app.called(&person.name)} finds theirs in the same place. If they are the same, nobody is between you." }
                                 } else {
                                     p { class: "quiet", "The numbers show once there is a connection and this device can open your messages." }
                                 }
@@ -480,7 +480,7 @@ pub fn Changed(space: Id) -> Element {
     rsx! {
         for person in changed().into_iter().filter(|person| Some(person.id) != me) {
             div { key: "{person.id}", class: "todo wide-one", role: "alert",
-                p { b { {words::short(&person.name)} } " has new keys. That happens when someone loses all their devices and starts over. If you didn't expect it, check that it's them." }
+                p { b { {app.called(&person.name)} } " has new keys. That happens when someone loses all their devices and starts over. If you didn't expect it, check that it's them." }
                 button { class: "link", onclick: move |_| app.show(Open::Dm(space)), "Check it's them" }
                 button { class: "link", onclick: move |_| app.set(|store| store.keys_seen(person.id)), "OK" }
             }

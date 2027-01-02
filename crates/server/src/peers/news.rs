@@ -292,7 +292,7 @@ pub async fn store_person(app: &App, db: &mut PgConnection, peer: &Peer, person:
         let (app, name) = (app.clone(), app.stored_name(&person.name));
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(500)).await;
-            app.hub.faced(&name);
+            app.faced(&name).await;
         });
     }
     if let Some(avatar) = avatar {

@@ -163,7 +163,7 @@ pub fn ThreadList(space: Id, channel: Id, mark: Option<i64>, onclose: EventHandl
                                         if blocked.read().contains(&message.by) {
                                             span { class: "preview", "Message from someone you blocked" }
                                         } else {
-                                            span { class: "head", hooks::From { by: message.by.clone(), hook: message.hook.clone(), small: true } b { {hooks::author(&crowd.read(), &message)} } }
+                                            span { class: "head", hooks::From { by: message.by.clone(), hook: message.hook.clone(), small: true } b { {hooks::author(&crowd.read().1, &message)} } }
                                             span { class: "preview", {if message.deleted { "Deleted".into() } else { marks::line(&message, covers) }} }
                                         }
                                         if let Some(replies) = &message.marks.replies {

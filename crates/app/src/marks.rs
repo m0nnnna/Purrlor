@@ -233,12 +233,12 @@ pub fn Pins(space: Id, channel: Id) -> Element {
                             } else {
                                 button { r#type: "button",
                                     onclick: { let message = message.clone(); move |_| go_to(app, space, channel, &message) },
-                                    span { class: "head", hooks::From { by: message.by.clone(), hook: message.hook.clone(), small: true } b { {hooks::author(&crowd.read(), &message)} } time { {when(message.at)} } }
+                                    span { class: "head", hooks::From { by: message.by.clone(), hook: message.hook.clone(), small: true } b { {hooks::author(&crowd.read().1, &message)} } time { {when(message.at)} } }
                                     span { class: "preview", {line(&message, covers)} }
                                 }
                             }
                             if may_pin {
-                                button { class: "link", r#type: "button", "aria-label": "Unpin the message of {hooks::author(&crowd.read(), &message)}",
+                                button { class: "link", r#type: "button", "aria-label": "Unpin the message of {hooks::author(&crowd.read().1, &message)}",
                                     onclick: { let id = message.id; move |_| { app.act(Action::MessagePin { space, channel, message: id, pinned: false }); gone.write().push(id); } },
                                     "Unpin"
                                 }

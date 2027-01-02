@@ -111,6 +111,7 @@ async fn hurried(app: &App, who: &Who, action: Action) -> Result<(LogId, i64)> {
 pub(crate) async fn unhurried(app: &App, who: &Who, action: Action) -> Result<(LogId, i64)> {
     let faced = matches!(&action, Action::ProfileChange { display, avatar, color, .. } if display.is_some() || avatar.is_some() || color.is_some());
     let chose = matches!(action, Action::StatusSet { .. });
+    let nicked = if let Action::MemberNick { space, .. } = action { Some(space) } else { None };
     let mut tries = 1;
     let (done, links, freed) = loop {
         match attempt(app, who, action.clone()).await {
@@ -126,8 +127,11 @@ pub(crate) async fn unhurried(app: &App, who: &Who, action: Action) -> Result<(L
         app.here.chose(who.account, status);
         app.hub.wires().iter().filter(|wire| wire.account == who.account).for_each(|wire| wire.look_again());
     }
+    if let Some(space) = nicked {
+        app.notifier.renamed(&[space]);
+    }
     if faced {
-        app.hub.faced(&app.stored_name(&who.name));
+        app.faced(&app.stored_name(&who.name)).await;
     }
     if let Err(error) = media::sweep(app, &freed).await {
         // Done is done. The hourly tidying gets them.

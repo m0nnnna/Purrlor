@@ -215,7 +215,7 @@ pub fn permission(permission: Permission) -> (&'static str, &'static str) {
         Permission::MessageDelete => ("Delete others' messages", ""),
         Permission::MessagePin => ("Pin messages", ""),
         Permission::SlowmodeExempt => ("Ignore slowmode", ""),
-        Permission::MentionEveryone => ("Mention everyone and roles", ""),
+        Permission::MentionEveryone => ("Mention everyone", ""),
         Permission::MemberTimeout => ("Time members out", "They can only read until it ends."),
         Permission::MemberKick => ("Kick members", "They can come back with an invite."),
         Permission::MemberBan => ("Ban members", "They can't come back."),

@@ -78,7 +78,7 @@ pub fn EventCard(space: Id, event: CalendarEvent, #[props(default)] told: bool) 
     let cancel = Ask { title: "Cancel this event?".into(), text: format!("“{}” is taken off the calendar for everyone.", plan.title), yes: "Cancel event".into(), action: Action::EventDelete { space, event: id } };
     let near = (!live && (0..DAY).contains(&(plan.start - now))).then(|| until(plan.start - now));
     let (begins, icon) = (when(&plan, now), if plan.channel.is_some() { "hash" } else { "pin" });
-    let maker = words::short(&by).to_owned();
+    let maker = app.called_in(space).name(&by).into_owned();
     rsx! {
         article { class: "event", "aria-label": "{plan.title}", "data-live": if live { "true" }, "data-over": if over { "true" },
             div { class: "head",
@@ -135,6 +135,7 @@ fn Attending(space: Id, event: Id, onclose: EventHandler<()>) -> Element {
             _ => None,
         }
     });
+    let called = app.called_in(space);
     rsx! {
         Dialog { title: "Who comes", onclose,
             div { class: "body",
@@ -143,7 +144,7 @@ fn Attending(space: Id, event: Id, onclose: EventHandler<()>) -> Element {
                         for (what, people) in all {
                             if !people.is_empty() {
                                 h3 { "{what}" }
-                                p { {people.iter().map(|one| words::short(&one.name)).collect::<Vec<_>>().join(", ")} }
+                                p { {people.iter().map(|one| called.name(&one.name).into_owned()).collect::<Vec<_>>().join(", ")} }
                             }
                         }
                     },

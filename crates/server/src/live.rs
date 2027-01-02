@@ -356,9 +356,6 @@ impl Live<'_> {
         for space in self.spaces.keys().copied().collect::<Vec<_>>() {
             self.space_news(space).await?;
         }
-        if self.wire.asked() {
-            self.socket.ping().await?;
-        }
         self.around().await?;
         if let Some((space, channel)) = self.wire.going() && self.spaces.get(&space).is_some_and(|following| following.counts.contains_key(&channel)) {
             self.socket.send(&FromServer::Move { space, channel }).await?;
@@ -388,7 +385,12 @@ impl Live<'_> {
                 self.socket.send(&frame).await?;
             }
         }
-        for notice in self.wire.notices() {
+        // Asked before it is told, so that whoever heard the notice has heard the question too.
+        let notices = self.wire.notices();
+        if self.wire.asked() {
+            self.socket.ping().await?;
+        }
+        for notice in notices {
             // Never about a channel they can't see, even if they could a moment ago.
             let hidden = notice.tag.parse().is_ok_and(|channel: Id| !self.spaces.values().any(|following| following.counts.contains_key(&channel)));
             if !hidden {
@@ -700,6 +702,13 @@ impl Live<'_> {
                 // First, so that nothing changes in between unheard.
                 self.wire.look_at(names.iter().take(100).map(|name| self.app.stored_name(name)));
                 (id, queries::answer(self.app, &self.who, Query::Faces { names }).await.map(|answer| FromServer::Got { id, answer }))
+            }
+            FromApp::Get { id, query: query @ Query::Members { space, .. } } => {
+                let answer = queries::answer(self.app, &self.who, query).await;
+                if answer.is_ok() {
+                    self.wire.look_at_all(space);
+                }
+                (id, answer.map(|answer| FromServer::Got { id, answer }))
             }
             FromApp::Get { id, query } => match peers::route_query(self.app, &query).await {
                 Ok(Route::There(peer)) => {

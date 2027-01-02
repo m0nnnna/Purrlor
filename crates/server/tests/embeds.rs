@@ -306,7 +306,7 @@ async fn a_server_that_looks_at_no_links(db: PgPool) {
         let Ok(Answer::LinksLook { embeds }) = den.mochi.get(Query::LinksLook { links: vec!["http://cats.test/page".into()], space }).await else { panic!() };
         assert!(embeds.is_empty());
     }
-    den.mochi.act(Action::PostCreate { post: Id::new(), audience: Audience::Public, text: "http://cats.test/page".into(), files: vec![], repost: None, video: None, nsfw: false }).await.unwrap();
+    den.mochi.act(Action::PostCreate { post: Id::new(), audience: Audience::Public, text: "http://cats.test/page".into(), files: vec![], warning: String::new(), repost: None, video: None, nsfw: false }).await.unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(asked(&den.seen).is_empty());
     set(true).await;

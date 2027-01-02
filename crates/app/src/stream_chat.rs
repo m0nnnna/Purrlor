@@ -171,7 +171,7 @@ fn Said(line: Line, mine: bool, streamers: bool, stream: Id, moderator: bool, ag
     rsx! {
         div { class: "said", "data-n": "{line.n}",
             p {
-                To { at: profile_of(app, &person), class: "name", b { style: "{color}", {called(&person)} } }
+                To { at: profile_of(app, &person), class: "name", b { style: "{color}", title: "{person.name}", {called(&person)} } }
                 " "
                 {crate::everyone::badges(app, &person.name)}
                 if line.deleted {

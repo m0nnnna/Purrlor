@@ -6,7 +6,7 @@ use std::{rc::Rc, time::Duration};
 use data_encoding::BASE64;
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
-use purrlor_core::{Pending, Status, now, sleep, protocol::{decode, encode, Action, Activity, Answer, Audience, Code, Comment, Failure, Feed, Id, InSpace, Online, Permission, Person, Post, Profile, Query, Reported, Space, Trend}};
+use purrlor_core::{Pending, Status, now, sleep, protocol::{decode, encode, Action, Activity, Answer, Audience, Code, Comment, Failure, Feed, Id, InSpace, Online, Permission, Person, Post, Profile, Query, Reported, Space, Trend, names}};
 
 use crate::{faces, files, host, state::{App, At, may, use_app}, stories, ui::Avatar, words};
 
@@ -741,7 +741,14 @@ pub fn handle(name: &str, home: &str) -> String {
 
 /// What someone likes to be called, or else their name.
 pub fn called(person: &Person) -> String {
-    if person.display.trim().is_empty() { words::short(&person.name).into() } else { person.display.clone() }
+    let shown = names::visible(&person.display);
+    if shown.is_empty() {
+        words::short(&person.name).into()
+    } else if names::poses(&shown) {
+        format!("{shown} (@{})", words::short(&person.name))
+    } else {
+        shown.into_owned()
+    }
 }
 
 /// A link to a place in the app. The browser can open it in a tab of its own.

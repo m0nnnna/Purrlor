@@ -1,5 +1,5 @@
 //! How things are said.
-use purrlor_core::protocol::{Code, Failure, Id, Space};
+use purrlor_core::{Called, protocol::{Code, Failure, Id, Space}};
 use ratatui::style::Color;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -51,11 +51,11 @@ pub fn short(name: &str, home: &str) -> String {
 }
 
 /// What a DM is called: its name if it has one, or who else is in it.
-pub fn title(space: &Space, me: Id, home: &str) -> String {
+pub fn title(space: &Space, me: Id, called: &Called) -> String {
     if !space.name.is_empty() {
         return clean(&space.name);
     }
-    let mut others: Vec<String> = space.dm.iter().flat_map(|dm| &dm.people).filter(|person| person.id != me).map(|person| short(&person.name, home)).collect();
+    let mut others: Vec<String> = space.dm.iter().flat_map(|dm| &dm.people).filter(|person| person.id != me).map(|person| clean(&called.name(&person.name))).collect();
     others.sort_unstable();
     if others.is_empty() { "Only you".into() } else { others.join(", ") }
 }

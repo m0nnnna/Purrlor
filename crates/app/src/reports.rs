@@ -203,16 +203,16 @@ pub fn Reports(space: Option<Id>) -> Element {
                         ul { class: "reported", "aria-label": "Reports",
                             for report in reports.clone() {
                                 li { key: "{report.id}",
-                                    p { class: "head", Avatar { name: report.author.name.clone(), small: true } b { {words::short(&report.author.name)} } span { "{report.place}" } time { {when(report.at)} } }
+                                    p { class: "head", Avatar { name: report.author.name.clone(), small: true } b { title: "{report.author.name}", {app.called(&report.author.name)} } span { "{report.place}" } time { {when(report.at)} } }
                                     if !report.text.is_empty() {
                                         blockquote { "{report.text}" }
                                     }
                                     if report.is_hearsay() {
                                         p { class: "quiet", "The server can't read DMs: this is what the one who reported it says it said." }
                                     }
-                                    p { b { {words::short(&report.by)} } if report.reason.is_empty() { ": no reason given" } else { ": {report.reason}" } }
+                                    p { b { title: "{report.by}", {app.called(&report.by)} } if report.reason.is_empty() { ": no reason given" } else { ": {report.reason}" } }
                                     if let Some(closed) = &report.done {
-                                        p { class: "quiet", "{outcome(closed.outcome, &report.about)} by {words::short(&closed.by)}, {when(closed.at)}." }
+                                        p { class: "quiet", "{outcome(closed.outcome, &report.about)} by {app.called(&closed.by)}, {when(closed.at)}." }
                                     }
                                     div { class: "row",
                                         if there(app, &report).is_some() {

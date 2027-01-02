@@ -241,6 +241,7 @@ fn use_answer(query: Query, again: Signal<u32>) -> Resource<Result<Answer, Code>
 #[component]
 fn Invites(space: Id) -> Element {
     let app = use_app();
+    let called = app.called_in(space);
     let mut again = use_signal(|| 0_u32);
     let answer = use_answer(Query::Invites { space }, again);
     let (mut uses, mut hours) = (use_signal(|| 0_u32), use_signal(|| 168_u32));
@@ -273,7 +274,7 @@ fn Invites(space: Id) -> Element {
             for invite in all {
                 li { key: "{invite.id}",
                     div {
-                        b { "By {words::short(&invite.by)}" }
+                        b { "By {called.name(&invite.by)}" }
                         small {
                             if let Some(uses) = invite.uses { "Used {invite.used} of {uses} times" } else { "Used {invite.used} times" }
                             if let Some(until) = invite.until { ", until {words::moment(until, now())}" }
@@ -293,6 +294,7 @@ fn Invites(space: Id) -> Element {
 #[component]
 fn Bans(space: Id) -> Element {
     let app = use_app();
+    let called = app.called_in(space);
     let mut again = use_signal(|| 0_u32);
     let answer = use_answer(Query::Bans { space }, again);
     let all: Vec<Ban> = match answer() {
@@ -307,7 +309,7 @@ fn Bans(space: Id) -> Element {
         ul { class: "things",
             for ban in all {
                 li { key: "{ban.account}",
-                    div { b { "{ban.name}" } small { "By {words::short(&ban.by)}, {when(ban.at)}" } if !ban.reason.is_empty() { small { "{ban.reason}" } } }
+                    div { b { "{ban.name}" } small { "By {called.name(&ban.by)}, {when(ban.at)}" } if !ban.reason.is_empty() { small { "{ban.reason}" } } }
                     button { class: "link", onclick: move |_| async move {
                         app.settle(Action::MemberUnban { space, account: ban.account }).await;
                         again += 1;
@@ -321,6 +323,7 @@ fn Bans(space: Id) -> Element {
 #[component]
 fn AuditLog(space: Id) -> Element {
     let app = use_app();
+    let called = app.called_in(space);
     let mut lines = use_signal(Vec::<Audit>::new);
     let mut more = use_signal(|| true);
     let mut wrong = use_signal(|| None::<Code>);
@@ -340,7 +343,7 @@ fn AuditLog(space: Id) -> Element {
     rsx! {
         ul { class: "things",
             for line in lines() {
-                li { key: "{line.id}", div { p { b { {words::short(&line.by)} } " " {words::audit(&line)} } small { {when(line.at)} } } }
+                li { key: "{line.id}", div { p { b { title: "{line.by}", {called.name(&line.by).into_owned()} } " " {words::audit(&line)} } small { {when(line.at)} } } }
             }
         }
         if let Some(code) = wrong() {

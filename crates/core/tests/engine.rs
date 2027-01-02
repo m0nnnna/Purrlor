@@ -470,12 +470,12 @@ fn members_come_in_pages_and_stay_right() {
     let (id, after) = asked_members(test.engine.outgoing()).unwrap();
     assert_eq!(after, None);
     // Someone leaves and someone comes while the list is on its way.
-    test.take(FromServer::Got { id, answer: Answer::Members { members: vec![luna.clone(), tofu.clone()], more: true } });
+    test.take(FromServer::Got { id, answer: Answer::Members { members: vec![luna.clone(), tofu.clone()], more: true, called: vec![] } });
     test.batch(11, 11, vec![event(11, None, Change::MemberLeft { account: luna.account })]);
     let (id, after) = asked_members(test.engine.outgoing()).unwrap();
     assert_eq!(after, Some(tofu.account));
     test.batch(12, 12, vec![event(12, None, Change::MemberJoined(miso.clone()))]);
-    test.take(FromServer::Got { id, answer: Answer::Members { members: vec![miso], more: false } });
+    test.take(FromServer::Got { id, answer: Answer::Members { members: vec![miso], more: false, called: vec![] } });
     assert_eq!(names(&mut test), ["tofu", "miso"]);
     assert_eq!(asked_members(test.engine.outgoing()), None);
 
@@ -492,7 +492,7 @@ fn members_come_in_pages_and_stay_right() {
     test.batch(21, 20, vec![]);
     let (next, _) = asked_members(test.engine.outgoing()).unwrap();
     assert_ne!(id, next);
-    test.take(FromServer::Got { id: next, answer: Answer::Members { members: vec![luna], more: false } });
+    test.take(FromServer::Got { id: next, answer: Answer::Members { members: vec![luna], more: false, called: vec![] } });
     assert_eq!(names(&mut test), ["luna"]);
 }
 
@@ -681,7 +681,7 @@ fn a_saved_copy_from_before_files_is_brought_up_to_date() {
     drop(Store::open(&path).unwrap());
     // As version 1 left it.
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; drop table calendar; drop table reminders; drop table space_order; drop table versions; alter table posts_at drop column news; alter table messages drop column hook; alter table messages drop column thread; alter table messages drop column marks; alter table messages drop column secret; drop table kept; drop table pins; drop table posts_at; alter table messages drop column files; alter table messages drop column embeds; drop table emotes; alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; drop table calls; pragma user_version = 1; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("drop table names; drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; drop table calendar; drop table reminders; drop table space_order; drop table versions; alter table posts_at drop column news; alter table messages drop column hook; alter table messages drop column thread; alter table messages drop column marks; alter table messages drop column secret; drop table kept; drop table pins; drop table posts_at; alter table messages drop column files; alter table messages drop column embeds; drop table emotes; alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; drop table calls; pragma user_version = 1; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     let store = Store::open(&path).unwrap();
     assert_eq!(store.note("at").unwrap().as_deref(), Some("here"));
@@ -695,7 +695,7 @@ fn a_saved_copy_from_before_calls_is_brought_up_to_date() {
     let path = folder.path().join("store.db");
     drop(Store::open(&path).unwrap());
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; drop table calendar; drop table reminders; drop table space_order; drop table versions; alter table posts_at drop column news; alter table messages drop column hook; alter table messages drop column thread; alter table messages drop column marks; alter table messages drop column secret; drop table kept; drop table pins; drop table posts_at; drop table calls; pragma user_version = 3; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("drop table names; drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; drop table calendar; drop table reminders; drop table space_order; drop table versions; alter table posts_at drop column news; alter table messages drop column hook; alter table messages drop column thread; alter table messages drop column marks; alter table messages drop column secret; drop table kept; drop table pins; drop table posts_at; drop table calls; pragma user_version = 3; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     let mut store = Store::open(&path).unwrap();
     assert_eq!(store.note("at").unwrap().as_deref(), Some("here"));
@@ -749,7 +749,7 @@ fn a_saved_copy_from_before_notifications_is_brought_up_to_date() {
     drop(Store::open(&path).unwrap());
     // As version 2 left it.
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; drop table calendar; drop table reminders; drop table space_order; drop table versions; alter table posts_at drop column news; alter table messages drop column hook; alter table messages drop column thread; alter table messages drop column marks; alter table messages drop column secret; drop table kept; drop table pins; drop table posts_at; alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; drop table calls; pragma user_version = 2; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("drop table names; drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; drop table calendar; drop table reminders; drop table space_order; drop table versions; alter table posts_at drop column news; alter table messages drop column hook; alter table messages drop column thread; alter table messages drop column marks; alter table messages drop column secret; drop table kept; drop table pins; drop table posts_at; alter table messages drop column mentions; alter table channels drop column mentions; alter table account drop column session; drop table levels; drop table security; drop table calls; pragma user_version = 2; insert into notes values ('at', 'here')").unwrap();
     db.execute("insert into messages (id, channel, n, changed, at, author, text, edited, deleted) values (?1, ?2, 1, 1, 1, '@luna:x', 'old', 0, 0)", [vec![1u8; 16], vec![2u8; 16]]).unwrap();
     drop(db);
     let mut store = Store::open(&path).unwrap();
@@ -841,7 +841,7 @@ fn a_saved_copy_from_before_posts_is_brought_up_to_date() {
     let space = Id::new();
     drop(Store::open(&path).unwrap());
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; drop table calendar; drop table reminders; drop table space_order; drop table versions; alter table posts_at drop column news; alter table messages drop column hook; alter table messages drop column thread; alter table messages drop column marks; drop table posts_at; pragma user_version = 5; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("drop table names; drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; drop table calendar; drop table reminders; drop table space_order; drop table versions; alter table posts_at drop column news; alter table messages drop column hook; alter table messages drop column thread; alter table messages drop column marks; drop table posts_at; pragma user_version = 5; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     let store = Store::open(&path).unwrap();
     assert_eq!(store.note("at").unwrap().as_deref(), Some("here"), "nothing was thrown away");
@@ -938,7 +938,7 @@ fn a_saved_copy_from_before_threads_is_brought_up_to_date() {
     let path = dir.path().join("purrlor.db");
     drop(Store::open(&path).unwrap());
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; drop table calendar; drop table reminders; drop table space_order; drop table versions; alter table posts_at drop column news; alter table messages drop column hook; alter table messages drop column thread; alter table messages drop column marks; pragma user_version = 6; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("drop table names; drop index messages_thread; drop table blocked; drop table nsfw_mine; drop table saved; drop table calendar; drop table reminders; drop table space_order; drop table versions; alter table posts_at drop column news; alter table messages drop column hook; alter table messages drop column thread; alter table messages drop column marks; pragma user_version = 6; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     let store = Store::open(&path).unwrap();
     assert_eq!(store.note("at").unwrap().as_deref(), Some("here"), "nothing was thrown away");
@@ -951,7 +951,7 @@ fn a_saved_copy_from_before_covers_is_brought_up_to_date() {
     let path = dir.path().join("purrlor.db");
     drop(Store::open(&path).unwrap());
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop table nsfw_mine; drop table saved; drop table calendar; drop table reminders; drop table space_order; drop table versions; alter table posts_at drop column news; alter table messages drop column hook; pragma user_version = 7; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("drop table names; drop table nsfw_mine; drop table saved; drop table calendar; drop table reminders; drop table space_order; drop table versions; alter table posts_at drop column news; alter table messages drop column hook; pragma user_version = 7; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     for _ in 0..2 {
         let store = Store::open(&path).unwrap();
@@ -1111,7 +1111,7 @@ fn a_saved_copy_from_before_saved_messages_is_brought_up_to_date() {
     let path = folder.path().join("purrlor.db");
     drop(Store::open(&path).unwrap());
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop table saved; drop table calendar; drop table reminders; drop table space_order; drop table versions; alter table posts_at drop column news; alter table messages drop column hook; pragma user_version = 8; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("drop table names; drop table saved; drop table calendar; drop table reminders; drop table space_order; drop table versions; alter table posts_at drop column news; alter table messages drop column hook; pragma user_version = 8; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     let store = Store::open(&path).unwrap();
     assert_eq!(store.note("at").unwrap().as_deref(), Some("here"), "nothing was thrown away");
@@ -1153,6 +1153,68 @@ fn what_is_on_and_who_comes_is_known() {
     assert_eq!(test.engine.store.reminders().unwrap(), [one]);
 }
 
+#[test]
+fn a_saved_copy_from_before_names_is_brought_up_to_date() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("purrlor.db");
+    drop(Store::open(&path).unwrap());
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("drop table names; pragma user_version = 10; insert into notes values ('at', 'here')").unwrap();
+    drop(db);
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(store.note("at").unwrap().as_deref(), Some("here"), "nothing was thrown away");
+    assert!(store.names(None).unwrap().is_empty());
+    store.name_people(None, &[(ME, "Mochi!")]).unwrap();
+    drop(store);
+    assert_eq!(Store::open(&path).unwrap().names(None).unwrap(), [(ME.to_owned(), "Mochi!".to_owned())].into());
+}
+
+/// What the engine asks for about how people look.
+fn asked_faces(out: Vec<FromApp>) -> Vec<(u64, Vec<String>)> {
+    out.into_iter().filter_map(|frame| match frame {
+        FromApp::Get { id, query: Query::Faces { names } } => Some((id, names)),
+        _ => None,
+    }).collect()
+}
+
+fn looks(name: &str, display: &str) -> Person {
+    Person { account: Id::new(), name: format!("@{name}:purr.example"), display: display.into(), avatar: None, color: None }
+}
+
+#[test]
+fn people_are_called_what_they_like_to_be() {
+    let mut test = Test::new();
+    let (space, luna, tofu) = (test.space, person("luna"), Member { nick: "Boss".into(), ..person("tofu") });
+    let called = |test: &Test, name: &str| test.engine.called(space).unwrap().name(&format!("@{name}:purr.example")).into_owned();
+    test.engine.members(space);
+    let (id, _) = asked_members(test.engine.outgoing()).unwrap();
+    assert_eq!(called(&test, "luna"), "luna");
+    test.take(FromServer::Got { id, answer: Answer::Members { called: vec![(luna.account, "Luna Cat".into()), (tofu.account, "Tofu".into())], members: vec![luna.clone(), tofu.clone()], more: false } });
+    assert_eq!((called(&test, "luna"), called(&test, "tofu"), called(&test, "left")), ("Luna Cat".into(), "Boss".into(), "left".into()));
+    assert_eq!(test.engine.named(), 1);
+
+    // Someone new is asked about, once, and nothing that is the same counts as news.
+    let miso = person("miso");
+    test.batch(11, 11, vec![event(11, None, Change::MemberJoined(miso.clone()))]);
+    let asked = asked_faces(test.engine.outgoing());
+    assert_eq!(asked.iter().map(|(_, names)| names.clone()).collect::<Vec<_>>(), [[miso.name.clone()]]);
+    test.take(FromServer::Got { id: asked[0].0, answer: Answer::People { people: vec![looks("miso", "luna cat")], files: Default::default() } });
+    assert_eq!((called(&test, "luna"), called(&test, "miso"), test.engine.named()), ("Luna Cat (@luna)".into(), "luna cat (@miso)".into(), 2));
+    test.batch(12, 12, vec![event(12, None, Change::MemberChanged(Member { nick: "Soup".into(), ..miso }))]);
+    assert_eq!((called(&test, "luna"), called(&test, "miso")), ("Luna Cat".into(), "Soup".into()));
+
+    // At the next start it is known before the server says anything: of those who were shown.
+    test.engine.learn([luna.name.as_str(), "Webhook"].into_iter(), true);
+    let asked = asked_faces(test.engine.outgoing());
+    assert_eq!(asked[0].1, [luna.name]);
+    test.take(FromServer::Got { id: asked[0].0, answer: Answer::People { people: vec![looks("luna", "Luna Cat")], files: Default::default() } });
+    let copy = test.engine.store.copy().unwrap();
+    test.engine = Engine::new(Store::restore(&copy).unwrap(), "test");
+    assert_eq!((called(&test, "luna"), called(&test, "tofu"), called(&test, "miso")), ("Luna Cat".into(), "Boss".into(), "Soup".into()));
+    test.engine.store.erase().unwrap();
+    assert!(test.engine.store.names(None).unwrap().is_empty() && test.engine.store.names(Some(space)).unwrap().is_empty());
+}
+
 /// The first image people tried had version 9.
 #[test]
 fn a_saved_copy_from_before_calendars_is_brought_up_to_date() {
@@ -1160,7 +1222,7 @@ fn a_saved_copy_from_before_calendars_is_brought_up_to_date() {
     let path = folder.path().join("purrlor.db");
     drop(Store::open(&path).unwrap());
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("drop table calendar; drop table reminders; drop table space_order; drop table versions; alter table posts_at drop column news; pragma user_version = 9; insert into notes values ('at', 'here')").unwrap();
+    db.execute_batch("drop table names; drop table calendar; drop table reminders; drop table space_order; drop table versions; alter table posts_at drop column news; pragma user_version = 9; insert into notes values ('at', 'here')").unwrap();
     drop(db);
     let store = Store::open(&path).unwrap();
     assert_eq!(store.note("at").unwrap().as_deref(), Some("here"), "nothing was thrown away");

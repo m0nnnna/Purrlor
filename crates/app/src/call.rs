@@ -640,6 +640,7 @@ struct Shot {
 pub fn Stage(space: Id, channel: Id, chat: Signal<bool>) -> Element {
     let (app, calls, there) = (use_app(), use_calls(), use_there(space));
     let mut chat = chat;
+    let crowd = use_crowd();
     // Which one, or that they are all to be the same size.
     let mut large = use_signal(|| None::<Option<(Id, bool)>>);
     let mut asking = use_signal(|| false);
@@ -662,7 +663,7 @@ pub fn Stage(space: Id, channel: Id, chat: Signal<bool>) -> Element {
                     match names.read().len() {
                         0 => "Nobody is here yet.".to_owned(),
                         _ if mine => "You are in this call on another device.".into(),
-                        1 => format!("{} is here.", words::short(names.read().values().next().map_or("", |name| name))),
+                        1 => format!("{} is here.", people::called(&crowd.read(), names.read().values().next().map_or("", |name| name))),
                         count => format!("{count} people are here."),
                     }
                 }

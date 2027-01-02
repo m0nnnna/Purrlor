@@ -9,7 +9,7 @@ use futures_util::future::{AbortHandle, abortable};
 use purrlor_protocol::{Account, AccountKeys, Action, Answer, Code, Emote, Feed, FromApp, FromServer, Here, Id, Member, Notice, Query, StreamPage, decode, encode};
 use tokio::sync::{Notify, oneshot, watch};
 
-use crate::{Badge, Writer, Engine, Place, Privacy, Recovery, Room, Shown, Store, Verdict, net::{In, Out, connect, now, sleep, spawn, within}, protocol::Space, secret::Whole};
+use crate::{Badge, Called, Writer, Engine, Place, Privacy, Recovery, Room, Shown, Store, Verdict, net::{In, Out, connect, now, sleep, spawn, within}, protocol::Space, secret::Whole};
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -304,6 +304,23 @@ impl Client {
         let members = self.shared.engine().members(space);
         self.shared.send.notify_one();
         members
+    }
+
+    /// See [`Engine::called`]. Without a Space, as people are called everywhere.
+    pub fn called(&self, space: Option<Id>) -> Called {
+        let engine = self.shared.engine();
+        space.map_or_else(|| engine.called_anywhere(), |space| engine.called(space)).unwrap_or_default()
+    }
+
+    /// See [`Engine::named`].
+    pub fn named(&self) -> u64 {
+        self.shared.engine().named()
+    }
+
+    /// See [`Engine::learn`].
+    pub fn learn<'a>(&self, names: impl Iterator<Item = &'a str>, changed: bool) {
+        self.shared.engine().learn(names, changed);
+        self.shared.send.notify_one();
     }
 
     /// Goes up when what [`Client::members`] gives for a Space may have changed.
@@ -679,12 +696,14 @@ async fn talk(shared: &Shared, to: &mut Out, from: &mut In, greeted: &mut bool) 
                 let welcome = matches!(frame, FromServer::Welcome { .. });
                 let around = matches!(frame, FromServer::Here { .. } | FromServer::Typing { .. } | FromServer::Reads { .. });
                 let nothing = around || matches!(frame, FromServer::Pong);
-                let (verdict, answers) = {
+                let (verdict, answers, named) = {
                     let mut engine = shared.engine();
-                    (engine.receive(frame, now()), engine.answers())
+                    let before = engine.named();
+                    (engine.receive(frame, now()), engine.answers(), engine.named() != before)
                 };
-                // What someone waited for goes to them. Nothing else is different, so nobody has to look again.
-                let nothing = nothing || !answers.is_empty();
+                // What someone waited for goes to them. Nothing else is different, so nobody has to look again, unless
+                // it says that somebody is called something else.
+                let nothing = (nothing || !answers.is_empty()) && !named;
                 for (id, answer) in answers {
                     if let Some(waiting) = shared.waiting().remove(&id) {
                         let _ = waiting.send(answer);
