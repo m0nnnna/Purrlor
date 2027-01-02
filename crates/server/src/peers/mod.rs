@@ -34,7 +34,7 @@ pub use files::{Brought, bring, note as note_file};
 pub use people::{find_elsewhere, find_here, spaces_elsewhere, keys_of, look_again, person};
 pub use send::{Route, answer, ask, for_here, forward, missing_keys, ready, route, route_query, tell};
 
-use crate::{App, config::Config, error::{Error, Result}, guard, hub::Stop, log::now, web};
+use crate::{App, config::Config, error::{Error, Result}, guard, hub::Stop, log::now, outgoing::{To, Way}, web};
 
 /// How often the table of peers is looked at: the command line writes to it.
 const LOOK: Duration = Duration::from_secs(3);
@@ -56,6 +56,8 @@ pub struct Peer {
     /// Theirs does.
     theirs: AtomicBool,
     calls: Mutex<Option<String>>,
+    /// What it said that it knows, when it last connected.
+    knows: Mutex<Vec<String>>,
     /// Our connection to it stands.
     up: watch::Sender<bool>,
     /// It said something, so it is worth trying again right away.
@@ -111,6 +113,11 @@ impl Peer {
         self.everyone && self.theirs.load(Ordering::Relaxed)
     }
 
+    /// Whether it knows something that was added later.
+    pub fn knows(&self, what: &str) -> bool {
+        lock(&self.knows).iter().any(|one| one == what)
+    }
+
     /// Whether there is room for something more that nobody here asked for. One that an admin chose has all there is.
     fn room(&self, app: &App, what: &str, limit: (f64, f64)) -> bool {
         !self.relayed || app.buckets.take(format!("room {what} {}", self.id), limit).is_ok()
@@ -149,6 +156,7 @@ pub struct Peers {
     http: Client,
     /// For servers that nobody here chose: this one goes to the public internet and nowhere else.
     guarded: Client,
+    way: Way,
     all: RwLock<HashMap<String, Arc<Peer>>>,
     /// Random values of requests from the last minutes, and when those were made.
     seen: Mutex<HashMap<String, i64>>,
@@ -184,17 +192,17 @@ pub fn fingerprint(key: &[u8]) -> String {
     all.as_bytes().chunks(4).map(|four| String::from_utf8_lossy(four).into_owned()).collect::<Vec<_>>().join(" ")
 }
 
-fn client(secure: bool) -> std::result::Result<Client, String> {
+fn client(way: &Way, secure: bool) -> std::result::Result<Client, String> {
     let builder = Client::builder().user_agent("Purrlor").redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(5)).http1_only().https_only(secure);
-    builder.build().map_err(|error| format!("asking other servers can't be set up: {error}"))
+    way.set(builder, To::Approved)?.build().map_err(|error| format!("asking other servers can't be set up: {error}"))
 }
 
 /// A client for servers that a relay tells of. One that is itself tried out without https takes any.
-fn guarded(config: &Config) -> std::result::Result<Client, String> {
+fn guarded(config: &Config, way: &Way) -> std::result::Result<Client, String> {
     if !config.secure() {
-        return client(false);
+        return client(way, false);
     }
-    guard::client(Default::default()).user_agent("Purrlor").http1_only().https_only(true).build().map_err(|error| format!("asking other servers can't be set up: {error}"))
+    guard::client(way, Default::default())?.user_agent("Purrlor").http1_only().https_only(true).build().map_err(|error| format!("asking other servers can't be set up: {error}"))
 }
 
 impl Peers {
@@ -203,9 +211,9 @@ impl Peers {
         if peer.relayed { &self.guarded } else { &self.http }
     }
 
-    pub fn new(config: &Config) -> std::result::Result<Self, String> {
+    pub fn new(config: &Config, way: Way) -> std::result::Result<Self, String> {
         Ok(Self {
-            key: key(&config.secret), http: client(config.secure())?, guarded: guarded(config)?, all: Default::default(), seen: Default::default(), since: now() / 1000,
+            key: key(&config.secret), http: client(&way, config.secure())?, guarded: guarded(config, &way)?, way, all: Default::default(), seen: Default::default(), since: now() / 1000,
             moved: watch::Sender::new(0), numbered: watch::Sender::new(0), touched: Notify::new(), looking: Default::default(), relays: Default::default(), looked: Default::default(), tasks: Default::default(),
             policy: RwLock::new(web::policy(config.voice.as_ref(), &[])),
         })
@@ -360,7 +368,7 @@ pub async fn look(app: &App) -> Result<()> {
             continue;
         };
         let peer = Arc::new(Peer {
-            id: Id(id), domain: domain.clone(), origin, key, everyone, relayed, theirs: AtomicBool::new(theirs), calls: Mutex::new(calls), up: watch::Sender::new(false),
+            id: Id(id), domain: domain.clone(), origin, key, everyone, relayed, theirs: AtomicBool::new(theirs), calls: Mutex::new(calls), knows: Default::default(), up: watch::Sender::new(false),
             awake: Notify::new(), waiting: Notify::new(), arrived: watch::Sender::new(0), changed: Default::default(), turns: Default::default(), tasks: Default::default(),
         });
         app.peers.all.write().unwrap_or_else(PoisonError::into_inner).insert(domain, peer.clone());
@@ -445,7 +453,7 @@ pub async fn ask_about(config: &Config, address: &str) -> std::result::Result<Ab
     let address = if address.contains("://") { address.to_owned() } else { format!("https://{address}") };
     let url = Url::parse(&address).ok().filter(|url| url.has_host()).ok_or(format!("{address} is no address of a server"))?;
     let url = format!("{}/.well-known/purrlor", origin(&url));
-    let answer = client(config.secure())?.get(&url).timeout(PATIENCE).send().await.map_err(|error| format!("{url} doesn't answer: {error}"))?;
+    let answer = client(&Way::new(config, Default::default())?, config.secure())?.get(&url).timeout(PATIENCE).send().await.map_err(|error| format!("{url} doesn't answer: {error}"))?;
     let bytes = answer.bytes().await.map_err(|error| format!("{url}: {error}"))?;
     let about: AboutServer = serde_json::from_slice(&bytes).map_err(|_| format!("{url} is no Purrlor server, or one of before servers could know each other"))?;
     check(config, &about)?;

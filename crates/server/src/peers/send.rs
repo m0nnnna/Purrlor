@@ -41,6 +41,16 @@ async fn of_post(app: &App, post: Id) -> Result<Route> {
     Ok(home.map_or(Route::Unknown, |home| to(app, home.as_deref())))
 }
 
+/// A Space whose posts people who aren't in it see: here, or known only by those.
+async fn of_open(app: &App, space: Id) -> Result<Route> {
+    let there = of_space(app, space).await?;
+    if !matches!(there, Route::Unknown) {
+        return Ok(there);
+    }
+    let home: Option<Option<String>> = sqlx::query_scalar("select home from space_follows where space = $1 and home is not null union all select home from posts where of_space = $1 limit 1").bind(space.0).fetch_optional(&app.db).await?;
+    Ok(home.map_or(Route::Unknown, |home| to(app, home.as_deref())))
+}
+
 async fn of_person(app: &App, account: Id) -> Result<Route> {
     let server: Option<Option<String>> = sqlx::query_scalar("select server from accounts where id = $1").bind(account.0).fetch_optional(&app.db).await?;
     Ok(server.map_or(Route::Unknown, |server| to(app, server.as_deref())))
@@ -95,8 +105,19 @@ pub async fn route(app: &App, who: &Who, action: &Action) -> Result<Route> {
             of_person(app, first).await
         }
         Action::FollowPerson { account, .. } | Action::CommissionAgree { account, .. } | Action::CommissionWait { account, .. } | Action::GuestbookSign { account, .. } | Action::GuestbookRemove { account, .. } => of_person(app, *account).await,
+        // Of one they aren't in, its server has to know that someone here wants its posts.
+        Action::FollowSpace { space, server, .. } => {
+            let inside: bool = sqlx::query_scalar("select exists (select from members where space = $1 and account = $2)").bind(space.0).bind(who.account.0).fetch_one(&app.db).await?;
+            Ok(match (of_open(app, *space).await?, server) {
+                (Route::There(_), _) if inside => Route::Here,
+                (Route::Unknown, Some(server)) => to(app, Some(server)),
+                // To be let go of here, at least.
+                (Route::Lost, _) => Route::Here,
+                (there, _) => there,
+            })
+        }
         // These are about something here, which may be a copy that is still coming.
-        Action::FollowSpace { space, .. } | Action::PostsSeen { space, .. } | Action::NewsSeen { space, .. } | Action::Read { space, .. } | Action::NotifyLevel { space, .. } => Ok(match of_space(app, *space).await? {
+        Action::PostsSeen { space, .. } | Action::NewsSeen { space, .. } | Action::Read { space, .. } | Action::NotifyLevel { space, .. } => Ok(match of_space(app, *space).await? {
             Route::Unknown => Route::Unknown,
             _ => Route::Here,
         }),
@@ -106,7 +127,7 @@ pub async fn route(app: &App, who: &Who, action: &Action) -> Result<Route> {
 
 /// What someone of another server may do here at all: things with what lives here, and nothing as if they lived here.
 pub fn may_come(action: &Action) -> bool {
-    let theirs = matches!(action, Action::SpaceJoin { .. } | Action::FollowPerson { .. } | Action::CommissionAgree { .. } | Action::CommissionWait { .. } | Action::GuestbookSign { .. } | Action::GuestbookRemove { .. } | Action::ReportCreate { about: Reported::Message { .. } | Reported::Post { .. } | Reported::Comment { .. }, .. });
+    let theirs = matches!(action, Action::SpaceJoin { .. } | Action::FollowPerson { .. } | Action::FollowSpace { .. } | Action::CommissionAgree { .. } | Action::CommissionWait { .. } | Action::GuestbookSign { .. } | Action::GuestbookRemove { .. } | Action::ReportCreate { about: Reported::Message { .. } | Reported::Post { .. } | Reported::Comment { .. }, .. });
     theirs || action.space().is_some() || action.post().is_some() || matches!(action, Action::DmStart { people, .. } if people.len() == 1)
 }
 
@@ -117,7 +138,8 @@ pub async fn route_query(app: &App, query: &Query) -> Result<Route> {
     }
     match query {
         Query::Reports { space: Some(space), .. } | Query::Webhooks { space, .. } | Query::Words { space } | Query::News { space } | Query::Attending { space, .. } | Query::Message { space, .. } | Query::Versions { space, .. } | Query::Pins { space, .. } | Query::Thread { space, .. } | Query::Threads { space, .. } => of_space(app, *space).await,
-        Query::Invites { space } | Query::Bans { space } | Query::Audit { space, .. } | Query::DmKeys { space, .. } | Query::Voice { space, .. } | Query::Feed { feed: Feed::Space(space), .. } => of_space(app, *space).await,
+        Query::Invites { space } | Query::Bans { space } | Query::Audit { space, .. } | Query::DmKeys { space, .. } | Query::Voice { space, .. } => of_space(app, *space).await,
+        Query::Feed { feed: Feed::Space(space), .. } => of_open(app, *space).await,
         Query::Invite { server, .. } => Ok(to(app, server.as_deref())),
         Query::Feed { feed: Feed::Person(person), .. } | Query::Guestbook { account: person, .. } | Query::Circle { account: person, .. } | Query::Picked { account: person, .. } => of_person(app, *person).await,
         Query::Post { post } | Query::Comments { post, .. } | Query::Likes { post, .. } => of_post(app, *post).await,
@@ -275,6 +297,14 @@ async fn after(app: &App, peer: &Arc<Peer>, who: &Who, action: &Action) -> Resul
                 later(app, who, Query::Feed { feed: Feed::Person(*account), before: None, files: false, videos: false });
             } else {
                 sqlx::query("delete from follows where account = $1 and person = $2").bind(who.account.0).bind(account.0).execute(&app.db).await?;
+            }
+        }
+        Action::FollowSpace { space, following, .. } => {
+            if *following {
+                sqlx::query("insert into space_follows (space, account, home) values ($1, $2, $3) on conflict do nothing").bind(space.0).bind(who.account.0).bind(&peer.domain).execute(&app.db).await?;
+                later(app, who, Query::Feed { feed: Feed::Space(*space), before: None, files: false, videos: false });
+            } else {
+                sqlx::query("delete from space_follows where space = $1 and account = $2").bind(space.0).bind(who.account.0).execute(&app.db).await?;
             }
         }
         Action::CommissionWait { account, on } => {
@@ -530,7 +560,7 @@ pub async fn heard(app: &App, peer: &Arc<Peer>, told: Told) -> Result<()> {
             let name: Option<String> = sqlx::query_scalar("select name from accounts where id = $1 and server is null").bind(account.0).fetch_optional(&app.db).await?;
             let name = app.full_name(&name.ok_or(Code::NotFound)?);
             // The rest happens on no post of theirs, and is noted here.
-            if !matches!(what, Happened::Like | Happened::Repost | Happened::Comment | Happened::Reply | Happened::Mention | Happened::Tagged) {
+            if !matches!(what, Happened::Like | Happened::Repost | Happened::Comment | Happened::Reply | Happened::Thread | Happened::Mention | Happened::Tagged) {
                 return Ok(());
             }
             let there: bool = sqlx::query_scalar("select exists (select from posts where id = $1 and home = $2)").bind(post.0).bind(&peer.domain).fetch_one(&app.db).await?;

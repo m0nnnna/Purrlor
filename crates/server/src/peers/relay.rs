@@ -9,12 +9,11 @@ use axum::{body::{Body, to_bytes}, extract::State, http::{HeaderMap, StatusCode}
 use futures_util::{StreamExt, stream};
 use purrlor_protocol::{AboutServer, Code, Id, RelayAnswer, RelayAsk};
 use ed25519_dalek::VerifyingKey;
-use reqwest::Url;
 use sqlx::PgPool;
-use tokio::{net::TcpStream, time::{Instant, timeout}};
+use tokio::time::{Instant, timeout};
 
 use super::{PATIENCE, check, key_of, origin, sign};
-use crate::{App, auth::sessions::Address, config::Config, error::{Error, Result}, guard, log::now};
+use crate::{App, auth::sessions::Address, config::Config, error::{Error, Result}, guard, log::now, outgoing::Way};
 
 const PATH: &str = "/api/v1/relay";
 /// How often a relay is asked, in seconds, give or take a fifth.
@@ -82,18 +81,6 @@ pub async fn look_up(config: &Config, http: &reqwest::Client, domain: &str) -> s
 async fn inside(domain: &str) -> bool {
     let host = domain.rsplit_once(':').map_or(domain, |(host, _)| host);
     tokio::net::lookup_host((host, 443)).await.is_ok_and(|found| found.into_iter().any(|address| !guard::public(address.ip())))
-}
-
-/// Connects to a server that nobody here chose, wherever on the public internet its name leads, and nowhere else.
-pub async fn reach(address: &Url) -> Option<TcpStream> {
-    let (host, port) = (address.host_str()?, address.port_or_known_default()?);
-    let found: Vec<_> = tokio::net::lookup_host((host.trim_start_matches('[').trim_end_matches(']'), port)).await.ok()?.collect();
-    if found.is_empty() || !found.iter().all(|address| guard::public(address.ip())) {
-        return None;
-    }
-    let stream = TcpStream::connect(&found[..]).await.ok()?;
-    let _ = stream.set_nodelay(true);
-    Some(stream)
 }
 
 // ---- Being a relay ----
@@ -344,7 +331,7 @@ pub async fn add(config: &Config, db: &PgPool, relay: &str) -> std::result::Resu
     sqlx::query("insert into relays (domain) values ($1) on conflict (domain) do update set leaving = false, next_at = now(), tries = 0").bind(&relay).execute(&mut *tx).await.map_err(broken)?;
     sqlx::query("update relay_own set chosen = true").execute(&mut *tx).await.map_err(broken)?;
     tx.commit().await.map_err(broken)?;
-    Ok(match look_up(config, &super::guarded(config)?, &relay).await {
+    Ok(match look_up(config, &super::guarded(config, &Way::new(config, Default::default())?)?, &relay).await {
         Ok(about) if about.relay => None,
         Ok(_) => Some(format!("{relay} isn't a relay")),
         Err(why) => Some(why),
@@ -397,6 +384,12 @@ impl super::Peers {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use reqwest::Url;
+    use crate::outgoing::To;
+
+    async fn reach(address: Url) -> Option<tokio::net::TcpStream> {
+        Way::default().reach(&address, To::Anywhere).await
+    }
 
     #[test]
     fn names_as_people_type_them() {
@@ -410,9 +403,9 @@ mod tests {
     #[tokio::test]
     async fn nothing_inside_is_reached() {
         let own = TcpStreamHere::listen().await;
-        assert!(reach(&own.address("localhost")).await.is_none());
-        assert!(reach(&own.address("127.0.0.1")).await.is_none());
-        assert!(reach(&own.address("[::1]")).await.is_none());
+        assert!(reach(own.address("localhost")).await.is_none());
+        assert!(reach(own.address("127.0.0.1")).await.is_none());
+        assert!(reach(own.address("[::1]")).await.is_none());
     }
 
     struct TcpStreamHere(tokio::net::TcpListener);

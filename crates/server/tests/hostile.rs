@@ -171,7 +171,7 @@ async fn a_server_that_lies_changes_nothing_that_isnt_its_own(db: PgPool) {
     let (den, lair) = (Id::new(), Id::new());
     sqlx::query("insert into joins (space, account) values ($1, $2)").bind(den.0).bind(mochi.id.0).execute(&purr.db).await.unwrap();
     let state = State {
-        space: Space { id: den, name: "Den".into(), description: String::new(), owner: rogue.eve.account, public: false, dm: None, server: None, icon: None, news: 0 }, owner: rogue.eve(), roles: vec![role(den)], channels: vec![channel(lair)], emotes: vec![], calls: vec![], events: vec![], attending: vec![],
+        space: Space { id: den, name: "Den".into(), description: String::new(), owner: rogue.eve.account, public: false, open: false, dm: None, server: None, icon: None, news: 0 }, owner: rogue.eve(), roles: vec![role(den)], channels: vec![channel(lair)], emotes: vec![], calls: vec![], events: vec![], attending: vec![],
     };
     let member = |id: Id, name: &str| Placed { member: Member { account: id, name: name.into(), roles: vec![], timeout: 0, muted: false, nick: String::new() }, since: 1, changed: 1 };
     let begin = async |rogue: &mut Rogue, space: Id, state: &State| {
@@ -343,7 +343,7 @@ async fn a_server_learns_only_what_its_people_may_see(db: PgPool) {
         request.headers_mut().insert(name, value.parse().unwrap());
     }
     let (mut socket, _) = connect_async(request).await.unwrap();
-    socket.send(Sent::binary(encode(&FromPeer::Hello { protocol: PEER_PROTOCOL, everyone: true, calls: None, spaces: Default::default(), news: Position { epoch: 0, n: 0 } }))).await.unwrap();
+    socket.send(Sent::binary(encode(&FromPeer::Hello { protocol: PEER_PROTOCOL, everyone: true, calls: None, spaces: Default::default(), news: Position { epoch: 0, n: 0 }, knows: vec![] }))).await.unwrap();
     let mut heard = Vec::new();
     // What is said from now on comes by itself.
     loop {
@@ -402,6 +402,45 @@ async fn a_server_learns_only_what_its_people_may_see(db: PgPool) {
     }
 }
 
+/// What a server hears of a post's audience, if it says that it knows these things when it connects.
+async fn told_of(purr: &Server, rogue: &Rogue, mochi: &mut Cat, knows: &[&str]) -> Vec<String> {
+    let address = format!("{}/api/v1/peer/live", own(purr));
+    let mut request = address.replacen("http", "ws", 1).into_client_request().unwrap();
+    for (name, value) in rogue.key.headers("GET", &address, b"", now(), &nonce()) {
+        request.headers_mut().insert(name, value.parse().unwrap());
+    }
+    let (mut socket, _) = connect_async(request).await.unwrap();
+    socket.send(Sent::binary(encode(&FromPeer::Hello { protocol: PEER_PROTOCOL, everyone: true, calls: None, spaces: Default::default(), news: Position { epoch: 0, n: 0 }, knows: knows.iter().map(|what| (*what).into()).collect() }))).await.unwrap();
+    let post = mochi.post(Audience::Public, "a nap in the sun").await;
+    let mut heard = Vec::new();
+    let mut asked = false;
+    while heard.len() < 2 {
+        let bytes = tokio::time::timeout(Duration::from_secs(20), socket.next()).await.expect("in time").unwrap().unwrap().into_data();
+        let Ok(ToPeer::News { news, .. }) = decode::<ToPeer>(&bytes) else { continue };
+        heard.extend(news.into_iter().filter_map(|one| match one {
+            News::Post(there) if there.id == post => Some(there.audience.to_string()),
+            News::PostGone { id } if id == post => Some("gone".into()),
+            _ => None,
+        }));
+        heard.dedup();
+        if !asked && !heard.is_empty() {
+            asked = true;
+            mochi.ok(Action::PostAudience { post, audience: Audience::SignedIn }).await;
+        }
+    }
+    heard
+}
+
+#[sqlx::test]
+async fn a_server_that_would_show_it_to_visitors_has_no_post_for_who_is_signed_in(db: PgPool) {
+    let purr = server_called(db, "purr.example", 1, |_| {}).await;
+    let mut mochi = Cat::new(&purr, "mochi").await;
+    let rogue = Rogue::new(&purr).await;
+    assert!(matches!(rogue.ask(&purr, Action::FollowPerson { account: mochi.id, following: true }).await, Some(FromServer::Done { .. })));
+    assert_eq!(told_of(&purr, &rogue, &mut mochi, &["signed_in", "something"]).await, ["public", "signed_in"]);
+    assert_eq!(told_of(&purr, &rogue, &mut mochi, &[]).await, ["public", "gone"], "what it had isn't left as it was");
+}
+
 #[sqlx::test]
 async fn what_a_server_says_twice_or_out_of_date_counts_once(db: PgPool) {
     let purr = server_called(db, "purr.example", 1, |_| {}).await;
@@ -409,7 +448,7 @@ async fn what_a_server_says_twice_or_out_of_date_counts_once(db: PgPool) {
     let mut rogue = Rogue::new(&purr).await;
     let (den, lair) = (Id::new(), Id::new());
     sqlx::query("insert into joins (space, account) values ($1, $2)").bind(den.0).bind(mochi.id.0).execute(&purr.db).await.unwrap();
-    let state = State { space: Space { id: den, name: "Den".into(), description: String::new(), owner: rogue.eve.account, public: false, dm: None, server: None, icon: None, news: 0 }, owner: rogue.eve(), roles: vec![role(den)], channels: vec![channel(lair)], emotes: vec![], calls: vec![], events: vec![], attending: vec![] };
+    let state = State { space: Space { id: den, name: "Den".into(), description: String::new(), owner: rogue.eve.account, public: false, open: false, dm: None, server: None, icon: None, news: 0 }, owner: rogue.eve(), roles: vec![role(den)], channels: vec![channel(lair)], emotes: vec![], calls: vec![], events: vec![], attending: vec![] };
     let member = |id: Id, name: &str| Placed { member: Member { nick: String::new(), account: id, name: name.into(), roles: vec![], timeout: 0, muted: false }, since: 1, changed: 1 };
     let begin = async |rogue: &mut Rogue| {
         rogue.put(&ToPeer::Whole { space: den, at: Position { epoch: 1, n: 10 }, state: state.clone() });

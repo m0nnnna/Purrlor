@@ -2,9 +2,11 @@
 use std::{collections::BTreeSet, rc::Rc};
 
 use dioxus::prelude::*;
-use purrlor_core::protocol::{Audience, Id, Kind, Nsfw, Permission, Post};
+use purrlor_core::protocol::{Action, Audience, Id, Kind, MAX_WARNING, Nsfw, Permission, Post, Reported};
 
-use crate::{host, social::{self, allowed}, state::{App, At, use_app}, ui::Icon};
+use serde_json::json;
+
+use crate::{host, page, social::{self, allowed}, state::{App, At, use_app}, ui::Icon};
 
 /// What stays covered here, and what was uncovered since the app started. By number, so that a list that draws
 /// something again covers nothing that was opened.
@@ -104,7 +106,6 @@ pub fn is_ours(app: App, post: &Rc<Post>) -> bool {
     !social::handle(&post.by.name, &social::home(app)).contains(':')
 }
 
-/// In the place of what is covered.
 /// A channel that is marked: whoever opens it first on this device is asked before anything of it shows.
 #[component]
 pub fn Door(space: Id, channel: Id, children: Element) -> Element {
@@ -138,32 +139,37 @@ pub fn Door(space: Id, channel: Id, children: Element) -> Element {
     }
 }
 
+/// In the place of what is covered, with what its author warns of.
 #[component]
-pub fn Plate(id: Id) -> Element {
+pub fn Plate(id: Id, #[props(default)] warning: String) -> Element {
     let covers = use_covers();
     let mine = covers.is_mine(id);
     rsx! {
         button { class: "covered nsfw-plate", r#type: "button", onclick: move |_| covers.open(id),
             Icon { name: "eye-off" }
-            span { b { "NSFW" } if mine { " Covered by you. Press to show." } else { " Press to show." } }
+            span {
+                if warning.is_empty() { b { "NSFW" } } else { strong { "Content warning: {warning}" } }
+                if mine { " Covered by you. Press to show." } else { " Press to show." }
+            }
         }
     }
 }
 
 /// Says that something is marked, and covers it again if it was opened.
 #[component]
-pub fn Tag(id: Id, marked: bool, own: bool) -> Element {
+pub fn Tag(id: Id, marked: bool, own: bool, #[props(default)] warned: bool) -> Element {
     let covers = use_covers();
     let mine = covers.is_mine(id);
     if !marked && !mine {
         return rsx! {};
     }
     let opened = ((marked && !own) || mine) && !covers.over(id, marked, own);
+    let called = if warned { "CW" } else { "NSFW" };
     rsx! {
         if opened {
-            button { class: "nsfw", r#type: "button", title: "Cover it again", "aria-label": "NSFW. Cover it again", onclick: move |_| covers.close(id), "NSFW" }
+            button { class: "nsfw", r#type: "button", title: "Cover it again", "aria-label": "{called}. Cover it again", onclick: move |_| covers.close(id), "{called}" }
         } else {
-            span { class: "nsfw", "NSFW" }
+            span { class: "nsfw", title: if warned { "Content warning" }, "{called}" }
         }
     }
 }
@@ -174,5 +180,94 @@ pub fn Toggle(on: Signal<bool>) -> Element {
     let mut on = on;
     rsx! {
         button { class: "nsfw", r#type: "button", title: "Not safe for work: covered until someone presses to see it", "aria-pressed": if on() { "true" } else { "false" }, onclick: move |_| on.toggle(), "NSFW" }
+    }
+}
+
+/// A warning in one's own words on what is being written. Nothing while there is none, and there has to be something
+/// in it once there is ([`lacks`]).
+#[component]
+pub fn Warn(text: Signal<Option<String>>) -> Element {
+    let mut text = text;
+    let id = use_hook(|| format!("warning-{}", Id::new()));
+    let there = text.read().is_some();
+    rsx! {
+        button { class: "nsfw", r#type: "button", title: "Content warning: in your own words, shown in its place until someone opens it", "aria-label": "Content warning", "aria-pressed": if there { "true" } else { "false" },
+            onclick: {
+                let id = id.clone();
+                move |_| {
+                    text.set((!there).then(String::new));
+                    if !there {
+                        page::call("enter", &[json!(id)]);
+                    }
+                }
+            },
+            "CW"
+        }
+        span { id: "{id}", class: "warn-of",
+            if let Some(now) = text() {
+                input { r#type: "text", "aria-label": "What you warn of", placeholder: "What it is about: spoilers, food, …", maxlength: MAX_WARNING as i64, value: "{now}", oninput: move |event| text.set(Some(event.value())) }
+            }
+        }
+    }
+}
+
+/// The warning as it is sent: one line.
+pub fn warned(text: Option<&str>) -> String {
+    text.unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_WARNING).collect()
+}
+
+/// A warning was begun and has no words yet. Posting it without one would show what somebody meant to cover.
+pub fn lacks(app: App, text: Option<&str>) -> bool {
+    let lacks = text.is_some() && warned(text).is_empty();
+    if lacks {
+        app.say("Write what you warn of, or take the warning away.");
+    }
+    lacks
+}
+
+/// How a post's cover is shown while it is changed: marked, and warned of. What is marked only by its warning
+/// isn't shown as marked too.
+pub fn cover_of(post: &Post) -> (bool, Option<String>) {
+    (post.nsfw && (post.warning.is_empty() || post.nsfw_forced), (!post.warning.is_empty()).then(|| post.warning.clone()))
+}
+
+/// What it takes to have a post covered as its author now says. What a moderator marked stays so.
+pub fn recover(post: &Post, nsfw: bool, warning: Option<&str>) -> Vec<Action> {
+    let (new, mut all) = (warned(warning), Vec::new());
+    if new != post.warning {
+        all.push(Action::PostWarning { post: post.id, text: new.clone() });
+    }
+    let (marked, wanted) = (post.nsfw || !new.is_empty(), nsfw || !new.is_empty());
+    if marked != wanted && !post.nsfw_forced {
+        all.push(Action::NsfwMark { about: Reported::Post { post: post.id }, nsfw: wanted });
+    }
+    all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use purrlor_core::protocol::Person;
+
+    #[test]
+    fn a_cover_is_changed_with_as_little_as_it_takes() {
+        let by = Person { account: Id::new(), name: "@mochi:x".into(), display: String::new(), avatar: None, color: None };
+        let post = |nsfw, warning: &str| Post { pinned: false, muted: false, id: Id::new(), n: 5, at: 0, by: by.clone(), audience: Audience::Public, open: None, video: None, text: "hi".into(), edited: false, files: vec![], embeds: vec![], mentions: vec![], likes: 0, comments: 0, reposts: 0, liked: false, reposted: None, repost: false, original: None, nsfw, nsfw_forced: false, nsfw_own: false, warning: warning.into(), hidden: false };
+        let does = |post: &Post, nsfw, warning: Option<&str>| recover(post, nsfw, warning).into_iter().map(|action| match action {
+            Action::PostWarning { text, .. } => format!("warn {text}"),
+            Action::NsfwMark { nsfw, .. } => format!("mark {nsfw}"),
+            other => panic!("{other:?}"),
+        }).collect::<Vec<_>>();
+        let (bare, marked, spiders) = (post(false, ""), post(true, ""), post(true, "spiders"));
+        for one in [&bare, &marked, &spiders] {
+            let (nsfw, warning) = cover_of(one);
+            assert!(recover(one, nsfw, warning.as_deref()).is_empty(), "nothing was changed");
+        }
+        assert_eq!(does(&bare, false, Some(" big  spiders ")), ["warn big spiders"]);
+        assert_eq!(does(&bare, true, None), ["mark true"]);
+        assert_eq!(does(&marked, false, None), ["mark false"]);
+        assert_eq!(does(&spiders, false, Some("")), ["warn ", "mark false"]);
+        assert_eq!(does(&spiders, true, None), ["warn "]);
+        assert!(recover(&Post { nsfw_forced: true, ..marked }, false, None).is_empty(), "that is a moderator's");
     }
 }

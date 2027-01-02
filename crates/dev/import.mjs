@@ -91,6 +91,7 @@ try {
   same(`select name, used from emotes`, ['wave_hi|emote'], 'what emotes are for');
   same(`select name, by, used, hidden from server_emotes order by name`, ['moon|@mochi:cats.test|sticker|f', 'moon_2|@luna:cats.test|emote|f', 'rude|@luna:cats.test|both|t'], 'emotes for everyone: who had a name first keeps it');
   same(`select name from accounts where not may_share`, ['felix_cat'], 'who may not share any');
+  same(`select name from accounts where keeps_emotes order by name`, ['luna'], 'who looks after them');
   same(`select a.name, b.text, b.color, g.place from badge_given g join badges b on b.id = g.badge join accounts a on a.id = g.account order by place`, ['mochi|OG|#00aa00|1', 'mochi|STAR|#ffaa00|2'], 'badges, and none that someone made up');
   same(`select by, project, text, app, space, at, done_at, done_by, reason from bug_reports order by project`, ['@luna:cats.test|purrlor|It broke|mobile, 1.2.0|Cat Café|1793613600000|1793700000000|@mochi:cats.test|fixed', '@friend:other.example|ultimit|Too hard|||1793613600000|||'], 'bug reports');
   same(`select bug_projects from settings`, ['purrlor, ultimit'], 'and what they can be about');
@@ -123,11 +124,12 @@ try {
   same(`select c.name, count(*) from messages m join channels c on c.id = m.channel where c.name <> 'general' group by 1 order by 1`, ['announcements|2', 'secret|1', 'staff|1'], 'the other channels');
   same(`select p.text, p.audience, p.repost, p.original is not null, p.bare, p.likes, p.comments, p.reposts, coalesce(p.title, ''), p.views from posts p order by p.n`, [
     'Dear diary|only_me|f|f|f|0|0|0||0',
-    'They move.|public|f|f|f|0|1|0|Many colours|41', 'They move.|only_me|f|f|f|0|0|0|A secret|0',
-    'My very first post|public|f|f|f|2|2|2||0', 'Content warning: spiders / / Be careful|public|f|f|f|0|0|0||0'.replace(' / / ', '\n\n'),
-    '|public|t|t|t|0|0|0||0', 'Look at this|public|t|t|f|0|0|0||0', 'Only for the café|space|f|f|f|0|0|0||0',
+    'They move.|public|f|f|f|0|1|0|Many colours|41', 'They move.|signed_in|f|f|f|0|0|0|A secret|0',
+    'My very first post|public|f|f|f|2|2|2||0', 'Be careful|public|f|f|f|0|0|0||0',
+    '|public|t|t|t|0|0|0||0', 'Look at this|public|t|t|f|0|0|0||0', 'Only for the café|space|f|f|f|0|0|0||0', 'Come by the café|space|f|f|f|0|0|0||0',
   ].join('\n').split('\n'), 'posts and videos');
-  same(`select split_part(text, E'\\n', 1) from posts where nsfw union all select text from messages where position('spoiler'::bytea in files) > 0`, ['Content warning: spiders', 'Look, a sunset'], 'what was covered there is covered here');
+  same(`select s.name, p.text from posts p join spaces s on s.id = p.space and s.open_posts where p.open`, ['Cat Café|Come by the café'], 'what people outside a Space saw, and nothing from before that');
+  same(`select warning || ': ' || text from posts where nsfw union all select text from messages where position('spoiler'::bytea in files) > 0`, ['spiders: Be careful', 'Look, a sunset'], 'what was covered there is covered here');
   same(`select c.text, a.name, r.text from comments c join accounts a on a.id = c.account left join comments r on r.id = c.reply order by c.at`, ['So cute|luna|', 'Thanks @luna|mochi|So cute', 'Pretty|luna|'], 'comments');
   same(`select a.name, m.text, s.at from saved s join accounts a on a.id = s.account join messages m on m.id = s.message`, ['luna|Look, a sunset|1700000000000'], 'saved messages');
   same(`select n.text, n.by, s.news = n.at, (select string_agg(a.name, ',') from posts_seen p join accounts a on a.id = p.account where p.news = s.news) from space_news n join spaces s on s.id = n.space`, ['We have **moved**|@mochi:cats.test|t|luna'], 'the news');
@@ -163,7 +165,7 @@ try {
   };
   counted('DMs and groups', 3, 0, '-1  channels taken out of their Space: people bring them along themselves', '-2  people bring theirs along themselves');
   counted('reports', 8, 5, '-1  of people of other servers', '-1  put there by someone who is no moderator', '-1  there twice');
-  counted('posts', 9, 6, '-1  reposts of a comment without a word of their own: only posts can be reposted here', '-1  reposts of what is gone or on another server', '-1  reposts of what was posted in a Space, outside of it and without a word of their own: here it stays in there');
+  counted('posts', 10, 7, '-1  reposts of a comment without a word of their own: only posts can be reposted here', '-1  reposts of what is gone or on another server', '-1  reposts of what was posted in a Space, outside of it and without a word of their own: here it stays in there');
   counted('status texts', 1, 1);
   counted('page drafts', 1, 1);
   same(`select display, bio, color, avatar is not null, banner is not null, page is not null from profiles p join accounts a on a.id = p.account where a.name = 'mochi'`, ['Mochi the Cat|Naps a lot.|#ffb547|t|t|t'], 'the profile');

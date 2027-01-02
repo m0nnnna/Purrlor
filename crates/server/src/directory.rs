@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, PgConnection, types::Uuid};
 
-use crate::{App, admin, auth::sessions::{Admin, Overseer, Who}, error::Result, log::now, peers::{self, Peer}, read::{used_as, used_of}};
+use crate::{App, admin, auth::sessions::{Admin, Keeper, Overseer, Who}, error::Result, log::now, peers::{self, Peer}, read::{used_as, used_of}};
 
 /// How often another server is asked at most.
 const AGAIN: (f64, f64) = (1.0 / 600.0, 1.0);
@@ -61,8 +61,8 @@ pub async fn answer(app: &App, db: &mut PgConnection, who: &Who, known: &str) ->
     }
     let (mark, directory) = new_to(known, read(app, db, true).await?);
     let given: Vec<(Uuid, String, String)> = sqlx::query_as("select b.id, b.text, b.color from badge_given g join badges b on b.id = g.badge where g.account = $1 order by g.place nulls last, b.text").bind(who.account.0).fetch_all(&mut *db).await?;
-    let share: bool = sqlx::query_scalar("select may_share from accounts where id = $1").bind(who.account.0).fetch_one(db).await?;
-    Ok(Answer::Directory { mark, directory, given: given.into_iter().map(|(id, text, color)| Badge { id: Id(id), text, color }).collect(), share })
+    let (share, keeps): (bool, bool) = sqlx::query_as("select may_share, keeps_emotes from accounts where id = $1").bind(who.account.0).fetch_one(db).await?;
+    Ok(Answer::Directory { mark, directory, given: given.into_iter().map(|(id, text, color)| Badge { id: Id(id), text, color }).collect(), share, keeps })
 }
 
 /// The badges that these people wear, by full name, in the order they chose.
@@ -90,7 +90,7 @@ pub async fn worn(app: &App, db: &mut PgConnection, accounts: &[Uuid]) -> Result
 /// For another server.
 pub async fn answer_for(app: &App, known: &str) -> Result<Answer> {
     let (mark, directory) = new_to(known, read(app, &mut *app.db.acquire().await?, false).await?);
-    Ok(Answer::Directory { mark, directory, given: Vec::new(), share: false })
+    Ok(Answer::Directory { mark, directory, given: Vec::new(), share: false, keeps: false })
 }
 
 /// Takes in what another server has for everyone, if it is something new.
@@ -152,11 +152,12 @@ struct Kept {
 }
 
 /// Everyone's emotes, those that were hidden first.
-pub async fn emotes(State(app): State<App>, _: Overseer) -> Result<Json<Value>> {
+pub async fn emotes(State(app): State<App>, Keeper(who): Keeper) -> Result<Json<Value>> {
     let mut all: Vec<Kept> = sqlx::query_as("select e.id, e.name, e.media, e.by, e.server, e.used, e.hidden, coalesce(a.may_share, true) as may_share from server_emotes e left join accounts a on a.id = e.account order by not e.hidden, e.server is not null, e.server, e.name").fetch_all(&app.db).await?;
     all.iter_mut().for_each(|one| one.media = app.media_name(&one.media));
     let stopped: Vec<String> = sqlx::query_scalar("select name from accounts where not may_share order by name").fetch_all(&app.db).await?;
-    Ok(Json(json!({ "emotes": all, "stopped": stopped })))
+    let keepers: Vec<String> = sqlx::query_scalar("select name from accounts where keeps_emotes order by name").fetch_all(&app.db).await?;
+    Ok(Json(json!({ "emotes": all, "stopped": stopped, "keepers": keepers, "admin": who.admin })))
 }
 
 #[derive(Deserialize)]
@@ -164,10 +165,39 @@ pub struct Hidden {
     hidden: bool,
 }
 
-pub async fn hide(State(app): State<App>, Admin(who): Admin, Path(emote): Path<Id>, Json(new): Json<Hidden>) -> Result<StatusCode> {
+pub async fn hide(State(app): State<App>, Keeper(who): Keeper, Path(emote): Path<Id>, Json(new): Json<Hidden>) -> Result<StatusCode> {
+    who.must_be_confirmed()?;
     let named: Option<String> = sqlx::query_scalar("update server_emotes set hidden = $2 where id = $1 returning name").bind(emote.0).bind(new.hidden).fetch_optional(&app.db).await
         .map_err(|error| if error.as_database_error().is_some_and(|error| error.is_unique_violation()) { Code::Conflict.into() } else { crate::Error::from(error) })?;
     admin::note(&app.db, Some(who.account), &format!("{} the emote {}", if new.hidden { "hid" } else { "showed" }, named.ok_or(Code::NotFound)?), None, "").await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Takes out everything that one person shares, by full name. They can share again, but nothing that was hidden. What is on
+/// another server would come back, so that is hidden.
+pub async fn drop_all(State(app): State<App>, Keeper(who): Keeper, Path(name): Path<String>) -> Result<StatusCode> {
+    who.must_be_confirmed()?;
+    let own: Option<Uuid> = sqlx::query_scalar("select id from accounts where name = $1 and server is null").bind(app.stored_name(&name)).fetch_optional(&app.db).await?;
+    let done = match own {
+        Some(account) => sqlx::query("delete from server_emotes where account = $1 and not hidden").bind(account).execute(&app.db).await?,
+        None => sqlx::query("update server_emotes set hidden = true where by = $1 and server is not null and not hidden").bind(&name).execute(&app.db).await?,
+    };
+    if done.rows_affected() == 0 {
+        return Err(Code::NotFound.into());
+    }
+    admin::note(&app.db, Some(who.account), &match own { Some(_) => "removed all their shared emotes".into(), None => format!("hid all shared emotes of {name}") }, own.map(Id), "").await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct Keeps {
+    keeps: bool,
+}
+
+/// Lets someone look after the shared emotes, or no more.
+pub async fn let_keep(State(app): State<App>, Admin(who): Admin, Path(name): Path<String>, Json(new): Json<Keeps>) -> Result<StatusCode> {
+    let account: Option<Uuid> = sqlx::query_scalar("update accounts set keeps_emotes = $2 where name = $1 and server is null and gone is null returning id").bind(app.stored_name(&name)).bind(new.keeps).fetch_optional(&app.db).await?;
+    admin::note(&app.db, Some(who.account), if new.keeps { "looks after shared emotes" } else { "looks after shared emotes no more" }, Some(Id(account.ok_or(Code::NotFound)?)), "").await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -176,7 +206,13 @@ pub struct May {
     share: bool,
 }
 
-pub async fn let_share(State(app): State<App>, Admin(who): Admin, Path(name): Path<String>, Json(new): Json<May>) -> Result<StatusCode> {
+/// Who looks after the emotes does this too, but not to an admin or another like them.
+pub async fn let_share(State(app): State<App>, Keeper(who): Keeper, Path(name): Path<String>, Json(new): Json<May>) -> Result<StatusCode> {
+    who.must_be_confirmed()?;
+    let above: bool = sqlx::query_scalar("select exists (select from accounts where name = $1 and server is null and (admin or keeps_emotes))").bind(app.stored_name(&name)).fetch_one(&app.db).await?;
+    if above && !who.admin {
+        return Err(Code::Forbidden.into());
+    }
     let account: Option<Uuid> = sqlx::query_scalar("update accounts set may_share = $2 where name = $1 and server is null returning id").bind(app.stored_name(&name)).bind(new.share).fetch_optional(&app.db).await?;
     admin::note(&app.db, Some(who.account), if new.share { "may share emotes again" } else { "may not share emotes" }, Some(Id(account.ok_or(Code::NotFound)?)), "").await?;
     Ok(StatusCode::NO_CONTENT)

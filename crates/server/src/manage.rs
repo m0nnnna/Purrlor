@@ -33,6 +33,8 @@ pub fn routes() -> Router<App> {
         .route("/files/{hash}", axum::routing::delete(takedown::back))
         .route("/emotes", get(directory::emotes))
         .route("/emotes/{emote}", put(directory::hide))
+        .route("/emotes/of/{name}", axum::routing::delete(directory::drop_all))
+        .route("/emotes/keepers/{name}", put(directory::let_keep))
         .route("/sharing/{name}", put(directory::let_share))
         .route("/badges", get(directory::badges).post(directory::make_badge))
         .route("/badges/{badge}", axum::routing::delete(directory::drop_badge))

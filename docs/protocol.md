@@ -314,6 +314,10 @@ or a search hit says "NSFW" instead of the text. Whoever wrote it sees it as it 
 
 - **By its author:** `nsfw` in `message.send` and `post.create`, or `nsfw.mark { about, nsfw }` at any time, where `about` is
   as in a [report](#reports): `message`, `post` or `comment`.
+- **With a warning:** `warning` in `post.create`, or `post.warning { post, text }`, is what the author warns of in their own words, one line of
+  up to 200 characters. An app shows it on the plate. A post with one is always `nsfw` too, so that an app or a server that doesn't know
+  of warnings covers it as well. Taking the words away (an empty `text`) leaves the mark, and taking the author's mark away takes the
+  words along. Only posts have them.
 - **By a moderator,** with the same action: who has `message.delete` in the Space, the server's admins for what is in no
   Space, and a post's author for the comments on it. It is noted in the audit log, `nsfw_forced` says so, and the
   author can't take it back. That goes also for what its author has marked already: then `nsfw_own` says that both have.
@@ -325,8 +329,8 @@ or a search hit says "NSFW" instead of the text. Whoever wrote it sees it as it 
 - **For oneself:** `nsfw.mine { id, nsfw }` covers any of these for one person, on all their devices, and nobody else is
   told. It is an event of the account's log, and the snapshot has them all as `nsfw`. At most 5,000. This is the only one
   there is in a DM, where the server is told nothing about a message.
-- A notification of something marked says so instead of what it says, and so does the card that other sites show for
-  a link to it.
+- A notification of something marked says so, or what its author warns of, instead of what it says. So does the card that
+  other sites show for a link to it.
 
 `post.hide { post, hidden }` is the step before deleting: a moderator, as above, takes someone else's post out of
 everyone's sight. Only its author and those who could show it again still get it, with `hidden: true`. For all others it
@@ -896,21 +900,29 @@ the post it is about. Posts aren't in a log and apps keep no copy of them: a fee
 
 | Audience | Who |
 |---|---|
-| `public` | Everyone with an account here. The only ones in the feed of everyone |
+| `public` | Everyone, also people who [aren't signed in](#signed-out) |
+| `signed_in` | Everyone with an account, here or on a peer, and nobody else. This and `public` are in the feed of everyone |
 | `followers` | Those who follow the author |
-| `space:<id>` | Members of that Space. The author too only while they are one |
+| `space:<id>` | Members of that Space, and everyone with an account if it is [open](#open-spaces). The author too only while they may |
 | `only_me` | The author |
 
 Anyone may follow anyone without asking, so `followers` keeps a post out of everyone's feed and is **not a
 way to keep it from someone**. Comments, likes, files and what is told about a post go by the same rule, which
 is written once (`seen!` in `server/src/posts.rs`). A post one can't see is `not_found`.
 
+<a id="open-spaces"></a>**Open Spaces.** A Space that anyone may join can show its posts to people who aren't in it: `space.open { space, open }`, by whom
+`space.manage` allows it, and `open` in `Space`. What is posted there while that is so has `open: { id, name }`, which
+names the Space. Everyone with an account sees it, here and on peers: in the feed of everyone, in the Space's own, on profiles
+and in searches. People who aren't signed in don't. Only members like and comment (`forbidden` for the others), and it may be reposted where one for
+`signed_in` may. What was posted before stays for members: it was written for them. So does all of it, for good, when a
+manager turns it off or the Space is no longer `public`. Whoever isn't in an open Space can follow it with `follow.space`.
+
 **Doing things:**
 
 - `post.create { post, audience, text, files, repost? }`. Up to 4 pictures and videos. `repost` is a post to
   show inside this one. Without text and files it is a *bare* repost: one per person and post, and reposting it
   reposts what it shows. A repost never reaches more people than its original could: a public post can be reposted
-  to anyone, a Space's only in that Space, and the others not at all. An original that is deleted or not visible is left out, and `repost` stays true.
+  to anyone, one for people who are signed in to any of them but not to everyone, a Space's only in that Space, and the others not at all. An original that is deleted or not visible is left out, and `repost` stays true.
 - `post.edit { post, text }`, `post.unembed { post, url }`, `post.like { post, liked }`.
 - `post.audience { post, audience }` keeps the likes and comments. Once someone else has commented it can only
   go to fewer people, since they wrote for those who were there.
@@ -922,7 +934,8 @@ is written once (`seen!` in `server/src/posts.rs`). A post one can't see is `not
   told to its author: `like` with the comment as `about`.
 - `comment.create { post, comment, text, reply?, files }`, `comment.edit`, `comment.delete`: up to 2,000
   characters. A post's author may delete any comment on it.
-- `follow.person { account, following }` and `follow.space { space, following }`. Leaving a Space ends the latter.
+- `follow.person { account, following }` and `follow.space { space, following, server? }`, of a Space one is in, or of an open one: `server` is where
+  that is, if it is on another that this one has nothing of yet. Leaving a Space ends it. `get follows` names those one isn't in as `open`.
   `get circle { account, following?, after? }` gives who follows someone, or whom they follow, as `people`: by name, 100 at a
   time. Anyone with an account here may ask, without those who blocked them or whom they blocked. A profile has the numbers
   as `followers` and `follows`; for someone of another server both are asked of that server each time.
@@ -939,7 +952,7 @@ In a Space, posting takes `post.create`, commenting `message.send`, liking `mess
 | Feed | What is in it |
 |---|---|
 | `home` | One's own, those of people one follows, and those of Spaces one follows |
-| `everyone` | Public ones |
+| `everyone` | Those that are `public` or `signed_in`, and those of open Spaces |
 | `hidden` | Those that were hidden and that this person could [show again](#not-safe-for-work) |
 | `space:<id>` | That Space's |
 | `person:<id>` | One person's. `files` leaves only those with pictures or videos |
@@ -966,9 +979,10 @@ where `at` came with the page. The server tells it of newer posts by others with
 A Space's log has `space.posts { last }` when someone posts there, and `posts.seen { space, n }` notes how far one has
 looked, on all devices, so that a Space can show that it has new posts.
 
-**What others did** (`like`, `repost`, `comment`, `reply`, `mention`, `tagged`, `follow`, and `open`, [an artist one waits for](#pages)) is `get activity { before? }`, 50 at a
+**What others did** (`like`, `repost`, `comment`, `reply`, `thread`, `mention`, `tagged`, `follow`, and `open`, [an artist one waits for](#pages)) is `get activity { before? }`, 50 at a
 time, and kept for 90 days. It is only there while it is so: an unlike or a deletion takes it away. Each thing is
-told once, as what concerns the person most (a reply, then a mention, then a comment). `activity.seen { n }`
+told once, as what concerns the person most (a reply, then a mention, then `thread`, then a comment). `thread` is an answer in a thread of comments
+that they wrote in: a comment, its answers and theirs. Up to 50 hear of it, those who wrote there last. `activity.seen { n }`
 notes how far, and `{ "t": "now", "activity": 4 }` says how many are unseen, on connecting if there are any and when it changes.
 Notices and pushes go by [the same decision](#unread-counts-and-notifications) as a message's: comments, replies
 and mentions like a message, with the post's page as the address. Likes and reposts make no sound, are gathered for
@@ -1059,7 +1073,7 @@ off act at once. The app uses the same addresses signed in and out: `/everyone` 
 | `GET /api/v1/public/online` | `{ "online": 12 }`: how many people of this server have the app open. Those who are invisible aren't counted, and nothing says who |
 
 **What is shown.** A post whose audience is `public`, of someone who isn't deactivated or hidden by an admin.
-Never anything of a Space, for followers or oneself, a story or a DM. A repost carries the original only if that is
+Never anything for people who are signed in, of a Space, for followers or oneself, a story or a DM. A repost carries the original only if that is
 shown too; otherwise all there is to see is that something was shared. Likes, reposts and comments are numbers;
 nobody is listed, and nothing says who was mentioned. Comments aren't shown. A video is a post, and plays on its page.
 
@@ -1338,7 +1352,9 @@ every ten minutes, and when it meets an emote it doesn't know. The directory has
 - `emotes`, each with whose it is (`by`). Anyone can use them everywhere, as `<:name:hash>`, and react with them. `emote.share { emote, name,
   media, used }` adds one to those of the whole server and `emote.unshare { emote }` takes out one's own. A name is there once. One
   that an admin hid is in no directory, its file is shown to nobody for it, and its owner can neither take it out nor share that
-  picture again (`forbidden`). An admin can also stop someone from sharing.
+  picture again (`forbidden`). An admin can also stop someone from sharing, and let others look after the emotes (`keeps` in
+  the answer): those do that too, except to admins and each other, hide and show single
+  ones, and take out all of one person's, also of another server's, whose are hidden here.
 - `badges` (`id`, `text` of up to 4 letters, digits or `!?*+$#&`, `color`) and `worn`: who wears which, in their order. Only the admins make
   and give them. `badges.wear { badges }` puts one's own in order; those left out aren't worn.
 - `projects`: what bugs can be reported of.
@@ -1432,12 +1448,18 @@ new people of it who come here up to 1000 at once and then one in five seconds.
 ### Following
 
 Each side opens a WebSocket to the other, `/api/v1/peer/live`, and sends one frame, `hello { protocol,
-everyone, calls?, spaces: { <space>: { epoch, n } }, news: { epoch, n } }`: how far it is in each Space it
+everyone, calls?, spaces: { <space>: { epoch, n } }, news: { epoch, n }, knows? }`: how far it is in each Space it
 has a copy of, and in the list of changes to other things. From then on only the other side sends.
 
 - `welcome { protocol, time, everyone, calls? }`. A follower that says a version of the protocol that isn't spoken gets
   this, with the one that is, and nothing else. A server told a version it doesn't speak waits a minute before it tries
   again.
+- `knows` names things that were added later. `signed_in`: it keeps posts with that audience from people who aren't signed in.
+  A follower that doesn't say so never gets such a post, and if it had the post from when more people could see it, it gets
+  `post_gone`. So the post isn't on that server at all. `thread`: it can be told that `thread` happened, and hears `reply` otherwise.
+- A post of an [open Space](#open-spaces) goes to a server with nobody in that Space as one for `signed_in`, with `open` to name the
+  Space, and with everything that this asks of the server. Only posts of the Space's own server's people do: for those of others
+  it can't speak there. It goes to peers that share everyone's posts, and to those with someone who follows the author or the Space.
 - **Spaces and DMs its people are in**, with the numbers of their log:
   `whole { space, at, state }` and then `members { space, members, more }` begin a copy, and
   `batch { space, epoch, from, to, events, state? }` goes on with it. `state` is the Space with its roles, and those of its channels,

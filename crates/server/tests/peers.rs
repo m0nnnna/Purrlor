@@ -481,7 +481,7 @@ async fn circles_tags_and_commissions_work_between_servers(db: PgPool) {
     // Someone elsewhere is in a picture, and hears of it from their own server.
     let picture = upload(&two.purr, &mochi.token, &png(20, 20, 1)).await;
     let (post, people) = (Id::new(), vec![Tagged { name: "@luna:meow.example".into(), x: 5, y: 6 }]);
-    mochi.ok(Action::PostCreate { post, audience: Audience::Public, text: "us".into(), files: vec![File { people: people.clone(), ..picture }], repost: None, video: None, nsfw: false }).await;
+    mochi.ok(Action::PostCreate { post, audience: Audience::Public, text: "us".into(), files: vec![File { people: people.clone(), ..picture }], repost: None, video: None, nsfw: false, warning: String::new() }).await;
     let told = first(&mut luna).await;
     assert_eq!((told.what, told.post), (Happened::Tagged, post));
     assert_eq!(luna.one(post).await.unwrap().0.files[0].people, people);
@@ -560,6 +560,15 @@ async fn everyones_posts_are_shared_when_both_admins_want_it(db: PgPool) {
     soon("both", || async { (anywhere(&two.meow, "before sharing").await && anywhere(&two.meow, "after sharing").await).then_some(()) }).await;
     let texts: Vec<String> = luna.page(Feed::Everyone, None).await.into_iter().map(|post| post.text).collect();
     assert_eq!(texts, ["after sharing", "before sharing"]);
+    // For who is signed in, there too, and for nobody else.
+    let inside = mochi.post(Audience::SignedIn, "behind the door").await;
+    soon("it", || async { anywhere(&two.meow, "behind the door").await.then_some(()) }).await;
+    assert_eq!(luna.page(Feed::Everyone, None).await[0].audience, Audience::SignedIn);
+    for server in [&two.purr, &two.meow] {
+        let feed = server.http.get(format!("http://{}/api/v1/public/feed", server.address)).send().await.unwrap().text().await.unwrap();
+        assert!(feed.contains("after sharing") && !feed.contains("behind the door"), "{feed}");
+        assert_eq!(server.http.get(format!("http://{}/api/v1/public/posts/{inside}", server.address)).send().await.unwrap().status(), 404);
+    }
     let story = Id::new();
     luna.ok(Action::StoryCreate { story, text: "a nap".into(), file: None }).await;
     soon("the story", || async { anywhere(&two.purr, "a nap").await.then_some(()) }).await;
@@ -586,7 +595,7 @@ async fn a_spaces_posts_and_what_is_on_them(db: PgPool) {
     let bytes = png(40, 30, 9);
     let file = upload(&two.meow, &luna.token, &bytes).await;
     let post = Id::new();
-    luna.ok(Action::PostCreate { post, audience: Audience::Space(space), text: "from meow".into(), files: vec![file.clone()], repost: None, video: None, nsfw: false }).await;
+    luna.ok(Action::PostCreate { post, audience: Audience::Space(space), text: "from meow".into(), files: vec![file.clone()], repost: None, video: None, nsfw: false, warning: String::new() }).await;
     let there = mochi.one(post).await.unwrap().0;
     assert_eq!((there.by.name.as_str(), there.files.len()), ("@luna:meow.example", 1));
     assert_eq!(luna.one(post).await.unwrap().0.text, "from meow");
@@ -630,7 +639,7 @@ async fn pages_of_a_feed_on_another_server(db: PgPool) {
     assert_eq!(found, all);
     // Reposted here, it stays what it is.
     let repost = Id::new();
-    luna.ok(Action::PostCreate { post: repost, audience: Audience::Public, text: "look".into(), files: vec![], repost: Some(all[0]), video: None, nsfw: false }).await;
+    luna.ok(Action::PostCreate { post: repost, audience: Audience::Public, text: "look".into(), files: vec![], repost: Some(all[0]), video: None, nsfw: false, warning: String::new() }).await;
     let shown = luna.one(repost).await.unwrap().0;
     assert_eq!((shown.original.as_ref().unwrap().id, shown.original.unwrap().by.name.as_str()), (all[0], "@mochi:purr.example"));
     mochi.ok(Action::PostDelete { post: all[0] }).await;
@@ -1286,6 +1295,46 @@ async fn a_picture_of_someone_elsewhere_comes_and_changes(db: PgPool) {
     assert_eq!(mochi.live.get(Query::Profile { name: name.clone() }).await.map(|answer| if let Answer::Profile { profile, .. } = answer { (profile.color, profile.person.color) } else { panic!() }), Ok((String::new(), Some(String::new()))));
 }
 
+/// The open posts of a Space are followed from a server that nobody is in it from.
+#[sqlx::test]
+async fn an_open_space_is_followed_from_another_server(db: PgPool) {
+    let two = Two::new(db).await;
+    let mut mochi = Cat::new(&two.purr, "mochi").await;
+    let mut luna = Cat::new(&two.meow, "luna").await;
+    let mut tofu = Cat::new(&two.meow, "tofu").await;
+    let (space, _) = mochi.live.space().await;
+    mochi.post(Audience::Space(space), "for members").await;
+    luna.no(Action::FollowSpace { space, following: true, server: Some(PURR.into()) }, Code::NotFound).await;
+    mochi.ok(Action::SpaceOpen { space, open: true }).await;
+    mochi.post(Audience::Space(space), "before").await;
+    luna.ok(Action::FollowSpace { space, following: true, server: Some(PURR.into()) }).await;
+    let texts = |posts: Vec<Post>| posts.into_iter().map(|post| post.text).collect::<Vec<_>>();
+    soon("what was there", || async { anywhere(&two.meow, "before").await.then_some(()) }).await;
+    let open = mochi.post(Audience::Space(space), "after").await;
+    soon("what comes", || async { anywhere(&two.meow, "after").await.then_some(()) }).await;
+    let home = luna.page(Feed::Home, None).await;
+    assert!(home.iter().all(|post| post.audience == Audience::SignedIn && post.open.as_ref().is_some_and(|open| open.id == space && !open.name.is_empty())));
+    assert_eq!(texts(home), ["after", "before"]);
+    assert_eq!(texts(luna.page(Feed::Space(space), None).await), ["after", "before"], "asked of its server");
+    let Ok(Answer::Follows { spaces, open: named, .. }) = luna.live.get(Query::Follows {}).await else { panic!() };
+    assert!(spaces == [space] && named[0].id == space && !named[0].name.is_empty());
+    assert!(!anywhere(&two.meow, "for members").await);
+    luna.no(Action::PostLike { post: open, liked: true }, Code::Forbidden).await;
+    // Once someone there is in it, they have it as a member, and who isn't still sees the open ones.
+    tofu.join(space, PURR).await;
+    soon("all of it", || async { anywhere(&two.meow, "for members").await.then_some(()) }).await;
+    assert_eq!(texts(tofu.page(Feed::Space(space), None).await), ["after", "before", "for members"]);
+    assert_eq!(texts(luna.page(Feed::Home, None).await), ["after", "before"]);
+    tofu.ok(Action::SpaceLeave { space }).await;
+    // Closed: gone there too.
+    mochi.ok(Action::SpaceOpen { space, open: false }).await;
+    soon("gone", || async { (!anywhere(&two.meow, "after").await).then_some(()) }).await;
+    assert!(luna.page(Feed::Home, None).await.is_empty());
+    luna.ok(Action::FollowSpace { space, following: false, server: None }).await;
+    let Ok(Answer::Follows { spaces, .. }) = luna.live.get(Query::Follows {}).await else { panic!() };
+    assert!(spaces.is_empty());
+}
+
 /// What a moderator marks and hides, on the other server too, and what an admin decides for their own server only.
 #[sqlx::test]
 async fn marked_and_hidden_between_servers(db: PgPool) {
@@ -1323,6 +1372,13 @@ async fn marked_and_hidden_between_servers(db: PgPool) {
     soon("gone there too", || async { marked().await.is_none().then_some(()) }).await;
     boss.ok(Action::PostHide { post, hidden: false }).await;
     soon("back again", || async { marked().await }).await;
+    // A warning goes along, and what someone there is told of the post says nothing else.
+    let warned = Id::new();
+    mochi.ok(Action::PostCreate { post: warned, audience: Audience::Public, text: "eight legs @luna:meow.example".into(), files: vec![], repost: None, video: None, nsfw: false, warning: "spiders".into() }).await;
+    soon("the warning", || async { sqlx::query_scalar::<_, String>("select warning from posts where id = $1 and nsfw").bind(warned.0).fetch_optional(&two.meow.db).await.unwrap().filter(|warning| warning == "spiders") }).await;
+    soon("the mention", || async { sqlx::query_scalar::<_, String>("select said from activity where post = $1").bind(warned.0).fetch_optional(&two.meow.db).await.unwrap().filter(|said| said == "Content warning: spiders") }).await;
+    mochi.ok(Action::PostWarning { post: warned, text: "legs".into() }).await;
+    soon("the new one", || async { sqlx::query_scalar::<_, String>("select warning from posts where id = $1").bind(warned.0).fetch_optional(&two.meow.db).await.unwrap().filter(|warning| warning == "legs") }).await;
 
     // In a Space at Purr with someone from Meow. Whoever is hidden there still has it, and nobody else at Meow.
     let (space, channel) = mochi.live.space().await;
@@ -1417,7 +1473,7 @@ async fn a_pinned_post_and_hashtags_of_elsewhere(db: PgPool) {
     let mut mochi = Cat::new(&two.purr, "mochi").await;
     let mut luna = Cat::new(&two.meow, "luna").await;
     let post = Id::new();
-    mochi.ok(Action::PostCreate { post, audience: Audience::Public, text: "On top, with a #tag".into(), files: vec![], repost: None, video: None, nsfw: false }).await;
+    mochi.ok(Action::PostCreate { post, audience: Audience::Public, text: "On top, with a #tag".into(), files: vec![], repost: None, video: None, nsfw: false, warning: String::new() }).await;
     mochi.ok(Action::PostPin { post, pinned: true }).await;
     let name = || Query::Profile { name: "@mochi:purr.example".into() };
     let Ok(Answer::Profile { profile, .. }) = luna.live.get(name()).await else { panic!() };
@@ -1436,7 +1492,7 @@ async fn comments_elsewhere_are_liked(db: PgPool) {
     let mut mochi = Cat::new(&two.purr, "mochi").await;
     let mut luna = Cat::new(&two.meow, "luna").await;
     let (post, comment) = (Id::new(), Id::new());
-    mochi.ok(Action::PostCreate { post, audience: Audience::Public, text: "hi".into(), files: vec![], repost: None, video: None, nsfw: false }).await;
+    mochi.ok(Action::PostCreate { post, audience: Audience::Public, text: "hi".into(), files: vec![], repost: None, video: None, nsfw: false, warning: String::new() }).await;
     let Ok(Answer::Profile { .. }) = luna.live.get(Query::Profile { name: "@mochi:purr.example".into() }).await else { panic!() };
     let Ok(Answer::Feed { posts, .. }) = luna.live.get(Query::Feed { feed: Feed::Person(mochi.id), before: None, files: false, videos: false }).await else { panic!() };
     assert_eq!(posts.len(), 1);

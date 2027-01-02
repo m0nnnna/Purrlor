@@ -2,10 +2,10 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use purrlor_core::{Status, protocol::{Action, Answer, Code, Feed, Id, InCall, Level, Post, Query, Space}};
+use purrlor_core::{Status, protocol::{Action, Answer, Code, Feed, Id, InCall, InSpace, Level, Post, Query, Space}};
 
 use crate::{
-    call::CallBar, card::Card, dms, emotes::Emotes, feed::topped, files, live::{self, Refresh, StreamCard, use_lives}, old::OldThere, people::use_blocked, social::{Emblem, Show, To, Which, use_social},
+    call::CallBar, card::Card, dms, emotes::Emotes, feed::topped, files, live::{self, Refresh, StreamCard, use_lives}, old::OldThere, people::use_blocked, social::{Emblem, FollowSpace, Show, To, Which, use_social},
     state::{App, At, Open, use_app}, stories::Stories, ui::{Avatar, Icon}, words, write::emotes_of,
 };
 
@@ -305,6 +305,9 @@ pub fn Explore(online: Memo<bool>) -> Element {
                                         if !space.description.is_empty() {
                                             p { "{space.description}" }
                                         }
+                                    }
+                                    if space.open {
+                                        FollowSpace { space: InSpace { id: space.id, name: space.name.clone() }, server: space.server.clone() }
                                     }
                                     button { class: "wide", r#type: "button", "aria-label": "Join {space.name}", disabled: busy().is_some(), onclick: { let space = space.clone(); move |_| join(space.clone()) }, if busy() == Some(space.id) { "Joining…" } else { "Join" } }
                                 }

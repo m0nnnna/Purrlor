@@ -6,7 +6,7 @@ use purrlor_protocol::{Shows, shows};
 use reqwest::{Client, Url, header};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use crate::guard::{self, TestSites};
+use crate::{guard::{self, TestSites}, outgoing::Way};
 
 pub const PAGE: u64 = 1024 * 1024;
 pub const IMAGE: u64 = 8 * 1024 * 1024;
@@ -55,8 +55,8 @@ pub fn page_or_file(kind: &str) -> u64 {
 }
 
 impl Fetcher {
-    pub fn new(sites: TestSites) -> std::result::Result<Self, String> {
-        let client = guard::client(sites)
+    pub fn new(way: &Way, sites: TestSites) -> std::result::Result<Self, String> {
+        let client = guard::client(way, sites)?
             .user_agent(AGENT)
             .build()
             .map_err(|error| error.to_string())?;
