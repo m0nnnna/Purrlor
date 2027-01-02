@@ -21,9 +21,8 @@ fn watchable(attached: &[Sending]) -> Option<Sending> {
 
 /// What a video is called if nobody says: the first line of the post, or else its file without the ending.
 fn title_of(text: &str, file: &str) -> String {
-    let words = purrlor_core::protocol::text::plain_post(text);
     let named = || file.rsplit_once('.').map_or(file, |(name, _)| name).replace(['_', '-'], " ");
-    let title = words.lines().map(str::trim).find(|line| !line.is_empty()).map_or_else(named, str::to_owned);
+    let title = text.lines().map(purrlor_core::protocol::text::plain_post).find(|line| !line.trim().is_empty()).unwrap_or_else(named);
     let title: String = title.trim().chars().take(MAX_TITLE).collect();
     if title.is_empty() { "A video".into() } else { title }
 }

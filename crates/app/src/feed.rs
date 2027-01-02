@@ -103,7 +103,7 @@ pub fn SocialScreen(at: At) -> Element {
                     Find { words, videos: false }
                 }
                 if places && !own {
-                    button { class: "plain", r#type: "button", title: "Show what's new", "aria-label": "Show what's new", onclick: move |_| { let mut again = social.again; again += 1; }, Icon { name: "repeat" } }
+                    button { class: "plain", r#type: "button", title: "Show what's new", "aria-label": "Show what's new", onclick: move |_| { let mut again = social.again; again += 1; }, Icon { name: "again" } }
                 }
                 if let At::Watch(watching) = &at {
                     Find { words: match watching { Watching::Search(words) => words.clone(), _ => String::new() }, videos: true }
@@ -354,7 +354,7 @@ pub fn SpacesPosts() -> Element {
     }
     rsx! {
         nav { class: "channels spaces-posts", "aria-label": "Posts in your Spaces",
-            header { h2 { "Posts in your Spaces" } }
+            header { h2 { "Your Spaces" } }
             div { class: "list",
                 for (at, space) in spaces() {
                     div { key: "{space.id}", class: "channel", "data-unread": if at.last > at.seen { "true" },

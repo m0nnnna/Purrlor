@@ -2430,14 +2430,14 @@ const parts = {
     await mochi.waitForURL(`${origin}/p/${id}`);
 
     // Likes of one post are told together, also along the bottom, and what somebody says about it leads to that.
-    sql(`with cats as (insert into accounts (id, name, password) values (gen_random_uuid(), 'okra', ''), (gen_random_uuid(), 'otter', '') returning id) insert into activity (id, account, at, what, by, post, seen) select gen_random_uuid(), a.id, 1, 'like', cats.id, '${id}', true from accounts a, cats where a.name = 'sowthistle'`);
+    sql(`with cats as (insert into accounts (id, name, password) values (gen_random_uuid(), 'okra', ''), (gen_random_uuid(), 'otter', ''), (gen_random_uuid(), 'ocelot', '') returning id) insert into activity (id, account, at, what, by, post, seen) select gen_random_uuid(), a.id, 1, 'like', cats.id, '${id}', true from accounts a, cats where a.name = 'sowthistle'`);
     await post(pepper, 'A small thistle').getByRole('button', { name: /^Repost/ }).click();
     await button(pepper, 'Repost with your words').click();
     await pepper.getByRole('textbox', { name: 'Add your words' }).fill('Mind the prickles');
     await pepper.getByRole('dialog').getByRole('button', { name: 'Post', exact: true }).click();
     await eventually(() => sql("select count(*) from posts where text = 'Mind the prickles'") === '1', 'quoted');
     await mochi.goto(`${origin}/activity`);
-    await mochi.locator('.activity li', { hasText: /(okra|otter) and 2 others liked your post/ }).waitFor();
+    await mochi.locator('.activity li', { hasText: /(okra|otter|ocelot) and 2 others liked your post/ }).waitFor();
     await mochi.locator('.ticker li', { hasText: 'plantain quoted your post' }).first().waitFor();
     await shot(mochi, 'activity-together');
     await mochi.locator('.activity').locator('..').getByRole('button', { name: 'Mentions', exact: true }).click();
@@ -6370,7 +6370,7 @@ const parts = {
     const open = id('The Quay is open');
     const first = sql(`insert into comments (id, post, n, account, at, text) select gen_random_uuid(), '${open}', 1, id, 1, 'Ahoy' from accounts where name = 'quamash' returning id`).split('\n')[0];
     sql(`insert into comments (id, post, n, account, at, text, reply) select gen_random_uuid(), '${open}', 2, id, 2, 'Ahoy to you', '${first}' from accounts where name = 'quillwort'`);
-    const third = await signUp('quercus');
+    const third = await signUp('oxalis');
     await join_(third, link);
     await third.goto(`${origin}/p/${open}`);
     await button(third.locator('.comment', { hasText: 'Ahoy to you' }), 'Answer quillwort').click();

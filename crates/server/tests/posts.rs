@@ -980,6 +980,7 @@ async fn a_hundred_thousand_posts_are_no_slower(db: PgPool) {
     // Posts by their own words and by those of one they quote: rare ones, common ones and both.
     queries.extend(["meow", "nothing", "50021", "look meow", "look 50021", "meow nothing", "kitten7 meow look"].map(|text| Query::Posts { text: text.into(), before: None, following: false }));
     queries.push(Query::Posts { text: "look meow".into(), before: Some(150_000), following: false });
+    queries.extend(["meow", "nothing", "50021", "look meow"].map(|text| Query::Posts { text: text.into(), before: None, following: true }));
     assert_eq!(luna.find("meow look 50021").await, ["look 50021"]);
     for query in queries {
         let mut best = Duration::MAX;

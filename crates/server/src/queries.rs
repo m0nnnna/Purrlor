@@ -495,11 +495,15 @@ macro_rules! offered {
     };
 }
 
-/// The same, of those that are in this person's home feed.
-macro_rules! followed {
-    () => {
-        concat!(offered!("p", "p.account", "p.home"), " and (p.account = v.id or exists (select from follows f where f.account = v.id and f.person = p.account) or exists (select from space_follows f where f.account = v.id and f.space in (p.space, p.of_space)))")
-    };
+/// Whose posts are in someone's home feed, and which Spaces'.
+struct Near {
+    people: Vec<Uuid>,
+    spaces: Vec<Uuid>,
+}
+
+async fn near(db: &mut PgConnection, who: Id) -> Result<Near> {
+    let people = sqlx::query_scalar("select person from follows where account = $1 union select $1").bind(who.0).fetch_all(&mut *db).await?;
+    Ok(Near { people, spaces: sqlx::query_scalar("select space from space_follows where account = $1").bind(who.0).fetch_all(db).await? })
 }
 
 /// What is looked through for words.
@@ -515,8 +519,8 @@ const FEW: usize = 1000;
 
 /// The posts that have each of these words in their title or text, or are by one of those who are called so. With
 /// `quoting`, those that quote another, and each word is there or in the text or title of that one, which this person
-/// has to be able to find too.
-fn having(query: &mut QueryBuilder<Postgres>, who: Id, which: &'static str, words: &[(String, Vec<Uuid>)], before: Option<i64>, quoting: bool) {
+/// has to be able to find too. With `near`, only those.
+fn having(query: &mut QueryBuilder<Postgres>, (who, near): (Id, Option<&Near>), which: &'static str, words: &[(String, Vec<Uuid>)], before: Option<i64>, quoting: bool) {
     query.push("select p.n, p.id, p.account from posts p ").push(if quoting { "join posts q on q.id = p.original " } else { "" }).push("cross join (select ").push_bind(who.0).push("::uuid as id) v where ").push(which);
     if quoting {
         query.push(concat!(" and ", offered!("q", "q.account", "q.home")));
@@ -530,6 +534,9 @@ fn having(query: &mut QueryBuilder<Postgres>, who: Id, which: &'static str, word
             matches(query, word.clone());
         }
         query.push(")");
+    }
+    if let Some(near) = near {
+        query.push(" and (p.account = any(").push_bind(near.people.clone()).push(") or p.space = any(").push_bind(near.spaces.clone()).push(") or p.of_space = any(").push_bind(near.spaces.clone()).push("))");
     }
     if let Some(before) = before {
         query.push(" and p.n < ").push_bind(before);
@@ -551,7 +558,7 @@ async fn posts_with(app: &App, db: &mut PgConnection, who: &Who, words: Vec<Stri
     }
     if among == Among::Videos {
         let mut query = QueryBuilder::<Postgres>::new("");
-        having(&mut query, who.account, concat!("p.title is not null and ", posts::wide!("p"), " and ", posts::shared!("p.home"), " and ", posts::heeds!("v.id", "p.account"), " and ", posts::seen!("p", "v.id")), &all, before, false);
+        having(&mut query, (who.account, None), concat!("p.title is not null and ", posts::wide!("p"), " and ", posts::shared!("p.home"), " and ", posts::heeds!("v.id", "p.account"), " and ", posts::seen!("p", "v.id")), &all, before, false);
         query.push(" order by p.n desc limit ").push_bind(most);
         let places = query.build_query_as().fetch_all(&mut *db).await?;
         return posts::page(app, db, who, places, at).await;
@@ -571,11 +578,12 @@ async fn posts_with(app: &App, db: &mut PgConnection, who: &Who, words: Vec<Stri
             rare = Some(have);
         }
     }
-    let which = if among == Among::Followed { followed!() } else { offered!("p", "p.account", "p.home") };
+    let near = if among == Among::Followed { Some(near(db, who.account).await?) } else { None };
+    let (by, which) = ((who.account, near.as_ref()), offered!("p", "p.account", "p.home"));
     let mut query = QueryBuilder::<Postgres>::new("(");
-    having(&mut query, who.account, which, &all, before, false);
+    having(&mut query, by, which, &all, before, false);
     query.push(" order by p.n desc limit ").push_bind(most).push(") union (");
-    having(&mut query, who.account, which, &all, before, true);
+    having(&mut query, by, which, &all, before, true);
     if let Some(rare) = &rare {
         query.push(" and (p.id = any(").push_bind(rare).push(") or p.original = any(").push_bind(rare).push("))");
     }
@@ -588,13 +596,11 @@ async fn posts_with(app: &App, db: &mut PgConnection, who: &Who, words: Vec<Stri
 async fn tagged(app: &App, db: &mut PgConnection, who: &Who, tag: &str, before: Option<i64>, following: bool) -> Result<Answer> {
     sqlx::query("set local statement_timeout = '3s'").execute(&mut *db).await?;
     let at: i64 = sqlx::query_scalar("select last from feed_clock").fetch_one(&mut *db).await?;
-    let query = if following {
-        concat!("select p.n, p.id, p.account from posts p cross join (select $1::uuid as id) v where p.tags @> array[lower($2 collate pg_c_utf8)] and p.n < $3 and ", followed!(), " order by p.n desc limit $4")
-    } else {
-        concat!("select p.n, p.id, p.account from posts p cross join (select $1::uuid as id) v where p.tags @> array[lower($2 collate pg_c_utf8)] and p.n < $3 and ", offered!("p", "p.account", "p.home"), " order by p.n desc limit $4")
-    };
-    let places = sqlx::query_as(query)
-        .bind(who.account.0).bind(tag).bind(before.unwrap_or(i64::MAX)).bind(purrlor_protocol::POSTS as i64 + 1).fetch_all(&mut *db).await?;
+    let near = if following { Some(near(db, who.account).await?) } else { None };
+    let (people, spaces) = near.map(|near| (near.people, near.spaces)).unzip();
+    let places = sqlx::query_as(concat!("select p.n, p.id, p.account from posts p cross join (select $1::uuid as id) v where p.tags @> array[lower($2 collate pg_c_utf8)] and p.n < $3 and ", offered!("p", "p.account", "p.home"), "
+            and ($5::uuid[] is null or p.account = any($5) or p.space = any($6::uuid[]) or p.of_space = any($6)) order by p.n desc limit $4"))
+        .bind(who.account.0).bind(tag).bind(before.unwrap_or(i64::MAX)).bind(purrlor_protocol::POSTS as i64 + 1).bind(people).bind(spaces).fetch_all(&mut *db).await?;
     posts::page(app, db, who, places, at).await
 }
 
