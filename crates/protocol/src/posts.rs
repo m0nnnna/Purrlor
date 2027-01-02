@@ -15,7 +15,7 @@ pub const COMMENTS: usize = 50;
 /// People an answer about likes names at most.
 pub const LIKERS: usize = 100;
 /// Of a profile, in characters.
-pub const MAX_DISPLAY: usize = 50;
+pub const MAX_DISPLAY: usize = 256;
 pub const MAX_BIO: usize = 500;
 /// People one account can follow.
 pub const MAX_FOLLOWS: i64 = 2000;

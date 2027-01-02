@@ -656,6 +656,16 @@ bring "$WORK/old.html"; code=$?
 check "but never over what was written here" '[ $code -eq 0 ] && grep -q "new terms" "$TERMS" && grep -q "stay behind" <<<"$out"'
 check "import.sh does this" 'grep -q "^terms_bring \"\$work/terms.html\"" "$HERE/../deploy/import.sh"'
 
+# --- and its settings ----------------------------------------------------------------------------
+
+mkdir -p "$WORK/came"
+printf '%s\n' MATRIX_MAX_UPLOAD_BYTES=104857600 'WATCH_MAX_VIDEOS="50"' PURRLOR_INSTANCE_NAME= PURRLOR_METRICS_TOKEN=hush MATRIX_BOT_PASSWORD=hush2 MATRIX_ALLOW_REGISTRATION=true > "$WORK/came/env"
+echo PURRLOR_DOMAIN=x.example > "$WORK/came/.env"
+sed -n -e '/^set_env() {/,/^env_here() {/p' -e '/^env_there() {/p' -e '/^say "Settings"/,/^say "Terms/p' "$HERE/../deploy/import.sh" | grep -v '^say ' > "$WORK/came/settings.sh"
+out="$(cd "$WORK/came" && work=$WORK/came sh -eu settings.sh 2>&1)"; code=$?
+check "what was set there is taken" '[ $code -eq 0 ] && grep -qx PURRLOR_UPLOAD_LIMIT=100 "$WORK/came/.env"'
+check "or at least named, and no secret is said" 'grep -q "WATCH_MAX_VIDEOS is set there. Nothing" <<<"$out" && grep -q "METRICS_TOKEN is set" <<<"$out" && grep -q "ALLOW_REGISTRATION is set there. What" <<<"$out" && ! grep -q "hush\|INSTANCE_NAME\|BOT" <<<"$out"'
+
 # --- people --------------------------------------------------------------------------------------
 
 export SERVER_UP=1

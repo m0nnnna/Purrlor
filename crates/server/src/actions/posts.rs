@@ -930,7 +930,8 @@ impl Doing<'_> {
         let (avatar, banner, page, style): Row = sqlx::query_as("select avatar, banner, page, style from profiles where account = $1").bind(me.0).fetch_one(self.write.db()).await?;
         let banner: Option<File> = banner.and_then(|bytes| decode(&bytes).ok());
         let (page, style) = pages::read(page, style);
-        let shown = pages::files_of(avatar.as_deref(), banner.as_ref(), &page, style.as_deref());
+        let mut shown = pages::files_of(avatar.as_deref(), banner.as_ref(), &page, style.as_deref());
+        pages::with_emotes(self.write.db(), me.0, &page, &mut shown).await?;
         let gone = pages::keep_files(self.write.db(), me.0, &shown).await?;
         self.freed.extend(gone);
         if opens {

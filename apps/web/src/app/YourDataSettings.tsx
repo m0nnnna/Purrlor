@@ -174,7 +174,9 @@ export function MoveMyMessages() {
         what is in no Space, or what is encrypted: only you can bring those.{' '}
         {OLD_VERSION
           ? 'This reads them and takes them to the new Purrlor, where only you can open them. Leave this page open until it goes there.'
-          : 'This puts them in one file, which you open in the new Purrlor under Settings → Messages.'}
+          : 'This puts them in one file, which you open in the new Purrlor under Settings → Messages.'}{' '}
+        What was written in a thread comes as an answer to its first message, reactions come as they are, and polls with how many
+        voted for what. Pins, what a message said before it was edited, and who has read it stay behind.
       </p>
       {!OLD_VERSION && (
         <p className="nu-field__hint">

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use purrlor_protocol::{
     Answer, Code, File, Id, MAX_ALBUMS, MAX_BLOCKS, MAX_CAPTION, MAX_FRIENDS, MAX_JOBS, MAX_LINE_LENGTH, MAX_LISTED, MAX_LISTS, MAX_OFFER, MAX_OFFERS, MAX_OFFER_ABOUT, MAX_PLACES, MAX_PRICE, MAX_STAGE, MAX_STAGES, MAX_PAGE_LINKS, MAX_PAGE_PICTURES, MAX_PAGE_SPACES, MAX_PAGE_TEXT, MAX_PIECES, MAX_RECORDS, MAX_TAGS, MAX_TRACKS,
-    MAX_WAIT, MAX_WORDS, Page, PageBlock, PageStyle, Person, SIGNATURES, Signature, Stroke, Taking, decode, hash_of, is_color, is_page_link,
+    MAX_WAIT, MAX_WORDS, Page, PageBlock, PageStyle, Person, SIGNATURES, Signature, Stroke, Taking, decode, hash_of, is_color, is_hash, is_page_link,
 };
 use sqlx::{PgConnection, types::Uuid};
 
@@ -36,6 +36,29 @@ pub fn files_of(avatar: Option<&str>, banner: Option<&File>, page: &Page, style:
         all.insert(hash_of(avatar).to_owned(), false);
     }
     all.into_iter().unzip()
+}
+
+/// The pictures of emotes that are written in a page's texts: `<:name:hash>`. Nothing says yet whether they may be shown.
+pub fn emotes_of(page: &Page) -> Vec<String> {
+    let texts = page.0.iter().filter_map(|block| if let PageBlock::Text { text, .. } = block { Some(text) } else { None });
+    texts.flat_map(|text| text.split("<:").skip(1)).filter_map(|rest| rest.split_once(':')?.1.split_once('>')).map(|(hash, _)| hash).filter(|hash| is_hash(hash)).map(str::to_owned).collect()
+}
+
+/// Adds those that this person has, or had on their page before, to what their page shows.
+pub async fn with_emotes(db: &mut PgConnection, account: Uuid, page: &Page, (hashes, members): &mut (Vec<String>, Vec<bool>)) -> Result<()> {
+    let asked = emotes_of(page);
+    if asked.is_empty() {
+        return Ok(());
+    }
+    let theirs: Vec<String> = sqlx::query_scalar(
+        "select distinct hash from unnest($2::text[]) hash where hash <> all($3) and exists (select from media where media.hash = hash.hash) and (
+            exists (select from profile_media p where p.account = $1 and p.hash = hash.hash)
+            or exists (select from emotes e join members m on m.space = e.space where m.account = $1 and e.media = hash.hash)
+            or exists (select from server_emotes e where e.media = hash.hash and not e.hidden))",
+    ).bind(account).bind(asked).bind(&*hashes).fetch_all(db).await?;
+    members.extend(theirs.iter().map(|_| false));
+    hashes.extend(theirs);
+    Ok(())
 }
 
 /// Has these be the files of someone's profile, and gives those that no longer are.

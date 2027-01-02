@@ -998,6 +998,7 @@ window.purrlor = (() => {
         at: counted(line.at), by: worded(line.by, 200), me: line.me === true, text: worded(line.text, 60_000),
         files: listed(line.files).slice(0, 10).map((one) => ({ name: worded(one.name, 200) || 'file', type: worded(one.type, 100), from: counted(one.from), size: counted(one.size) })),
         lost: listed(line.lost).slice(0, 10).map((name) => worded(name, 200)),
+        reacted: listed(line.reacted).slice(0, 20).map((one) => [worded(listed(one)[0], 64), listed(listed(one)[1]).slice(0, 100).map((name) => worded(name, 200))]).filter(([what]) => what),
       }));
       const pieces = [];
       let bytes = 0;

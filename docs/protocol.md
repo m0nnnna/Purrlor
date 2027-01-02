@@ -573,7 +573,7 @@ their `hello`. An app keeps it apart from its copy and forgets it when the conne
   unless they are in a call. `here` is for an app that knows that someone is at the computer, whatever else they do there.
 - **What one chooses:** `status.set { status }`, which the server keeps and tells to one's other devices as `me`. `state` is
   `online`, `away` or `offline`, which means invisible: one looks like someone who isn't there, without words, and others see
-  neither one's writing nor one's reading. `text` has up to 100 characters. `typing` (up to 30) is what one does in place of
+  neither one's writing nor one's reading. `text` has up to 256 characters. `typing` (up to 30) is what one does in place of
   "typing". With `receipts` off nobody sees how far one has read.
 - **Writing:** an app says so when someone begins and every 4 seconds while they go on, and that it is over when it was sent or
   left. Only connections that have the channel open hear of it. An app takes someone who says no more for 7 seconds to have stopped.
@@ -646,7 +646,7 @@ notified, including the ones that the change signs out.
 
 ### Names in a Space
 
-`member.nick { space, account, nick }` gives a member another name in one Space, up to 50 characters, or with an empty
+`member.nick { space, account, nick }` gives a member another name in one Space, up to 256 characters, or with an empty
 one takes it away. One's own needs nothing, someone else's `member.timeout` and a lower role. It is in the `member`
 events. A mention still uses the account's name.
 
@@ -1044,6 +1044,7 @@ app's own look). `crates/protocol/src/page.rs` has the types and limits, `crates
   direct message, encrypted like any other. Someone who isn't signed in sees that these parts are there, and nothing in them.
 - **Emotes on a page**: a link can have one before its name (`emote`, an emote's file), and a divider with the `stroke`
   `emotes` is a row of one (`emote`, which is there then and only then). An app that knows neither shows the link's name and a plain line.
+  In its texts `<:name:hash>` is one too. Everyone who sees the page may see its picture if it was for its owner to use when they saved it.
 - `brought` tells an owner, and only them, that their page came from the old Purrlor and wasn't saved here since.
 - `hidden` tells an owner, and only them, that an admin has hidden their page. Everyone else is given an empty page without
   a look, without a word about why; what the owner gets is whole.

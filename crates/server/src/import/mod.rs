@@ -7,7 +7,7 @@ mod old;
 mod say;
 mod write;
 
-use std::{collections::{BTreeMap, HashMap, HashSet}, fmt};
+use std::{collections::{BTreeMap, BTreeSet, HashMap, HashSet}, fmt, sync::{Mutex, PoisonError}};
 
 use aes::{Aes256, cipher::{KeyIvInit, StreamCipher}};
 use data_encoding::{BASE64_NOPAD, BASE64URL_NOPAD};
@@ -20,7 +20,7 @@ use tokio::{fs, io::AsyncWriteExt};
 use webauthn_rs::prelude::Url;
 
 use crate::{App, Config, error::{Error, Result}, media};
-use old::{Old, World, text};
+use old::{May, Old, Room, World, text};
 
 /// Files fetched at the same time.
 const AT_ONCE: usize = 6;
@@ -50,6 +50,10 @@ pub struct Kept {
     blocked: HashSet<String>,
     /// The bug reports people sent, and what became of them, in the order that happened.
     bugs: Vec<Value>,
+    /// Lines of those that can't be read.
+    unread: usize,
+    /// What one could report bugs of, if the admin had said so.
+    projects: Vec<String>,
 }
 
 impl Kept {
@@ -65,12 +69,16 @@ impl Kept {
             none if none.is_empty() => Value::Null,
             text => serde_json::from_str(&text).map_err(|error| format!("watch-views.json: {error}"))?,
         };
+        let bugs = read("bug-reports.jsonl")?;
+        let bugs: Vec<Option<Value>> = bugs.lines().filter(|line| !line.trim().is_empty()).map(|line| serde_json::from_str(line).ok()).collect();
         Ok(Self {
             views: views["views"].as_object().into_iter().flatten().filter_map(|(video, count)| Some((video.clone(), count.as_i64()?))).collect(),
             hidden: lines(read("hidden-pages.txt")?),
             off: lines(read("public-off.txt")?).into_iter().collect(),
             blocked: lines(read("blocked-media.txt")?).into_iter().collect(),
-            bugs: read("bug-reports.jsonl")?.lines().filter_map(|line| serde_json::from_str(line).ok()).collect(),
+            unread: bugs.iter().filter(|line| line.is_none()).count(),
+            bugs: bugs.into_iter().flatten().collect(),
+            projects: read("bug-projects.txt")?.split([',', ' ', '\n']).map(str::trim).filter(|project| !project.is_empty()).map(str::to_owned).collect(),
         })
     }
 }
@@ -143,10 +151,10 @@ impl Tally {
 
 impl fmt::Display for Tally {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "{:<22}{:>10}{:>10}", "", "there", "here")?;
+        writeln!(f, "{:<26}{:>10}{:>10}", "", "there", "here")?;
         for (what, count) in &self.0 {
             let odd = count.old - count.here - count.left.values().sum::<i64>();
-            writeln!(f, "{what:<22}{:>10}{:>10}{}", count.old, count.here, if odd == 0 { String::new() } else { format!("   {odd} UNACCOUNTED FOR") })?;
+            writeln!(f, "{what:<26}{:>10}{:>10}{}", count.old, count.here, if odd == 0 { String::new() } else { format!("   {odd} UNACCOUNTED FOR") })?;
             for (why, count) in &count.left {
                 writeln!(f, "{:>34}  {why}", format!("{:+}", -count))?;
             }
@@ -181,7 +189,7 @@ fn wants(value: &Value, me: &str, keep: bool, into: &mut BTreeMap<String, Want>)
                 return;
             }
             for (key, value) in all {
-                if key == "formatted_body" {
+                if key == "formatted_body" || key == "formatted" {
                     say::emotes(value.as_str().unwrap_or_default()).into_iter().for_each(|(_, address)| wants(&address.into(), me, keep, into));
                 } else if !NOT.contains(&key.as_str()) {
                     wants(value, me, keep, into);
@@ -189,6 +197,34 @@ fn wants(value: &Value, me: &str, keep: bool, into: &mut BTreeMap<String, Want>)
             }
         }
         _ => {}
+    }
+}
+
+/// The files that came along, by where they were.
+#[derive(Default)]
+struct Files {
+    there: HashMap<String, File>,
+    /// Everything that was asked for, whether it came or not.
+    asked: HashSet<String>,
+    /// What was looked for here without ever having been asked for: a mistake of ours, which would lose it without a word.
+    forgotten: Mutex<BTreeSet<String>>,
+}
+
+impl Files {
+    fn get(&self, address: &str) -> Option<&File> {
+        let file = self.there.get(address);
+        if file.is_none() && address.starts_with("mxc://") && !self.asked.contains(address) {
+            self.forgotten.lock().unwrap_or_else(PoisonError::into_inner).insert(address.to_owned());
+        }
+        file
+    }
+
+    /// Nothing accounts for these, so the numbers don't add up.
+    fn check(&self, tally: &mut Tally) {
+        let count = self.forgotten.lock().unwrap_or_else(PoisonError::into_inner).len();
+        if count > 0 {
+            tally.found("files never asked for", count);
+        }
     }
 }
 
@@ -322,41 +358,46 @@ pub async fn import(config: Config, db: PgPool, ask: Ask) -> std::result::Result
     if !taken.is_empty() {
         return Err(format!("these names belong to people of the old server, and somebody made an account here with them: {}. Nothing was brought over. \"If a name is taken\" in docs/importing.md says what to do.", taken.join(", ")));
     }
-    if old.get(&["v3", "account", "whoami"], &[], first).await?["user_id"] != first.as_str() {
+    if old.get(&["v3", "account", "whoami"], &[], first, May::Not).await?["user_id"] != first.as_str() {
         return Err(format!("the old server doesn't let us look as {first}"));
     }
     let world = old.world(&ask.people).await?;
     let mut tally = Tally::default();
     let mut wanted = wanted(&world);
+    let asked = wanted.keys().cloned().collect();
     let all = wanted.len();
     wanted.retain(|address, _| !ask.kept.blocked.contains(address));
     tally.found("files", all - wanted.len());
     tally.less("files", "taken down by an admin", (all - wanted.len()) as i64);
-    let files = files(&app, &old, &wanted, &mut tally).await.map_err(ours)?;
+    let files = Files { there: files(&app, &old, &wanted, &mut tally).await.map_err(ours)?, asked, forgotten: Mutex::default() };
     write::everything(&app, &was, &world, &files, &ask.kept, &mut tally).await.map_err(ours)?;
     Ok(tally)
 }
 
-/// Every file that anything that comes along shows.
+/// Every file that anything that comes along shows. `Files` notes whatever is missing in here.
 fn wanted(world: &World) -> BTreeMap<String, Want> {
     let mut all = BTreeMap::new();
     for (name, person) in &world.people {
         for what in ["avatar_url", "xyz.nekous.banner_url"] {
             wants(&person.profile[what], name, false, &mut all);
         }
-        wants(&person.kept["xyz.nekous.private_posts"], name, false, &mut all);
-        wants(&person.kept[write::DRAFT], name, false, &mut all);
+        for what in ["xyz.nekous.private_posts", "xyz.nekous.feed_background", write::DRAFT] {
+            person.kept.get(what).into_iter().for_each(|kept| wants(kept, name, false, &mut all));
+        }
+    }
+    let ours = |room: &&Room| world.people.contains_key(room.maker());
+    let spaces: Vec<&Room> = world.rooms.values().filter(|room| room.is_space()).filter(ours).collect();
+    // The channels too, whoever made them.
+    let shown: BTreeMap<&str, &Room> = spaces.iter().flat_map(|space| world.channels(space).0).chain(spaces.iter().copied()).map(|room| (room.id.as_str(), room)).collect();
+    for room in shown.values() {
+        wants(room.set("m.room.avatar"), &room.reader, false, &mut all);
+        room.all(write::EMOTES).into_iter().chain(room.all(write::WEBHOOK)).for_each(|event| wants(&event.content, &room.reader, false, &mut all));
     }
     for room in world.rooms.values() {
-        // Rooms nobody reads don't come along.
-        let ours = world.people.contains_key(room.maker());
-        if (ours && (room.is_space() || !room.history.is_empty())) || room.set("m.room.create")["type"] == write::LIBRARY {
-            room.all(write::EMOTES).into_iter().chain(room.all(write::WEBHOOK)).for_each(|event| wants(&event.content, &room.reader, false, &mut all));
+        if room.set("m.room.create")["type"] == write::LIBRARY {
+            room.all(write::EMOTES).into_iter().for_each(|event| wants(&event.content, &room.reader, false, &mut all));
         }
-        if ours && room.is_space() {
-            wants(room.set("m.room.avatar"), &room.reader, false, &mut all);
-        }
-        if ours && room.feed().is_some() {
+        if room.feed().is_some() && ours(&room) {
             for event in room.settings().filter(|event| event.kind.starts_with("xyz.nekous.")) {
                 wants(&event.content, &room.reader, !matches!(event.kind.as_str(), "xyz.nekous.video"), &mut all);
             }
@@ -364,6 +405,10 @@ fn wanted(world: &World) -> BTreeMap<String, Want> {
         for said in write::latest(&room.history) {
             if write::shows_files(&said.event.kind) {
                 wants(said.content, &room.reader, false, &mut all);
+                // What it said before shows its emotes too.
+                for (_, content) in &said.before {
+                    say::emotes(text(content, &["formatted_body"])).into_iter().for_each(|(_, address)| wants(&address.into(), &room.reader, false, &mut all));
+                }
             }
         }
     }
@@ -420,4 +465,46 @@ pub async fn whose(old: &Url, token: &str) -> Option<Option<String>> {
 
 fn uuid(what: &str) -> Uuid {
     id(what).0
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use old::{Event, Person};
+
+    #[test]
+    fn a_file_nobody_asked_for_is_noticed() {
+        let files = Files { asked: HashSet::from(["mxc://b/lost".to_owned()]), ..Files::default() };
+        assert!(files.get("mxc://b/lost").is_none() && files.get("https://b/a.png").is_none() && files.get("").is_none());
+        let mut tally = Tally::default();
+        files.check(&mut tally);
+        assert!(tally.whole() && tally.0.is_empty(), "that one was asked for, and the others are no files");
+        for _ in 0..2 {
+            assert!(files.get("mxc://b/forgotten").is_none());
+        }
+        files.check(&mut tally);
+        assert!(!tally.whole() && tally.to_string().contains("1 UNACCOUNTED FOR"));
+    }
+
+    #[test]
+    fn every_picture_is_asked_for() {
+        let set = |kind: &str, key: &str, content: Value| Event { id: format!("${kind}{key}"), kind: kind.into(), by: "@a:b".into(), at: 1, key: Some(key.into()), content, gone: false };
+        let said = |content: Value| Event { id: "$1".into(), kind: "m.room.message".into(), by: "@a:b".into(), at: 1, key: None, content, gone: false };
+        let space = Room::of("!s", vec![set("m.room.create", "", json!({ "type": "m.space" })), set("m.space.child", "!c", json!({ "via": ["b"] })), set("m.room.avatar", "", json!({ "url": "mxc://b/space" }))]);
+        // Somebody of another server made this one, and nobody has said anything in it.
+        let mut channel = Room::of("!c", vec![Event { by: "@x:y".into(), ..set("m.room.create", "", json!({})) }, set("m.room.avatar", "", json!({ "url": "mxc://b/channel" })), set(write::EMOTES, "", json!({ "images": { "a": { "url": "mxc://b/emote" } } }))]);
+        let feed = Room::of("!f", vec![set("m.room.create", "", json!({ "type": "xyz.nekous.profile" })), set("xyz.nekous.profile_page", "", json!({ "blocks": [{ "type": "text", "formatted": "<img data-mx-emoticon src=\"mxc://b/in-text\" alt=\":a:\">" }] }))]);
+        let world = |channel: &Room| World {
+            people: BTreeMap::from([("@a:b".to_owned(), Person { kept: HashMap::from([("xyz.nekous.feed_background", json!({ "url": "mxc://b/behind" }))]), ..Person::default() })]),
+            rooms: [&space, channel, &feed].into_iter().map(|room| (room.id.clone(), room.clone())).collect(),
+            ..World::default()
+        };
+        assert_eq!(wanted(&world(&channel)).into_keys().collect::<Vec<_>>(), ["mxc://b/behind", "mxc://b/channel", "mxc://b/emote", "mxc://b/in-text", "mxc://b/space"]);
+        let emote = |name: &str| format!("<img data-mx-emoticon src=\"mxc://b/{name}\" alt=\":a:\">");
+        channel.history = vec![said(json!({ "formatted_body": emote("old") })), Event { id: "$2".into(), ..said(json!({ "m.new_content": { "formatted_body": emote("new") }, "m.relates_to": { "rel_type": "m.replace", "event_id": "$1" } })) }];
+        let all = wanted(&world(&channel));
+        assert!(all.contains_key("mxc://b/old") && all.contains_key("mxc://b/new"));
+    }
 }

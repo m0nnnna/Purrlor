@@ -82,19 +82,19 @@ try {
   same(`select c.name, c.kind, p.name, c.slowmode from channels c left join channels p on p.id = c.parent order by c.position`,
     ['announcements|text||0', 'Talk|category||0', 'Lounge|voice|Talk|0', 'general|text|Talk|5', 'Behind the scenes|category||0', 'staff|text|Behind the scenes|30', 'secret|text|Behind the scenes|0', 'hidden|text|Behind the scenes|0'], 'the channels, in order');
   same(`select a.name, m.nick, string_agg(r.name, ', ' order by r.name) from members m join accounts a on a.id = m.account left join member_roles h on h.account = a.id and h.space = m.space left join roles r on r.id = h.role group by 1, 2 order by 1`,
-    ['felix_cat||Helper, Moderator of #general', 'luna|Moon|In #hidden, In #secret, Moderator', 'mochi||Admin, In #hidden, In #secret'], 'who is there as what');
+    ['felix_cat||Helper, In #secret, Moderator of #general', 'luna|Moon|In #hidden, In #secret, Moderator', 'mochi||Admin, In #hidden, In #secret'], 'who is there as what');
   same(`select can from roles where name in ('Helper') `, ['{message.pin,member.timeout,member.kick}'], 'what a level could do');
   const rules = server.sql(`select c.name, r.name, x.allow, x.deny from channel_rules x join channels c on c.id = x.channel join roles r on r.id = x.role order by 1, 2`).split('\n');
   assert(rules.includes('secret|Member|{}|{channel.see}') && rules.includes('secret|In #secret|{channel.see}|{}') && rules.includes('staff|Moderator|{channel.see}|{}') && rules.includes('announcements|Member|{}|{message.send}') && rules.includes('announcements|Moderator|{message.send}|{}'), rules.join('\n'));
   same(`select a.name, b.by, b.reason from bans b join accounts a on a.id = b.account`, [''], 'bans of people of other servers stay behind: they have other names now');
   const emote = server.sql('select media from emotes');
   same(`select name, used from emotes`, ['wave_hi|emote'], 'what emotes are for');
-  same(`select name, by, used, hidden from server_emotes order by name`, ['moon|@mochi:cats.test|sticker|f', 'moon_2|@luna:cats.test|emote|f', 'rude|@luna:cats.test|both|t'], 'emotes for everyone: who had a name first keeps it');
+  same(`select name, by, used, hidden from server_emotes order by name`, ['moon|@mochi:cats.test|sticker|f', 'moon_2|@luna:cats.test|emote|f', 'rude|@luna:cats.test|emote|t'], 'emotes for everyone: who had a name first keeps it');
   same(`select name from accounts where not may_share`, ['felix_cat'], 'who may not share any');
   same(`select name from accounts where keeps_emotes order by name`, ['luna'], 'who looks after them');
   same(`select a.name, b.text, b.color, g.place from badge_given g join badges b on b.id = g.badge join accounts a on a.id = g.account order by place`, ['mochi|OG|#00aa00|1', 'mochi|STAR|#ffaa00|2'], 'badges, and none that someone made up');
   same(`select by, project, text, app, space, at, done_at, done_by, reason from bug_reports order by project`, ['@luna:cats.test|purrlor|It broke|mobile, 1.2.0|Cat Café|1793613600000|1793700000000|@mochi:cats.test|fixed', '@friend:other.example|ultimit|Too hard|||1793613600000|||'], 'bug reports');
-  same(`select bug_projects from settings`, ['purrlor, ultimit'], 'and what they can be about');
+  same(`select bug_projects from settings`, ['kittens, purrlor, ultimit'], 'and what they can be about');
   same(`select v.text, v.at < m.edited_at from message_versions v join messages m on m.id = v.message`, ['Thank you!|t'], 'what was said before it was edited');
   const texts = server.sql(`select m.by || ': ' || case when m.deleted then '(deleted)' else replace(left(m.text, 60), E'\\n', ' / ') end || case when m.edited then ' (edited)' else '' end || case when m.reply is null then '' else ' (reply)' end || case when m.thread is null then '' else ' (thread)' end || case when m.files is null then '' else ' (file)' end || case when m.pinned then ' (pinned)' else '' end from messages m join channels c on c.id = m.channel where c.name = 'general' order by m.n`).split('\n');
   assert.deepEqual(texts, [
@@ -118,15 +118,20 @@ try {
     '~webhook:cats.test: Build 42 passed',
     '@luna:cats.test: **GitHub**: Trust me',
     '@mochi:cats.test: Nap?',
+    `@luna:cats.test: ${`Shrug ¯\\\\_(ツ)_/¯ \\__init_\\_ <:wave_hi:${emote}> for the @Moderator`.slice(0, 60)}`,
   ]);
+  same(`select right(text, 18) from messages where text like 'Shrug%'`, ['for the @Moderator'], 'a role is called by its name');
   assert.match(texts[15], /^@mochi:cats\.test: .*story/, 'the rest of the long one');
   same(`select count(*) from messages where position('waveC'::bytea in files) > 0 and position('audio/ogg'::bytea in files) > 0`, ['1'], 'a voice message is still one');
-  same(`select c.name, count(*) from messages m join channels c on c.id = m.channel where c.name <> 'general' group by 1 order by 1`, ['announcements|2', 'secret|1', 'staff|1'], 'the other channels');
+  same(`select c.name, count(*) from messages m join channels c on c.id = m.channel where c.name <> 'general' group by 1 order by 1`, ['Lounge|1', 'announcements|2', 'secret|1', 'staff|1'], 'the other channels');
+  same(`select m.by, m.text from messages m join channels c on c.id = m.channel where c.name = 'Lounge'`, ['@ghost:cats.test|Can anybody hear me?'], 'what is said by someone whom the maker of the channel blocks');
+  same(`select count(*) from messages where position('@ghost'::bytea in marks) > 0`, ['1'], 'and what they reacted to');
   same(`select p.text, p.audience, p.repost, p.original is not null, p.bare, p.likes, p.comments, p.reposts, coalesce(p.title, ''), p.views from posts p order by p.n`, [
     'Dear diary|only_me|f|f|f|0|0|0||0',
     'They move.|public|f|f|f|0|1|0|Many colours|41', 'They move.|signed_in|f|f|f|0|0|0|A secret|0',
     'My very first post|public|f|f|f|2|2|2||0', 'Be careful|public|f|f|f|0|0|0||0',
     '|public|t|t|t|0|0|0||0', 'Look at this|public|t|t|f|0|0|0||0', 'Only for the café|space|f|f|f|0|0|0||0', 'Come by the café|space|f|f|f|0|0|0||0',
+    '# Rules', '', '1. Naps', '2. Tuna', '', '---', '', '- [x](https://purr.example/a_b_c)|public|f|f|f|0|0|0||0',
   ].join('\n').split('\n'), 'posts and videos');
   same(`select s.name, p.text from posts p join spaces s on s.id = p.space and s.open_posts where p.open`, ['Cat Café|Come by the café'], 'what people outside a Space saw, and nothing from before that');
   same(`select warning || ': ' || text from posts where nsfw union all select text from messages where position('spoiler'::bytea in files) > 0`, ['spiders: Be careful', 'Look, a sunset'], 'what was covered there is covered here');
@@ -134,20 +139,22 @@ try {
   same(`select a.name, m.text, s.at from saved s join accounts a on a.id = s.account join messages m on m.id = s.message`, ['luna|Look, a sunset|1700000000000'], 'saved messages');
   same(`select n.text, n.by, s.news = n.at, (select string_agg(a.name, ',') from posts_seen p join accounts a on a.id = p.account where p.news = s.news) from space_news n join spaces s on s.id = n.space`, ['We have **moved**|@mochi:cats.test|t|luna'], 'the news');
   same(`select name from channels where nsfw and no_players`, ['general'], 'what is NSFW');
-  same(`select c.name, c.icon = s.icon from channels c join spaces s on s.id = c.space where c.icon is not null`, ['general|t'], 'the picture of a channel');
+  same(`select c.name, m.width from channels c join media m on m.hash = c.icon`, ['general|324'], 'the picture of a channel');
   same(`select a.name, cardinality(o.spaces) from space_order o join accounts a on a.id = o.account`, ['luna|1'], 'the order of Spaces');
   same(`select c.title, c.going, c.interested, h.name, c.place, c.party, c.end_at - c.start_at from calendar c left join channels h on h.id = c.channel order by c.start_at`, ['Film night|1|1|Lounge||https://youtu.be/dQw4w9WgXcQ|7200000', 'Tea|0|0||The window||'], 'the calendar');
   same(`select a.name, a2.going from calendar_answers a2 join accounts a on a.id = a2.account order by 1`, ['felix_cat|f', 'luna|t'], 'who comes');
   same(`select a.name, h.likes, h.comments, h.words from hearing h join accounts a on a.id = h.account`, ['luna|f|t|{tuna*}'], 'keywords and switches');
   same(`select name from accounts where welcomed`, ['luna'], 'who has seen the welcome guide');
   same(`select name, previews from accounts where preview_dms or previews <> 'all'`, ['luna|cards'], 'how links show');
-  same(`select a.name, f.dim, m.width from feed_pictures f join accounts a on a.id = f.account join media m on m.hash = f.hash`, ['luna|35|323'], 'the picture behind a feed');
-  same(`select a.name, 'space', l.level from space_levels l join accounts a on a.id = l.account union all select a.name, c.name, l.level from channel_levels l join accounts a on a.id = l.account join channels c on c.id = l.channel order by 2`, ['luna|general|nothing', 'luna|space|all'], 'levels');
+  same(`select a.name, f.dim, m.width from feed_pictures f join accounts a on a.id = f.account join media m on m.hash = f.hash`, ['luna|35|325'], 'the picture behind a feed');
+  same(`select a.name, 'space', l.level from space_levels l join accounts a on a.id = l.account union all select a.name, c.name, l.level from channel_levels l join accounts a on a.id = l.account join channels c on c.id = l.channel order by 2, 1`, [
+    'felix_cat|Lounge|nothing', 'mochi|Lounge|all', 'felix_cat|announcements|mentions', 'felix_cat|general|nothing', 'luna|general|nothing', 'felix_cat|space|all', 'luna|space|all', 'mochi|space|mentions',
+  ], 'levels: each hears of each place what they heard before');
   same(`select a.name, p.text from post_mutes m join accounts a on a.id = m.account join posts p on p.id = m.post`, ['mochi|My very first post'], 'muted posts');
   same(`select a.name, m.text, r.at > 1790000000000 from reminders r join accounts a on a.id = r.account join messages m on m.id = r.message`, ['luna|Look, a sunset|t'], 'reminders');
   same(`select a.name, p.name from follows f join accounts a on a.id = f.account join accounts p on p.id = f.person order by 2, 1`, ['ghost|mochi', 'luna|mochi'], 'follows');
-  same(`select a.name, s.state, s.text, s.typing, s.receipts from statuses s join accounts a on a.id = s.account order by 1`, ['luna|online|Chasing a moth||t', 'mochi|online||purring|t'], 'what one says of oneself, and does in place of typing');
-  same(`select a.name, b.name from blocks k join accounts a on a.id = k.account join accounts b on b.id = k.blocked`, ['luna|nova'], 'blocks');
+  same(`select a.name, s.state, s.text, s.typing, s.receipts from statuses s join accounts a on a.id = s.account order by 1`, [`felix_cat|online|${'z'.repeat(256)}||t`, 'luna|online|Chasing a moth||t', 'mochi|online||purring|t'], 'what one says of oneself, and does in place of typing');
+  same(`select a.name, b.name from blocks k join accounts a on a.id = k.account join accounts b on b.id = k.blocked order by 1`, ['luna|nova', 'mochi|ghost'], 'blocks');
   same(`select r.reason, a.name, r.author_name, r.author = (select id from accounts where '@' || name || ':cats.test' = r.author_name), r.place, r.text, r.done_by, r.outcome, r.done_at > r.at, s.name from reports r join accounts a on a.id = r.by join spaces s on s.id = r.space where r.at = 1790000000000 order by 1`, [
     'Because of comment|mochi|@luna:cats.test|t|a comment · everyone|So cute|@mochi:cats.test|dismissed|t|Cat Café',
     'Because of open|felix_cat|@luna:cats.test|t|#general · Cat Café|Thank you so much!||||Cat Café',
@@ -155,18 +162,31 @@ try {
     'Because of post|luna|@mochi:cats.test|t|a post · everyone|||||Cat Café',
     'Found by the list of blocked words: Because of word|mochi|@luna:cats.test|t|#general · Cat Café|catnip!||||Cat Café',
   ], 'reports: open ones are open, and settled ones say who did what');
+  same(`select a.name, r.author_name, r.place, r.text, r.reason, r.done_at is null from reports r join accounts a on a.id = r.by where r.brought order by r.at`, [
+    `luna|@mochi:cats.test|#general · Cat Café|Hello @luna <:wave_hi:${emote}> **welcome**|Too \`loud\``, '- Report Reason: mine|t', "felix_cat||a message that isn't here: a DM, or one of another server||In a DM|t",
+    'luna|@mochi:cats.test|a post · everyone|My very first post|A post|t',
+  ], 'reports to the admins of the server');
   // They lead to what was reported: these are the IDs in what each is about.
-  same(`select r.reason from reports r where exists (select from messages m where position(m.id::text::bytea in r.about) > 0) or exists (select from comments c where position(c.id::text::bytea in r.about) > 0 and position(c.post::text::bytea in r.about) > 0) or exists (select from posts p where p.title = 'Many colours' and position(p.id::text::bytea in r.about) > 0) order by 1`, ['Because of comment', 'Because of open', 'Because of post', 'Found by the list of blocked words: Because of word'], 'what they are about is here');
+  same(`select r.reason from reports r where not r.brought and (exists (select from messages m where position(m.id::text::bytea in r.about) > 0) or exists (select from comments c where position(c.id::text::bytea in r.about) > 0 and position(c.post::text::bytea in r.about) > 0) or exists (select from posts p where p.title = 'Many colours' and position(p.id::text::bytea in r.about) > 0)) order by 1`, ['Because of comment', 'Because of open', 'Because of post', 'Found by the list of blocked words: Because of word'], 'what they are about is here');
   const counted = (what, there, here, ...why) => {
     const lines = first.said.split('\n');
-    const at = lines.findIndex((line) => line.startsWith(what.padEnd(22)));
+    const at = lines.findIndex((line) => line.startsWith(what.padEnd(26)));
     const end = lines.findIndex((line, index) => index > at && !/^ +-?\+?\d+  /.test(line));
     assert.deepEqual([lines[at]?.slice(what.length).trim().split(/ +/).slice(0, 2), lines.slice(at + 1, end).map((line) => line.trim())], [[`${there}`, `${here}`], why], what);
   };
   counted('DMs and groups', 3, 0, '-1  channels taken out of their Space: people bring them along themselves', '-2  people bring theirs along themselves');
   counted('reports', 8, 5, '-1  of people of other servers', '-1  put there by someone who is no moderator', '-1  there twice');
-  counted('posts', 10, 7, '-1  reposts of a comment without a word of their own: only posts can be reposted here', '-1  reposts of what is gone or on another server', '-1  reposts of what was posted in a Space, outside of it and without a word of their own: here it stays in there');
-  counted('status texts', 1, 1);
+  counted('reports to the admins', 4, 3, '-1  there already, for the moderators of the Space or from the same person');
+  counted('status texts', 2, 2);
+  counted('texts cut short', 1, 0, '-1  status texts');
+  counted('open invitations', 1, 0, '-1  nobody is invited by name here: send them a link');
+  counted('channels people left', 1, 1);
+  counted('parts of pages', 1, 0, '-1  with nothing left in them, or of a kind there isn\'t here');
+  counted('badges', 1, 0, '-1  with letters or a colour that one can\'t have here');
+  counted('stories', 1, 0, '-1  that last a day');
+  counted('streams', 1, 0, '-1  that were live when the backup was made: they can\'t go on here');
+  counted('bug reports', 3, 2, '-1  half a line, which can\'t be read');
+  counted('posts', 11, 8, '-1  reposts of a comment without a word of their own: only posts can be reposted here', '-1  reposts of what is gone or on another server', '-1  reposts of what was posted in a Space, outside of it and without a word of their own: here it stays in there');
   counted('page drafts', 1, 1);
   same(`select display, bio, color, avatar is not null, banner is not null, page is not null from profiles p join accounts a on a.id = p.account where a.name = 'mochi'`, ['Mochi the Cat|Naps a lot.|#ffb547|t|t|t'], 'the profile');
   same(`select name, public_page, public_hidden, page_shut from accounts where public_page or public_hidden or page_shut order by name`, ['felix_cat|t|f|t', 'luna|t|t|f', 'mochi|t|f|f'], 'whose page is public, who is hidden, and whose page an admin keeps from visitors');
@@ -174,14 +194,14 @@ try {
   same(`select p.text from profiles o join accounts a on a.id = o.account join posts p on p.id = o.pinned`, ['My very first post'], 'the post on top of a profile');
   same(`select count(*) from profiles p join accounts a on a.id = p.account where a.name like 'felix%' and avatar is not null`, ['0'], 'what was taken down stays away');
   assert.match(first.said, /taken down by an admin/);
-  same(`select what, data #>> '{content,body}' from old_data order by what`, ['xyz.nekous.profile_page |'], 'the page as it was is kept');
+  same(`select what, data #>> '{content,body}' from old_data order by what`, ['xyz.nekous.live_stream |', 'xyz.nekous.profile_page |'], 'the page as it was is kept');
   same(`select a.name, b.name, g.text from guestbook g join accounts a on a.id = g.account join accounts b on b.id = g.by`, ['mochi|luna|I was here'], 'the guestbook');
-  same(`select p.brought, p.style is not null, (select count(*) from profile_media m where m.account = p.account), (select count(*) from profile_media m where m.account = p.account and m.members) from profiles p join accounts a on a.id = p.account where a.name = 'mochi'`, ['t|t|5|1'], 'how the page looks, and what it shows');
+  same(`select p.brought, p.style is not null, (select count(*) from profile_media m where m.account = p.account), (select count(*) from profile_media m where m.account = p.account and m.members) from profiles p join accounts a on a.id = p.account where a.name = 'mochi'`, ['t|t|6|1'], 'how the page looks, and what it shows');
   same(`select (select count(*) from draft_media m where m.account = d.account), position('Not ready'::bytea in d.draft) > 0 from page_drafts d join accounts a on a.id = d.account where a.name = 'mochi'`, ['1|t'], 'the page they were still building');
   same(`select b.name, g.title from commission_agreed g join accounts a on a.id = g.account join accounts b on b.id = g.client where a.name = 'mochi'`, ['luna|Two cats'], 'a client who may be named');
   same(`select a.name, b.name from commission_waits w join accounts a on a.id = w.account join accounts b on b.id = w.artist`, ['luna|mochi'], 'who waits for an artist');
   same('select count(*) from accounts where server is not null', ['0'], 'nobody of another server');
-  same(`select count(*) from old_files where keep`, ['5'], 'with its files');
+  same(`select count(*) from old_files where keep`, ['6'], 'with its files');
 
   // ---- Once more ----
   const dump = () => server.sql(`select 'account', id, name from accounts union all select 'space', id, name from spaces union all select 'role', id, name from roles union all select 'channel', id, name from channels
@@ -206,7 +226,7 @@ try {
     ['profiles and pages', `update accounts set public_page = false where name = 'mochi'`, `update accounts set public_page = true where name = 'mochi'`],
     ['guestbooks', `insert into guestbook (id, account, by, text, at) select gen_random_uuid(), ${id('mochi')}, ${id('nova')}, 'Me too', 1`, `delete from guestbook where text = 'Me too'`],
     ['whom they follow', `insert into follows values (${id('nova')}, ${id('mochi')})`, `delete from follows where account = ${id('nova')}`],
-    ['whom they no longer block', `delete from blocks`, `insert into blocks values (${id('luna')}, ${id('nova')}, true)`],
+    ['whom they no longer block', `delete from blocks where account = ${id('luna')}`, `insert into blocks values (${id('luna')}, ${id('nova')}, true)`],
     ['status texts', `update statuses set text = text || '!'`, `update statuses set text = left(text, -1)`],
     ['saved messages and reminders', `update reminders set at = at + 1`, `update reminders set at = at - 1`],
     ['what they chose in the settings', `update accounts set preview_dms = not preview_dms`, `update accounts set preview_dms = not preview_dms`],
@@ -230,9 +250,9 @@ try {
   assert(third.fine, third.said);
   assert.equal(dump(), before, 'everything is as it was there');
   same(`select bio from profiles p join accounts a on a.id = p.account where a.name = 'mochi'`, ['Naps a lot.'], 'what was done here is gone');
-  same(`select count(*), count(done_at) from reports`, ['5|2'], 'and open reports are open again');
+  same(`select count(*), count(done_at) from reports`, ['8|2'], 'and open reports are open again');
   const stays = () => {
-    same(`select a.name, b.name from blocks k join accounts a on a.id = k.account join accounts b on b.id = k.blocked order by 1`, ['luna|nova', 'mochi|luna'], 'but who was blocked here is blocked');
+    same(`select a.name, b.name from blocks k join accounts a on a.id = k.account join accounts b on b.id = k.blocked order by 1, 2`, ['luna|nova', 'mochi|ghost', 'mochi|luna'], 'but who was blocked here is blocked');
     same(`select a.name, p.name from follows f join accounts a on a.id = f.account join accounts p on p.id = f.person`, ['ghost|mochi'], 'and follows nobody who did that');
     same(`select name from accounts where public_page and not page_shut`, ['luna'], 'and a page that was switched off here is off');
   };
@@ -366,6 +386,8 @@ try {
   for (const [address, text] of [['/u/mochi', 'My very first post'], ['/watch', 'Many colours'], ['/everyone', 'My very first post']]) {
     await page.goto(server.origin + address);
     await page.getByText(text).first().waitFor();
+    // An emote in the words of a page, which no list of emotes has.
+    if (address === '/u/mochi') await page.locator('.themed .emote img[alt=":leaf:"]').first().waitFor();
     await page.waitForTimeout(500);
     await shot(address.slice(1).replace('/', '-'));
   }

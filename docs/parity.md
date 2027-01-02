@@ -175,3 +175,20 @@ old app lead to the person's page, since live streams don't come along.
 
 **Different on purpose.** `purrlor reports`, `bugs` and `badges` aren't there: all three are under Server admin, which works on a phone too.
 Pushes say what the old ones did, and lead to the message itself. What one address may ask of the public pages is the same as it was.
+
+### What the move from the old app loses
+
+- [x] The picture of a channel and the one behind the feeds: the importer looked them up and had never fetched them. It now notices if that happens
+- [x] A refusal of the old server stops the import, rather than passing for "nothing there"
+- [x] What people said whom the reader of a room blocks
+- [x] How much each person hears of each Space and channel, also where they never chose, or left the channel
+- [x] Reports to the admins of the server
+- [x] Status texts and nicknames of up to 256 characters, as there
+- [x] People who were invited to a private channel; what bugs can be reported of; old settings by name
+- [x] Texts look as they did: `\`, `__`, code in the middle of a line, "@Moderators", emotes that a webhook wrote by name
+- [x] Emotes in the words of a page, which everyone who sees the page sees
+- [x] Reactions, threads and votes in what people bring along themselves
+- [x] Everything that is left out or cut is counted, with why
+
+Different on purpose: nobody is invited to a Space by name here, so those invitations are counted only; and whoever left a channel
+still sees it here, but hears nothing of it.

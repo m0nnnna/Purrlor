@@ -390,7 +390,7 @@ mod tests {
     #[test]
     fn a_server_finds_only_its_own_people() {
         let person = |name: &str, display: &str| Person { account: Id::new(), name: name.into(), display: display.into(), avatar: Some("other.example/x".into()), color: Some("red".into()) };
-        let told = vec![person("@luna:other.example", &format!("Lu\u{202e}\n{}", "x".repeat(200))), person("@mochi:purr.example", ""), person("@luna:sub.other.example", ""), person("luna:other.example", ""), person("@LUNA:other.example", ""), person("@a b:other.example", "")];
+        let told = vec![person("@luna:other.example", &format!("Lu\u{202e}\n{}", "x".repeat(MAX_DISPLAY))), person("@mochi:purr.example", ""), person("@luna:sub.other.example", ""), person("luna:other.example", ""), person("@LUNA:other.example", ""), person("@a b:other.example", "")];
         let shown = believed("other.example", told);
         assert_eq!(shown.iter().map(|person| person.name.as_str()).collect::<Vec<_>>(), ["@luna:other.example"]);
         assert!(shown[0].avatar.is_none() && shown[0].color.is_none() && shown[0].display.chars().count() == MAX_DISPLAY && !shown[0].display.contains('\n'));
