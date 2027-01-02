@@ -70,6 +70,8 @@ export async function person(at, name, password) {
     room: async (options) => (await call('POST', 'client/v3/createRoom', { room_version: '12', preset: 'public_chat', ...options })).room_id,
     join: (room) => call('POST', `client/v3/rooms/${e(room)}/join`, {}),
     invite: (room, who) => call('POST', `client/v3/rooms/${e(room)}/invite`, { user_id: who }),
+    leave: (room) => call('POST', `client/v3/rooms/${e(room)}/leave`, {}),
+    report: (room, event, reason) => call('POST', `client/v3/rooms/${e(room)}/report/${e(event)}`, { reason, score: -100 }),
     ban: (room, who, reason) => call('POST', `client/v3/rooms/${e(room)}/ban`, { user_id: who, reason }),
     list: (room) => call('PUT', `client/v3/directory/list/room/${e(room)}`, { visibility: 'public' }),
     state: async (room, kind, content, key = '') => (await call('PUT', `client/v3/rooms/${e(room)}/state/${e(kind)}/${e(key)}`, content)).event_id,
@@ -106,10 +108,11 @@ export async function fill(at) {
   const info = (mimetype, w, h) => ({ mimetype, size: 1, w, h });
 
   // People.
-  const [orange, blue, green, pink] = await Promise.all([[255, 181, 71], [90, 140, 255], [90, 200, 120], [250, 140, 190]].map((color, at) => mochi.upload(png(320 + at, 200, color), 'image/png')));
+  // Each has a width of its own, and what is shown in one place only has one that is nowhere else: or it could come along by luck.
+  const [orange, blue, green, pink, teal, violet, mint] = await Promise.all([[255, 181, 71], [90, 140, 255], [90, 200, 120], [250, 140, 190], [40, 170, 160], [130, 90, 220], [170, 250, 210]].map((color, at) => mochi.upload(png(320 + at, 200, color), 'image/png')));
   for (const [key, value] of Object.entries({ displayname: 'Mochi the Cat', avatar_url: orange, 'xyz.nekous.bio': 'Naps a lot.', 'xyz.nekous.banner_url': blue, 'xyz.nekous.name_color': '#FFB547', 'xyz.nekous.typing_verb': 'purring' })) await mochi.profile(key, value);
   await luna.profile('displayname', 'Luna');
-  await mochi.keep('m.ignored_user_list', { ignored_users: { '@pest:other.example': {} } });
+  await mochi.keep('m.ignored_user_list', { ignored_users: { '@pest:other.example': {}, [ghost.id]: {} } });
 
   // A Space with roles, categories and channels of every kind.
   const space = await mochi.room({ name: 'Cat Café', topic: 'For cats and their people', creation_content: { type: 'm.space' } });
@@ -127,7 +130,7 @@ export async function fill(at) {
   const secret = await channel('secret', { preset: 'private_chat' }, '3');
   const staff = await channel('staff', { preset: 'private_chat', initial_state: [{ type: 'xyz.nekous.channel_settings', state_key: '', content: { moderators_only: true, slowmode_seconds: 30 } }] }, '4');
   const hidden = await channel('hidden', { preset: 'private_chat', initial_state: [{ type: 'm.room.encryption', state_key: '', content: { algorithm: 'm.megolm.v1.aes-sha2' } }] }, '5');
-  await mochi.state(general, 'm.room.avatar', { url: pink });
+  await mochi.state(general, 'm.room.avatar', { url: teal });
   await mochi.state(general, 'xyz.nekous.channel_settings', { moderators: [felix.id], slowmode_seconds: 5, nsfw: true, no_players: true });
   await mochi.state(space, 'xyz.nekous.space_news', { body: 'We have **moved**', revision: 'r1', updated_ts: 1790000000000, updated_by: mochi.id });
   await luna.keep('xyz.nekous.news_seen', { [space]: 'r1' });
@@ -177,7 +180,7 @@ export async function fill(at) {
   await mochi.send(general, 'm.room.message', { msgtype: 'm.notice', body: '🎬 Watch party: Film night', 'xyz.nekous.calendar_event_id': 'film' });
   await luna.keep('xyz.nekous.notification_settings', { spaces: { [space]: 'all' }, rooms: { [general]: 'nothing', '!gone:old': 'all' } });
   await luna.keep('xyz.nekous.onboarding', { done: true, at: 1 });
-  await luna.keep('xyz.nekous.feed_background', { url: pink, dim: 35 });
+  await luna.keep('xyz.nekous.feed_background', { url: violet, dim: 35 });
   await luna.keep('xyz.nekous.embed_settings', { show: 'no-players', encrypted: true });
   await luna.keep('xyz.nekous.post_notifications', { comments: true, likes: false });
   await luna.rule('content', 'tuna*', { pattern: 'tuna*', actions: ['notify'] });
@@ -205,6 +208,9 @@ export async function fill(at) {
   await mochi.state(general, 'm.room.pinned_events', { pinned: [hello, typo] });
   await ghost.join(space);
   await ghost.join(news);
+  // Whoever made the channel blocks them, and the old server shows nobody what such people say.
+  await ghost.join(lounge);
+  await ghost.say(lounge, 'Can anybody hear me?');
   await mochi.say(news, 'We are moving!');
   await react(ghost, news, await mochi.say(news, 'Soon'), '👍');
   await ghost.keep('xyz.nekous.follows', { users: [mochi.id] });
@@ -251,7 +257,7 @@ export async function fill(at) {
   await mochi.state(mine, 'xyz.nekous.video', { ...video, title: 'A secret', visibility: 'private', thumbnail: `mxc://${DOMAIN}/nothumbnail` }, 'videovideovideo2');
   await luna.send(mine, 'xyz.nekous.comment', { body: 'Pretty', ...about('m.reference', anchor) });
   await mochi.state(mine, 'xyz.nekous.profile_page', { version: 1, style: { colors: { bg: '#102030' }, background: { kind: 'image', url: blue, fit: 'tile' }, fonts: { heading: 'pixel' }, blockOpacity: 45, border: 'glow', effect: 'hearts' }, blocks: [
-    { id: 'a', type: 'text', title: 'Hi', body: 'I am **Mochi**' }, { id: 'b', type: 'links', items: [{ label: 'Site', url: 'https://purr.example/', emote: green }, { label: 'Bad', url: 'javascript:alert(1)' }] },
+    { id: 'a', type: 'text', title: 'Hi', body: 'I am **Mochi** :leaf:', formatted: `I am <strong>Mochi</strong> <img data-mx-emoticon src="${mint}" alt=":leaf:">` }, { id: 'z', type: 'map', place: 'The window' }, { id: 'b', type: 'links', items: [{ label: 'Site', url: 'https://purr.example/', emote: green }, { label: 'Bad', url: 'javascript:alert(1)' }] },
     { id: 'c', type: 'image', url: orange, caption: 'Me' }, { id: 'd', type: 'gallery', ratings: true, albums: [{ id: 'x', title: 'Art', pieces: [{ url: blue, tags: [], rating: 'general' }, { url: pink, tags: [], rating: 'mature' }] }] },
     { id: 'e', type: 'music', albums: [{ id: 'm', tracks: [{ url: await mochi.upload(Buffer.concat([Buffer.from('ID3'), Buffer.alloc(200)]), 'audio/mpeg'), mimetype: 'audio/mpeg', title: 'Purr' }] }] }, { id: 'f', type: 'guestbook', who: 'everyone', slowmode: 30, blockedWords: ['dog'] },
     { id: 'g', type: 'song', url: 'https://youtu.be/dQw4w9WgXcQ' }, { id: 'h', type: 'friends', users: [luna.id, '@friend:other.example'] }, { id: 'i', type: 'spaces', spaces: [{ roomId: space, name: 'The café' }] }, { id: 'j', type: 'commissions', title: 'Art' },
@@ -275,7 +281,7 @@ export async function fill(at) {
   // A DM that isn't encrypted.
   const talk = await felix.room({ preset: 'trusted_private_chat', is_direct: true, invite: [mochi.id] });
   await mochi.join(talk);
-  await felix.say(talk, 'Nobody encrypted this');
+  const talked = await felix.say(talk, 'Nobody encrypted this');
   // What was reported to the moderators of the Space, in the room they have for it.
   const list = await mochi.room({ name: 'Cat Café reports', preset: 'private_chat', creation_content: { type: 'xyz.nekous.review_room' }, power_level_content_override: { users: { [luna.id]: 50 } } });
   await mochi.state(space, 'xyz.nekous.moderation', { blocked_words: ['catnip', ''], review_room: list });
@@ -320,7 +326,8 @@ export async function fill(at) {
   for (const [who, room, letters] of [[mochi, signs, 'STAR'], [luna, fake, 'FAKE']]) {
     await who.state(room, 'xyz.nekous.badge', { text: letters, color: '#FFAA00' }, 'star');
     await who.state(room, 'xyz.nekous.badge', { text: 'OG', color: '#00aa00' }, 'og');
-    await who.state(room, 'xyz.nekous.badge_grant', { badges: ['og', 'star', 'none', 'og'] }, who.id);
+    await who.state(room, 'xyz.nekous.badge', { text: '★★', color: '#00aa00' }, 'stars');
+    await who.state(room, 'xyz.nekous.badge_grant', { badges: ['og', 'star', 'none', 'og', 'stars'] }, who.id);
   }
 
   // A DM, which only the two of them can read, and the server too what was said before it was encrypted.
@@ -335,6 +342,29 @@ export async function fill(at) {
   await felix.state(his, 'xyz.nekous.public_web', { enabled: true });
   const taken = await mochi.upload(png(20, 20, [1, 2, 3]), 'image/png');
   await felix.profile('avatar_url', taken);
+  // How much they hear of each place. Luna chose for the Space and one channel (above), Felix had another Matrix app tell the
+  // old server and left a channel, and Mochi wants mentions only, but for one channel.
+  await felix.rule('override', general, { conditions: [{ kind: 'event_match', key: 'room_id', pattern: general }], actions: [] });
+  await felix.rule('room', news, { actions: [] });
+  await felix.leave(lounge);
+  await felix.keep('xyz.nekous.left_channels', { roomIds: [lounge] });
+  await mochi.keep('xyz.nekous.notification_settings', { spaces: { [space]: 'mentions' }, rooms: { [lounge]: 'all' } });
+  // Asked in, and they haven't answered: into a private channel, and into the Space.
+  await mochi.invite(secret, felix.id);
+  await mochi.invite(space, `@nova:${DOMAIN}`);
+  // Reports to the admins of the server, which it writes into a room of theirs. The last is one that the Space has too.
+  await luna.report(general, hello, 'Too `loud`\n- Report Reason: mine');
+  await felix.report(talk, talked, 'In a DM');
+  await luna.report(mine, post, 'A post');
+  await felix.report(general, answer, 'Once more');
+  // More than there can be here, and what is over.
+  await felix.presence('z'.repeat(300));
+  await mochi.send(mine, 'xyz.nekous.story', { body: 'Good morning' });
+  await mochi.state(mine, 'xyz.nekous.live_stream', { title: 'Napping live' });
+  // The old app read this otherwise than this one would, and another Matrix app doesn't say which emote it means.
+  await luna.say(general, 'Shrug ¯\\_(ツ)_/¯ __init__ :Wave-Hi: for the @Moderators');
+  await luna.send(hers, 'xyz.nekous.post', { body: '# Rules\n\n1. Naps\n2. Tuna\n\n---\n\n- [x](https://purr.example/a_b_c)' });
+
   // Last, since the old server wrote these where a new picture takes them away.
   for (const [who, rsvps] of [[luna, { film: 'going', gone: 'going' }], [felix, { film: 'interested' }]]) await who.state(space, 'm.room.member', { membership: 'join', 'xyz.nekous.rsvps': rsvps }, who.id);
   const kept = mkdtempSync(join(tmpdir(), 'purrlor-kept-'));
@@ -347,5 +377,6 @@ export async function fill(at) {
     bug('b1'), bug('b2', { project: 'ultimit', reporter: '@friend:other.example', text: 'Too hard', version: undefined, platform: undefined, spaceName: undefined }),
     { kind: 'posted', id: 'b1', eventId: '$x' }, { kind: 'resolved', id: 'b1', by: mochi.id, at: '2026-11-03T10:00:00.000Z', cause: '$y', note: 'fixed' },
   ].map((line) => JSON.stringify(line)).join('\n') + '\n{"broken');
+  writeFileSync(join(kept, 'bug-projects.txt'), 'Kittens, purrlor\n');
   return { kept, space, general, post };
 }

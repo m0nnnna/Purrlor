@@ -37,7 +37,7 @@ const MADE: [(&str, &str); 15] = [
     ("emotes for everyone and badges", "select (e.id, e.name, e.hidden)::text from server_emotes e join old_people o on o.account = e.account
         union all select (b.badge, b.account, b.place)::text from badge_given b join old_people o on o.account = b.account
         union all select (a.id, a.may_share)::text from accounts a join old_people o on o.account = a.id"),
-    ("reports", "select (r.id, r.outcome)::text from reports r join old_spaces o on o.space = r.space"),
+    ("reports", "select (r.id, r.outcome)::text from reports r left join old_spaces o on o.space = r.space where r.brought or o.space is not null"),
 ];
 
 /// A short mark of each of them as it is now.

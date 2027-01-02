@@ -123,6 +123,7 @@ mkdir "$work/give/kept"
 for one in watch-views.json hidden-pages.txt public-off.txt blocked-media.txt bug-reports.jsonl; do
   if [ -f "$work/token-server/$one" ]; then cp "$work/token-server/$one" "$work/give/kept/"; fi
 done
+env_there BUG_PROJECTS > "$work/give/kept/bug-projects.txt"
 chmod -R u=rwX,go=rX "$work/give"
 
 say "Bringing over $(wc -l < "$work/give/people") people and what is theirs. Files take the longest."
@@ -169,8 +170,18 @@ take STREAM_UPLINK_MBPS PURRLOR_UPLINK_MBPS
 for one in PURRLOR_ALERT_URL:"alerts <url>" PURRLOR_BACKUP_COPY_TO:"backup copy-to <where>" PURRLOR_BACKUP_KEEP:"backup schedule daily <how many>"; do
   [ -z "$(env_there "${one%%:*}")" ] || [ -n "$(env_here "${one%%:*}")" ] || echo "  ${one%%:*} is set there, and not here. To have it here too: purrlor ${one#*:}"
 done
-for one in BUG_REPORT_ADMINS STREAM_MAX_LIVE STREAM_MAX_HOURS STREAM_REPLAY_HOURS STREAM_VIEWER_CAP OUTBOUND_PROXY MATRIX_REGISTRATION_TOKEN; do
+for one in BUG_REPORT_ADMINS STREAMING STREAM_RECORDING STREAM_MAX_LIVE STREAM_MAX_HOURS STREAM_REPLAY_HOURS STREAM_VIEWER_CAP OUTBOUND_PROXY REAL_IP_FROM MATRIX_ALLOW_REGISTRATION MATRIX_REGISTRATION_TOKEN; do
   [ -z "$(env_there "$one")" ] || echo "  $one is set there. What is like it here is in the app, under Server admin, or in docs/server.md, \"Settings\"."
+done
+# Nothing here is like the rest. Each that somebody set is named, but for what only held the old one's own parts together, and
+# never with what it is set to: some of it is secret.
+for one in $(sed -n 's/^\([A-Z][A-Z0-9_]*\)=..*/\1/p' "$work/env" | sort -u); do
+  case $one in
+    MATRIX_MAX_UPLOAD_BYTES|WATCH_MAX_BYTES|PURRLOR_ANDROID_*|STREAM_*|STREAMING|PURRLOR_ALERT_URL|PURRLOR_BACKUP_*|BUG_*|OUTBOUND_*|REAL_IP_FROM|MATRIX_ALLOW_REGISTRATION|MATRIX_REGISTRATION_TOKEN) ;;
+    MATRIX_SERVER_NAME|MATRIX_BOT_*|MATRIX_HOMESERVER_URL|MATRIX_MEDIA_DIR|MATRIX_IP_SOURCE|HOST_IP|BIND_ADDR|ALLOWED_ORIGINS|CONTAINER_PROXY|INGRESS_*|LIVEKIT_*|VAPID_*|PUBLIC_WEB_URL|COMPOSE_*) ;;
+    PURRLOR_CHANNEL|PURRLOR_CONTROL_DIR|PURRLOR_EDGE|PURRLOR_HOMESERVER_URL|PURRLOR_IMAGE_*|PURRLOR_LIVEKIT_URL|PURRLOR_MOVING|PURRLOR_PUSH_GATEWAY_URL|PURRLOR_TOKEN_ENDPOINT) ;;
+    *) [ -z "$(env_there "$one")" ] || echo "  $one is set there. Nothing here is like it." ;;
+  esac
 done
 say "Terms of Service"
 terms_bring "$work/terms.html"
