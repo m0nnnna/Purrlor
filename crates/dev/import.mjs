@@ -165,12 +165,13 @@ try {
   };
   counted('DMs and groups', 3, 0, '-1  channels taken out of their Space: people bring them along themselves', '-2  people bring theirs along themselves');
   counted('reports', 8, 5, '-1  of people of other servers', '-1  put there by someone who is no moderator', '-1  there twice');
-  counted('posts', 9, 6, '-1  reposts of a comment without a word of their own: only posts can be reposted here', '-1  reposts of what is gone or on another server', '-1  reposts of what was posted in a Space, outside of it and without a word of their own: here it stays in there');
+  counted('posts', 9, 7, '-1  reposts of what is gone or on another server', '-1  reposts of what was posted in a Space, outside of it and without a word of their own: here it stays in there');
   counted('status texts', 1, 1);
   counted('page drafts', 1, 1);
   same(`select display, bio, color, avatar is not null, banner is not null, page is not null from profiles p join accounts a on a.id = p.account where a.name = 'mochi'`, ['Mochi the Cat|Naps a lot.|#ffb547|t|t|t'], 'the profile');
   same(`select name, public_page, public_hidden from accounts where public_page or public_hidden or name like 'felix%' order by name`, ['felix_cat|f|f', 'luna|t|t', 'mochi|t|f'], 'whose page is public, and who is hidden');
   same(`select a.name, c.likes from comment_likes l join accounts a on a.id = l.account join comments c on c.id = l.comment`, ['felix_cat|1'], 'a like of a comment');
+  same(`select a.name, c.text, c.reposts, p.bare from posts p join accounts a on a.id = p.account join comments c on c.id = p.of_comment and c.post = p.of_post`, ['luna|So cute|1|t'], 'a repost of a comment');
   same(`select p.text from profiles o join accounts a on a.id = o.account join posts p on p.id = o.pinned`, ['My very first post'], 'the post on top of a profile');
   same(`select count(*) from profiles p join accounts a on a.id = p.account where a.name like 'felix%' and avatar is not null`, ['0'], 'what was taken down stays away');
   assert.match(first.said, /taken down by an admin/);

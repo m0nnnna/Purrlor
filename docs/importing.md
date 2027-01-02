@@ -72,7 +72,7 @@ server already, and it can only be brought to an empty one.
 | Roles | the levels become Moderator and Admin and the Space's own roles, each allowed what its level was |
 | Channels | order, categories, topics, pictures, slowmode, NSFW, no players, who can see and write. Someone let into a private channel gets a role for it |
 | Messages | with their date, author, edits and what they said before, replies, threads, reactions, pins, polls with votes, mentions, files and voice messages |
-| Posts | with pictures, likes, content warnings, who is in them, comments and their likes, reposts, and who can see them; the one pinned to a profile; private posts; videos with their views, those only for people who are signed in too. What was written with a repost of a comment, or with one of a Space's post outside of it, comes without what it was about |
+| Posts | with pictures, likes, content warnings, who is in them, comments and their likes, reposts, and who can see them; the one pinned to a profile; private posts; videos with their views, those only for people who are signed in too. What was written with a repost of a Space's post outside of it comes without what it was about |
 | Reports to a Space's moderators | open ones as open, and settled ones with who did what and when. Not those by people of other servers |
 | The status text | beside one's name |
 | Pages for people who aren't signed in | who switched theirs on, and whom an admin hid. A page that an admin kept off is off, but its owner can switch it on here |
@@ -100,9 +100,8 @@ only does of what someone here looked at lately; the importer counts the rest.
 
 **What stays behind**, each counted in what the importer prints: encrypted messages and DMs, second
 hearts from one person, reactions that are neither an emoji nor an emote, reposts of what is gone, and
-stories, streams and replays, which last days at most, and files an admin took down. Also reposts without a word of their own that the new
-Purrlor has no such thing for: of a comment, since only posts can be reposted, and of what was posted in a Space, outside of it, since
-here that stays in there. **Channels that were taken out of their Space** are counted with the DMs: nobody saw them in the Space any more, and whoever is
+stories, streams and replays, which last days at most, and files an admin took down. Also reposts without a word of their own
+of what was posted in a Space, outside of it, since here that stays in there. **Channels that were taken out of their Space** are counted with the DMs: nobody saw them in the Space any more, and whoever is
 still in one brings its messages along themselves.
 
 **Not counted, and not brought**: which emotes one used last, which stories one has seen, whether one DM is louder than the others, emotes that
