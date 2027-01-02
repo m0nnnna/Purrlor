@@ -210,20 +210,26 @@ try {
   await enter(bo, 'Lounge');
   await insideIs(cy, 'Lounge', ['ada', 'bo']);
   await Promise.all([speaks(ada, 'bo'), speaks(bo, 'ada')]);
+  // One sound for being in, and one for who comes. Nobody hears one for those who were there before.
+  const cues = async (page, those) => {
+    const heard = () => page.evaluate(() => window.cues);
+    await eventually(async () => String(await heard()) === String(those), `the sounds ${those}`).catch(async (error) => { throw new Error(`${error.message}, and not ${await heard()}`); });
+  };
+  await cues(ada, [523, 659, 440]);
+  await cues(bo, [523, 659]);
+  await cues(cy, []);
   await button(cy, 'Home').click();
   await cy.getByRole('region', { name: 'Live now' }).getByRole('button', { name: /^Join Lounge in .*, 2 people in the call$/ }).click();
   // That joins it.
   await insideIs(ada, 'Lounge', ['ada', 'bo', 'cy']);
+  await cues(ada, [523, 659, 440, 440]);
   await button(cy, 'Leave the call').first().click();
+  await cues(ada, [523, 659, 440, 440, 520]);
+  await cues(cy, [523, 659, 523]);
   await insideIs(cy, 'Lounge', ['ada', 'bo']);
   await button(cy, 'Home').click();
   await shot(cy, 'home-call');
   await cy.goBack();
-  // One sound for being in, and one for who comes. Nobody hears one for those who were there before.
-  const cues = (page, those) => eventually(async () => String(await page.evaluate(() => window.cues)) === String(those), `the sounds ${those}`);
-  await cues(ada, [523, 659, 440]);
-  await cues(bo, [523, 659]);
-  await cues(cy, []);
   step('two people hear each other, and a third sees who is there, also on the home page');
 
   // Also for who isn't in it.
@@ -237,7 +243,7 @@ try {
   await tile(bo, 'ada').getByLabel('Muted').waitFor({ state: 'detached' });
   await speaks(bo, 'ada');
   await control(ada, 'Deafen: hear nobody').click();
-  await eventually(() => ada.evaluate(() => window.sounds.length && window.sounds.every((sound) => sound.muted)), 'nothing is heard');
+  await eventually(() => ada.evaluate(() => window.sounds.some((sound) => sound.srcObject) && window.sounds.every((sound) => sound.muted || !sound.srcObject)), 'nothing is heard');
   await tile(bo, 'ada').getByLabel('Muted').waitFor();
   await tile(bo, 'ada').getByLabel('Deafened').waitFor();
   await looks(cy, 'ada', 'Deafened').waitFor();
